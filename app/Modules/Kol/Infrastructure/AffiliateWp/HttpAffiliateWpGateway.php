@@ -5,6 +5,7 @@ namespace App\Modules\Kol\Infrastructure\AffiliateWp;
 use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
+use App\Modules\Kol\Application\Contracts\WooEmailManagementGateway;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -12,7 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use JsonException;
 
-final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTransport
+final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTransport, WooEmailManagementGateway
 {
     private const string Namespace = '/wp-json/andy-core/v1/erp';
 
@@ -21,7 +22,7 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
     private const string SupportedContractVersion = '1';
 
     /** Resources allowed in snapshot(); fail-closed for any other value. */
-    private const array AllowedSnapshotResources = ['affiliates', 'coupons', 'referrals', 'payouts', 'email-templates'];
+    private const array AllowedSnapshotResources = ['affiliates', 'coupons', 'referrals', 'payouts', 'email-templates', 'woo-email-settings'];
 
     public function descriptor(): array
     {
@@ -130,6 +131,11 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
     public function sendQueuedWelcome(#[\SensitiveParameter] array $payload, string $idempotencyKey): ConnectorResponse
     {
         return $this->post('/affiliates/welcome/send', $payload, $idempotencyKey, false);
+    }
+
+    public function manageWooEmail(array $payload): ConnectorResponse
+    {
+        return $this->post('/woo-email/manage', $payload, (string) Str::uuid(), false);
     }
 
     private function post(string $path, #[\SensitiveParameter] array $payload, ?string $idempotencyKey, bool $retry = true): ConnectorResponse

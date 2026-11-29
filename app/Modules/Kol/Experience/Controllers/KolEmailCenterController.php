@@ -4,6 +4,7 @@ namespace App\Modules\Kol\Experience\Controllers;
 
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\Email\WelcomeTemplate;
+use App\Modules\Kol\Application\Email\WooEmailInventory;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -12,8 +13,13 @@ use Inertia\Inertia;
 
 final class KolEmailCenterController
 {
-    public function index(Request $request, WelcomeMailCenter $center)
+    public function index(Request $request, WelcomeMailCenter $center, WooEmailInventory $inventory)
     {
+        $affiliateAllowed = $request->user()->can('kol.view') && $request->user()->can('kol.affiliates.manage');
+        $woo = $inventory->read();
+        if (! $affiliateAllowed) {
+            return Inertia::render('Settings/EmailCenter/Index', ['woo' => $woo, 'affiliate' => null, 'wooWriteEnabled' => (bool) config('kol.woo_email_management.enabled', false)]);
+        }
         $search = trim((string) $request->input('search', ''));
         $size = (int) $request->input('per_page', 50);
         if (! in_array($size, [20, 50, 100], true)) {
@@ -36,9 +42,9 @@ final class KolEmailCenterController
             return $task;
         });
 
-        return Inertia::render('Kol/EmailCenter/Index', [
+        return Inertia::render('Settings/EmailCenter/Index', ['woo' => $woo, 'wooWriteEnabled' => (bool) config('kol.woo_email_management.enabled', false), 'affiliate' => [
             'settings' => $center->settings(), 'tasks' => $tasks, 'search' => $search, 'active' => WelcomeMailCenter::active(), 'variables' => [...WelcomeTemplate::REQUIRED, 'name'],
-        ]);
+        ]]);
     }
 
     public function update(Request $request, WelcomeMailCenter $center)
