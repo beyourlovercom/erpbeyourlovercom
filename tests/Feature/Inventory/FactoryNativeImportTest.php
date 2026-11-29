@@ -195,23 +195,44 @@ final class FactoryNativeImportTest extends TestCase
             ->where('products.per_page',50)->where('products.data.0.sku','GRID-001'));
     }
 
-    public function test_sku_matrix_export_contains_exact_twelve_headers_and_literal_skus(): void
+    public function test_sku_matrix_filters_actual_master_name_across_pages_without_writes(): void
+    {
+        foreach(range(1,25) as $n) Product::create(['sku'=>sprintf('A-%02d',$n),'name'=>'Normal','source_type'=>'manual','is_active'=>true,'material_full_name'=>'Existing']);
+        $missing=Product::create(['sku'=>'ZZ-MISSING','name'=>'Missing','source_type'=>'manual','is_active'=>true]);
+        $wrong=Product::create(['sku'=>'ZZ-WRONG','name'=>'Wrong','source_type'=>'manual','is_active'=>true,'material_full_name'=>'Wrong name']);
+        foreach([$missing,$wrong] as $p) ProductMaterialVersion::create(['material_code'=>'CODE-'.$p->id,'code_key'=>'CODE-'.$p->id,'material_name'=>'Raw exact name','product_id'=>$p->id,'binding_source'=>'manual_verified','factory_stock_approved'=>false]);
+        $this->withoutVite()->actingAs($this->actor(['products.view']));
+        $this->get('/products/skus?per_page=20&name_status=missing')->assertOk()->assertInertia(fn($page)=>$page
+            ->where('products.total',1)->where('products.data.0.sku','ZZ-MISSING')->where('products.data.0.material_name',null)
+            ->where('products.data.0.source_material_name','Raw exact name'));
+        $this->get('/products/skus?name_status=mismatch')->assertOk()->assertInertia(fn($page)=>$page
+            ->where('products.total',1)->where('products.data.0.sku','ZZ-WRONG'));
+        $this->get('/products/skus?'.http_build_query(['column_filters'=>['material_name'=>'为空','source_material_name'=>'Raw'],'per_page'=>20]))->assertOk()
+            ->assertInertia(fn($page)=>$page->where('products.total',1)->where('products.data.0.sku','ZZ-MISSING'));
+        $this->get('/products/skus?'.http_build_query(['column_filters'=>['material_name'=>'非空','source_material_name'=>'Raw'],'sort'=>'material_name','direction'=>'desc']))->assertOk()
+            ->assertInertia(fn($page)=>$page->where('products.total',1)->where('products.data.0.sku','ZZ-WRONG'));
+        $this->assertDatabaseHas('products',['id'=>$missing->id,'material_full_name'=>null]);
+        $this->assertDatabaseHas('products',['id'=>$wrong->id,'material_full_name'=>'Wrong name']);
+    }
+
+    public function test_sku_matrix_export_contains_master_and_raw_names_and_literal_skus(): void
     {
         $p=Product::create(['sku'=>'EXPORT-001','name'=>'Website title','source_type'=>'manual','product_type'=>'simple','is_active'=>true]);
         ProductMaterialVersion::create(['material_code'=>'001CODE','code_key'=>'001CODE','material_name'=>'=literal inventory name',
             'product_id'=>$p->id,'binding_source'=>'manual_verified','factory_stock_approved'=>false]);
         $this->actingAs($this->actor(['inventory.view']))->get('/products/skus/export')->assertForbidden();
-        $response=$this->actingAs($this->actor(['products.view']))->get('/products/skus/export?search=001CODE')->assertOk();
+        $response=$this->actingAs($this->actor(['products.view']))->get('/products/skus/export?search=001CODE&name_status=missing')->assertOk();
         $path=tempnam(sys_get_temp_dir(),'sku-matrix-');
         try {
             file_put_contents($path,$response->streamedContent());
             $book=(new \PhpOffice\PhpSpreadsheet\Reader\Xlsx())->load($path);
             $matrix=$book->getSheetByName('SKU映射中心');
-            self::assertSame(['产品图片','ERP SKU','库存表代码','库存表名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量'],$matrix->rangeToArray('A1:L1')[0]);
+            self::assertSame(['产品图片','ERP SKU','库存表代码','库存表名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量','原表物料名称','名称核对'],$matrix->rangeToArray('A1:N1')[0]);
             self::assertSame('EXPORT-001',$matrix->getCell('B2')->getValue());
             self::assertSame('001CODE',$matrix->getCell('C2')->getValue());
-            self::assertSame('=literal inventory name',$matrix->getCell('D2')->getValue());
-            self::assertSame('s',$matrix->getCell('D2')->getDataType());
+            self::assertSame('=literal inventory name',$matrix->getCell('M2')->getValue());
+            self::assertSame('s',$matrix->getCell('M2')->getDataType());
+            self::assertSame('缺少名称',$matrix->getCell('N2')->getValue());
             self::assertNotNull($book->getSheetByName('批量维护'));
             $book->disconnectWorksheets();
         } finally {@unlink($path);}

@@ -11,23 +11,38 @@ import { publishGlobalFeedback } from '../../lib/globalFeedback'
 
 type Material = {id:number;material_code:string;material_name:string;factory_stock_approved?:boolean;factory_physical_qty?:number|null}
 type Mapping = {warehouse_id:number|null;sku:string|null;status:string}
-type ProductSku = {id:number;sku:string|null;is_active:boolean;material_name:string|null;image_url:string|null;material_versions:Material[];website_skus:string[];mappings:Record<string,Mapping>;alias_count:number}
+type ProductSku = {id:number;sku:string|null;is_active:boolean;material_name:string|null;source_material_name?:string;name_status?:string;multiple_names?:boolean;image_url:string|null;material_versions:Material[];website_skus:string[];mappings:Record<string,Mapping>;alias_count:number}
 type Paginated<T> = {data:T[];current_page:number;last_page:number;total:number;per_page:number;links:{url:string|null;label:string;active:boolean}[]}
-const props = defineProps<{products:Paginated<ProductSku>;filters:{search?:string;missing?:string;per_page?:number|string;sort?:string;direction?:string};unmappedMaterialCount:number;unmappedMaterials:Material[];productOptions:{id:number;sku:string}[];canOperate:boolean;canApproveStock:boolean}>()
+const props = defineProps<{products:Paginated<ProductSku>;filters:{search?:string;missing?:string;per_page?:number|string;sort?:string;direction?:string;name_status?:string;column_filters?:Record<string,string>};unmappedMaterialCount:number;unmappedMaterials:Material[];productOptions:{id:number;sku:string}[];canOperate:boolean;canApproveStock:boolean}>()
 const search = ref(props.filters.search ?? '')
 const missing=ref(props.filters.missing??'')
+const nameStatus=ref(props.filters.name_status??'')
+const columnFilters=ref<Record<string,string>>({...props.filters.column_filters})
+const filterColumns=['sku','material_code','material_name','source_material_name','name_status','website_sku','FACTORY','DE','CA','US-LA','US-NY','US-SM','alias_count']
+const statusLabels:Record<string,string>={missing:'缺少名称',mismatch:'名称不一致',unverified:'无原表记录',matched:'已匹配'}
 const batchFile=ref<File|null>(null)
 const batchOpen=ref(false)
-const exportUrl=()=>'/products/skus/export?'+new URLSearchParams({search:search.value,missing:missing.value,sort:props.filters.sort??'sku',direction:props.filters.direction??'asc'}).toString()
+const exportUrl=()=>{
+  const query=new URLSearchParams({search:search.value,missing:missing.value,name_status:nameStatus.value,sort:props.filters.sort??'sku',direction:props.filters.direction??'asc'})
+  Object.entries(columnFilters.value).forEach(([key,value])=>query.set('column_filters['+key+']',value))
+  return '/products/skus/export?'+query.toString()
+}
 const warehouses = [{key:'FACTORY',label:'中国工厂'},{key:'DE',label:'德国仓'},{key:'CA',label:'加拿大仓'},{key:'US-LA',label:'美西 MorePlus'},{key:'US-NY',label:'美东'},{key:'US-SM',label:'美世迈仓'}]
 const go=(extra:Record<string,string|number>={})=>router.get('/products/skus',{
-  search:search.value,missing:missing.value,per_page:props.products.per_page??50,sort:props.filters.sort??'sku',direction:props.filters.direction??'asc',...extra,
+  search:search.value,missing:missing.value,name_status:nameStatus.value,column_filters:columnFilters.value,per_page:props.products.per_page??50,sort:props.filters.sort??'sku',direction:props.filters.direction??'asc',...extra,
 },{preserveState:true,replace:true,preserveScroll:true})
 const applySearch=()=>go({page:1})
 const gridSearch=(value:string)=>{search.value=value;applySearch()}
 const gridSort=(sort:{colId:string;direction:'asc'|'desc'|null})=>go({sort:sort.direction?sort.colId:'sku',direction:sort.direction??'asc',page:1})
 const gridPager=computed(()=>({current_page:props.products.current_page,last_page:props.products.last_page,total:props.products.total,per_page:props.products.per_page??50}))
-const gridSortState=computed(()=>({colId:props.filters.sort==='alias_count'?'alias_count':'sku',direction:props.filters.direction==='desc'?'desc' as const:'asc' as const}))
+const gridColumnSearch=({colId,value}:{colId:string;value:string})=>{
+  if(!filterColumns.includes(colId))return
+  const next={...columnFilters.value}
+  if(value)next[colId]=value;else delete next[colId]
+  columnFilters.value=next;go({page:1})
+}
+const clearFilters=()=>{columnFilters.value={};nameStatus.value='';missing.value='';search.value='';go({page:1})}
+const gridSortState=computed(()=>({colId:filterColumns.includes(props.filters.sort??'')?props.filters.sort!:'sku',direction:props.filters.direction==='desc'?'desc' as const:'asc' as const}))
 const activeView=ref<'matrix'|'unmapped'>('matrix')
 const materialDetail=ref<ProductSku|null>(null)
 const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;same_physical_product_confirmed:boolean}|null>(null)
@@ -91,7 +106,9 @@ function saveWarehouse() {
 type GridRow=Record<string,unknown>
 const matrixRows=computed<GridRow[]>(()=>props.products.data.map(p=>({
   ...p, product:p, material_code:p.material_versions.map(m=>m.material_code).join(' / ')||'未登记',
-  material_name:p.material_versions.map(m=>m.material_name).join(' / ')||p.material_name||'未登记',
+  material_name:p.material_name||'未登记',
+  source_material_name:p.source_material_name??p.material_versions.map(m=>m.material_name).join(' / '),
+  name_status:statusLabels[p.name_status??(p.material_name?'unverified':'missing')],
   website_sku:p.website_skus.join(' / ')||'待同步',
   ...Object.fromEntries(warehouses.map(w=>[w.key,p.mappings[w.key]?.sku??'待核实'])),
 })))
@@ -104,13 +121,16 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'image',activate:(r:GridRow)=>{imagePreview.value=(r.product as ProductSku).image_url}}},
   {colId:'sku',field:'sku',headerName:'ERP SKU',width:148,sortable:true,filter:false,
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/products/'+r.id,labelFor:(r:GridRow)=>String(r.sku??'—')+(r.is_active?'':'（停用）')}},
-  {colId:'material_code',field:'material_code',headerName:'库存表代码',width:196,sortable:false,filter:false,tooltipField:'material_code',
+  {colId:'material_code',field:'material_code',headerName:'库存表代码',width:196,sortable:true,filter:false,tooltipField:'material_code',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku),
       canAdd:(r:GridRow)=>props.canOperate&&!!r.is_active,add:(r:GridRow)=>editMaterial(Number(r.id))}},
-  {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:false,filter:false,tooltipField:'material_name',
+  {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:true,filter:false,tooltipField:'material_name',
+    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/products/'+r.id,labelFor:(r:GridRow)=>String(r.material_name??'未登记')}},
+  {colId:'name_status',field:'name_status',headerName:'名称核对',width:135,sortable:true,filter:false},
+  {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,hide:true,tooltipField:'source_material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku)}},
-  {colId:'website_sku',field:'website_sku',headerName:'网站 SKU',width:160,sortable:false,filter:false,tooltipField:'website_sku'},
-  ...warehouses.map(w=>({colId:w.key,field:w.key,headerName:w.label,width:145,sortable:false,filter:false,tooltipField:w.key,
+  {colId:'website_sku',field:'website_sku',headerName:'网站 SKU',width:160,sortable:true,filter:false,tooltipField:'website_sku'},
+  ...warehouses.map(w=>({colId:w.key,field:w.key,headerName:w.label,width:145,sortable:true,filter:false,tooltipField:w.key,
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',
       label:(r:GridRow)=>{const p=r.product as ProductSku;const m=p.mappings[w.key];return (m?.sku??'待核实')+(m?.status==='factory_default'?'（默认）':'')},
       canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active&&!!(r.product as ProductSku).mappings[w.key]?.warehouse_id,
@@ -147,22 +167,27 @@ const unboundColumns:ColDef<GridRow>[]=[
       </div>
       <GlobalGrid v-if="activeView==='matrix'" namespace="grid.products.sku-matrix.v1" title="SKU 映射"
         :rows="matrixRows" :columns="matrixColumns" :required-column-ids="['sku']"
-        :page="gridPager" :sort="gridSortState" :search="filters.search??''" :default-pinned-right="0"
+        :page="gridPager" :sort="gridSortState" :filter-columns="filterColumns" :filter-values="columnFilters" :search="filters.search??''" :default-pinned-right="0"
         search-placeholder="搜索 SKU、库存代码、名称" cell-text-selection
         @search-change="gridSearch" @page-change="page=>go({page})"
-        @page-size-change="size=>go({per_page:size==='all'?100:size,page:1})" @sort-change="gridSort">
+        @page-size-change="size=>go({per_page:size==='all'?100:size,page:1})" @sort-change="gridSort" @column-search-change="gridColumnSearch">
         <template #actions>
           <select v-model="missing" class="erp-select" aria-label="映射筛选" @change="applySearch">
             <option value="">全部映射</option><option value="material">缺少库存代码</option>
             <option v-for="w in warehouses" :key="w.key" :value="w.key">{{w.label}}未核实</option>
           </select>
+          <select v-model="nameStatus" class="erp-select" aria-label="名称核对筛选" @change="applySearch">
+            <option value="">全部名称</option><option value="issues">名称待核对</option><option value="missing">缺少库存表名称</option>
+            <option value="mismatch">名称与原表不一致</option><option value="multiple">多个原表名称</option><option value="unverified">无原表记录</option><option value="matched">已匹配原表</option>
+          </select>
+          <button v-if="nameStatus||missing||search||Object.keys(columnFilters).length" type="button" class="mvp-button mvp-button-secondary" @click="clearFilters">清空筛选</button>
         </template>
       </GlobalGrid>
       <GlobalGrid v-else namespace="grid.products.sku-unbound.v1" title="待绑定工厂物料（当前搜索前 50 条）"
         :rows="unboundRows" :columns="unboundColumns" :required-column-ids="['material_code']" :show-search="false" cell-text-selection>
         <template #actions><form class="flex gap-2" @submit.prevent="applySearch"><input v-model="search" type="search" placeholder="搜索库存代码、名称" class="mvp-search-input"/><button class="mvp-button">搜索</button></form></template>
       </GlobalGrid>
-      <p class="text-xs text-gray-500 mt-3">工厂物理库存不等于可发货库存；网站 SKU 只显示实际同步证据。一个商品可关联多个物料版本。</p>
+      <p class="text-xs text-gray-500 mt-3">列筛选可输入「为空」或「非空」；库存表名称为实际业务使用的主数据，原表物料名称可通过列设置查看。工厂物理库存不等于可发货库存；网站 SKU 只显示实际同步证据。一个商品可关联多个物料版本。</p>
     </section>
     <div v-if="materialDetail" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="materialDetail=null">
       <div class="bg-white rounded-lg p-5 w-full max-w-xl max-h-[80vh] overflow-y-auto space-y-3 text-gray-900">
