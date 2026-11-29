@@ -432,6 +432,10 @@ final class OrderMasterTest extends TestCase
         $wrongTask=$db::table('product_parameter_tasks')->insertGetId(['product_id'=>$other->id]);
         $submission=$db::table('product_parameter_submissions')->insertGetId(['product_id'=>$p->id,'task_id'=>$task,'created_by'=>$reader->id,'status'=>'approved','measurements'=>'{"net_weight_kg":0.75,"not_allowed":"secret"}','accessories'=>'[{"name":"Cable","quantity":2,"unit":"pcs"}]']);
         $wrong=$db::table('product_parameter_submissions')->insertGetId(['product_id'=>$p->id,'task_id'=>$wrongTask,'created_by'=>$reader->id,'status'=>'approved','measurements'=>'{"net_weight_kg":999}']);
+        $standalone=$db::table('product_parameter_submissions')->insertGetId(['product_id'=>$p->id,'task_id'=>null,'created_by'=>$actor->id,'status'=>'approved','measurements'=>'{"net_weight_kg":1.25}','accessories'=>'[{"name":"Standalone cable","quantity":1,"unit":"pcs"}]']);
+        $db::table('product_parameter_accessories')->insert(['product_id'=>$p->id,'approved_submission_id'=>$standalone,'name'=>'Standalone cable','quantity'=>1,'unit'=>'pcs']);
+        $db::table('product_parameter_media')->insert(['submission_id'=>$standalone,'disk'=>'local','path'=>'private/standalone.png','original_name'=>'standalone.png','mime_type'=>'image/png','size_bytes'=>12]);
+
         $db::table('product_parameter_accessories')->insert(['product_id'=>$p->id,'approved_submission_id'=>$submission,'name'=>'Cable','quantity'=>2,'unit'=>'pcs']);
         $db::table('product_parameter_accessories')->insert(['product_id'=>$p->id,'approved_submission_id'=>$wrong,'name'=>'WRONG','quantity'=>99,'unit'=>'pcs']);
         $db::table('product_parameter_media')->insert(['submission_id'=>$submission,'disk'=>'local','path'=>'private/fixture.png','original_name'=>'fixture.png','mime_type'=>'image/png','size_bytes'=>123]);
@@ -442,10 +446,10 @@ final class OrderMasterTest extends TestCase
         $projection=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
         $row=$projection['values'][$order->id];
         $this->assertSame(['net_weight_kg'],array_column($row[$fields[0]],'value'));
-        $this->assertEquals([0.75],array_column($row[$fields[1]],'value'));
-        $this->assertSame(['Cable'],array_column($row[$fields[2]],'value'));
-        $this->assertSame(['Cable'],array_column($row[$fields[3]],'value'));
-        $this->assertSame(['fixture.png'],array_column($row[$fields[4]],'value'));
+        $this->assertEquals([0.75,1.25],array_column($row[$fields[1]],'value'));
+        $this->assertSame(['Cable','Standalone cable'],array_column($row[$fields[2]],'value'));
+        $this->assertSame(['Standalone cable','Cable'],array_column($row[$fields[3]],'value'));
+        $this->assertSame(['standalone.png','fixture.png'],array_column($row[$fields[4]],'value'));
         $this->assertStringNotContainsString('private/fixture.png',json_encode($projection));
         $this->assertStringNotContainsString('not_allowed',json_encode($projection));
         $request->setUserResolver(fn()=>$reader);
@@ -456,6 +460,43 @@ final class OrderMasterTest extends TestCase
         $request->setUserResolver(fn()=>$operateOnly);
         $this->assertSame([],$registry->forPage($request,collect([$order]),'grid.orders.master.v1')['selected']);
 
+    }
+
+    public function test_registry_product_snapshot_and_media_follow_configured_connection_and_role(): void
+    {
+        config(['order_field_registry.pilot'=>true,'services.woocommerce.connection_key'=>'synthetic-local']);
+        $actor=$this->userWith(['orders.view','products.view']);
+        $reader=$this->userWith(['orders.view']);
+        $order=$this->makeOrder($actor,'provider-snapshot-scope');
+        $p=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W7J','name'=>'Synthetic']);
+        $other=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W7J-OTHER','name'=>'Other']);
+        $order->items()->create(['product_id'=>$p->id,'sku'=>$p->sku,'product_summary'=>'Synthetic','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+        $db=\Illuminate\Support\Facades\DB::class;
+        $db::table('product_provider_snapshots')->insert([
+            ['product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'synthetic-local','remote_product_id'=>'100','provider_sku'=>'EXACT','category_names'=>'["Exact category"]','payload_hash'=>str_repeat('a',64)],
+            ['product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'other-connection','remote_product_id'=>'100','provider_sku'=>'WRONG-CONNECTION','category_names'=>'["Wrong"]','payload_hash'=>str_repeat('b',64)],
+            ['product_id'=>$other->id,'provider'=>'woocommerce','connection_key'=>'synthetic-local','remote_product_id'=>'101','provider_sku'=>'WRONG-PRODUCT','category_names'=>'["Wrong"]','payload_hash'=>str_repeat('c',64)],
+        ]);
+        $media=['provider_media_key'=>'m1','source_url'=>'https://example.invalid/private','storage_path'=>'private/fixture.png','mime_type'=>'image/png','size_bytes'=>50,'sha256'=>str_repeat('d',64)];
+        $db::table('product_media')->insert([
+            [...$media,'product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'synthetic-local','alt_text'=>'Exact image'],
+            [...$media,'product_id'=>$p->id,'provider'=>'erp_manual','connection_key'=>'local','alt_text'=>'Local image'],
+            [...$media,'product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'other-connection','alt_text'=>'Wrong connection'],
+            [...$media,'product_id'=>$other->id,'provider'=>'woocommerce','connection_key'=>'synthetic-local','alt_text'=>'Wrong product'],
+        ]);
+        $fields=['of__product_provider_snapshots__provider_sku','of__structured__product_provider_snapshots_category_names','of__product_media__alt_text'];
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>implode(',',$fields)]);
+        $request->setUserResolver(fn()=>$actor);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $projection=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $row=$projection['values'][$order->id];
+        $this->assertSame(['EXACT'],array_column($row[$fields[0]],'value'));
+        $this->assertSame(['Exact category'],array_column($row[$fields[1]],'value'));
+        $this->assertSame(['Exact image','Local image'],array_column($row[$fields[2]],'value'));
+        $this->assertNotContains('of__product_media__storage_path',array_column($projection['catalog'],'id'));
+        $this->assertNotContains('of__product_provider_snapshots__payload_hash',array_column($projection['catalog'],'id'));
+        $request->setUserResolver(fn()=>$reader);
+        $this->assertSame([],$registry->forPage($request,collect([$order]),'grid.orders.master.v1')['selected']);
     }
 
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
@@ -572,7 +613,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1406,$meta['catalog']);
+        $this->assertCount(1435,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -586,7 +627,7 @@ final class OrderMasterTest extends TestCase
         $this->assertSame($expected,$layoutReadback);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1406,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1435,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -597,9 +638,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1406,$result['selected']);
+        $this->assertCount(1435,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1406,$row);
+        $this->assertCount(1435,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame('Note B',$row['of__derived__latest_order_note']);

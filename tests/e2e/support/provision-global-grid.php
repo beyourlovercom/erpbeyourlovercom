@@ -576,3 +576,19 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8H')) {
         ]);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8I')) {
+    DB::transaction(function () use ($owner,$product): void {
+        $other=User::query()->where('email','like','kol-other-%@byl-e2e.invalid')->firstOrFail();
+        $otherProduct=Product::create(['sku'=>'R53-W8I-OTHER','name'=>'Other assigned product','source_type'=>'manual','is_active'=>true]);
+        DB::table('product_parameter_tasks')->insert([
+            ['product_id'=>$product->id,'assigned_user_id'=>$owner->id,'enabled'=>true,'is_required'=>true,'required_fields'=>'["net_weight_kg"]'],
+            ['product_id'=>$otherProduct->id,'assigned_user_id'=>$other->id,'enabled'=>true,'is_required'=>true,'required_fields'=>'["net_weight_kg"]'],
+        ]);
+        $order=Order::create(['internal_order_number'=>'R53-W8I-CONFIRMED','erp_order_id'=>'R53-W8I-CONFIRMED','source_type'=>OrderSourceType::Manual,'order_kind'=>OrderKind::Customer,'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::PendingShipment,'owner_id'=>$owner->id,'currency'=>'USD']);
+        $order->address()->create(['recipient_name'=>'Synthetic Finance','country'=>'US']);
+        $order->items()->create(['product_id'=>$product->id,'sku'=>'R53-W8I-ITEM','product_summary'=>'Synthetic Finance Product','quantity'=>1,'unit_price'=>100,'line_revenue'=>100]);
+        $costs=array_fill_keys(['product_cost','warehouse_cost','first_mile_cost','overseas_handling_cost','last_mile_cost','kol_commission','payment_fee','customs_tax','refund_replacement_loss','other_variable_cost'],'1.00');
+        app(\App\Modules\Finance\Application\OrderAnalysisService::class)->save($order,['amount_paid'=>'100.00','refund_amount'=>'0.00','currency'=>'USD',...$costs],$owner);
+    });
+}

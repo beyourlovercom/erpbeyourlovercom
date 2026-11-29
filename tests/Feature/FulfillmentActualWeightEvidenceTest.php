@@ -20,6 +20,9 @@ final class FulfillmentActualWeightEvidenceTest extends TestCase
             'source_type' => 'manual',
             'sku' => 'SCAN-WEIGHT-001',
             'name' => 'Scan Weight Product',
+            // Explicit zero packaging cost is a valid confirmed standard, unlike missing cost.
+            'standard_packaging_cost' => 0,
+            'cost_currency' => 'CNY',
             'is_active' => true,
         ]);
         $evidence = ProductWeightEvidence::create([
@@ -63,6 +66,9 @@ final class FulfillmentActualWeightEvidenceTest extends TestCase
             'sku' => 'UNBACKED-WEIGHT-001',
             'name' => 'Unbacked Weight Product',
             'shipping_weight_kg' => 0.5000,
+            // Explicit zero packaging cost is a valid confirmed standard, unlike missing cost.
+            'standard_packaging_cost' => 0,
+            'cost_currency' => 'CNY',
             'is_active' => true,
         ]);
 
@@ -78,5 +84,13 @@ final class FulfillmentActualWeightEvidenceTest extends TestCase
 
         $this->assertSame('missing_evidence', $result['status']);
         $this->assertSame('missing_shipping_reference_weight', $result['reason_code']);
+
+        $product->forceFill(['standard_packaging_cost'=>null])->save();
+        $missingCost=app(FulfillmentPlanCostEstimator::class)->estimate('DE', [[
+            'source_type'=>'factory', 'source_code'=>'FACTORY', 'carrier'=>'4PX',
+            'items'=>[['product_id'=>$product->id,'quantity'=>1]],
+        ]]);
+        $this->assertSame('missing_evidence',$missingCost['status']);
+        $this->assertSame('missing_packaging_cost',$missingCost['reason_code']);
     }
 }

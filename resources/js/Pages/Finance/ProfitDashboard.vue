@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, reactive } from 'vue'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
+import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type MetricRow = { label: string; confirmed_order_count: number; revenue_usd: string; cost_usd: string; profit_usd: string; margin: number | null; drilldown_url: string }
 type TrendRow = { date: string; revenue_usd: string; cost_usd: string; profit_usd: string }
 type TableKey = 'country' | 'product' | 'source'
 const props = defineProps<{
+    orderRegistryPilotEnabled?:boolean
     filters: Record<string, string>
     kpis: { confirmed_revenue: string; confirmed_cost: string; confirmed_profit: string; margin: number | null; confirmed_loss_orders: number; profit_completeness_percent: number }
     data_health: { eligible_operational_orders: number; confirmed_profit_orders: number; incomplete_orders: number; fx_pending_orders: number }
@@ -38,6 +42,15 @@ const pathFor = (field: keyof Pick<TrendRow, 'revenue_usd' | 'cost_usd' | 'profi
     .join(' ')
 const zeroY = computed(() => y(0))
 const singleTrend = computed(() => props.trend.length === 1 ? props.trend[0] : null)
+const col=(colId:string,headerName:string,width:number,read:(r:MetricRow)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as MetricRow):null,...extra})
+const metricColumns=[
+ col('label','维度',210,r=>r.label),
+ col('confirmed_order_count','确认订单',105,r=>r.confirmed_order_count),
+ col('revenue_usd','确认收入 (USD)',150,r=>Number(r.revenue_usd),{valueFormatter:p=>money(String(p.value))}),
+ col('cost_usd','确认成本 (USD)',150,r=>Number(r.cost_usd),{valueFormatter:p=>money(String(p.value))}),
+ col('profit_usd','确认利润 (USD)',150,r=>Number(r.profit_usd),{valueFormatter:p=>money(String(p.value))}),
+ col('margin','Margin',115,r=>r.margin,{valueFormatter:p=>percent(p.value??null)}),
+]
 </script>
 
 <template>
@@ -96,10 +109,13 @@ const singleTrend = computed(() => props.trend.length === 1 ? props.trend[0] : n
                 </aside>
             </div>
 
-            <div class="aggregation-grid">
+            <div class="aggregation-grid" :class="{'shared-aggregation':orderRegistryPilotEnabled}">
                 <div v-for="entry in tableDefinitions" :key="entry.key" class="mvp-card aggregation-card">
                     <h3>{{ entry.label }}</h3>
-                    <div class="table-wrap"><table><thead><tr><th>维度</th><th>订单</th><th>收入</th><th>成本</th><th>利润</th><th>Margin</th></tr></thead><tbody>
+                    <GlobalGridTemplates v-if="orderRegistryPilotEnabled" :namespace="'grid.finance.profit.'+entry.key+'.v2'" :title="entry.label" :columns="metricColumns" :rows="tables[entry.key]" :required-column-ids="[]" row-identity-key="drilldown_url" :show-search="false" :default-pinned-right="0" cell-text-selection>
+                        <template #cell-label="{row}"><Link :href="String(row.drilldown_url)">{{row.label}}</Link></template>
+                    </GlobalGridTemplates>
+                    <div v-else class="table-wrap"><table><thead><tr><th>维度</th><th>订单</th><th>收入</th><th>成本</th><th>利润</th><th>Margin</th></tr></thead><tbody>
                         <tr v-for="row in tables[entry.key]" :key="row.label"><td><Link :href="row.drilldown_url">{{ row.label }}</Link></td><td>{{ row.confirmed_order_count }}</td><td>{{ money(row.revenue_usd) }}</td><td>{{ money(row.cost_usd) }}</td><td>{{ money(row.profit_usd) }}</td><td>{{ percent(row.margin) }}</td></tr>
                         <tr v-if="!tables[entry.key].length"><td colspan="6" class="empty-cell">暂无确认金额</td></tr>
                     </tbody></table></div>
@@ -144,7 +160,7 @@ const singleTrend = computed(() => props.trend.length === 1 ? props.trend[0] : n
 .health-card dl { display: grid; gap: 3px; margin: 0; }.health-card dl div { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding: 10px 0; }.health-card dt { color: #64748b; font-size: 13px; }.health-card dd { margin: 0; color: #0f172a; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .health-card dl .health-warning { margin: 2px -8px 0; padding: 10px 8px; border: 1px solid #fed7aa; border-radius: 8px; background: #fff7ed; }.health-card dl .health-warning dt, .health-card dl .health-warning dd { color: #c2410c; }
 .health-card > p { margin: 14px 0 0; color: #64748b; font-size: 12px; line-height: 1.6; }
-.aggregation-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }.table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { border-bottom: 1px solid #e2e8f0; padding: 9px 8px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; } th:first-child, td:first-child { text-align: left; } th { color: #64748b; font-weight: 600; } td { color: #334155; } td a { color: #0369a1; text-decoration: underline; text-underline-offset: 2px; }.empty-cell, .empty-state { color: #94a3b8; text-align: center !important; }.allocation-note { color: #64748b; font-size: 12px; margin-top: 16px; }
+.aggregation-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }.aggregation-grid.shared-aggregation { grid-template-columns: 1fr; } .table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { border-bottom: 1px solid #e2e8f0; padding: 9px 8px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; } th:first-child, td:first-child { text-align: left; } th { color: #64748b; font-weight: 600; } td { color: #334155; } td a { color: #0369a1; text-decoration: underline; text-underline-offset: 2px; }.empty-cell, .empty-state { color: #94a3b8; text-align: center !important; }.allocation-note { color: #64748b; font-size: 12px; margin-top: 16px; }
 @media (max-width: 1440px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 1280px) { .dashboard-filters { grid-template-columns: repeat(3, minmax(150px, 1fr)); }.aggregation-grid { grid-template-columns: 1fr; } }
 @media (max-width: 900px) { .dashboard-filters, .trend-health-grid, .kpi-grid { grid-template-columns: 1fr; }.filter-actions { justify-content: flex-start; }.chart-shell { overflow-x: auto; }.single-day-metrics { grid-template-columns: 1fr; } }

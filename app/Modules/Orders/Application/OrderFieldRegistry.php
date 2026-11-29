@@ -1430,6 +1430,35 @@ final class OrderFieldRegistry
             ['id'=>'of__structured__product_parameter_submissions_accessories_unit','label'=>'商品工厂填报历史 · 配件单位','group'=>'商品工厂参数填报历史','relation'=>'','attribute'=>'accessories','permission'=>'products.operate','extra_permission'=>'products.view','resolver'=>'evidence_structured','table'=>'product_parameter_submissions','scope'=>'linked_parameter_submission','path'=>'[].unit'],
             ['id'=>'of__structured__product_parameter_submissions_accessories_notes','label'=>'商品工厂填报历史 · 配件备注','group'=>'商品工厂参数填报历史','relation'=>'','attribute'=>'accessories','permission'=>'products.operate','extra_permission'=>'products.view','resolver'=>'evidence_structured','table'=>'product_parameter_submissions','scope'=>'linked_parameter_submission','path'=>'[].notes'],
             ['id'=>'of__structured__product_parameter_tasks_required_fields','label'=>'商品工厂参数任务 · 必填字段','group'=>'商品当前工厂参数任务','relation'=>'','attribute'=>'required_fields','permission'=>'products.operate','extra_permission'=>'products.view','resolver'=>'evidence_structured','table'=>'product_parameter_tasks','scope'=>'linked_parameter_task','path'=>'[]'],
+            ['id'=>'of__product_provider_snapshots__id','label'=>'当前官网商品快照 · 记录ID','group'=>'当前官网商品快照','relation'=>'','attribute'=>'id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__product_id','label'=>'当前官网商品快照 · 商品ID','group'=>'当前官网商品快照','relation'=>'','attribute'=>'product_id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__provider','label'=>'当前官网商品快照 · 平台','group'=>'当前官网商品快照','relation'=>'','attribute'=>'provider','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__connection_key','label'=>'当前官网商品快照 · 连接标识','group'=>'当前官网商品快照','relation'=>'','attribute'=>'connection_key','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__remote_product_id','label'=>'当前官网商品快照 · 远端商品ID','group'=>'当前官网商品快照','relation'=>'','attribute'=>'remote_product_id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__provider_sku','label'=>'当前官网商品快照 · 官网SKU','group'=>'当前官网商品快照','relation'=>'','attribute'=>'provider_sku','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__provider_status','label'=>'当前官网商品快照 · 官网状态','group'=>'当前官网商品快照','relation'=>'','attribute'=>'provider_status','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__description_text','label'=>'当前官网商品快照 · 描述','group'=>'当前官网商品快照','relation'=>'','attribute'=>'description_text','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__short_description_text','label'=>'当前官网商品快照 · 短描述','group'=>'当前官网商品快照','relation'=>'','attribute'=>'short_description_text','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__variation_count','label'=>'当前官网商品快照 · 变体数量','group'=>'当前官网商品快照','relation'=>'','attribute'=>'variation_count','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__provider_created_at','label'=>'当前官网商品快照 · 平台创建时间','group'=>'当前官网商品快照','relation'=>'','attribute'=>'provider_created_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__provider_modified_at','label'=>'当前官网商品快照 · 平台更新时间','group'=>'当前官网商品快照','relation'=>'','attribute'=>'provider_modified_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__last_synced_at','label'=>'当前官网商品快照 · 同步时间','group'=>'当前官网商品快照','relation'=>'','attribute'=>'last_synced_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__created_at','label'=>'当前官网商品快照 · 创建时间','group'=>'当前官网商品快照','relation'=>'','attribute'=>'created_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_provider_snapshots__updated_at','label'=>'当前官网商品快照 · 更新时间','group'=>'当前官网商品快照','relation'=>'','attribute'=>'updated_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_provider_snapshots','scope'=>'linked_woo_product'],
+            ['id'=>'of__product_media__id','label'=>'当前商品媒体元数据 · 媒体ID','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__product_id','label'=>'当前商品媒体元数据 · 商品ID','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'product_id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__provider','label'=>'当前商品媒体元数据 · 来源','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'provider','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__connection_key','label'=>'当前商品媒体元数据 · 连接标识','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'connection_key','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__remote_media_id','label'=>'当前商品媒体元数据 · 远端媒体ID','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'remote_media_id','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__mime_type','label'=>'当前商品媒体元数据 · 媒体类型','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'mime_type','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__size_bytes','label'=>'当前商品媒体元数据 · 文件大小（字节）','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'size_bytes','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__alt_text','label'=>'当前商品媒体元数据 · 替代文本','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'alt_text','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__position','label'=>'当前商品媒体元数据 · 排序','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'position','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__is_primary','label'=>'当前商品媒体元数据 · 主图','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'is_primary','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__last_synced_at','label'=>'当前商品媒体元数据 · 同步时间','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'last_synced_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__created_at','label'=>'当前商品媒体元数据 · 创建时间','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'created_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__product_media__updated_at','label'=>'当前商品媒体元数据 · 更新时间','group'=>'当前商品媒体元数据','relation'=>'','attribute'=>'updated_at','permission'=>'products.view','resolver'=>'evidence','table'=>'product_media','scope'=>'linked_visible_product_media'],
+            ['id'=>'of__structured__product_provider_snapshots_category_names','label'=>'当前官网商品快照 · 分类名称','group'=>'当前官网商品快照','relation'=>'','attribute'=>'category_names','permission'=>'products.view','resolver'=>'evidence_structured','table'=>'product_provider_snapshots','scope'=>'linked_woo_product','path'=>'[]'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_sku','label'=>'补发商品SKU','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].sku'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_quantity','label'=>'补发商品数量','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].quantity'],
         ];
@@ -1639,23 +1668,38 @@ final class OrderFieldRegistry
         foreach ($byTable as $table => $definitions) {
             $scope = $definitions->first()['scope'];
             $query = \Illuminate\Support\Facades\DB::table($table.' as t');
+            if (in_array($scope,['linked_woo_product','linked_visible_product_media'],true)) {
+                // Match ProductController::show connection scope, never a name/SKU fallback.
+                $connection=(string)config('services.woocommerce.connection_key','beyourlover.com');
+                $query->join('order_items as i','i.product_id','=','t.product_id');
+                if ($table==='product_provider_snapshots') {
+                    $query->where('t.provider','woocommerce')->where('t.connection_key',$connection);
+                } elseif ($table==='product_media') {
+                    $query->where(fn($q)=>$q->where(fn($local)=>$local->where('t.provider','erp_manual')->where('t.connection_key','local'))
+                        ->orWhere(fn($woo)=>$woo->where('t.provider','woocommerce')->where('t.connection_key',$connection)));
+                } else throw new \LogicException('Unregistered product media scope');
+                $columns=$definitions->pluck('attribute')->push('id')->unique()->map(fn($name)=>'t.'.$name)->all();
+                $records=$query->whereIn('i.order_id',$orderIds)->orderBy('t.id')->get([...$columns,'i.order_id as scope_order_id']);
+                $result[$table]=$records->unique(fn($r)=>$r->scope_order_id.':'.$r->id)->groupBy('scope_order_id')->all();
+                continue;
+            }
             if (in_array($scope,['linked_parameter_task','linked_parameter_submission','linked_parameter_accessory','linked_parameter_media'],true)) {
                 // Match the original product operator authority; use explicit product/task/submission lineage.
                 if ($table==='product_parameter_tasks') {
                     $query->join('order_items as i','i.product_id','=','t.product_id');
                 } elseif ($table==='product_parameter_submissions') {
-                    $query->join('product_parameter_tasks as task','task.id','=','t.task_id')
-                        ->whereColumn('task.product_id','t.product_id')
+                    $query->leftJoin('product_parameter_tasks as task','task.id','=','t.task_id')
+                        ->where(fn($q)=>$q->whereNull('t.task_id')->orWhereColumn('task.product_id','t.product_id'))
                         ->join('order_items as i','i.product_id','=','t.product_id');
                 } elseif ($table==='product_parameter_accessories') {
                     $query->join('product_parameter_submissions as sub','sub.id','=','t.approved_submission_id')
-                        ->join('product_parameter_tasks as task','task.id','=','sub.task_id')
-                        ->whereColumn('task.product_id','sub.product_id')->whereColumn('sub.product_id','t.product_id')
+                        ->leftJoin('product_parameter_tasks as task','task.id','=','sub.task_id')
+                        ->where(fn($q)=>$q->whereNull('sub.task_id')->orWhereColumn('task.product_id','sub.product_id'))->whereColumn('sub.product_id','t.product_id')
                         ->where('sub.status','approved')->join('order_items as i','i.product_id','=','t.product_id');
                 } elseif ($table==='product_parameter_media') {
                     $query->join('product_parameter_submissions as sub','sub.id','=','t.submission_id')
-                        ->join('product_parameter_tasks as task','task.id','=','sub.task_id')
-                        ->whereColumn('task.product_id','sub.product_id')
+                        ->leftJoin('product_parameter_tasks as task','task.id','=','sub.task_id')
+                        ->where(fn($q)=>$q->whereNull('sub.task_id')->orWhereColumn('task.product_id','sub.product_id'))
                         ->join('order_items as i','i.product_id','=','sub.product_id');
                 } else throw new \LogicException('Unregistered factory parameter evidence');
                 $columns=$definitions->pluck('attribute')->push('id')->unique()->map(fn($name)=>'t.'.$name)->all();

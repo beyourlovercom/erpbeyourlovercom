@@ -35,6 +35,6 @@ final class ProfitDashboardController
             })
             ->get();
 
-        return Inertia::render('Finance/ProfitDashboard', $this->dashboard->build($request, $orders));
+        return Inertia::render('Finance/ProfitDashboard', [...$this->dashboard->build($request, $orders), 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
     }
 }

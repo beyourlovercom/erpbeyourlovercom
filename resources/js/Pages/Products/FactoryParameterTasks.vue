@@ -1,16 +1,26 @@
 <script setup lang="ts">
 import { computed,ref } from 'vue'
 import { Head } from '@inertiajs/vue3'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
+import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type Task = {product_id:number;sku:string|null;name:string|null;status:'已填'|'必填'|'待填';latest_status:string|null;required:boolean}
-const props=defineProps<{tasks:Task[]}>()
+const props=defineProps<{tasks:Task[];orderRegistryPilotEnabled?:boolean}>()
 const filter=ref('全部')
 const search=ref('')
 const categories=['全部','已填','待填','必填','其他']
 const count=(f:string)=>props.tasks.filter(x=>f==='全部'||x.status===f).length
 const rows=computed(()=>props.tasks.filter(t=>(filter.value==='全部'||t.status===filter.value)
  && (t.sku+' '+t.name).toLowerCase().includes(search.value.trim().toLowerCase())))
+const col=(colId:string,headerName:string,width:number,read:(r:Task)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as Task):null,...extra})
+const columns=[
+ col('name','产品名称',260,r=>r.name),col('sku','SKU',160,r=>r.sku),col('status','分类',110,r=>r.status),
+ col('latest_status','最新状态',135,r=>r.latest_status??'尚未填报'),
+ col('required','必填',100,r=>r.required?'是':'否',{initialHide:true}),col('product_id','商品ID',100,r=>r.product_id,{initialHide:true}),
+ col('actions','操作',145,()=>null,{sortable:false,filter:false,lockVisible:true}),
+]
 </script>
 <template>
  <Head title="我的产品参数填报任务"/>
@@ -22,7 +32,10 @@ const rows=computed(()=>props.tasks.filter(t=>(filter.value==='全部'||t.status
       :class="{on:filter===x}" @click="filter=x">{{x}} <span>{{count(x)}}</span></button></nav>
    <input v-model="search" type="search" placeholder="搜索 SKU / 产品名" aria-label="搜索指派产品"/>
   </div>
-  <div class="scroller" role="region" aria-label="我的填报任务清单" tabindex="0">
+  <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.products.factory-tasks.v2" title="我的填报任务" :columns="columns" :rows="rows" :required-column-ids="['actions']" row-identity-key="product_id" :show-search="false" :default-pinned-right="1" cell-text-selection>
+   <template #cell-actions="{row}"><a :href="'/products/factory-parameters/'+row.product_id">填写资料 →</a></template>
+  </GlobalGridTemplates>
+  <div v-else class="scroller" role="region" aria-label="我的填报任务清单" tabindex="0">
    <table><thead><tr><th>产品 / SKU</th><th>分类</th><th>最新状态</th><th>操作</th></tr></thead>
     <tbody><tr v-for="t in rows" :key="t.product_id">
      <td><strong>{{t.name}}</strong><span>{{t.sku}}</span></td>
