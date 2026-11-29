@@ -256,6 +256,60 @@ final class FactoryNativeImportTest extends TestCase
         $this->assertDatabaseHas('products',['id'=>$wrong->id,'material_full_name'=>'Wrong name']);
     }
 
+    public function test_manual_unique_version_blocks_rebinding_from_import_and_auto_match(): void
+    {
+        $p=Product::create(['sku'=>'SELECT123','name'=>'Product','source_type'=>'manual','is_active'=>true,'material_full_name'=>'Old display']);
+        $other=Product::create(['sku'=>'OTHER123','name'=>'Other','source_type'=>'manual','is_active'=>true]);
+        $factory=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $a=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'SEL-A','material_code'=>'SEL-A','material_name'=>'SELECT123 原表 A','factory_stock_approved'=>true,'factory_physical_qty'=>8]);
+        $b=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'SEL-B','material_code'=>'SEL-B','material_name'=>'SELECT123 原表 B','factory_stock_approved'=>true,'factory_physical_qty'=>12]);
+        $new=ProductMaterialVersion::create(['code_key'=>'SEL-C','material_code'=>'SEL-C','material_name'=>'SELECT123 新版本','factory_stock_approved'=>false]);
+        WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$p->id,'quantity_on_hand'=>20,'quantity_reserved'=>2,'factory_native_status'=>'verified']);
+        $url='/products/'.$p->id.'/material-version-selection';
+        $payload=['material_id'=>$a->id,'expected_ids'=>[$a->id,$b->id]];
+        $this->actingAs($this->actor(['products.view']))->putJson($url,$payload)->assertForbidden();
+        $this->actingAs($this->actor(['products.operate']))->putJson($url,$payload)->assertForbidden();
+        $actor=$this->actor(['products.operate','products.view','inventory.operate']);
+        $this->actingAs($actor)->putJson($url,['material_id'=>$new->id,'expected_ids'=>[$a->id,$b->id]])->assertUnprocessable();
+        $this->putJson($url,['material_id'=>$a->id,'expected_ids'=>[$a->id,$new->id]])->assertConflict();
+        $this->putJson($url,$payload)->assertOk()->assertJsonPath('removed',1)->assertJsonPath('factory_availability_held',true);
+        $this->assertDatabaseHas('products',['id'=>$p->id,'selected_material_code_key'=>'SEL-A','material_full_name'=>'SELECT123 原表 A']);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$b->id,'product_id'=>null,'binding_source'=>'manual_excluded','factory_stock_approved'=>false,'factory_physical_qty'=>12]);
+        $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>20,'quantity_reserved'=>2,'factory_native_status'=>'held']);
+        $this->putJson('/products/'.$p->id.'/material-info',['material_code'=>'SEL-B','material_name'=>'SELECT123 原表 B'])->assertConflict();
+        $this->putJson('/products/'.$p->id.'/material-info',['material_name'=>'Wrong name'])->assertUnprocessable();
+        $this->postJson('/products/skus/auto-match')->assertOk();
+        $this->assertDatabaseHas('product_material_versions',['id'=>$new->id,'product_id'=>null]);
+        \App\Modules\Products\Infrastructure\Models\ProductCostSource::create([
+            'product_id'=>$p->id,'source_key'=>'SEL-D','unit_cost'=>12,'currency'=>'CNY',
+            'status'=>'confirmed','source_type'=>'inventory_cost_book','source_reference'=>'fixture.xlsx',
+            'source_fingerprint'=>hash('sha256','select123-d'),'effective_from'=>now()->subDay()->toDateString(),
+        ]);
+        $path=$this->fixture([['SEL-A','SELECT123 最新原表 A',9,0],['SEL-B','SELECT123 最新原表 B',50,0],['SEL-C','SELECT123 新版本',90,0],['SEL-D','SELECT123 新原表',100,0]]);
+        try {
+            $this->nativePost(['file'=>$this->upload($path),'stock_count_at'=>now()->subDay()->toDateString()],['Accept'=>'application/json'])->assertOk()->assertJsonPath('applied_products',1);
+            $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'SELECT123 最新原表 A']);
+            $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>9,'quantity_reserved'=>2,'factory_native_status'=>'verified']);
+            $this->assertDatabaseHas('product_material_versions',['id'=>$b->id,'product_id'=>null,'binding_source'=>'manual_excluded','factory_physical_qty'=>50]);
+            $this->assertDatabaseHas('product_material_versions',['code_key'=>'SEL-D','product_id'=>null]);
+            $this->assertSame(1,$p->materialVersions()->count());
+            $this->assertDatabaseCount('factory_material_snapshot_rows',4);
+        } finally {unlink($path);}
+        $this->putJson('/products/'.$other->id.'/material-info',['material_code'=>'SEL-B','material_name'=>'SELECT123 最新原表 B'])->assertOk();
+        $this->assertDatabaseHas('product_material_versions',['id'=>$b->id,'product_id'=>$other->id,'factory_stock_approved'=>false]);
+    }
+
+    public function test_unique_version_without_stock_scope_change_needs_only_product_permission(): void
+    {
+        $p=Product::create(['sku'=>'CHOOSE123','name'=>'Product','source_type'=>'manual','is_active'=>true]);
+        $a=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'CHOOSE-A','material_code'=>'CHOOSE-A','material_name'=>'CHOOSE123 原表 A','factory_stock_approved'=>false]);
+        $b=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'CHOOSE-B','material_code'=>'CHOOSE-B','material_name'=>'CHOOSE123 原表 B','factory_stock_approved'=>false]);
+        $this->actingAs($this->actor(['products.operate']))->putJson('/products/'.$p->id.'/material-version-selection',['material_id'=>$b->id,'expected_ids'=>[$a->id,$b->id]])->assertOk()->assertJsonPath('factory_availability_held',false);
+        $this->assertDatabaseHas('products',['id'=>$p->id,'selected_material_code_key'=>'CHOOSE-B','material_full_name'=>'CHOOSE123 原表 B']);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$a->id,'product_id'=>null,'binding_source'=>'manual_excluded']);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+    }
+
     public function test_matrix_visibility_is_global_reversible_and_only_affects_matrix_and_export(): void
     {
         $p=Product::create(['sku'=>'HIDE-A','name'=>'A','source_type'=>'manual','is_active'=>true,'material_full_name'=>null]);

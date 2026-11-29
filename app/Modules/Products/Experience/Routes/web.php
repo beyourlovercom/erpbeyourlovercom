@@ -39,6 +39,8 @@ Route::middleware(['web', 'auth', 'can:products.operate'])->group(function (): v
         ->whereNumber('productId')->name('products.material-versions.upsert');
     Route::put('/products/{productId}/material-info', [\App\Modules\Products\Experience\Controllers\ProductMaterialVersionController::class, 'updateInfo'])
         ->whereNumber('productId')->name('products.material-info.update');
+    Route::put('/products/{productId}/material-version-selection', [\App\Modules\Products\Experience\Controllers\ProductMaterialVersionController::class, 'selectVersion'])
+        ->whereNumber('productId')->name('products.material-version-selection.update');
     Route::put('/products/{productId}/warehouse-skus/{warehouseId}', [ProductWarehouseSkuController::class, 'upsert'])
         ->whereNumber('productId')->whereNumber('warehouseId')->name('products.warehouse-skus.upsert');
     Route::patch('/products/{productId}/warehouse-skus/{warehouseId}/deactivate', [ProductWarehouseSkuController::class, 'deactivate'])

@@ -662,6 +662,7 @@ final class ProductService
 
         DB::transaction(function () use ($product, $attributes, $newLabelSku, $pick, $pickFloat,
             $currentWeightKg, $currentShippingWeightKg, $oldSku, $newSku, $promotedOwnAlias): void {
+            $currentMaterial=DB::table('products')->where('id',$product->getKey())->lockForUpdate()->first(['selected_material_code_key','material_full_name']);
             $this->products->update($product, [
                 'product_type' => $attributes['product_type'] ?? $product->getAttribute('product_type'),
                 'sku' => array_key_exists('sku', $attributes) ? ($attributes['sku'] ?: null) : $product->getAttribute('sku'),
@@ -675,7 +676,7 @@ final class ProductService
                     ? (bool) $attributes['brand_local_override'] : (bool) $product->getAttribute('brand_local_override'),
                 'has_battery' => array_key_exists('has_battery', $attributes) ? (bool) $attributes['has_battery'] : $product->getAttribute('has_battery'),
                 'has_liquid' => array_key_exists('has_liquid', $attributes) ? (bool) $attributes['has_liquid'] : $product->getAttribute('has_liquid'),
-                'material_full_name' => $pick('material_full_name', $product->getAttribute('material_full_name')),
+                'material_full_name' => $currentMaterial?->selected_material_code_key ? $currentMaterial->material_full_name : $pick('material_full_name', $product->getAttribute('material_full_name')),
                 'unit' => $pick('unit', $product->getAttribute('unit')),
                 'is_active' => array_key_exists('is_active', $attributes) ? (bool) $attributes['is_active'] : $product->getAttribute('is_active'),
                 // Weight fields written only by evidence adopt/clear below; generic update always keeps current DB value.
