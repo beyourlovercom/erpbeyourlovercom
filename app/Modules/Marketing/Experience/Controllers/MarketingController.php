@@ -94,6 +94,7 @@ final class MarketingController
 
         $subscribers = $query->orderBy('email')->paginate(50)->withQueryString();
         return Inertia::render('Marketing/Subscribers/Index', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'subscribers' => $subscribers,
             'filters' => $request->only(['search', 'status', 'provider', 'source_site']),
             'filterOptions' => [

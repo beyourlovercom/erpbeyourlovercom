@@ -1,0 +1,79 @@
+﻿source_file,native_table_tags,shared_grid_tags,wrapper_grid_tags,registry_binding,review_state
+resources/js/Pages/Architecture/OmsGridPreview.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Customers/Companies/Index.vue,1,1,0,false,W8E company index pilot; legacy fallback; operator archive controls component + actual Chrome detail link PASS
+resources/js/Pages/Customers/Import.vue,2,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Customers/Library/Index.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Customers/Library/Show.vue,4,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Finance/OrderAnalysis.vue,1,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Finance/OrderProfitShow.vue,4,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Finance/ProfitDashboard.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Identity/Users/Index.vue,1,1,0,false,W8E account index pilot; self-disable/delete guards retained; component and actual Chrome PASS
+resources/js/Pages/Inventory/InventoryLogisticsGrid.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Inventory/InventoryMatrix.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Inventory/InventoryProductRateDialog.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Inventory/Overdue.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Inventory/Packaging/Index.vue,1,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Inventory/Packaging/Show.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Inventory/Products.vue,1,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Inventory/Sync.vue,3,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Inventory/WarehouseList.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Inventory/WarehouseShow.vue,7,12,0,true,"W8B 3 MorePlus preview grids; W8C inbound item, warnings, bill review/history grids; native tags are fallback for these seven surfaces; component PASS, actual browser preview/review pending"
+resources/js/Pages/Kol/AffiliateWp/BindingActivation.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/AffiliateWp/CouponPanel.vue,1,0,1,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/AffiliateWp/Index.vue,2,0,1,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/AffiliateWp/Reconciliation.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/AffiliateWp/TencentImport.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/Collaborations.vue,1,0,1,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/Commissions.vue,1,0,1,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/Content.vue,1,0,1,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/ImportActivation.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/ImportPreview.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/Index.vue,1,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/OrderLinkPreview.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Kol/OwnerMapping.vue,2,0,2,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/Payouts.vue,1,0,2,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Kol/Shared/KolModuleGrid.vue,0,1,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Kol/Show.vue,2,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Logistics/AwaitingTracking.vue,1,0,1,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/Cancelled.vue,1,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/Carriers/Index.vue,1,1,0,false,W8D carrier index pilot; native fallback; actual browser link and role fixture PASS
+resources/js/Pages/Logistics/Carriers/Show.vue,2,1,0,true,"W8B carrier ledger pilot + legacy fallback, Chrome PASS"
+resources/js/Pages/Logistics/Completed.vue,1,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/Domestic/Index.vue,3,2,0,true,W8A external pilot grid + legacy and operation fallback; Chrome PASS
+resources/js/Pages/Logistics/Exceptions.vue,1,0,1,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/FulfillmentAllocation.vue,3,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/HistoricalImport.vue,3,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Logistics/InTransit.vue,1,0,1,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/LogisticsL2Grid.vue,0,1,0,true,shared: verify real route/permissions/actions
+resources/js/Pages/Logistics/Oversea/Show.vue,2,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/RateCenter/Index.vue,0,3,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Logistics/Review.vue,1,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Logistics/TingonFulfillment.vue,0,1,0,true,shared: verify real route/permissions/actions
+resources/js/Pages/Marketing/Subscribers/Index.vue,1,1,0,false,W8E subscriber index pilot; account legacy native preferences and server pagination PASS in actual Chrome; consent scopes unchanged
+resources/js/Pages/Orders/Archive.vue,1,1,0,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Orders/Index.vue,1,1,1,true,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Orders/KolLogistics.vue,0,1,0,true,shared: verify real route/permissions/actions
+resources/js/Pages/Orders/Master.vue,0,1,0,true,shared: verify real route/permissions/actions
+resources/js/Pages/Orders/Show.vue,3,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Orders/Trash.vue,0,1,0,true,shared: verify real route/permissions/actions
+resources/js/Pages/Procurement/Orders/Index.vue,1,1,0,true,W8A purchase source-order pilot + legacy fallback; Chrome PASS
+resources/js/Pages/Products/Barcode69Import.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Products/FactoryParameterTasks.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Products/Index.vue,1,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Products/MaterialNamesImport.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Products/MonthlyCostImport.vue,1,2,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Products/Show.vue,8,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Products/SkuAliases.vue,2,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Products/Skus.vue,0,2,0,false,shared: verify real route/permissions/actions
+resources/js/Pages/Products/WeightEvidence.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Settings/EmailCenter/AffiliatePanel.vue,0,0,1,false,shared: verify real route/permissions/actions
+resources/js/Pages/Settings/EmailCenter/Index.vue,0,0,1,false,shared: verify real route/permissions/actions
+resources/js/Pages/Settings/Fx.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Sync/Index.vue,2,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Sync/Kol.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Sync/Orders.vue,2,1,0,false,mixed: inspect fallback vs unconverted business table
+resources/js/Pages/Sync/RunShow.vue,2,1,0,false,W8D sync run items pilot; native fallback and one-row summary retained; actual browser readback PASS
+resources/js/Pages/Sync/Warehouses.vue,3,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Sync/WooCommerceInbound.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Sync/WpApi.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail
+resources/js/Pages/Traffic/BossDashboard.vue,1,0,0,false,native: classify primary list vs editor/evidence/detail

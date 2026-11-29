@@ -299,6 +299,18 @@ final class OrderFieldRegistry
             ['id'=>'of__derived__effective_route_name','label'=>'有效所属分仓名称','group'=>'分仓','relation'=>'shipment.warehouse','attribute'=>'name','permission'=>'orders.view','resolver'=>'route'],
             ['id'=>'of__derived__effective_route_code','label'=>'有效所属分仓代码','group'=>'分仓','relation'=>'shipment.warehouse','attribute'=>'code','permission'=>'orders.view','resolver'=>'route'],
             ['id'=>'of__derived__effective_route_source','label'=>'分仓判定来源','group'=>'分仓','relation'=>'shipment.warehouse','attribute'=>'source','permission'=>'orders.view','resolver'=>'route'],
+            ['id'=>'of__derived__effective_route_revision','label'=>'有效分仓版本','group'=>'分仓','relation'=>'shipment.warehouse','attribute'=>'revision','permission'=>'orders.view','resolver'=>'route'],
+            ['id'=>'of__derived__latest_order_note','label'=>'最新可见订单备注','group'=>'订单基础','relation'=>'latestNoteEntry','attribute'=>'body','permission'=>'orders.view','resolver'=>'latest_note'],
+            ['id'=>'of__derived__domestic_business_date','label'=>'国内业务成交日期（月日）','group'=>'业务日期','relation'=>'','attribute'=>'date','permission'=>'orders.view','resolver'=>'business_date'],
+            ['id'=>'of__derived__domestic_business_date_source','label'=>'国内业务成交日期来源','group'=>'业务日期','relation'=>'','attribute'=>'source','permission'=>'orders.view','resolver'=>'business_date'],
+
+            ['id'=>'of__derived__workflow_code','label'=>'有效业务状态代码','group'=>'业务状态','relation'=>'','attribute'=>'code','permission'=>'orders.view','resolver'=>'workflow'],
+            ['id'=>'of__derived__workflow_sequence','label'=>'有效业务状态序号','group'=>'业务状态','relation'=>'','attribute'=>'sequence','permission'=>'orders.view','resolver'=>'workflow'],
+            ['id'=>'of__derived__workflow_zh','label'=>'有效业务状态中文','group'=>'业务状态','relation'=>'','attribute'=>'zh','permission'=>'orders.view','resolver'=>'workflow'],
+            ['id'=>'of__derived__workflow_en','label'=>'有效业务状态英文','group'=>'业务状态','relation'=>'','attribute'=>'en','permission'=>'orders.view','resolver'=>'workflow'],
+            ['id'=>'of__derived__workflow_color','label'=>'有效业务状态颜色','group'=>'业务状态','relation'=>'','attribute'=>'color','permission'=>'orders.view','resolver'=>'workflow'],
+            ['id'=>'of__derived__workflow_source','label'=>'有效业务状态来源','group'=>'业务状态','relation'=>'','attribute'=>'source','permission'=>'orders.view','resolver'=>'workflow'],
+
             ['id'=>'of__derived__warehouse_sku','label'=>'仓库履约展示SKU','group'=>'商品明细','relation'=>'items.product','attribute'=>'sku','permission'=>'orders.view','resolver'=>'item'],
             ['id'=>'of__derived__warehouse_sku_verified','label'=>'仓库履约SKU已核实','group'=>'商品明细','relation'=>'items.product','attribute'=>'verified','permission'=>'orders.view','resolver'=>'item'],
             ['id'=>'of__derived__sku_display','label'=>'订单商品列表展示名称','group'=>'商品明细','relation'=>'items.product','attribute'=>'label','permission'=>'orders.view','resolver'=>'item'],
@@ -1250,6 +1262,62 @@ final class OrderFieldRegistry
             ['id'=>'of__logistics_carriers__updated_by','label'=>'实际发货服务关联物流商主档 · 更新人ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'updated_by','permission'=>'logistics.view'],
             ['id'=>'of__logistics_carriers__default_service_id','label'=>'实际发货服务关联物流商主档 · 当前默认服务ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'default_service_id','permission'=>'logistics.view'],
             ['id'=>'of__logistics_carriers__display_name','label'=>'实际发货服务关联物流商主档 · 自定义显示名称','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'display_name','permission'=>'logistics.view'],
+            ['id'=>'of__customer_group_memberships__id','label'=>'当前客户分组成员关系 · 成员关系ID','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'id','permission'=>'customers.view'],
+            ['id'=>'of__customer_group_memberships__customer_group_id','label'=>'当前客户分组成员关系 · 分组ID','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'customer_group_id','permission'=>'customers.view'],
+            ['id'=>'of__customer_group_memberships__customer_id','label'=>'当前客户分组成员关系 · 客户ID','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'customer_id','permission'=>'customers.view'],
+            ['id'=>'of__customer_group_memberships__added_by','label'=>'当前客户分组成员关系 · 添加人ID','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'added_by','permission'=>'customers.view'],
+            ['id'=>'of__customer_group_memberships__created_at','label'=>'当前客户分组成员关系 · 加入时间','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'created_at','permission'=>'customers.view'],
+            ['id'=>'of__customer_group_memberships__updated_at','label'=>'当前客户分组成员关系 · 更新时间','group'=>'当前客户分组成员关系','relation'=>'customer.groupMemberships','attribute'=>'updated_at','permission'=>'customers.view'],
+            ['id'=>'of__customer_groups__id','label'=>'当前客户分组 · 分组ID','group'=>'当前客户分组','relation'=>'customer.groups','attribute'=>'id','permission'=>'customers.view'],
+            ['id'=>'of__customer_groups__name','label'=>'当前客户分组 · 名称','group'=>'当前客户分组','relation'=>'customer.groups','attribute'=>'name','permission'=>'customers.view'],
+            ['id'=>'of__customer_groups__description','label'=>'当前客户分组 · 描述','group'=>'当前客户分组','relation'=>'customer.groups','attribute'=>'description','permission'=>'customers.view'],
+            ['id'=>'of__customer_groups__created_at','label'=>'当前客户分组 · 创建时间','group'=>'当前客户分组','relation'=>'customer.groups','attribute'=>'created_at','permission'=>'customers.view'],
+            ['id'=>'of__customer_groups__updated_at','label'=>'当前客户分组 · 更新时间','group'=>'当前客户分组','relation'=>'customer.groups','attribute'=>'updated_at','permission'=>'customers.view'],
+            ['id'=>'of__order_collaboration_partners__created_at','label'=>'合作经销商档案 · 创建时间','group'=>'合作经销商档案','relation'=>'collaborationPartner','attribute'=>'created_at','permission'=>'orders.view'],
+            ['id'=>'of__order_collaboration_partners__updated_at','label'=>'合作经销商档案 · 更新时间','group'=>'合作经销商档案','relation'=>'collaborationPartner','attribute'=>'updated_at','permission'=>'orders.view'],
+            ['id'=>'of__kols__id','label'=>'当前关联网红档案 · 网红ID','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'id','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__display_name','label'=>'当前关联网红档案 · 展示名','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'display_name','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__country_code','label'=>'当前关联网红档案 · 国家代码','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'country_code','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__language','label'=>'当前关联网红档案 · 语言','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'language','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__status','label'=>'当前关联网红档案 · 状态','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'status','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__owner_id','label'=>'当前关联网红档案 · 负责人ID','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'owner_id','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__relationship_stage','label'=>'当前关联网红档案 · 合作阶段','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'relationship_stage','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__cooperation_type','label'=>'当前关联网红档案 · 合作类型','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'cooperation_type','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__joined_at','label'=>'当前关联网红档案 · 加入时间','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'joined_at','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__archived_at','label'=>'当前关联网红档案 · 归档时间','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'archived_at','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__created_at','label'=>'当前关联网红档案 · 创建时间','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'created_at','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__updated_at','label'=>'当前关联网红档案 · 更新时间','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'updated_at','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__preferred_contact_method','label'=>'当前关联网红档案 · 偏好联系方式','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'preferred_contact_method','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__level','label'=>'当前关联网红档案 · 等级','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'level','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__content_format','label'=>'当前关联网红档案 · 内容形式','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'content_format','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__product_quantity','label'=>'当前关联网红档案 · 产品数量','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'product_quantity','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__mcn_agency','label'=>'当前关联网红档案 · MCN机构','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'mcn_agency','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__is_mcn_managed','label'=>'当前关联网红档案 · MCN管理','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'is_mcn_managed','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__approval_status','label'=>'当前关联网红档案 · 审批状态','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'approval_status','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__approval_updated_at','label'=>'当前关联网红档案 · 审批更新时间','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'approval_updated_at','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__approval_manager_id','label'=>'当前关联网红档案 · 审批经理ID','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'approval_manager_id','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__finance_owner_id','label'=>'当前关联网红档案 · 财务负责人ID','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'finance_owner_id','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kols__kol_profile_url','label'=>'当前关联网红档案 · 档案链接','group'=>'当前关联网红档案','relation'=>'kol','attribute'=>'kol_profile_url','permission'=>'system.permissions.manage'],
+            ['id'=>'of__kol_collaboration_products__id','label'=>'订单关联合作商品快照 · 商品行ID','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__collaboration_id','label'=>'订单关联合作商品快照 · 合作ID','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'collaboration_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__product_id','label'=>'订单关联合作商品快照 · 商品ID','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'product_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__sku_snapshot','label'=>'订单关联合作商品快照 · SKU快照','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'sku_snapshot','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__product_name_snapshot','label'=>'订单关联合作商品快照 · 商品名称快照','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'product_name_snapshot','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__quantity','label'=>'订单关联合作商品快照 · 数量','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'quantity','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__created_at','label'=>'订单关联合作商品快照 · 创建时间','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_products__updated_at','label'=>'订单关联合作商品快照 · 更新时间','group'=>'订单关联合作商品快照','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_products','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__id','label'=>'订单关联合作审批记录 · 审批ID','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__collaboration_id','label'=>'订单关联合作审批记录 · 合作ID','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'collaboration_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__outcome','label'=>'订单关联合作审批记录 · 审批结果','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'outcome','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__source','label'=>'订单关联合作审批记录 · 来源','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'source','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__actor_user_id','label'=>'订单关联合作审批记录 · 审批人ID','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'actor_user_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__cooperation_type','label'=>'订单关联合作审批记录 · 合作类型','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'cooperation_type','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__agreement_amount','label'=>'订单关联合作审批记录 · 协议金额','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'agreement_amount','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__currency','label'=>'订单关联合作审批记录 · 币种','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'currency','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__reason_text','label'=>'订单关联合作审批记录 · 审批原因','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'reason_text','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__decided_at','label'=>'订单关联合作审批记录 · 审批时间','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'decided_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__created_at','label'=>'订单关联合作审批记录 · 创建时间','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
+            ['id'=>'of__kol_collaboration_approval_decisions__updated_at','label'=>'订单关联合作审批记录 · 更新时间','group'=>'订单关联合作审批记录','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'kol_collaboration_approval_decisions','scope'=>'linked_kol_collaboration'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_sku','label'=>'补发商品SKU','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].sku'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_quantity','label'=>'补发商品数量','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].quantity'],
         ];
@@ -1316,10 +1384,20 @@ final class OrderFieldRegistry
         if ($ids->isEmpty()) return ['catalog'=>$catalog,'catalogRevision'=>$catalogRevision,'selected'=>$selected,'values'=>[]];
         $relations = array_values(array_unique(array_filter(array_column($fields, 'relation'))));
         if (in_array('finance_summary', array_column($fields,'resolver'), true)) $relations[] = 'costEntries';
+        $needsBusinessDate = in_array('business_date',array_column($fields,'resolver'),true);
+        if ($needsBusinessDate) $relations=array_merge($relations,['financials','kolCollaboration','fulfillmentParent.financials','fulfillmentParent.kolCollaboration']);
+        $needsWorkflow = in_array('workflow',array_column($fields,'resolver'),true);
+        if ($needsWorkflow) $relations=array_merge($relations,[
+            'shipment.warehouse','shipment.overseaReview','operationalMarkers','fulfillmentAllocation',
+            'fulfillmentParent.operationalMarkers','originalFulfillmentChildren.shipment.warehouse',
+            'originalFulfillmentChildren.shipment.overseaReview','originalFulfillmentChildren.operationalMarkers',
+            'originalFulfillmentChildren.fulfillmentParent.operationalMarkers',
+        ]);
+
         // Fresh models avoid partially-selected eager relations in legacy lists.
         $orders = Order::withTrashed()->whereKey($ids->all())->with([
             ...$relations,
-            'fulfillmentParent'=>fn ($q) => $q->withTrashed()->select('id','order_kind','owner_id','deleted_at','archived_at','routing_warehouse_code'),
+            'fulfillmentParent'=>fn ($q) => $q->withTrashed()->select('id','order_kind','owner_id','deleted_at','archived_at','operational_archived_at','routing_warehouse_code','workflow_status','source_type','order_date','created_at'),
         ])->get();
         $resolvers = array_column($fields, 'resolver');
         if (in_array('contact', $resolvers, true)) app(OrderContactProjection::class)->prime($orders);
@@ -1342,6 +1420,8 @@ final class OrderFieldRegistry
         foreach ($orders as $order) {
             $row = [];
             $financeSummary = null;
+            $workflowProjection = null;
+            $businessDate = null;
             foreach ($fields as $f) {
                 // Derived order profit is not separately authorized by the detail view.
                 if ($f['permission'] === 'analysis.view' && $order->order_kind === OrderKind::FulfillmentDerived) {
@@ -1378,6 +1458,20 @@ final class OrderFieldRegistry
                 if ($resolver === 'evidence') {
                     $row[$f['id']] = ($evidence[$f['table']][(string)$order->id] ?? collect())
                         ->map(fn ($record): array => ['record_id'=>$record->id,'value'=>$this->scalar($record->{$f['attribute']} ?? null)])->values()->all();
+                    continue;
+                }
+                if ($resolver === 'business_date') {
+                    $businessDate ??= app(OrderBusinessDateResolver::class)->domesticReview($order);
+                    $row[$f['id']] = $this->scalar($businessDate[$f['attribute']] ?? null);
+                    continue;
+                }
+                if ($resolver === 'workflow') {
+                    $workflowProjection ??= app(OrderWorkflowStatusProjection::class)->for($order);
+                    $row[$f['id']] = $this->scalar($workflowProjection[$f['attribute']] ?? null);
+                    continue;
+                }
+                if ($resolver === 'latest_note') {
+                    $row[$f['id']] = $this->scalar($order->latestNoteEntry?->body ?: $order->order_note);
                     continue;
                 }
                 if ($resolver === 'contact' || $resolver === 'route') {
@@ -1449,6 +1543,28 @@ final class OrderFieldRegistry
                     ->get([...$columns,$orderKey.' as scope_order_id'])
                     ->unique(fn ($record) => $record->scope_order_id.':'.$record->id);
                 $result[$table] = $records->groupBy('scope_order_id')->all();
+                continue;
+            }
+            if ($table === 'kol_collaborations') {
+                $query->join('orders as o','o.id','=','t.order_id')
+                    ->where('o.order_kind',OrderKind::KolFulfillment->value)
+                    ->whereColumn('o.kol_id','t.kol_id');
+                $columns=$definitions->pluck('attribute')->push('id')->unique()->map(fn($name)=>'t.'.$name)->all();
+                $result[$table]=$query->whereIn('o.id',$orderIds)->orderBy('t.id')->get([...$columns,'o.id as scope_order_id'])->groupBy('scope_order_id')->all();
+                continue;
+            }
+            if ($scope === 'linked_kol_collaboration') {
+                if (! in_array($table,['kol_collaboration_products','kol_collaboration_approval_decisions'],true)) {
+                    throw new \LogicException('Unregistered collaboration evidence');
+                }
+                // A collaboration belongs to its recorded KOL fulfillment order.
+                // Never infer by shared SKU, profile, or another collaboration.
+                $query->join('kol_collaborations as c','c.id','=','t.collaboration_id')
+                    ->join('orders as o','o.id','=','c.order_id')
+                    ->where('o.order_kind',OrderKind::KolFulfillment->value)
+                    ->whereColumn('o.kol_id','c.kol_id');
+                $columns=$definitions->pluck('attribute')->push('id')->unique()->map(fn($name)=>'t.'.$name)->all();
+                $result[$table]=$query->whereIn('o.id',$orderIds)->orderBy('t.id')->get([...$columns,'o.id as scope_order_id'])->groupBy('scope_order_id')->all();
                 continue;
             }
             if ($scope === 'linked_packaging' || $scope === 'linked_reship_event') {

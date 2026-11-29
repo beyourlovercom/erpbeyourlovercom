@@ -77,3 +77,13 @@ describe('company index page', () => {
         expect(wrapper.findAll('button').some((button) => button.text() === '取消归档')).toBe(false)
     })
 })
+
+vi.mock('../../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it.each([true,false])('pilot company actions retain operator authority (%s)',(canOperate)=>{
+ const wrapper=mount(Index,{props:{...baseProps,canOperate,orderRegistryPilotEnabled:true,companies:[{id:2,name:'Archived Co',legal_name:null,website_domain_normalized:null,country_code:null,registration_number:null,owner:null,status:'prospect',archived_at:'2026-08-23'}]}})
+ expect(wrapper.get('[data-testid="grid-harness"]').text()).toContain('已归档')
+ expect(wrapper.find('a[href="/customers/companies/2"]').exists()).toBe(true)
+ expect(wrapper.findAll('button').some(b=>b.text()==='取消归档')).toBe(canOperate)
+ wrapper.unmount()
+})

@@ -112,6 +112,32 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($manager)->get('/orders')->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',4));
     }
 
+    public function test_order_field_registry_workflow_matches_canonical_list_projection_for_parent_child_and_archived(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view','system.permissions.manage']);
+        $root=$this->makeOrder($actor,'workflow-root');
+        $root->forceFill(['workflow_status'=>'missing_info'])->save();
+        $child=$this->makeOrder($actor,'workflow-child','fulfillment_derived');
+        $child->forceFill(['fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'original','workflow_status'=>null])->save();
+        $archivedRoot=$this->makeOrder($actor,'workflow-archived-root');
+        $archivedRoot->forceFill(['operational_archived_at'=>now()])->save();
+        $archivedChild=$this->makeOrder($actor,'workflow-archived-child','fulfillment_derived');
+        $archivedChild->forceFill(['fulfillment_parent_id'=>$archivedRoot->id,'fulfillment_role'=>'original'])->save();
+        $fields=['code','sequence','zh','en','color','source'];
+        $ids=array_map(fn($field)=>'of__derived__workflow_'.$field,$fields);
+        $response=$this->actingAs($actor)->get('/orders?order_fields='.implode(',',$ids))->assertOk();
+        $response->assertInertia(fn($page)=>$page->where('orders.total',4)->has('orderFields.selected',6));
+        $page=$response->viewData('page')['props'];
+        foreach($page['orders']['data'] as $row) {
+            foreach($fields as $field) {
+                $this->assertSame($row['workflow_status_projection'][$field],$page['orderFields']['values'][$row['id']]['of__derived__workflow_'.$field]);
+            }
+        }
+        $this->assertSame('archived',$page['orderFields']['values'][$archivedChild->id]['of__derived__workflow_code']);
+        $this->assertSame('missing_info',$page['orderFields']['values'][$child->id]['of__derived__workflow_code']);
+    }
+
     public function test_master_server_search_reaches_older_pages_and_validates_all_filters(): void
     {
         $reader = $this->userWith(['orders.view']);
@@ -263,6 +289,66 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$trash->id.'.of__orders__order_note','Trash note')->missing('orderFields.values.'.$order->id));
     }
 
+    public function test_order_field_registry_business_date_keeps_root_source_and_null_semantics(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view']);
+        $root=$this->makeOrder($actor,'date-root');
+        $child=$this->makeOrder($actor,'date-child','fulfillment_derived');
+        $child->forceFill(['fulfillment_parent_id'=>$root->id,'order_date'=>'2026-11-28'])->save();
+        $kol=$this->makeOrder($actor,'date-kol','kol_fulfillment');
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__derived__domestic_business_date,of__derived__domestic_business_date_source']);
+        $request->setUserResolver(fn()=>$actor);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $rows=$registry->forPage($request,collect([$root,$child,$kol]),'grid.orders.master.v1')['values'];
+        $this->assertNull($rows[$root->id]['of__derived__domestic_business_date']);
+        $this->assertSame('11-16',$rows[$child->id]['of__derived__domestic_business_date']);
+        $this->assertSame('母订单日期',$rows[$child->id]['of__derived__domestic_business_date_source']);
+        $this->assertSame('11-16',$rows[$kol->id]['of__derived__domestic_business_date']);
+        $this->assertSame('网红订单日期',$rows[$kol->id]['of__derived__domestic_business_date_source']);
+    }
+
+    public function test_order_field_registry_customer_group_and_kol_collaboration_exact_scope(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view','system.permissions.manage','customers.view']);
+        $reader=$this->userWith(['orders.view','kol.view']);
+        $customer=$this->makeOrder($actor,'group-scope');
+        $kolOrder=$this->makeOrder($actor,'collaboration-scope','kol_fulfillment');
+        $other=$this->makeOrder($actor,'other-collaboration','kol_fulfillment');
+        $db=\Illuminate\Support\Facades\DB::class;
+        $customerId=$db::table('customers')->insertGetId(['name'=>'Group customer','source_type'=>'manual']);
+        $group=$db::table('customer_groups')->insertGetId(['name'=>'Exact group','description'=>'Group description']);
+        $otherGroup=$db::table('customer_groups')->insertGetId(['name'=>'Other group']);
+        $membership=$db::table('customer_group_memberships')->insertGetId(['customer_id'=>$customerId,'customer_group_id'=>$group,'added_by'=>$actor->id]);
+        $customer->forceFill(['customer_id'=>$customerId])->save();
+        $kol=$db::table('kols')->insertGetId(['display_name'=>'Exact KOL','status'=>'active','relationship_stage'=>'prospect']);
+        $otherKol=$db::table('kols')->insertGetId(['display_name'=>'Other KOL','status'=>'active','relationship_stage'=>'prospect']);
+        $kolOrder->forceFill(['kol_id'=>$kol])->save();
+        $other->forceFill(['kol_id'=>$otherKol])->save();
+        $c=$db::table('kol_collaborations')->insertGetId(['kol_id'=>$kol,'order_id'=>$kolOrder->id,'status'=>'draft']);
+        $otherC=$db::table('kol_collaborations')->insertGetId(['kol_id'=>$otherKol,'order_id'=>$other->id,'status'=>'draft']);
+        $db::table('kol_collaboration_products')->insert(['collaboration_id'=>$c,'sku_snapshot'=>'EXACT-SKU','quantity'=>2]);
+        $db::table('kol_collaboration_products')->insert(['collaboration_id'=>$otherC,'sku_snapshot'=>'OTHER-SKU','quantity'=>99]);
+        $db::table('kol_collaboration_approval_decisions')->insert(['collaboration_id'=>$c,'outcome'=>'approved','source'=>'manual','agreement_amount'=>0,'currency'=>'USD','decided_at'=>now()]);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $fields=['of__customer_groups__name','of__customer_group_memberships__customer_group_id','of__kols__display_name','of__kol_collaboration_products__sku_snapshot','of__kol_collaboration_approval_decisions__agreement_amount'];
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>implode(',',$fields)]);
+        $request->setUserResolver(fn()=>$actor);
+        $rows=$registry->forPage($request,collect([$customer,$kolOrder]),'grid.orders.master.v1')['values'];
+        $this->assertSame([['record_id'=>$group,'value'=>'Exact group']],$rows[$customer->id]['of__customer_groups__name']);
+        $this->assertSame([['record_id'=>$membership,'value'=>$group]],$rows[$customer->id]['of__customer_group_memberships__customer_group_id']);
+        $this->assertSame('Exact KOL',$rows[$kolOrder->id]['of__kols__display_name']);
+        $this->assertSame(['EXACT-SKU'],array_column($rows[$kolOrder->id]['of__kol_collaboration_products__sku_snapshot'],'value'));
+        $this->assertEquals([0],array_column($rows[$kolOrder->id]['of__kol_collaboration_approval_decisions__agreement_amount'],'value'));
+        $this->assertArrayNotHasKey($other->id,$rows);
+        $request->setUserResolver(fn()=>$reader);
+        $denied=$registry->forPage($request,collect([$customer,$kolOrder]),'grid.orders.master.v1');
+        $this->assertSame([],$denied['selected']);
+        foreach($fields as $field) $this->assertNotContains($field,array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__kols__payout_account',array_column($denied['catalog'],'id'));
+    }
+
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
     {
         config()->set('order_field_registry.pilot', true);
@@ -377,7 +463,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1228,$meta['catalog']);
+        $this->assertCount(1294,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -388,7 +474,7 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1228,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1294,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -397,11 +483,18 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1228,$result['selected']);
+        $this->assertCount(1294,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1228,$row);
+        $this->assertCount(1294,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
+        $this->assertSame('Note B',$row['of__derived__latest_order_note']);
+        $this->assertSame((int)$order->routing_revision,$row['of__derived__effective_route_revision']);
+        $other->forceFill(['order_note'=>'Legacy note fallback'])->save();
+        $noteRequest=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__derived__latest_order_note']);
+        $noteRequest->setUserResolver(fn()=>$actor);
+        $this->assertSame('Legacy note fallback',$registry->forPage($noteRequest,collect([$other]),'grid.orders.master.v1')['values'][$other->id]['of__derived__latest_order_note']);
+
         $this->assertSame([['record_id'=>$product->id,'value'=>'R53-W4']],$row['of__products__sku']);
         $this->assertSame(['R53-MATERIAL'],array_column($row['of__product_material_versions__material_code'],'value'));
         $this->assertSame([['record_id'=>$measurement,'value'=>'approved']],$row['of__packaging_measurement_records__status']);

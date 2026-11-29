@@ -534,3 +534,15 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8D')) {
         }
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8E')) {
+    DB::transaction(function () use ($owner): void {
+        \App\Modules\Customers\Infrastructure\Models\Company::create(['name'=>'R53-W8E-Company','legal_name'=>'Synthetic Legal Name','status'=>'prospect','owner_id'=>$owner->id]);
+        for ($i=0;$i<52;$i++) {
+            $email=sprintf('r53-w8e-%03d@example.test',$i);
+            $subscriber=\App\Modules\Marketing\Infrastructure\Models\MarketingSubscriber::create(['email'=>$email,'first_name'=>'R53 W8E']);
+            \App\Modules\Marketing\Infrastructure\Models\MarketingSubscription::create(['subscriber_id'=>$subscriber->id,'provider'=>'synthetic','status'=>$i===51?'unsubscribed':'subscribed']);
+        }
+        \App\Modules\Shell\Infrastructure\Models\UserUiPreference::query()->updateOrCreate(['user_id'=>$owner->id,'namespace'=>'grid.marketing.subscribers.v1'],['value'=>['columns'=>[['key'=>'provider','visible'=>true],['key'=>'email','visible'=>true],['key'=>'name','visible'=>false],['key'=>'status','visible'=>true],['key'=>'source_site','visible'=>true],['key'=>'list','visible'=>true],['key'=>'subscribed_at','visible'=>true],['key'=>'unsubscribed_at','visible'=>true],['key'=>'last_synced_at','visible'=>true]]]]);
+    });
+}
