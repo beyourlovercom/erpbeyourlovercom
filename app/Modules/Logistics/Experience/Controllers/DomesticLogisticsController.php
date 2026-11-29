@@ -164,6 +164,7 @@ final class DomesticLogisticsController
 
         return Inertia::render('Logistics/Domestic/Index', [
             'orderFields' => $orderFields,
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'view' => $view,
             'rows' => $rows,
             'globalGridPilotAvailable' => $gridAvailable,

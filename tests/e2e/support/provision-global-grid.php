@@ -497,3 +497,18 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W6 registry')) {
         }
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8 external')) {
+    DB::transaction(function () use ($owner,$product): void {
+        $order=Order::create([
+            'internal_order_number'=>'INT-R53-W8-EXT','erp_order_id'=>'R53-W8-EXT',
+            'source_type'=>OrderSourceType::Manual,'order_kind'=>OrderKind::Customer,
+            'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::PendingShipment,
+            'owner_id'=>$owner->id,'order_note'=>'Synthetic external procurement note','currency'=>'USD',
+        ]);
+        $order->forceFill(['routing_warehouse_code'=>'OUTSOURCE'])->save();
+        $item=$order->items()->create(['product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>'Synthetic external product','quantity'=>2,'unit_price'=>'0.00','line_revenue'=>'0.00']);
+        $purchase=ProcurementOrder::create(['procurement_number'=>'PO-R53-W8-EXT','source_order_id'=>$order->id,'origin'=>'external','status'=>'ordered','carrier'=>'SYNTH-CARRIER','tracking_number'=>'SYNTH-TRACK','created_by'=>$owner->id]);
+        $purchase->items()->create(['source_order_item_id'=>$item->id,'product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>'Synthetic external product','source_quantity'=>2,'purchase_quantity'=>2]);
+    });
+}

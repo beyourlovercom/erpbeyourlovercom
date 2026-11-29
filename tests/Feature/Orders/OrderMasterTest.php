@@ -253,15 +253,18 @@ final class OrderMasterTest extends TestCase
             $ev=$db::table('logistics_historical_evidences')->insertGetId(['batch_id'=>$import,'historical_row_id'=>$source,'source_row_number'=>$line,'kol_id'=>$kol,'source_checksum'=>str_repeat('a',64),'normalized_tracking_candidate'=>'HIST-'.$line,'evidence_hash'=>hash('sha256','evidence'.$line),'evidence_snapshot'=>json_encode(['source_order_no'=>'SYNTHETIC-HIST-'.$line,'source_tracking_raw'=>'HIST-'.$line,'raw_secret'=>'PRIVATE-TEST-ONLY'])]);
             $db::table('logistics_historical_order_materialization_rows')->insert(['materialization_batch_id'=>$batch,'historical_evidence_id'=>$ev,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'decision'=>'applied','decision_reason'=>'fixture','materialization_manifest'=>json_encode(['order_date'=>'2026-01-01','items'=>[['sku'=>'HIST-'.$line,'quantity'=>0],['sku'=>'SECOND-'.$line,'quantity'=>null]],'secret'=>'PRIVATE-TEST-ONLY']),'order_id'=>$target->id]);
         }
-        $db::table('shipment_carrier_billing')->insert(['shipment_id'=>$order->shipment->id,'raw_evidence'=>json_encode(['import_batch_id'=>10,'provider'=>'synthetic','source_row_numbers'=>[2,3],'charge_descriptions'=>['shipping','fuel'],'secret'=>'PRIVATE-TEST-ONLY'])]);
+        $db::table('shipment_carrier_billing')->insert(['shipment_id'=>$order->shipment->id,'raw_evidence'=>json_encode(['import_batch_id'=>10,'provider'=>'synthetic','source_row_numbers'=>[2,3],'charge_descriptions'=>['shipping','fuel'],'delivery_evidence'=>['tag'=>'Delivered','normalized_delivery_status'=>'delivered','checkpoint'=>['secret'=>'PRIVATE-TEST-ONLY']],'secret'=>'PRIVATE-TEST-ONLY'])]);
         $db::table('shipment_carrier_billing')->insert(['shipment_id'=>$other->shipment->id,'raw_evidence'=>json_encode(['provider'=>'OTHER-BILL'])]);
         $db::table('shipment_overseas_handling_billing')->insert(['shipment_id'=>$order->shipment->id,'actual_cost'=>0,'currency'=>'USD','data_source'=>'synthetic','raw_evidence'=>json_encode(['warehouse_bill_batch_id'=>20,'warehouse_bill_row_ids'=>[10,11],'category'=>'parcel_outbound'])]);
+        $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-tracking','operation'=>'woocommerce.tracking_outbound','aggregate_type'=>'shipment','aggregate_id'=>(string)$order->shipment->id,'payload'=>json_encode(['provider_order_id'=>42,'line_items'=>[['id'=>11,'quantity'=>2],['id'=>12,'quantity'=>1]],'secret'=>'PRIVATE-TEST-ONLY'])]);
+        $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-other-tracking','operation'=>'woocommerce.tracking_outbound','aggregate_type'=>'shipment','aggregate_id'=>(string)$other->shipment->id,'payload'=>json_encode(['provider_order_id'=>43,'tracking_number'=>'OTHER-TRACK'])]);
+        $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-unknown-operation','operation'=>'unknown.operation','aggregate_type'=>'order','aggregate_id'=>(string)$order->id,'payload'=>json_encode(['provider_order_id'=>'UNREVIEWED-PAYLOAD'])]);
         $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(905,$meta['catalog']);
+        $this->assertCount(924,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -270,9 +273,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(905,$result['selected']);
+        $this->assertCount(924,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(905,$row);
+        $this->assertCount(924,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
@@ -287,6 +290,11 @@ final class OrderMasterTest extends TestCase
         $this->assertSame(['HIST-10','SECOND-10'],array_column($row['of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_sku'],'value'));
         $this->assertSame([0,null],array_column($row['of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_quantity'],'value'));
         $this->assertSame(['synthetic'],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_provider'],'value'));
+        $this->assertSame(['Delivered'],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_delivery_evidence_tag'],'value'));
+        $this->assertSame([42],array_column($row['of__structured__sync_outbox_payload_provider_order_id'],'value'));
+        $this->assertSame([2,1],array_column($row['of__structured__sync_outbox_payload_line_items_list_quantity'],'value'));
+        $this->assertStringNotContainsString('OTHER-TRACK',json_encode($row));
+        $this->assertStringNotContainsString('UNREVIEWED-PAYLOAD',json_encode($row));
         $this->assertSame([2,3],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_source_row_numbers_list'],'value'));
         $this->assertSame([10,11],array_column($row['of__structured__shipment_overseas_handling_billing_raw_evidence_warehouse_bill_row_ids_list'],'value'));
         $this->assertStringNotContainsString('OTHER-BILL',json_encode($row));

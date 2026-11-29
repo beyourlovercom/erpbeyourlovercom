@@ -7,6 +7,7 @@ import axios from 'axios'
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
+const GlobalGridTemplates = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGridTemplates.vue'))
 import DomesticGridActionCell from './DomesticGridActionCell.vue'
 import DomesticGridPendingCell from './DomesticGridPendingCell.vue'
 import DomesticGridPendingSkuCell from './DomesticGridPendingSkuCell.vue'
@@ -55,6 +56,7 @@ const showExternalMaterial = computed(() => externalMaterialColumns.visibleColum
 
 const props = withDefaults(defineProps<{
   orderFields?:OrderFieldRegistryProjection|null
+  orderRegistryPilotEnabled?:boolean
   view:string; rows:PageRows; viewCounts:Record<string,number>; canOperate:boolean; canReview:boolean; canLogisticsView?:boolean; canProcurementOperate?:boolean; canProcurementRelease?:boolean; canArchive?:boolean; canTrackingSync?:boolean
   trackingImportProvider:'4px'|'weship'|'generic'|null; trackingImportPreview:Preview|null; providerStatus:ProviderStatus
   carrierOptions:CarrierOption[]
@@ -79,7 +81,7 @@ const resumeHold = async (row:Row) => {
       workflow_status:'resume_domestic_hold',expected_workflow_revision:row.workflow_revision??0,
     },{headers:currentCsrfHeaders()})
     publishGlobalFeedback({state:'SUCCESS',title:'恢复待发货',message:'订单已移回待发货队列。'})
-    router.reload({only:['rows','viewCounts']})
+    router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
   } catch(error) {
     const message=axios.isAxiosError(error)?String(error.response?.data?.message??'恢复失败，请刷新后重试。'):'恢复失败，请刷新后重试。'
     publishGlobalFeedback({state:'ERROR',title:'恢复待发货失败',message})
@@ -94,7 +96,7 @@ async function resolveWarehouseException(row:Row) {
       expected_workflow_revision:row.workflow_revision??0,
     },{headers:currentCsrfHeaders()})
     publishGlobalFeedback({state:'SUCCESS',title:'解除异常',message:response.data.message})
-    router.reload({only:['rows','viewCounts']})
+    router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
   } catch(error) {
     publishGlobalFeedback({state:'BLOCKED',title:'异常尚未解除',message:axios.isAxiosError(error)?String(error.response?.data?.message??'请核对订单状态。'):'请核对订单状态。'})
   } finally {exceptionBusy.value=null}
@@ -595,7 +597,7 @@ function setPurchaseProgress(row:Row, status:string) {
     items:Object.values(draft.items),
   }, {
     preserveScroll:true,
-    onSuccess:()=>{ externalReceiptOpen.value=null;router.reload({only:['rows','viewCounts']}) },
+    onSuccess:()=>{ externalReceiptOpen.value=null;router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']}) },
     onError:errors=>{ externalError.value[p.id]=Object.values(errors).join('；') || '保存采购信息失败' },
     onFinish:()=>{ externalBusy.value=null },
   })
@@ -613,6 +615,21 @@ function releasePurchase(row:Row){
 }
 const previewRows = computed(() => props.trackingImportPreview?.rows.slice(0, 30) ?? [])
 const itemText = (row:Row) => row.items.map(item => orderSkuLabel(item) + ' × ' + item.quantity).join(' / ') || '—'
+const externalGridEnabled = computed(()=>props.view==='outsource' && props.globalGridPilotEnabled && !!props.orderRegistryPilotEnabled)
+const externalGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({ ...row,id:row.order_id,external_items:itemText(row),external_material:row.items.map(item=>item.material_full_name||'—').join(' / ')||'—' })))
+const externalGridColumns = computed<ColDef<GridListRow>[]>(()=>[
+  {field:'erp_order_id',headerName:'ERP订单',width:190},
+  {colId:'workflow',headerName:'订单状态',width:165},
+  {colId:'route',headerName:'所属分仓',width:180},
+  {field:'external_items',headerName:'实际 SKU / 数量',width:220},
+  {field:'external_material',headerName:'物料全称',width:200,initialHide:!showExternalMaterial.value},
+  {colId:'purchase_number',headerName:'采购单',width:180},
+  {colId:'purchase_status',headerName:'采购进度',width:175},
+  {colId:'purchase_logistics',headerName:'采购物流',width:365},
+  {colId:'actions',headerName:'操作',width:490,pinned:'right',lockPinned:true,lockVisible:true},
+])
+const externalRow=(row:GridListRow)=>row as unknown as Row
+const activeExternalReceipt = computed(()=>props.rows.data.find(row=>row.procurement?.id===externalReceiptOpen.value && props.canProcurementOperate))
 const europeanCountries = new Set(['AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE','GB','UK','NO','CH','IS','LI','AD','MC','SM','VA','AL','BA','ME','MK','RS','MD','UA','TR'])
 const barcodePreview = ref<{orderId:number; items:{sku:string;quantity:number;barcode_69:string}[]}|null>(null)
 const barcodeError = ref('')
@@ -726,7 +743,7 @@ const applyGridBatch = async (payload:{action:string;reason:string}) => {
       message:errors.length?errors.slice(0,8).map(row=>row.order_id+'：'+row.message).join('；')
         :forced?success.slice(0,8).map(row=>row.message).join('；'):'按原业务规则保存。',
     })
-    router.reload({only:['rows','viewCounts']})
+    router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
   } catch (error) {
     publishGlobalFeedback({state:'ERROR',title:'批量操作未完成',
       message:error instanceof Error?error.message:'请求失败，请刷新核对后再试。'})
@@ -902,8 +919,62 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         <button type="button" class="secondary" @click="trackingSelection=[]">清除选择</button>
       </div>
       <section v-if="view==='outsource'" class="external-procurement-panel" data-testid="domestic-external-procurement">
-        <div class="external-head"><strong>外采单 · Zhang 采购跟进</strong><small>仅展示真实外采且客户尚未发货的订单；Vita 确认到货后进入国内待发货，Kaven 无需二次审核。</small><button type="button" class="secondary" :aria-pressed="showExternalMaterial" @click="externalMaterialColumns.toggle('material_full_name')">{{showExternalMaterial?'隐藏物料全称':'显示物料全称'}}</button></div>
-        <div class="table-wrap">
+        <div class="external-head"><strong>外采单 · Zhang 采购跟进</strong><small>仅展示真实外采且客户尚未发货的订单；Vita 确认到货后进入国内待发货，Kaven 无需二次审核。</small><button v-if="!externalGridEnabled" type="button" class="secondary" :aria-pressed="showExternalMaterial" @click="externalMaterialColumns.toggle('material_full_name')">{{showExternalMaterial?'隐藏物料全称':'显示物料全称'}}</button></div>
+        <GlobalGridTemplates v-if="externalGridEnabled" namespace="grid.logistics.domestic.outsource.global.v1" title="外采单"
+          :order-fields="orderFields" :columns="externalGridColumns" :rows="externalGridRows" :required-column-ids="['actions']"
+          :page="domesticPager" :search="gridSearch??''" cell-text-selection
+          :field-groups="{'订单':['erp_order_id','workflow','route','external_items','external_material'],'采购':['purchase_number','purchase_status','purchase_logistics'],'操作':['actions']}"
+          @page-change="gridNavigation.page($event)" @page-size-change="gridNavigation.pageSize($event)" @search-change="searchDomesticGrid">
+          <template #cell-erp_order_id="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><a :href="row.order_url">{{ row.erp_order_id }}</a></template></template>
+          <template #cell-workflow="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><OrderWorkflowStatusPill v-if="row.workflow_status_projection" :order-id="row.order_id"
+                    :projection="row.workflow_status_projection" :revision="row.workflow_revision"
+                    :can-edit="Boolean(row.can_edit_workflow_status)"
+                    :options="row.workflow_status_options ?? workflowStatusOptions ?? []" /><span v-else>—</span></template></template>
+          <template #cell-route="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><OrderWarehouseRouteSelect v-if="row.routing_warehouse"
+                    :order-id="row.order_id" :projection="row.routing_warehouse"
+                    :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /></template></template>
+          <template #cell-external_items="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id">{{ itemText(row) }}</template></template>
+          <template #cell-purchase_number="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><a v-if="row.procurement" :href="'/purchase/orders/'+row.procurement.id">{{ row.procurement.number }}</a><span v-else>待创建采购单</span></template></template>
+          <template #cell-purchase_status="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><strong v-if="row.procurement">{{ ({pending:'待采购',purchasing:'采购中',ordered:'已下单 / 运输中',arrived:'已到货 · 待Vita确认',released:'已放行 · 国内待发货'})[row.procurement.status as 'pending'|'purchasing'|'ordered'|'arrived'|'released']??row.procurement.status }}</strong><span v-else>待采购登记</span></template></template>
+          <template #cell-purchase_logistics="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id">
+                    <div v-if="canProcurementOperate && row.procurement && !row.procurement.released_at" class="external-fields external-grid-inputs">
+                      <input v-model="purchaseDraft(row.procurement).carrier" aria-label="采购物流公司" placeholder="采购物流商" />
+                      <input v-model="purchaseDraft(row.procurement).tracking_number" aria-label="采购物流单号" placeholder="采购物流单号" />
+                    </div>
+                    <span v-else>{{ row.procurement?.carrier??'—' }} / {{ row.procurement?.tracking_number??'—' }}</span>
+                  </template></template>
+          <template #cell-actions="{row:gridRow}"><template v-for="row in [externalRow(gridRow)]" :key="row.order_id"><div class="external-actions external-grid-actions"><a :href="row.order_url">查看订单</a>
+                    <button v-if="canProcurementOperate && row.procurement && row.procurement.status==='pending'" type="button" :disabled="externalBusy!==null" @click="setPurchaseProgress(row,'purchasing')">开始采购</button>
+                    <button v-if="canProcurementOperate && row.procurement && row.procurement.status==='purchasing'" type="button" :disabled="externalBusy!==null" @click="setPurchaseProgress(row,'ordered')">已下单</button>
+                    <button v-if="canProcurementOperate && row.procurement && ['purchasing','ordered'].includes(row.procurement.status)" type="button" :disabled="externalBusy!==null" @click="setPurchaseProgress(row,row.procurement.status)">保存物流</button>
+                    <button v-if="canProcurementOperate && row.procurement && row.procurement.status==='ordered'" type="button" :disabled="externalBusy!==null" @click="externalReceiptOpen = externalReceiptOpen===row.procurement?.id?null:row.procurement?.id??null">登记到货</button>
+                    <button v-if="canProcurementRelease && row.procurement && row.procurement.status==='arrived'" type="button" class="primary" :disabled="externalBusy!==null" @click="releasePurchase(row)">Vita 确认 → 国内待发货</button>
+                    <a v-if="row.procurement" :href="'/purchase/orders/'+row.procurement.id">采购详情</a>
+                    <a v-else :href="'/purchase/orders/from-order/'+row.order_id+'/create'">创建采购单</a>
+                    <small v-if="row.procurement && externalError[row.procurement.id]" class="danger">{{ externalError[row.procurement.id] }}</small>
+                  </div></template></template>
+        </GlobalGridTemplates>
+        <template v-if="externalGridEnabled && activeExternalReceipt">
+          <div v-for="row in [activeExternalReceipt]" :key="row.order_id" class="external-receipt" data-testid="external-grid-receipt">
+            <strong>{{row.erp_order_id}} <button type="button" class="secondary" @click="externalReceiptOpen=null">关闭</button></strong>
+            <template v-if="row.procurement">
+
+                    <strong>工厂实际到货核验</strong>
+                    <p>请核对已收到的真实 SKU 和数量，不允许仅凭采购物流单号自动确认到货。</p>
+                    <div class="external-receipt-items">
+                      <label v-for="item in row.procurement.items" :key="item.id">
+                        {{ item.sku }} · 需求 {{ item.quantity }}
+                        <input v-model="purchaseDraft(row.procurement).items[item.id].received_sku" :aria-label="'实际到货SKU '+item.sku" />
+                        <input v-model.number="purchaseDraft(row.procurement).items[item.id].received_quantity" type="number" min="0" :aria-label="'实际到货数量 '+item.sku" />
+                      </label>
+                    </div>
+                    <textarea v-model="purchaseDraft(row.procurement).receipt_note" rows="2" placeholder="工厂收货证据、确认人和日期（必填）" />
+                    <button type="button" class="primary" :disabled="externalBusy!==null" @click="setPurchaseProgress(row,'arrived')">确认已到货</button>
+
+            </template>
+          </div>
+        </template>
+        <div v-if="!externalGridEnabled" class="table-wrap">
           <table class="external-table">
             <thead><tr><th>ERP订单</th><th>订单状态</th><th>所属分仓</th><th>实际 SKU / 数量</th><th v-if="showExternalMaterial">物料全称</th><th>采购单</th><th>采购进度</th><th>采购物流</th><th>操作</th></tr></thead>
             <tbody>
@@ -959,7 +1030,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
             </tbody>
           </table>
         </div>
-        <div v-if="rows.last_page>1" class="external-paging">
+        <div v-if="!externalGridEnabled && rows.last_page>1" class="external-paging">
           <button type="button" :disabled="rows.current_page<=1" @click="gridNavigation.page(rows.current_page-1)">上一页</button>
           <span>{{ rows.current_page }} / {{ rows.last_page }} · {{ rows.total }} 单</span>
           <button type="button" :disabled="rows.current_page>=rows.last_page" @click="gridNavigation.page(rows.current_page+1)">下一页</button>
@@ -1172,6 +1243,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .external-table{width:100%;border-collapse:collapse;font-size:13px}
 .external-table th,.external-table td{padding:10px;border-bottom:1px solid #e8edf0;text-align:left;vertical-align:middle}
 .external-fields{display:flex;flex-direction:column;gap:4px}
+.external-grid-inputs{flex-direction:row;align-items:center;width:100%}.external-grid-inputs input{width:48%;min-width:0;padding:2px 5px}.external-grid-actions{flex-wrap:nowrap;min-width:0;gap:5px}.external-grid-actions button{padding:2px 5px;white-space:nowrap}.external-grid-actions small{max-width:160px;overflow:hidden;text-overflow:ellipsis}
 .external-fields input,.external-receipt input,.external-receipt textarea{border:1px solid #ccd6dc;border-radius:4px;padding:5px 8px;max-width:200px}
 .external-actions{min-width:210px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .external-actions button,.external-paging button,.external-receipt button{border:1px solid #91aaa9;border-radius:5px;padding:6px 9px;cursor:pointer}

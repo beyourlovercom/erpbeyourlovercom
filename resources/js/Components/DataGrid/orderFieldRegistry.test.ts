@@ -35,3 +35,16 @@ it('deduplicates only explicit same-semantic fields and preserves raw SKU',()=>{
  expect(orderRegistryGroups({},p,aliases)).toEqual({商品:['of__order_items__sku']})
  expect(registryAliases('another-grid',base,p)).toEqual({})
 })
+
+
+it('keeps the external purchase combined SKU quantity and raw business fields distinct while migrating exact identity aliases',()=>{
+ const p={catalog:[
+  {id:'of__orders__erp_order_id',label:'ERP',group:'order'},
+  {id:'of__orders__internal_order_number',label:'internal',group:'order'},
+  {id:'of__derived__sku_display',label:'SKU',group:'items'},
+ ],selected:[],values:{}}
+ const base=[{field:'erp_order_id'},{field:'external_items'},{colId:'actions'}]
+ const aliases=registryAliases('grid.logistics.domestic.outsource.global.v1',base,p)
+ expect(aliases).toEqual({of__orders__erp_order_id:'erp_order_id'})
+ expect(orderRegistryColumns(base,p,aliases).map(c=>c.colId??c.field)).toEqual(['erp_order_id','external_items','actions','of__orders__internal_order_number','of__derived__sku_display'])
+})

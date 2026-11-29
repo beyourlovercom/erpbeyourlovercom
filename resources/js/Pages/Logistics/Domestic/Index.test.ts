@@ -7,6 +7,7 @@ import { existingFieldCatalog } from '../../../Components/DataGrid/gridFieldCata
 const { routerGet, routerPost, routerPatch, routerVisit, routerReload, feedbackSpy } = vi.hoisted(() => ({ routerGet:vi.fn(), routerPost: vi.fn(), routerPatch: vi.fn(), routerVisit: vi.fn(), routerReload: vi.fn(), feedbackSpy: vi.fn() }))
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props:['title'], template:'<title>{{ title }}</title>' },
+  usePage: () => ({props:{}}),
   router: { get:routerGet, post:routerPost, patch:routerPatch, visit:routerVisit, reload:routerReload },
 }))
 vi.mock('../../../lib/globalFeedback', () => ({ publishGlobalFeedback:feedbackSpy }))
@@ -185,6 +186,15 @@ describe('Domestic logistics production workbench', () => {
     expect(routerGet).toHaveBeenCalledTimes(1)
   })
 
+  it('opts the external purchase surface into the common grid only for the registry pilot and preserves the order identity', () => {
+    const wrapper=mount(Index,{props:{...baseProps,view:'outsource',globalGridPilotEnabled:true,orderRegistryPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
+    const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+    expect(state.externalGridEnabled).toBe(true)
+    expect(state.externalGridRows[0].id).toBe(baseProps.rows.data[0].order_id)
+    expect(state.externalGridColumns.find((c:any)=>c.colId==='actions').lockVisible).toBe(true)
+    expect(wrapper.find('.external-table').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('Zhang gets only the dedicated real external-purchase queue and can submit procurement progress', async () => {
     const row={...baseProps.rows.data[0],procurement:{
       id:11,number:'PO-20261114-0001',status:'pending',carrier:null,tracking_number:null,

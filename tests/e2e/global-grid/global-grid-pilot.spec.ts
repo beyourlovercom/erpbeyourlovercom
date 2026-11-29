@@ -1656,3 +1656,50 @@ test('R53-W6 registry: procurement, warehouse shipping and narrow KOL logistics'
     console.log('R53_W6_REGISTRY_PASS',path)
   }
 })
+
+test('R53-W8 external: dedicated procurement grid uses selectable fields and preserves receipt workflow',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/purchase/external?search=R53-W8-EXT')
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(grid.getByText('R53-W8-EXT',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('link',{name:'\u67e5\u770b\u8ba2\u5355',exact:true})).toBeVisible()
+  await expect(grid.getByRole('link',{name:'\u91c7\u8d2d\u8be6\u60c5',exact:true})).toBeVisible()
+  await grid.getByRole('button',{name:/\u5217\u8bbe\u7f6e/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  const field='of__orders__order_note'
+  await settings.getByLabel('\u641c\u7d22\u5b57\u6bb5').fill(field)
+  await settings.getByRole('checkbox').check()
+  const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await settings.getByRole('button',{name:'\u4fdd\u5b58\u8bbe\u7f6e'}).click()
+  const response=await receipt
+  expect(response.status()).toBe(200)
+  const projection=(await response.json()).props.orderFields
+  expect(projection.selected).toContain(field)
+  expect(Object.values(projection.values).some((row:any)=>row[field]==='Synthetic external procurement note')).toBe(true)
+  await expect(grid).toBeVisible({timeout:10000})
+  await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic external procurement note'})).toBeVisible({timeout:10000})
+  await grid.getByRole('button',{name:'\u767b\u8bb0\u5230\u8d27',exact:true}).click()
+  const form=page.getByTestId('external-grid-receipt')
+  await expect(form.getByRole('button',{name:'\u786e\u8ba4\u5df2\u5230\u8d27',exact:true})).toBeVisible()
+  await expect(form.getByLabel('\u5b9e\u9645\u5230\u8d27\u6570\u91cf E2E-SKU-0001')).toBeVisible()
+  // Receipt form opens without mutating any purchase or provider state.
+  console.log('R53_W8_EXTERNAL_GRID_PASS')
+  await page.goto('/purchase?search=PO-R53-W8-EXT')
+  const purchaseGrid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(purchaseGrid.getByText('PO-R53-W8-EXT',{exact:true})).toBeVisible({timeout:15000})
+  await purchaseGrid.getByRole('button',{name:/列设置/}).click()
+  const purchaseSettings=page.getByTestId('grid-v2-settings')
+  await purchaseSettings.getByLabel('搜索字段').fill(field)
+  await purchaseSettings.getByRole('checkbox').check()
+  const purchaseReceipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await purchaseSettings.getByRole('button',{name:'保存设置'}).click()
+  const purchaseResponse=await purchaseReceipt
+  expect(purchaseResponse.status()).toBe(200)
+  const purchaseProjection=(await purchaseResponse.json()).props.orderFields
+  expect(Object.values(purchaseProjection.values).some((row:any)=>row[field]==='Synthetic external procurement note')).toBe(true)
+  await expect(purchaseGrid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic external procurement note'})).toBeVisible({timeout:10000})
+  console.log('R53_W8_PURCHASE_GRID_PASS')
+
+})

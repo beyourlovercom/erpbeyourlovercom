@@ -3,6 +3,7 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
+import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ColumnSettingsHeader from '../../../Components/DataGrid/ColumnSettingsHeader.vue'
@@ -39,6 +40,8 @@ const props = defineProps<{
   statusOptions: StatusOption[]
   canOperate: boolean
   gridOrders?: {data:ProcurementRow[];current_page:number;last_page:number;per_page:number;total:number}|null
+  orderFields?:OrderFieldRegistryProjection|null
+  orderRegistryPilotEnabled?:boolean
   globalGridPilotAvailable?:boolean
   globalGridPilotEnabled?:boolean
 }>()
@@ -99,9 +102,9 @@ const globalColumns: ColDef<GridRow>[] = [
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'badge'}},
   {colId:'logistics',field:'display_logistics',headerName:'采购物流',width:205},
   {colId:'updated',field:'display_updated',headerName:'更新',width:185},
-  {colId:'actions',field:'id',headerName:'操作',width:100,
+  {colId:'actions',field:'id',headerName:'操作',width:155,
     cellRenderer:GlobalGridCell,cellRendererParams:{
-      mode:'actions',actionsFor:(r:GridRow)=>[{label:'查看',href:'/purchase/orders/'+r.id}],
+      mode:'actions',actionsFor:(r:GridRow)=>[{label:'查看',href:'/purchase/orders/'+r.id},...(props.orderFields&&r.source_order_erp_id?[{label:'源订单',href:'/orders/'+r.source_order_id}]:[])],
     }},
 ]
 const gridPager = computed(() => props.gridOrders ? ({
@@ -154,6 +157,7 @@ const logistics = (order: ProcurementRow) => {
       <div v-if="globalGridPilotEnabled" class="desktop-list">
         <GlobalGrid namespace="grid.procurement.orders.global.v1" title="采购订单 · Global Grid V1"
           :columns="globalColumns" :rows="globalRows" :page="gridPager"
+          :order-fields="orderFields" order-field-row-key="source_order_id" :column-settings-version="orderRegistryPilotEnabled?2:1"
           :search="filters.search ?? ''" search-placeholder="搜索全部采购单 / 订单号 / SKU / 商品..."
           :required-column-ids="['procurement','order_number']"
           @page-change="globalGridPage" @page-size-change="globalGridPageSize" @search-change="globalGridSearch"/>

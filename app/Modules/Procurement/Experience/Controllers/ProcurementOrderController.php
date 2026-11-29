@@ -4,6 +4,7 @@ namespace App\Modules\Procurement\Experience\Controllers;
 
 use App\Modules\Identity\Application\AuthorizationKeys;
 use App\Modules\NotificationCenter\Application\NotificationPublisher;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Procurement\Application\ExternalProcurementWorkflow;
 use App\Modules\Procurement\Application\ProcurementOrderService;
@@ -67,15 +68,22 @@ final class ProcurementOrderController
         $query->orderByDesc('created_at')->orderByDesc('id');
         // Only the isolated Dev pilot uses bounded server pagination. The legacy
         // response and permissions remain unchanged for all other requests.
-        $pilot = GlobalGridPilot::enabled($request);
+        $registryPilot = OrderFieldRegistry::enabled();
+        $pilot = GlobalGridPilot::enabled($request) || ($registryPilot && $request->query('global_grid') === null);
         $gridPageSize = in_array((string) $request->query('per_page', '50'), ['20', '50', '100'], true)
             ? (int) $request->query('per_page', 50) : 50;
-        $gridOrders = $pilot ? $query->paginate($gridPageSize)->through($toRow)->toArray() : null;
+        $gridPage = $pilot ? $query->paginate($gridPageSize) : null;
+        $orderFields = $gridPage && $registryPilot
+            ? app(OrderFieldRegistry::class)->forPage($request, $gridPage->getCollection()->map(fn (ProcurementOrder $order) => $order->sourceOrder)->filter(), 'grid.procurement.orders.global.v1')
+            : null;
+        $gridOrders = $gridPage?->through($toRow)->toArray();
         $orders = $pilot ? [] : $query->get()->map($toRow)->values()->all();
 
         return Inertia::render('Procurement/Orders/Index', [
             'orders' => $orders,
             'gridOrders' => $gridOrders,
+            'orderFields' => $orderFields,
+            'orderRegistryPilotEnabled' => $registryPilot,
             'globalGridPilotAvailable' => GlobalGridPilot::available(),
             'globalGridPilotEnabled' => $pilot,
             'filters' => ['status' => $rawStatus, 'search' => $search],

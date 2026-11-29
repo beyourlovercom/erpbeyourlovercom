@@ -22,6 +22,25 @@ export function registryAliases(namespace:string,base:ColDef<Row>[],projection?:
   of__order_addresses__recipient_name:'recipient',
   of__derived__effective_contact_name:'contact',
   of__derived__sku_display:'sku',
+ }:namespace==='grid.procurement.orders.global.v1'?{
+  of__orders__erp_order_id:'order_number',
+  of__procurement_orders__procurement_number:'procurement',
+ }:namespace==='grid.logistics.domestic.outsource.global.v1'?{
+  of__orders__erp_order_id:'erp_order_id',
+ }:namespace.startsWith('grid.logistics.domestic.')&&namespace.endsWith('.global.v1')?{
+  of__orders__erp_order_id:'order',
+  of__derived__effective_contact_name:'contact',
+  of__order_addresses__recipient_name:'recipient',
+  of__order_addresses__phone:'phone',
+  of__derived__sku_display:'sku',
+ }:namespace==='grid.orders.archive.v2'?{
+  of__derived__effective_contact_name:'contact',
+ }:namespace==='grid.orders.trash.v2'?{
+  of__derived__effective_contact_name:'contact_label',
+ }:namespace==='grid.logistics.cancelled.v2'?{
+  of__orders__erp_order_id:'number',
+  of__derived__effective_contact_name:'contact',
+  of__order_addresses__recipient_name:'recipient_name',
  }:namespace==='grid.orders.kol.logistics.v2'?{
   of__orders__erp_order_id:'erp_order_id',
   of__orders__external_order_number:'external_order_number',
