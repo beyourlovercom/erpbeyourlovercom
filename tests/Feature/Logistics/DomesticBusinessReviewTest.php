@@ -47,7 +47,8 @@ final class DomesticBusinessReviewTest extends TestCase
                 ->where('rows.data.0.items', fn ($items) => collect($items)
                     ->contains(fn ($item) => $item['sku'] === 'BY489A'
                         && $item['has_liquid'] === true
-                        && $item['material_full_name'] === $product->material_full_name)
+                        && $item['material_full_name'] === $product->material_full_name
+                        && $item['sku_display'] === 'BY489A-'.$product->material_full_name)
                     && collect($items)->contains(fn ($item) => $item['has_liquid'] === false))
         );
     }

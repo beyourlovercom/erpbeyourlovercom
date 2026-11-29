@@ -111,6 +111,8 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($viewer)->get('/orders?search=BV339A')->assertOk()
             ->assertInertia(fn ($page) => $page
                 ->where('orders.total', 1)
+                ->where('orders.data.0.skus', 'BV339A')
+                ->where('orders.data.0.sku_display', 'BV339A-胸部按摩仪成品紫色含润滑油版')
                 ->where('orders.data.0.material_full_name',
                     'BV339A：BV339A胸部按摩仪成品紫色含润滑油版'));
     }

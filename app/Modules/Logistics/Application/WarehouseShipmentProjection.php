@@ -92,6 +92,7 @@ final class WarehouseShipmentProjection
                     'destination_country' => $order?->address?->country,
                     'items' => $order?->items->map(fn ($item): array => [
                         'sku' => WarehouseSkuPresentation::sku($item),
+                        'sku_display' => WarehouseSkuPresentation::label($item),
                         'name' => $item->product?->name,
                         'quantity' => (int) $item->quantity,
                     ])->values()->all() ?? [],

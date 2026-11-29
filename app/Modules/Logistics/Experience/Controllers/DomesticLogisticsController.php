@@ -628,6 +628,7 @@ final class DomesticLogisticsController
 
             return [
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sku_display' => WarehouseSkuPresentation::label($item, $product),
                 'final_sku' => $item->final_sku,
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'quantity' => (int) $item->quantity,

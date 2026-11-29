@@ -8,6 +8,25 @@ use PHPUnit\Framework\TestCase;
 
 final class WarehouseSkuPresentationTest extends TestCase
 {
+    public function test_display_label_prefers_inventory_name_then_product_name_without_mutating_sku(): void
+    {
+        $item = new OrderItem(['sku' => '617', 'product_summary' => 'Historical title']);
+        $product = new \App\Modules\Products\Infrastructure\Models\Product(['sku' => '617', 'name' => 'Clock', 'material_full_name' => '闹钟']);
+        self::assertSame('617-闹钟', WarehouseSkuPresentation::label($item, $product));
+        $product->material_full_name = '617-闹钟';
+        self::assertSame('617-闹钟', WarehouseSkuPresentation::label($item, $product));
+        $product->material_full_name = '617闹钟';
+        self::assertSame('617-闹钟', WarehouseSkuPresentation::label($item, $product));
+        $product->material_full_name = '  ';
+        self::assertSame('617-Clock', WarehouseSkuPresentation::label($item, $product));
+        self::assertSame('617-Historical title', WarehouseSkuPresentation::label($item));
+        $item->final_sku = '617-NY';
+        self::assertSame('617-NY-Clock', WarehouseSkuPresentation::label($item, $product));
+        self::assertSame('617-NY', WarehouseSkuPresentation::sku($item));
+        self::assertSame('617', $item->sku);
+        self::assertSame('实际礼品SKU未登记', WarehouseSkuPresentation::label(new OrderItem(['sku'=>'gift']), $product));
+    }
+
     public function test_real_warehouse_sku_is_displayed_not_source_placeholder(): void
     {
         $actual = new OrderItem(['sku' => 'VX610A', 'source_sku' => 'gift',

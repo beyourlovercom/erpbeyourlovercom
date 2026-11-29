@@ -134,18 +134,21 @@ final class OrderController
             ? ($request->user()->can('customers.export') && $request->user()->can('system.permissions.manage'))
             : $request->user()->can('orders.view');
 
-        $orders->getCollection()->loadMissing(['shipment.warehouse', 'manualSync', 'fulfillmentParent', 'latestNoteEntry', 'collaborationPartner', ...($customerGlobalGridEnabled ? ['customer'] : [])]);
+        $orders->getCollection()->loadMissing(['items.product', 'shipment.warehouse', 'manualSync', 'fulfillmentParent', 'latestNoteEntry', 'collaborationPartner', ...($customerGlobalGridEnabled ? ['customer'] : [])]);
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments(
             $orders->getCollection()->map(fn (Order $order): int => (int) $order->shipment?->id)->all()
         );
 
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
+        $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
+        $fallbackProducts = $metadata->fallbackProductsForOrders($orders->getCollection());
+
         return Inertia::render('Orders/Index', [
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),
-            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled))->toArray(),
+            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled, $fallbackProducts))->toArray(),
             'filters' => [
                 'grid_contact' => $filters['contact_filter'],
                 ...$request->only(['search', 'source_type', 'order_status', 'workflow_status', 'view', 'warehouse_route_code']),
@@ -996,7 +999,7 @@ final class OrderController
         abort_if($order->archived_at !== null && ! $request->user()?->can('system.permissions.manage'), HttpResponse::HTTP_NOT_FOUND);
     }
 
-    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false): array
+    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false, ?array $fallbackProducts = null): array
     {
         $workflowProjection = $this->workflowProjection($order);
         $workflowPolicy = app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user());
@@ -1053,6 +1056,7 @@ final class OrderController
             'items' => $order->items->map(fn ($item): array => [
                 ...$item->only(['id', 'product_id', 'product_summary', 'quantity', 'unit_price', 'line_revenue']),
                 'sku' => WarehouseSkuPresentation::sku($item),
+                ...($fallbackProducts !== null ? ['sku_display' => WarehouseSkuPresentation::label($item, app(\App\Modules\Products\Application\ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts))] : []),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'final_sku' => $item->final_sku,
             ])->values()->all(),

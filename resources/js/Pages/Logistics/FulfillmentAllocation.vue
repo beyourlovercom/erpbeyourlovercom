@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
@@ -258,7 +259,7 @@ const allocationGridRows = computed<GridListRow[]>(() => filteredOrders.value.ma
   order_kind_display: order.order_kind_label ?? '—',
   source_type: order.source_type ?? '—',
   order_status: order.order_status ?? '—',
-  sku_summary: order.items.map(item => item.sku ?? item.product_summary ?? '无 SKU').join(' / ') || '—',
+  sku_summary: order.items.map(orderSkuLabel).join(' / ') || '—',
   quantity: order.items.map(item => item.quantity).join(' / ') || '—',
   total_quantity: order.item_count,
   amount: order.amount === null || order.amount === undefined ? '—' : `${order.amount} ${order.amount_currency ?? 'USD'}`,
@@ -998,7 +999,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
           <td><OrderWarehouseRouteSelect v-if="order.routing_warehouse" :order-id="order.id"
             :projection="order.routing_warehouse" :can-edit="Boolean(canEditWarehouseRoute&&!order.read_only_parent)"
             :options="warehouseRouteOptions??[]" /><span v-else>—</span></td>
-          <td class="sku-list"><div v-for="item in order.items" :key="item.id"><strong>{{ item.sku ?? item.product_summary ?? '无 SKU' }} × {{ item.quantity }}</strong><span v-if="item.is_gift" :class="item.resolved_fulfillment_sku?'gift-done':'gift-pending'">{{ item.resolved_fulfillment_sku ? `→ ${item.resolved_fulfillment_sku}` : '待解析' }}</span></div></td>
+          <td class="sku-list"><div v-for="item in order.items" :key="item.id"><strong>{{ orderSkuLabel(item) }} × {{ item.quantity }}</strong><span v-if="item.is_gift" :class="item.resolved_fulfillment_sku?'gift-done':'gift-pending'">{{ item.resolved_fulfillment_sku ? `→ ${item.resolved_fulfillment_sku}` : '待解析' }}</span></div></td>
           <td class="address-summary"><strong>{{ order.recipient_name ?? '—' }}</strong><span>{{ addressLine(order) || '—' }}</span><small v-if="order.phone">{{ order.phone }}</small></td>
           <td><template v-if="order.country==='US'"><div>{{ countryDisplay(order) }}</div><span :class="['zone-chip',order.us_fulfillment_zone?.zone??'unknown']">{{ zoneShort(order) }}</span><div class="zone-priority">{{ zonePriorityLabel(order.us_fulfillment_zone) }}</div></template><span v-else>{{ countryDisplay(order) }}</span></td>
           <td class="advice-cell"><span :class="['advice-heading',guidanceFor(order).kind]">{{ guidanceFor(order).title }}</span></td>

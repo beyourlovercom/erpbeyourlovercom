@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
@@ -203,7 +204,7 @@ const customerRows = computed<GridListRow[]>(() => props.orders.data.map(order =
   recipient: order.address?.recipient_name ?? '—',
   country: order.address?.country ?? '—',
   city: order.address?.city ?? '—',
-  sku: order.items?.map(item => item.sku).filter(Boolean).join(' / ') || '—',
+  sku: order.items?.map(orderSkuLabel).filter(Boolean).join(' / ') || '—',
   quantity: order.items?.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0) ?? 0,
   product_names: order.items?.map(item => item.product_summary).filter(Boolean).join(' / ') || '—',
   warehouse: order.routing_warehouse?.name ?? order.shipment?.warehouse_name ?? '未分仓',
@@ -234,7 +235,7 @@ const customerColumns: ColDef<GridListRow>[] = [
   gridColumn({ colId:'recipient', field:'recipient', headerName:'收件人', width:150 }),
   gridColumn({ colId:'country', field:'country', headerName:'国家', width:110 }),
   gridColumn({ colId:'city', field:'city', headerName:'城市', width:135 }),
-  gridColumn({ colId:'sku', field:'sku', headerName:'SKU', width:180 }),
+  gridColumn({ colId:'sku', field:'sku', headerName:'SKU', width:260 }),
   gridColumn({ colId:'quantity', field:'quantity', headerName:'产品数量', width:110 }),
   gridColumn({ colId:'product_names', field:'product_names', headerName:'产品名称', width:230 }),
   gridColumn({ colId:'warehouse', field:'warehouse', headerName:'所属分仓', width:192,

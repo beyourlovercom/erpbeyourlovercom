@@ -161,6 +161,7 @@ final class OrderMasterController
                     'recipient' => $order->address?->recipient_name,
                     'email' => $order->address?->email,
                     'skus' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->unique()->implode(' / '),
+                    'sku_display' => $order->items->map(fn ($item) => WarehouseSkuPresentation::label($item, $metadata->productForItem($item, $fallback)))->unique()->implode(' / '),
                     'material_full_name' => $order->items->map(function ($item) use ($metadata, $fallback): ?string {
                         $name = $metadata->productForItem($item, $fallback)?->material_full_name;
 
