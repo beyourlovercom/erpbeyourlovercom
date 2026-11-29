@@ -324,6 +324,7 @@ final class KolController
             : null;
 
         return Inertia::render('Kol/Show', [
+            'emailRecords' => app(\App\Modules\Kol\Application\Email\WelcomeMailCenter::class)->recordsForKol((int) $kol->getKey()),
             'kol' => $this->kolDetailData($kol),
             'affiliateAccount' => $affiliateAccount,
             'affiliateAdminUrl' => $affiliateAdminUrl,

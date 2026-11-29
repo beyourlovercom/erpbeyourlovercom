@@ -15,6 +15,7 @@ use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Inertia\Testing\AssertableInertia;
 use Mockery;
 use Tests\TestCase;
 
@@ -86,6 +87,34 @@ final class KolEmailCenterTest extends TestCase
         $this->travel(1)->minutes();
         self::assertSame(['sent' => 1, 'needs_review' => 0], $center->drain($mock));
         self::assertSame('sent', DB::table('kol_email_tasks')->sole()->status);
+        self::assertSame(['sent' => 0, 'needs_review' => 0], $center->drain($mock));
+    }
+
+    public function test_detail_mail_history_is_scoped_and_never_exposes_template(): void
+    {
+        [$k,$a,$c] = $this->fixture();
+        $center = app(WelcomeMailCenter::class);
+        $center->enqueue($k, $a, $c, 'FixtureExample123');
+        $actor = User::findOrFail($k->owner_id);
+        $this->actingAs($actor)->get("/kol/library/{$k->id}")->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
+            ->component('Kol/Show')->has('emailRecords', 1)->where('emailRecords.0.recipient', 'fixture@example.test')
+            ->where('emailRecords.0.status_label', '待发送')->missing('emailRecords.0.body')->missing('emailRecords.0.initial_password'));
+        self::assertSame([], $center->recordsForKol(999999));
+        $task = DB::table('kol_email_tasks')->sole();
+        DB::table('kol_email_tasks')->where('id', $task->id)->update(['status' => 'sent', 'result_code' => 'MAIL_RECEIPT_VERIFIED', 'sent_at' => now()]);
+        self::assertSame('已确认收件', $center->recordsForKol($k->id)[0]['status_label']);
+    }
+
+    public function test_matching_provider_uncertain_receipt_is_not_accepted_or_retried(): void
+    {
+        [$k,$a,$c] = $this->fixture();
+        $center = app(WelcomeMailCenter::class);
+        $center->enqueue($k, $a, $c, 'FixtureExample123');
+        $this->travel(61)->minutes();
+        $mock = Mockery::mock(WelcomeMailTransport::class);
+        $mock->shouldReceive('sendQueuedWelcome')->once()->andReturn(new ConnectorResponse(true, '1', 'fixture', 'test-site', ['affiliate_id' => 701, 'coupon_id' => 801, 'welcome_status' => 'needs_review']));
+        self::assertSame(['sent' => 0, 'needs_review' => 1], $center->drain($mock));
+        self::assertSame('PROVIDER_NEEDS_REVIEW', DB::table('kol_email_tasks')->sole()->result_code);
         self::assertSame(['sent' => 0, 'needs_review' => 0], $center->drain($mock));
     }
 
