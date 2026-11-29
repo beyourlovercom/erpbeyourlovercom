@@ -3,6 +3,7 @@
 namespace App\Modules\Kol\Application\AffiliateWp;
 
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
+use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -80,7 +81,7 @@ final class KolProvisioningService
             throw new DomainException('WordPress password does not satisfy the create-provision policy.');
         }
 
-        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, true, $username, $affiliateName, $affiliateUrlSlug, (bool) config('kol.create_auto_provision.native_welcome', false));
+        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, true, $username, $affiliateName, $affiliateUrlSlug, ((bool) config('kol.create_auto_provision.native_welcome', false) || WelcomeMailCenter::active()));
     }
 
     public function provisionForExisting(string $connectionKey, int $kolId, Authenticatable $actor, #[\SensitiveParameter] string $password, ?string $username = null, ?string $affiliateName = null, ?string $affiliateUrlSlug = null): Model
@@ -206,7 +207,9 @@ final class KolProvisioningService
         if ($password !== null) {
             $payload['password'] = $password;
             $payload['existing_account_policy'] = 'reject';
-            if ($deferWelcome) $payload['defer_welcome'] = true;
+            if ($deferWelcome) {
+                $payload['defer_welcome'] = true;
+            }
         }
 
         try {

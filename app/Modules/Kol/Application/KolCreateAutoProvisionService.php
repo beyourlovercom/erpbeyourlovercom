@@ -3,12 +3,13 @@
 namespace App\Modules\Kol\Application;
 
 use App\Modules\Identity\Infrastructure\Models\User;
-use App\Modules\Kol\Application\AffiliateWp\CouponProvisioningService;
 use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
+use App\Modules\Kol\Application\AffiliateWp\CouponProvisioningService;
 use App\Modules\Kol\Application\AffiliateWp\KolCouponExpiry;
 use App\Modules\Kol\Application\AffiliateWp\KolProvisioningService;
 use App\Modules\Kol\Application\Approval\KolApprovalService;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
+use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
@@ -65,7 +66,9 @@ final class KolCreateAutoProvisionService
         }
 
         $historical = $this->historical->bindIfPresent($connectionKey, $username, $data, $socialAccounts, $salesPerformanceEntries, $actor);
-        if ($historical !== null) return $historical;
+        if ($historical !== null) {
+            return $historical;
+        }
         // New signup retains its original policy. Explicit reuse requests do not require new credentials.
         $couponPolicy = $reuseExisting ? null : $this->couponPolicy();
         $existing = $this->preflight($connectionKey, $email, $code, $reuseExisting);
@@ -74,6 +77,19 @@ final class KolCreateAutoProvisionService
         }
         if ($reuseExisting || mb_strlen($password) < 7 || ! preg_match('/^[A-Za-z]/', $password) || $code === '') {
             throw ValidationException::withMessages(['wordpress_username' => '历史账号状态已变化，请重新查重后再创建。']);
+        }
+
+        $center = WelcomeMailCenter::active();
+        if ($center) {
+            try {
+                app(WelcomeMailCenter::class)->assertReady();
+                $health = $this->gateway->health();
+                if (! $health->ok || $health->connectionKey !== $connectionKey || ($health->data['email_center_ready'] ?? false) !== true) {
+                    throw new RuntimeException('WELCOME_PROVIDER_NOT_READY');
+                }
+            } catch (\Throwable) {
+                throw ValidationException::withMessages(['contact_email' => '邮件中心尚未就绪，开户未执行，请联系管理员。']);
+            }
         }
 
         /** @var Kol $kol */
@@ -85,7 +101,9 @@ final class KolCreateAutoProvisionService
         $nativeWelcome = (bool) config('kol.create_auto_provision.native_welcome', false);
         try {
             $affiliate = $this->affiliates->provisionForCreate($connectionKey, (int) $kol->getKey(), $actor, $password, $username, $profile['name'], $profile['slug']);
-            if (! $nativeWelcome) unset($password);
+            if (! $nativeWelcome && ! $center) {
+                unset($password);
+            }
             if ($affiliate->provisioning_status !== 'active') {
                 return $this->needsAttention(
                     $kol,
@@ -102,8 +120,7 @@ final class KolCreateAutoProvisionService
                 'discount_type' => $couponPolicy['discount_type'],
                 'amount' => $couponPolicy['amount'],
                 'expiry' => KolCouponExpiry::resolve($kol->joined_at?->format('Y-m-d'), $couponExpiryDate),
-            ], $actor, $nativeWelcome ? $password : null);
-            unset($password);
+            ], $actor, $nativeWelcome && ! $center ? $password : null);
 
             if ($coupon->provisioning_status !== 'active') {
                 return $this->needsAttention(
@@ -114,6 +131,27 @@ final class KolCreateAutoProvisionService
                     $coupon->provisioning_status,
                 );
             }
+            if ($center) {
+                // Mail failure must never undo successful account/coupon provisioning.
+                try {
+                    $identity = $this->gateway->checkAffiliateIdentity($email);
+                    if ($identity->ok && $identity->connectionKey === $connectionKey
+                        && ($identity->data['available'] ?? null) === false
+                        && (int) ($identity->data['wp_user_id'] ?? 0) === (int) $affiliate->wordpress_user_id
+                        && (int) ($identity->data['affiliate_id'] ?? 0) === (int) $affiliate->affiliate_id) {
+                        $affiliate->update(['wordpress_user_email' => $email]);
+                    } else {
+                        $affiliate->wordpress_user_email = null;
+                    }
+                    $mailStatus = app(WelcomeMailCenter::class)->enqueue($kol, $affiliate, $coupon, $password);
+                } catch (\Throwable) {
+                    $mailStatus = 'needs_review';
+                }
+                if ($mailStatus === 'needs_review') {
+                    $coupon->update(['last_error_code' => 'WELCOME_QUEUE_NEEDS_REVIEW', 'last_error_message' => '账号及优惠码已创建；邮件任务需要人工核查，不要重复开户。']);
+                }
+            }
+            unset($password);
             if ($coupon->last_error_code === 'WELCOME_MAIL_NEEDS_REVIEW') {
                 return $this->needsAttention($kol, $actor, 'welcome_mail_needs_review', 'active', 'active');
             }
@@ -187,6 +225,7 @@ final class KolCreateAutoProvisionService
         if (($couponData['available'] ?? null) !== true) {
             throw ValidationException::withMessages(['affiliate_coupon_code' => '该 Code 已存在 WordPress / WooCommerce，自动创建已阻止。']);
         }
+
         return null;
     }
 
@@ -195,7 +234,7 @@ final class KolCreateAutoProvisionService
     {
         $type = (string) config('kol.create_auto_provision.coupon_discount_type', 'percent');
         $amount = trim((string) config('kol.create_auto_provision.coupon_amount', ''));
-                if (! in_array($type, ['percent', 'fixed_cart', 'fixed_product'], true)
+        if (! in_array($type, ['percent', 'fixed_cart', 'fixed_product'], true)
             || ! preg_match('/^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/', $amount)) {
             throw ValidationException::withMessages(['affiliate_coupon_code' => 'KOL 自动 Coupon 策略尚未配置，请联系管理员。']);
         }
@@ -203,14 +242,14 @@ final class KolCreateAutoProvisionService
             throw ValidationException::withMessages(['affiliate_coupon_code' => 'KOL 自动 Coupon 百分比配置无效。']);
         }
 
-        if (config('kol.create_auto_provision.native_welcome', false) && ($type !== 'percent' || (float) $amount !== 20.0)) {
+        if ((config('kol.create_auto_provision.native_welcome', false) || WelcomeMailCenter::active()) && ($type !== 'percent' || (float) $amount !== 20.0)) {
             throw ValidationException::withMessages(['affiliate_coupon_code' => '欢迎邮件标注粉丝折扣 20%，请先核对 Coupon 策略。']);
         }
 
         return [
             'discount_type' => $type,
             'amount' => $amount,
-                    ];
+        ];
     }
 
     /** @return array{kol:Kol,success:bool,affiliate_status:?string,coupon_status:?string} */

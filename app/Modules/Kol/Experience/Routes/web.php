@@ -7,11 +7,15 @@ use App\Modules\Kol\Experience\Controllers\KolCollaborationController;
 use App\Modules\Kol\Experience\Controllers\KolCommunicationController;
 use App\Modules\Kol\Experience\Controllers\KolContentController;
 use App\Modules\Kol\Experience\Controllers\KolController;
+use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
 use App\Modules\Kol\Experience\Controllers\KolImportActivationController;
 use App\Modules\Kol\Experience\Controllers\KolImportPreviewController;
+use App\Modules\Kol\Experience\Controllers\KolOnboardingDraftController;
 use App\Modules\Kol\Experience\Controllers\KolOpportunityController;
 use App\Modules\Kol\Experience\Controllers\KolOverviewController;
 use App\Modules\Kol\Experience\Controllers\KolOwnerMappingController;
+use App\Modules\Kol\Experience\Controllers\KolSmartInputController;
+use App\Modules\Kol\Experience\Controllers\KolSmartShapeController;
 use App\Modules\Kol\Experience\Controllers\PayoutWorkflowController;
 use App\Modules\Kol\Experience\Controllers\ReferralCommissionController;
 use App\Modules\Kol\Experience\Controllers\SavedViewController;
@@ -22,10 +26,15 @@ use Inertia\Inertia;
 Route::middleware(['web', 'auth', 'can:kol.view'])->group(function (): void {
     Route::get('/kol', KolOverviewController::class)->name('shell.kol');
     Route::get('/kol/overview', fn () => redirect()->route('shell.kol'))->name('kol.overview');
+    Route::middleware(['can:system.permissions.manage', 'can:kol.affiliates.manage'])->group(function (): void {
+        Route::get('/kol/email-center', [KolEmailCenterController::class, 'index'])->name('kol.email-center');
+        Route::patch('/kol/email-center/settings', [KolEmailCenterController::class, 'update'])->name('kol.email-center.settings');
+        Route::post('/kol/email-center/tasks/{task}/cancel', [KolEmailCenterController::class, 'cancel'])->name('kol.email-center.cancel');
+    });
 
-    Route::post('/kol/smart-input/shape', \App\Modules\Kol\Experience\Controllers\KolSmartShapeController::class)->middleware('throttle:6,1')->name('kol.smart-input.shape');
-    Route::post('/kol/smart-input/fixture', \App\Modules\Kol\Experience\Controllers\KolSmartInputController::class)->middleware('throttle:6,1')->name('kol.smart-input.fixture');
-    Route::post('/kol/onboarding-draft', [\App\Modules\Kol\Experience\Controllers\KolOnboardingDraftController::class, 'store'])->middleware(['can:kol.operate','can:orders.create','throttle:12,1'])->name('kol.onboarding-draft.store');
+    Route::post('/kol/smart-input/shape', KolSmartShapeController::class)->middleware('throttle:6,1')->name('kol.smart-input.shape');
+    Route::post('/kol/smart-input/fixture', KolSmartInputController::class)->middleware('throttle:6,1')->name('kol.smart-input.fixture');
+    Route::post('/kol/onboarding-draft', [KolOnboardingDraftController::class, 'store'])->middleware(['can:kol.operate', 'can:orders.create', 'throttle:12,1'])->name('kol.onboarding-draft.store');
     Route::get('/kol/library', [KolController::class, 'index'])->name('kol.library');
     Route::get('/kol/library/create', [KolController::class, 'create'])->middleware('can:kol.operate')->name('kol.library.create');
     Route::get('/kol/library/duplicate-check', [KolController::class, 'duplicateCheck'])->middleware(['can:kol.operate', 'throttle:60,1'])->name('kol.library.duplicate-check');
