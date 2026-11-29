@@ -45,7 +45,7 @@ const clearFilters=()=>{columnFilters.value={};nameStatus.value='';missing.value
 const gridSortState=computed(()=>({colId:filterColumns.includes(props.filters.sort??'')?props.filters.sort!:'sku',direction:props.filters.direction==='desc'?'desc' as const:'asc' as const}))
 const activeView=ref<'matrix'|'unmapped'>('matrix')
 const materialDetail=ref<ProductSku|null>(null)
-const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;same_physical_product_confirmed:boolean}|null>(null)
+const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;lockedMaterial:boolean;nameOnly:boolean;originalApproval:boolean;fixedSku:boolean}|null>(null)
 const warehouseEdit=ref<{productId:number;warehouseId:number;label:string;sku:string;verification_evidence:string;same_physical_product_confirmed:boolean}|null>(null)
 const busy=ref(false)
 const imagePreview=ref<string|null>(null)
@@ -72,8 +72,9 @@ async function saveBatch() {
     publishGlobalFeedback({state:'BLOCKED',title:'批量维护未保存',message:e?.response?.data?.message??'请检查模板及核实证据。'})
   } finally {busy.value=false}
 }
-function editMaterial(productId:number|null,material?:Material) {
-  materialEdit.value={productId,material_code:material?.material_code??'',material_name:material?.material_name??'',binding_evidence:'',factory_stock_approved:!!material?.factory_stock_approved,same_physical_product_confirmed:false}
+function editMaterial(productId:number|null,material?:Material,nameOnly=false) {
+  const product=props.products.data.find(p=>p.id===productId)
+  materialEdit.value={productId,material_code:material?.material_code??'',material_name:material?.material_name??product?.material_name??'',binding_evidence:'',factory_stock_approved:!!material?.factory_stock_approved,lockedMaterial:!!material,nameOnly,originalApproval:!!material?.factory_stock_approved,fixedSku:productId!==null}
 }
 function editWarehouse(p:ProductSku,w:{key:string;label:string}) {
   const mapping=p.mappings[w.key]
@@ -85,8 +86,11 @@ async function saveMaterial() {
   if (!m?.productId || busy.value) return
   busy.value=true
   try {
-    await axios.put('/products/'+m.productId+'/material-versions',m)
-    publishGlobalFeedback({state:'SUCCESS',title:'物料映射已保存',message:'已核实的库存范围将在下次有效快照同步。'})
+    const code=m.nameOnly?'':m.material_code.trim()
+    const payload={material_code:code,material_name:m.material_name,binding_evidence:m.binding_evidence,
+      ...(code&&props.canApproveStock&&m.factory_stock_approved!==m.originalApproval?{factory_stock_approved:m.factory_stock_approved}:{})}
+    const {data}=await axios.put('/products/'+m.productId+'/material-info',payload)
+    publishGlobalFeedback({state:'SUCCESS',title:'库存表信息已保存',message:data.message??''})
     materialEdit.value=null
     router.reload()
   } catch(e:any) {
@@ -125,7 +129,7 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku),
       canAdd:(r:GridRow)=>props.canOperate&&!!r.is_active,add:(r:GridRow)=>editMaterial(Number(r.id))}},
   {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:true,filter:false,tooltipField:'material_name',
-    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/products/'+r.id,labelFor:(r:GridRow)=>String(r.material_name??'未登记')}},
+    cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
   {colId:'name_status',field:'name_status',headerName:'名称核对',width:135,sortable:true,filter:false},
   {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,hide:true,tooltipField:'source_material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku)}},
@@ -214,13 +218,20 @@ const unboundColumns:ColDef<GridRow>[]=[
     </div>
     <div v-if="materialEdit" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="!busy&&(materialEdit=null)">
       <form class="bg-white rounded-lg p-5 w-full max-w-lg space-y-3 text-gray-900" @submit.prevent="saveMaterial">
-        <h3 class="font-semibold">物料版本核实</h3>
-        <label class="block">ERP SKU<select v-model="materialEdit.productId" required class="erp-select w-full"><option :value="null">选择商品</option><option v-for="p in productOptions" :key="p.id" :value="p.id">{{p.sku}}</option></select></label>
-        <label class="block">库存表代码<input v-model="materialEdit.material_code" required maxlength="128" class="erp-input w-full"/></label>
-        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" required class="erp-textarea w-full" rows="2"/></label>
-        <label class="block">核实依据（至少20字）<textarea v-model="materialEdit.binding_evidence" required minlength="20" class="erp-textarea w-full" rows="2"/></label>
-        <label class="flex gap-2"><input type="checkbox" v-model="materialEdit.same_physical_product_confirmed" required/>确认属于同一实际商品</label>
-        <label v-if="canApproveStock" class="flex gap-2"><input type="checkbox" v-model="materialEdit.factory_stock_approved"/>确认原表成品库存汇总属于本商品可用工厂库存范围</label>
+        <h3 class="font-semibold">编辑库存表信息</h3>
+        <label class="block">ERP SKU
+          <input v-if="materialEdit.fixedSku" :value="productOptions.find(p=>p.id===materialEdit?.productId)?.sku??''" readonly class="erp-input w-full"/>
+          <select v-else v-model="materialEdit.productId" required class="erp-select w-full"><option :value="null">选择商品</option><option v-for="p in productOptions" :key="p.id" :value="p.id">{{p.sku}}</option></select>
+        </label>
+        <label v-if="!materialEdit.nameOnly" class="block">库存表代码（选填）<input v-model="materialEdit.material_code" :readonly="materialEdit.lockedMaterial" maxlength="128" placeholder="没有代码可以留空" class="erp-input w-full"/></label>
+        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" :readonly="materialEdit.lockedMaterial" required class="erp-textarea w-full" rows="2" placeholder="填写库存表原始名称"/></label>
+        <label class="block">备注（选填）<textarea v-model="materialEdit.binding_evidence" class="erp-textarea w-full" rows="2" placeholder="如有需要，可填写备注"/></label>
+        <template v-if="!materialEdit.nameOnly && materialEdit.material_code.trim()">
+          <label v-if="canApproveStock" class="flex gap-2"><input type="checkbox" v-model="materialEdit.factory_stock_approved"/>计入工厂可用库存</label>
+          <p v-if="canApproveStock" class="text-xs text-gray-500">勾选后，下次上传库存表时，该物料将纳入工厂可用库存计算。</p>
+          <p v-if="materialEdit.lockedMaterial" class="text-xs text-gray-500">原表代码和名称保留原样；如需调整业务显示名称，请点击表格中的库存表名称。</p>
+        </template>
+        <p v-else class="text-xs text-gray-500">仅保存库存表名称，不改变物料映射及库存数量。</p>
         <div class="flex justify-end gap-2"><button type="button" class="mvp-button mvp-button-secondary" :disabled="busy" @click="materialEdit=null">取消</button><button class="mvp-button" :disabled="busy">保存</button></div>
       </form>
     </div>
