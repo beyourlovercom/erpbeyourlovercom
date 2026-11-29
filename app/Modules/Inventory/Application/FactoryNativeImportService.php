@@ -71,15 +71,16 @@ final class FactoryNativeImportService
                 abort_if(mb_strlen($key)>128 || mb_strlen($row['material_name'])>10000,422,'物料字段超出长度限制');
                 $version=$versions->get($key) ?? new ProductMaterialVersion(['code_key'=>$key,'material_code'=>$row['material_code']]);
                 $before=$version->exists?$version->getAttributes():[];
-                $scope=$legacyScopes[$key]??null;
+                $excluded=$version->binding_source==='manual_excluded';
+                $scope=$excluded?null:($legacyScopes[$key]??null);
                 $owners=array_keys($costOwners[$key] ?? []);
                 if ($scope) $owners=array_values(array_unique([...$owners,$scope['product_id']]));
                 $conflict=count($owners)>1 || ($version->product_id && $owners!==[] && !in_array((int)$version->product_id,$owners,true));
                 if ($conflict) {
                     $conflicts++;
-                } elseif (!$version->product_id && count($owners)===1) {
+                } elseif (!$excluded && !$version->product_id && count($owners)===1) {
                     $product=$products->get($owners[0]);
-                    if ($product) {
+                    if ($product && (!$product->selected_material_code_key || $product->selected_material_code_key===$key)) {
                         $version->product_id=$product->id;
                         $version->binding_source=$scope?'confirmed_factory_history':'confirmed_cost_code';
                         $version->binding_evidence=$scope?$scope['evidence']:'exact confirmed inventory_cost_book source_key';
@@ -87,9 +88,9 @@ final class FactoryNativeImportService
                     }
                 }
                 // Name-prefix matching is an identity fallback, not stock-scope approval.
-                if (!$conflict && !$version->product_id && $owners===[]) {
+                if (!$excluded && !$conflict && !$version->product_id && $owners===[]) {
                     $match=$this->nameMatcher->resolve($row['material_name'],$nameIndex);
-                    if ($match) {
+                    if ($match && ($target=$products->get($match['product_id'])) && (!$target->selected_material_code_key || $target->selected_material_code_key===$key)) {
                         $version->fill(['product_id'=>$match['product_id'],'binding_source'=>'material_name_sku_exact',
                             'binding_evidence'=>$this->nameMatcher->evidence($match),'verified_by'=>$actor->getAuthIdentifier(),'verified_at'=>now()]);
                         $nameMatched++;
@@ -116,7 +117,7 @@ final class FactoryNativeImportService
                     if (in_array($field,['factory_physical_qty','warehouse_007_qty'],true)) {$old=$old===null?null:(int)$old;$new=(int)$new;}
                     if ($old!==$new) $addChange('物料',$sku,$row['material_code'],$label,$old,$new,$status);
                 }
-                if ($conflict || !$version->product_id) $addChange('物料',$sku,$row['material_code'],'商品匹配',null,null,'blocked',$conflict?'商品身份冲突，库存不写入':'未匹配 ERP SKU，仅保留原表');
+                if ($conflict || !$version->product_id) $addChange('物料',$sku,$row['material_code'],'商品匹配',null,null,'blocked',$conflict?'商品身份冲突，库存不写入':($excluded?'人工排除版本，仅保留原表':'未匹配 ERP SKU，仅保留原表'));
                 if ($version->product_id && !$conflict) $currentByProduct[(int)$version->product_id][$key]=$planned[$key];
                 if ($version->product_id && !$conflict) {
                     $linked++; $touched[(int)$version->product_id]=true;

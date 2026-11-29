@@ -11,7 +11,7 @@ import { publishGlobalFeedback } from '../../lib/globalFeedback'
 
 type Material = {id:number;material_code:string;material_name:string;factory_stock_approved?:boolean;factory_physical_qty?:number|null}
 type Mapping = {warehouse_id:number|null;sku:string|null;status:string}
-type ProductSku = {id:number;sku:string|null;is_active:boolean;material_name:string|null;source_material_name?:string;name_status?:string;multiple_names?:boolean;image_url:string|null;material_versions:Material[];website_skus:string[];mappings:Record<string,Mapping>;alias_count:number}
+type ProductSku = {id:number;selected_material_code_key?:string|null;sku:string|null;is_active:boolean;material_name:string|null;source_material_name?:string;name_status?:string;multiple_names?:boolean;image_url:string|null;material_versions:Material[];website_skus:string[];mappings:Record<string,Mapping>;alias_count:number}
 type Paginated<T> = {data:T[];current_page:number;last_page:number;total:number;per_page:number;links:{url:string|null;label:string;active:boolean}[]}
 const props = defineProps<{products:Paginated<ProductSku>;filters:{search?:string;missing?:string;per_page?:number|string;sort?:string;direction?:string;name_status?:string;column_filters?:Record<string,string>};unmappedMaterialCount:number;unmappedMaterials:Material[];productOptions:{id:number;sku:string}[];canOperate:boolean;canApproveStock:boolean;hiddenProductCount?:number}>()
 const search = ref(props.filters.search ?? '')
@@ -45,6 +45,23 @@ const clearFilters=()=>{columnFilters.value={};nameStatus.value='';missing.value
 const gridSortState=computed(()=>({colId:filterColumns.includes(props.filters.sort??'')?props.filters.sort!:'sku',direction:props.filters.direction==='desc'?'desc' as const:'asc' as const}))
 const activeView=ref<'matrix'|'unmapped'>('matrix')
 const materialDetail=ref<ProductSku|null>(null)
+const selectedVersion=ref<number|null>(null)
+const selectionError=ref('')
+const removesApprovedStock=computed(()=>!!materialDetail.value?.material_versions.some(m=>m.id!==selectedVersion.value&&m.factory_stock_approved))
+async function confirmVersion() {
+  const p=materialDetail.value
+  if(!p||!selectedVersion.value||busy.value||p.material_versions.length<2||(!props.canApproveStock&&removesApprovedStock.value))return
+  busy.value=true;selectionError.value=''
+  try {
+    const {data}=await axios.put('/products/'+p.id+'/material-version-selection',{material_id:selectedVersion.value,expected_ids:p.material_versions.map(m=>m.id)})
+    materialDetail.value=null
+    publishGlobalFeedback({state:'SUCCESS',title:'已确认唯一物料版本',message:data.factory_availability_held?'原库存数量保留，工厂可用库存暂停至选定版本完成核准及有效同步。':'其他版本已解除关联，原始记录保留。'})
+    router.reload()
+  } catch(e:any) {
+    selectionError.value=e?.response?.data?.message??'确认失败，请刷新后重试。'
+  } finally {busy.value=false}
+}
+
 const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;lockedMaterial:boolean;nameOnly:boolean;originalApproval:boolean;fixedSku:boolean}|null>(null)
 const warehouseEdit=ref<{productId:number;warehouseId:number;label:string;sku:string;verification_evidence:string;same_physical_product_confirmed:boolean}|null>(null)
 const busy=ref(false)
@@ -166,7 +183,7 @@ const matrixRows=computed<GridRow[]>(()=>props.products.data.map(p=>({
 })))
 const showMaterial=(p:ProductSku)=>{
   if(p.material_versions.length===1&&props.canOperate&&p.is_active)editMaterial(p.id,p.material_versions[0])
-  else materialDetail.value=p
+  else {selectedVersion.value=null;selectionError.value='';materialDetail.value=p}
 }
 const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
   {colId:'image_url',field:'image_url',headerName:'产品图片',width:86,minWidth:72,sortable:false,filter:false,
@@ -175,9 +192,9 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/products/'+r.id,labelFor:(r:GridRow)=>String(r.sku??'—')+(r.is_active?'':'（停用）')}},
   {colId:'material_code',field:'material_code',headerName:'库存表代码',width:196,sortable:true,filter:false,tooltipField:'material_code',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku),
-      canAdd:(r:GridRow)=>props.canOperate&&!!r.is_active,add:(r:GridRow)=>editMaterial(Number(r.id))}},
+      canAdd:(r:GridRow)=>props.canOperate&&!!r.is_active&&!r.selected_material_code_key,add:(r:GridRow)=>editMaterial(Number(r.id))}},
   {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:true,filter:false,tooltipField:'material_name',
-    cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
+    cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active&&!r.selected_material_code_key,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
   {colId:'name_status',field:'name_status',headerName:'名称核对',width:135,sortable:true,filter:false},
   {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,initialHide:true,tooltipField:'source_material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku)}},
@@ -276,16 +293,29 @@ const unboundColumns:ColDef<GridRow>[]=[
         </div>
       </div>
     </div>
-    <div v-if="materialDetail" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="materialDetail=null">
+    <div v-if="materialDetail" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="!busy&&(materialDetail=null)">
       <div class="bg-white rounded-lg p-5 w-full max-w-xl max-h-[80vh] overflow-y-auto space-y-3 text-gray-900">
         <h3 class="font-semibold">{{materialDetail.sku}} · 物料版本</h3>
-        <div v-for="m in materialDetail.material_versions" :key="m.id" class="border-b pb-2">
-          <button v-if="canOperate && materialDetail.is_active" class="mvp-link" @click="editMaterial(materialDetail.id,m);materialDetail=null">{{m.material_code}}</button>
-          <span v-else>{{m.material_code}}</span><div>{{m.material_name}}</div>
+        <p v-if="canOperate && materialDetail.is_active && materialDetail.material_versions.length>1" class="text-sm text-gray-500">选择该 SKU 后续唯一使用的物料版本，其他版本解除关联，保留原始记录。</p>
+        <div v-for="m in materialDetail.material_versions" :key="m.id" class="border-b pb-2 flex items-center gap-3">
+          <div class="flex-1 min-w-0">
+            <button v-if="canOperate && materialDetail.is_active" type="button" class="mvp-link" :disabled="busy" @click="editMaterial(materialDetail.id,m);materialDetail=null">{{m.material_code}}</button>
+            <span v-else>{{m.material_code}}</span><div>{{m.material_name}}</div>
+            <small v-if="m.factory_stock_approved" class="text-gray-500">已核准工厂可用库存</small>
+          </div>
+          <input v-if="canOperate && materialDetail.is_active && materialDetail.material_versions.length>1" v-model="selectedVersion" type="radio" name="material-version-choice" :value="m.id" :aria-label="'选择 '+m.material_code" :disabled="busy"/>
         </div>
         <p v-if="!materialDetail.material_versions.length">尚未登记物料版本</p>
-        <div class="flex justify-end gap-2"><button type="button" class="mvp-button mvp-button-secondary" @click="materialDetail=null">关闭</button>
-          <button v-if="canOperate && materialDetail.is_active" class="mvp-button" @click="editMaterial(materialDetail.id);materialDetail=null">新增物料版本</button></div>
+        <template v-if="selectedVersion!==null">
+          <p class="text-sm">确认后保留选中版本，解除其他 {{materialDetail.material_versions.length-1}} 个版本的关联。</p>
+          <p v-if="removesApprovedStock" class="text-sm text-amber-700">将移除已核准库存版本。现有数量及预留不变，工厂可用库存暂停至选定版本核准并完成有效库存同步。{{canApproveStock?'':'需要库存操作权限。'}}</p>
+        </template>
+        <p v-if="selectionError" role="alert" class="text-sm text-red-600">{{selectionError}}</p>
+        <div class="flex justify-end gap-2 flex-wrap">
+          <button v-if="canOperate && materialDetail.is_active && materialDetail.material_versions.length>1" type="button" class="mvp-button sku-clear-filters" :disabled="busy||selectedVersion===null||(!canApproveStock&&removesApprovedStock)" @click="confirmVersion">确定选择版本</button>
+          <button type="button" class="mvp-button mvp-button-secondary sku-clear-filters" :disabled="busy" @click="materialDetail=null">关闭</button>
+          <button v-if="canOperate && materialDetail.is_active && !materialDetail.selected_material_code_key" class="mvp-button sku-clear-filters" :disabled="busy" @click="editMaterial(materialDetail.id);materialDetail=null">新增物料版本</button>
+        </div>
       </div>
     </div>
     <div v-if="batchOpen" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center">
