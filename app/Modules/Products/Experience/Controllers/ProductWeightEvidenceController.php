@@ -28,6 +28,7 @@ final class ProductWeightEvidenceController
         $summary = $this->evidenceService->coverageSummary();
 
         return Inertia::render('Products/WeightEvidence', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'evidences' => $evidences->through(fn ($e): array => $this->serializeEvidence($e))->toArray(),
             'summary' => $summary,
             'filters' => $request->only(['status', 'source_type', 'weight_kind', 'search']),

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Head, router, useForm } from '@inertiajs/vue3'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type { TemplateRow } from '../../Components/DataGrid/GridTemplateCell'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import SkuCombobox from '../../Components/Products/SkuCombobox.vue'
 
@@ -26,6 +29,7 @@ type Paginated<T> = {
   data: T[]
   current_page: number
   last_page: number
+  per_page: number
   total: number
   links: { url: string | null; label: string; active: boolean }[]
 }
@@ -36,6 +40,7 @@ const props = defineProps<{
   aliasFilters: { search?: string }
   reconcileFilters: { status?: string; search?: string }
   canOperate: boolean
+  orderRegistryPilotEnabled?: boolean
 }>()
 
 const activeTab = ref<'aliases' | 'reconciliations'>('aliases')
@@ -138,6 +143,26 @@ const sourceLabel = (s: Record<string, number> | null) => {
   if (!s) return '—'
   return Object.entries(s).map(([k, v]) => `${k}: ${v}`).join(', ')
 }
+const col=<T,>(colId:string,headerName:string,width:number,read:(r:T)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as T):null,...extra})
+const aliasColumns=computed(()=>[
+ col<Alias>('alias_sku','别名 SKU',190,r=>r.alias_sku),col<Alias>('product_sku','规范产品 SKU',170,r=>r.product?.sku),
+ col<Alias>('product_name','产品名称',220,r=>r.product?.name),col<Alias>('source_type','来源',150,r=>r.source_type),
+ col<Alias>('created_at','创建日期',135,r=>r.created_at),col<Alias>('match_key','匹配键',190,r=>r.match_key,{initialHide:true}),
+ col<Alias>('product_id','产品 ID',100,r=>r.product?.id,{initialHide:true}),
+ ...(props.canOperate?[col<Alias>('actions','操作',110,()=>null,{sortable:false,filter:false,lockVisible:true})]:[]),
+])
+const reconciliationColumns=computed(()=>[
+ col<ReconciliationItem>('raw_sku','外部 SKU',190,r=>r.raw_sku),
+ col<ReconciliationItem>('status','状态',125,r=>r.status==='open'?'待解析':r.status==='resolved'?'已解析':'已忽略'),
+ col<ReconciliationItem>('occurrence_count','出现次数',110,r=>r.occurrence_count),
+ col<ReconciliationItem>('source_counts','来源分布',220,r=>sourceLabel(r.source_counts)),
+ col<ReconciliationItem>('last_seen_at','最近出现',145,r=>r.last_seen_at),
+ col<ReconciliationItem>('resolved_product','已解析产品',240,r=>r.resolved_product?`${r.resolved_product.sku} · ${r.resolved_product.name}`:null),
+ col<ReconciliationItem>('match_key','匹配键',190,r=>r.match_key,{initialHide:true}),
+ ...(props.canOperate?[col<ReconciliationItem>('actions','操作',160,()=>null,{sortable:false,filter:false,lockVisible:true})]:[]),
+])
+const resolveRow=(row:TemplateRow)=>{const item=props.reconciliations.data.find(r=>r.id===row.id);if(props.canOperate&&item?.status==='open')openResolve(item)}
+const changePage=(page:number)=>router.get('/products/sku-aliases',{...props.aliasFilters,...props.reconcileFilters,page},{preserveState:true,preserveScroll:true,replace:true})
 </script>
 
 <template>
@@ -237,7 +262,10 @@ const sourceLabel = (s: Record<string, number> | null) => {
           <button class="mvp-button" type="submit">搜索</button>
         </form>
 
-        <div class="mvp-table-wrapper">
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.products.sku-aliases.v2" title="SKU 别名" :columns="aliasColumns" :rows="aliases.data" :required-column-ids="canOperate?['actions']:[]" :page="aliases" server-page-size-locked :show-search="false" :default-pinned-right="canOperate?1:0" row-identity-key="id" cell-text-selection @page-change="changePage">
+          <template #cell-actions="{row}"><button v-if="canOperate" class="mvp-link mvp-link-danger" @click="deleteAliasConfirmId=Number(row.id)">删除</button></template>
+        </GlobalGridTemplates>
+        <div v-else class="mvp-table-wrapper">
           <table class="mvp-table">
             <thead>
               <tr>
@@ -267,7 +295,7 @@ const sourceLabel = (s: Record<string, number> | null) => {
           </table>
         </div>
 
-        <nav v-if="aliases.last_page > 1" class="mvp-pagination">
+        <nav v-if="!orderRegistryPilotEnabled && aliases.last_page > 1" class="mvp-pagination">
           <template v-for="link in aliases.links" :key="link.label">
             <a v-if="link.url" :href="link.url" :class="{ 'mvp-page-active': link.active }" v-html="link.label" />
             <span v-else v-html="link.label" />
@@ -287,7 +315,10 @@ const sourceLabel = (s: Record<string, number> | null) => {
           <button class="mvp-button" type="submit">筛选</button>
         </form>
 
-        <div class="mvp-table-wrapper">
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.products.sku-reconciliations.v2" title="待解析 SKU" :columns="reconciliationColumns" :rows="reconciliations.data" :required-column-ids="canOperate?['actions']:[]" :page="reconciliations" server-page-size-locked :show-search="false" :default-pinned-right="canOperate?1:0" row-identity-key="id" cell-text-selection @page-change="changePage">
+          <template #cell-actions="{row}"><template v-if="canOperate"><template v-if="row.status==='open'"><button class="mvp-link" @click="resolveRow(row)">解析</button><button class="mvp-link mvp-link-secondary" @click="doIgnore(Number(row.id))">忽略</button></template><button v-else-if="row.status==='ignored'" class="mvp-link" @click="doReopen(Number(row.id))">重新开放</button><span v-else class="mvp-muted">已完成</span></template></template>
+        </GlobalGridTemplates>
+        <div v-else class="mvp-table-wrapper">
           <table class="mvp-table">
             <thead>
               <tr>
@@ -332,7 +363,7 @@ const sourceLabel = (s: Record<string, number> | null) => {
           </table>
         </div>
 
-        <nav v-if="reconciliations.last_page > 1" class="mvp-pagination">
+        <nav v-if="!orderRegistryPilotEnabled && reconciliations.last_page > 1" class="mvp-pagination">
           <template v-for="link in reconciliations.links" :key="link.label">
             <a v-if="link.url" :href="link.url" :class="{ 'mvp-page-active': link.active }" v-html="link.label" />
             <span v-else v-html="link.label" />

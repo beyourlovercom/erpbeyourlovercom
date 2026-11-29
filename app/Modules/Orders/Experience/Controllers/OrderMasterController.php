@@ -46,11 +46,35 @@ final class OrderMasterController
         'of__orders__operational_archived_at' => 'orders.operational_archived_at',
     ];
 
+    private const REGISTRY_RELATION_QUERY_COLUMNS = [
+        'of__order_addresses__country' => ['order_addresses','country','orders.view'],
+        'of__order_addresses__province_state' => ['order_addresses','province_state','orders.view'],
+        'of__order_addresses__city' => ['order_addresses','city','orders.view'],
+        'of__order_addresses__postal_code' => ['order_addresses','postal_code','orders.view'],
+        'of__shipments__shipment_status' => ['shipments','shipment_status','orders.view'],
+        'of__shipments__carrier' => ['shipments','carrier','orders.view'],
+        'of__shipments__service' => ['shipments','service','orders.view'],
+        'of__shipments__tracking_number' => ['shipments','tracking_number','orders.view'],
+        'of__order_financials__payment_method' => ['order_financials','payment_method','analysis.view'],
+        'of__order_financials__reconciliation_status' => ['order_financials','reconciliation_status','analysis.view'],
+        'of__order_financials__provider_order_status' => ['order_financials','provider_order_status','analysis.view'],
+    ];
+
     public function index(Request $request, ProductOrderItemMetadata $metadata): Response
     {
         abort_unless($request->user()?->can('orders.view'), 403);
         $registryColumns = \App\Modules\Orders\Application\OrderFieldRegistry::enabled()
             ? self::REGISTRY_QUERY_COLUMNS : [];
+        // Every query field uses the same field authority as its projected value.
+        // Unique order_id on these tables permits a scalar subquery without
+        // multiplying rows, including null relations. Derived finance is hidden.
+        $relationColumns = \App\Modules\Orders\Application\OrderFieldRegistry::enabled()
+            ? array_filter(self::REGISTRY_RELATION_QUERY_COLUMNS, fn ($f) => $request->user()->can($f[2])) : [];
+        foreach ($relationColumns as $id => [$table,$attribute,$permission]) {
+            $column = \Illuminate\Support\Facades\DB::table($table)->select($attribute)->whereColumn($table.'.order_id','orders.id');
+            if ($permission === 'analysis.view') $column->where('orders.order_kind','!=',OrderKind::FulfillmentDerived->value);
+            $registryColumns[$id] = $column;
+        }
         $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable','string','max:120']);
         // Reject invented or unsupported registry filters, rather than
         // silently returning a misleading unfiltered page.
@@ -154,7 +178,14 @@ final class OrderMasterController
             $key = 'grid_'.$id;
             $filters[$key] = trim((string) ($data[$key] ?? ''));
             if ($filters[$key] !== '') {
-                $base->where($column,'like',$this->contains($filters[$key]));
+                // Explicit ESCAPE works in both MySQL and SQLite; user-entered
+                // percent / underscore remain literal rather than wildcards.
+                $pattern='%'.strtr($filters[$key],['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
+                if ($column instanceof \Illuminate\Database\Query\Builder) {
+                    $base->whereRaw('('.$column->toSql().") LIKE ? ESCAPE '!'",[...$column->getBindings(),$pattern]);
+                } else {
+                    $base->whereRaw($column." LIKE ? ESCAPE '!'",[$pattern]);
+                }
             }
         }
 

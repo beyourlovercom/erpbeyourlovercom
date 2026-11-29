@@ -557,3 +557,13 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8F')) {
         }
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8G')) {
+    DB::transaction(function () use ($product,$owner): void {
+        \App\Modules\Products\Infrastructure\Models\ProductWeightEvidence::create(['product_id'=>$product->id,'weight_kind'=>'product_weight','observed_weight_kg'=>0.725,'raw_sku'=>'R53-W8G-WEIGHT','source_type'=>'manual_measurement','status'=>'pending']);
+        \App\Modules\Products\Infrastructure\Models\ProductSkuAlias::create(['product_id'=>$product->id,'alias_sku'=>'R53-W8G-ALIAS','match_key'=>'R53-W8G-ALIAS','source_type'=>'manual']);
+        \App\Modules\Products\Infrastructure\Models\ProductSkuReconciliation::create(['raw_sku'=>'R53-W8G-UNKNOWN','match_key'=>'R53-W8G-UNKNOWN','status'=>'open','occurrence_count'=>3,'source_counts'=>['manual'=>3],'first_seen_at'=>now(),'last_seen_at'=>now()]);
+        $order=Order::query()->where('order_kind','customer')->firstOrFail();
+        $order->address()->updateOrCreate([],['recipient_name'=>'Synthetic W8G','country'=>'US','city'=>'R53-W8G-CITY']);
+    });
+}

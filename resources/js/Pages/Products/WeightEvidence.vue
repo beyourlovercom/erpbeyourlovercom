@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Head, router, useForm } from '@inertiajs/vue3'
 import { ref, computed, watch } from 'vue'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type { TemplateRow } from '../../Components/DataGrid/GridTemplateCell'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import SkuCombobox from '../../Components/Products/SkuCombobox.vue'
 
@@ -27,6 +30,7 @@ type Paginated<T> = {
   data: T[]
   current_page: number
   last_page: number
+  per_page: number
   total: number
   links: { url: string | null; label: string; active: boolean }[]
 }
@@ -57,6 +61,7 @@ const props = defineProps<{
   summary: Summary
   filters?: Record<string, string>
   canOperate: boolean
+  orderRegistryPilotEnabled?: boolean
   sourceTypes: string[]
   weightKinds: string[]
   importMode?: boolean
@@ -187,6 +192,20 @@ function kindLabel(k: string) {
 }
 
 const pendingEvidences = computed(() => props.evidences?.data.filter(e => e.status === 'pending') ?? [])
+const col=(colId:string,headerName:string,width:number,read:(r:Evidence)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as Evidence):null,...extra})
+const evidenceColumns=computed(()=>[
+ col('id','ID',85,r=>r.id),col('product_sku','产品 SKU',160,r=>r.product_sku),
+ col('raw_sku','原始 SKU',150,r=>r.raw_sku),col('weight_kind','类型',150,r=>kindLabel(r.weight_kind)),
+ col('source_type','来源',170,r=>r.source_type),col('observed_weight_kg','证据重量 (kg)',145,r=>r.observed_weight_kg),
+ col('observed_at','观测时间',150,r=>r.observed_at?new Date(r.observed_at).toLocaleDateString():null),
+ col('status','状态',110,r=>statusLabel(r.status)),col('is_current_provenance','当前溯源',125,r=>r.is_current_provenance?'✓ 当前溯源':'—'),
+ col('product_id','产品 ID',100,r=>r.product_id,{initialHide:true}),col('product_name','产品名称',210,r=>r.product_name,{initialHide:true}),
+ col('source_reference','来源参考号',200,r=>r.source_reference,{initialHide:true}),col('source_note','来源备注',220,r=>r.source_note,{initialHide:true}),
+ col('rejection_note','拒绝备注',220,r=>r.rejection_note,{initialHide:true}),col('created_at','创建时间',190,r=>r.created_at,{initialHide:true}),
+ col('reviewed_at','审核时间',190,r=>r.reviewed_at,{initialHide:true}),
+ ...(props.canOperate?[col('actions','操作',160,()=>null,{sortable:false,filter:false,lockVisible:true})]:[]),
+])
+const changePage=(page:number)=>router.get('/products/weight-evidence',{...props.filters,page},{preserveState:true,preserveScroll:true,replace:true})
 </script>
 
 <template>
@@ -262,7 +281,10 @@ const pendingEvidences = computed(() => props.evidences?.data.filter(e => e.stat
         <button class="px-3 py-1 bg-indigo-600 text-white text-sm rounded" @click="applyFilters">筛选</button>
       </div>
 
-      <div v-if="!evidences || evidences.data.length === 0" class="text-gray-500 text-sm py-8 text-center">暂无证据</div>
+      <GlobalGridTemplates v-if="orderRegistryPilotEnabled && evidences" namespace="grid.products.weight-evidence.v2" title="重量证据" :columns="evidenceColumns" :rows="evidences.data" :required-column-ids="canOperate?['actions']:[]" :page="evidences" server-page-size-locked :show-search="false" :default-pinned-right="canOperate?1:0" row-identity-key="id" cell-text-selection @page-change="changePage">
+        <template #cell-actions="{row}"><template v-if="canOperate && row.status==='pending'"><button class="text-xs px-2 py-1 bg-green-600 text-white rounded" @click="adopt(Number(row.id))">采纳</button><button class="text-xs px-2 py-1 bg-red-600 text-white rounded" @click="startReject(Number(row.id))">拒绝</button></template></template>
+      </GlobalGridTemplates>
+      <div v-else-if="!evidences || evidences.data.length === 0"  class="text-gray-500 text-sm py-8 text-center">暂无证据</div>
 
       <div v-else class="overflow-x-auto">
         <table class="min-w-full text-sm border">
