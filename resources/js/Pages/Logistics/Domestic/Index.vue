@@ -294,7 +294,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
     }:{}),
   }),
   gridColumn({colId:'material_full_name',field:'material_full_name',headerName:'库存表名称',width:310,
-    hide:false,tooltipField:'material_full_name'}),
+    hide:true,tooltipField:'material_full_name'}),
   gridColumn({colId:'quantity',field:'quantity',headerName:'数量',width:100}),
   gridColumn({colId:'amount',field:'amount',headerName:'金额',width:134}),
   gridColumn({colId:'export',field:'export_status',headerName:'导出状态',width:175}),

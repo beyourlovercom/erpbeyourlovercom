@@ -45,6 +45,9 @@ $product = Product::query()->where('sku', 'E2E-SKU-0001')->firstOrFail();
 $warehouse = Warehouse::query()->where('slug', 'us-la')->firstOrFail();
 DB::transaction(function () use ($product, $warehouse, $owner): void {
     if (ProcurementOrder::query()->exists() || WarehouseInventory::query()->exists()) deny('database not fresh');
+    if (getenv('BYL_E2E_SKU_NAME_FIXTURE') === '1') {
+        $product->update(['material_full_name' => 'E2E-SKU-0001-E2E-SKU-0001：闹钟']);
+    }
     WarehouseInventory::query()->create([
         'warehouse_id'=>$warehouse->id, 'product_id'=>$product->id,
         'quantity_on_hand'=>18, 'quantity_reserved'=>3,
