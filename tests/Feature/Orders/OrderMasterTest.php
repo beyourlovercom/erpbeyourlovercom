@@ -251,14 +251,17 @@ final class OrderMasterTest extends TestCase
             $line=$index+10;
             $source=$db::table('logistics_historical_import_rows')->insertGetId(['batch_id'=>$import,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'kol_id'=>$kol,'source_tracking_raw'=>'HIST-'.$line,'normalized_tracking_candidate'=>'HIST-'.$line,'classification'=>'ready','classification_reason'=>'fixture','evidence_hash'=>hash('sha256','source'.$line)]);
             $ev=$db::table('logistics_historical_evidences')->insertGetId(['batch_id'=>$import,'historical_row_id'=>$source,'source_row_number'=>$line,'kol_id'=>$kol,'source_checksum'=>str_repeat('a',64),'normalized_tracking_candidate'=>'HIST-'.$line,'evidence_hash'=>hash('sha256','evidence'.$line),'evidence_snapshot'=>json_encode(['source_order_no'=>'SYNTHETIC-HIST-'.$line,'source_tracking_raw'=>'HIST-'.$line,'raw_secret'=>'PRIVATE-TEST-ONLY'])]);
-            $db::table('logistics_historical_order_materialization_rows')->insert(['materialization_batch_id'=>$batch,'historical_evidence_id'=>$ev,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'decision'=>'applied','decision_reason'=>'fixture','materialization_manifest'=>'{}','order_id'=>$target->id]);
+            $db::table('logistics_historical_order_materialization_rows')->insert(['materialization_batch_id'=>$batch,'historical_evidence_id'=>$ev,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'decision'=>'applied','decision_reason'=>'fixture','materialization_manifest'=>json_encode(['order_date'=>'2026-01-01','items'=>[['sku'=>'HIST-'.$line,'quantity'=>0],['sku'=>'SECOND-'.$line,'quantity'=>null]],'secret'=>'PRIVATE-TEST-ONLY']),'order_id'=>$target->id]);
         }
+        $db::table('shipment_carrier_billing')->insert(['shipment_id'=>$order->shipment->id,'raw_evidence'=>json_encode(['import_batch_id'=>10,'provider'=>'synthetic','source_row_numbers'=>[2,3],'charge_descriptions'=>['shipping','fuel'],'secret'=>'PRIVATE-TEST-ONLY'])]);
+        $db::table('shipment_carrier_billing')->insert(['shipment_id'=>$other->shipment->id,'raw_evidence'=>json_encode(['provider'=>'OTHER-BILL'])]);
+        $db::table('shipment_overseas_handling_billing')->insert(['shipment_id'=>$order->shipment->id,'actual_cost'=>0,'currency'=>'USD','data_source'=>'synthetic','raw_evidence'=>json_encode(['warehouse_bill_batch_id'=>20,'warehouse_bill_row_ids'=>[10,11],'category'=>'parcel_outbound'])]);
         $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(872,$meta['catalog']);
+        $this->assertCount(905,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -267,9 +270,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(872,$result['selected']);
+        $this->assertCount(905,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(872,$row);
+        $this->assertCount(905,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
@@ -281,6 +284,12 @@ final class OrderMasterTest extends TestCase
         $this->assertSame(['SYNTHETIC-HIST-10'],array_column($row['of__structured__logistics_historical_evidences_evidence_snapshot_source_order_no'],'value'));
         $this->assertSame(['0.25',null],array_column($row['of__structured__shipment_attempts_evidence_snapshot_packaging_list_packaged_weight_kg'],'value'));
         $this->assertSame(['3.50'],array_column($row['of__structured__shipment_attempts_evidence_snapshot_billing_actual_cost'],'value'));
+        $this->assertSame(['HIST-10','SECOND-10'],array_column($row['of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_sku'],'value'));
+        $this->assertSame([0,null],array_column($row['of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_quantity'],'value'));
+        $this->assertSame(['synthetic'],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_provider'],'value'));
+        $this->assertSame([2,3],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_source_row_numbers_list'],'value'));
+        $this->assertSame([10,11],array_column($row['of__structured__shipment_overseas_handling_billing_raw_evidence_warehouse_bill_row_ids_list'],'value'));
+        $this->assertStringNotContainsString('OTHER-BILL',json_encode($row));
         $this->assertStringNotContainsString('PRIVATE-TEST-ONLY',json_encode($row));
 
         $summary=app(\App\Modules\Finance\Application\OrderAnalysisService::class)->summary($order);
@@ -306,6 +315,8 @@ final class OrderMasterTest extends TestCase
         $this->assertSame([],$denied['selected']);
         $this->assertSame([],$denied['values']);
         $this->assertNotContains('of__order_cost_entries__amount',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__structured__shipment_carrier_billing_raw_evidence_provider',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_sku',array_column($denied['catalog'],'id'));
         $this->assertNotContains('of__shipout_oms_readbacks__provider_order_id',array_column($denied['catalog'],'id'));
     }
 

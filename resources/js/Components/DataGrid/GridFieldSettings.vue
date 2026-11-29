@@ -58,5 +58,3 @@ function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,righ
 @media(max-width:640px){.grid-v2-backdrop{padding:6px}.grid-v2-dialog{width:100%;height:96vh}.grid-v2-body{gap:6px;padding:6px}.grid-v2-panel{padding:6px;gap:6px}.grid-v2-dialog header,.grid-v2-dialog footer{padding:10px}.grid-v2-dialog button{padding:4px 6px}.grid-v2-pins{gap:5px;flex-wrap:wrap}.grid-v2-group-head{flex-wrap:wrap}}
 
 </style>
-
-
