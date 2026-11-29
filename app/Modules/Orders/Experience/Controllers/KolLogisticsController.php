@@ -67,7 +67,6 @@ final class KolLogisticsController
             'of__orders__erp_order_id','of__orders__external_order_number','of__orders__order_date',
             'of__derived__effective_contact_name','of__shipments__shipment_status','of__shipments__carrier',
             'of__shipments__tracking_number','of__shipments__shipped_at','of__shipments__service',
-            ...($isManager ? ['of__orders__owner_id'] : []),
         ]);
         $orders->through(static function (Order $order): array {
             $shipment = $order->shipment;

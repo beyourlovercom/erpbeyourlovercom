@@ -101,9 +101,9 @@ final class OrderMasterTest extends TestCase
         $otherChild->forceFill(['fulfillment_parent_id'=>$otherRoot->id])->save();
         $customerChild = $this->makeOrder($specialist, 'scope-customer-child', 'fulfillment_derived');
         $customerChild->forceFill(['fulfillment_parent_id'=>$customer->id])->save();
-        $this->actingAs($specialist)->get('/orders?order_fields=of__orders__id')->assertOk()
+        $this->actingAs($specialist)->get('/orders?order_fields=of__orders__erp_order_id')->assertOk()
             ->assertInertia(fn ($page) => $page->where('counts.all',2)->where('orders.total',2)
-                ->where('orderFields.values.'. $ownChild->id.'.of__orders__id',$ownChild->id)
+                ->where('orderFields.values.'. $ownChild->id.'.of__orders__erp_order_id',$ownChild->erp_order_id)
                 ->missing('orderFields.values.'.$otherChild->id)->missing('orderFields.values.'.$customerChild->id));
         $this->get('/orders?search=dbid:'.$otherChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',0));
         $this->get('/orders?search=dbid:'.$ownChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',1));
@@ -124,18 +124,18 @@ final class OrderMasterTest extends TestCase
         $archivedRoot->forceFill(['operational_archived_at'=>now()])->save();
         $archivedChild=$this->makeOrder($actor,'workflow-archived-child','fulfillment_derived');
         $archivedChild->forceFill(['fulfillment_parent_id'=>$archivedRoot->id,'fulfillment_role'=>'original'])->save();
-        $fields=['code','sequence','zh','en','color','source'];
+        $fields=['zh'];
         $ids=array_map(fn($field)=>'of__derived__workflow_'.$field,$fields);
         $response=$this->actingAs($actor)->get('/orders?order_fields='.implode(',',$ids))->assertOk();
-        $response->assertInertia(fn($page)=>$page->where('orders.total',4)->has('orderFields.selected',6));
+        $response->assertInertia(fn($page)=>$page->where('orders.total',4)->has('orderFields.selected',1));
         $page=$response->viewData('page')['props'];
         foreach($page['orders']['data'] as $row) {
             foreach($fields as $field) {
                 $this->assertSame($row['workflow_status_projection'][$field],$page['orderFields']['values'][$row['id']]['of__derived__workflow_'.$field]);
             }
         }
-        $this->assertSame('archived',$page['orderFields']['values'][$archivedChild->id]['of__derived__workflow_code']);
-        $this->assertSame('missing_info',$page['orderFields']['values'][$child->id]['of__derived__workflow_code']);
+        $this->assertSame('已归档',$page['orderFields']['values'][$archivedChild->id]['of__derived__workflow_zh']);
+        $this->assertSame('信息缺失',$page['orderFields']['values'][$child->id]['of__derived__workflow_zh']);
     }
 
     public function test_master_server_search_reaches_older_pages_and_validates_all_filters(): void
@@ -163,10 +163,10 @@ final class OrderMasterTest extends TestCase
         config(['order_field_registry.pilot'=>true]);
         $reader=$this->userWith(['orders.view']);
         $target=$this->makeOrder($reader,'registry-first');
-        $target->forceFill(['currency'=>'EUR','internal_order_number'=>'AAA-REGISTRY-ONLY'])->save();
+        $target->forceFill(['currency'=>'EUR','erp_order_id'=>'000-REGISTRY-ONLY'])->save();
         for($i=0;$i<55;$i++) $this->makeOrder($reader,'registry-other-'.$i);
-        $this->actingAs($reader)->get('/orders?per_page=20&sort=of__orders__internal_order_number&direction=asc')->assertOk()
-            ->assertInertia(fn ($page)=>$page->where('orders.total',56)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',22));
+        $this->actingAs($reader)->get('/orders?per_page=20&sort=of__orders__erp_order_id&direction=asc')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orders.total',56)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',13));
         $this->get('/orders?grid_of__orders__currency=EUR&per_page=20')->assertOk()
             ->assertInertia(fn ($page)=>$page->where('orders.total',1)->where('counts.all',1)->where('orders.data.0.id',$target->id)->where('filters.grid_of__orders__currency','EUR'));
         $this->getJson('/orders?sort=of__products__name')->assertUnprocessable();
@@ -205,7 +205,7 @@ final class OrderMasterTest extends TestCase
         $this->getJson('/orders?grid_of__order_financials__payment_method=test-pay')->assertUnprocessable();
         $this->getJson('/orders?sort=of__order_financials__payment_method')->assertUnprocessable();
         $this->actingAs($finance)->get('/orders?grid_of__order_financials__payment_method=test-pay')->assertOk()
-            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',25));
+            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',15));
     }
 
     public function test_master_projects_optional_full_material_name_by_order_sku(): void
@@ -329,15 +329,13 @@ final class OrderMasterTest extends TestCase
         $child=$this->makeOrder($actor,'date-child','fulfillment_derived');
         $child->forceFill(['fulfillment_parent_id'=>$root->id,'order_date'=>'2026-11-28'])->save();
         $kol=$this->makeOrder($actor,'date-kol','kol_fulfillment');
-        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__derived__domestic_business_date,of__derived__domestic_business_date_source']);
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__derived__domestic_business_date']);
         $request->setUserResolver(fn()=>$actor);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $rows=$registry->forPage($request,collect([$root,$child,$kol]),'grid.orders.master.v1')['values'];
         $this->assertNull($rows[$root->id]['of__derived__domestic_business_date']);
         $this->assertSame('11-16',$rows[$child->id]['of__derived__domestic_business_date']);
-        $this->assertSame('母订单日期',$rows[$child->id]['of__derived__domestic_business_date_source']);
         $this->assertSame('11-16',$rows[$kol->id]['of__derived__domestic_business_date']);
-        $this->assertSame('网红订单日期',$rows[$kol->id]['of__derived__domestic_business_date_source']);
     }
 
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
@@ -366,9 +364,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(635,$meta['catalog']);
+        $this->assertCount(56,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
-        foreach (['of__product_provider_snapshots__provider_sku','of__product_parameter_submissions__id','of__product_cost_sources__unit_cost','of__customer_groups__name','of__product_media__id','of__audit_records__action','of__sync_outbox__operation','of__shipout_oms_readbacks__provider_order_id','of__oms_order_import_batches__id'] as $removed) {
+        foreach (['of__product_provider_snapshots__provider_sku','of__product_parameter_submissions__id','of__product_cost_sources__unit_cost','of__customer_groups__name','of__product_media__id','of__audit_records__action','of__sync_outbox__operation','of__shipout_oms_readbacks__provider_order_id','of__oms_order_import_batches__id','of__orders__id','of__orders__workflow_revision','of__derived__workflow_color','of__structured__plan_snapshot_plan_key','of__order_note_entries__body','of__derived__latest_order_note'] as $removed) {
             $this->assertNotContains($removed,$ids);
         }
         $layout=['version'=>1,'compactColumns'=>array_map(fn($id)=>[$id,0,180,null],$ids),'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
@@ -384,24 +382,17 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(635,$result['selected']);
+        $this->assertCount(56,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(635,$row);
+        $this->assertCount(56,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
-        $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
+        $this->assertSame('Note B',$row['of__orders__order_note']);
         $this->assertArrayNotHasKey($other->id,$result['values']);
         $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);
-        $this->assertSame('synthetic-plan',$row['of__structured__plan_snapshot_plan_key']);
-        $this->assertSame(['0.25',null],array_column($row['of__structured__shipment_attempts_evidence_snapshot_packaging_list_packaged_weight_kg'],'value'));
-        $this->assertSame(['3.50'],array_column($row['of__structured__shipment_attempts_evidence_snapshot_billing_actual_cost'],'value'));
         $this->assertStringNotContainsString('PRIVATE-TEST-ONLY',json_encode($row));
 
         $summary=app(\App\Modules\Finance\Application\OrderAnalysisService::class)->summary($order);
-        $this->assertSame($summary['finance_status'],$row['of__derived__finance_finance_status']);
         $this->assertSame($summary['net_revenue'],$row['of__derived__finance_net_revenue']);
-        $this->assertSame([2,1],array_column($row['of__structured__plan_snapshot_segments_list_items_list_quantity'],'value'));
-        $this->assertSame(['USPS',null],array_column($row['of__structured__manual_assignments_list_carrier'],'value'));
-        $this->assertSame(0,$row['of__structured__plan_snapshot_cost_amount']);
         $this->assertStringNotContainsString('DO-NOT-PROJECT',json_encode($row));
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::updateOrCreate(['user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1'],[
             'user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1','value'=>['compactColumns'=>[['of__orders__order_note',0,180,null],['of__orders__order_status',1,180,null]]],
@@ -423,7 +414,7 @@ final class OrderMasterTest extends TestCase
         $denied=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
         $this->assertSame([],$denied['selected']);
         $this->assertSame([],$denied['values']);
-        $this->assertNotContains('of__order_cost_entries__amount',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__derived__finance_net_revenue',array_column($denied['catalog'],'id'));
         $this->assertNotContains('of__shipout_oms_readbacks__provider_order_id',array_column($denied['catalog'],'id'));
     }
 

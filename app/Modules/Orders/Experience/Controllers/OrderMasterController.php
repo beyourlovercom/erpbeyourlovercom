@@ -30,20 +30,11 @@ final class OrderMasterController
     // Direct, scalar business fields only. Multi-record and derived values
     // require their own reviewed SQL semantics before enabling global sorting.
     private const REGISTRY_QUERY_COLUMNS = [
-        'of__orders__internal_order_number' => 'orders.internal_order_number',
         'of__orders__erp_order_id' => 'orders.erp_order_id',
         'of__orders__source_type' => 'orders.source_type',
         'of__orders__order_kind' => 'orders.order_kind',
         'of__orders__order_date' => 'orders.order_date',
-        'of__orders__order_status' => 'orders.order_status',
         'of__orders__currency' => 'orders.currency',
-        'of__orders__workflow_status' => 'orders.workflow_status',
-        'of__orders__routing_warehouse_code' => 'orders.routing_warehouse_code',
-        'of__orders__fulfillment_suffix' => 'orders.fulfillment_suffix',
-        'of__orders__fulfillment_role' => 'orders.fulfillment_role',
-        'of__orders__created_at' => 'orders.created_at',
-        'of__orders__updated_at' => 'orders.updated_at',
-        'of__orders__operational_archived_at' => 'orders.operational_archived_at',
     ];
 
     private const REGISTRY_RELATION_QUERY_COLUMNS = [
@@ -57,7 +48,6 @@ final class OrderMasterController
         'of__shipments__tracking_number' => ['shipments','tracking_number','orders.view'],
         'of__order_financials__payment_method' => ['order_financials','payment_method','analysis.view'],
         'of__order_financials__reconciliation_status' => ['order_financials','reconciliation_status','analysis.view'],
-        'of__order_financials__provider_order_status' => ['order_financials','provider_order_status','analysis.view'],
     ];
 
     public function index(Request $request, ProductOrderItemMetadata $metadata): Response
