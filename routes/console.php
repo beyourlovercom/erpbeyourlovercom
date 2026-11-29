@@ -2,6 +2,8 @@
 
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
+use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
@@ -462,4 +464,17 @@ Artisan::command('xlwms:drain-us-ny-batch', function (): int {
 });
 if (app()->environment('production') && UsNyOutboundBatch::liveEnabled()) {
     Schedule::command('xlwms:drain-us-ny-batch')->everyMinute()->name('xlwms.us-ny.batch.drain')->withoutOverlapping(15)->onOneServer()->runInBackground();
+}
+
+// ERP1 KOL welcome dispatcher. No live sends in local/UAT; never auto-retry uncertain mail.
+Artisan::command('kol:drain-welcome-email', function (): int {
+    if (! app()->environment('production')) {
+        return Command::SUCCESS;
+    }
+    $this->line(json_encode(app(WelcomeMailCenter::class)->drain(app(WelcomeMailTransport::class))));
+
+    return Command::SUCCESS;
+});
+if (app()->environment('production') && config('kol.email_center.enabled', false)) {
+    Schedule::command('kol:drain-welcome-email')->everyMinute()->name('kol.email-center.welcome')->withoutOverlapping(15)->onOneServer();
 }

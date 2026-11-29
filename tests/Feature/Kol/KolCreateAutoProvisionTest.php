@@ -9,12 +9,13 @@ use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 use App\Modules\Kol\Application\AffiliateWp\KolProvisioningService;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
 use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
-use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
 use App\Modules\Kol\Infrastructure\Models\KolApprovalDecision;
+use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Mockery;
 use Mockery\MockInterface;
@@ -113,6 +114,7 @@ class KolCreateAutoProvisionTest extends TestCase
                 self::assertSame('15', $payload['amount']);
                 self::assertSame('2029-11-12T23:59:59+00:00', $payload['expiry']);
                 self::assertNotSame('', $key);
+
                 return true;
             })
             ->andReturnUsing(fn (array $payload) => $this->response([
@@ -171,11 +173,13 @@ class KolCreateAutoProvisionTest extends TestCase
         $mock->shouldReceive('provisionAffiliate')->once()->ordered()->withArgs(function ($payload, $key) {
             self::assertTrue($payload['defer_welcome']);
             self::assertSame('Abcdefg', $payload['password']);
+
             return true;
         })->andReturn($this->response(['affiliate_id' => 91001, 'wp_user_id' => 71001, 'affiliate_status' => 'active', 'affiliate_url_slug' => 'creator-login', 'created_user' => true, 'created_affiliate' => true], 'affiliate'));
         $mock->shouldReceive('provisionCoupon')->once()->ordered()->andReturnUsing(function ($payload) {
             self::assertSame('Abcdefg', $payload['initial_password']);
             self::assertSame('20', $payload['amount']);
+
             return $this->response(['coupon_id' => 92001, 'code' => $payload['code'], 'normalized_code' => 'newkol15', 'affiliate_id' => 91001, 'discount_type' => 'percent', 'amount' => '20', 'date_expires' => $payload['expiry'], 'welcome_status' => 'mail_accepted'], 'coupon');
         });
         $this->actingAs($specialist)->post('/kol/library', $this->payload())->assertSessionHas('success');
@@ -183,6 +187,32 @@ class KolCreateAutoProvisionTest extends TestCase
         foreach (['audit_records', 'notifications', 'kol_affiliate_accounts', 'kol_affiliate_coupons'] as $table) {
             self::assertStringNotContainsString('Abcdefg', DB::table($table)->get()->toJson());
         }
+    }
+
+    public function test_email_center_new_account_queues_after_signed_identity_readback(): void
+    {
+        $specialist = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.email_center.enabled' => true, 'kol.email_center.key' => base64_encode(random_bytes(32)), 'kol.email_center.secret_store' => 'array', 'kol.create_auto_provision.native_welcome' => true, 'kol.create_auto_provision.coupon_amount' => '20']);
+        $mock->shouldReceive('checkAffiliateIdentity')->twice()->andReturn($this->response(['available' => true], 'preflight'), $this->response(['available' => false, 'wp_user_id' => 71001, 'affiliate_id' => 91001], 'readback'));
+        $mock->shouldReceive('health')->once()->andReturn($this->response(['email_center_ready' => true], 'health'));
+        $mock->shouldReceive('checkCoupon')->twice()->andReturn($this->response(['available' => true], 'check'));
+        $mock->shouldReceive('provisionAffiliate')->once()->withArgs(function ($payload, $key) {
+            self::assertTrue($payload['defer_welcome']);
+
+            return true;
+        })->andReturn($this->response(['affiliate_id' => 91001, 'wp_user_id' => 71001, 'affiliate_status' => 'active', 'affiliate_url_slug' => 'creator-login', 'created_user' => true, 'created_affiliate' => true], 'affiliate'));
+        $mock->shouldReceive('provisionCoupon')->once()->andReturnUsing(function ($payload) {
+            self::assertArrayNotHasKey('initial_password', $payload);
+
+            return $this->response(['coupon_id' => 92001, 'code' => $payload['code'], 'normalized_code' => 'newkol15', 'affiliate_id' => 91001, 'discount_type' => 'percent', 'amount' => '20', 'date_expires' => $payload['expiry']], 'coupon');
+        });
+        $this->actingAs($specialist)->post('/kol/library', $this->payload())->assertSessionHas('success');
+        $task = DB::table('kol_email_tasks')->sole();
+        self::assertSame('pending', $task->status);
+        self::assertSame(91001, (int) $task->affiliate_id);
+        self::assertSame('new-kol@example.test', $task->recipient);
+        self::assertSame(60, (int) Carbon::parse($task->created_at)->diffInMinutes(Carbon::parse($task->due_at)));
     }
 
     public function test_unconfirmed_native_welcome_preserves_created_account_and_coupon(): void
@@ -217,6 +247,7 @@ class KolCreateAutoProvisionTest extends TestCase
     {
         $payload = $this->payload('legacy@example.test');
         unset($payload['wordpress_password'], $payload['wordpress_password_confirmation'], $payload['affiliate_coupon_code']);
+
         return $payload;
     }
 
@@ -618,36 +649,36 @@ class KolCreateAutoProvisionTest extends TestCase
         $this->withoutVite();
         $specialist = $this->specialist();
         $specialist->roles()->firstOrFail()->permissions()->attach(
-            Permission::firstOrCreate(['key'=>'orders.create'], ['label'=>'orders.create'])
+            Permission::firstOrCreate(['key' => 'orders.create'], ['label' => 'orders.create'])
         );
         $this->actingAs($specialist)->post('/kol/onboarding-draft', [
-            'smart'=>['username_hint'=>'creator-login','product_hint'=>'Synthetic Product'],
-            'order'=>['currency'=>'USD'],
+            'smart' => ['username_hint' => 'creator-login', 'product_hint' => 'Synthetic Product'],
+            'order' => ['currency' => 'USD'],
         ])->assertRedirect();
         $token = session('kol.onboarding.draft.token');
 
         $mock = $this->mockGateway();
-        $mock->shouldReceive('checkAffiliateIdentity')->once()->andReturn($this->response(['available'=>true], 'draft-identity'));
-        $mock->shouldReceive('checkCoupon')->twice()->andReturn($this->response(['available'=>true,'normalized_code'=>'newkol15'], 'draft-coupon-check'));
+        $mock->shouldReceive('checkAffiliateIdentity')->once()->andReturn($this->response(['available' => true], 'draft-identity'));
+        $mock->shouldReceive('checkCoupon')->twice()->andReturn($this->response(['available' => true, 'normalized_code' => 'newkol15'], 'draft-coupon-check'));
         $mock->shouldReceive('provisionAffiliate')->once()->andReturn($this->response([
-            'affiliate_id'=>91001,'wp_user_id'=>71001,'affiliate_status'=>'active',
-            'affiliate_url_slug'=>'creator-login',
-        ],'draft-affiliate'));
+            'affiliate_id' => 91001, 'wp_user_id' => 71001, 'affiliate_status' => 'active',
+            'affiliate_url_slug' => 'creator-login',
+        ], 'draft-affiliate'));
         $mock->shouldReceive('provisionCoupon')->once()->andReturnUsing(fn (array $payload) => $this->response([
-            'coupon_id'=>92001,'code'=>$payload['code'],'normalized_code'=>'newkol15',
-            'affiliate_id'=>91001,'discount_type'=>'percent','amount'=>'15','date_expires'=>$payload['expiry'],
-        ],'draft-coupon'));
+            'coupon_id' => 92001, 'code' => $payload['code'], 'normalized_code' => 'newkol15',
+            'affiliate_id' => 91001, 'discount_type' => 'percent', 'amount' => '15', 'date_expires' => $payload['expiry'],
+        ], 'draft-coupon'));
 
-        $response = $this->post('/kol/library', array_merge($this->payload(), ['onboarding_token'=>$token]));
-        $kol = Kol::query()->where('display_name','New Auto KOL')->sole();
-        $response->assertRedirect(route('kol.orders.create',['kol_id'=>$kol->id,'onboarding_token'=>$token]));
-        self::assertSame('approved',$kol->approval_status);
-        self::assertSame('active',KolAffiliateAccount::query()->where('kol_id',$kol->id)->sole()->provisioning_status);
-        self::assertSame('active',KolAffiliateCoupon::query()->where('kol_id',$kol->id)->sole()->provisioning_status);
-        self::assertDatabaseCount('orders',0);
-        $this->get(route('kol.orders.create',['kol_id'=>$kol->id,'onboarding_token'=>$token]))
-            ->assertOk()->assertInertia(fn($page)=>$page
-                ->where('selectedKolId',$kol->id)
-                ->where('resumeOrderDraft.smart.product_hint','Synthetic Product'));
+        $response = $this->post('/kol/library', array_merge($this->payload(), ['onboarding_token' => $token]));
+        $kol = Kol::query()->where('display_name', 'New Auto KOL')->sole();
+        $response->assertRedirect(route('kol.orders.create', ['kol_id' => $kol->id, 'onboarding_token' => $token]));
+        self::assertSame('approved', $kol->approval_status);
+        self::assertSame('active', KolAffiliateAccount::query()->where('kol_id', $kol->id)->sole()->provisioning_status);
+        self::assertSame('active', KolAffiliateCoupon::query()->where('kol_id', $kol->id)->sole()->provisioning_status);
+        self::assertDatabaseCount('orders', 0);
+        $this->get(route('kol.orders.create', ['kol_id' => $kol->id, 'onboarding_token' => $token]))
+            ->assertOk()->assertInertia(fn ($page) => $page
+            ->where('selectedKolId', $kol->id)
+            ->where('resumeOrderDraft.smart.product_hint', 'Synthetic Product'));
     }
 }

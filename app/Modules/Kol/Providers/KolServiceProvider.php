@@ -2,11 +2,10 @@
 
 namespace App\Modules\Kol\Providers;
 
-use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
-use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
-use App\Modules\Kol\Infrastructure\WooCommerce\HttpWooCouponSettingsGateway;
-use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use App\Modules\Kol\Application\Contracts\AffiliateCommissionEvidenceReader;
+use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
+use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
+use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
 use App\Modules\Kol\Experience\Console\Commands\AffiliateAccountPreviewCommand;
 use App\Modules\Kol\Experience\Console\Commands\AffiliateWpHealthCommand;
 use App\Modules\Kol\Experience\Console\Commands\ApplyKolAffiliateBindingProductionCommand;
@@ -14,6 +13,8 @@ use App\Modules\Kol\Experience\Console\Commands\ResolveReferralOrdersCommand;
 use App\Modules\Kol\Infrastructure\AffiliateWp\HttpAffiliateWpGateway;
 use App\Modules\Kol\Infrastructure\AffiliateWp\LocalUatAffiliateWpGateway;
 use App\Modules\Kol\Infrastructure\EloquentAffiliateCommissionEvidenceReader;
+use App\Modules\Kol\Infrastructure\WooCommerce\HttpWooCouponSettingsGateway;
+use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use Illuminate\Support\ServiceProvider;
 
 final class KolServiceProvider extends ServiceProvider
@@ -26,6 +27,7 @@ final class KolServiceProvider extends ServiceProvider
             : HttpAffiliateWpGateway::class;
 
         $this->app->bind(AffiliateWpGateway::class, $gateway);
+        $this->app->bind(WelcomeMailTransport::class, HttpAffiliateWpGateway::class);
         $this->app->bind(WooCouponSettingsGateway::class,
             $this->app->environment(['local', 'testing']) && (bool) config('services.andy_core.uat_fake', false)
                 ? LocalUatWooCouponSettingsGateway::class
