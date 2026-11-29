@@ -18,7 +18,8 @@ final class OrderFieldRegistry
 {
     public static function enabled(): bool
     {
-        return app()->environment(['local', 'testing']) && (bool) config('order_field_registry.pilot', false);
+        return (app()->environment(['local', 'testing']) && config('order_field_registry.pilot') === true)
+            || (app()->environment('production') && config('order_field_registry.production_enabled') === true);
     }
 
     private function definitions(): array

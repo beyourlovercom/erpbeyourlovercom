@@ -20,6 +20,31 @@ final class OrderMasterTest extends TestCase
         $this->withoutVite();
     }
 
+    public function test_production_registry_requires_explicit_release_flag_and_preserves_field_permissions(): void
+    {
+        $actor = $this->userWith(['orders.view']);
+        $order = $this->makeOrder($actor, 'release-gate');
+        $order->address()->create(['recipient_name'=>'Synthetic Release', 'phone'=>'010-123456', 'email'=>'synthetic@example.invalid']);
+        $prior = app()->environment();
+        try {
+            app()->detectEnvironment(fn (): string => 'production');
+            config(['order_field_registry.pilot' => true, 'order_field_registry.production_enabled' => false]);
+            $this->assertFalse(\App\Modules\Orders\Application\OrderFieldRegistry::enabled());
+            $this->actingAs($actor)->get('/orders?order_fields=of__order_addresses__phone')->assertOk()->assertInertia(fn ($page) => $page->where('orderFields', null));
+            config(['order_field_registry.production_enabled' => true]);
+            $this->assertTrue(\App\Modules\Orders\Application\OrderFieldRegistry::enabled());
+            $this->get('/orders?order_fields=of__order_addresses__phone,of__order_addresses__email,of__order_financials__amount_paid')->assertOk()->assertInertia(fn ($page) => $page
+                ->has('orderFields.catalog',32)
+                ->where('orderFields.selected',['of__order_addresses__phone'])
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__phone','010-123456')
+                ->missing('orderFields.values.'.$order->id.'.of__order_addresses__email')
+                ->missing('orderFields.values.'.$order->id.'.of__order_financials__amount_paid'));
+            $this->assertFalse(\App\Modules\Orders\Application\OrderOmsAvailability::grid($actor));
+        } finally {
+            app()->detectEnvironment(fn (): string => $prior);
+        }
+    }
+
     public function test_master_exception_view_and_recovery_share_current_operational_state(): void
     {
         $actor = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);
