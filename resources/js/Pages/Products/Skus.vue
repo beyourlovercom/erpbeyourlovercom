@@ -13,7 +13,7 @@ type Material = {id:number;material_code:string;material_name:string;factory_sto
 type Mapping = {warehouse_id:number|null;sku:string|null;status:string}
 type ProductSku = {id:number;sku:string|null;is_active:boolean;material_name:string|null;source_material_name?:string;name_status?:string;multiple_names?:boolean;image_url:string|null;material_versions:Material[];website_skus:string[];mappings:Record<string,Mapping>;alias_count:number}
 type Paginated<T> = {data:T[];current_page:number;last_page:number;total:number;per_page:number;links:{url:string|null;label:string;active:boolean}[]}
-const props = defineProps<{products:Paginated<ProductSku>;filters:{search?:string;missing?:string;per_page?:number|string;sort?:string;direction?:string;name_status?:string;column_filters?:Record<string,string>};unmappedMaterialCount:number;unmappedMaterials:Material[];productOptions:{id:number;sku:string}[];canOperate:boolean;canApproveStock:boolean}>()
+const props = defineProps<{products:Paginated<ProductSku>;filters:{search?:string;missing?:string;per_page?:number|string;sort?:string;direction?:string;name_status?:string;column_filters?:Record<string,string>};unmappedMaterialCount:number;unmappedMaterials:Material[];productOptions:{id:number;sku:string}[];canOperate:boolean;canApproveStock:boolean;hiddenProductCount?:number}>()
 const search = ref(props.filters.search ?? '')
 const missing=ref(props.filters.missing??'')
 const nameStatus=ref(props.filters.name_status??'')
@@ -49,6 +49,54 @@ const materialEdit = ref<{productId:number|null;material_code:string;material_na
 const warehouseEdit=ref<{productId:number;warehouseId:number;label:string;sku:string;verification_evidence:string;same_physical_product_confirmed:boolean}|null>(null)
 const busy=ref(false)
 const imagePreview=ref<string|null>(null)
+type VisibilityProduct = {id:number;sku:string|null;name:string;material_name:string|null;is_active:boolean;hidden:boolean}
+const visibilityOpen=ref(false)
+const visibilityLoading=ref(false)
+const visibilityError=ref('')
+const visibilityRows=ref<VisibilityProduct[]>([])
+const visibilityDraft=ref<Record<number,boolean>>({})
+const visibilitySearch=ref('')
+const visibilitySelected=ref<number[]>([])
+const visibilityFiltered=computed(()=>visibilityRows.value.filter(p=>[p.sku,p.name,p.material_name].some(v=>String(v??'').toLowerCase().includes(visibilitySearch.value.trim().toLowerCase()))))
+const visibleRows=computed(()=>visibilityFiltered.value.filter(p=>!visibilityDraft.value[p.id]))
+const hiddenRows=computed(()=>visibilityFiltered.value.filter(p=>visibilityDraft.value[p.id]))
+const draftHiddenCount=computed(()=>visibilityRows.value.filter(p=>visibilityDraft.value[p.id]).length)
+const visibilityChanges=computed(()=>visibilityRows.value.filter(p=>visibilityDraft.value[p.id]!==p.hidden).map(p=>({id:p.id,hidden:visibilityDraft.value[p.id],expected_hidden:p.hidden})))
+async function openVisibility() {
+  if(busy.value || visibilityLoading.value) return
+  visibilityOpen.value=true;visibilityLoading.value=true;visibilityError.value='';visibilitySearch.value='';visibilitySelected.value=[];visibilityRows.value=[];visibilityDraft.value={}
+  try {
+    const {data}=await axios.get('/products/skus/visibility')
+    visibilityRows.value=data.products
+    visibilityDraft.value=Object.fromEntries(visibilityRows.value.map(p=>[p.id,p.hidden]))
+  } catch(e:any) {
+    visibilityError.value=e?.response?.data?.message??'读取产品名单失败，请重新打开。'
+  } finally {visibilityLoading.value=false}
+}
+function moveVisibility(ids:number[],hidden:boolean) {
+  const next={...visibilityDraft.value}
+  ids.forEach(id=>{next[id]=hidden})
+  visibilityDraft.value=next
+  visibilitySelected.value=visibilitySelected.value.filter(id=>!ids.includes(id))
+}
+function selectedIn(rows:VisibilityProduct[]) {return rows.filter(p=>visibilitySelected.value.includes(p.id)).map(p=>p.id)}
+function selectVisibility(rows:VisibilityProduct[],checked:boolean) {
+  const ids=rows.map(p=>p.id)
+  visibilitySelected.value=checked?[...new Set([...visibilitySelected.value,...ids])]:visibilitySelected.value.filter(id=>!ids.includes(id))
+}
+async function saveVisibility() {
+  if(busy.value||!visibilityChanges.value.length) return
+  busy.value=true;visibilityError.value=''
+  try {
+    const {data}=await axios.put('/products/skus/visibility',{changes:visibilityChanges.value})
+    visibilityOpen.value=false
+    publishGlobalFeedback({state:'SUCCESS',title:'隐藏产品设置已保存',message:'已更新 '+data.updated+' 个产品的显示状态；库存及商品状态未改变。'})
+    go({page:1})
+  } catch(e:any) {
+    visibilityError.value=e?.response?.data?.message??'保存失败，请重试。'
+  } finally {busy.value=false}
+}
+
 async function autoMatch() {
   if (busy.value) return
   busy.value=true
@@ -177,6 +225,7 @@ const unboundColumns:ColDef<GridRow>[]=[
         @page-size-change="size=>go({per_page:size==='all'?100:size,page:1})" @sort-change="gridSort" @column-search-change="gridColumnSearch">
         <template #actions>
           <div class="sku-matrix-filters">
+          <button v-if="canOperate" type="button" class="mvp-button mvp-button-secondary sku-clear-filters" aria-label="隐藏产品" @click="openVisibility">隐藏产品{{hiddenProductCount?' · '+hiddenProductCount:''}}</button>
           <select v-model="missing" class="erp-select" aria-label="映射筛选" @change="applySearch">
             <option value="">全部映射</option><option value="material">缺少库存代码</option>
             <option v-for="w in warehouses" :key="w.key" :value="w.key">{{w.label}}未核实</option>
@@ -185,7 +234,7 @@ const unboundColumns:ColDef<GridRow>[]=[
             <option value="">全部名称</option><option value="issues">名称待核对</option><option value="missing">缺少库存表名称</option>
             <option value="mismatch">名称与原表不一致</option><option value="multiple">多个原表名称</option><option value="unverified">无原表记录</option><option value="matched">已匹配原表</option>
           </select>
-          <button v-if="nameStatus||missing||search||Object.keys(columnFilters).length" type="button" class="mvp-button mvp-button-secondary sku-clear-filters" @click="clearFilters">清空筛选</button>
+          <button v-if="nameStatus||missing||search||Object.keys(columnFilters).length" type="button" class="mvp-button mvp-button-secondary sku-clear-filters" aria-label="清空筛选" @click="clearFilters">清空筛选</button>
           </div>
         </template>
       </GlobalGrid>
@@ -195,6 +244,38 @@ const unboundColumns:ColDef<GridRow>[]=[
       </GlobalGrid>
       <p class="text-xs text-gray-500 mt-3">列筛选可输入「为空」或「非空」；库存表名称为实际业务使用的主数据，原表物料名称可通过列设置查看。工厂物理库存不等于可发货库存；网站 SKU 只显示实际同步证据。一个商品可关联多个物料版本。</p>
     </section>
+    <div v-if="visibilityOpen" role="dialog" aria-modal="true" aria-label="隐藏产品管理" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @click.self="!busy&&(visibilityOpen=false)">
+      <div class="bg-white rounded-lg p-5 w-full max-w-5xl max-h-[90vh] overflow-y-auto space-y-3 text-gray-900">
+        <h3 class="font-semibold">隐藏产品管理</h3>
+        <input v-model="visibilitySearch" type="search" class="mvp-search-input w-full" placeholder="搜索 SKU、库存表名称、产品名称" aria-label="搜索隐藏管理产品"/>
+        <p v-if="visibilityLoading" class="text-sm text-gray-500">正在读取产品名单…</p>
+        <p v-if="visibilityError" role="alert" class="text-sm text-red-600">{{visibilityError}}</p>
+        <div v-if="!visibilityLoading" class="grid grid-cols-2 gap-3">
+          <section v-for="side in [{hidden:false,title:'正常显示',rows:visibleRows,count:visibilityRows.length-draftHiddenCount},{hidden:true,title:'已隐藏',rows:hiddenRows,count:draftHiddenCount}]" :key="side.title" class="border rounded-md min-w-0">
+            <div class="flex items-center justify-between gap-2 p-2 border-b flex-wrap">
+              <strong class="text-sm">{{side.title}}（{{side.count}}）</strong>
+              <button type="button" class="mvp-button sku-clear-filters" :disabled="busy||!selectedIn(side.rows).length" @click="moveVisibility(selectedIn(side.rows),!side.hidden)">{{side.hidden?'批量恢复':'批量隐藏'}}</button>
+            </div>
+            <label class="flex items-center gap-2 p-2 border-b text-xs"><input type="checkbox" :checked="side.rows.length>0&&selectedIn(side.rows).length===side.rows.length" :disabled="busy||!side.rows.length" @change="selectVisibility(side.rows,($event.target as HTMLInputElement).checked)"/>全选筛选结果（{{side.rows.length}}）</label>
+            <div class="h-[46vh] overflow-y-auto">
+              <div v-for="p in side.rows" :key="p.id" class="flex items-center gap-2 p-2 border-b min-w-0">
+                <input v-model="visibilitySelected" type="checkbox" :value="p.id" :disabled="busy" :aria-label="'选择 '+p.sku"/>
+                <div class="flex-1 min-w-0">
+                  <div class="font-medium text-sm truncate" :title="p.sku??''">{{p.sku||'—'}}<span v-if="!p.is_active" class="text-xs text-gray-500">（停用）</span></div>
+                  <div class="text-xs text-gray-500 truncate" :title="p.material_name||p.name">{{p.material_name||p.name||'未登记'}}</div>
+                </div>
+                <button type="button" class="mvp-button sku-clear-filters" :disabled="busy" :aria-label="(side.hidden?'恢复 ':'隐藏 ')+p.sku" @click="moveVisibility([p.id],!side.hidden)">{{side.hidden?'恢复':'隐藏'}}</button>
+              </div>
+              <p v-if="!side.rows.length" class="p-3 text-sm text-gray-500">没有符合条件的产品</p>
+            </div>
+          </section>
+        </div>
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <p class="text-xs text-gray-500">仅影响 SKU 映射表及其导出。已隐藏 {{draftHiddenCount}} 个，待保存 {{visibilityChanges.length}} 项。</p>
+          <div class="flex gap-2"><button type="button" class="mvp-button mvp-button-secondary sku-clear-filters" :disabled="busy" @click="visibilityOpen=false">取消</button><button type="button" class="mvp-button mvp-button-primary sku-clear-filters" :disabled="busy||visibilityLoading||!visibilityChanges.length" @click="saveVisibility">保存</button></div>
+        </div>
+      </div>
+    </div>
     <div v-if="materialDetail" role="dialog" aria-modal="true" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="materialDetail=null">
       <div class="bg-white rounded-lg p-5 w-full max-w-xl max-h-[80vh] overflow-y-auto space-y-3 text-gray-900">
         <h3 class="font-semibold">{{materialDetail.sku}} · 物料版本</h3>
