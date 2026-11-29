@@ -1142,6 +1142,48 @@ final class OrderFieldRegistry
             ['id'=>'of__logistics_carrier_services__updated_by','label'=>'实际发货服务主档 · 更新人ID','group'=>'实际发货服务主档','relation'=>'shipment.carrierService','attribute'=>'updated_by','permission'=>'logistics.view'],
             ['id'=>'of__logistics_carrier_services__created_at','label'=>'实际发货服务主档 · 创建时间','group'=>'实际发货服务主档','relation'=>'shipment.carrierService','attribute'=>'created_at','permission'=>'logistics.view'],
             ['id'=>'of__logistics_carrier_services__updated_at','label'=>'实际发货服务主档 · 更新时间','group'=>'实际发货服务主档','relation'=>'shipment.carrierService','attribute'=>'updated_at','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_historical_import_batches__id','label'=>'历史物流导入批次 · 批次ID','group'=>'历史物流导入批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__status','label'=>'历史物流导入批次 · 状态','group'=>'历史物流导入批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__reconciliation_batch_id','label'=>'历史物流导入批次 · 对账批次ID','group'=>'历史物流导入批次','relation'=>'','attribute'=>'reconciliation_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__created_by','label'=>'历史物流导入批次 · 创建人ID','group'=>'历史物流导入批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__committed_by','label'=>'历史物流导入批次 · 提交人ID','group'=>'历史物流导入批次','relation'=>'','attribute'=>'committed_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__committed_at','label'=>'历史物流导入批次 · 提交时间','group'=>'历史物流导入批次','relation'=>'','attribute'=>'committed_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__created_at','label'=>'历史物流导入批次 · 创建时间','group'=>'历史物流导入批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_import_batches__updated_at','label'=>'历史物流导入批次 · 更新时间','group'=>'历史物流导入批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_import_batches','scope'=>'historical_import_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__id','label'=>'历史订单物化批次 · 批次ID','group'=>'历史订单物化批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__historical_import_batch_id','label'=>'历史订单物化批次 · 历史导入批次ID','group'=>'历史订单物化批次','relation'=>'','attribute'=>'historical_import_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__status','label'=>'历史订单物化批次 · 状态','group'=>'历史订单物化批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__created_by','label'=>'历史订单物化批次 · 创建人ID','group'=>'历史订单物化批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__created_at','label'=>'历史订单物化批次 · 创建时间','group'=>'历史订单物化批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_materialization_batches__updated_at','label'=>'历史订单物化批次 · 更新时间','group'=>'历史订单物化批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_materialization_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__id','label'=>'历史日期修正批次 · 批次ID','group'=>'历史日期修正批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__materialization_batch_id','label'=>'历史日期修正批次 · 物化批次ID','group'=>'历史日期修正批次','relation'=>'','attribute'=>'materialization_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__correction_version','label'=>'历史日期修正批次 · 修正版本','group'=>'历史日期修正批次','relation'=>'','attribute'=>'correction_version','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__as_of_date','label'=>'历史日期修正批次 · 基准日期','group'=>'历史日期修正批次','relation'=>'','attribute'=>'as_of_date','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__status','label'=>'历史日期修正批次 · 状态','group'=>'历史日期修正批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__created_by','label'=>'历史日期修正批次 · 创建人ID','group'=>'历史日期修正批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__created_at','label'=>'历史日期修正批次 · 创建时间','group'=>'历史日期修正批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_order_date_correction_batches__updated_at','label'=>'历史日期修正批次 · 更新时间','group'=>'历史日期修正批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_order_date_correction_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__id','label'=>'历史发货投影批次 · 批次ID','group'=>'历史发货投影批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__materialization_batch_id','label'=>'历史发货投影批次 · 物化批次ID','group'=>'历史发货投影批次','relation'=>'','attribute'=>'materialization_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__status','label'=>'历史发货投影批次 · 状态','group'=>'历史发货投影批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__created_by','label'=>'历史发货投影批次 · 创建人ID','group'=>'历史发货投影批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__created_at','label'=>'历史发货投影批次 · 创建时间','group'=>'历史发货投影批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_shipment_attempt_projection_batches__updated_at','label'=>'历史发货投影批次 · 更新时间','group'=>'历史发货投影批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_shipment_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__id','label'=>'历史救援订单批次 · 批次ID','group'=>'历史救援订单批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__historical_import_batch_id','label'=>'历史救援订单批次 · 历史导入批次ID','group'=>'历史救援订单批次','relation'=>'','attribute'=>'historical_import_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__projection_version','label'=>'历史救援订单批次 · 投影版本','group'=>'历史救援订单批次','relation'=>'','attribute'=>'projection_version','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__status','label'=>'历史救援订单批次 · 状态','group'=>'历史救援订单批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__created_by','label'=>'历史救援订单批次 · 创建人ID','group'=>'历史救援订单批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__created_at','label'=>'历史救援订单批次 · 创建时间','group'=>'历史救援订单批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_order_projection_batches__updated_at','label'=>'历史救援订单批次 · 更新时间','group'=>'历史救援订单批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_order_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__id','label'=>'历史救援发货批次 · 批次ID','group'=>'历史救援发货批次','relation'=>'','attribute'=>'id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__rescue_order_projection_batch_id','label'=>'历史救援发货批次 · 救援订单批次ID','group'=>'历史救援发货批次','relation'=>'','attribute'=>'rescue_order_projection_batch_id','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__projection_version','label'=>'历史救援发货批次 · 投影版本','group'=>'历史救援发货批次','relation'=>'','attribute'=>'projection_version','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__status','label'=>'历史救援发货批次 · 状态','group'=>'历史救援发货批次','relation'=>'','attribute'=>'status','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__created_by','label'=>'历史救援发货批次 · 创建人ID','group'=>'历史救援发货批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__created_at','label'=>'历史救援发货批次 · 创建时间','group'=>'历史救援发货批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__updated_at','label'=>'历史救援发货批次 · 更新时间','group'=>'历史救援发货批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_sku','label'=>'补发商品SKU','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].sku'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_quantity','label'=>'补发商品数量','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].quantity'],
         ];
@@ -1353,6 +1395,12 @@ final class OrderFieldRegistry
                     'xlwms_de_dispatch_batches' => ['xlwms_de_dispatch_batch_items','batch_id','order'],
                     'xlwms_ny_dispatch_batches' => ['xlwms_ny_dispatch_batch_items','batch_id','order'],
                     'wlwy_ca_batches' => ['wlwy_ca_batch_items','batch_id','shipment_order'],
+                    'logistics_historical_order_materialization_batches' => ['logistics_historical_order_materialization_rows','materialization_batch_id','historical_materialization'],
+                    'logistics_historical_order_date_correction_batches' => ['logistics_historical_order_date_correction_rows','correction_batch_id','historical_correction'],
+                    'logistics_historical_shipment_attempt_projection_batches' => ['logistics_historical_shipment_attempt_projection_rows','projection_batch_id','historical_attempt'],
+                    'logistics_historical_rescue_order_projection_batches' => ['logistics_historical_rescue_order_projection_rows','projection_batch_id','historical_rescue_order'],
+                    'logistics_historical_rescue_attempt_projection_batches' => ['logistics_historical_rescue_attempt_projection_rows','projection_batch_id','historical_rescue_attempt'],
+
                     default => throw new \LogicException('Unregistered linked batch'),
                 };
                 $query->join($items.' as i','i.'.$foreignKey,'=','t.id');
@@ -1367,6 +1415,42 @@ final class OrderFieldRegistry
                         ->where(fn ($q) => $q->whereNull('i.shipment_id')->orWhereNotNull('s.id'))
                         ->where(fn ($q) => $q->whereNull('i.order_id')->orWhereNull('i.shipment_id')->orWhereColumn('s.order_id','i.order_id'));
                     $orderKey = 'COALESCE(i.order_id,s.order_id)';
+                }
+                if ($linkScope === 'historical_materialization') {
+                    $query->join('logistics_historical_evidences as e','e.id','=','i.historical_evidence_id')
+                        ->whereColumn('t.historical_import_batch_id','e.batch_id')->whereColumn('t.source_checksum','e.source_checksum')
+                        ->whereColumn('i.source_row_number','e.source_row_number');
+                } elseif (in_array($linkScope,['historical_correction','historical_attempt'],true)) {
+                    $query->join('logistics_historical_order_materialization_rows as m','m.id','=','i.materialization_row_id')
+                        ->join('logistics_historical_order_materialization_batches as b','b.id','=','m.materialization_batch_id')
+                        ->join('logistics_historical_evidences as e','e.id','=','m.historical_evidence_id')
+                        ->whereColumn('t.materialization_batch_id','m.materialization_batch_id')
+                        ->whereColumn('t.source_checksum','b.source_checksum')
+                        ->whereColumn('b.historical_import_batch_id','e.batch_id')
+                        ->whereColumn('b.source_checksum','e.source_checksum')
+                        ->whereColumn('m.source_row_number','e.source_row_number')
+                        ->whereColumn('i.source_row_number','m.source_row_number')
+                        ->whereColumn('i.historical_evidence_id','m.historical_evidence_id');
+                    $orderKey = 'm.order_id';
+                    if ($linkScope === 'historical_correction') $query->whereColumn('i.order_id','m.order_id');
+                    else $query->leftJoin('shipment_attempts as a','a.id','=','i.shipment_attempt_id')
+                        ->where(fn ($q) => $q->whereNull('i.shipment_attempt_id')->orWhereColumn('a.order_id','m.order_id'));
+                } elseif ($linkScope === 'historical_rescue_order') {
+                    $query->join('logistics_historical_import_batches as b','b.id','=','t.historical_import_batch_id')
+                        ->join('logistics_historical_import_rows as h','h.batch_id','=','b.id')
+                        ->whereColumn('t.source_checksum','b.source_checksum')
+                        ->whereColumn('h.source_row_number','i.source_row_number');
+                } elseif ($linkScope === 'historical_rescue_attempt') {
+                    $query->join('logistics_historical_rescue_order_projection_rows as m','m.id','=','i.rescue_order_projection_row_id')
+                        ->join('logistics_historical_rescue_order_projection_batches as b','b.id','=','m.projection_batch_id')
+                        ->join('logistics_historical_evidences as e','e.id','=','i.historical_evidence_id')
+                        ->leftJoin('shipment_attempts as a','a.id','=','i.shipment_attempt_id')
+                        ->whereColumn('t.rescue_order_projection_batch_id','b.id')
+                        ->whereColumn('t.source_checksum','b.source_checksum')
+                        ->whereColumn('m.order_id','i.order_id')->whereColumn('b.historical_import_batch_id','e.batch_id')
+                        ->whereColumn('b.source_checksum','e.source_checksum')->whereColumn('m.source_row_number','e.source_row_number')
+                        ->whereColumn('i.source_row_number','e.source_row_number')
+                        ->where(fn ($q) => $q->whereNull('i.shipment_attempt_id')->orWhereColumn('a.order_id','i.order_id'));
                 }
                 $columns = $definitions->pluck('attribute')->push('id')->unique()->map(fn ($name) => 't.'.$name)->all();
                 $records = $query->whereIn($db::raw($orderKey),$orderIds)->orderBy('t.id')
@@ -1396,7 +1480,7 @@ final class OrderFieldRegistry
                 $result[$table] = $records->sortBy('id')->groupBy('scope_order_id')->all();
                 continue;
             }
-            if (in_array($scope,['historical_evidence','historical_row'],true)) {
+            if (in_array($scope,['historical_evidence','historical_row','historical_import_batch'],true)) {
                 $db = \Illuminate\Support\Facades\DB::class;
                 $normal = $db::table('logistics_historical_order_materialization_rows as m')
                     ->join('logistics_historical_order_materialization_batches as b','b.id','=','m.materialization_batch_id')
@@ -1421,6 +1505,10 @@ final class OrderFieldRegistry
                 $links = $normal->union($rescue);
                 if ($scope === 'historical_evidence') {
                     $query->joinSub($links,'m',fn ($j) => $j->on('m.evidence_id','=','t.id'));
+                } elseif ($scope === 'historical_import_batch') {
+                    $query->join('logistics_historical_evidences as e','e.batch_id','=','t.id')
+                        ->whereColumn('e.source_checksum','t.source_checksum')
+                        ->joinSub($links,'m',fn ($j) => $j->on('m.evidence_id','=','e.id'));
                 } else {
                     $query->join('logistics_historical_evidences as e','e.historical_row_id','=','t.id')
                         ->whereColumn('e.batch_id','t.batch_id')->whereColumn('e.source_row_number','t.source_row_number')

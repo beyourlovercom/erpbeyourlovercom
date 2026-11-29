@@ -304,11 +304,24 @@ final class OrderMasterTest extends TestCase
         $db::table('wlwy_ca_batches')->insert(['id'=>$caOther,'operator_user_id'=>$actor->id,'status'=>'OTHER-CA','dry_run'=>false]);
         $db::table('wlwy_ca_batch_items')->insert(['batch_id'=>$caOther,'order_id'=>$order->id,'shipment_id'=>$other->shipment->id,'order_no'=>'SYNTHETIC','reference'=>'OTHER','payload_hash'=>str_repeat('a',64),'status'=>'queued','dry_run'=>false]);
         $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
+        $mat=$db::table('logistics_historical_order_materialization_rows')->where('order_id',$order->id)->first();
+        $otherMat=$db::table('logistics_historical_order_materialization_rows')->where('order_id',$other->id)->first();
+        $correction=$db::table('logistics_historical_order_date_correction_batches')->insertGetId(['materialization_batch_id'=>$batch,'source_checksum'=>str_repeat('a',64),'correction_version'=>'fixture','as_of_date'=>'2026-01-01','status'=>'preview']);
+        $badCorrection=$db::table('logistics_historical_order_date_correction_batches')->insertGetId(['materialization_batch_id'=>$batch,'source_checksum'=>str_repeat('a',64),'correction_version'=>'wrong-order','as_of_date'=>'2026-01-01','status'=>'preview']);
+        foreach ([[$correction,$mat],[$badCorrection,$otherMat]] as [$correctionId,$m]) {
+            $db::table('logistics_historical_order_date_correction_rows')->insert(['correction_batch_id'=>$correctionId,'materialization_row_id'=>$m->id,'order_id'=>$order->id,'historical_evidence_id'=>$m->historical_evidence_id,'source_row_number'=>$m->source_row_number,'decision'=>'ready','decision_reason'=>'fixture','current_order_date'=>'2026-01-01','correction_manifest'=>'{}']);
+        }
+        $projection=$db::table('logistics_historical_shipment_attempt_projection_batches')->insertGetId(['materialization_batch_id'=>$batch,'source_checksum'=>str_repeat('a',64),'status'=>'preview']);
+        $db::table('logistics_historical_shipment_attempt_projection_rows')->insert(['projection_batch_id'=>$projection,'materialization_row_id'=>$mat->id,'historical_evidence_id'=>$mat->historical_evidence_id,'source_row_number'=>$mat->source_row_number,'decision'=>'ready','decision_reason'=>'fixture','shipment_attempt_id'=>$attempt->id,'projection_manifest'=>'{}']);
+        $rescueBatch=$db::table('logistics_historical_rescue_order_projection_batches')->insertGetId(['historical_import_batch_id'=>$import,'source_checksum'=>str_repeat('a',64),'projection_version'=>'fixture','status'=>'preview']);
+        $rescueRow=$db::table('logistics_historical_rescue_order_projection_rows')->insertGetId(['projection_batch_id'=>$rescueBatch,'source_row_number'=>$mat->source_row_number,'decision'=>'ready','decision_reason'=>'fixture','order_id'=>$order->id,'projection_manifest'=>'{}']);
+        $rescueAttempt=$db::table('logistics_historical_rescue_attempt_projection_batches')->insertGetId(['rescue_order_projection_batch_id'=>$rescueBatch,'source_checksum'=>str_repeat('a',64),'projection_version'=>'fixture','status'=>'preview']);
+        $db::table('logistics_historical_rescue_attempt_projection_rows')->insert(['projection_batch_id'=>$rescueAttempt,'rescue_order_projection_row_id'=>$rescueRow,'historical_evidence_id'=>$mat->historical_evidence_id,'order_id'=>$order->id,'source_row_number'=>$mat->source_row_number,'attempt_number'=>1,'decision'=>'ready','decision_reason'=>'fixture','shipment_attempt_id'=>$attempt->id,'projection_manifest'=>'{}']);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1120,$meta['catalog']);
+        $this->assertCount(1162,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -319,7 +332,7 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1120,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1162,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -328,9 +341,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1120,$result['selected']);
+        $this->assertCount(1162,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1120,$row);
+        $this->assertCount(1162,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$product->id,'value'=>'R53-W4']],$row['of__products__sku']);
@@ -352,6 +365,13 @@ final class OrderMasterTest extends TestCase
         $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);
         $this->assertSame('synthetic-plan',$row['of__structured__plan_snapshot_plan_key']);
         $this->assertSame(['HIST-10'],array_column($row['of__logistics_historical_import_rows__source_tracking_raw'],'value'));
+        $this->assertSame([['record_id'=>$import,'value'=>'committed']],$row['of__logistics_historical_import_batches__status']);
+        $this->assertSame([['record_id'=>$batch,'value'=>'applied']],$row['of__logistics_historical_order_materialization_batches__status']);
+        $this->assertSame([['record_id'=>$correction,'value'=>'fixture']],$row['of__logistics_historical_order_date_correction_batches__correction_version']);
+        $this->assertSame([['record_id'=>$projection,'value'=>'preview']],$row['of__logistics_historical_shipment_attempt_projection_batches__status']);
+        $this->assertSame([['record_id'=>$rescueBatch,'value'=>'fixture']],$row['of__logistics_historical_rescue_order_projection_batches__projection_version']);
+        $this->assertSame([['record_id'=>$rescueAttempt,'value'=>'fixture']],$row['of__logistics_historical_rescue_attempt_projection_batches__projection_version']);
+
         $this->assertSame(['HIST-10'],array_column($row['of__logistics_historical_evidences__normalized_tracking_candidate'],'value'));
         $this->assertSame(['SYNTHETIC-HIST-10'],array_column($row['of__structured__logistics_historical_evidences_evidence_snapshot_source_order_no'],'value'));
         $this->assertSame(['0.25',null],array_column($row['of__structured__shipment_attempts_evidence_snapshot_packaging_list_packaged_weight_kg'],'value'));
