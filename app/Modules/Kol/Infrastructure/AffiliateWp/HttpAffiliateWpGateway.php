@@ -4,6 +4,7 @@ namespace App\Modules\Kol\Infrastructure\AffiliateWp;
 
 use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
+use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -11,7 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use JsonException;
 
-final class HttpAffiliateWpGateway implements AffiliateWpGateway, \App\Modules\Kol\Application\Contracts\WelcomeMailTransport
+final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTransport
 {
     private const string Namespace = '/wp-json/andy-core/v1/erp';
 
@@ -164,6 +165,7 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, \App\Modules\K
 
             return $this->parseResponse($request->post($baseUrl.$pathWithQuery));
         };
+
         return $retry ? $this->executeWithRetry($attempt) : $attempt();
     }
 

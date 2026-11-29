@@ -1,9 +1,11 @@
 <?php
+
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
-return new class extends Migration {
+return new class extends Migration
+{
     public function up(): void
     {
         Schema::create('kol_email_settings', function (Blueprint $table) {
@@ -34,10 +36,11 @@ return new class extends Migration {
             $table->timestamp('sent_at')->nullable();
             $table->unsignedBigInteger('cancelled_by')->nullable();
             $table->timestamps();
-            $table->unique(['type','connection_key','affiliate_id'], 'kol_email_once');
-            $table->index(['status','due_at']);
+            $table->unique(['type', 'connection_key', 'affiliate_id'], 'kol_email_once');
+            $table->index(['status', 'due_at']);
         });
     }
+
     public function down(): void
     {
         Schema::dropIfExists('kol_email_tasks');

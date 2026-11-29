@@ -1,5 +1,7 @@
 <?php
+
 namespace App\Modules\Kol\Application\Contracts;
+
 use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 
 interface WelcomeMailTransport
