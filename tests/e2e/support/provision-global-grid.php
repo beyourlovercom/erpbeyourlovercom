@@ -567,3 +567,12 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8G')) {
         $order->address()->updateOrCreate([],['recipient_name'=>'Synthetic W8G','country'=>'US','city'=>'R53-W8G-CITY']);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8H')) {
+    DB::transaction(function () use ($owner): void {
+        DB::table('sync_runs')->insert([
+            ['run_type'=>'R53-W8H-MANUAL','status'=>'completed','requested_items'=>1,'processed_items'=>1,'succeeded_items'=>1,'initiated_by'=>$owner->id,'started_at'=>now(),'completed_at'=>now()],
+            ['run_type'=>'R53-W8H-AUTO','status'=>'completed','requested_items'=>1,'processed_items'=>1,'succeeded_items'=>1,'initiated_by'=>null,'started_at'=>now(),'completed_at'=>now()],
+        ]);
+    });
+}

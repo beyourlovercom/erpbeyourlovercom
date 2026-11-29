@@ -418,6 +418,46 @@ final class OrderMasterTest extends TestCase
         $this->assertNotContains('of__product_shipping_weight_standard_candidates__fingerprint',array_column($denied['catalog'],'id'));
     }
 
+    public function test_registry_factory_parameter_exact_lineage_and_operator_scope(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view','products.view','products.operate']);
+        $reader=$this->userWith(['orders.view','products.view','products.parameters.submit']);
+        $order=$this->makeOrder($actor,'factory-parameter-scope');
+        $p=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W7I','name'=>'Synthetic']);
+        $other=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W7I-OTHER','name'=>'Other']);
+        $order->items()->create(['product_id'=>$p->id,'sku'=>$p->sku,'product_summary'=>'Synthetic','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+        $db=\Illuminate\Support\Facades\DB::class;
+        $task=$db::table('product_parameter_tasks')->insertGetId(['product_id'=>$p->id,'assigned_user_id'=>$reader->id,'required_fields'=>'["net_weight_kg","not_allowed"]','enabled'=>true]);
+        $wrongTask=$db::table('product_parameter_tasks')->insertGetId(['product_id'=>$other->id]);
+        $submission=$db::table('product_parameter_submissions')->insertGetId(['product_id'=>$p->id,'task_id'=>$task,'created_by'=>$reader->id,'status'=>'approved','measurements'=>'{"net_weight_kg":0.75,"not_allowed":"secret"}','accessories'=>'[{"name":"Cable","quantity":2,"unit":"pcs"}]']);
+        $wrong=$db::table('product_parameter_submissions')->insertGetId(['product_id'=>$p->id,'task_id'=>$wrongTask,'created_by'=>$reader->id,'status'=>'approved','measurements'=>'{"net_weight_kg":999}']);
+        $db::table('product_parameter_accessories')->insert(['product_id'=>$p->id,'approved_submission_id'=>$submission,'name'=>'Cable','quantity'=>2,'unit'=>'pcs']);
+        $db::table('product_parameter_accessories')->insert(['product_id'=>$p->id,'approved_submission_id'=>$wrong,'name'=>'WRONG','quantity'=>99,'unit'=>'pcs']);
+        $db::table('product_parameter_media')->insert(['submission_id'=>$submission,'disk'=>'local','path'=>'private/fixture.png','original_name'=>'fixture.png','mime_type'=>'image/png','size_bytes'=>123]);
+        $fields=['of__structured__product_parameter_tasks_required_fields','of__structured__product_parameter_submissions_measurements_net_weight_kg','of__structured__product_parameter_submissions_accessories_name','of__product_parameter_accessories__name','of__product_parameter_media__original_name'];
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>implode(',',$fields)]);
+        $request->setUserResolver(fn()=>$actor);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $projection=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $row=$projection['values'][$order->id];
+        $this->assertSame(['net_weight_kg'],array_column($row[$fields[0]],'value'));
+        $this->assertEquals([0.75],array_column($row[$fields[1]],'value'));
+        $this->assertSame(['Cable'],array_column($row[$fields[2]],'value'));
+        $this->assertSame(['Cable'],array_column($row[$fields[3]],'value'));
+        $this->assertSame(['fixture.png'],array_column($row[$fields[4]],'value'));
+        $this->assertStringNotContainsString('private/fixture.png',json_encode($projection));
+        $this->assertStringNotContainsString('not_allowed',json_encode($projection));
+        $request->setUserResolver(fn()=>$reader);
+        $denied=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertSame([],$denied['selected']);
+        foreach($fields as $id)$this->assertNotContains($id,array_column($denied['catalog'],'id'));
+        $operateOnly=$this->userWith(['orders.view','products.operate']);
+        $request->setUserResolver(fn()=>$operateOnly);
+        $this->assertSame([],$registry->forPage($request,collect([$order]),'grid.orders.master.v1')['selected']);
+
+    }
+
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
     {
         config()->set('order_field_registry.pilot', true);
@@ -532,7 +572,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1348,$meta['catalog']);
+        $this->assertCount(1406,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -546,7 +586,7 @@ final class OrderMasterTest extends TestCase
         $this->assertSame($expected,$layoutReadback);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1348,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1406,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -557,9 +597,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1348,$result['selected']);
+        $this->assertCount(1406,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1348,$row);
+        $this->assertCount(1406,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame('Note B',$row['of__derived__latest_order_note']);

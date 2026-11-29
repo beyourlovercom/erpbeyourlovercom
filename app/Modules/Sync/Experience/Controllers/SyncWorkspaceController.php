@@ -49,6 +49,7 @@ final class SyncWorkspaceController
         $domains[] = $this->domainCard('wordpress', 'WordPress Connector', '连接、健康检查与 WordPress / AffiliateWP 数据同步', '/sync/wpapi', $connectorRuns);
 
         return Inertia::render('Sync/Index', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'domains' => $domains,
             'queueSummary' => $this->orchestration->queueSummary(),
             'manualRuns' => $runs->filter(fn (Model $run): bool => $run->initiated_by !== null)
@@ -260,6 +261,7 @@ final class SyncWorkspaceController
         ) && (bool) $request->user()?->can('sync.operate');
 
         return Inertia::render('Sync/Warehouses', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'can_map_sku' => (bool) ($request->user()?->can('products.view')
                 && $request->user()?->can('products.operate')),
             'warehouses' => $warehouses->map(static function (Warehouse $warehouse) use ($connections, $snapshots, $runs, $manualEnabled): array {
@@ -306,6 +308,7 @@ final class SyncWorkspaceController
     public function kol(): Response
     {
         return Inertia::render('Sync/Kol', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'platforms' => [
                 ['key' => 'instagram', 'label' => 'Instagram', 'status' => 'not_configured', 'last_sync_at' => null],
                 ['key' => 'x', 'label' => 'X', 'status' => 'not_configured', 'last_sync_at' => null],

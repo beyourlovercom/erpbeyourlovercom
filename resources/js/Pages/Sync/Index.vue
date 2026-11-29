@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
+import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type DomainCard = {
@@ -13,6 +16,7 @@ type SyncRun = {
 }
 type QueueSummary = { retry_due: number; retry_waiting: number; processing: number; failed: number; conflicts: number }
 const props = defineProps<{
+  orderRegistryPilotEnabled?:boolean
   domains: DomainCard[]
   manualRuns: SyncRun[]
   automaticRuns: SyncRun[]
@@ -22,6 +26,22 @@ const props = defineProps<{
 const formatTime = (value: string | null) => value
   ? new Date(value).toLocaleString('zh-CN', { hour12: false })
   : '尚未同步'
+const col=(colId:string,headerName:string,width:number,read:(r:SyncRun)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as SyncRun):null,...extra})
+const timeColumn=col('started_at','时间',190,r=>formatTime(r.started_at))
+const commonColumns=[
+ col('domain','同步域',150,r=>r.domain),col('provider_key','平台',150,r=>r.provider_key??'system'),
+ col('run_type','操作',240,r=>r.run_type),
+ col('result','结果',280,r=>`${r.succeeded_items} 成功 / ${r.failed_items} 失败 / ${r.conflict_items} 冲突`),
+ col('status','状态',130,r=>r.status),col('id','运行ID',100,r=>r.id,{initialHide:true}),
+ col('requested_items','请求数',105,r=>r.requested_items,{initialHide:true}),
+ col('succeeded_items','成功数',100,r=>r.succeeded_items,{initialHide:true}),
+ col('failed_items','失败数',100,r=>r.failed_items,{initialHide:true}),
+ col('conflict_items','冲突数',100,r=>r.conflict_items,{initialHide:true}),
+ col('completed_at','完成时间',190,r=>formatTime(r.completed_at),{initialHide:true}),
+]
+const initiator=col('initiator','执行人',155,r=>r.initiator)
+const manualColumns=[timeColumn,initiator,...commonColumns]
+const automaticColumns=[timeColumn,...commonColumns,{...initiator,initialHide:true}]
 </script>
 <template>
   <Head title="同步总览 · BYL ERP" />
@@ -61,7 +81,10 @@ const formatTime = (value: string | null) => value
 
       <section class="mvp-panel">
         <h3>手动同步记录</h3>
-        <div class="mvp-table-wrap"><table class="mvp-table">
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.overview.manual.v2" title="手动同步记录（最近15条）" :columns="manualColumns" :rows="props.manualRuns" :required-column-ids="[]" :default-pinned-right="0" :show-search="false" row-identity-key="id" cell-text-selection>
+          <template #cell-run_type="{row}"><a :href="`/sync/runs/${row.id}`">{{row.run_type}}</a></template>
+        </GlobalGridTemplates>
+        <div v-else class="mvp-table-wrap"><table class="mvp-table">
           <thead><tr><th>时间</th><th>执行人</th><th>同步域</th><th>平台</th><th>操作</th><th>结果</th><th>状态</th></tr></thead>
           <tbody>
             <tr v-for="run in props.manualRuns" :key="run.id">
@@ -75,7 +98,10 @@ const formatTime = (value: string | null) => value
       </section>
       <section class="mvp-panel">
         <h3>自动同步记录</h3>
-        <div class="mvp-table-wrap"><table class="mvp-table">
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.overview.automatic.v2" title="自动同步记录（最近15条）" :columns="automaticColumns" :rows="props.automaticRuns" :required-column-ids="[]" :default-pinned-right="0" :show-search="false" row-identity-key="id" cell-text-selection>
+          <template #cell-run_type="{row}"><a :href="`/sync/runs/${row.id}`">{{row.run_type}}</a></template>
+        </GlobalGridTemplates>
+        <div v-else class="mvp-table-wrap"><table class="mvp-table">
           <thead><tr><th>时间</th><th>同步域</th><th>平台</th><th>操作</th><th>结果</th><th>状态</th></tr></thead>
           <tbody>
             <tr v-for="run in props.automaticRuns" :key="run.id">
