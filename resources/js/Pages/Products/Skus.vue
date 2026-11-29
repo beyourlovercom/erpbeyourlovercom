@@ -172,6 +172,7 @@ const unboundColumns:ColDef<GridRow>[]=[
         @search-change="gridSearch" @page-change="page=>go({page})"
         @page-size-change="size=>go({per_page:size==='all'?100:size,page:1})" @sort-change="gridSort" @column-search-change="gridColumnSearch">
         <template #actions>
+          <div class="sku-matrix-filters">
           <select v-model="missing" class="erp-select" aria-label="映射筛选" @change="applySearch">
             <option value="">全部映射</option><option value="material">缺少库存代码</option>
             <option v-for="w in warehouses" :key="w.key" :value="w.key">{{w.label}}未核实</option>
@@ -180,7 +181,8 @@ const unboundColumns:ColDef<GridRow>[]=[
             <option value="">全部名称</option><option value="issues">名称待核对</option><option value="missing">缺少库存表名称</option>
             <option value="mismatch">名称与原表不一致</option><option value="multiple">多个原表名称</option><option value="unverified">无原表记录</option><option value="matched">已匹配原表</option>
           </select>
-          <button v-if="nameStatus||missing||search||Object.keys(columnFilters).length" type="button" class="mvp-button mvp-button-secondary" @click="clearFilters">清空筛选</button>
+          <button v-if="nameStatus||missing||search||Object.keys(columnFilters).length" type="button" class="mvp-button mvp-button-secondary sku-clear-filters" @click="clearFilters">清空筛选</button>
+          </div>
         </template>
       </GlobalGrid>
       <GlobalGrid v-else namespace="grid.products.sku-unbound.v1" title="待绑定工厂物料（当前搜索前 50 条）"
@@ -234,3 +236,36 @@ const unboundColumns:ColDef<GridRow>[]=[
     <div v-if="imagePreview" role="dialog" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="imagePreview=null"><img :src="imagePreview" class="max-h-[80vh] max-w-[90vw]" alt="产品图片"/></div>
   </AuthenticatedLayout>
 </template>
+
+<style scoped>
+.sku-matrix-filters {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 6px;
+  max-width: 100%;
+}
+.sku-matrix-filters .erp-select {
+  width: 150px;
+  height: 32px;
+  min-width: 0;
+  flex: 0 0 auto;
+  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 5px;
+}
+.sku-clear-filters {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: max-content;
+  height: 32px;
+  min-height: 32px;
+  white-space: nowrap;
+  word-break: keep-all;
+  padding: 0 10px;
+}
+@media (max-width: 600px) {
+  .sku-matrix-filters .erp-select { width: 112px; }
+}
+</style>
