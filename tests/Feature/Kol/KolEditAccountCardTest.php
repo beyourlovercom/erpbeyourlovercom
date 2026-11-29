@@ -8,11 +8,12 @@ use App\Models\User;
 use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
 use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
-use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
+use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use Mockery;
 use Mockery\MockInterface;
@@ -123,6 +124,36 @@ final class KolEditAccountCardTest extends TestCase
                 ->where('affiliateAccount.affiliate_id', 81001)
                 ->where('affiliateAccount.provider_status', 'active')
                 ->where('affiliateAccount.coupon.code', 'CREATOR15'));
+    }
+
+    public function test_existing_dossier_new_account_enqueues_welcome_after_identity_readback(): void
+    {
+        config(['kol.email_center.enabled' => true, 'kol.email_center.key' => base64_encode(random_bytes(32)), 'kol.email_center.secret_store' => 'array', 'kol.create_auto_provision.coupon_amount' => '20']);
+        $user = $this->operator();
+        $kol = $this->kol($user, ['approval_status' => 'pending']);
+        $mock = $this->gateway();
+        $mock->shouldReceive('health')->once()->andReturn($this->response(['email_center_ready' => true]));
+        $mock->shouldReceive('checkAffiliateIdentity')->twice()->with('existing-kol@example.test')->andReturn(
+            $this->response(['available' => true]),
+            $this->response(['available' => false, 'wp_user_id' => 72001, 'affiliate_id' => 82001])
+        );
+        $mock->shouldReceive('checkCoupon')->twice()->with('EXISTING20')->andReturn($this->response(['available' => true, 'normalized_code' => 'existing20']));
+        $mock->shouldReceive('provisionAffiliate')->once()->withArgs(fn (array $payload, string $key) => ($payload['defer_welcome'] ?? false) === true && $payload['existing_account_policy'] === 'reject')
+            ->andReturn($this->response(['affiliate_id' => 82001, 'wp_user_id' => 72001, 'user_email' => 'existing-kol@example.test', 'affiliate_status' => 'active']));
+        $mock->shouldReceive('provisionCoupon')->once()->withArgs(fn (array $payload, string $key) => ! isset($payload['initial_password']))
+            ->andReturnUsing(fn (array $payload) => $this->response(['coupon_id' => 92001, 'code' => 'EXISTING20', 'normalized_code' => 'existing20', 'affiliate_id' => 82001, 'discount_type' => 'percent', 'amount' => '20', 'date_expires' => $payload['expiry']]));
+        $password = 'Fixture'.bin2hex(random_bytes(10));
+        $this->actingAs($user)->postJson("/kol/library/{$kol->id}/affiliate-account", [
+            'password' => $password, 'password_confirmation' => $password, 'affiliate_coupon_code' => 'EXISTING20',
+            'wordpress_username' => 'editor-choice', 'affiliate_name' => 'Edited Affiliate Name', 'affiliate_url_slug' => 'editor-choice',
+            'kol_profile_url' => 'https://www.instagram.com/existing-kol/',
+        ])->assertOk()->assertJsonPath('success', true);
+        $task = DB::table('kol_email_tasks')->sole();
+        self::assertSame('pending', $task->status);
+        self::assertSame('existing-kol@example.test', $task->recipient);
+        self::assertSame(82001, (int) $task->affiliate_id);
+        self::assertSame(92001, (int) $task->coupon_id);
+        self::assertStringNotContainsString($password, json_encode($task));
     }
 
     public function test_explicit_existing_kol_provision_creates_account_and_coupon_without_requiring_approval(): void
