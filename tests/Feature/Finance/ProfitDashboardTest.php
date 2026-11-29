@@ -18,6 +18,12 @@ final class ProfitDashboardTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+    }
+
     public function test_archived_orders_and_archived_parent_children_leave_active_finance_but_keep_records(): void
     {
         $user = $this->userWith(['accounting.view', 'analysis.view', 'orders.create']);
