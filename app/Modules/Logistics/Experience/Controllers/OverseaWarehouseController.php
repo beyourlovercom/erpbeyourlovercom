@@ -33,6 +33,7 @@ use App\Modules\Orders\Application\OrderWorkflowGridOptions;
 use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductOrderItemMetadata;
 use DomainException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
@@ -192,7 +193,7 @@ final class OverseaWarehouseController
             && $this->executionAccess->allows($request->user())
             && (bool) config('xlwms.live_dispatch_enabled', false);
 
-        $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
+        $metadata = app(ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($shipments->getCollection()->pluck('order')->filter()->values());
 
         return Inertia::render('Logistics/Oversea/Show', [
@@ -750,7 +751,7 @@ final class OverseaWarehouseController
 
             'items' => $order?->items->map(fn ($item): array => [
                 'sku' => WarehouseSkuPresentation::sku($item),
-                'sku_display' => WarehouseSkuPresentation::label($item, app(\App\Modules\Products\Application\ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts)),
+                'sku_display' => WarehouseSkuPresentation::label($item, app(ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts)),
                 'final_sku' => $item->final_sku,
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'quantity' => (int) $item->quantity,
