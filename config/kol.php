@@ -3,6 +3,10 @@
 return [
     'canonical_import_enabled' => filter_var(env('KOL_CANONICAL_IMPORT_ENABLED', false), FILTER_VALIDATE_BOOL),
     'affiliate_binding_activation_enabled' => filter_var(env('KOL_AFFILIATE_BINDING_ACTIVATION_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'woo_email_management' => [
+        'enabled' => env('KOL_WOO_EMAIL_MANAGEMENT_ENABLED', false),
+        'test_recipient' => env('KOL_WOO_EMAIL_TEST_RECIPIENT'),
+    ],
     'email_center' => [
         'enabled' => env('KOL_EMAIL_CENTER_ENABLED', false),
         'key' => env('KOL_EMAIL_CENTER_KEY'),
