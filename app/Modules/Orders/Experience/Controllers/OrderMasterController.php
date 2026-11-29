@@ -200,6 +200,10 @@ final class OrderMasterController
             'owner:id,name', 'address', 'items.product', 'shipment.warehouse', 'collaborationPartner:id,name',
             'fulfillmentParent' => fn ($parent) => $parent->withTrashed()->select('id', 'operational_archived_at', 'archived_at', 'deleted_at', 'workflow_status', 'order_kind', 'owner_id', 'routing_warehouse_code'),
             'fulfillmentParent.operationalMarkers',
+            'operationalMarkers','fulfillmentAllocation','shipment.overseaReview','procurementOrder','externalReferences',
+            'originalFulfillmentChildren.shipment.warehouse','originalFulfillmentChildren.shipment.overseaReview',
+            'originalFulfillmentChildren.operationalMarkers','originalFulfillmentChildren.fulfillmentParent.operationalMarkers',
+            'activeFulfillmentChildren',
         ])->orderBy($sortColumn, $filters['direction'])->orderBy('orders.id', 'desc')
             ->paginate((int) $filters['per_page'])->withQueryString();
 

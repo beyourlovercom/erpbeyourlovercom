@@ -66,7 +66,7 @@ final class OrderWorkflowStatusPolicy
             }
             // Hold commands are available only on the eligible domestic order, not KOL or overseas rows.
             if (DomesticShippingHold::isHeld($code)) {
-                $allowed = ! $blocked && $customer && $operator && DomesticShippingHold::blocker($order, $code) === null;
+                $allowed = ! $blocked && $customer && $operator && DomesticShippingHold::blocker($order, $code, true) === null;
             } elseif (DomesticShippingHold::isHeld($order->workflow_status)) {
                 $allowed = false;
             }
@@ -98,7 +98,7 @@ final class OrderWorkflowStatusPolicy
         };
         if (DomesticShippingHold::isHeld($order->workflow_status)) {
             $canResume = ! $blocked && $customer && $operator
-                && DomesticShippingHold::blocker($order, DomesticShippingHold::RESUME) === null;
+                && DomesticShippingHold::blocker($order, DomesticShippingHold::RESUME, true) === null;
             $options[] = ['code' => DomesticShippingHold::RESUME, 'en' => 'Resume pending shipment', 'zh' => '恢复待发货',
                 'color' => 'green', 'mutable' => $canResume,
                 'disabled_reason' => $canResume ? null : '请先确认冻结原因已解决，且订单仍符合国内待发货条件'];

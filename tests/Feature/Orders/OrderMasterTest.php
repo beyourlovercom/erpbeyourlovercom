@@ -138,6 +138,19 @@ final class OrderMasterTest extends TestCase
         $this->assertSame('信息缺失',$page['orderFields']['values'][$child->id]['of__derived__workflow_zh']);
     }
 
+    public function test_master_twenty_row_query_budget_with_business_fields(): void
+    {
+        config(['order_field_registry.pilot'=>true,'observability.expose_diagnostics'=>true]);
+        $actor=$this->userWith(['orders.view','orders.edit','logistics.view','logistics.operate']);
+        for($i=0;$i<20;$i++) $this->makeOrder($actor,'perf-'.$i);
+        $response=$this->actingAs($actor)->get('/orders?per_page=20&order_fields=of__derived__workflow_zh,of__orders__order_note')->assertOk();
+        $response->assertInertia(fn($page)=>$page->where('orders.total',20)->has('orderFields.selected',2));
+        $count=(int)$response->headers->get('X-ERP-Query-Count');
+        $this->assertGreaterThan(0,$count);
+        $this->assertLessThanOrEqual(100,$count,'Master query budget: '.$count);
+        fwrite(STDERR,'MASTER_QUERY_COUNT='.$count.PHP_EOL);
+    }
+
     public function test_master_server_search_reaches_older_pages_and_validates_all_filters(): void
     {
         $reader = $this->userWith(['orders.view']);
