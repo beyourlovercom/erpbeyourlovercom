@@ -231,6 +231,13 @@ final class OrderMasterTest extends TestCase
         $other->items()->create(['product_id'=>$unrelatedProduct->id,'sku'=>'R53-UNRELATED','product_summary'=>'Other product snapshot','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
         $db=\Illuminate\Support\Facades\DB::class;
         $db::table('product_material_versions')->insert(['product_id'=>$product->id,'material_code'=>'R53-MATERIAL','code_key'=>'R53-MATERIAL','material_name'=>'Synthetic material']);
+        $product->forceFill(['selected_material_code_key'=>'R53-MATERIAL'])->save();
+        $warehouse=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->firstOrFail();
+        $db::table('product_warehouse_skus')->insert(['product_id'=>$product->id,'warehouse_id'=>$warehouse->id,'sku'=>'R53-WH-SKU']);
+        $db::table('product_sku_aliases')->insert(['product_id'=>$product->id,'alias_sku'=>'R53-ALIAS','match_key'=>'R53-ALIAS']);
+        $db::table('product_weight_evidences')->insert(['product_id'=>$product->id,'weight_kind'=>'product_weight','observed_weight_kg'=>0.25,'source_type'=>'manual']);
+        $db::table('product_external_references')->insert(['product_id'=>$product->id,'provider'=>'woocommerce','connection_key'=>'synthetic','reference'=>'R53-EXT','reference_type'=>'product']);
+
         $db::table('product_material_versions')->insert(['product_id'=>$unrelatedProduct->id,'material_code'=>'OTHER-MATERIAL','code_key'=>'OTHER-MATERIAL','material_name'=>'OTHER-MATERIAL']);
         $customer=$db::table('customers')->insertGetId(['name'=>'Synthetic customer master','email'=>'synthetic-customer@example.test','source_type'=>'manual']);
         $otherCustomer=$db::table('customers')->insertGetId(['name'=>'OTHER-CUSTOMER','email'=>'other-customer@example.test','source_type'=>'manual']);
@@ -301,7 +308,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1119,$meta['catalog']);
+        $this->assertCount(1120,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -312,7 +319,7 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1119,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1120,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -321,13 +328,19 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1119,$result['selected']);
+        $this->assertCount(1120,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1119,$row);
+        $this->assertCount(1120,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$product->id,'value'=>'R53-W4']],$row['of__products__sku']);
         $this->assertSame(['R53-MATERIAL'],array_column($row['of__product_material_versions__material_code'],'value'));
+        $this->assertSame(['R53-MATERIAL'],array_column($row['of__products__selected_material_code_key'],'value'));
+        $this->assertSame(['R53-WH-SKU'],array_column($row['of__product_warehouse_skus__sku'],'value'));
+        $this->assertSame(['R53-ALIAS'],array_column($row['of__product_sku_aliases__alias_sku'],'value'));
+        $this->assertEquals([0.25],array_column($row['of__product_weight_evidences__observed_weight_kg'],'value'));
+        $this->assertSame(['R53-EXT'],array_column($row['of__product_external_references__reference'],'value'));
+
         $this->assertSame('Synthetic customer master',$row['of__customers__name']);
         $this->assertSame(['Synthetic current customer address'],array_column($row['of__customer_addresses__name'],'value'));
         $this->assertStringNotContainsString('OTHER-PRODUCT',json_encode($row));
@@ -393,6 +406,10 @@ final class OrderMasterTest extends TestCase
         $this->assertSame([],$denied['selected']);
         $this->assertSame([],$denied['values']);
         $this->assertNotContains('of__order_cost_entries__amount',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__products__selected_material_code_key',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__customers__email',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__customer_addresses__address_line_1',array_column($denied['catalog'],'id'));
+
         $this->assertNotContains('of__structured__shipment_carrier_billing_raw_evidence_provider',array_column($denied['catalog'],'id'));
         $this->assertNotContains('of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_sku',array_column($denied['catalog'],'id'));
         $this->assertNotContains('of__shipout_oms_readbacks__provider_order_id',array_column($denied['catalog'],'id'));
