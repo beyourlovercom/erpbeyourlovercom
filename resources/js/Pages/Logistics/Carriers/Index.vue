@@ -1,17 +1,33 @@
 <script setup lang="ts">
 import { Head, Link, useForm } from '@inertiajs/vue3'
 import { ref } from 'vue'
+import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplates.vue'
+import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import StatusBar from '../../../Components/Logistics/StatusBar.vue'
 
 type CurrencyCost = { currency: string; total: number; average: number | null; shipments: number }
 type Carrier = { id: number; name: string; display_name: string; is_active: boolean; shipment_count: number; chargeable_weight_kg: number | null; chargeable_weight_coverage: number; costs_by_currency: CurrencyCost[]; this_month_count: number; last_shipped_at: string | null }
-const props = defineProps<{ carriers: Carrier[]; canOperate: boolean; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
+const props = defineProps<{ carriers: Carrier[]; canOperate: boolean; orderRegistryPilotEnabled?:boolean; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
 const createOpen = ref(false)
 const form = useForm({ name: '' })
 const createCarrier = () => form.post('/logistics/carriers', { preserveScroll: true, onSuccess: () => { form.reset(); createOpen.value = false } })
 const money = (costs: CurrencyCost[]) => costs.length === 0 ? '—' : costs.map((row) => `${row.currency === 'UNSPECIFIED' ? '未标币种' : row.currency} ${row.total.toFixed(2)}`).join(' / ')
 const dateTime = (value: string | null) => value ? new Date(value).toLocaleString() : '—'
+const col=(colId:string,headerName:string,width:number,read:(c:Carrier)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as Carrier):null,...extra})
+const carrierColumns=[
+ col('name','物流商',210,c=>c.display_name),
+ col('shipment_count','总发货票数',150,c=>c.shipment_count),
+ col('weight','总计费重量 kg',165,c=>c.chargeable_weight_kg===null?null:c.chargeable_weight_kg.toFixed(3)),
+ col('cost','总物流费用',240,c=>money(c.costs_by_currency),{sortable:false}),
+ col('this_month_count','本月发货',135,c=>c.this_month_count),
+ col('last_shipped_at','最后发货',200,c=>dateTime(c.last_shipped_at)),
+ col('provider_name','标准名称',170,c=>c.name,{initialHide:true}),
+ col('active','是否启用',120,c=>c.is_active?'是':'否',{initialHide:true}),
+ col('weight_coverage','计费重量覆盖票数',155,c=>c.chargeable_weight_coverage,{initialHide:true}),
+ col('actions','操作',110,()=>null,{sortable:false,filter:false,lockVisible:true}),
+]
 </script>
 
 <template>
@@ -30,7 +46,11 @@ const dateTime = (value: string | null) => value ? new Date(value).toLocaleStrin
         <p v-if="form.errors.name" class="mvp-error">{{ form.errors.name }}</p>
       </form>
 
-      <div class="mvp-table-wrap">
+      <GlobalGridTemplates v-if="props.orderRegistryPilotEnabled" namespace="grid.logistics.carriers.index.v2" title="物流商" :columns="carrierColumns" :rows="props.carriers" :required-column-ids="['actions']" row-identity-key="id" :default-pinned-right="1" cell-text-selection>
+        <template #cell-name="{row}"><Link class="carrier-link" :href="'/logistics/carriers/'+encodeURIComponent(String(row.name))">{{row.display_name}}</Link></template>
+        <template #cell-actions="{row}"><Link :href="'/logistics/carriers/'+encodeURIComponent(String(row.name))">查看</Link></template>
+      </GlobalGridTemplates>
+      <div v-else class="mvp-table-wrap">
         <table class="mvp-table">
           <thead><tr><th>物流商</th><th>总发货票数</th><th>总计费重量</th><th>总物流费用</th><th>本月发货</th><th>最后发货</th></tr></thead>
           <tbody>

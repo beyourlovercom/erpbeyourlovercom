@@ -83,6 +83,7 @@ final class SyncOrchestrationController
 
         return Inertia::render('Sync/RunShow', [
             'run' => $this->serializeRun($run),
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
         ]);
     }
 

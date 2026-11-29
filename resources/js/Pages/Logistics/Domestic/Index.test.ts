@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import axios from 'axios'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Index from './Index.vue'
 import { existingFieldCatalog } from '../../../Components/DataGrid/gridFieldCatalog'
 
@@ -12,6 +12,8 @@ vi.mock('@inertiajs/vue3', () => ({
 }))
 vi.mock('../../../lib/globalFeedback', () => ({ publishGlobalFeedback:feedbackSpy }))
 vi.mock('../../../Layouts/AuthenticatedLayout.vue', () => ({ default:{ template:'<div><slot /></div>' } }))
+// Finish lazy grid imports before Vitest destroys the DOM environment.
+afterEach(async () => { await vi.dynamicImportSettled() })
 
 const baseProps = {
   view:'pending',

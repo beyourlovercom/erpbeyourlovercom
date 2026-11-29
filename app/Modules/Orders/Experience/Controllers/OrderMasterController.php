@@ -27,15 +27,44 @@ use Inertia\Response;
  */
 final class OrderMasterController
 {
+    // Direct, scalar business fields only. Multi-record and derived values
+    // require their own reviewed SQL semantics before enabling global sorting.
+    private const REGISTRY_QUERY_COLUMNS = [
+        'of__orders__internal_order_number' => 'orders.internal_order_number',
+        'of__orders__erp_order_id' => 'orders.erp_order_id',
+        'of__orders__source_type' => 'orders.source_type',
+        'of__orders__order_kind' => 'orders.order_kind',
+        'of__orders__order_date' => 'orders.order_date',
+        'of__orders__order_status' => 'orders.order_status',
+        'of__orders__currency' => 'orders.currency',
+        'of__orders__workflow_status' => 'orders.workflow_status',
+        'of__orders__routing_warehouse_code' => 'orders.routing_warehouse_code',
+        'of__orders__fulfillment_suffix' => 'orders.fulfillment_suffix',
+        'of__orders__fulfillment_role' => 'orders.fulfillment_role',
+        'of__orders__created_at' => 'orders.created_at',
+        'of__orders__updated_at' => 'orders.updated_at',
+        'of__orders__operational_archived_at' => 'orders.operational_archived_at',
+    ];
+
     public function index(Request $request, ProductOrderItemMetadata $metadata): Response
     {
         abort_unless($request->user()?->can('orders.view'), 403);
+        $registryColumns = \App\Modules\Orders\Application\OrderFieldRegistry::enabled()
+            ? self::REGISTRY_QUERY_COLUMNS : [];
+        $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable','string','max:120']);
+        // Reject invented or unsupported registry filters, rather than
+        // silently returning a misleading unfiltered page.
+        foreach (array_keys($request->query()) as $key) {
+            if (str_starts_with($key,'grid_of__') && ! array_key_exists($key,$registryFilterRules)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([$key=>'Unsupported registry query field.']);
+            }
+        }
         $data = $request->validate([
             'search' => ['nullable', 'string', 'max:120'],
             'view' => ['nullable', Rule::in(['all', 'normal', 'operational', 'trash', 'pending', 'exception'])],
             'kind' => ['nullable', Rule::in(['all', ...array_column(OrderKind::cases(), 'value')])],
             'source' => ['nullable', Rule::in(['all', ...array_column(OrderSourceType::cases(), 'value')])],
-            'sort' => ['nullable', Rule::in(['date', 'order_number', 'source', 'status'])],
+            'sort' => ['nullable', Rule::in(['date', 'order_number', 'source', 'status', ...array_keys($registryColumns)])],
             'direction' => ['nullable', Rule::in(['asc', 'desc'])],
             'per_page' => ['nullable', Rule::in(['20', '50', '100'])],
             'grid_order_number' => ['nullable', 'string', 'max:120'],
@@ -47,6 +76,7 @@ final class OrderMasterController
             'grid_status' => ['nullable', 'string', 'max:120'],
             'grid_date' => ['nullable', 'string', 'max:120'],
             'grid_source' => ['nullable', 'string', 'max:120'],
+            ...$registryFilterRules,
         ]);
 
         $filters = [
@@ -74,16 +104,22 @@ final class OrderMasterController
                 ->where(fn (Builder $trash) => $trash->whereNotNull('archived_at')->orWhereNotNull('deleted_at')));
         }
         if (KolOrderAccessScope::isKolOnly($request->user())) {
-            $base->where(fn (Builder $kol) => $kol
-                ->where('order_kind', OrderKind::KolFulfillment->value)
-                ->orWhereHas('fulfillmentParent', fn (Builder $parent) => $parent
-                    ->withTrashed()->where('order_kind', OrderKind::KolFulfillment->value)));
-            if (KolOrderAccessScope::isOwnerOnly($request->user())) {
-                $ownerId = (int) $request->user()->getAuthIdentifier();
-                $base->where(fn (Builder $owner) => $owner->where('owner_id', $ownerId)
-                    ->orWhereHas('fulfillmentParent', fn (Builder $parent) => $parent
-                        ->withTrashed()->where('owner_id', $ownerId)));
-            }
+            // Match showAny/detailAuthority and the registry. A derived row
+            // inherits the root's kind and owner, not its own assigned owner.
+            $ownerId = KolOrderAccessScope::isOwnerOnly($request->user())
+                ? (int) $request->user()->getAuthIdentifier() : null;
+            $base->where(function (Builder $scope) use ($ownerId): void {
+                $scope->where(function (Builder $root) use ($ownerId): void {
+                    $root->where('orders.order_kind', OrderKind::KolFulfillment->value);
+                    if ($ownerId !== null) $root->where('orders.owner_id', $ownerId);
+                })->orWhere(function (Builder $child) use ($ownerId): void {
+                    $child->where('orders.order_kind', OrderKind::FulfillmentDerived->value)
+                        ->whereHas('fulfillmentParent', function (Builder $parent) use ($ownerId): void {
+                            $parent->withTrashed()->where('order_kind', OrderKind::KolFulfillment->value);
+                            if ($ownerId !== null) $parent->where('owner_id', $ownerId);
+                        });
+                });
+            });
         }
         if ($filters['kind'] !== 'all') {
             $base->where('orders.order_kind', $filters['kind']);
@@ -114,6 +150,14 @@ final class OrderMasterController
         $filters['grid_contact'] = trim((string) ($data['grid_contact'] ?? ''));
         app(OrderContactProjection::class)->applyNameFilter($base, $filters['grid_contact']);
         $this->applyColumnFilters($base, $filters);
+        foreach ($registryColumns as $id => $column) {
+            $key = 'grid_'.$id;
+            $filters[$key] = trim((string) ($data[$key] ?? ''));
+            if ($filters[$key] !== '') {
+                $base->where($column,'like',$this->contains($filters[$key]));
+            }
+        }
+
 
         $counts = [];
         foreach (['all', 'normal', 'operational', 'trash', 'pending', 'exception'] as $view) {
@@ -129,6 +173,7 @@ final class OrderMasterController
             'order_number' => 'orders.erp_order_id',
             'source' => 'orders.source_type',
             'status' => 'orders.order_status',
+            ...$registryColumns,
         ][$filters['sort']];
         $orders = $query->with([
             'owner:id,name', 'address', 'items.product', 'shipment.warehouse', 'collaborationPartner:id,name',
@@ -143,6 +188,7 @@ final class OrderMasterController
 
         return Inertia::render('Orders/Master', [
             'orderFields' => $orderFields,
+            'registryQueryColumns' => array_keys($registryColumns),
             'orders' => $orders->through(function (Order $order) use ($metadata, $fallback): array {
                 $parent = $order->fulfillmentParent;
                 $workflowPolicy = app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user());

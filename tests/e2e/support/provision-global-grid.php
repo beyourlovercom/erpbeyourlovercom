@@ -521,3 +521,16 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8B carrier')) {
         $shipment->billingEvidence()->create(['actual_cost'=>2,'currency'=>'USD','data_source'=>'synthetic','raw_evidence'=>['synthetic_receipt'=>'R53-W8B-EVIDENCE']]);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8D')) {
+    DB::transaction(function () use ($owner): void {
+        $runId=DB::table('sync_runs')->insertGetId(['run_type'=>'R53-W8D','status'=>'partial','requested_items'=>2,'processed_items'=>2,'succeeded_items'=>1,'conflict_items'=>1,'initiated_by'=>$owner->id]);
+        DB::table('sync_run_items')->insert([
+            ['sync_run_id'=>$runId,'sequence'=>1,'operation'=>'R53-W8D-READ','status'=>'succeeded','provider_reference'=>'R53-W8D-REF','result_code'=>'matched','error_code'=>null,'error_message'=>null],
+            ['sync_run_id'=>$runId,'sequence'=>2,'operation'=>'R53-W8D-READ','status'=>'conflict','provider_reference'=>'R53-W8D-REF2','result_code'=>null,'error_code'=>'R53-ERROR','error_message'=>'Synthetic readback conflict'],
+        ]);
+        for ($i=0;$i<25;$i++) {
+            Order::create(['internal_order_number'=>'R53-W8D-'.str_pad((string)$i,3,'0',STR_PAD_LEFT),'erp_order_id'=>'R53-W8D-ORDER-'.$i,'source_type'=>OrderSourceType::Manual,'order_kind'=>OrderKind::Customer,'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::PendingShipment,'owner_id'=>$owner->id,'currency'=>$i===0?'EUR':'USD']);
+        }
+    });
+}

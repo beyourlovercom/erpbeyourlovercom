@@ -13,8 +13,8 @@ vi.mock('../../../Layouts/AuthenticatedLayout.vue', () => ({ default: { template
 const carrier = { id: 1, name: 'DHL', display_name: 'DHL', is_active: true, shipment_count: 3, chargeable_weight_kg: 4.25, chargeable_weight_coverage: 2, costs_by_currency: [{ currency: 'USD', total: 42, average: 21, shipments: 2 }], this_month_count: 2, last_shipped_at: '2026-08-28T08:00:00Z' }
 
 describe('Carrier master workspace', () => {
-  it('renders carrier master rows and canonical detail links', () => {
-    const wrapper = mount(Index, { props: { carriers: [carrier], canOperate: false } })
+  it.each([false,true])('renders carrier master rows and canonical detail links (pilot=%s)', (pilot) => {
+    const wrapper = mount(Index, { props: { carriers: [carrier], canOperate: false, orderRegistryPilotEnabled:pilot } })
     expect(wrapper.text()).toContain('Carrier Master')
     expect(wrapper.text()).toContain('DHL')
     expect(wrapper.text()).toContain('USD 42.00')
@@ -31,3 +31,5 @@ describe('Carrier master workspace', () => {
     expect(wrapper.find('input[placeholder="例如 UniUni"]').exists()).toBe(true)
   })
 })
+
+vi.mock('../../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../../Components/DataGrid/testing/GlobalGridHarness')).default}))

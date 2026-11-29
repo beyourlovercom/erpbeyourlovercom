@@ -86,6 +86,32 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page) => $page->where('orders.total', 0));
     }
 
+    public function test_master_derived_kol_rows_follow_root_authority_for_list_counts_and_registry(): void
+    {
+        config(['order_field_registry.pilot' => true]);
+        $specialist = $this->userWith(['orders.view', 'kol.view']);
+        $other = $this->userWith(['orders.view', 'kol.view']);
+        $manager = $this->userWith(['orders.view', 'kol.view', 'kol.views.manage']);
+        $ownRoot = $this->makeOrder($specialist, 'scope-own-root', 'kol_fulfillment');
+        $otherRoot = $this->makeOrder($other, 'scope-other-root', 'kol_fulfillment');
+        $customer = $this->makeOrder($specialist, 'scope-customer');
+        $ownChild = $this->makeOrder($other, 'scope-own-child', 'fulfillment_derived');
+        $ownChild->forceFill(['fulfillment_parent_id'=>$ownRoot->id])->save();
+        $otherChild = $this->makeOrder($specialist, 'scope-other-child', 'fulfillment_derived');
+        $otherChild->forceFill(['fulfillment_parent_id'=>$otherRoot->id])->save();
+        $customerChild = $this->makeOrder($specialist, 'scope-customer-child', 'fulfillment_derived');
+        $customerChild->forceFill(['fulfillment_parent_id'=>$customer->id])->save();
+        $this->actingAs($specialist)->get('/orders?order_fields=of__orders__id')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('counts.all',2)->where('orders.total',2)
+                ->where('orderFields.values.'. $ownChild->id.'.of__orders__id',$ownChild->id)
+                ->missing('orderFields.values.'.$otherChild->id)->missing('orderFields.values.'.$customerChild->id));
+        $this->get('/orders?search=dbid:'.$otherChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',0));
+        $this->get('/orders?search=dbid:'.$ownChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',1));
+        $this->get('/orders/'.$otherChild->id)->assertForbidden();
+        $this->get('/orders/'.$ownChild->id)->assertRedirect('/kol/orders/'.$ownChild->id);
+        $this->actingAs($manager)->get('/orders')->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',4));
+    }
+
     public function test_master_server_search_reaches_older_pages_and_validates_all_filters(): void
     {
         $reader = $this->userWith(['orders.view']);
@@ -104,6 +130,24 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page) => $page->where('orders.total', 1));
         $this->actingAs($reader)->getJson('/orders?sort=orders.id')->assertUnprocessable();
         $this->actingAs($reader)->getJson('/orders?per_page=1000')->assertUnprocessable();
+    }
+
+    public function test_master_registry_query_columns_are_global_and_fail_closed(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $reader=$this->userWith(['orders.view']);
+        $target=$this->makeOrder($reader,'registry-first');
+        $target->forceFill(['currency'=>'EUR','internal_order_number'=>'AAA-REGISTRY-ONLY'])->save();
+        for($i=0;$i<55;$i++) $this->makeOrder($reader,'registry-other-'.$i);
+        $this->actingAs($reader)->get('/orders?per_page=20&sort=of__orders__internal_order_number&direction=asc')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orders.total',56)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',14));
+        $this->get('/orders?grid_of__orders__currency=EUR&per_page=20')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orders.total',1)->where('counts.all',1)->where('orders.data.0.id',$target->id)->where('filters.grid_of__orders__currency','EUR'));
+        $this->getJson('/orders?sort=of__products__name')->assertUnprocessable();
+        $this->getJson('/orders?grid_of__products__name=private')->assertUnprocessable();
+        config(['order_field_registry.pilot'=>false]);
+        $this->getJson('/orders?grid_of__orders__currency=EUR')->assertUnprocessable();
+        $this->getJson('/orders?sort=of__orders__currency')->assertUnprocessable();
     }
 
     public function test_master_projects_optional_full_material_name_by_order_sku(): void
@@ -222,7 +266,7 @@ final class OrderMasterTest extends TestCase
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
     {
         config()->set('order_field_registry.pilot', true);
-        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view','sync.view','customers.view']);
+        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view','sync.view','customers.view','products.operate']);
         $order=$this->makeOrder($actor,'registry-expanded');
         $other=$this->makeOrder($actor,'registry-other-evidence');
         $product=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W4','name'=>'Synthetic product','material_full_name'=>'R53-W4 库存名','weight_kg'=>'0.25']);
@@ -304,6 +348,18 @@ final class OrderMasterTest extends TestCase
         $db::table('wlwy_ca_batches')->insert(['id'=>$caOther,'operator_user_id'=>$actor->id,'status'=>'OTHER-CA','dry_run'=>false]);
         $db::table('wlwy_ca_batch_items')->insert(['batch_id'=>$caOther,'order_id'=>$order->id,'shipment_id'=>$other->shipment->id,'order_no'=>'SYNTHETIC','reference'=>'OTHER','payload_hash'=>str_repeat('a',64),'status'=>'queued','dry_run'=>false]);
         $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
+        $measurement=$db::table('packaging_measurement_records')->insertGetId(['product_id'=>$product->id,'created_by'=>$actor->id,'status'=>'approved','packaged_weight_kg'=>0.25]);
+        $profile=$db::table('product_packaging_profiles')->insertGetId(['product_id'=>$product->id,'current_measurement_record_id'=>$measurement,'units_per_carton'=>12]);
+        $db::table('packaging_measurement_media')->insert(['record_id'=>$measurement,'kind'=>'weight','path'=>'PRIVATE-TEST-ONLY','mime_type'=>'image/png','size_bytes'=>42]);
+        $db::table('product_packaging_profile_media')->insert(['product_packaging_profile_id'=>$profile,'kind'=>'weight','path'=>'PRIVATE-TEST-ONLY','mime_type'=>'image/png','size_bytes'=>43]);
+        $db::table('shipment_item_packaging_snapshots')->insert(['shipment_id'=>$order->shipment->id,'order_item_id'=>$item->id,'product_id'=>$product->id,'product_packaging_profile_id'=>$profile,'packaging_measurement_record_id'=>$measurement,'packaging_length_cm'=>1,'packaging_width_cm'=>2,'packaging_height_cm'=>3,'packaged_weight_kg'=>0.25,'captured_at'=>now()]);
+        $otherMeasurement=$db::table('packaging_measurement_records')->insertGetId(['product_id'=>$product->id,'created_by'=>$actor->id,'status'=>'draft','packaged_weight_kg'=>999]);
+        $service=$db::table('logistics_carrier_services')->first();
+        if ($service) $order->shipment()->update(['carrier_service_id'=>$service->id]);
+        foreach ([[$order->shipment->id,'R53-EVENT'],[$other->shipment->id,'OTHER-EVENT']] as $index=>[$shipmentId,$event]) {
+            $reship=$db::table('xlwms_reshipments')->insertGetId(['original_order_id'=>$order->id,'original_shipment_id'=>$shipmentId,'warehouse_id'=>$warehouse->id,'request_id'=>'r53-fixture-'.$index,'third_order_no'=>'R53-RES-'. $index,'status'=>'queued','reason'=>'fixture','memo'=>'fixture','payload_fingerprint'=>str_repeat('a',64),'sku_quantity_snapshot'=>'[]','requested_by'=>$actor->id]);
+            $db::table('xlwms_reshipment_events')->insert(['reshipment_id'=>$reship,'status'=>'queued','event_code'=>$event,'actor_id'=>$actor->id]);
+        }
         $mat=$db::table('logistics_historical_order_materialization_rows')->where('order_id',$order->id)->first();
         $otherMat=$db::table('logistics_historical_order_materialization_rows')->where('order_id',$other->id)->first();
         $correction=$db::table('logistics_historical_order_date_correction_batches')->insertGetId(['materialization_batch_id'=>$batch,'source_checksum'=>str_repeat('a',64),'correction_version'=>'fixture','as_of_date'=>'2026-01-01','status'=>'preview']);
@@ -321,7 +377,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1162,$meta['catalog']);
+        $this->assertCount(1228,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
@@ -332,7 +388,7 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(1162,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1228,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -341,13 +397,21 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(1162,$result['selected']);
+        $this->assertCount(1228,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(1162,$row);
+        $this->assertCount(1228,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$product->id,'value'=>'R53-W4']],$row['of__products__sku']);
         $this->assertSame(['R53-MATERIAL'],array_column($row['of__product_material_versions__material_code'],'value'));
+        $this->assertSame([['record_id'=>$measurement,'value'=>'approved']],$row['of__packaging_measurement_records__status']);
+        $this->assertEquals([0.25],array_column($row['of__packaging_measurement_records__packaged_weight_kg'],'value'));
+        $this->assertSame([42],array_column($row['of__packaging_measurement_media__size_bytes'],'value'));
+        $this->assertSame([12],array_column($row['of__product_packaging_profiles__units_per_carton'],'value'));
+        $this->assertSame([43],array_column($row['of__product_packaging_profile_media__size_bytes'],'value'));
+        $this->assertSame(['R53-EVENT'],array_column($row['of__xlwms_reshipment_events__event_code'],'value'));
+        if ($service) $this->assertSame($service->carrier_id,$row['of__logistics_carriers__id']);
+
         $this->assertSame(['R53-MATERIAL'],array_column($row['of__products__selected_material_code_key'],'value'));
         $this->assertSame(['R53-WH-SKU'],array_column($row['of__product_warehouse_skus__sku'],'value'));
         $this->assertSame(['R53-ALIAS'],array_column($row['of__product_sku_aliases__alias_sku'],'value'));

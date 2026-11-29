@@ -1184,6 +1184,72 @@ final class OrderFieldRegistry
             ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__created_by','label'=>'历史救援发货批次 · 创建人ID','group'=>'历史救援发货批次','relation'=>'','attribute'=>'created_by','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
             ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__created_at','label'=>'历史救援发货批次 · 创建时间','group'=>'历史救援发货批次','relation'=>'','attribute'=>'created_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
             ['id'=>'of__logistics_historical_rescue_attempt_projection_batches__updated_at','label'=>'历史救援发货批次 · 更新时间','group'=>'历史救援发货批次','relation'=>'','attribute'=>'updated_at','permission'=>'system.permissions.manage','resolver'=>'evidence','table'=>'logistics_historical_rescue_attempt_projection_batches','scope'=>'linked_batch'],
+            ['id'=>'of__packaging_measurement_records__id','label'=>'历史发货关联包装测量 · 记录ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__product_id','label'=>'历史发货关联包装测量 · 商品ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'product_id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__warehouse_id','label'=>'历史发货关联包装测量 · 测量仓ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'warehouse_id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__status','label'=>'历史发货关联包装测量 · 当前记录状态','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'status','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__packaging_method_key','label'=>'历史发货关联包装测量 · 包装方法','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'packaging_method_key','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__packaging_length_cm','label'=>'历史发货关联包装测量 · 包装长cm','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'packaging_length_cm','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__packaging_width_cm','label'=>'历史发货关联包装测量 · 包装宽cm','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'packaging_width_cm','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__packaging_height_cm','label'=>'历史发货关联包装测量 · 包装高cm','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'packaging_height_cm','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__packaged_weight_kg','label'=>'历史发货关联包装测量 · 包装重量kg','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'packaged_weight_kg','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__measured_at','label'=>'历史发货关联包装测量 · 测量时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'measured_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__created_by','label'=>'历史发货关联包装测量 · 创建人ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'created_by','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__submitted_at','label'=>'历史发货关联包装测量 · 提交时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'submitted_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__reviewed_by','label'=>'历史发货关联包装测量 · 审核人ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'reviewed_by','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__reviewed_at','label'=>'历史发货关联包装测量 · 审核时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'reviewed_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__created_at','label'=>'历史发货关联包装测量 · 创建时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'created_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__updated_at','label'=>'历史发货关联包装测量 · 更新时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'updated_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__resubmission_of_id','label'=>'历史发货关联包装测量 · 重提来源ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'resubmission_of_id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__photo_requirement_reason','label'=>'历史发货关联包装测量 · 照片要求原因','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'photo_requirement_reason','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__upgrade_from_record_id','label'=>'历史发货关联包装测量 · 升级来源ID','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'upgrade_from_record_id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_records__standard_adopted_at','label'=>'历史发货关联包装测量 · 标准采纳时间','group'=>'历史发货关联包装测量','relation'=>'','attribute'=>'standard_adopted_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_records','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__id','label'=>'历史发货关联测量附件元数据 · 附件ID','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__record_id','label'=>'历史发货关联测量附件元数据 · 测量记录ID','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'record_id','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__kind','label'=>'历史发货关联测量附件元数据 · 附件类别','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'kind','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__mime_type','label'=>'历史发货关联测量附件元数据 · 文件类型','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'mime_type','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__size_bytes','label'=>'历史发货关联测量附件元数据 · 字节数','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'size_bytes','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__sort_order','label'=>'历史发货关联测量附件元数据 · 排序','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'sort_order','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__created_at','label'=>'历史发货关联测量附件元数据 · 创建时间','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'created_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__packaging_measurement_media__updated_at','label'=>'历史发货关联测量附件元数据 · 更新时间','group'=>'历史发货关联测量附件元数据','relation'=>'','attribute'=>'updated_at','permission'=>'inventory.view','resolver'=>'evidence','table'=>'packaging_measurement_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profiles__id','label'=>'当前商品包装档案 · 档案ID','group'=>'当前商品包装档案','relation'=>'','attribute'=>'id','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__product_id','label'=>'当前商品包装档案 · 商品ID','group'=>'当前商品包装档案','relation'=>'','attribute'=>'product_id','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__current_measurement_record_id','label'=>'当前商品包装档案 · 当前测量ID','group'=>'当前商品包装档案','relation'=>'','attribute'=>'current_measurement_record_id','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__preset_key','label'=>'当前商品包装档案 · 预设','group'=>'当前商品包装档案','relation'=>'','attribute'=>'preset_key','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__custom_method','label'=>'当前商品包装档案 · 自定义方法','group'=>'当前商品包装档案','relation'=>'','attribute'=>'custom_method','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__scenario','label'=>'当前商品包装档案 · 场景','group'=>'当前商品包装档案','relation'=>'','attribute'=>'scenario','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__version','label'=>'当前商品包装档案 · 版本','group'=>'当前商品包装档案','relation'=>'','attribute'=>'version','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__is_active','label'=>'当前商品包装档案 · 启用','group'=>'当前商品包装档案','relation'=>'','attribute'=>'is_active','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__created_at','label'=>'当前商品包装档案 · 创建时间','group'=>'当前商品包装档案','relation'=>'','attribute'=>'created_at','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__updated_at','label'=>'当前商品包装档案 · 更新时间','group'=>'当前商品包装档案','relation'=>'','attribute'=>'updated_at','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profiles__units_per_carton','label'=>'当前商品包装档案 · 标准装箱数','group'=>'当前商品包装档案','relation'=>'','attribute'=>'units_per_carton','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profiles','scope'=>'linked_product'],
+            ['id'=>'of__product_packaging_profile_media__id','label'=>'当前商品包装附件元数据 · 附件ID','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'id','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__product_packaging_profile_id','label'=>'当前商品包装附件元数据 · 档案ID','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'product_packaging_profile_id','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__kind','label'=>'当前商品包装附件元数据 · 附件类别','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'kind','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__mime_type','label'=>'当前商品包装附件元数据 · 文件类型','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'mime_type','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__size_bytes','label'=>'当前商品包装附件元数据 · 字节数','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'size_bytes','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__sort_order','label'=>'当前商品包装附件元数据 · 排序','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'sort_order','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__created_at','label'=>'当前商品包装附件元数据 · 创建时间','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'created_at','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__product_packaging_profile_media__updated_at','label'=>'当前商品包装附件元数据 · 更新时间','group'=>'当前商品包装附件元数据','relation'=>'','attribute'=>'updated_at','permission'=>'products.operate','resolver'=>'evidence','table'=>'product_packaging_profile_media','scope'=>'linked_packaging'],
+            ['id'=>'of__xlwms_reshipment_events__id','label'=>'XLWMS补发事件 · 事件ID','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__reshipment_id','label'=>'XLWMS补发事件 · 补发记录ID','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'reshipment_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__previous_status','label'=>'XLWMS补发事件 · 原状态','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'previous_status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__status','label'=>'XLWMS补发事件 · 状态','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__event_code','label'=>'XLWMS补发事件 · 事件代码','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'event_code','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__actor_id','label'=>'XLWMS补发事件 · 操作人ID','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'actor_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__oms_order_no','label'=>'XLWMS补发事件 · OMS订单号','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'oms_order_no','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__xlwms_reshipment_events__created_at','label'=>'XLWMS补发事件 · 事件时间','group'=>'XLWMS补发事件','relation'=>'','attribute'=>'created_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_reshipment_events','scope'=>'linked_reship_event'],
+            ['id'=>'of__logistics_carriers__id','label'=>'实际发货服务关联物流商主档 · 物流商ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'id','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__name','label'=>'实际发货服务关联物流商主档 · 标准名称','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'name','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__is_active','label'=>'实际发货服务关联物流商主档 · 启用','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'is_active','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__created_by','label'=>'实际发货服务关联物流商主档 · 创建人ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'created_by','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__created_at','label'=>'实际发货服务关联物流商主档 · 创建时间','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'created_at','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__updated_at','label'=>'实际发货服务关联物流商主档 · 更新时间','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'updated_at','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__name_en','label'=>'实际发货服务关联物流商主档 · 英文名称','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'name_en','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__name_zh','label'=>'实际发货服务关联物流商主档 · 中文名称','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'name_zh','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__updated_by','label'=>'实际发货服务关联物流商主档 · 更新人ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'updated_by','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__default_service_id','label'=>'实际发货服务关联物流商主档 · 当前默认服务ID','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'default_service_id','permission'=>'logistics.view'],
+            ['id'=>'of__logistics_carriers__display_name','label'=>'实际发货服务关联物流商主档 · 自定义显示名称','group'=>'实际发货服务关联物流商主档','relation'=>'shipment.carrierService.carrier','attribute'=>'display_name','permission'=>'logistics.view'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_sku','label'=>'补发商品SKU','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].sku'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_quantity','label'=>'补发商品数量','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].quantity'],
         ];
@@ -1372,11 +1438,48 @@ final class OrderFieldRegistry
                 } else {
                     $productKey = match ($table) {
                         'products' => 't.id',
-                        'product_material_versions','product_sku_aliases','product_warehouse_skus','product_weight_evidences','product_external_references' => 't.product_id',
+                        'product_material_versions','product_sku_aliases','product_warehouse_skus','product_weight_evidences','product_external_references','product_packaging_profiles' => 't.product_id',
                         default => throw new \LogicException('Unregistered linked product'),
                     };
                     $query->join('order_items as i','i.product_id','=',$productKey);
                     $orderKey = 'i.order_id';
+                }
+                $columns = $definitions->pluck('attribute')->push('id')->unique()->map(fn ($name) => 't.'.$name)->all();
+                $records = $query->whereIn($orderKey,$orderIds)->orderBy('t.id')
+                    ->get([...$columns,$orderKey.' as scope_order_id'])
+                    ->unique(fn ($record) => $record->scope_order_id.':'.$record->id);
+                $result[$table] = $records->groupBy('scope_order_id')->all();
+                continue;
+            }
+            if ($scope === 'linked_packaging' || $scope === 'linked_reship_event') {
+                // Explicit recorded snapshot or master FK. No inferred match by SKU.
+                if ($table === 'product_packaging_profile_media') {
+                    $query->join('product_packaging_profiles as p','p.id','=','t.product_packaging_profile_id')
+                        ->join('order_items as i','i.product_id','=','p.product_id');
+                    $orderKey = 'i.order_id';
+                } elseif ($table === 'xlwms_reshipment_events') {
+                    $query->join('xlwms_reshipments as r','r.id','=','t.reshipment_id')
+                        ->join('shipments as s','s.id','=','r.original_shipment_id')
+                        ->whereColumn('s.order_id','r.original_order_id');
+                    $orderKey = 's.order_id';
+                } else {
+                    if ($table === 'packaging_measurement_media') {
+                        $query->join('packaging_measurement_records as m','m.id','=','t.record_id');
+                        $measurementKey = 'm.id';
+                        $productKey = 'm.product_id';
+                    } elseif ($table === 'packaging_measurement_records') {
+                        $measurementKey = 't.id';
+                        $productKey = 't.product_id';
+                    } else {
+                        throw new \LogicException('Unregistered packaging evidence');
+                    }
+                    $query->join('shipment_item_packaging_snapshots as p','p.packaging_measurement_record_id','=',$measurementKey)
+                        ->join('shipments as s','s.id','=','p.shipment_id')
+                        ->join('order_items as i','i.id','=','p.order_item_id')
+                        ->whereColumn('i.order_id','s.order_id')
+                        ->whereColumn('p.product_id',$productKey)
+                        ->whereColumn('i.product_id',$productKey);
+                    $orderKey = 's.order_id';
                 }
                 $columns = $definitions->pluck('attribute')->push('id')->unique()->map(fn ($name) => 't.'.$name)->all();
                 $records = $query->whereIn($orderKey,$orderIds)->orderBy('t.id')

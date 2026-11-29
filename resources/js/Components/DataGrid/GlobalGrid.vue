@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   requiredColumnIds: string[]
   orderFields?: OrderFieldRegistryProjection|null
   orderFieldRowKey?:string
+  registryQueryColumns?:string[]
   page?: Pager | null
   serverPageSizeLocked?: boolean
   rowIdentityKey?: string
@@ -47,7 +48,10 @@ watch(()=>props.orderFields?.catalog, catalog=>{
     registryCatalogue.value=catalog?{catalog,selected:[],values:{}}:null
 },{immediate:true})
 const aliases=computed(()=>registryAliases(props.namespace,props.columns,registryCatalogue.value))
-const effectiveColumns=computed(()=>orderRegistryColumns(props.columns,registryCatalogue.value,aliases.value))
+const effectiveColumns=computed(()=>orderRegistryColumns(props.columns,registryCatalogue.value,aliases.value).map(c=>{
+  const id=c.colId??c.field??''
+  return props.page && props.registryQueryColumns?.includes(id) ? {...c,sortable:true} : c
+}))
 const effectiveRows=computed(()=>props.orderFields?props.rows.map(row=>({...row,__orderRegistryValues:props.orderFields?.values[String(row[props.orderFieldRowKey??'id'])]??{}})):props.rows)
 let requestedKey:string|null=null
 function requestVisibleOrderFields(ids:string[]){

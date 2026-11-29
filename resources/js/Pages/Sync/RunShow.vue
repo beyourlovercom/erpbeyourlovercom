@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type { TemplateRow } from '../../Components/DataGrid/GridTemplateCell'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type RunItem = {
@@ -14,7 +17,23 @@ type Run = {
   started_at: string | null; completed_at: string | null; items: RunItem[]
 }
 
-defineProps<{ run: Run }>()
+defineProps<{ run: Run; orderRegistryPilotEnabled?:boolean }>()
+const col=(colId:string,headerName:string,width:number,read:(i:RunItem)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as RunItem):null,...extra})
+const itemColumns=[
+ col('sequence','#',90,i=>i.sequence),
+ col('operation','Operation',240,i=>i.operation),
+ col('order_id','Order',115,i=>i.order_id),
+ col('shipment_id','Shipment',120,i=>i.shipment_id),
+ col('outbox_id','Outbox',110,i=>i.outbox_id),
+ col('provider_reference','Remote Ref',160,i=>i.provider_reference),
+ col('status','状态',130,i=>i.status),
+ col('result_code','结果',160,i=>i.result_code),
+ col('error','错误',320,i=>[i.error_code,i.error_message].filter(Boolean).join(' · '),{tooltipValueGetter:p=>[p.data?.error_code,p.data?.error_message].filter(Boolean).join(' · ')}),
+ col('error_code','错误代码',170,i=>i.error_code,{initialHide:true}),
+ col('started_at','开始时间',190,i=>i.started_at,{initialHide:true}),
+ col('completed_at','完成时间',190,i=>i.completed_at,{initialHide:true}),
+]
+
 </script>
 
 <template>
@@ -29,7 +48,8 @@ defineProps<{ run: Run }>()
         </table>
       </div>
 
-      <div class="mvp-table-wrap">
+      <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.run.items.v2" title="运行明细" :columns="itemColumns" :rows="run.items" :required-column-ids="[]" :default-pinned-right="0" row-identity-key="id" cell-text-selection/>
+      <div v-else class="mvp-table-wrap">
         <table class="mvp-table">
           <thead><tr><th>#</th><th>Operation</th><th>Order</th><th>Shipment</th><th>Outbox</th><th>Remote Ref</th><th>状态</th><th>结果</th><th>错误</th></tr></thead>
           <tbody>

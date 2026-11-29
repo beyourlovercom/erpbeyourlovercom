@@ -26,6 +26,7 @@ type Pager = { data: MasterOrder[]; current_page: number; last_page: number; per
 type MasterFilters = Record<string, string>
 const props = defineProps<{
   orderFields?:OrderFieldRegistryProjection|null
+  registryQueryColumns?:string[]
   orders: Pager
   counts: Record<string, number>
   filters: MasterFilters
@@ -149,13 +150,13 @@ const columns: ColDef<GridListRow>[] = [
       actionsFor: (row: GridListRow) => {const order=props.orders.data.find(o=>o.id===Number(row.id));return [...(order&&props.canResolveException&&view.value==='exception'&&order.archive_state==='normal'?[{label:'解除异常',onClick:()=>void resolveException(order)}]:[]),{ label: row.archive_state === '回收站' ? '回收站' : '查看', href: String(row.order_url) }]}  } }),
 ]
 const fieldGroups = { '订单基本信息':['order_number','contact','external_number','kind','collaboration_partner','source','owner'], '状态及时间':['status','workflow_status','archive_state','date'], '仓库及商品':['warehouse','sku','material_full_name'], '收件信息':['recipient','email'], '操作':['actions'] }
-const filterColumns = ['order_number', 'contact', 'external_number', 'recipient', 'sku', 'warehouse', 'status', 'date', 'source']
-const filterValues = computed(() => Object.fromEntries(filterColumns.map(key => [key, props.filters['grid_' + key] ?? ''])))
+const filterColumns = computed(()=>['order_number', 'contact', 'external_number', 'recipient', 'sku', 'warehouse', 'status', 'date', 'source',...(props.registryQueryColumns??[])])
+const filterValues = computed(() => Object.fromEntries(filterColumns.value.map(key => [key, props.filters['grid_' + key] ?? ''])))
 const changeColumnSearch = ({ colId, value }: { colId: string; value: string }) => {
-  if (filterColumns.includes(colId)) go({ ['grid_' + colId]: value, page: 1 })
+  if (filterColumns.value.includes(colId)) go({ ['grid_' + colId]: value, page: 1 })
 }
 const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'desc' | null }) => {
-  if (!['order_number', 'date', 'source', 'status'].includes(colId)) return
+  if (!['order_number', 'date', 'source', 'status',...(props.registryQueryColumns??[])].includes(colId)) return
   go({ sort: direction ? colId : 'date', direction: direction ?? 'desc', page: 1 })
 }
 </script>
@@ -177,7 +178,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
         <select v-model="source" aria-label="订单来源" @change="go({ page: 1 })"><option v-for="item in sources" :key="item.key" :value="item.key">{{ item.label }}</option></select>
       </form>
       <Suspense>
-        <GlobalGrid :order-fields="orderFields"
+        <GlobalGrid :order-fields="orderFields" :registry-query-columns="registryQueryColumns"
           namespace="grid.orders.master.v1" :column-settings-version="2" :field-groups="fieldGroups" :cell-text-selection="true" title="订单总表" :rows="rows" :columns="columns" :required-column-ids="['order_number']"
           :page="orders" :show-search="false" :enable-selection="false"
           :sort="{ colId: props.filters.sort ?? 'date', direction: props.filters.direction === 'asc' ? 'asc' : 'desc' }"

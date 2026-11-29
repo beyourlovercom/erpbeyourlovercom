@@ -47,6 +47,7 @@ final class CarrierController
 
         return Inertia::render('Logistics/Carriers/Index', [
             'carriers' => $carriers,
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'canOperate' => (bool) $request->user()?->can('logistics.operate'),
             'statusBar' => $this->statusBar(),
         ]);
