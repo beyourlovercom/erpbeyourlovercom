@@ -307,3 +307,18 @@ describe('Customer Library KPI Strip — compact', () => {
     localStorage.removeItem('customer_list_compact_mode')
   })
 })
+
+vi.mock('../../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it.each([true,false])('pilot group grid preserves member and restore role conditions (%s)',(canOperate)=>{
+ const customer={id:2,customer_number:'CUS-00000002',name:'Synthetic group customer',email:'test@example.test',phone:null,country_code:'US',source_label:'Manual',owner:null,orders_count:2,latest_order_date:'2026-11-01',lifetime_revenue:[{currency:'USD',revenue:20,order_count:2,average_order_value:10},{currency:'EUR',revenue:30,order_count:1,average_order_value:30}],primary_address:null,archived_at:'2026-11-02',created_at:null,subscription:{matched:false,subscription_facts:[],subscription_statuses:[]},shipment_count:0}
+ const wrapper=mount(Index,{props:{...groupProps,orderRegistryPilotEnabled:true,canOperate,selectedManualGroup:{id:9,name:'Group',description:null,member_count:1},customers:{...baseProps.customers,data:[customer],total:1}}})
+ const grid=wrapper.get('[data-testid="grid-harness"]')
+ expect(grid.text()).toContain('Synthetic group customer')
+ expect(grid.text()).toContain('CUS-00000002')
+ expect(grid.find('a[href="/customers/library/2"]').exists()).toBe(true)
+ expect(grid.findAll('button').some(b=>b.text()==='移出分组')).toBe(canOperate)
+ expect(grid.findAll('button').some(b=>b.text()==='恢复')).toBe(canOperate)
+ expect(put).not.toHaveBeenCalled()
+ wrapper.unmount()
+})

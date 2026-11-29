@@ -68,19 +68,30 @@ export function restoreColumnWidths(
 export function sanitizeOmsGridPreference(
   raw: unknown,
   allowedIds: string[],
+  aliases:Record<string,string>={},
 ): OmsGridPreference | null {
   if (!raw || typeof raw !== 'object') return null
-  const value = raw as Partial<OmsGridPreference>
-  if (!Array.isArray(value.columns)) return null
+  const value = raw as Partial<OmsGridPreference> & {compactColumns?:unknown[]}
+  const inputColumns=Array.isArray(value.compactColumns)
+    ? value.compactColumns.map(c=>Array.isArray(c)?{colId:c[0],hide:c[1]===1,width:c[2],sort:c[3]}:null)
+    : value.columns
+  if (!Array.isArray(inputColumns)) return null
   const valid = new Set(allowedIds)
   const used = new Set<string>()
   const columns: ColumnState[] = []
-  for (const input of value.columns) {
+  for (const input of inputColumns) {
     if (!input || typeof input !== 'object' || typeof input.colId !== 'string') continue
-    if (!valid.has(input.colId) || used.has(input.colId)) continue
-    used.add(input.colId)
+    const id=aliases[input.colId]??input.colId
+    if (!valid.has(id)) continue
+    if(used.has(id)){
+      // A formerly separate canonical extra was visible: preserve its visibility
+      // on the surviving rendered field, without moving or overwriting its width.
+      if(input.hide!==true){const prior=columns.find(c=>c.colId===id);if(prior)prior.hide=false}
+      continue
+    }
+    used.add(id)
     columns.push({
-      colId: input.colId,
+      colId: id,
       hide: input.hide === true,
       width: typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(65, Math.min(800, input.width)) : undefined,
       sort: input.sort === 'asc' || input.sort === 'desc' ? input.sort : null,
@@ -96,4 +107,30 @@ export function sanitizeOmsGridPreference(
     density: value.density === 'standard' ? 'standard' : 'compact',
     pageSize,
   }
+}
+
+/** Import the authorized account's old native column order only via an explicit legacy namespace. */
+export function sanitizeLegacyNativeGridPreference(raw: unknown, allowedIds: string[], pinnedLeft: number, pinnedRight: number): OmsGridPreference | null {
+  if (!raw || typeof raw !== 'object') return null
+  const input = (raw as {columns?: unknown}).columns
+  if (!Array.isArray(input)) return null
+  const allowed = new Set(allowedIds)
+  const seen = new Set<string>()
+  const columns: ColumnState[] = []
+  for (const c of input) {
+    if (!c || typeof c.key !== 'string' || typeof c.visible !== 'boolean' || !allowed.has(c.key) || seen.has(c.key)) continue
+    seen.add(c.key)
+    columns.push({colId:c.key,hide:!c.visible})
+  }
+  if (!columns.length) return null
+  return {version:1,columns,pinnedLeft,pinnedRight,density:'compact',pageSize:50}
+}
+
+
+/** Compact only large registry layouts; retain stable IDs, order and width.
+ * The old format remains readable, and revoked/unknown IDs still sanitize. */
+export function serializeOmsGridPreference(value:OmsGridPreference) {
+ if(value.columns.length<400)return value
+ const {columns,...rest}=value
+ return {...rest,compactColumns:columns.map(c=>[c.colId,c.hide?1:0,c.width??null,c.sort??null])}
 }

@@ -43,7 +43,7 @@ final class ProductParameterFactoryController
             ->with('product:id,sku,name');
         $tasks = $query->orderByDesc('updated_at')->get()->map(function (ProductParameterTask $task): array {
             $latest = ProductParameterSubmission::query()->where('task_id', $task->id)
-                ->where('created_by', $task->assigned_user_id)->latest('id')->first();
+                ->where('created_by', $task->assigned_user_id)->where('product_id',$task->product_id)->latest('id')->first();
             $status = in_array($latest?->status, ['submitted', 'approved'], true) ? '已填'
                 : ($task->is_required ? '必填' : '待填');
             return ['product_id' => $task->product_id,
@@ -51,14 +51,14 @@ final class ProductParameterFactoryController
                 'status' => $status, 'latest_status' => $latest?->status,
                 'required' => $task->is_required];
         })->all();
-        return Inertia::render('Products/FactoryParameterTasks', ['tasks' => $tasks]);
+        return Inertia::render('Products/FactoryParameterTasks', ['tasks' => $tasks, 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
     }
 
     public function factory(Request $request, Product $product): Response
     {
         $task = $this->entryTask($request, $product);
         $submissions = ProductParameterSubmission::query()->where('created_by', $request->user()->id)
-            ->where('task_id', $task?->id)->latest('id')->get();
+            ->where('product_id',$product->id)->where('task_id', $task?->id)->latest('id')->get();
         $draft = $submissions->firstWhere('status', 'draft');
 
         return Inertia::render('Products/FactoryParameters', [
@@ -119,7 +119,7 @@ final class ProductParameterFactoryController
         $data = $this->validatedEntry($request);
         $record = DB::transaction(function () use ($request, $task, $product, $data): ProductParameterSubmission {
             $draft = ProductParameterSubmission::query()->where('task_id', $task?->id)
-                ->where('created_by', $request->user()->id)->where('status', 'draft')
+                ->where('product_id', $product->id)->where('created_by', $request->user()->id)->where('status', 'draft')
                 ->lockForUpdate()->latest('id')->first();
             if (! $draft) {
                 $draft = new ProductParameterSubmission(['task_id' => $task?->id,

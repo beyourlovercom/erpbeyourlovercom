@@ -23,6 +23,7 @@ final class UserController
         $users = $this->users->list();
 
         return Inertia::render('Identity/Users/Index', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'users' => $users->map(fn (User $user): array => $this->userData($user))->values()->all(),
             'rolePresets' => RolePreset::options(),
             'selfId' => $request->user()?->getAuthIdentifier(),

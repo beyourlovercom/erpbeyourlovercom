@@ -36,7 +36,7 @@ describe('authenticated layout', () => {
     Reflect.deleteProperty(window, 'localStorage')
   })
 
-  it('renders navigation, account identity, slot and active routes', async () => { currentUrl = '/sync/pending'; const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['BYL ERP', '同步'] }, slots: { default: '<p>页面内容</p>' } }); expect(wrapper.find('[aria-label="ERP主导航"]').exists()).toBe(true); expect(wrapper.find('.shell-topbar').text()).not.toContain('Owner'); await wrapper.find('.shell-account-trigger').trigger('click'); expect(wrapper.find('.shell-account-menu').text()).toContain('Owner'); expect(wrapper.find('.shell-account-menu').text()).toContain('owner@example.test'); expect(wrapper.text()).toContain('页面内容'); expect(wrapper.find('a[href="/sync"]').attributes('aria-current')).toBe('page'); expect(wrapper.find('a[href="/sync/pending"]').attributes('aria-current')).toBe('page') })
+  it('renders navigation, account identity, slot and active routes', async () => { currentUrl = '/sync/pending'; const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['BYL ERP', '同步'] }, slots: { default: '<p>页面内容</p>' } }); expect(wrapper.find('[aria-label="ERP主导航"]').exists()).toBe(true); expect(wrapper.find('.shell-topbar .shell-header-account').text()).toContain('Owner'); expect(wrapper.find('.shell-topbar .shell-account-menu').exists()).toBe(false); await wrapper.find('.shell-topbar .shell-account-trigger').trigger('click'); expect(wrapper.find('.shell-account-menu').text()).toContain('Owner'); expect(wrapper.find('.shell-account-menu').text()).toContain('owner@example.test'); expect(wrapper.text()).toContain('页面内容'); expect(wrapper.find('a[href="/sync"]').attributes('aria-current')).toBe('page'); expect(wrapper.find('a[href="/sync/pending"]').attributes('aria-current')).toBe('page') })
 
   it('posts logout and toggles the single sidebar accessibly', async () => {
     const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['同步'] } })
@@ -68,7 +68,19 @@ describe('authenticated layout', () => {
     expect(wrapper.classes()).toContain('sidebar-collapsed')
   })
 
-  it('keeps the page header free of account controls', () => { const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['同步'] } }); const topbar = wrapper.find('.shell-topbar'); expect(topbar.findAll('button')).toHaveLength(3); expect(topbar.find('[aria-label="全局搜索"]').exists()).toBe(true); expect(topbar.find('[aria-label="打开通知中心"]').exists()).toBe(true); expect(topbar.text()).not.toContain('Owner'); expect(topbar.text()).not.toContain('退出登录') })
+  it('keeps the approved V4 header controls and the closed account menu compact', () => {
+    const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['同步'] } })
+    const topbar=wrapper.get('.shell-topbar')
+    expect(topbar.find('.shell-desktop-toggle').exists()).toBe(true)
+    expect(topbar.find('[aria-label="全局搜索"]').exists()).toBe(true)
+    expect(topbar.find('[aria-label="刷新当前页面"]').exists()).toBe(true)
+    expect(topbar.find('[aria-label="打开通知中心"]').exists()).toBe(true)
+    expect(topbar.findAll('.shell-header-account .shell-account-trigger')).toHaveLength(1)
+    expect(topbar.find('.shell-mobile-toggle').exists()).toBe(true)
+    expect(topbar.find('.shell-account-menu').exists()).toBe(false)
+    expect(topbar.text()).not.toContain('owner@example.test')
+    expect(topbar.text()).not.toContain('退出登录')
+  })
 
   it('does not fabricate unauthorized navigation', () => { const wrapper = mount(AuthenticatedLayout, { props: { title: '同步', breadcrumbs: ['同步'] } }); expect(wrapper.text()).toContain('同步'); expect(wrapper.text()).not.toContain('设置') })
 

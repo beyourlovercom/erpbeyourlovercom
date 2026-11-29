@@ -43,8 +43,8 @@ const items = [
 ]
 
 describe('Sync Run detail evidence', () => {
-  it('renders run summary and item-level reconciliation evidence', () => {
-    const wrapper = mount(RunShow, { props: { run: { ...run, items } } })
+  it.each([false,true])('renders run summary and item-level reconciliation evidence (pilot=%s)', (pilot) => {
+    const wrapper = mount(RunShow, { props: { run: { ...run, items },orderRegistryPilotEnabled:pilot } })
     expect(wrapper.text()).toContain('Sync Run #12')
     expect(wrapper.text()).toContain('tracking_reconciliation')
     expect(wrapper.text()).toContain('partial')
@@ -54,3 +54,5 @@ describe('Sync Run detail evidence', () => {
     expect(wrapper.find('a[href="/sync"]').exists()).toBe(true)
   })
 })
+
+vi.mock('../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../Components/DataGrid/testing/GlobalGridHarness')).default}))

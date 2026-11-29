@@ -85,3 +85,14 @@ describe('user index page', () => {
         expect(deleteButton?.attributes('disabled')).toBeUndefined()
     })
 })
+
+vi.mock('../../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it('pilot user actions protect current actor and retain other account controls',()=>{
+ const wrapper=mount(Index,{props:{...baseProps,selfId:1,orderRegistryPilotEnabled:true,users:[{id:1,name:'Self',email:'self@example.test',is_active:true,role:null,created_at:null},{id:2,name:'Other',email:'other@example.test',is_active:true,role:null,created_at:null}]}})
+ const rows=wrapper.get('[data-testid="grid-harness"]').findAll('tbody tr')
+ expect(rows[0].findAll('button').every(b=>b.attributes('disabled')!==undefined)).toBe(true)
+ expect(rows[1].findAll('button').every(b=>b.attributes('disabled')===undefined)).toBe(true)
+ expect(rows[1].find('a[href="/settings/users/2/edit"]').exists()).toBe(true)
+ wrapper.unmount()
+})

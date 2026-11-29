@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import axios from 'axios'
+import { readonlyCellText, writeReadonlyCellText } from './readonlyCellClipboard'
+import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { usePage } from '@inertiajs/vue3'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AgGridVue } from 'ag-grid-vue3'
 import OmsServerFloatingFilter from './OmsServerFloatingFilter.vue'
+import GridFieldSettings from './GridFieldSettings.vue'
+import { existingFieldCatalog,makeColumnDraft,type FieldGroups } from './gridFieldCatalog'
 import {
   ClientSideRowModelModule, ColumnApiModule, RowApiModule, RenderApiModule,
   PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule,
   QuickFilterModule, CsvExportModule, TooltipModule, ColumnAutoSizeModule,
   GridStateModule, EventApiModule, CellApiModule, DragAndDropModule,
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
-  type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent,
+  type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent, type CellDoubleClickedEvent,
 } from 'ag-grid-community'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
@@ -30,15 +34,19 @@ type ServerPagination = { current_page: number; last_page: number; per_page: num
 type ServerSort = { colId: string; direction: 'asc' | 'desc' }
 const props = withDefaults(defineProps<{
   namespace: string
+  columnSettingsVersion?: 1 | 2
+  fieldGroups?: FieldGroups
   columns: GridColumn[]
   rows: GridRow[]
   title?: string
   preferenceScope?: 'local' | 'account'
   legacyPreferenceNamespaces?: string[]
+  columnPreferenceAliases?:Record<string,string>
   defaultPinnedLeft?: number
   defaultPinnedRight?: number
   requiredColumnIds?: string[]
   serverPagination?: ServerPagination
+  serverPageSizeLocked?: boolean
   serverSort?: ServerSort
   serverSearch?: string
   serverColumnFilters?: Record<string, string>
@@ -61,6 +69,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  (event: 'visible-columns-change', ids: string[]): void
   (event: 'selection-change', rows: GridRow[]): void
   (event: 'page-change', page: number): void
   (event: 'page-size-change', size: number | 'all'): void
@@ -103,6 +112,9 @@ const required = computed(() => new Set(props.requiredColumnIds))
 const api = ref<GridApi<GridRow> | null>(null)
 const states = ref<ColumnState[]>([])
 const settingsOpen = ref(false)
+const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value, props.fieldGroups ?? {}, props.requiredColumnIds))
+const settingsRequired = computed(() => fieldCatalog.value.filter(f=>f.required).map(f=>f.id))
+const settingsWidths = computed(() => Object.fromEntries(leafColumns.value.map(c=>[c.colId??c.field??'',c.width])))
 const maximized = ref(false)
 const density = ref<OmsDensity>('compact')
 const pageSize = ref<number | 'all'>(50)
@@ -128,6 +140,14 @@ const defaultColDef: ColDef<GridRow> = { sortable: true, filter: true, floatingF
 const effectiveDefaultColDef = computed<ColDef<GridRow>>(() => props.serverPagination
   ? { ...defaultColDef, sortable: false, filter: false, floatingFilter: false }
   : defaultColDef)
+const copyReadonlyCell=async(event:CellDoubleClickedEvent<GridRow>)=>{
+  if(!event.node||!event.column)return
+  const params=event.colDef.cellRendererParams
+  const text=readonlyCellText({target:event.event?.target??null,editable:event.column.isCellEditable(event.node),columnId:event.column.getColId(),mode:params&&typeof params==='object'?params.mode:undefined,value:event.value})
+  if(text===null)return
+  const copied=await writeReadonlyCellText(text)
+  publishGlobalFeedback({state:copied?'SUCCESS':'ERROR',title:copied?'已复制':'复制失败',message:copied?'':'剪切板不可用，请手动复制',copyable:false})
+}
 const rowSelection = { mode: 'multiRow' as const, selectAll: 'currentPage' as const }
 const localeText = { page: '页', to: '至', of: '共', nextPage: '下一页', previousPage: '上一页', firstPage: '首页', lastPage: '末页', pageSizeSelectorLabel: '每页', noRowsToShow: '暂无数据' }
 const rowHeight = computed(() => density.value === 'compact' ? 32 : 42)
@@ -138,6 +158,7 @@ const autoHeight = computed(() => !!props.serverPagination && props.rows.length 
 const isEmptyShortList = computed(() => autoHeight.value && props.rows.length === 0)
 const orderedColumns = computed(() => states.value.filter(state => ids.value.includes(state.colId)))
 const visibleColumns = computed(() => orderedColumns.value.filter(column => !column.hide))
+watch([layoutReady, visibleColumns],([ready, columns])=>{if(ready)emit('visible-columns-change',columns.map(c=>c.colId))},{flush:'post'})
 const resolvedPageSize = () => pageSize.value === 'all'
   ? Math.max(1, api.value?.getDisplayedRowCount() ?? props.rows.length)
   : pageSize.value
@@ -245,13 +266,13 @@ const onSelectionChanged = (event: { api: GridApi<GridRow>; source?: string }) =
 watch(() => props.selectedOrderIds, () => restoreSelections())
 const getRowId = (params: { data: GridRow }) => String(params.data[props.rowIdentityKey ?? 'id'] ?? '')
 const snapshot = (): OmsGridPreference => ({
-  version: 1, columns: (api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)),
+  version: 1, columns: (api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
 })
 const readCache = (key: string): OmsGridPreference | null => {
   try {
-    return sanitizeOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value)
+    return sanitizeOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value,props.columnPreferenceAliases)
   } catch { return null }
 }
 const cache = (value: OmsGridPreference) => {
@@ -271,7 +292,7 @@ const save = async () => {
     pendingValue = null
     syncState.value = 'saving'
     try {
-      await axios.put('/ui/preferences/' + encodeURIComponent(props.namespace), { value })
+      await axios.put('/ui/preferences/' + encodeURIComponent(props.namespace), { value:serializeOmsGridPreference(value) })
       syncState.value = 'saved'
     } catch {
       // Keep the newer edit (if there is one) queued for a future attempt.
@@ -354,11 +375,11 @@ const restore = (value: OmsGridPreference) => {
 const load = async () => {
   const current = storageKey.value ? readCache(storageKey.value) : null
   if (current) { restore(current); return }
-  const getServer = async (namespace: string): Promise<OmsGridPreference | null> => {
+  const getServer = async (namespace: string, nativeLegacy = false): Promise<OmsGridPreference | null> => {
     if (props.preferenceScope !== 'account') return null
     try {
       const response = await axios.get('/ui/preferences/' + encodeURIComponent(namespace),{timeout:2000})
-      return sanitizeOmsGridPreference(response.data?.value,ids.value)
+      return sanitizeOmsGridPreference(response.data?.value,ids.value,props.columnPreferenceAliases) ?? (nativeLegacy ? sanitizeLegacyNativeGridPreference(response.data?.value,ids.value,props.defaultPinnedLeft,props.defaultPinnedRight) : null)
     } catch { return null }
   }
   let value = await getServer(props.namespace)
@@ -366,7 +387,7 @@ const load = async () => {
     for (const namespace of props.legacyPreferenceNamespaces) {
       if (!namespace || namespace === props.namespace) continue
       value = (actorId.value > 0 ? readCache(scopedStorageKey(namespace)) : null)
-        ?? await getServer(namespace)
+        ?? await getServer(namespace,true)
       if (value) break
     }
   }
@@ -425,6 +446,13 @@ const dropColumn = (event: DragEvent, target: string) => {
   restoring = false
   scheduleSave()
 }
+const saveFieldSettings = (value:{columns:ColumnState[];left:number;right:number}) => {
+  if(!api.value||!layoutReady.value)return
+  const current=new Map(api.value.getColumnState().map(c=>[c.colId,c]))
+  const columns=makeColumnDraft(value.columns,fieldCatalog.value,settingsRequired.value).map(c=>({...current.get(c.colId),colId:c.colId,hide:c.hide,width:c.width??current.get(c.colId)?.width}))
+  restore({...snapshot(),columns,pinnedLeft:value.left,pinnedRight:value.right})
+  scheduleSave();settingsOpen.value=false
+}
 const resetGrid = () => {
   if (!api.value) return
   restoring = true
@@ -456,7 +484,7 @@ const resetGrid = () => {
   // already 50, immediately reloading an obsolete server-saved layout.
   scheduleSave()
   saveClientFilters()
-  if (props.serverPagination && (props.serverPagination.page_size_mode ?? props.serverPagination.per_page) !== 50) {
+  if (props.serverPagination && !props.serverPageSizeLocked && (props.serverPagination.page_size_mode ?? props.serverPagination.per_page) !== 50) {
     emit('page-size-change', 50)
   }
 }
@@ -480,6 +508,7 @@ const changeDensity = () => { density.value = density.value === 'compact' ? 'sta
 const changeServerPageSize = (event: Event) => {
   const selector = event.target as HTMLSelectElement
   const previous = String(props.serverPagination?.page_size_mode ?? props.serverPagination?.per_page ?? 50)
+  if (props.serverPageSizeLocked) { selector.value = previous; return }
   if (selector.value === 'all') {
     if (!props.allowAllRows) { selector.value = previous; return }
     const total = props.serverPagination?.total ?? 0
@@ -568,6 +597,7 @@ onBeforeUnmount(() => {
           :locale-text="localeText"
           :animate-rows="false"
           @grid-ready="onReady"
+          @cell-double-clicked="copyReadonlyCell"
           @column-moved="scheduleSave"
           @column-resized="scheduleSave"
           @column-visible="scheduleSave"
@@ -583,14 +613,16 @@ onBeforeUnmount(() => {
         <div v-if="serverPagination" class="oms-server-pagination">
           <div class="oms-footer-left"><slot name="footer-left" :selected-count="selectedCount" /></div>
           <div class="oms-footer-right">
-            <label>每页 <select aria-label="服务端每页条数" :value="serverPagination.page_size_mode ?? serverPagination.per_page" @change="changeServerPageSize"><option value="20">20</option><option value="50">50</option><option value="100">100</option><option v-if="allowAllRows" value="all">全部</option></select></label>
+            <label v-if="!serverPageSizeLocked">每页 <select aria-label="服务端每页条数" :value="serverPagination.page_size_mode ?? serverPagination.per_page" @change="changeServerPageSize"><option value="20">20</option><option value="50">50</option><option value="100">100</option><option v-if="allowAllRows" value="all">全部</option></select></label>
+            <span v-else>每页 {{ serverPagination.per_page }} 条</span>
             <span>共 {{ serverPagination.total }} 条 · 第 {{ serverPagination.current_page }} / {{ Math.max(1, serverPagination.last_page) }} 页</span>
             <button type="button" aria-label="上一页" :disabled="serverPagination.current_page <= 1" @click="emit('page-change', serverPagination.current_page - 1)">‹</button>
             <button type="button" aria-label="下一页" :disabled="serverPagination.current_page >= serverPagination.last_page" @click="emit('page-change', serverPagination.current_page + 1)">›</button>
           </div>
         </div>
       </div>
-      <aside v-if="settingsOpen" class="oms-side" aria-label="列设置">
+      <GridFieldSettings v-if="settingsOpen && columnSettingsVersion === 2" :catalog="fieldCatalog" :state="orderedColumns" :required-ids="settingsRequired" :left="pinnedLeft" :right="pinnedRight" :default-left="defaultPinnedLeft" :default-right="defaultPinnedRight" :default-widths="settingsWidths" :default-order="ids" @cancel="settingsOpen=false" @save="saveFieldSettings" />
+      <aside v-if="settingsOpen && columnSettingsVersion !== 2" class="oms-side" aria-label="列设置">
         <div class="oms-side-head"><strong>列设置</strong><button type="button" aria-label="关闭列设置" @click="settingsOpen = false">×</button></div>
         <p class="oms-side-help">拖拽调整顺序；取消勾选隐藏列。</p>
         <div class="oms-pin-settings">
@@ -626,6 +658,12 @@ onBeforeUnmount(() => {
 .oms-title{display:flex;flex-direction:column;min-width:155px;gap:2px;font-size:14px}.oms-title small{font-size:11px;color:#64748b}
 .oms-spacer{flex:1}.oms-actions{display:flex;gap:6px}.oms-search{width:min(200px,35vw);height:30px;padding:5px 9px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px}
 .oms-workspace{display:flex;min-height:0;flex:1}.oms-main{position:relative;display:flex;flex-direction:column;min-width:0;flex:1}.oms-ag-grid{min-height:0;flex:1;width:100%}
+/* AG Grid uses absolute positioning for OS overlay scrollbars. Keep the
+   horizontal scrollbar in the document flow so it cannot cover data rows,
+   including the last compact row. Its native calculated height and hidden
+   state still control whether space is reserved; vertical scroll is unchanged. */
+.oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible){position:relative;inset:auto;flex:none;background:var(--ag-data-background-color,#fff)}
+.oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible.ag-apple-scrollbar){opacity:1;visibility:visible}
 .oms-grid-layout-loading{position:absolute;inset:40px 0 40px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;pointer-events:none}
 .oms-pagination-size{position:absolute;left:12px;bottom:0;z-index:2;height:32px;display:flex;align-items:center;gap:6px;background:#fff;font-size:11px;color:#64748b}.oms-pagination-size select{padding:3px 5px;min-width:66px;font-size:12px}
 .oms-server-pagination{height:38px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px;border-top:1px solid #dbe1e9;font-size:12px;color:#526072;white-space:nowrap}

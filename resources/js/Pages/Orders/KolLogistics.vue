@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
-import { reactive } from 'vue'
+import { reactive,computed } from 'vue'
+import type {ColDef} from 'ag-grid-community'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type Row = {
@@ -13,6 +16,7 @@ type Row = {
 }
 type Paginated = { data: Row[]; current_page: number; last_page: number; total: number }
 const props = defineProps<{
+  orderFields?:OrderFieldRegistryProjection|null
   orders: Paginated
   filters: { search: string; status: string }
   isManager: boolean
@@ -24,12 +28,22 @@ const statuses: Record<string, string> = {
 }
 const search = () => router.get('/kol/logistics', {...currentContactQuery(), ...filters, page:1}, { preserveState: true, replace: true })
 const page = (number: number) => router.get('/kol/logistics', { ...currentContactQuery(), ...filters, page: number }, { preserveState: true, replace: true })
+const rows=computed(()=>props.orders.data.map(row=>({...row,status_label:statuses[row.shipment_status]??row.shipment_status})))
+const columns=computed<ColDef<Record<string,unknown>>[]>(()=>[
+ {field:'erp_order_id',headerName:'ERP订单号',width:185},{field:'contact_user_name',headerName:'订单联络人',width:145},
+ {field:'external_order_number',headerName:'业务单号',width:185},{field:'order_date',headerName:'订单日期',width:140},
+ {field:'status_label',headerName:'物流状态',width:140},{field:'warehouse',headerName:'仓库',width:145},
+ {field:'carrier',headerName:'物流商',width:145},{field:'tracking_number',headerName:'物流单号',width:185},
+ {field:'shipped_at',headerName:'发货时间',width:165},...(props.isManager?[{field:'owner',headerName:'负责人',width:145}]:[]),
+ {colId:'actions',headerName:'操作',width:110,pinned:'right',lockPinned:true,lockVisible:true},
+])
+const pager=computed(()=>({...props.orders,per_page:20}))
 </script>
 
 <template>
   <Head title="网红物流进度 · BYL ERP" />
   <AuthenticatedLayout title="网红物流进度" :breadcrumbs="['BYL ERP', '网红', '物流进度']">
-    <section class="mvp-page kol-logistics">
+    <section class="mvp-page kol-logistics" :class="{'registry-grid-layout':!!orderFields}">
       <div class="mvp-page-heading">
         <div>
           <p class="mvp-kicker">KOL · 只读</p>
@@ -51,7 +65,11 @@ const page = (number: number) => router.get('/kol/logistics', { ...currentContac
       </form>
       <p class="scope-notice">仅显示有权限的 KOL 订单。不提供跨部门导出、发货或修改物流操作。</p>
 
-      <div class="rows">
+      <GlobalGridTemplates v-if="orderFields" namespace="grid.orders.kol.logistics.v2" title="物流进度" :order-fields="orderFields" :rows="rows" :columns="columns" :page="pager" :required-column-ids="['actions']" :show-search="false" server-page-size-locked cell-text-selection @page-change="page">
+        <template #cell-erp_order_id="{row}"><Link :href="'/kol/orders/'+row.id">{{row.erp_order_id??'ERP 编号待生成'}}</Link></template>
+        <template #cell-actions="{row}"><Link :href="'/kol/orders/'+row.id">查看订单</Link></template>
+      </GlobalGridTemplates>
+      <div v-else class="rows">
         <article v-for="order in orders.data" :key="order.id" class="shipment-card">
           <div class="card-title">
             <Link :href="`/kol/orders/${order.id}`">{{ order.erp_order_id || 'ERP 编号待生成' }}</Link>
@@ -68,7 +86,7 @@ const page = (number: number) => router.get('/kol/logistics', { ...currentContac
         </article>
         <div v-if="orders.data.length === 0" class="mvp-empty">当前权限与筛选范围内没有物流记录</div>
       </div>
-      <nav v-if="orders.last_page > 1" class="mvp-pagination" aria-label="物流订单分页">
+      <nav v-if="!orderFields && orders.last_page > 1" class="mvp-pagination" aria-label="物流订单分页">
         <button class="mvp-button" type="button" :disabled="orders.current_page <= 1" @click="page(orders.current_page - 1)">上一页</button>
         <span>第 {{ orders.current_page }} / {{ orders.last_page }} 页 · 共 {{ orders.total }} 条</span>
         <button class="mvp-button" type="button" :disabled="orders.current_page >= orders.last_page" @click="page(orders.current_page + 1)">下一页</button>
@@ -78,7 +96,7 @@ const page = (number: number) => router.get('/kol/logistics', { ...currentContac
 </template>
 
 <style scoped>
-.kol-logistics{max-width:1160px;margin:auto}.scope-notice{font-size:12px;color:var(--byl-text-muted);margin:0 0 14px}
+.kol-logistics{max-width:1160px;margin:auto}.kol-logistics.registry-grid-layout{max-width:none;width:100%}.scope-notice{font-size:12px;color:var(--byl-text-muted);margin:0 0 14px}
 .rows{display:grid;gap:12px}.shipment-card{padding:16px;border:1px solid var(--byl-border-subtle);border-radius:12px;background:var(--byl-surface)}
 .card-title,.card-foot{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
 .card-title a{font-weight:700;color:var(--byl-text);overflow-wrap:anywhere}

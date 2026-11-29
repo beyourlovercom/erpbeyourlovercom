@@ -57,13 +57,13 @@ const inboundProjection = {
   }],
 }
 
-const mountWarehouse = (canOperate: boolean) => mount(WarehouseShow, {
-  props: { warehouse, clearanceProducts: [], clearanceCandidates: [], canOperate, canManage: false, inboundProjection: inboundProjection as any },
+const mountWarehouse = (canOperate: boolean, orderRegistryPilotEnabled=false) => mount(WarehouseShow, {
+  props: { warehouse, clearanceProducts: [], clearanceCandidates: [], canOperate, orderRegistryPilotEnabled, canManage: false, inboundProjection: inboundProjection as any },
 })
 
 describe('Warehouse inbound SKU review P0', () => {
-  it('makes unresolved rows reviewable but keeps activation disabled until server confirms', async () => {
-    const wrapper = mountWarehouse(true)
+  it.each([false,true])('keeps inbound review and activation guard in legacy and unified grid (pilot=%s)', async (pilot) => {
+    const wrapper = mountWarehouse(true,pilot)
     await wrapper.find('.warehouse-tabs button:nth-child(3)').trigger('click')
     expect(wrapper.text()).toContain('还有 1 个待复核 SKU')
     expect(wrapper.find('.inbound-action-row button').attributes('disabled')).toBeDefined()
@@ -82,11 +82,13 @@ describe('Warehouse inbound SKU review P0', () => {
     expect(wrapper.find('.inbound-action-row button').attributes('disabled')).toBeDefined()
   })
 
-  it('hides review writes from view-only users', async () => {
-    const wrapper = mountWarehouse(false)
+  it.each([false,true])('hides review writes from view-only users (pilot=%s)', async (pilot) => {
+    const wrapper = mountWarehouse(false,pilot)
     await wrapper.find('.warehouse-tabs button:nth-child(3)').trigger('click')
     expect(wrapper.find('.inbound-review-trigger').exists()).toBe(false)
     expect(wrapper.find('.inbound-review-form').exists()).toBe(false)
     expect(wrapper.text()).toContain('待复核')
   })
 })
+
+vi.mock('../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../Components/DataGrid/testing/GlobalGridHarness')).default}))

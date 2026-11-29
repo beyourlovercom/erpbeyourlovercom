@@ -48,6 +48,7 @@ final class TingonFulfillmentController
             app(OrderContactProjection::class)->filterRequest($brandQuery, $request);
             $orders = $brandQuery->orderByDesc('id')->paginate($perPage)->withQueryString();
             app(OrderContactProjection::class)->prime($orders->getCollection());
+            $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.logistics.tingon.v1');
             $rows = $orders->through(fn (Order $order): array => $this->orderRow($order))->toArray();
         } else {
             $query = Shipment::query()
@@ -76,10 +77,12 @@ final class TingonFulfillmentController
             app(OrderContactProjection::class)->filterRequest($query, $request, true);
             $shipments = $query->orderByDesc('id')->paginate($perPage)->withQueryString();
             app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
+            $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.tingon.v1');
             $rows = $shipments->through(fn (Shipment $shipment): array => $this->shipmentRow($shipment))->toArray();
         }
 
         return Inertia::render('Logistics/TingonFulfillment', [
+            'orderFields' => $orderFields,
             'orders' => $rows,
             'view' => $view,
             'search' => $search,

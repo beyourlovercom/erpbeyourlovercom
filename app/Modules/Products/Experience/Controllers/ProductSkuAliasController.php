@@ -29,6 +29,7 @@ final class ProductSkuAliasController
         $reconcileList = $this->reconciliations->list($reconcileFilters, 50);
 
         return Inertia::render('Products/SkuAliases', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'aliases' => $aliasList->through(fn ($a): array => [
                 'id' => $a->id,
                 'alias_sku' => $a->alias_sku,

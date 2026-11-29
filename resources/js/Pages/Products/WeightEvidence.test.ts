@@ -36,6 +36,7 @@ const defaultEvidences = {
   data: [],
   current_page: 1,
   last_page: 1,
+  per_page: 50,
   total: 0,
   links: [],
 }
@@ -232,4 +233,18 @@ describe('Products/WeightEvidence', () => {
     expect(wrapper.text()).toContain('7')
     expect(wrapper.text()).toContain('SKU not found')
   })
+})
+
+vi.mock('../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it.each([true,false])('pilot evidence review keeps row status and operator authority (%s)',async(canOperate)=>{
+ const evidence={id:21,product_id:10,product_sku:'SYNTHETIC-21',product_name:'Synthetic',weight_kind:'product_weight',observed_weight_kg:'0.2500',raw_sku:null,source_type:'manual_measurement',source_reference:null,source_note:null,observed_at:null,status:'pending',rejection_note:null,created_at:null,reviewed_at:null,is_current_provenance:false}
+ const wrapper=mount(WeightEvidence,{props:{summary:defaultSummary,canOperate,sourceTypes:[],weightKinds:[],orderRegistryPilotEnabled:true,evidences:{...defaultEvidences,data:[evidence],total:1}}})
+ const grid=wrapper.get('[data-testid="grid-harness"]')
+ expect(grid.text()).toContain('0.2500')
+ expect(grid.findAll('button').some(b=>b.text()==='采纳')).toBe(canOperate)
+ const reject=grid.findAll('button').find(b=>b.text()==='拒绝')
+ expect(!!reject).toBe(canOperate)
+ if(reject){await reject.trigger('click');expect(wrapper.find('textarea[placeholder="拒绝原因（可选）"]').exists()).toBe(true)}
+ wrapper.unmount()
 })

@@ -233,3 +233,30 @@ describe('Warehouse sync operator UI', () => {
     wrapper.unmount()
   })
 })
+
+vi.mock('../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it.each([true,false])('pilot detail grid preserves SKU mapping authority and null vs zero (%s)',async(canMap)=>{
+ const fetchMock=vi.fn().mockResolvedValue(response({
+   snapshot:null,counts:{matched:0,unmatched:1,blocked:0,catalog_only:0},
+   rows:[{provider_sku:'R53-SKU',erp_sku:null,resolution_status:'unmatched',oms_total:0,oms_available:null,oms_locked:0,oms_in_transit:0,mismatch_reason:'OMS_SKU_NOT_VERIFIED_ERP_IDENTITY'}],
+   pagination:{page:1,per_page:50,total:1},
+   runs:[{id:77,status:'failed',mode:'read_only',snapshot_id:null,provider_sku_count:1,mapped_sku_count:0,unmatched_sku_count:1,blocked_sku_count:0,error_code:'XLWMS_DE_SYNC_TIMEOUT',created_at:'2026-11-21T02:00:00Z',finished_at:null}]
+ }))
+ vi.stubGlobal('fetch',fetchMock)
+ try{
+ const wrapper=mount(Warehouses,{props:{warehouses:[{...warehouse,can_sync:false}],can_map_sku:canMap,orderRegistryPilotEnabled:true}})
+ await wrapper.get('[data-testid="warehouse-sync-details-DE"]').trigger('click')
+ await flushPromises()
+ const grids=wrapper.findAll('[data-testid="grid-harness"]')
+ expect(grids).toHaveLength(2)
+ expect(grids[0].text()).toContain('R53-SKU')
+ expect(grids[0].find('a[href="/products/sku-aliases?search=R53-SKU"]').exists()).toBe(canMap)
+ expect(grids[0].text()).toContain('ERP 尚无经过验证的对应 SKU')
+ expect(grids[1].text()).toContain('后台同步超时')
+ expect(wrapper.get('[data-testid="warehouse-sync-button-DE"]').attributes('disabled')).toBeDefined()
+ expect(fetchMock).toHaveBeenCalledTimes(1)
+ expect(fetchMock).toHaveBeenCalledWith('/sync/warehouses/4/sync-details?status=unmatched&page=1',expect.objectContaining({method:'GET'}))
+ wrapper.unmount()
+ }finally{vi.unstubAllGlobals()}
+})

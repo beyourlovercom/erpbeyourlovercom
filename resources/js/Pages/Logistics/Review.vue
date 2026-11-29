@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
@@ -13,7 +14,7 @@ import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
 type Item = { sku:string|null; product_summary:string|null; product_url:string|null }
 type Row = { contact_user_name?: string | null; order_id:number; external_order_number:string|null; erp_order_id:string|null; order_url:string|null; reason:string; trigger:string; requested_at:string|null; items:Item[]; warehouse_name:string|null; carrier:string|null; service:string|null; tracking_number:string|null; shipment_status:string }
-const props = defineProps<{ reviews:{data:Row[];current_page:number;last_page:number;per_page?:number;total:number}; statusBar:{key:string;label:string;url:string;count:number}[]; canOperate:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string }>()
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null;  reviews:{data:Row[];current_page:number;last_page:number;per_page?:number;total:number}; statusBar:{key:string;label:string;url:string;count:number}[]; canOperate:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string }>()
 type ColumnKey = 'order_number' | 'contact' | 'items' | 'current_logistics' | 'tracking' | 'trigger' | 'requested_at' | 'reason' | 'destination' | 'note'
 const definitions: GridColumnDefinition<ColumnKey>[] = [{ key: 'order_number', label: '订单号' }, { key: 'contact', label: '订单联络人' }, { key: 'items', label: '商品 / SKU' }, { key: 'current_logistics', label: '当前物流' }, { key: 'tracking', label: '追踪号' }, { key: 'trigger', label: '触发' }, { key: 'requested_at', label: '提交时间' }, { key: 'reason', label: '原因' }, { key: 'destination', label: '处理结果' }, { key: 'note', label: '复核说明' }]
 const { columns, visibleColumns, syncState, toggle, startDrag, drop, reset } = useAccountGridPreferences<ColumnKey>({ namespace: 'grid.logistics.review.v1', definitions, requiredKeys: ['order_number'] })
@@ -73,8 +74,8 @@ const decide = (row:Row) => { if (!props.canOperate) return; const value=form(ro
       <StatusBar :statuses="props.statusBar"/><div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics Review</p><h2>复核单</h2><p>复核中的订单会阻断正常履约操作。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div></div><div v-if="globalGridPilotAvailable" style="margin:8px 0">
   <button type="button" class="mvp-button" data-testid="review-global-grid-toggle" @click="gridNavigation.toggle()">{{ globalGridPilotEnabled?'返回原表':'体验 Global Grid V1' }}</button>
 </div>
-<GlobalGrid v-if="globalGridPilotEnabled" namespace="grid.logistics.review.global.v1"
-  title="物流复核 · Global Grid V1" :rows="reviewGridRows" :columns="reviewGridColumns"
+<GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" v-if="globalGridPilotEnabled" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','sku'],'物流信息':['logistics','tracking'],'复核信息':['trigger','time','reason','actions']}" namespace="grid.logistics.review.global.v1"
+  title="物流复核" :rows="reviewGridRows" :columns="reviewGridColumns"
   :required-column-ids="['order']" :page="reviewPager" :search="gridSearch??''"
   :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterContactColumn"
   search-placeholder="搜索全部复核订单号 / 收件人..."

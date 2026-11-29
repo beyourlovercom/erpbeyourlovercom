@@ -65,9 +65,20 @@ final class WarehouseController
         if($warehouse!==$publicSlug) return redirect()->route('inventory.warehouse.show',$publicSlug);
         $latestRestockPlan=$this->restockPlans->latestForWarehouse($w);
         $moreplusPreviewVisible=strtoupper((string) $w->code)==='US-LA' && (bool) session()->pull('inventory.moreplus_preview_visible.'.$w->id,false);
+        $projection=null;
+        $getProjection=function () use (&$projection,$w,$request): array {
+            return $projection ??= $this->shipments->forWarehouse(
+                $w,
+                max(1,(int)$request->query('shipment_page',1)),
+                (int)$request->query('shipment_per_page',50),
+                (string)$request->query('shipment_q',''),
+                (string)$request->query('shipment_status','all'),
+            );
+        };
         return Inertia::render('Inventory/WarehouseShow',[
             'warehouse'=>$this->payload($w),
             'caApiStockEnabled'=>$w->code==='CA' && app()->environment('production') && config('wlwy.ca_inventory_apply_enabled'),
+            'orderRegistryPilotEnabled'=>\App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'moreplusInventoryPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_provider_preview.'.$w->id) : null,
             'moreplusFifoPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_fifo_preview.'.$w->id) : null,
             'clearanceProducts'=>$this->clearance->listForWarehouse($w),
@@ -81,13 +92,13 @@ final class WarehouseController
             'restockProjection'=>$this->restock->forWarehouse($w),
             'latestRestockPlan'=>$latestRestockPlan,
             'latestRestockLabelJob'=>$this->restockDocumentJobs->forPlanId($latestRestockPlan['id']??null),
-            'shipmentProjection'=>$this->shipments->forWarehouse(
-                $w,
-                max(1,(int)$request->query('shipment_page',1)),
-                (int)$request->query('shipment_per_page',50),
-                (string)$request->query('shipment_q',''),
-                (string)$request->query('shipment_status','all'),
-            ),
+            'shipmentProjection'=>$getProjection,
+            'orderFields'=>function () use ($request,$w,$getProjection) {
+                if (! \App\Modules\Orders\Application\OrderFieldRegistry::enabled() || ! $request->user()->can('orders.view')) return null;
+                $ids=collect($getProjection()['rows'])->pluck('order_id')->filter()->unique()->all();
+                $orders=\App\Modules\Orders\Infrastructure\Models\Order::query()->whereKey($ids)->get();
+                return app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request,$orders,'grid.inventory.warehouse.shipping.v2.'.strtolower($w->code));
+            },
             'canOperate'=>auth()->user()?->can(AuthorizationKeys::InventoryOperate->value) ?? false,
             'canEditProducts'=>auth()->user()?->can(AuthorizationKeys::ProductsOperate->value) ?? false,
             'canManage'=>auth()->user()?->can(AuthorizationKeys::InventoryWarehousesManage->value) ?? false,

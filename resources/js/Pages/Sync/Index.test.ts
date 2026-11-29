@@ -48,3 +48,18 @@ describe('Sync overview', () => {
   })
 
 })
+
+vi.mock('../../Components/DataGrid/GlobalGrid.vue',async()=>({default:(await import('../../Components/DataGrid/testing/GlobalGridHarness')).default}))
+
+it('pilot manual and automatic histories keep distinct records and drill-down',()=>{
+ const manual={...wooOrderRun,id:11,initiator:'Synthetic operator',run_type:'manual_test'}
+ const wrapper=mount(Index,{props:{domains,queueSummary,manualRuns:[manual],automaticRuns:[wooOrderRun],orderRegistryPilotEnabled:true}})
+ const grids=wrapper.findAll('[data-testid="grid-harness"]')
+ expect(grids).toHaveLength(2)
+ expect(grids[0].get('a[href="/sync/runs/11"]').text()).toBe('manual_test')
+ expect(grids[0].text()).toContain('Synthetic operator')
+ expect(grids[0].find('a[href="/sync/runs/20"]').exists()).toBe(false)
+ expect(grids[1].get('a[href="/sync/runs/20"]').text()).toBe(wooOrderRun.run_type)
+ expect(grids[1].text()).not.toContain('Synthetic operator')
+ wrapper.unmount()
+})

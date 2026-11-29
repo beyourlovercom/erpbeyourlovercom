@@ -25,15 +25,19 @@ final class InventoryFoundationM1Test extends TestCase
         $this->actingAs($user)->get('/inventory')->assertForbidden();
     }
 
-    public function test_eight_canonical_warehouses_are_seeded_without_fake_addresses(): void
+    public function test_eight_physical_warehouses_and_partner_identity_are_seeded_without_fake_addresses(): void
     {
         $this->assertSame([
-            '007'=>'007 本地仓库','ca'=>'加拿大仓','de'=>'德国天运仓','factory'=>'中国工厂','us-3sm'=>'美国3世迈仓','us-amz'=>'亚马逊仓·美','us-la'=>'美西 MorePlus 仓','us-ny'=>'美东纽约仓',
+            '007'=>'007 本地仓库','ca'=>'加拿大仓','de'=>'德国天运仓','factory'=>'中国工厂','tingon'=>'合作-Tingon','us-3sm'=>'美国3世迈仓','us-amz'=>'亚马逊仓·美','us-la'=>'美西 MorePlus 仓','us-ny'=>'美东纽约仓',
         ], Warehouse::query()->orderBy('slug')->pluck('name','slug')->all());
         $this->assertSame(0, Warehouse::query()->whereNotNull('address_line1')->count());
         $this->assertSame(6, Warehouse::query()->where('ownership_type', 'owned')->count());
         $this->assertSame(2, Warehouse::query()->where('ownership_type', 'external')->count());
-        $this->assertSame(8, Warehouse::query()->where('is_active', true)->count());
+        $this->assertSame(9, Warehouse::query()->where('is_active', true)->count());
+        $partner=Warehouse::query()->where('code','TINGON')->firstOrFail();
+        $this->assertSame('partner',$partner->ownership_type);
+        $this->assertNull($partner->country_code);
+        $this->assertSame(0,$partner->inventories()->count());
     }
 
     public function test_amazon_us_stays_manual_only_even_after_inventory_full_snapshot(): void
@@ -82,14 +86,14 @@ final class InventoryFoundationM1Test extends TestCase
         $this->actingAs($user)->post('/inventory/us-la/stock',[])->assertForbidden();
     }
 
-    public function test_dashboard_exposes_eight_master_warehouses_and_seven_fulfillment_warehouses(): void
+    public function test_dashboard_exposes_nine_master_identities_and_eight_fulfillment_identities(): void
     {
         $user=$this->userWith(['inventory.view']);
         $this->actingAs($user)->get('/inventory')->assertOk()->assertInertia(fn($p)=>$p
-            ->where('summary.warehouse_total_count',8)
-            ->where('summary.fulfillment_warehouse_count',7)
+            ->where('summary.warehouse_total_count',9)
+            ->where('summary.fulfillment_warehouse_count',8)
             ->where('summary.inventory_only_warehouse_count',1)
-            ->has('summary.warehouses',8));
+            ->has('summary.warehouses',9));
     }
 
     public function test_view_only_user_cannot_mutate_inventory_or_warehouse(): void
@@ -186,9 +190,10 @@ final class InventoryFoundationM1Test extends TestCase
     {
         $product=Product::create(['sku'=>'INV-001','name'=>'Inventory Product','source_type'=>'manual','product_type'=>'simple']);
         $user=$this->userWith(['inventory.view','inventory.operate']);
-        $this->actingAs($user)->post('/inventory/us-la/stock',[
-            'product_id'=>$product->id,'quantity_on_hand'=>12,'quantity_reserved'=>5,'inbound_at'=>'2026-08-20','location'=>'A-01','standard_qoh'=>10,'expected_restock_qty'=>4,
-        ])->assertRedirect();
+        $payload=['product_id'=>$product->id,'quantity_on_hand'=>12,'quantity_reserved'=>5,'inbound_at'=>'2026-08-20','location'=>'A-01','standard_qoh'=>10,'expected_restock_qty'=>4];
+        $this->actingAs($user)->post('/inventory/us-la/stock',$payload)->assertStatus(422);
+        $this->assertDatabaseMissing('warehouse_inventory',['product_id'=>$product->id]);
+        $this->actingAs($user)->post('/inventory/factory/stock',$payload)->assertRedirect();
         $item=WarehouseInventory::query()->where('product_id',$product->id)->firstOrFail();
         $this->assertSame(7,$item->quantity_available);
         $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$product->id,'quantity_on_hand'=>12,'quantity_reserved'=>5,'location'=>'A-01']);

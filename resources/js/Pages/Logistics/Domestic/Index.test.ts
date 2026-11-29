@@ -1,15 +1,19 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import axios from 'axios'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Index from './Index.vue'
+import { existingFieldCatalog } from '../../../Components/DataGrid/gridFieldCatalog'
 
 const { routerGet, routerPost, routerPatch, routerVisit, routerReload, feedbackSpy } = vi.hoisted(() => ({ routerGet:vi.fn(), routerPost: vi.fn(), routerPatch: vi.fn(), routerVisit: vi.fn(), routerReload: vi.fn(), feedbackSpy: vi.fn() }))
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props:['title'], template:'<title>{{ title }}</title>' },
+  usePage: () => ({props:{}}),
   router: { get:routerGet, post:routerPost, patch:routerPatch, visit:routerVisit, reload:routerReload },
 }))
 vi.mock('../../../lib/globalFeedback', () => ({ publishGlobalFeedback:feedbackSpy }))
 vi.mock('../../../Layouts/AuthenticatedLayout.vue', () => ({ default:{ template:'<div><slot /></div>' } }))
+// Finish lazy grid imports before Vitest destroys the DOM environment.
+afterEach(async () => { await vi.dynamicImportSettled() })
 
 const baseProps = {
   view:'pending',
@@ -41,6 +45,21 @@ const baseProps = {
 }
 
 describe('Domestic logistics production workbench', () => {
+  it('opts every existing domestic shared view into the frozen Unified Grid V2 without losing any authorized columns or namespace', () => {
+    for(const view of ['pending','review','stockout','today','today-4px','today-weship','exceptions','all','frozen','outsource']){
+      const wrapper=mount(Index,{props:{...baseProps,view,globalGridPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
+      const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+      expect(state.domesticGridSettingsVersion).toBe(view==='outsource'?1:2)
+      const columns=state.domesticGridColumns
+      const catalog=existingFieldCatalog(columns,state.domesticGridFieldGroups,['order','status','warehouse_route'])
+      expect(catalog.map(c=>c.id)).toEqual(columns.map((c:{colId:string})=>c.colId))
+      expect(catalog.filter(c=>c.required).map(c=>c.id)).toEqual(['order','status','warehouse_route'])
+      expect(catalog.find(c=>c.id==='actions')?.category).toBe('异常与操作')
+      expect(catalog.every(c=>c.category!=='其他字段')).toBe(true)
+      expect(columns.find((c:{colId:string})=>c.colId==='actions').pinned).toBe('right')
+      wrapper.unmount()
+    }
+  })
   it('keeps ERP order as the sole displayed order identifier in every domestic grid and legacy list', () => {
     for (const view of ['review','stockout','outsource','pending','today','today-4px','today-weship','exceptions','all']) {
       for (const globalGridPilotEnabled of [true,false]) {
@@ -169,6 +188,15 @@ describe('Domestic logistics production workbench', () => {
     expect(routerGet).toHaveBeenCalledTimes(1)
   })
 
+  it('opts the external purchase surface into the common grid only for the registry pilot and preserves the order identity', () => {
+    const wrapper=mount(Index,{props:{...baseProps,view:'outsource',globalGridPilotEnabled:true,orderRegistryPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
+    const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+    expect(state.externalGridEnabled).toBe(true)
+    expect(state.externalGridRows[0].id).toBe(baseProps.rows.data[0].order_id)
+    expect(state.externalGridColumns.find((c:any)=>c.colId==='actions').lockVisible).toBe(true)
+    expect(wrapper.find('.external-table').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('Zhang gets only the dedicated real external-purchase queue and can submit procurement progress', async () => {
     const row={...baseProps.rows.data[0],procurement:{
       id:11,number:'PO-20261114-0001',status:'pending',carrier:null,tracking_number:null,

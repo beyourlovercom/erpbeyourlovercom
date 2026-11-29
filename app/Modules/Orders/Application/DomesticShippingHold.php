@@ -33,7 +33,7 @@ final class DomesticShippingHold
         return in_array($status, self::STORED_CODES, true);
     }
 
-    public static function blocker(Order $order, string $command): ?string
+    public static function blocker(Order $order, string $command, bool $readOnlyProjection = false): ?string
     {
         $order->loadMissing(['shipment.warehouse', 'operationalMarkers', 'fulfillmentParent' => fn ($q) => $q->withTrashed(), 'originalFulfillmentChildren', 'procurementOrder', 'externalReferences']);
         $shipment = $order->shipment;
@@ -41,7 +41,8 @@ final class DomesticShippingHold
         if (! in_array($order->order_kind, [OrderKind::Customer, OrderKind::FulfillmentDerived], true)
             || $order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()
             || $parent?->trashed() || $parent?->archived_at !== null
-            || $order->originalFulfillmentChildren->isNotEmpty() || $order->activeFulfillmentChildren()->exists()
+            || $order->originalFulfillmentChildren->isNotEmpty() || ($readOnlyProjection && $order->relationLoaded('activeFulfillmentChildren')
+                ? $order->activeFulfillmentChildren->isNotEmpty() : $order->activeFulfillmentChildren()->exists())
             || $order->externalReferences->contains('provider', 'historical_logistics')) {
             return '仅正常运营的独立国内履约订单可冻结或恢复。';
         }

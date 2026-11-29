@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import Edit from './Edit.vue'
+import { router } from '@inertiajs/vue3'
 
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },
@@ -122,12 +123,14 @@ describe('Products/Edit V2', () => {
     expect((nameInput.element as HTMLInputElement).value).toBe('Test Product')
   })
 
-  it('pre-fills unit and country_of_origin for manual product', () => {
+  it('pre-fills country display while submitting the ISO alpha-2 value', async () => {
     const wrapper = mount(Edit, { props: { product: manualProduct } })
     const unitInput = wrapper.find('#edit-unit')
     const countryInput = wrapper.find('#edit-country')
     expect((unitInput.element as HTMLInputElement).value).toBe('pcs')
-    expect((countryInput.element as HTMLInputElement).value).toBe('CN')
+    expect((countryInput.element as HTMLInputElement).value).toBe('China (CN)')
+    await wrapper.get('#product-edit-form').trigger('submit')
+    expect(router.patch).toHaveBeenCalledWith('/products/2',expect.objectContaining({country_of_origin:'CN'}),expect.any(Object))
   })
 
   it('shows all card section headings', () => {

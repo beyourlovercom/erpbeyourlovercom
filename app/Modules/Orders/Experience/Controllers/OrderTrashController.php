@@ -47,7 +47,9 @@ final class OrderTrashController
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->filterRequest($query, $request);
         $orders = $query->orderByRaw('COALESCE(archived_at, deleted_at) DESC')->paginate(50)->withQueryString();
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($orders->getCollection());
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.trash.v2');
         return Inertia::render('Orders/Trash', [
+            'orderFields' => $orderFields,
             'orders' => $orders->through(fn (Order $order): array => [
                     'id' => $order->id,
                     'number' => $order->erp_order_id ?: $order->internal_order_number,

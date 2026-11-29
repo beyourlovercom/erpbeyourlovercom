@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type {ColDef} from 'ag-grid-community'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -130,6 +133,7 @@ type Kpis = {
 }
 
 const props = defineProps<{
+    orderFields?:OrderFieldRegistryProjection|null
     orders: Row[]
     pagination: Pagination
     fields: string[]
@@ -261,6 +265,13 @@ const cell = (row: Row, key: Exclude<ColumnKey, 'products'>) => ({
     completeness: `预估 ${row.summary.canonical_estimated_ready ? '已计算' : '待收入'} · fallback ${row.summary.fallback_estimated_cost_count}/10；最终 ${statusLabel(row.summary.finance_status)} · ${row.summary.confirmed_cost_count}/${row.summary.required_cost_count}`,
     missing: missingText(row),
 }[key])
+const financeRows=computed(()=>props.orders.map(row=>({...row})))
+const financeColumns:ColDef<Record<string,unknown>>[]=definitions.map(column=>({colId:column.key,headerName:column.label,width:column.key==='products'?250:column.key==='completeness'?280:155,
+ valueGetter:p=>!p.data?'—':column.key==='products'?(p.data.products as ProductRef[]|undefined)?.map(item=>item.sku??item.name).join(' / '):cell(p.data as unknown as Row,column.key as Exclude<ColumnKey,'products'>)}))
+financeColumns.push({colId:'actions',headerName:'操作',width:230,pinned:'right',lockVisible:true,lockPinned:true})
+const financeRow=(row:Record<string,unknown>)=>row as unknown as Row
+const financePage=(page:number)=>router.get('/accounting/order-costs',{...query(),...(props.filters.edit_order?{edit_order:props.filters.edit_order}:{}),page},{preserveState:true,replace:true})
+const financePager=computed(()=>({...props.pagination,per_page:50}))
 </script>
 
 <template>
@@ -344,7 +355,46 @@ const cell = (row: Row, key: Exclude<ColumnKey, 'products'>) => ({
 
             <div class="grid-toolbar"><span>共 {{ pagination.total }} 条运营订单事实</span></div>
 
-            <div class="mvp-table-wrap order-profit-grid">
+            <GlobalGridTemplates v-if="orderFields" namespace="grid.finance.order-profit.v2" title="订单利润" :order-fields="orderFields" :rows="financeRows" :columns="financeColumns" :page="financePager"
+                :required-column-ids="['actions']" :legacy-preference-namespaces="[gridPreferenceNamespace]" :show-search="false" server-page-size-locked cell-text-selection @page-change="financePage">
+                <template v-for="column in definitions" :key="column.key" #['cell-'+column.key]="{row:raw}">
+                    <template v-for="row in [financeRow(raw)]" :key="row.id">
+                                    <template v-if="column.key === 'order_number'"><Link class="record-link" :href="orderPath(row)">{{ orderNumber(row) }}</Link></template>
+                                    <template v-else-if="column.key === 'order_workflow_status'"><OrderWorkflowStatusPill :order-id="row.id" :projection="row.workflow_status_projection" :revision="row.workflow_revision" :can-edit="Boolean(row.can_edit_workflow_status)" :options="row.workflow_status_options ?? []" /></template>
+                                    <template v-else-if="column.key === 'products'">
+                                        <div v-if="row.products.length" class="product-links">
+                                            <template v-for="product in row.products" :key="`${product.product_id}-${product.sku}-${product.name}`">
+                                                <Link v-if="productPath(product)" class="record-link" :href="productPath(product) as string">
+                                                    {{ product.sku || product.name || `Product #${product.product_id}` }}
+                                                </Link>
+                                                <span v-else>{{ product.sku || product.name || '未关联产品' }}</span>
+                                            </template>
+                                        </div>
+                                        <span v-else class="missing">—</span>
+                                    </template>
+                                    <span
+                                        v-else
+                                        :class="{
+                                            missing: cell(row, column.key as Exclude<ColumnKey, 'products'>) === '—',
+                                            'status-pill': column.key === 'completeness',
+                                            [`status-${row.summary.finance_status.toLowerCase()}`]: column.key === 'completeness',
+                                        }"
+                                    >
+                                        {{ cell(row, column.key as Exclude<ColumnKey, 'products'>) }}
+                                    </span>
+
+                    </template>
+                </template>
+                <template #cell-actions="{row:raw}"><template v-for="row in [financeRow(raw)]" :key="row.id">
+                    <Link class="mvp-button" :href="orderPath(row)">查看订单</Link>
+                                    <div class="row-actions">
+                                        <Link class="mvp-button" :href="`/accounting/order-costs/${row.id}`">成本公式</Link>
+                                        <button class="mvp-button" @click="edit(row)">{{ editing === row.id ? '查看中' : '订单事实' }}</button>
+                                    </div>
+
+                </template></template>
+            </GlobalGridTemplates>
+            <div v-else class="mvp-table-wrap order-profit-grid">
                 <table class="mvp-table">
                     <thead>
                         <tr>
@@ -398,7 +448,7 @@ const cell = (row: Row, key: Exclude<ColumnKey, 'products'>) => ({
 
             <FinanceFactsDrawer :order="editingRow" :fields="fields" @close="editing = null" />
 
-            <nav v-if="pagination.last_page > 1" class="pagination" aria-label="分页">
+            <nav v-if="!orderFields && pagination.last_page > 1" class="pagination" aria-label="分页">
                 <Link
                     v-for="link in pagination.links"
                     :key="link.label"

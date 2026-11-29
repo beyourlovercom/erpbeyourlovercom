@@ -63,6 +63,11 @@ final class KolLogisticsController
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->filterRequest($query, $request);
         $orders = $query->orderByDesc('id')->paginate(20)->withQueryString();
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($orders->getCollection());
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request,$orders->getCollection(),'grid.orders.kol.logistics.v2',[
+            'of__orders__erp_order_id','of__orders__external_order_number','of__orders__order_date',
+            'of__derived__effective_contact_name','of__shipments__shipment_status','of__shipments__carrier',
+            'of__shipments__tracking_number','of__shipments__shipped_at','of__shipments__service',
+        ]);
         $orders->through(static function (Order $order): array {
             $shipment = $order->shipment;
 
@@ -82,6 +87,7 @@ final class KolLogisticsController
         });
 
         return Inertia::render('Orders/KolLogistics', [
+            'orderFields'=>$orderFields,
             'orders' => $orders->toArray(),
             'filters' => ['search' => $search, 'status' => $status],
             'isManager' => $isManager,

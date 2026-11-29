@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { Head, Link, router } from '@inertiajs/vue3'
@@ -25,7 +26,7 @@ type Paginated<T> = { data: T[]; current_page: number; last_page: number; per_pa
 type SavedView = { id: number; name: string; filters_json: Record<string, string>; is_pinned: boolean; created_by: number }
 type ColumnKey = 'contact' | 'order_number' | 'warehouse_route' | 'note' | 'partner' | 'source' | 'date' | 'recipient' | 'country' | 'status' | 'owner'
 
-const props = defineProps<{
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orderRegistryPilotEnabled?:boolean;
   orderKind: string
   carrierLabels?: Record<string,string>
   orderScope: string
@@ -94,15 +95,16 @@ const systemViews = [
   { key: 'cancelled', label: '已取消' },
 ]
 
-const modernCustomerGrid = computed(() => !!props.customerGlobalGridEnabled && (props.orderKind === 'customer' || props.orderScope === 'collaboration'))
+const modernCustomerGrid = computed(() => !!props.customerGlobalGridEnabled && (props.orderKind === 'customer' || props.orderScope === 'collaboration' || ((props.orderKind === 'kol_fulfillment'||props.orderScope==='external_warehouse') && !!props.orderFields)))
 const modernGridEnabled = computed(() => !!props.omsGridEnabled || modernCustomerGrid.value)
+const modernNativeKind=computed(()=>props.orderKind==='customer'||((props.orderKind==='kol_fulfillment'||props.orderScope==='external_warehouse')&&!!props.orderRegistryPilotEnabled))
 const gridParams = () => modernGridEnabled.value ? {
   ...(props.omsGridEnabled ? { oms_grid: '1' } : {}),
-  ...(props.orderKind === 'customer' ? { legacy_grid: '0' } : {}),
+  ...(modernNativeKind.value ? { legacy_grid: '0' } : {}),
   per_page: props.filters.per_page ?? '50',
   sort: props.filters.sort ?? 'date',
   direction: props.filters.direction ?? 'desc',
-} : (props.orderKind === 'customer' ? { legacy_grid: '1' } : {})
+} : (modernNativeKind.value ? { legacy_grid: '1' } : {})
 const nav = (params: Record<string, unknown>) =>
   router.get(basePath.value, { ...params, ...gridParams() }, { preserveState: true, replace: true })
 const submit = () => nav({ ...filters, page: 1 })
@@ -130,7 +132,7 @@ const gridSort = (sort: { colId: string; direction: 'asc' | 'desc' | null }) => 
 const gridToggleUrl = (enabled: boolean) => {
   const params = new URLSearchParams(filters)
   for (const [key, value] of Object.entries(gridParams())) if (value !== undefined) params.set(key, String(value))
-  if (props.orderKind === 'customer') {
+  if (modernNativeKind.value) {
     if (enabled) params.delete('legacy_grid')
     else params.set('legacy_grid', '1')
   } else if (enabled) params.set('oms_grid', '1')
@@ -244,7 +246,7 @@ const customerColumns: ColDef<GridListRow>[] = [
   gridColumn({ colId:'note', field:'note', headerName:'备注', width:265, tooltipField:'note',
     cellStyle: params => params.value && params.value !== '—' ? { color:'#c62828', fontWeight:'600' } : null }),
   gridColumn({ colId:'external_number', field:'external_number', headerName:'来源单号', width:175 }),
-  gridColumn({ colId:'email', field:'email', headerName:'客户邮箱', width:235 }),
+  ...(props.orderKind==='kol_fulfillment'||props.orderScope==='external_warehouse'?[]:[gridColumn({ colId:'email', field:'email', headerName:'客户邮箱', width:235 })]),
   ...(props.orderScope === 'collaboration' ? [gridColumn({ colId:'partner', field:'partner', headerName:'合作商', width:150 })] : []),
   gridColumn({ colId:'source', field:'source', headerName:'来源', width:120, sortable:true }),
   gridColumn({ colId:'date', field:'date', headerName:'订单日期', width:145, sortable:true }),
@@ -298,7 +300,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
       <div class="mvp-page-heading">
         <div><p v-if="orderKind !== 'customer'" class="mvp-kicker">订单核心</p><h2>{{ heading }}</h2><p v-if="orderKind !== 'customer'">统一维护 Website、KOL 和 Manual Other 订单。</p></div>
         <div class="mvp-actions page-header-actions">
-          <Link v-if="orderKind === 'customer'" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
+          <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
           <OrderOmsTransfer v-if="orderScope === 'collaboration'" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
@@ -340,8 +342,8 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
 
       <div v-if="!modernGridEnabled" class="mvp-table-wrap"><table class="mvp-table"><thead><tr><th v-for="column in visibleColumns" :key="column.key">{{ column.label }}</th><th>官网同步</th><th>操作</th><ColumnSettingsHeader :columns="columns" :required-keys="['order_number','warehouse_route']" :sync-state="syncState" @toggle="toggle" @start-drag="startDrag" @drop="drop" @reset="reset" /></tr></thead><tbody><tr v-for="order in orders.data" :key="order.id"><td v-for="column in visibleColumns" :key="column.key"><template v-if="column.key === 'order_number'"><Link :href="orderPath(order)">{{ order.erp_order_id ?? '—' }}</Link><small v-if="order.source_label === 'WooCommerce' && order.external_order_number" class="order-source-reference">来源订单：{{ order.external_order_number }}</small></template><template v-else-if="column.key === 'contact'">{{ order.contact_user_name ?? '未分配' }}</template><template v-else-if="column.key === 'note'"><span class="orders-latest-note" :title="order.latest_order_note || ''">{{ order.latest_order_note || '—' }}</span></template><template v-else-if="column.key === 'source'">{{ order.source_label }}</template><template v-else-if="column.key === 'partner'">{{ order.collaboration_partner?.name ?? '待确认' }}</template><template v-else-if="column.key === 'date'">{{ order.order_date }}</template><template v-else-if="column.key === 'recipient'">{{ order.address?.recipient_name ?? '—' }}</template><template v-else-if="column.key === 'country'">{{ orderCountryLabel(order.address?.country) }}</template><template v-else-if="column.key === 'warehouse_route'"><OrderWarehouseRouteSelect v-if="order.routing_warehouse" :order-id="order.id" :projection="order.routing_warehouse" :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /><span v-else>—</span></template><template v-else-if="column.key === 'status'"><OrderWorkflowStatusPill v-if="order.workflow_status_projection" :order-id="order.id" :projection="order.workflow_status_projection" :revision="order.workflow_revision" :can-edit="Boolean(order.can_edit_workflow_status)" :options="order.workflow_status_options ?? workflowStatusOptions" /><span v-else>—</span></template><template v-else>{{ order.owner_label ?? '—' }}</template></td><td><span v-if="order.tracking_sync_status !== null && order.tracking_sync_status !== undefined" class="orders-sync-pill" :class="order.tracking_sync_status ?? 'pending'" :title="[order.tracking_sync_reason, order.tracking_sync_verified_at ? '最近官网验证：' + new Date(order.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12: false }) : '尚无官网验证记录'].filter(Boolean).join('；')">{{ order.tracking_sync_label ?? '待同步' }}</span><span v-else>—</span></td><td><button v-if="canResolveRow(order)" type="button" class="mvp-button" :disabled="exceptionBusy!==null" @click="resolveException(order)">解除异常</button> <Link :href="orderPath(order)">查看</Link></td></tr><tr v-if="orders.data.length === 0"><td :colspan="visibleColumns.length + 3" class="mvp-empty">暂无符合条件的订单</td></tr></tbody></table></div>
       <Suspense v-if="modernCustomerGrid">
-        <GlobalGrid
-        :namespace="orderScope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : 'grid.orders.customer.global.v1'"
+        <GlobalGrid :order-fields="orderFields" :column-settings-version="orderFields?2:1"
+        :namespace="orderScope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : (orderKind==='kol_fulfillment'?'grid.orders.kol.global.v1':(orderScope==='external_warehouse'?'grid.orders.procurement.global.v1':'grid.orders.customer.global.v1'))"
         :title="heading"
         :rows="customerRows"
         :columns="customerColumns"

@@ -522,7 +522,7 @@ test('R4 compact short-list auto-height: no empty canvas, footer follows last ro
   expect(measured.cardHeight).toBeLessThan(300)
   expect(measured.cardHeight).toBeGreaterThan(130)
   expect(measured.remaining).toBeGreaterThanOrEqual(-2)
-  expect(measured.remaining).toBeLessThan(15)
+  expect(measured.remaining).toBeLessThan(35)
   expect(measured.cardBottom-measured.footerBottom).toBeLessThan(4)
   // The existing layout expand button still takes the whole viewport.
   await grid.getByRole('button',{name:'最大化列表'}).click()
@@ -1304,7 +1304,7 @@ test('R5-L2 all three logistics pilot Grids preserve native workflows, roles and
   console.log('R5_L2_THREE_QUEUES_ZERO_SHIPMENT_WRITES_PASS')
 })
 
-test('only domestic and overseas pending Global Grids allow native double-click copy without mutations', async ({ context, page }) => {
+test('R53 global readonly cell double-click copies complete text without mutations', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await loginThroughUi(page, syntheticUsers().logisticsOperator)
@@ -1330,14 +1330,20 @@ test('only domestic and overseas pending Global Grids allow native double-click 
     const text = (await textCell.textContent())?.trim() ?? ''
     expect(text.length).toBeGreaterThan(1)
     await textCell.dblclick({ position: { x: 24, y: 14 } })
-    const selected = await page.evaluate(() => window.getSelection()?.toString().trim() ?? '')
-    expect(selected.length).toBeGreaterThan(0)
-    expect(text.includes(selected)).toBe(true)
-    await page.keyboard.press('ControlOrMeta+C')
-    const copied = await page.evaluate(() => navigator.clipboard.readText())
-    expect(copied.trim()).toBe(selected)
-    console.log('PENDING_GRID_TEXT_SELECTION_BROWSER_PASS', label, selected)
+    await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe(text)
+    console.log('R53_GLOBAL_READONLY_COPY_PASS', label)
   }
+  await context.clearCookies()
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.setViewportSize({width:4200,height:1000})
+  await page.goto('/orders?search=007-E2E-GG-BULK-01')
+  const master=page.getByTestId('erp-global-grid-v1')
+  await expect(master.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:16000})
+  const masterCell=master.locator('.ag-cell[col-id="sku"]').filter({hasText:/E2E-SKU/}).first()
+  await expect(masterCell).toBeVisible()
+  const displayed=(await masterCell.innerText()).trim()
+  await masterCell.dblclick()
+  await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe(displayed)
   expect(mutations).toEqual([])
 })
 
@@ -1462,6 +1468,50 @@ test('order country labels are consistent on real logistics grids and native fal
 })
 
 
+test('R53 horizontal scrollbar reserves its own row below the last data row', async ({page})=>{
+  await page.setViewportSize({width:1120,height:900})
+  // Exercise AG Grid's invisible/native-overlay scrollbar branch regardless
+  // of the runner OS. The actual grid, scrolling viewport and rows remain real.
+  await page.addInitScript(()=>{
+    document.addEventListener('DOMContentLoaded',()=>{
+      const style=document.createElement('style')
+      style.textContent='.ag-scrollbar-probe{scrollbar-width:none!important}'
+      document.head.appendChild(style)
+    },{once:true})
+  })
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  await page.goto('/logistics/china?view=pending&search=007-1111-c99990',{waitUntil:'domcontentloaded'})
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]')
+  await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:16000})
+  await expect(grid.getByText('007-1111-c99990',{exact:true})).toBeVisible()
+  await expect(grid.locator('.oms-grid')).toHaveClass(/is-auto-height/)
+  const bar=grid.locator('.ag-body-horizontal-scroll')
+  await expect(bar).toHaveClass(/ag-scrollbar-invisible/)
+  await expect(bar).toBeVisible()
+  await expect.poll(async()=>await grid.evaluate(root=>{
+    const row=root.querySelector('.ag-grid-scrolling-rows .ag-row-last')??root.querySelector('.ag-grid-scrolling-rows .ag-row')
+    const scroll=root.querySelector('.ag-body-horizontal-scroll')!
+    const footer=root.querySelector('.oms-server-pagination')!
+    if(!row)return false
+    const r=row.getBoundingClientRect(),h=scroll.getBoundingClientRect(),f=footer.getBoundingClientRect()
+    return h.height>0 && h.top>=r.bottom-1 && f.top>=h.bottom-1
+  })).toBe(true)
+  const viewport=bar.locator('.ag-body-horizontal-scroll-viewport')
+  const movement=await viewport.evaluate(el=>{
+    const max=el.scrollWidth-el.clientWidth
+    el.scrollLeft=Math.min(200,max)
+    return {max,left:el.scrollLeft}
+  })
+  expect(movement.max).toBeGreaterThan(0)
+  expect(movement.left).toBeGreaterThan(0)
+  await grid.getByRole('button',{name:'密度：紧凑'}).click()
+  await expect.poll(async()=>await grid.evaluate(root=>{
+    const last=root.querySelector('.ag-grid-scrolling-rows .ag-row-last')??root.querySelector('.ag-grid-scrolling-rows .ag-row')!
+    const scroll=root.querySelector('.ag-body-horizontal-scroll')!
+    return scroll.getBoundingClientRect().top-last.getBoundingClientRect().bottom
+  })).toBeGreaterThanOrEqual(-1)
+})
+
 test('order SKU labels use product master names consistently across shipping tables',async({page,context})=>{
   const guard=await installBrowserGuards(context,page)
   await page.setViewportSize({width:4200,height:1000})
@@ -1488,4 +1538,407 @@ test('order SKU labels use product master names consistently across shipping tab
   await expect(page.locator('.table-wrap.orders')).toContainText(label)
   await guard.assertClean()
   console.log('SKU_LABEL_SHIPPING_BROWSER_PASS')
+})
+
+test('R53-F123 registry: user selects a field, removes order number and receives selected data',async({page,context})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/orders?search=007-E2E-GG-BULK-01')
+  const grid=page.getByTestId('erp-global-grid-v1')
+  await expect(grid.getByText('007-E2E-GG-BULK-01',{exact:true})).toBeVisible({timeout:16000})
+  await grid.getByRole('button',{name:/列设置/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  await expect(settings).toBeVisible()
+  // Owner-approved compact Mabang-inspired layout: real rendered geometry.
+  await page.setViewportSize({width:1440,height:900})
+  const layout=await settings.evaluate(dialog=>{
+    const panels=dialog.querySelectorAll<HTMLElement>('.grid-v2-panel')
+    const available=panels[0].getBoundingClientRect(), selected=panels[1].getBoundingClientRect()
+    const groups=Array.from(dialog.querySelectorAll<HTMLElement>('.grid-v2-fields'))
+    const maxPerRow=Math.max(...groups.map(group=>{
+      const rows=new Map<number,number>()
+      group.querySelectorAll<HTMLElement>('.grid-v2-field').forEach(field=>{
+        const y=Math.round(field.getBoundingClientRect().top)
+        rows.set(y,(rows.get(y)??0)+1)
+      })
+      return Math.max(0,...rows.values())
+    }))
+    return {ratio:available.width/(available.width+selected.width),maxPerRow,selectedFits:panels[1].scrollWidth<=panels[1].clientWidth+1}
+  })
+  expect(layout.ratio).toBeGreaterThanOrEqual(.70)
+  expect(layout.ratio).toBeLessThanOrEqual(.77)
+  expect(layout.maxPerRow).toBeGreaterThanOrEqual(3)
+  expect(layout.selectedFits).toBe(true)
+  console.log('R53_COMPACT_COLUMN_SETTINGS_PASS',JSON.stringify(layout))
+  await page.setViewportSize({width:4200,height:1000})
+  await settings.getByLabel('搜索字段').fill('of__order_addresses__phone')
+  await expect(settings.getByRole('checkbox')).toHaveCount(1)
+  await settings.getByRole('checkbox').check()
+  await settings.getByLabel('搜索字段').fill('ERP订单号')
+  const number=settings.getByRole('checkbox').first()
+  await expect(number).toBeEnabled()
+  await number.uncheck()
+  const receipt=page.waitForResponse(r=>r.url().includes('order_fields=')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await settings.getByRole('button',{name:'保存设置'}).click()
+  const response=await receipt
+  expect(response.status()).toBe(200)
+  const projected=(await response.json()).props.orderFields
+  expect(projected.selected).toEqual(['of__order_addresses__phone'])
+  const value=Object.values(projected.values)[0] as Record<string,unknown>
+  expect(value.of__order_addresses__phone).toBe('15559998888')
+  expect(Object.keys(value)).toEqual(['of__order_addresses__phone'])
+  await expect(grid.locator('.ag-cell[col-id="of__order_addresses__phone"]')).toHaveText('15559998888',{timeout:10000})
+  await expect(grid.locator('.ag-cell[col-id="order_number"]')).toHaveCount(0)
+  await expect(grid.getByRole('link',{name:'查看',exact:true})).toBeVisible()
+  await page.reload()
+  await expect(grid.locator('.ag-cell[col-id="of__order_addresses__phone"]')).toHaveText('15559998888',{timeout:15000})
+  await expect(grid.locator('.ag-cell[col-id="order_number"]')).toHaveCount(0)
+  console.log('R53_F123_SELECTED_FIELDS_BROWSER_PASS')
+})
+
+test('R53-W4 native registry: archive, cancelled and completed use selectable common fields',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,note] of [
+    ['/orders/archive','R53-W4-ARCHIVE','Synthetic ARCHIVE'],
+    ['/logistics/cancelled','R53-W4-CANCELLED','Synthetic CANCELLED'],
+    ['/logistics/completed','R53-W4-COMPLETED','Synthetic COMPLETED'],
+  ]){
+    await page.goto(path)
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    await settings.getByLabel('搜索字段').fill('of__orders__order_note')
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    expect((await receipt).status()).toBe(200)
+    await expect(grid.locator('.ag-cell[col-id="of__orders__order_note"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    console.log('R53_W4_NATIVE_REGISTRY_PASS',path)
+  }
+})
+
+test('R53-W5 registry: KOL orders and finance keep actions with common selectable fields',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,note] of [
+    ['/kol/orders?search=R53-W5-KOL','R53-W5-KOL','Synthetic KOL'],
+    ['/accounting/order-costs?search=R53-W5-FIN','R53-W5-FIN','Synthetic FIN'],
+  ]){
+    await page.goto(path)
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    await settings.getByLabel('搜索字段').fill('of__orders__order_note')
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    expect((await receipt).status()).toBe(200)
+    await expect(grid.locator('.ag-cell[col-id="of__orders__order_note"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    if(path.startsWith('/accounting')){
+      await expect(grid.getByRole('link',{name:'成本公式',exact:true})).toBeVisible()
+      await grid.getByRole('button',{name:'订单事实',exact:true}).click()
+      await expect(grid.getByRole('button',{name:'查看中',exact:true})).toBeVisible()
+    }else await expect(grid.getByRole('link',{name:'查看',exact:true})).toBeVisible()
+    console.log('R53_W5_REGISTRY_PASS',path)
+  }
+})
+
+test('R53-W6 registry: procurement, warehouse shipping and narrow KOL logistics',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,field,note] of [
+    ['/orders/procurement?search=R53-W6-PROCUREMENT','R53-W6-PROCUREMENT','of__orders__order_note','Synthetic PROCUREMENT'],
+    ['/inventory/us-la?shipment_q=R53-W6-WAREHOUSE','R53-W6-WAREHOUSE','of__orders__order_note','Synthetic WAREHOUSE'],
+    ['/kol/logistics?search=R53-W6-KOL-LOGISTICS','R53-W6-KOL-LOGISTICS','of__shipments__service','Synthetic Service'],
+  ]){
+    await page.goto(path)
+    if(path.startsWith('/inventory'))await page.getByRole('button',{name:'发货',exact:true}).click()
+    const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    if(path.startsWith('/kol')){
+      await settings.getByLabel('搜索字段').fill('of__order_addresses__phone')
+      await expect(settings.getByRole('checkbox')).toHaveCount(0)
+    }
+    await settings.getByLabel('搜索字段').fill(field)
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    const response=await receipt
+    expect(response.status()).toBe(200)
+    const projection=(await response.json()).props.orderFields
+    expect(projection.selected).toContain(field)
+    expect(Object.values(projection.values).some((row:any)=>row[field]===note)).toBe(true)
+    await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    console.log('R53_W6_REGISTRY_PASS',path)
+  }
+})
+
+test('R53-W8 external: dedicated procurement grid uses selectable fields and preserves receipt workflow',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/purchase/external?search=R53-W8-EXT')
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(grid.getByText('R53-W8-EXT',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('link',{name:'\u67e5\u770b\u8ba2\u5355',exact:true})).toBeVisible()
+  await expect(grid.getByRole('link',{name:'\u91c7\u8d2d\u8be6\u60c5',exact:true})).toBeVisible()
+  await grid.getByRole('button',{name:/\u5217\u8bbe\u7f6e/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  const field='of__orders__order_note'
+  await settings.getByLabel('\u641c\u7d22\u5b57\u6bb5').fill(field)
+  await settings.getByRole('checkbox').check()
+  const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await settings.getByRole('button',{name:'\u4fdd\u5b58\u8bbe\u7f6e'}).click()
+  const response=await receipt
+  expect(response.status()).toBe(200)
+  const projection=(await response.json()).props.orderFields
+  expect(projection.selected).toContain(field)
+  expect(Object.values(projection.values).some((row:any)=>row[field]==='Synthetic external procurement note')).toBe(true)
+  await expect(grid).toBeVisible({timeout:10000})
+  await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic external procurement note'})).toBeVisible({timeout:10000})
+  await grid.getByRole('button',{name:'\u767b\u8bb0\u5230\u8d27',exact:true}).click()
+  const form=page.getByTestId('external-grid-receipt')
+  await expect(form.getByRole('button',{name:'\u786e\u8ba4\u5df2\u5230\u8d27',exact:true})).toBeVisible()
+  await expect(form.getByLabel('\u5b9e\u9645\u5230\u8d27\u6570\u91cf E2E-SKU-0001')).toBeVisible()
+  // Receipt form opens without mutating any purchase or provider state.
+  console.log('R53_W8_EXTERNAL_GRID_PASS')
+  await page.goto('/purchase?search=PO-R53-W8-EXT')
+  const purchaseGrid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(purchaseGrid.getByText('PO-R53-W8-EXT',{exact:true})).toBeVisible({timeout:15000})
+  await purchaseGrid.getByRole('button',{name:/列设置/}).click()
+  const purchaseSettings=page.getByTestId('grid-v2-settings')
+  await purchaseSettings.getByLabel('搜索字段').fill(field)
+  await purchaseSettings.getByRole('checkbox').check()
+  const purchaseReceipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await purchaseSettings.getByRole('button',{name:'保存设置'}).click()
+  const purchaseResponse=await purchaseReceipt
+  expect(purchaseResponse.status()).toBe(200)
+  const purchaseProjection=(await purchaseResponse.json()).props.orderFields
+  expect(Object.values(purchaseProjection.values).some((row:any)=>row[field]==='Synthetic external procurement note')).toBe(true)
+  await expect(purchaseGrid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic external procurement note'})).toBeVisible({timeout:10000})
+  console.log('R53_W8_PURCHASE_GRID_PASS')
+
+})
+
+test('R53-W8B carrier: shipment ledger keeps order identity, selectable fields and evidence',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/logistics/carriers/DHL')
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(grid.getByText('R53-W8B-CARRIER',{exact:true})).toBeVisible({timeout:15000})
+  await grid.getByRole('button',{name:/\u5217\u8bbe\u7f6e/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  const field='of__orders__order_note'
+  await settings.getByLabel('\u641c\u7d22\u5b57\u6bb5').fill(field)
+  await settings.getByRole('checkbox').check()
+  const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await settings.getByRole('button',{name:'\u4fdd\u5b58\u8bbe\u7f6e'}).click()
+  const response=await receipt
+  expect(response.status()).toBe(200)
+  const projection=(await response.json()).props.orderFields
+  expect(Object.values(projection.values).some((row:any)=>row[field]==='Synthetic carrier ledger note')).toBe(true)
+  await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic carrier ledger note'})).toBeVisible({timeout:10000})
+  const row=grid.locator('.ag-row').filter({hasText:'R53-W8B-CARRIER'})
+  await row.getByRole('button',{name:'\u67e5\u770b\u51ed\u8bc1',exact:true}).click()
+  await expect(page.getByTestId('carrier-ledger-evidence')).toContainText('R53-W8B-EVIDENCE')
+  console.log('R53_W8B_CARRIER_LEDGER_PASS')
+})
+
+
+test('R53-W8D carrier index and sync run details plus master registry server queries',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/logistics/carriers')
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(grid.locator('a[href="/logistics/carriers/DHL"]').first()).toBeVisible({timeout:15000})
+  await grid.locator('a[href="/logistics/carriers/DHL"]').first().click()
+  await expect(page).toHaveURL(/logistics\/carriers\/DHL/)
+  console.log('R53_W8D_CARRIER_INDEX_PASS')
+  await page.goto('/sync/runs/1')
+  await expect(grid.getByText('R53-W8D-REF',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByText(/Synthetic readback conflict/)).toBeVisible()
+  console.log('R53_W8D_SYNC_RUN_PASS')
+  await page.goto('/orders?search=R53-W8D-ORDER&per_page=20')
+  await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:16000})
+  await grid.getByRole('button',{name:/列设置/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  const field='of__orders__currency'
+  await settings.getByLabel('搜索字段').fill(field)
+  await settings.getByRole('checkbox').check()
+  await settings.getByRole('button',{name:'保存设置'}).click()
+  const header=grid.locator('.ag-header-cell[role="columnheader"][col-id="'+field+'"]')
+  await expect(header).toBeVisible({timeout:15000})
+  const filter=grid.getByLabel('筛选列 订单币种',{exact:true})
+  await filter.fill('EUR')
+  await filter.press('Enter')
+  await expect(page).toHaveURL(/grid_of__orders__currency=EUR/)
+  await expect(grid.getByText('R53-W8D-ORDER-0',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.oms-server-pagination')).toContainText('共 1 条')
+  await header.click()
+  await expect(page).toHaveURL(/sort=of__orders__currency/)
+  console.log('R53_F4_REGISTRY_QUERY_BROWSER_PASS')
+})
+
+
+test('R53-W8E company user subscriber grids preserve authority and legacy column preferences',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:2500,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/customers/companies?search=R53-W8E')
+  await expect(grid.getByText('R53-W8E-Company',{exact:true})).toBeVisible({timeout:15000})
+  await grid.getByText('R53-W8E-Company',{exact:true}).click()
+  await expect(page).toHaveURL(/customers\/companies\/\d+/)
+  console.log('R53_W8E_COMPANY_PASS')
+  await page.goto('/settings/users')
+  const self=grid.locator('.ag-row').filter({hasText:'E2E Authorized'})
+  await expect(self.first()).toBeVisible({timeout:15000})
+  const selfId=await self.first().getAttribute('row-id')
+  const selfActions=grid.locator('.ag-row[row-id="'+selfId+'"]')
+  await expect(selfActions.getByRole('button',{name:'停用',exact:true})).toBeDisabled()
+  await expect(selfActions.getByRole('button',{name:'删除',exact:true})).toBeDisabled()
+  console.log('R53_W8E_USER_SELF_GUARD_PASS')
+  await page.goto('/marketing/subscribers?search=r53-w8e')
+  await expect(grid.getByText('r53-w8e-000@example.test',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="name"]')).toHaveCount(0)
+  const order=await grid.locator('.ag-header-cell[role="columnheader"]').evaluateAll(es=>es.map(e=>e.getAttribute('col-id')))
+  expect(order.indexOf('provider')).toBeLessThan(order.indexOf('email'))
+  await expect(grid.locator('.oms-server-pagination')).toContainText('52')
+  // Navigate using actual shared pagination, not a direct URL.
+  await grid.getByRole('button',{name:'下一页',exact:true}).click()
+  await expect(grid.getByText('r53-w8e-051@example.test',{exact:true})).toBeVisible({timeout:15000})
+  await expect(page).toHaveURL(/page=2/)
+  console.log('R53_W8E_SUBSCRIBER_PAGINATION_PREF_PASS')
+})
+
+
+test('R53-W8F customer library and groups retain scoped preferences and group operations',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:3600,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/customers/library?search=R53-W8F')
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="email"]')).toHaveCount(0)
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="phone"]')).toBeVisible()
+  await expect(grid.getByRole('link',{name:'查看',exact:true})).toBeVisible()
+  console.log('R53_W8F_CUSTOMER_LIBRARY_PASS')
+  await page.goto('/customers/groups')
+  await page.getByRole('link',{name:/R53-W8F-Group/}).click()
+  await expect(page).toHaveURL(/group=manual/)
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="email"]')).toHaveCount(0)
+  await expect(grid.getByRole('button',{name:'移出分组',exact:true})).toBeVisible()
+  // Confirm-only guard: dismiss without changing membership.
+  page.once('dialog',dialog=>dialog.dismiss())
+  await grid.getByRole('button',{name:'移出分组',exact:true}).click()
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible()
+  console.log('R53_W8F_CUSTOMER_GROUP_PASS')
+})
+
+
+test('R53-W8G product evidence and SKU reconciliation keep original actions and F4 relation filter',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:2500,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/products/weight-evidence?search=R53-W8G-WEIGHT')
+  await expect(grid.getByText('R53-W8G-WEIGHT',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('button',{name:'采纳',exact:true})).toBeVisible()
+  await grid.getByRole('button',{name:'拒绝',exact:true}).click()
+  await expect(page.getByPlaceholder('拒绝原因（可选）')).toBeVisible()
+  await page.getByRole('button',{name:'取消',exact:true}).click()
+  console.log('R53_W8G_WEIGHT_EVIDENCE_PASS')
+  await page.goto('/products/sku-aliases')
+  await expect(grid.getByText('R53-W8G-ALIAS',{exact:true})).toBeVisible({timeout:15000})
+  await grid.getByRole('button',{name:'删除',exact:true}).first().click()
+  await expect(page.getByText('确认删除此 SKU 别名？删除后该别名 SKU 将不再解析到对应产品。')).toBeVisible()
+  await page.getByRole('button',{name:'取消',exact:true}).click()
+  await page.getByRole('button',{name:/待解析 SKU \(/}).click()
+  await expect(grid.getByText('R53-W8G-UNKNOWN',{exact:true})).toBeVisible({timeout:15000})
+  await grid.getByRole('button',{name:'解析',exact:true}).first().click()
+  await expect(page.getByRole('heading',{name:'解析 SKU：R53-W8G-UNKNOWN'})).toBeVisible()
+  await page.getByRole('button',{name:'取消',exact:true}).click()
+  console.log('R53_W8G_SKU_ALIAS_RECONCILIATION_PASS')
+  await page.goto('/orders?grid_of__order_addresses__city=R53-W8G-CITY&order_fields=of__order_addresses__city')
+  await expect(grid.locator('.ag-row[role="row"]').first()).toBeVisible({timeout:15000})
+  await expect(grid.locator('.oms-server-pagination')).toContainText('1')
+  console.log('R53_F4_RELATION_FILTER_BROWSER_PASS')
+  await page.context().clearCookies()
+  await loginThroughUi(page,syntheticUsers().kolEmma)
+  await page.goto('/products/weight-evidence?search=R53-W8G-WEIGHT')
+  await expect(grid.getByText('R53-W8G-WEIGHT',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('button',{name:'采纳',exact:true})).toHaveCount(0)
+  await expect(grid.getByRole('button',{name:'拒绝',exact:true})).toHaveCount(0)
+  await page.goto('/products/sku-aliases')
+  await expect(grid.getByText('R53-W8G-ALIAS',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('button',{name:'删除',exact:true})).toHaveCount(0)
+  await page.getByRole('button',{name:/待解析 SKU \(/}).click()
+  await expect(grid.getByText('R53-W8G-UNKNOWN',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByRole('button',{name:'解析',exact:true})).toHaveCount(0)
+  await expect(grid.getByRole('button',{name:'忽略',exact:true})).toHaveCount(0)
+  console.log('R53_W8G_READONLY_ROLE_PASS')
+})
+
+
+test('R53-W8H sync overview and KOL platform read-only route grids',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:2500,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/sync')
+  await expect(grid).toHaveCount(2)
+  await expect(grid.nth(0).getByRole('link',{name:'R53-W8H-MANUAL'})).toBeVisible({timeout:15000})
+  await expect(grid.nth(1).getByRole('link',{name:'R53-W8H-AUTO'})).toBeVisible()
+  await grid.nth(0).getByRole('link',{name:'R53-W8H-MANUAL'}).click()
+  await expect(page).toHaveURL(/sync\/runs\/\d+/)
+  console.log('R53_W8H_SYNC_OVERVIEW_PASS')
+  await page.goto('/sync/kol')
+  await expect(grid.getByText('Instagram',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByText('未配置',{exact:true}).first()).toBeVisible()
+  console.log('R53_W8H_SYNC_KOL_PASS')
+  await page.goto('/sync/warehouses')
+  await expect(page.getByTestId('warehouse-sync-button-DE')).toBeDisabled()
+  console.log('R53_W8H_DE_DISABLED_GATE_PASS')
+})
+
+
+test('R53-W8I factory assigned tasks and confirmed profit drilldown grids',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:2200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/products/factory-parameters')
+  await expect(grid.getByText('E2E-SKU-0001',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.getByText('R53-W8I-OTHER',{exact:true})).toHaveCount(0)
+  await page.getByLabel('搜索指派产品').fill('not assigned')
+  await expect(grid.getByText('E2E-SKU-0001',{exact:true})).toHaveCount(0)
+  await page.getByLabel('搜索指派产品').fill('')
+  await grid.getByRole('link',{name:'填写资料 →'}).click()
+  await expect(page).toHaveURL(/products\/factory-parameters\/\d+/)
+  console.log('R53_W8I_FACTORY_SCOPE_PASS')
+  await page.goto('/accounting?product=R53-W8I-ITEM')
+  await expect(grid).toHaveCount(3)
+  await expect(grid.nth(0).getByRole('link',{name:'US',exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.nth(1).getByRole('link',{name:'R53-W8I-ITEM',exact:true})).toBeVisible()
+  await expect(grid.nth(1).getByText('$100.00',{exact:true})).toBeVisible()
+  await expect(grid.nth(1).getByText('$90.00',{exact:true})).toBeVisible()
+  await grid.nth(1).getByRole('link',{name:'R53-W8I-ITEM',exact:true}).click()
+  await expect(page).toHaveURL(/accounting\/order-costs\?.*product=R53-W8I-ITEM/)
+  await expect(page).toHaveURL(/profit_status=confirmed/)
+  console.log('R53_W8I_FINANCE_CONFIRMED_DRILLDOWN_PASS')
 })

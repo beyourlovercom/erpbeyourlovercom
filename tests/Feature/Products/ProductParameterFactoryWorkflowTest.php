@@ -17,6 +17,12 @@ final class ProductParameterFactoryWorkflowTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+    }
+
     private function userWith(array $permissions): User
     {
         $user = User::factory()->create(['is_active' => true]);
@@ -71,6 +77,29 @@ final class ProductParameterFactoryWorkflowTest extends TestCase
         $this->post('/products/parameter-submissions/'.$p->id.'/'.$s->id.'/review',
             ['decision'=>'approved'])->assertForbidden();
         $this->assertSame('1.5000',(string)$p->fresh()->weight_kg);
+    }
+
+    public function test_factory_detail_and_inbox_keep_exact_product_and_assignee_scope(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $p=$this->product();$otherProduct=$this->product();
+        $viewer=$this->userWith(['products.view']);
+        $factory=$this->userWith(['products.parameters.submit']);
+        $other=$this->userWith(['products.parameters.submit']);
+        $root='/products/factory-parameters/';
+        $this->actingAs($viewer)->post($root.$p->id.'/draft',['measurements'=>['material'=>'Correct product']])->assertRedirect();
+        $own=ProductParameterSubmission::where('product_id',$p->id)->sole();
+        $this->post($root.$otherProduct->id.'/draft',['measurements'=>['material'=>'Wrong product']])->assertRedirect();
+        $this->assertSame('Correct product',$own->fresh()->measurements['material']);
+        $this->assertSame('Wrong product',ProductParameterSubmission::where('product_id',$otherProduct->id)->sole()->measurements['material']);
+        $this->get($root.$p->id)->assertOk()->assertInertia(fn($page)=>$page
+            ->where('draft.id',$own->id)->where('draft.measurements.material','Correct product')->has('history',0));
+        $task=$this->assign($p,$factory);
+        $this->assign($otherProduct,$other);
+        ProductParameterSubmission::create(['product_id'=>$otherProduct->id,'task_id'=>$task->id,'created_by'=>$factory->id,'status'=>'approved']);
+        $this->actingAs($factory)->get(rtrim($root,'/'))->assertOk()->assertInertia(fn($page)=>$page
+            ->where('orderRegistryPilotEnabled',true)->has('tasks',1)->where('tasks.0.product_id',$p->id)->where('tasks.0.status','必填'));
+        $this->get($root.$p->id)->assertOk()->assertInertia(fn($page)=>$page->has('history',0)->where('draft',null));
     }
 
     public function test_general_viewer_cannot_modify_another_user_draft_or_cross_product_submission(): void

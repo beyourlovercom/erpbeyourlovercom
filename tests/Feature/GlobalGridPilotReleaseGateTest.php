@@ -35,6 +35,15 @@ final class GlobalGridPilotReleaseGateTest extends TestCase
             $this->assertFalse(GlobalGridPilot::enabled(Request::create('/products/list')));
             $this->assertTrue(GlobalGridPilot::enabled(Request::create('/products/list?global_grid=1')));
             $this->assertTrue(GlobalGridPilot::enabled(Request::create('/purchase?global_grid=1')));
+
+            config(['order_field_registry.production_enabled' => true]);
+            $ownerId = 3;
+            $this->assertTrue(GlobalGridPilot::available());
+            $this->assertTrue(GlobalGridPilot::enabled(Request::create('/products/list')));
+            $this->assertTrue(GlobalGridPilot::enabled(Request::create('/purchase?global_grid=1')));
+            $this->assertFalse(GlobalGridPilot::enabled(Request::create('/purchase?global_grid=0')));
+            config(['order_field_registry.production_enabled' => false]);
+            $this->assertFalse(GlobalGridPilot::available());
         } finally {
             app()->detectEnvironment(fn (): string => $priorEnvironment);
         }

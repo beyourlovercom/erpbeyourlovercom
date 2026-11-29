@@ -143,6 +143,7 @@ final class CustomerController
             ->values()->all();
 
         return Inertia::render('Customers/Library/Index', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'customers' => $paginator->through(function (Customer $customer) use ($latestOrderDates, $lifetimeRevenueBatch, $subscriberProjections, $supportCounts, $shipmentCounts): array {
                 $data = $this->customerData($customer);
                 $data['subscription'] = $subscriberProjections[$this->normalizeEmail($customer->email)] ?? ['matched' => false, 'subscriber_email' => null, 'subscription_facts' => [], 'subscription_statuses' => []];

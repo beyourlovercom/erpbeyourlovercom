@@ -2,6 +2,9 @@
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, reactive, ref } from 'vue'
 import axios from 'axios'
+import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplates.vue'
+import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import { useAccountGridPreferences, type GridColumnDefinition, type GridPreferenceValue } from '../../../Composables/useAccountGridPreferences'
 
@@ -36,6 +39,11 @@ type Customer = {
     created_at: string | null
     subscription: { matched: boolean; subscription_facts: { provider: string | null; source_site: string | null; status: string | null }[]; subscription_statuses: string[] }
     shipment_count: number
+    language_code?:string|null
+    source_type?:string|null
+    updated_at?:string|null
+    notes?:string|null
+    pending_support_tickets?:number
 }
 
 type ColumnKey = 'email' | 'phone' | 'registered_at' | 'country_region' | 'city' | 'province_state' | 'postal_code' | 'source' | 'orders_count' | 'shipment_count' | 'total_spend' | 'aov' | 'latest_order' | 'owner' | 'status' | 'subscription'
@@ -84,6 +92,7 @@ const props = defineProps<{
     canImport: boolean
     canExport: boolean
     workspace: 'library' | 'groups'
+    orderRegistryPilotEnabled?:boolean
     gridPreferenceNamespace: string
     gridPreference: GridPreferenceValue<ColumnKey> | null
     manualGroups?: { id: number; name: string; description: string | null; member_count: number }[]
@@ -301,6 +310,7 @@ const {
     definitions: defaultColumns,
     serverValue: props.gridPreference,
     legacyCacheKeys: ['customer_groups_grid_columns_v1', 'customer_list_grid_columns_v1'],
+    enabled: !props.orderRegistryPilotEnabled,
 })
 
 const dateOnly = (value: string | null) => value ? value.slice(0, 10) : '—'
@@ -314,6 +324,35 @@ const subscriptionSummary = (customer: Customer): string => {
         return `${source}: ${fact.status ?? 'unknown'}`
     }).join(' | ')
 }
+const sharedNamespace=computed(()=>props.workspace==='groups'?'grid.customers.groups.v2':'grid.customers.library.v2')
+const col=(colId:string,headerName:string,width:number,read:(r:Customer)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as Customer):null,...extra})
+const sharedColumns=[
+ col('identity','客户编号 / 姓名',220,r=>r.name+' / '+r.customer_number,{lockVisible:true}),
+ col('email','Email',210,r=>r.email),col('phone','电话',150,r=>r.phone),
+ col('registered_at','注册日期',145,r=>dateOnly(r.created_at)),
+ col('country_region','国家 / 地区',145,customerCountry),
+ col('city','城市',140,r=>r.primary_address?.city),
+ col('province_state','州 / 省',140,r=>r.primary_address?.province_state),
+ col('postal_code','邮编',120,r=>r.primary_address?.postal_code),
+ col('source','来源',140,r=>r.source_label),col('orders_count','订单数',100,r=>r.orders_count),
+ col('shipment_count','Shipment count',135,r=>r.shipment_count,{initialHide:true}),
+ col('total_spend','累计销售额',220,r=>r.lifetime_revenue.map(v=>money(v.revenue,v.currency)).join(' / '),{sortable:false}),
+ col('aov','AOV',220,r=>r.lifetime_revenue.map(v=>money(v.average_order_value,v.currency)).join(' / '),{sortable:false}),
+ col('latest_order','最近下单',140,r=>r.latest_order_date),col('owner','负责人',135,r=>r.owner?.name),
+ col('status','状态',110,r=>r.archived_at?'已归档':'在用'),
+ col('subscription','订阅',260,subscriptionSummary,{initialHide:true}),
+ col('language_code','语言代码',120,r=>r.language_code,{initialHide:true}),
+ col('source_type','来源代码',135,r=>r.source_type,{initialHide:true}),
+ col('notes','客户备注',250,r=>r.notes,{initialHide:true}),
+ col('pending_support_tickets','待处理工单',140,r=>r.pending_support_tickets,{initialHide:true}),
+ col('updated_at','更新时间',190,r=>r.updated_at,{initialHide:true}),
+ col('archived_at','归档时间',190,r=>r.archived_at,{initialHide:true}),
+ col('actions','操作',255,()=>null,{sortable:false,filter:false,lockVisible:true}),
+]
+const customerFor=(row:TemplateRow)=>props.customers.data.find(c=>c.id===row.id)
+const restoreRow=(row:TemplateRow)=>{const c=customerFor(row);if(props.canOperate&&c?.archived_at)restore(c)}
+const removeRow=(row:TemplateRow)=>{const c=customerFor(row);if(props.canOperate&&selectedManualGroup.value&&c)removeMember(c)}
+const changePage=(page:number)=>router.get(workspaceBasePath.value,{...props.filters,page},{preserveState:true,preserveScroll:true,replace:true})
 </script>
 <template>
     <Head :title="`${workspaceTitle} · BYL ERP`" />
@@ -478,7 +517,12 @@ const subscriptionSummary = (customer: Customer): string => {
                 </div>
                 <p v-if="isGroupsWorkspace && selectedManualGroup && customers.data.length === 0" class="manual-group-empty-state">这个手动分组还没有客户。</p>
 
-                <div class="customer-grid-shell">
+                <GlobalGridTemplates v-if="orderRegistryPilotEnabled" :key="sharedNamespace" :namespace="sharedNamespace" :legacy-preference-namespaces="[gridPreferenceNamespace]" :title="workspaceTitle" :columns="sharedColumns" :rows="customers.data" :required-column-ids="['identity','actions']" :page="customers" server-page-size-locked :show-search="false" row-identity-key="id" cell-text-selection @page-change="changePage">
+                    <template #cell-identity="{row}"><Link :href="'/customers/library/'+row.id" class="customer-name-link">{{row.name}}</Link><span class="customer-number">{{row.customer_number}}</span></template>
+                    <template #cell-status="{row}"><span :class="row.archived_at?'archived-badge':'active-badge'">{{row.archived_at?'已归档':'在用'}}</span></template>
+                    <template #cell-actions="{row}"><Link :href="'/customers/library/'+row.id" class="erp-btn erp-btn-secondary table-action-btn">查看</Link><button v-if="canOperate && selectedManualGroup" class="erp-btn erp-btn-secondary table-action-btn" type="button" @click="removeRow(row)">移出分组</button><button v-if="canOperate && row.archived_at" class="erp-btn erp-btn-secondary table-action-btn" type="button" @click="restoreRow(row)">恢复</button></template>
+                </GlobalGridTemplates>
+                <div v-else class="customer-grid-shell">
                     <div class="customer-grid-settings-anchor">
                         <button
                             class="column-settings-trigger"
@@ -578,7 +622,7 @@ const subscriptionSummary = (customer: Customer): string => {
                     </div>
                 </div>
 
-                <div v-if="customers.last_page > 1" class="pagination-row">
+                <div v-if="!orderRegistryPilotEnabled && customers.last_page > 1" class="pagination-row">
                     <template v-for="link in customers.links" :key="link.label">
                         <Link
                             v-if="link.url"

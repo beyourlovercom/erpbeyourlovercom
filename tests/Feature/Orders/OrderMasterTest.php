@@ -20,6 +20,31 @@ final class OrderMasterTest extends TestCase
         $this->withoutVite();
     }
 
+    public function test_production_registry_requires_explicit_release_flag_and_preserves_field_permissions(): void
+    {
+        $actor = $this->userWith(['orders.view']);
+        $order = $this->makeOrder($actor, 'release-gate');
+        $order->address()->create(['recipient_name'=>'Synthetic Release', 'phone'=>'010-123456', 'email'=>'synthetic@example.invalid']);
+        $prior = app()->environment();
+        try {
+            app()->detectEnvironment(fn (): string => 'production');
+            config(['order_field_registry.pilot' => true, 'order_field_registry.production_enabled' => false]);
+            $this->assertFalse(\App\Modules\Orders\Application\OrderFieldRegistry::enabled());
+            $this->actingAs($actor)->get('/orders?order_fields=of__order_addresses__phone')->assertOk()->assertInertia(fn ($page) => $page->where('orderFields', null));
+            config(['order_field_registry.production_enabled' => true]);
+            $this->assertTrue(\App\Modules\Orders\Application\OrderFieldRegistry::enabled());
+            $this->get('/orders?order_fields=of__order_addresses__phone,of__order_addresses__email,of__order_financials__amount_paid')->assertOk()->assertInertia(fn ($page) => $page
+                ->has('orderFields.catalog',32)
+                ->where('orderFields.selected',['of__order_addresses__phone'])
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__phone','010-123456')
+                ->missing('orderFields.values.'.$order->id.'.of__order_addresses__email')
+                ->missing('orderFields.values.'.$order->id.'.of__order_financials__amount_paid'));
+            $this->assertFalse(\App\Modules\Orders\Application\OrderOmsAvailability::grid($actor));
+        } finally {
+            app()->detectEnvironment(fn (): string => $prior);
+        }
+    }
+
     public function test_master_exception_view_and_recovery_share_current_operational_state(): void
     {
         $actor = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);
@@ -86,6 +111,71 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page) => $page->where('orders.total', 0));
     }
 
+    public function test_master_derived_kol_rows_follow_root_authority_for_list_counts_and_registry(): void
+    {
+        config(['order_field_registry.pilot' => true]);
+        $specialist = $this->userWith(['orders.view', 'kol.view']);
+        $other = $this->userWith(['orders.view', 'kol.view']);
+        $manager = $this->userWith(['orders.view', 'kol.view', 'kol.views.manage']);
+        $ownRoot = $this->makeOrder($specialist, 'scope-own-root', 'kol_fulfillment');
+        $otherRoot = $this->makeOrder($other, 'scope-other-root', 'kol_fulfillment');
+        $customer = $this->makeOrder($specialist, 'scope-customer');
+        $ownChild = $this->makeOrder($other, 'scope-own-child', 'fulfillment_derived');
+        $ownChild->forceFill(['fulfillment_parent_id'=>$ownRoot->id])->save();
+        $otherChild = $this->makeOrder($specialist, 'scope-other-child', 'fulfillment_derived');
+        $otherChild->forceFill(['fulfillment_parent_id'=>$otherRoot->id])->save();
+        $customerChild = $this->makeOrder($specialist, 'scope-customer-child', 'fulfillment_derived');
+        $customerChild->forceFill(['fulfillment_parent_id'=>$customer->id])->save();
+        $this->actingAs($specialist)->get('/orders?order_fields=of__orders__erp_order_id')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('counts.all',2)->where('orders.total',2)
+                ->where('orderFields.values.'. $ownChild->id.'.of__orders__erp_order_id',$ownChild->erp_order_id)
+                ->missing('orderFields.values.'.$otherChild->id)->missing('orderFields.values.'.$customerChild->id));
+        $this->get('/orders?search=dbid:'.$otherChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',0));
+        $this->get('/orders?search=dbid:'.$ownChild->id)->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',1));
+        $this->get('/orders/'.$otherChild->id)->assertForbidden();
+        $this->get('/orders/'.$ownChild->id)->assertRedirect('/kol/orders/'.$ownChild->id);
+        $this->actingAs($manager)->get('/orders')->assertOk()->assertInertia(fn ($page)=>$page->where('orders.total',4));
+    }
+
+    public function test_order_field_registry_workflow_matches_canonical_list_projection_for_parent_child_and_archived(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view','system.permissions.manage']);
+        $root=$this->makeOrder($actor,'workflow-root');
+        $root->forceFill(['workflow_status'=>'missing_info'])->save();
+        $child=$this->makeOrder($actor,'workflow-child','fulfillment_derived');
+        $child->forceFill(['fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'original','workflow_status'=>null])->save();
+        $archivedRoot=$this->makeOrder($actor,'workflow-archived-root');
+        $archivedRoot->forceFill(['operational_archived_at'=>now()])->save();
+        $archivedChild=$this->makeOrder($actor,'workflow-archived-child','fulfillment_derived');
+        $archivedChild->forceFill(['fulfillment_parent_id'=>$archivedRoot->id,'fulfillment_role'=>'original'])->save();
+        $fields=['zh'];
+        $ids=array_map(fn($field)=>'of__derived__workflow_'.$field,$fields);
+        $response=$this->actingAs($actor)->get('/orders?order_fields='.implode(',',$ids))->assertOk();
+        $response->assertInertia(fn($page)=>$page->where('orders.total',4)->has('orderFields.selected',1));
+        $page=$response->viewData('page')['props'];
+        foreach($page['orders']['data'] as $row) {
+            foreach($fields as $field) {
+                $this->assertSame($row['workflow_status_projection'][$field],$page['orderFields']['values'][$row['id']]['of__derived__workflow_'.$field]);
+            }
+        }
+        $this->assertSame('已归档',$page['orderFields']['values'][$archivedChild->id]['of__derived__workflow_zh']);
+        $this->assertSame('信息缺失',$page['orderFields']['values'][$child->id]['of__derived__workflow_zh']);
+    }
+
+    public function test_master_twenty_row_query_budget_with_business_fields(): void
+    {
+        config(['order_field_registry.pilot'=>true,'observability.expose_diagnostics'=>true]);
+        $actor=$this->userWith(['orders.view','orders.edit','logistics.view','logistics.operate']);
+        for($i=0;$i<20;$i++) $this->makeOrder($actor,'perf-'.$i);
+        $response=$this->actingAs($actor)->get('/orders?per_page=20&order_fields=of__derived__workflow_zh,of__orders__order_note')->assertOk();
+        $response->assertInertia(fn($page)=>$page->where('orders.total',20)->has('orderFields.selected',2));
+        $count=(int)$response->headers->get('X-ERP-Query-Count');
+        $this->assertGreaterThan(0,$count);
+        $this->assertLessThanOrEqual(100,$count,'Master query budget: '.$count);
+        fwrite(STDERR,'MASTER_QUERY_COUNT='.$count.PHP_EOL);
+    }
+
     public function test_master_server_search_reaches_older_pages_and_validates_all_filters(): void
     {
         $reader = $this->userWith(['orders.view']);
@@ -104,6 +194,56 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page) => $page->where('orders.total', 1));
         $this->actingAs($reader)->getJson('/orders?sort=orders.id')->assertUnprocessable();
         $this->actingAs($reader)->getJson('/orders?per_page=1000')->assertUnprocessable();
+    }
+
+    public function test_master_registry_query_columns_are_global_and_fail_closed(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $reader=$this->userWith(['orders.view']);
+        $target=$this->makeOrder($reader,'registry-first');
+        $target->forceFill(['currency'=>'EUR','erp_order_id'=>'000-REGISTRY-ONLY'])->save();
+        for($i=0;$i<55;$i++) $this->makeOrder($reader,'registry-other-'.$i);
+        $this->actingAs($reader)->get('/orders?per_page=20&sort=of__orders__erp_order_id&direction=asc')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orders.total',56)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',13));
+        $this->get('/orders?grid_of__orders__currency=EUR&per_page=20')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orders.total',1)->where('counts.all',1)->where('orders.data.0.id',$target->id)->where('filters.grid_of__orders__currency','EUR'));
+        $this->getJson('/orders?sort=of__products__name')->assertUnprocessable();
+        $this->getJson('/orders?grid_of__products__name=private')->assertUnprocessable();
+        config(['order_field_registry.pilot'=>false]);
+        $this->getJson('/orders?grid_of__orders__currency=EUR')->assertUnprocessable();
+        $this->getJson('/orders?sort=of__orders__currency')->assertUnprocessable();
+    }
+
+    public function test_master_registry_relation_queries_keep_row_scope_and_finance_permissions(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $reader=$this->userWith(['orders.view']);
+        $finance=$this->userWith(['orders.view','analysis.view']);
+        $target=$this->makeOrder($reader,'relation-older');
+        $target->address()->create(['recipient_name'=>'Synthetic','country'=>'US','city'=>'AAA-CITY']);
+        $target->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS','tracking_number'=>'TARGET-TRACK']);
+        $target->financials()->create(['currency'=>'USD','payment_method'=>'test-pay','reconciliation_status'=>'unreconciled']);
+        $derived=$this->makeOrder($reader,'relation-derived','fulfillment_derived');
+        $derived->forceFill(['fulfillment_parent_id'=>$target->id])->save();
+        $derived->financials()->create(['currency'=>'USD','payment_method'=>'test-pay']);
+        for($i=0;$i<51;$i++){
+            $o=$this->makeOrder($reader,'relation-other-'.$i);
+            $o->address()->create(['recipient_name'=>'Other','country'=>'DE','city'=>'ZZZ-CITY']);
+        }
+        $this->actingAs($reader)->get('/orders?per_page=20&grid_of__order_addresses__city=AAA-CITY')->assertOk()
+            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->where('counts.all',1));
+        $this->get('/orders?sort=of__order_addresses__city&direction=desc&per_page=20')->assertOk()
+            ->assertInertia(fn($page)=>$page->where('orders.total',53)->where('orders.data.0.id',$o->id));
+        $this->get('/orders?grid_of__shipments__tracking_number=TARGET-TRACK')->assertOk()
+            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id));
+        $target->address()->update(['city'=>'literal%_!city']);
+        $o->address()->update(['city'=>'literalXX!city']);
+        $this->get('/orders?'.http_build_query(['grid_of__order_addresses__city'=>'%_!']))->assertOk()
+            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id));
+        $this->getJson('/orders?grid_of__order_financials__payment_method=test-pay')->assertUnprocessable();
+        $this->getJson('/orders?sort=of__order_financials__payment_method')->assertUnprocessable();
+        $this->actingAs($finance)->get('/orders?grid_of__order_financials__payment_method=test-pay')->assertOk()
+            ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',15));
     }
 
     public function test_master_projects_optional_full_material_name_by_order_sku(): void
@@ -145,6 +285,218 @@ final class OrderMasterTest extends TestCase
         $this->actingAs($creator)->get('/orders')->assertOk()->assertInertia(
             fn ($page) => $page->where('canImportOmsOrders', true)->where('canConfirmOmsOrders', true)
         );
+    }
+
+    public function test_order_field_registry_projects_only_selected_authorized_fields_for_current_rows(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $viewer = $this->userWith(['orders.view']);
+        $finance = $this->userWith(['orders.view','analysis.view']);
+        $order = $this->makeOrder($viewer,'registry-test');
+        $order->address()->create(['recipient_name'=>'Synthetic Recipient','phone'=>'010-123456','country'=>'US','city'=>'Test City','postal_code'=>'00000']);
+        $one = $order->items()->create(['sku'=>'A','product_summary'=>'A','quantity'=>1,'unit_price'=>'2.00','line_revenue'=>'2.00']);
+        $two = $order->items()->create(['sku'=>'B','product_summary'=>'B','quantity'=>3,'unit_price'=>'4.00','line_revenue'=>'12.00']);
+        $order->financials()->create(['currency'=>'USD','amount_paid'=>'14.00']);
+        $other = $this->makeOrder($viewer,'registry-other');
+        $fields = 'of__order_addresses__phone,of__order_items__quantity,of__order_financials__amount_paid,of__users__password';
+        $this->actingAs($viewer)->get('/orders?search='.$order->erp_order_id.'&order_fields='.$fields)->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('orders.total',1)
+                ->where('orderFields.catalog',fn ($catalog)=>collect($catalog)->pluck('id')->contains('of__order_addresses__phone')
+                    && !collect($catalog)->pluck('id')->contains('of__order_financials__amount_paid'))
+                ->where('orderFields.selected',['of__order_addresses__phone','of__order_items__quantity'])
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__phone','010-123456')
+                ->where('orderFields.values.'.$order->id.'.of__order_items__quantity',[['record_id'=>$one->id,'value'=>1],['record_id'=>$two->id,'value'=>3]])
+                ->missing('orderFields.values.'.$order->id.'.of__order_financials__amount_paid')
+                ->missing('orderFields.values.'.$order->id.'.of__order_addresses__city')
+                ->missing('orderFields.values.'.$order->id.'.of__users__password')
+                ->missing('orderFields.values.'.$other->id));
+        $this->actingAs($finance)->get('/orders?search='.$order->erp_order_id.'&order_fields=of__order_financials__amount_paid')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields.values.'.$order->id.'.of__order_financials__amount_paid','14.00'));
+        $this->actingAs($viewer)->get('/orders?search='.$order->erp_order_id.'&order_fields=')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields.selected',[])->where('orderFields.values',[]));
+        config()->set('order_field_registry.pilot', false);
+        $this->get('/orders?order_fields=of__order_addresses__phone')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields',null));
+    }
+
+    public function test_order_field_registry_uses_account_preferences_and_preserves_kol_scope(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $actor = $this->userWith(['orders.view','kol.view']);
+        $other = $this->userWith(['orders.view','kol.view']);
+        $owned = $this->makeOrder($actor,'registry-owned','kol_fulfillment');
+        $hidden = $this->makeOrder($other,'registry-hidden','kol_fulfillment');
+        $owned->forceFill(['order_note'=>'Owned note'])->save();
+        $hidden->forceFill(['order_note'=>'Hidden note'])->save();
+        \App\Modules\Shell\Infrastructure\Models\UserUiPreference::create([
+            'user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1',
+            'value'=>['columns'=>[['colId'=>'of__orders__order_note','hide'=>false]]],
+        ]);
+        $this->actingAs($actor)->get('/orders')->assertOk()->assertInertia(fn ($page) => $page
+            ->where('orderFields.selected',['of__orders__order_note'])
+            ->where('orderFields.values.'.$owned->id.'.of__orders__order_note','Owned note')
+            ->missing('orderFields.values.'.$hidden->id));
+        $this->actingAs($other)->get('/orders')->assertOk()->assertInertia(fn ($page) => $page
+            ->where('orderFields.selected',[])->where('orderFields.values',[]));
+    }
+
+    public function test_order_field_registry_customer_and_tracking_and_trash_keep_row_scope(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view','customers.view','system.permissions.manage']);
+        $order=$this->makeOrder($actor,'registry-transit');
+        $order->forceFill(['order_note'=>'Transit note','order_status'=>'shipped'])->save();
+        $order->shipment()->create(['shipment_status'=>'shipped','tracking_number'=>'REGISTRY-TRACK','shipped_at'=>now()]);
+        $trash=$this->makeOrder($actor,'registry-trash');
+        $trash->forceFill(['order_note'=>'Trash note'])->save();
+        $trash->delete();
+        $this->actingAs($actor)->get('/customers/orders?search='.$order->erp_order_id.'&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$order->id.'.of__orders__order_note','Transit note')->missing('orderFields.values.'.$trash->id));
+        $this->get('/logistics/in-transit?global_grid=1&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$order->id.'.of__orders__order_note','Transit note')->missing('orderFields.values.'.$trash->id));
+        $this->get('/orders/trash?order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$trash->id.'.of__orders__order_note','Trash note')->missing('orderFields.values.'.$order->id));
+    }
+
+    public function test_order_field_registry_business_date_keeps_root_source_and_null_semantics(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view']);
+        $root=$this->makeOrder($actor,'date-root');
+        $child=$this->makeOrder($actor,'date-child','fulfillment_derived');
+        $child->forceFill(['fulfillment_parent_id'=>$root->id,'order_date'=>'2026-11-28'])->save();
+        $kol=$this->makeOrder($actor,'date-kol','kol_fulfillment');
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__derived__domestic_business_date']);
+        $request->setUserResolver(fn()=>$actor);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $rows=$registry->forPage($request,collect([$root,$child,$kol]),'grid.orders.master.v1')['values'];
+        $this->assertNull($rows[$root->id]['of__derived__domestic_business_date']);
+        $this->assertSame('11-16',$rows[$child->id]['of__derived__domestic_business_date']);
+        $this->assertSame('11-16',$rows[$kol->id]['of__derived__domestic_business_date']);
+    }
+
+    public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view','sync.view']);
+        $order=$this->makeOrder($actor,'registry-expanded');
+        $other=$this->makeOrder($actor,'registry-other-evidence');
+        $product=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W4','name'=>'Synthetic product','material_full_name'=>'R53-W4 库存名','weight_kg'=>'0.25']);
+        $item=$order->items()->create(['product_id'=>$product->id,'sku'=>'R53-W4','product_summary'=>'Original snapshot','quantity'=>2,'unit_price'=>'2.00','line_revenue'=>'4.00']);
+        $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note A']);
+        $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note B']);
+        $order->costEntries()->create(['cost_type'=>'product','amount'=>'2.00','currency'=>'USD','status'=>'confirmed']);
+        $order->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS','tracking_number'=>'SYNTHETIC-TRACK']);
+        $other->shipment()->create(['shipment_status'=>'pending']);
+        $db=\Illuminate\Support\Facades\DB::class;
+        $order->fulfillmentAllocation()->create([
+            'status'=>'draft','decision_source'=>'manual','plan_snapshot'=>['plan_key'=>'synthetic-plan','segments'=>[
+                ['source_code'=>'FACTORY','items'=>[['order_item_id'=>$item->id,'sku'=>'R53-W4','quantity'=>2]]],
+                ['source_code'=>'US-NY','items'=>[['order_item_id'=>$item->id,'sku'=>'R53-W4','quantity'=>1]]],
+            ],'cost'=>['amount'=>0,'currency'=>'USD'],'raw_token'=>'DO-NOT-PROJECT'],
+            'manual_assignments'=>[['order_item_id'=>$item->id,'carrier'=>'USPS'],['order_item_id'=>$item->id,'carrier'=>null]],
+        ]);
+        $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $request=\Illuminate\Http\Request::create('/orders','GET');
+        $request->setUserResolver(fn ()=>$actor);
+        $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertCount(56,$meta['catalog']);
+        $ids=array_column($meta['catalog'],'id');
+        foreach (['of__product_provider_snapshots__provider_sku','of__product_parameter_submissions__id','of__product_cost_sources__unit_cost','of__customer_groups__name','of__product_media__id','of__audit_records__action','of__sync_outbox__operation','of__shipout_oms_readbacks__provider_order_id','of__oms_order_import_batches__id','of__orders__id','of__orders__workflow_revision','of__derived__workflow_color','of__structured__plan_snapshot_plan_key','of__order_note_entries__body','of__derived__latest_order_note'] as $removed) {
+            $this->assertNotContains($removed,$ids);
+        }
+        $layout=['version'=>1,'compactColumns'=>array_map(fn($id)=>[$id,0,180,null],$ids),'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
+        $prefUrl='/ui/preferences/grid.orders.master.v1';
+        $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertOk();
+        $layoutReadback=$this->actingAs($actor)->getJson($prefUrl)->assertOk()->json('value');
+        $expected=$layout;ksort($expected);ksort($layoutReadback);$this->assertSame($expected,$layoutReadback);
+
+        $this->assertSame(count($ids),count(array_unique($ids)));
+        $bits=str_repeat('f', (int)ceil(count($ids)/4));
+        $compact='b1.'.$meta['catalogRevision'].'.'.$bits;
+        $this->assertLessThan(400,strlen($compact));
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
+        $request->setUserResolver(fn ()=>$actor);
+        $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertCount(56,$result['selected']);
+        $row=$result['values'][$order->id];
+        $this->assertCount(56,$row);
+        $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
+        $this->assertSame('Note B',$row['of__orders__order_note']);
+        $this->assertArrayNotHasKey($other->id,$result['values']);
+        $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);
+        $this->assertStringNotContainsString('PRIVATE-TEST-ONLY',json_encode($row));
+
+        $summary=app(\App\Modules\Finance\Application\OrderAnalysisService::class)->summary($order);
+        $this->assertSame($summary['net_revenue'],$row['of__derived__finance_net_revenue']);
+        $this->assertStringNotContainsString('DO-NOT-PROJECT',json_encode($row));
+        \App\Modules\Shell\Infrastructure\Models\UserUiPreference::updateOrCreate(['user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1'],[
+            'user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1','value'=>['compactColumns'=>[['of__orders__order_note',0,180,null],['of__orders__order_status',1,180,null]]],
+        ]);
+        $saved=\Illuminate\Http\Request::create('/orders','GET');
+        $saved->setUserResolver(fn ()=>$actor);
+        $this->assertSame(['of__orders__order_note'],$registry->forPage($saved,collect([$order]),'grid.orders.master.v1')['selected']);
+        $removedId='of__product_provider_snapshots__provider_sku';
+        $stale=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$removedId.',of__orders__order_note']);
+        $stale->setUserResolver(fn()=>$actor);
+        $projection=$registry->forPage($stale,collect([$order]),'grid.orders.master.v1');
+        $this->assertSame(['of__orders__order_note'],$projection['selected']);
+        $this->assertArrayNotHasKey($removedId,$projection['values'][$order->id]);
+
+        $this->assertArrayNotHasKey('of__shipout_dispatch_attempts__payload_hash',$row);
+        $this->assertArrayNotHasKey('of__shipment_carrier_billing__raw_evidence',$row);
+        $reader=$this->userWith(['orders.view']);
+        $request->setUserResolver(fn ()=>$reader);
+        $denied=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertSame([],$denied['selected']);
+        $this->assertSame([],$denied['values']);
+        $this->assertNotContains('of__derived__finance_net_revenue',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__shipout_oms_readbacks__provider_order_id',array_column($denied['catalog'],'id'));
+    }
+
+    public function test_order_field_registry_expanded_native_surfaces_keep_queue_boundaries(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view','system.permissions.manage']);
+        $archived=$this->makeOrder($actor,'registry-archived');
+        $archived->forceFill(['operational_archived_at'=>now(),'order_note'=>'Archive only'])->save();
+        $cancelled=$this->makeOrder($actor,'registry-cancelled');
+        $cancelled->forceFill(['order_status'=>'cancelled','order_note'=>'Cancelled only'])->save();
+        $completed=$this->makeOrder($actor,'registry-completed');
+        $completed->forceFill(['order_status'=>'completed','order_note'=>'Completed only'])->save();
+        $completed->shipment()->create(['shipment_status'=>'completed','shipped_at'=>now()]);
+        $this->actingAs($actor);
+        foreach ([
+            ['/orders/archive',$archived,'Archive only'],
+            ['/logistics/cancelled',$cancelled,'Cancelled only'],
+            ['/logistics/completed',$completed,'Completed only'],
+        ] as [$path,$expected,$note]) {
+            $this->get($path.'?order_fields=of__orders__order_note')->assertOk()
+                ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$expected->id.'.of__orders__order_note',$note)
+                    ->where('orderFields.values',fn ($values)=>count($values)===1));
+        }
+    }
+
+    public function test_order_field_registry_kol_grid_keeps_owner_boundary_and_legacy_fallback(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','kol.view']);
+        $other=$this->userWith(['orders.view','kol.view']);
+        $owned=$this->makeOrder($actor,'registry-kol','kol_fulfillment');
+        $hidden=$this->makeOrder($other,'registry-kol-hidden','kol_fulfillment');
+        $owned->forceFill(['order_note'=>'Own KOL note'])->save();
+        $hidden->forceFill(['order_note'=>'Other KOL note'])->save();
+        $this->actingAs($actor)->get('/kol/orders?order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('customerGlobalGridEnabled',true)->where('orders.total',1)
+                ->where('orderFields.values.'.$owned->id.'.of__orders__order_note','Own KOL note')
+                ->missing('orderFields.values.'.$hidden->id));
+        $this->get('/kol/orders?legacy_grid=1&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('customerGlobalGridEnabled',false)->where('orderFields',null));
+        $this->get('/kol/logistics?order_fields=of__order_addresses__recipient_name')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.selected',[])->where('orderFields.values',[])
+                ->where('orderFields.catalog',fn ($catalog)=>!collect($catalog)->pluck('id')->contains('of__order_addresses__recipient_name')));
     }
 
     private function userWith(array $keys): User

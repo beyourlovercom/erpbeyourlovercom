@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
+import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
 type Counts = { provider:number; matched:number; unmatched:number; blocked:number }
@@ -48,7 +51,7 @@ type Details = {
   rows:InventoryRow[]; pagination:{page:number; per_page:number; total:number}
   runs:ManualRun[]; latest_run?:ManualRun|null
 }
-const props = defineProps<{ warehouses:Warehouse[]; can_map_sku?:boolean }>()
+const props = defineProps<{ warehouses:Warehouse[]; can_map_sku?:boolean; orderRegistryPilotEnabled?:boolean }>()
 const resultById = reactive<Record<number,SyncResult>>({})
 const errors = reactive<Record<number,string>>({})
 const busy = reactive<Record<number,boolean>>({})
@@ -272,6 +275,30 @@ onMounted(()=>{
   }
 })
 onUnmounted(()=>{++detailRequestSerial;for(const id of timers.keys())stopPolling(id)})
+const stockCol=(colId:string,headerName:string,width:number,read:(r:InventoryRow)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as InventoryRow):null,...extra})
+const stockColumns=[
+ stockCol('provider_sku','OMS SKU',190,r=>r.provider_sku),stockCol('erp_sku','ERP SKU',175,r=>r.erp_sku),
+ stockCol('oms_total','OMS 总库存',125,r=>r.oms_total),stockCol('oms_available','可用',100,r=>r.oms_available),
+ stockCol('oms_locked','锁定',100,r=>r.oms_locked),stockCol('oms_in_transit','在途',100,r=>r.oms_in_transit),
+ stockCol('erp_before','ERP 原库存',120,r=>r.erp_before),stockCol('erp_after','读回库存',120,r=>r.erp_after),
+ stockCol('delta','库存变化',110,r=>r.delta),stockCol('sync_outcome','逐 SKU 执行结果',175,r=>resultLabel(r.sync_outcome)),
+ stockCol('resolution_status','匹配状态',180,r=>resolutionLabel(r.resolution_status)),
+ stockCol('reason','错误 / 差异原因',300,r=>reasonLabel(r.sync_error_code||r.mismatch_reason)),
+ stockCol('write_verified','写入核验',110,r=>r.write_verified,{initialHide:true}),
+ stockCol('actions','异常处理',235,()=>null,{sortable:false,filter:false,lockVisible:true}),
+]
+const historyCol=(colId:string,headerName:string,width:number,read:(r:ManualRun)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as ManualRun):null,...extra})
+const historyColumns=[
+ historyCol('id','运行编号',115,r=>'#'+r.id),historyCol('created_at','执行时间',175,r=>dateLabel(r.created_at)),
+ historyCol('status','结果',155,r=>labels[r.status]||r.status),historyCol('mode','模式',145,r=>r.mode==='read_only'?'只读':'验证后写入'),
+ historyCol('successful_sku_count','已完成 SKU',130,r=>r.successful_sku_count??0),historyCol('failed_sku_count','待处理 SKU',130,r=>r.failed_sku_count??r.unmatched_sku_count),
+ historyCol('resume_from_run_id','重试来源',125,r=>r.resume_from_run_id?'#'+r.resume_from_run_id:null),historyCol('error_code','失败原因',270,r=>r.error_code?errorLabel(r.error_code):null),
+ historyCol('snapshot_id','快照ID',110,r=>r.snapshot_id,{initialHide:true}),historyCol('finished_at','完成时间',180,r=>r.finished_at,{initialHide:true}),
+ historyCol('provider_sku_count','OMS SKU数',125,r=>r.provider_sku_count,{initialHide:true}),historyCol('mapped_sku_count','匹配数',110,r=>r.mapped_sku_count,{initialHide:true}),
+ historyCol('unmatched_sku_count','未匹配数',115,r=>r.unmatched_sku_count,{initialHide:true}),historyCol('blocked_sku_count','阻断数',110,r=>r.blocked_sku_count,{initialHide:true}),
+ historyCol('updated_sku_count','更新数',105,r=>r.updated_sku_count,{initialHide:true}),historyCol('unchanged_sku_count','无变化数',110,r=>r.unchanged_sku_count,{initialHide:true}),
+ historyCol('missing_sku_count','无台账数',115,r=>r.missing_sku_count,{initialHide:true}),
+]
 </script>
 
 <template>
@@ -379,7 +406,10 @@ onUnmounted(()=>{++detailRequestSerial;for(const id of timers.keys())stopPolling
                       <button class="mvp-button" type="submit">搜索</button>
                     </form>
                   </div>
-                  <div class="de-table-scroll">
+                  <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.warehouses.de.stock.v2" title="SKU 匹配明细" :columns="stockColumns" :rows="details.rows" :required-column-ids="['actions']" :page="{current_page:details.pagination.page,last_page:Math.max(1,Math.ceil(details.pagination.total/details.pagination.per_page)),per_page:details.pagination.per_page,total:details.pagination.total}" server-page-size-locked :show-search="false" row-identity-key="provider_sku" cell-text-selection @page-change="!detailLoading && loadDetails(warehouse,$event)">
+                    <template #cell-actions="{row}"><a v-if="row.resolution_status==='unmatched' && props.can_map_sku" :href="mappingUrl(String(row.provider_sku))" class="de-alias-link">核实并关联现有 ERP SKU</a><span v-else-if="row.resolution_status==='unmatched'">需要产品管理权限</span><span v-else>—</span></template>
+                  </GlobalGridTemplates>
+                  <div v-else class="de-table-scroll">
                     <table class="de-table" aria-label="SKU 匹配明细">
                       <thead><tr>
                         <th>OMS SKU</th><th>ERP SKU</th><th>OMS 总库存</th><th>可用</th><th>锁定</th><th>在途</th>
@@ -407,7 +437,7 @@ onUnmounted(()=>{++detailRequestSerial;for(const id of timers.keys())stopPolling
                       </tbody>
                     </table>
                   </div>
-                  <div class="de-pagination">
+                  <div v-if="!orderRegistryPilotEnabled" class="de-pagination">
                     <span>共 {{details.pagination.total}} 条 · 第 {{details.pagination.page}} 页</span>
                     <button type="button" class="mvp-button" data-testid="de-page-prev"
                       :disabled="detailLoading||detailPage<=1" @click="loadDetails(warehouse,detailPage-1)">上一页</button>
@@ -416,7 +446,8 @@ onUnmounted(()=>{++detailRequestSerial;for(const id of timers.keys())stopPolling
                       @click="loadDetails(warehouse,detailPage+1)">下一页</button>
                   </div>
                   <h4 class="de-history-title">执行 / 重试记录（最近 12 次）</h4>
-                  <div class="de-table-scroll">
+                  <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.warehouses.de.history.v2" title="执行 / 重试记录（最近12次）" :columns="historyColumns" :rows="details.runs" :required-column-ids="[]" :default-pinned-right="0" :show-search="false" row-identity-key="id" cell-text-selection/>
+                  <div v-else class="de-table-scroll">
                     <table class="de-table" aria-label="同步重试记录">
                       <thead><tr>
                         <th>运行编号</th><th>执行时间</th><th>结果</th><th>模式</th><th>已完成 SKU</th><th>待处理 SKU</th><th>重试来源</th><th>失败原因</th>

@@ -25,6 +25,7 @@ final class CompanyController
         $companies = $this->companies->list($filters);
 
         return Inertia::render('Customers/Companies/Index', [
+            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'companies' => $companies->map(fn (Company $company): array => $this->companyData($company))->values()->all(),
             'filters' => $filters,
             'owners' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),

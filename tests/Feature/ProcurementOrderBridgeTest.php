@@ -4,11 +4,11 @@ namespace Tests\Feature;
 
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderSourceType;
 use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
-use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Procurement\Infrastructure\Models\ProcurementOrder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -118,6 +118,28 @@ final class ProcurementOrderBridgeTest extends TestCase
         $this->assertDatabaseCount('procurement_orders', 1);
     }
 
+    public function test_registry_purchase_index_scopes_fields_to_current_procurement_source_orders(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $user = $this->userWith(['orders.view', 'procurement.view'], 'registry-procurement');
+        $order = $this->order($user);
+        $order->forceFill(['order_note' => 'Synthetic registry purchase'])->save();
+        $other = $this->order($user);
+        ProcurementOrder::create(['procurement_number' => 'PO-REGISTRY-0001', 'source_order_id' => $order->id, 'status' => 'pending', 'created_by' => $user->id]);
+        $this->actingAs($user)->get('/purchase?search=PO-REGISTRY-0001&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('globalGridPilotEnabled', true)
+                ->where('gridOrders.total', 1)
+                ->where('gridOrders.data.0.source_order_id', $order->id)
+                ->where('orderFields.values.'.$order->id.'.of__orders__order_note', 'Synthetic registry purchase')
+                ->missing('orderFields.values.'.$other->id));
+        $this->actingAs($user)->get('/purchase?global_grid=0')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('globalGridPilotEnabled', false)->where('orderFields', null));
+        $restricted = $this->userWith(['procurement.view'], 'registry-procurement-only');
+        $this->actingAs($restricted)->get('/purchase?order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('globalGridPilotEnabled', true)->where('orderFields', null));
+    }
+
     public function test_purchase_index_and_legacy_urls_use_the_canonical_purchase_contract(): void
     {
         $user = $this->userWith(['orders.view', 'procurement.view', 'procurement.create']);
@@ -204,7 +226,9 @@ final class ProcurementOrderBridgeTest extends TestCase
     {
         $user = $this->userWith(['orders.view', 'procurement.view', 'procurement.create', 'procurement.operate']);
         foreach ([['MATCH-ORDER', 'SPECIAL-SKU'], ['OTHER-ORDER', 'OTHER-SKU']] as [$number, $sku]) {
-            $order = $this->order($user); $order->external_order_number = $number; $order->save();
+            $order = $this->order($user);
+            $order->external_order_number = $number;
+            $order->save();
             $order->items()->first()->update(['sku' => $sku]);
             $order->operationalMarkers()->create(['marker' => 'stockout', 'marked_by' => $user->id, 'marked_at' => now()]);
             $this->actingAs($user)->post('/purchase/orders/from-order/'.$order->id, ['items' => [$order->items[0]->id => ['purchase_quantity' => 1]]]);
@@ -300,15 +324,19 @@ final class ProcurementOrderBridgeTest extends TestCase
             $unitPrice = '10.00';
             $order->items()->create(['sku' => 'SKU-'.$i, 'product_summary' => 'Product '.$i, 'quantity' => $quantity, 'unit_price' => $unitPrice, 'line_revenue' => number_format((float) $unitPrice * $quantity, 2, '.', '')]);
         }
+
         return $order;
     }
 
     private function userWith(array $permissions, ?string $roleKey = null): User
     {
         $role = Role::create(['key' => $roleKey ?? 'procurement-'.uniqid(), 'label' => 'Procurement Test Role']);
-        foreach ($permissions as $permission) $role->permissions()->firstOrCreate(['key' => $permission], ['label' => $permission]);
+        foreach ($permissions as $permission) {
+            $role->permissions()->firstOrCreate(['key' => $permission], ['label' => $permission]);
+        }
         $user = User::factory()->create(['is_active' => true]);
         $user->roles()->attach($role);
+
         return $user;
     }
 }

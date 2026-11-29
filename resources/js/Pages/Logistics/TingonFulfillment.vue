@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { Head, router } from '@inertiajs/vue3'
@@ -20,7 +21,7 @@ type TingonRow = {
   workflow_status_projection?:{code:string;zh:string;en:string;color:string;source:string;mutable:boolean};workflow_revision?:number;order_kind?:string;can_edit_workflow_status?:boolean;workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[];
 }
 type Pager={data:TingonRow[];current_page:number;last_page:number;per_page:number;total:number}
-const props=defineProps<{orders:Pager;view:string;search:string;canOperate:boolean;carrierOptions:{value:string;label:string}[];canEditWarehouseRoute?:boolean;warehouseRouteOptions?:{code:string;name:string}[];canEditWorkflowStatus?:boolean;workflowStatusOptions?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]}>()
+const props=defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Pager;view:string;search:string;canOperate:boolean;carrierOptions:{value:string;label:string}[];canEditWarehouseRoute?:boolean;warehouseRouteOptions?:{code:string;name:string}[];canEditWorkflowStatus?:boolean;workflowStatusOptions?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]}>()
 const tabs=[
   {key:'pending',label:'待 Tingon 发货'},
   {key:'brand',label:'Tingon 品牌订单'},
@@ -131,7 +132,7 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
           :class="props.view===t.key?'border-violet-600 bg-violet-50 font-semibold text-violet-800':'border-slate-200 bg-white text-slate-600'"
           @click="changeView(t.key)">{{t.label}}</button>
       </div>
-      <GlobalGrid namespace="grid.logistics.tingon.v1" title="Tingon发货" :columns="columns"
+      <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="2" :field-groups="{'订单信息':['contact','order','recipient','country','sku','workflow_status','route'],'物流信息':['warehouse','carrier','tracking','status'],'操作':['actions']}" namespace="grid.logistics.tingon.v1" title="Tingon发货" :columns="columns"
         :rows="rows" :page="props.orders" :search="props.search"
         :required-column-ids="['order','workflow_status','route']" row-identity-key="id"
         :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterContactColumn"
