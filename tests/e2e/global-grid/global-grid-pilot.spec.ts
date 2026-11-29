@@ -1622,3 +1622,37 @@ test('R53-W5 registry: KOL orders and finance keep actions with common selectabl
     console.log('R53_W5_REGISTRY_PASS',path)
   }
 })
+
+test('R53-W6 registry: procurement, warehouse shipping and narrow KOL logistics',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,field,note] of [
+    ['/orders/procurement?search=R53-W6-PROCUREMENT','R53-W6-PROCUREMENT','of__orders__order_note','Synthetic PROCUREMENT'],
+    ['/inventory/us-la?shipment_q=R53-W6-WAREHOUSE','R53-W6-WAREHOUSE','of__orders__order_note','Synthetic WAREHOUSE'],
+    ['/kol/logistics?search=R53-W6-KOL-LOGISTICS','R53-W6-KOL-LOGISTICS','of__shipments__service','Synthetic Service'],
+  ]){
+    await page.goto(path)
+    if(path.startsWith('/inventory'))await page.getByRole('button',{name:'发货',exact:true}).click()
+    const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    if(path.startsWith('/kol')){
+      await settings.getByLabel('搜索字段').fill('of__order_addresses__phone')
+      await expect(settings.getByRole('checkbox')).toHaveCount(0)
+    }
+    await settings.getByLabel('搜索字段').fill(field)
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    const response=await receipt
+    expect(response.status()).toBe(200)
+    const projection=(await response.json()).props.orderFields
+    expect(projection.selected).toContain(field)
+    expect(Object.values(projection.values).some((row:any)=>row[field]===note)).toBe(true)
+    await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    console.log('R53_W6_REGISTRY_PASS',path)
+  }
+})

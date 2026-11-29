@@ -244,28 +244,45 @@ final class OrderMasterTest extends TestCase
         ]);
         $audit=$db::table('audit_records')->insertGetId(['actor_id'=>$actor->id,'action'=>'order.test.synthetic','entity_type'=>Order::class,'entity_id'=>(string)$order->id,'source'=>'human','created_at'=>now()]);
         $db::table('audit_records')->insert(['actor_id'=>$actor->id,'action'=>'product.test.synthetic','entity_type'=>'product','entity_id'=>(string)$order->id,'source'=>'human','created_at'=>now()]);
+        $import=$db::table('logistics_historical_import_batches')->insertGetId(['original_filename'=>'synthetic.xlsx','source_checksum'=>str_repeat('a',64),'status'=>'committed']);
+        $batch=$db::table('logistics_historical_order_materialization_batches')->insertGetId(['historical_import_batch_id'=>$import,'source_checksum'=>str_repeat('a',64),'status'=>'applied']);
+        $kol=$db::table('kols')->insertGetId(['display_name'=>'Synthetic history KOL','status'=>'active','relationship_stage'=>'prospect']);
+        foreach ([$order,$other] as $index=>$target) {
+            $line=$index+10;
+            $source=$db::table('logistics_historical_import_rows')->insertGetId(['batch_id'=>$import,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'kol_id'=>$kol,'source_tracking_raw'=>'HIST-'.$line,'normalized_tracking_candidate'=>'HIST-'.$line,'classification'=>'ready','classification_reason'=>'fixture','evidence_hash'=>hash('sha256','source'.$line)]);
+            $ev=$db::table('logistics_historical_evidences')->insertGetId(['batch_id'=>$import,'historical_row_id'=>$source,'source_row_number'=>$line,'kol_id'=>$kol,'source_checksum'=>str_repeat('a',64),'normalized_tracking_candidate'=>'HIST-'.$line,'evidence_hash'=>hash('sha256','evidence'.$line),'evidence_snapshot'=>json_encode(['source_order_no'=>'SYNTHETIC-HIST-'.$line,'source_tracking_raw'=>'HIST-'.$line,'raw_secret'=>'PRIVATE-TEST-ONLY'])]);
+            $db::table('logistics_historical_order_materialization_rows')->insert(['materialization_batch_id'=>$batch,'historical_evidence_id'=>$ev,'source_row_number'=>$line,'source_order_no'=>'SYNTHETIC-HIST-'.$line,'decision'=>'applied','decision_reason'=>'fixture','materialization_manifest'=>'{}','order_id'=>$target->id]);
+        }
+        $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(771,$meta['catalog']);
+        $this->assertCount(872,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
         $compact='b1.'.$meta['catalogRevision'].'.'.$bits;
-        $this->assertLessThan(350,strlen($compact));
+        $this->assertLessThan(400,strlen($compact));
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(771,$result['selected']);
+        $this->assertCount(872,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(771,$row);
+        $this->assertCount(872,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
         $this->assertArrayNotHasKey($other->id,$result['values']);
         $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);
         $this->assertSame('synthetic-plan',$row['of__structured__plan_snapshot_plan_key']);
+        $this->assertSame(['HIST-10'],array_column($row['of__logistics_historical_import_rows__source_tracking_raw'],'value'));
+        $this->assertSame(['HIST-10'],array_column($row['of__logistics_historical_evidences__normalized_tracking_candidate'],'value'));
+        $this->assertSame(['SYNTHETIC-HIST-10'],array_column($row['of__structured__logistics_historical_evidences_evidence_snapshot_source_order_no'],'value'));
+        $this->assertSame(['0.25',null],array_column($row['of__structured__shipment_attempts_evidence_snapshot_packaging_list_packaged_weight_kg'],'value'));
+        $this->assertSame(['3.50'],array_column($row['of__structured__shipment_attempts_evidence_snapshot_billing_actual_cost'],'value'));
+        $this->assertStringNotContainsString('PRIVATE-TEST-ONLY',json_encode($row));
+
         $summary=app(\App\Modules\Finance\Application\OrderAnalysisService::class)->summary($order);
         $this->assertSame($summary['finance_status'],$row['of__derived__finance_finance_status']);
         $this->assertSame($summary['net_revenue'],$row['of__derived__finance_net_revenue']);
@@ -331,7 +348,8 @@ final class OrderMasterTest extends TestCase
         $this->get('/kol/orders?legacy_grid=1&order_fields=of__orders__order_note')->assertOk()
             ->assertInertia(fn ($page)=>$page->where('customerGlobalGridEnabled',false)->where('orderFields',null));
         $this->get('/kol/logistics?order_fields=of__order_addresses__recipient_name')->assertOk()
-            ->assertInertia(fn ($page)=>$page->missing('orderFields'));
+            ->assertInertia(fn ($page)=>$page->where('orderFields.selected',[])->where('orderFields.values',[])
+                ->where('orderFields.catalog',fn ($catalog)=>!collect($catalog)->pluck('id')->contains('of__order_addresses__recipient_name')));
     }
 
     private function userWith(array $keys): User

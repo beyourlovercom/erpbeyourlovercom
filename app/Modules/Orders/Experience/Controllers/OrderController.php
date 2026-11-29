@@ -109,7 +109,7 @@ final class OrderController
         $omsGridAvailable = $kind === null && $scope !== 'external_warehouse' && $scope !== 'collaboration'
             && OrderOmsAvailability::grid($request->user());
         $omsGridEnabled = $omsGridAvailable && $request->boolean('oms_grid');
-        $customerGlobalGridEnabled = ($kind === OrderKind::Customer || $scope === 'collaboration' || ($kind === OrderKind::KolFulfillment && \App\Modules\Orders\Application\OrderFieldRegistry::enabled())) && $request->query('legacy_grid') !== '1';
+        $customerGlobalGridEnabled = ($kind === OrderKind::Customer || $scope === 'collaboration' || (($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') && \App\Modules\Orders\Application\OrderFieldRegistry::enabled())) && $request->query('legacy_grid') !== '1';
         $serverGridEnabled = $omsGridEnabled || $customerGlobalGridEnabled;
         $requestedPageSize = $serverGridEnabled ? (string) $request->query('per_page', '50') : '50';
         $perPage = in_array($requestedPageSize, ['20', '50', '100'], true) ? (int) $requestedPageSize : 50;
@@ -122,7 +122,7 @@ final class OrderController
             $filters['oms_direction'] = $direction;
             $filters['oms_numeric_contains'] = true;
             $gridColumnFilters = $this->gridColumnFilters($request);
-            if ($kind === OrderKind::KolFulfillment) unset($gridColumnFilters['grid_email']);
+            if ($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') unset($gridColumnFilters['grid_email']);
             $filters['oms_grid_columns'] = $gridColumnFilters;
         }
         $orders = $this->orders->list($filters, $requestedPageSize === 'all' && $serverGridEnabled ? 200 : $perPage);
@@ -146,14 +146,14 @@ final class OrderController
         $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($orders->getCollection());
 
-        $orderFields = $customerGlobalGridEnabled ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), $scope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : ($kind === OrderKind::KolFulfillment ? 'grid.orders.kol.global.v1' : 'grid.orders.customer.global.v1')) : null;
+        $orderFields = $customerGlobalGridEnabled ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), $scope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : ($kind === OrderKind::KolFulfillment ? 'grid.orders.kol.global.v1' : ($scope === 'external_warehouse' ? 'grid.orders.procurement.global.v1' : 'grid.orders.customer.global.v1'))) : null;
         return Inertia::render('Orders/Index', [
             'orderFields' => $orderFields,
             'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),
-            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled && $kind !== OrderKind::KolFulfillment, $fallbackProducts))->toArray(),
+            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled && $kind !== OrderKind::KolFulfillment && $scope !== 'external_warehouse', $fallbackProducts))->toArray(),
             'filters' => [
                 'grid_contact' => $filters['contact_filter'],
                 ...$request->only(['search', 'source_type', 'order_status', 'workflow_status', 'view', 'warehouse_route_code']),

@@ -2,7 +2,7 @@
 import type { ColDef } from 'ag-grid-community'
 import { computed, ref, watch } from 'vue'
 import { router } from '@inertiajs/vue3'
-import {orderRegistryColumns,orderRegistryGroups,encodeRegistrySelection,type OrderFieldRegistryProjection} from './orderFieldRegistry'
+import {orderRegistryColumns,orderRegistryGroups,registryAliases,encodeRegistrySelection,type OrderFieldRegistryProjection} from './orderFieldRegistry'
 import OmsGrid from './OmsGrid.vue'
 import type { FieldGroups } from './gridFieldCatalog'
 
@@ -46,7 +46,8 @@ watch(()=>props.orderFields?.catalog, catalog=>{
   if(JSON.stringify(registryCatalogue.value?.catalog??null)!==JSON.stringify(catalog??null))
     registryCatalogue.value=catalog?{catalog,selected:[],values:{}}:null
 },{immediate:true})
-const effectiveColumns=computed(()=>orderRegistryColumns(props.columns,registryCatalogue.value))
+const aliases=computed(()=>registryAliases(props.namespace,props.columns,registryCatalogue.value))
+const effectiveColumns=computed(()=>orderRegistryColumns(props.columns,registryCatalogue.value,aliases.value))
 const effectiveRows=computed(()=>props.orderFields?props.rows.map(row=>({...row,__orderRegistryValues:props.orderFields?.values[String(row[props.orderFieldRowKey??'id'])]??{}})):props.rows)
 let requestedKey:string|null=null
 function requestVisibleOrderFields(ids:string[]){
@@ -58,7 +59,7 @@ function requestVisibleOrderFields(ids:string[]){
   requestedKey=key
   router.reload({only:['orderFields'],data:{order_fields:encodeRegistrySelection(props.orderFields,selected)},onFinish:()=>{requestedKey=null}})
 }
-const effectiveGroups=computed(()=>orderRegistryGroups(props.fieldGroups,props.orderFields))
+const effectiveGroups=computed(()=>orderRegistryGroups(props.fieldGroups,props.orderFields,aliases.value))
 const effectiveRequired=computed(()=>props.orderFields?props.requiredColumnIds.filter(id=>id==='actions'||id==='line'):props.requiredColumnIds)
 const emit = defineEmits<{
   (event: 'page-change', page: number): void
@@ -74,7 +75,7 @@ const emit = defineEmits<{
   <div data-testid="erp-global-grid-v1" class="erp-global-grid-v1">
     <OmsGrid
       :namespace="namespace" :column-settings-version="columnSettingsVersion" :field-groups="effectiveGroups"
-      :legacy-preference-namespaces="legacyPreferenceNamespaces"
+      :legacy-preference-namespaces="legacyPreferenceNamespaces" :column-preference-aliases="aliases"
       :title="title"
       :columns="effectiveColumns"
       :rows="effectiveRows"

@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest'
-import {orderRegistryColumns,orderRegistryGroups,registryText,encodeRegistrySelection} from './orderFieldRegistry'
+import {orderRegistryColumns,orderRegistryGroups,registryText,encodeRegistrySelection,registryAliases} from './orderFieldRegistry'
 import {existingFieldCatalog,changeDraftVisibility} from './gridFieldCatalog'
 describe('shared order registry pilot',()=>{
  it('makes every authorized extra field selectable and existing business fields removable',()=>{
@@ -21,4 +21,17 @@ it('encodes hundreds of choices without large URL payloads',()=>{
  const selection=encodeRegistrySelection(projection,catalog.map(f=>f.id))
  expect(selection).toBe('b1.'+'a'.repeat(64)+'.'+'f'.repeat(110))
  expect(encodeRegistrySelection(projection,[catalog[0].id,catalog[3].id,catalog[4].id])).toMatch(/^b1\.[a-f0-9]{64}\.91[0]+$/)
+})
+
+it('deduplicates only explicit same-semantic fields and preserves raw SKU',()=>{
+ const p={catalog:[
+  {id:'of__derived__sku_display',label:'显示SKU',group:'商品'},
+  {id:'of__order_items__sku',label:'原始SKU',group:'商品'},
+  {id:'of__orders__external_order_number',label:'来源单号',group:'订单'},
+ ],selected:[],values:{}}
+ const base=[{colId:'sku',headerName:'SKU'},{colId:'external_number',headerName:'来源单号'}]
+ const aliases=registryAliases('grid.orders.master.v1',base,p)
+ expect(orderRegistryColumns(base,p,aliases).map(c=>c.colId)).toEqual(['sku','external_number','of__order_items__sku'])
+ expect(orderRegistryGroups({},p,aliases)).toEqual({商品:['of__order_items__sku']})
+ expect(registryAliases('another-grid',base,p)).toEqual({})
 })

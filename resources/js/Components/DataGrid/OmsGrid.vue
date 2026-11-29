@@ -39,6 +39,7 @@ const props = withDefaults(defineProps<{
   title?: string
   preferenceScope?: 'local' | 'account'
   legacyPreferenceNamespaces?: string[]
+  columnPreferenceAliases?:Record<string,string>
   defaultPinnedLeft?: number
   defaultPinnedRight?: number
   requiredColumnIds?: string[]
@@ -261,7 +262,7 @@ const snapshot = (): OmsGridPreference => ({
 })
 const readCache = (key: string): OmsGridPreference | null => {
   try {
-    return sanitizeOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value)
+    return sanitizeOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value,props.columnPreferenceAliases)
   } catch { return null }
 }
 const cache = (value: OmsGridPreference) => {
@@ -368,7 +369,7 @@ const load = async () => {
     if (props.preferenceScope !== 'account') return null
     try {
       const response = await axios.get('/ui/preferences/' + encodeURIComponent(namespace),{timeout:2000})
-      return sanitizeOmsGridPreference(response.data?.value,ids.value) ?? (nativeLegacy ? sanitizeLegacyNativeGridPreference(response.data?.value,ids.value,props.defaultPinnedLeft,props.defaultPinnedRight) : null)
+      return sanitizeOmsGridPreference(response.data?.value,ids.value,props.columnPreferenceAliases) ?? (nativeLegacy ? sanitizeLegacyNativeGridPreference(response.data?.value,ids.value,props.defaultPinnedLeft,props.defaultPinnedRight) : null)
     } catch { return null }
   }
   let value = await getServer(props.namespace)

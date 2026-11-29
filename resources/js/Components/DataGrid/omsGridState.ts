@@ -68,6 +68,7 @@ export function restoreColumnWidths(
 export function sanitizeOmsGridPreference(
   raw: unknown,
   allowedIds: string[],
+  aliases:Record<string,string>={},
 ): OmsGridPreference | null {
   if (!raw || typeof raw !== 'object') return null
   const value = raw as Partial<OmsGridPreference> & {compactColumns?:unknown[]}
@@ -80,10 +81,17 @@ export function sanitizeOmsGridPreference(
   const columns: ColumnState[] = []
   for (const input of inputColumns) {
     if (!input || typeof input !== 'object' || typeof input.colId !== 'string') continue
-    if (!valid.has(input.colId) || used.has(input.colId)) continue
-    used.add(input.colId)
+    const id=aliases[input.colId]??input.colId
+    if (!valid.has(id)) continue
+    if(used.has(id)){
+      // A formerly separate canonical extra was visible: preserve its visibility
+      // on the surviving rendered field, without moving or overwriting its width.
+      if(input.hide!==true){const prior=columns.find(c=>c.colId===id);if(prior)prior.hide=false}
+      continue
+    }
+    used.add(id)
     columns.push({
-      colId: input.colId,
+      colId: id,
       hide: input.hide === true,
       width: typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(65, Math.min(800, input.width)) : undefined,
       sort: input.sort === 'asc' || input.sort === 'desc' ? input.sort : null,

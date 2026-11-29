@@ -103,3 +103,9 @@ it('preserves 743 large registry columns under preference size cap',()=>{
  expect(JSON.stringify(payload).length).toBeLessThan(65535)
  expect(sanitizeOmsGridPreference(payload,columns.map(c=>c.colId))).toEqual(state)
 })
+
+it('merges previous visible canonical field into surviving legacy display column',()=>{
+ const value={columns:[{colId:'sku',hide:true,width:240},{colId:'of__derived__sku_display',hide:false,width:180},{colId:'of__order_items__sku',hide:false}]}
+ const restored=sanitizeOmsGridPreference(value,['sku','of__order_items__sku'],{of__derived__sku_display:'sku'})
+ expect(restored?.columns.map(c=>[c.colId,c.hide,c.width])).toEqual([['sku',false,240],['of__order_items__sku',false,undefined]])
+})

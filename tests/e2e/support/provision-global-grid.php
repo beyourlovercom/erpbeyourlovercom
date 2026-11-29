@@ -481,3 +481,19 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W5 registry')) {
         }
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W6 registry')) {
+    DB::transaction(function () use ($owner,$warehouse): void {
+        foreach (['PROCUREMENT','WAREHOUSE','KOL-LOGISTICS'] as $case) {
+            $order=Order::create([
+                'internal_order_number'=>'INT-R53-W6-'.$case,'erp_order_id'=>'R53-W6-'.$case,
+                'source_type'=>OrderSourceType::Manual,'order_kind'=>$case==='KOL-LOGISTICS'?OrderKind::KolFulfillment:OrderKind::Customer,
+                'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::PendingShipment,
+                'owner_id'=>$owner->id,'order_note'=>'Synthetic '.$case,'currency'=>'USD',
+            ]);
+            if ($case==='PROCUREMENT') $order->forceFill(['routing_warehouse_code'=>'OUTSOURCE'])->save();
+            if ($case==='WAREHOUSE') $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'pending','tracking_number'=>'R53-W6-TRACK']);
+            if ($case==='KOL-LOGISTICS') $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'pending','service'=>'Synthetic Service']);
+        }
+    });
+}
