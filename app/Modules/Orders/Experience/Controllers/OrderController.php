@@ -26,6 +26,7 @@ use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\ManualOrderItemAmendment;
 use App\Modules\Orders\Application\OrderAuxiliaryStatusService;
@@ -134,18 +135,21 @@ final class OrderController
             ? ($request->user()->can('customers.export') && $request->user()->can('system.permissions.manage'))
             : $request->user()->can('orders.view');
 
-        $orders->getCollection()->loadMissing(['shipment.warehouse', 'manualSync', 'fulfillmentParent', 'latestNoteEntry', 'collaborationPartner', ...($customerGlobalGridEnabled ? ['customer'] : [])]);
+        $orders->getCollection()->loadMissing(['items.product', 'shipment.warehouse', 'manualSync', 'fulfillmentParent', 'latestNoteEntry', 'collaborationPartner', ...($customerGlobalGridEnabled ? ['customer'] : [])]);
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments(
             $orders->getCollection()->map(fn (Order $order): int => (int) $order->shipment?->id)->all()
         );
 
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
+        $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
+        $fallbackProducts = $metadata->fallbackProductsForOrders($orders->getCollection());
+
         return Inertia::render('Orders/Index', [
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),
-            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled))->toArray(),
+            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled, $fallbackProducts))->toArray(),
             'filters' => [
                 'grid_contact' => $filters['contact_filter'],
                 ...$request->only(['search', 'source_type', 'order_status', 'workflow_status', 'view', 'warehouse_route_code']),
@@ -169,6 +173,7 @@ final class OrderController
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'canExport' => $canExport,
+            'canResolveException' => app(LogisticsExecutionAccess::class)->allows($request->user()),
             'canEditWorkflowStatus' => OrderLogisticsAuthority::allows($request->user()),
             'canEditWarehouseRoute' => OrderLogisticsAuthority::allows($request->user()),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
@@ -827,7 +832,7 @@ final class OrderController
         $data = $request->validate([
             'workflow_status' => ['required', 'string', Rule::in([
                 ...array_keys(array_filter(OrderWorkflowStatus::registry(), fn (array $definition): bool => $definition['mutable'])),
-                'pending_allocation', 'resolve_exception', 'resolve_manual_hold', 'resolve_stockout', \App\Modules\Orders\Application\DomesticShippingHold::RESUME,
+                'pending_allocation', 'resolve_exception', 'resolve_manual_hold', 'resolve_stockout', DomesticShippingHold::RESUME,
             ])],
             'expected_workflow_revision' => ['required', 'integer', 'min:0'],
             'reason' => ['nullable', 'string', 'max:2000'],
@@ -841,8 +846,8 @@ final class OrderController
                 || ($overseas && app(LogisticsReviewAccess::class)->allows($request->user())
                     && in_array($data['workflow_status'], ['out_of_stock', 'resolve_stockout'], true)), 403);
         }
-        if ($reactivating && (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($data['workflow_status'])
-            || $data['workflow_status'] === \App\Modules\Orders\Application\DomesticShippingHold::RESUME)) {
+        if ($reactivating && (DomesticShippingHold::isHeld($data['workflow_status'])
+            || $data['workflow_status'] === DomesticShippingHold::RESUME)) {
             abort(409, '归档订单不能通过冻结发货操作恢复。');
         }
         $updated = $reactivating
@@ -996,7 +1001,7 @@ final class OrderController
         abort_if($order->archived_at !== null && ! $request->user()?->can('system.permissions.manage'), HttpResponse::HTTP_NOT_FOUND);
     }
 
-    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false): array
+    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false, ?array $fallbackProducts = null): array
     {
         $workflowProjection = $this->workflowProjection($order);
         $workflowPolicy = app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user());
@@ -1053,6 +1058,7 @@ final class OrderController
             'items' => $order->items->map(fn ($item): array => [
                 ...$item->only(['id', 'product_id', 'product_summary', 'quantity', 'unit_price', 'line_revenue']),
                 'sku' => WarehouseSkuPresentation::sku($item),
+                ...($fallbackProducts !== null ? ['sku_display' => WarehouseSkuPresentation::label($item, app(\App\Modules\Products\Application\ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts))] : []),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'final_sku' => $item->final_sku,
             ])->values()->all(),

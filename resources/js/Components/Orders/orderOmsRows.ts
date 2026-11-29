@@ -1,4 +1,7 @@
+import { orderSkuLabel } from '../../lib/orderSkuLabel'
+
 export type OrderItemSummary = {
+  sku_display?: string | null
   id?: number | null
   sku?: string | null
   product_summary?: string | null
@@ -71,6 +74,7 @@ export function toOrderOmsRow(order: OrderGridOrder): Record<string, unknown> {
   const items = Array.isArray(order.items) ? order.items : []
   const hasItems = items.length > 0
   const skus = distinct(items.map(item => item.sku))
+  const skuLabels = distinct(items.map(orderSkuLabel))
   const productNames = distinct(items.map(item => item.product_summary))
   const quantity = hasItems
     ? items.reduce((total, item) => total + (validNumber(item.quantity) ?? 0), 0)
@@ -83,7 +87,7 @@ export function toOrderOmsRow(order: OrderGridOrder): Record<string, unknown> {
   const currency = order.currency || 'USD'
   const money = (value: number | null) => value === null ? '' : currency + ' ' + value.toFixed(2)
   const itemDescriptors = items.map(item => {
-    const sku = item.sku?.trim() || item.product_summary?.trim() || '未填写 SKU'
+    const sku = orderSkuLabel(item)
     const units = validNumber(item.quantity)
     return units === null ? sku : sku + ' × ' + units
   })
@@ -100,7 +104,7 @@ export function toOrderOmsRow(order: OrderGridOrder): Record<string, unknown> {
     // imported orders even when the server's historic label is English.
     source_label: importSourceLabel ?? order.source_label ?? '—',
     display_order_kind_label: importSourceLabel ?? order.order_kind_label ?? '—',
-    sku_list: skus.length ? skus.join(', ') : '—',
+    sku_list: skus.length ? skuLabels.join(', ') : '—',
     order_quantity: quantity,
     sku_quantity_detail: itemDescriptors.length ? itemDescriptors.join('; ') : '—',
     product_names: productNames.length ? productNames.join(', ') : '—',
@@ -108,7 +112,7 @@ export function toOrderOmsRow(order: OrderGridOrder): Record<string, unknown> {
     sku_type_count: hasItems ? skus.length : null,
     item_subtotal: subtotal,
     unit_price_detail: items.length
-      ? items.map(item => (item.sku?.trim() || '未填写 SKU') + ' ' + money(validNumber(item.unit_price))).join('; ')
+      ? items.map(item => orderSkuLabel(item) + ' ' + money(validNumber(item.unit_price))).join('; ')
       : '—',
     recipient: order.address?.recipient_name || '—',
     country: order.address?.country || '—',
@@ -165,7 +169,7 @@ export function toOrderOmsItemRows(order: OrderGridOrder, filters: OrderOmsLineF
     return true
   })
   return visibleItems.map((item, index) => {
-    const sku = item?.sku?.trim() || item?.product_summary?.trim() || '—'
+    const sku = item ? orderSkuLabel(item) : '—'
     const price = item ? validNumber(item.unit_price) : null
     const lineRevenue = item ? validNumber(item.line_revenue) : null
     const quantity = item ? validNumber(item.quantity) : null

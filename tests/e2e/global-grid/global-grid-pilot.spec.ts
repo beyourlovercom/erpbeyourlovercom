@@ -1505,3 +1505,31 @@ test('R53 horizontal scrollbar reserves its own row below the last data row', as
     return scroll.getBoundingClientRect().top-last.getBoundingClientRect().bottom
   })).toBeGreaterThanOrEqual(-1)
 })
+
+test('order SKU labels use product master names consistently across shipping tables',async({page,context})=>{
+  const guard=await installBrowserGuards(context,page)
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const label=process.env.BYL_E2E_SKU_NAME_FIXTURE==='1'?'E2E-SKU-0001：闹钟':'E2E-SKU-0001'
+  await page.goto('/orders?search=007-E2E-GG-BULK-01')
+  const master=page.getByTestId('erp-global-grid-v1')
+  await expect(master.getByText('007-E2E-GG-BULK-01',{exact:true})).toBeVisible({timeout:15000})
+  await expect(master.locator('.ag-cell[col-id="sku"]').first()).toContainText(label)
+  console.log('SKU_LIST_RENDER_PASS /orders')
+  await context.clearCookies()
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  for(const [url,number] of [
+    ['/logistics/china?view=pending&global_grid=1&search=007-1111-c99990','007-1111-c99990'],
+    ['/logistics/oversea/us-ny?view=pending&global_grid=1&search=007-E2E-GG-BULK-01','007-E2E-GG-BULK-01'],
+  ]){
+    await page.goto(url)
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await expect(grid.locator('.ag-cell[col-id="sku"]').first()).toContainText(label,{timeout:10000})
+    console.log('SKU_LIST_RENDER_PASS',url)
+  }
+  await page.goto('/logistics/china?view=pending&global_grid=0&search=007-1111-c99990')
+  await expect(page.locator('.table-wrap.orders')).toContainText(label)
+  await guard.assertClean()
+  console.log('SKU_LABEL_SHIPPING_BROWSER_PASS')
+})

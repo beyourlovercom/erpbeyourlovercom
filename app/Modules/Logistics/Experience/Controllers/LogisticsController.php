@@ -1020,7 +1020,7 @@ final class LogisticsController
             'logistics_note' => $shipment->logistics_note,
             'shipment_status' => $shipment->shipment_status,
             'order_url' => $this->orderUrl($order),
-            'items' => $order?->items->map(fn ($item): array => ['sku' => WarehouseSkuPresentation::sku($item), 'source_sku' => $item->source_sku ?: $item->sku, 'product_summary' => $item->product_summary, 'product_id' => $item->product_id, 'product_url' => $item->product ? "/products/{$item->product_id}" : null, 'quantity' => $item->quantity])->values()->all() ?? [],
+            'items' => $order?->items->map(fn ($item): array => ['sku' => WarehouseSkuPresentation::sku($item), 'sku_display' => WarehouseSkuPresentation::label($item), 'source_sku' => $item->source_sku ?: $item->sku, 'product_summary' => $item->product_summary, 'product_id' => $item->product_id, 'product_url' => $item->product ? "/products/{$item->product_id}" : null, 'quantity' => $item->quantity])->values()->all() ?? [],
             'review_pending' => $order?->logisticsReview?->status === 'pending',
             'paused' => $order?->operationalMarkers?->contains('marker', 'logistics_paused') ?? false,
         ];
@@ -1051,6 +1051,7 @@ final class LogisticsController
             'order_url' => $this->orderUrl($order),
             'items' => $order->items->map(fn ($item) => [
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sku_display' => WarehouseSkuPresentation::label($item),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'product_summary' => $item->product_summary,
                 'product_id' => $item->product_id,
@@ -1189,6 +1190,7 @@ final class LogisticsController
                 'product_id' => $item->product_id,
                 'product_url' => $item->product ? "/products/{$item->product_id}" : null,
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sku_display' => WarehouseSkuPresentation::label($item),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'resolved_fulfillment_sku' => $item->resolved_fulfillment_sku,
                 'final_sku' => $item->final_sku,

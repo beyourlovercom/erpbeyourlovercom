@@ -12,7 +12,7 @@ const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/
 
 type TingonRow = {
   id:number;order_id:number;order_number:string|null;contact_user_name?:string|null;order_url:string
-  recipient_name:string|null;country:string|null;sku:string
+  recipient_name:string|null;country:string|null;sku:string;sku_display?:string
   warehouse:string|null;carrier:string|null;service:string|null
   tracking_number:string|null;logistics_note:string|null
   shipment_status:string;can_edit:boolean
@@ -96,7 +96,7 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
   gridColumn({colId:'recipient',field:'recipient_name',headerName:'收件人',width:150}),
   gridColumn({colId:'country',field:'country',headerName:'国家',width:90}),
-  gridColumn({colId:'sku',field:'sku',headerName:'SKU / 数量',width:220}),
+  gridColumn({colId:'sku',field:'sku_display',headerName:'SKU / 数量',width:260,valueGetter:params=>params.data?.sku_display??params.data?.sku}),
   gridColumn({colId:'workflow_status',field:'workflow_status',headerName:'订单状态',width:182,
     cellRenderer:OrderWorkflowGridCell,cellRendererParams:{
       workflowStatusOptions:props.workflowStatusOptions??[],

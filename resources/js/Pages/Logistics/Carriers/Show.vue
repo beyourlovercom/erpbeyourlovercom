@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { currentContactQuery } from '../../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
@@ -70,7 +71,7 @@ const money = (costs: CurrencyCost[], field: 'total' | 'average') => costs.lengt
 }).join(' / ')
 const rowMoney = (row: LedgerRow) => row.actual_cost === null ? '—' : `${row.currency || '未标币种'} ${Number(row.actual_cost).toFixed(2)}`
 const orderKind = (value: string | null) => value === 'customer' ? '客户订单' : value === 'kol_fulfillment' ? '网红履约订单' : (value ?? '—')
-const itemText = (items: Item[]) => items.length === 0 ? '—' : items.map((item) => `${item.sku || item.product_summary || '未命名'} × ${item.quantity}`).join('；')
+const itemText = (items: Item[]) => items.length === 0 ? '—' : items.map((item) => `${orderSkuLabel(item)} × ${item.quantity}`).join('；')
 const deliveryCount = (value: number) => props.summary.delivery_status_coverage === 0 ? '—' : String(value)
 const goToPage = (page: number) => router.get(`/logistics/carriers/${encodeURIComponent(props.carrier)}`, { ...currentContactQuery(), page }, { preserveState: true, replace: true })
 
