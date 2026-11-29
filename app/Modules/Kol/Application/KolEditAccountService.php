@@ -6,6 +6,7 @@ use App\Modules\Kol\Application\AffiliateWp\CouponProvisioningService;
 use App\Modules\Kol\Application\AffiliateWp\KolCouponExpiry;
 use App\Modules\Kol\Application\AffiliateWp\KolProvisioningService;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
+use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
@@ -31,7 +32,7 @@ final class KolEditAccountService
             throw new AuthorizationException('KOL operation permission is required.');
         }
 
-        $profile = \App\Modules\Kol\Application\AffiliateWp\KolProvisioningService::resolveAffiliateProfile(
+        $profile = KolProvisioningService::resolveAffiliateProfile(
             $affiliateName, $affiliateUrlSlug, $username
         );
         $connectionKey = $this->connectionKey();
@@ -50,6 +51,22 @@ final class KolEditAccountService
             $this->preflight($kol, $connectionKey, $couponCode);
         }
 
+        $center = WelcomeMailCenter::active();
+        $policy = $this->couponPolicy();
+        if ($center) {
+            if ($policy['discount_type'] !== 'percent' || (float) $policy['amount'] !== 20.0) {
+                throw ValidationException::withMessages(['affiliate_coupon_code' => '欢迎邮件要求粉丝折扣 20%，请联系管理员。']);
+            }
+            try {
+                app(WelcomeMailCenter::class)->assertReady();
+                $health = $this->gateway->health();
+                if (! $health->ok || $health->connectionKey !== $connectionKey || ($health->data['email_center_ready'] ?? false) !== true) {
+                    throw new RuntimeException('WELCOME_PROVIDER_NOT_READY');
+                }
+            } catch (\Throwable) {
+                throw ValidationException::withMessages(['account' => '邮件中心尚未就绪，开户未执行，请联系管理员。']);
+            }
+        }
         try {
             $affiliate = $this->affiliates->provisionForExisting(
                 $connectionKey,
@@ -67,7 +84,9 @@ final class KolEditAccountService
                 'account' => 'WordPress / Affiliate 账号创建未完成，请检查 KOL 状态并重试。',
             ]);
         }
-        unset($password);
+        if (! $center) {
+            unset($password);
+        }
 
         if ($affiliate->provisioning_status !== 'active') {
             return [
@@ -77,7 +96,6 @@ final class KolEditAccountService
             ];
         }
 
-        $policy = $this->couponPolicy();
         try {
             $coupon = $this->coupons->provisionForCreate($connectionKey, [
                 'kol_id' => (int) $kol->getKey(),
@@ -92,6 +110,31 @@ final class KolEditAccountService
                 'account' => 'Affiliate Coupon 创建未完成；WordPress / Affiliate 账号状态已保留，请检查后重试。',
             ]);
         }
+
+        if ($center && $coupon->provisioning_status === 'active') {
+            try {
+                $email = strtolower(trim((string) $kol->contact_email));
+                $identity = $this->gateway->checkAffiliateIdentity($email);
+                if ($identity->ok && $identity->connectionKey === $connectionKey
+                    && ($identity->data['available'] ?? null) === false
+                    && (int) ($identity->data['wp_user_id'] ?? 0) === (int) $affiliate->wordpress_user_id
+                    && (int) ($identity->data['affiliate_id'] ?? 0) === (int) $affiliate->affiliate_id) {
+                    $affiliate->update(['wordpress_user_email' => $email]);
+                } else {
+                    $affiliate->wordpress_user_email = null;
+                }
+                $mailStatus = app(WelcomeMailCenter::class)->enqueue($kol, $affiliate, $coupon, $password);
+            } catch (\Throwable) {
+                $mailStatus = 'needs_review';
+            } finally {
+                unset($password);
+            }
+            if ($mailStatus === 'needs_review') {
+                $coupon->update(['last_error_code' => 'WELCOME_QUEUE_NEEDS_REVIEW', 'last_error_message' => '账号及优惠码已创建；邮件任务需要人工核查，不要重复开户。']);
+                throw ValidationException::withMessages(['account' => '账号和优惠码已创建，邮件待核查，不要重复开户。']);
+            }
+        }
+        unset($password);
 
         return [
             'success' => $coupon->provisioning_status === 'active',
@@ -209,7 +252,7 @@ final class KolEditAccountService
     {
         $type = (string) config('kol.create_auto_provision.coupon_discount_type', 'percent');
         $amount = trim((string) config('kol.create_auto_provision.coupon_amount', ''));
-                if (! in_array($type, ['percent', 'fixed_cart', 'fixed_product'], true)
+        if (! in_array($type, ['percent', 'fixed_cart', 'fixed_product'], true)
             || ! preg_match('/^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/', $amount)
             || ($type === 'percent' && (float) $amount > 100)) {
             throw ValidationException::withMessages(['affiliate_coupon_code' => 'KOL 自动 Coupon 策略尚未正确配置，请联系管理员。']);
@@ -218,7 +261,7 @@ final class KolEditAccountService
         return [
             'discount_type' => $type,
             'amount' => $amount,
-                    ];
+        ];
     }
 
     private function connectionKey(): string
