@@ -2,10 +2,11 @@
 
 namespace App\Modules\Marketing\Experience\Controllers;
 
-use App\Modules\Marketing\Infrastructure\Models\MarketingSubscriber;
 use App\Modules\Marketing\Application\Contracts\WordPressSubscriberGateway;
 use App\Modules\Marketing\Application\WordPressSubscriberSyncService;
+use App\Modules\Marketing\Infrastructure\Models\MarketingSubscriber;
 use App\Modules\Sync\Application\SyncOrchestrationService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -16,6 +17,7 @@ final class MarketingController
     public function wordpressSync(WordPressSubscriberGateway $gateway, SyncOrchestrationService $orchestration): Response
     {
         $latest = $orchestration->recentRuns(50)->first(fn ($run): bool => $run->run_type === 'wordpress_subscribers_snapshot');
+
         return Inertia::render('Sync/WpApi', [
             'connection' => $gateway->descriptor(),
             'lastRun' => $latest ? [
@@ -26,11 +28,12 @@ final class MarketingController
         ]);
     }
 
-    public function syncWordPress(WordPressSubscriberSyncService $service, Request $request): \Illuminate\Http\RedirectResponse
+    public function syncWordPress(WordPressSubscriberSyncService $service, Request $request): RedirectResponse
     {
         try {
             $run = $service->sync($request->user());
             $summary = sprintf('同步结果：成功 %d，失败 %d，冲突 %d。', $run->succeeded_items, $run->failed_items, $run->conflict_items);
+
             return $run->status->value === 'completed'
                 ? back()->with('success', $summary)
                 : back()->with('error', $summary);
@@ -38,9 +41,11 @@ final class MarketingController
             return back()->with('error', '同步失败：'.$exception->getMessage());
         }
     }
-    public function overview(): Response
+
+    public function overview(Request $request): Response
     {
         return Inertia::render('Marketing/Overview', [
+            'canManageEmails' => $request->user()->can('system.permissions.manage'),
             'metrics' => [
                 'subscribers' => MarketingSubscriber::query()->count(),
                 'subscriptions' => DB::table('marketing_subscriptions')->count(),
@@ -88,11 +93,14 @@ final class MarketingController
         }
         if ($subscriptionFilters !== []) {
             $query->whereHas('subscriptions', function ($q) use ($subscriptionFilters): void {
-                foreach ($subscriptionFilters as $key => $value) $q->where($key, $value);
+                foreach ($subscriptionFilters as $key => $value) {
+                    $q->where($key, $value);
+                }
             });
         }
 
         $subscribers = $query->orderBy('email')->paginate(50)->withQueryString();
+
         return Inertia::render('Marketing/Subscribers/Index', [
             'subscribers' => $subscribers,
             'filters' => $request->only(['search', 'status', 'provider', 'source_site']),
@@ -108,6 +116,7 @@ final class MarketingController
     public function planned(string $workspace): Response
     {
         abort_unless(in_array($workspace, ['newsletters', 'campaigns', 'automations', 'promotions'], true), 404);
+
         return Inertia::render('Marketing/Planned', ['workspace' => $workspace]);
     }
 }

@@ -1,5 +1,7 @@
 <?php
 
+use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
+use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
 use App\Modules\Marketing\Experience\Controllers\MarketingController;
 use Illuminate\Support\Facades\Route;
 
@@ -14,4 +16,15 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): voi
     Route::get('/marketing/campaigns', fn () => app(MarketingController::class)->planned('campaigns'))->name('marketing.campaigns');
     Route::get('/marketing/automations', fn () => app(MarketingController::class)->planned('automations'))->name('marketing.automations');
     Route::get('/marketing/promotions', fn () => app(MarketingController::class)->planned('promotions'))->name('marketing.promotions');
+});
+
+// Global email administration retains its original permission boundary.
+Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(function (): void {
+    Route::get('/marketing/emails', [KolEmailCenterController::class, 'index'])->name('marketing.emails');
+    Route::post('/marketing/emails/woo', WooEmailManagementController::class)
+        ->middleware('throttle:20,1')->name('marketing.emails.woo');
+    Route::middleware(['can:kol.view', 'can:kol.affiliates.manage'])->group(function (): void {
+        Route::patch('/marketing/emails/affiliate/settings', [KolEmailCenterController::class, 'update'])->name('marketing.emails.affiliate.settings');
+        Route::post('/marketing/emails/affiliate/tasks/{task}/cancel', [KolEmailCenterController::class, 'cancel'])->name('marketing.emails.affiliate.cancel');
+    });
 });

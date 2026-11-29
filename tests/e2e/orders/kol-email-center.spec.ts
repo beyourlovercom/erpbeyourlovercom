@@ -5,7 +5,7 @@ import { installBrowserGuards } from '../support/browser-guards';
 test('email center settings, synthetic preview and records in isolated browser', async ({ context, page }) => {
     const guard = await installBrowserGuards(context, page);
     await loginThroughUi(page, syntheticUsers().authorized);
-    await page.goto('/settings/emails?tab=affiliate');
+    await page.goto('/marketing/emails?tab=affiliate');
     await expect(page.getByRole('heading', {name:'邮件中心',exact:true,level:1})).toBeVisible();
     await page.getByRole('button', {name:'管理',exact:true}).click();
     await expect(page.locator('select').filter({has:page.locator('option[value="60"]')})).toHaveValue('60');
@@ -31,7 +31,7 @@ test('global Woo editor, appearance, preview and test-send interface with isolat
     const guard=await installBrowserGuards(context,page);
     await loginThroughUi(page, syntheticUsers().authorized);
     const requests:string[]=[];
-    await page.route('**/settings/emails/woo', async route => {
+    await page.route('**/marketing/emails/woo', async route => {
         const body=route.request().postDataJSON();
         requests.push(body.operation);
         const responses:Record<string,unknown>={
@@ -44,7 +44,7 @@ test('global Woo editor, appearance, preview and test-send interface with isolat
         await route.fulfill({json:{data:responses[body.operation]}});
     });
     page.on('dialog', dialog=>dialog.accept());
-    await page.goto('/settings/emails');
+    await page.goto('/marketing/emails');
     await page.getByRole('button',{name:'WooCommerce',exact:true}).click();
     await expect(page.getByText('New order (UAT)',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'管理',exact:true}).click();

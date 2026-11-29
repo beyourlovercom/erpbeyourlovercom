@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { Head, Link } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
-defineProps<{ metrics: { subscribers: number; subscriptions: number; subscribed: number } }>()
+defineProps<{ canManageEmails?: boolean; metrics: { subscribers: number; subscriptions: number; subscribed: number } }>()
 </script>
 <template>
   <Head title="营销 · BYL ERP" />
   <AuthenticatedLayout title="营销" :breadcrumbs="['BYL ERP', '营销']">
     <div class="erp-form-page"><div class="erp-form-content">
-      <div class="erp-form-header-row"><div><p class="mvp-kicker">MARKETING OS M1.0</p><h1 class="erp-form-title">营销</h1><p class="erp-form-subtitle">订阅身份与授权事实的统一只读工作台。</p></div></div>
+      <div class="erp-form-header-row"><div><p class="mvp-kicker">MARKETING OS M1.0</p><div class="mvp-actions"><h1 class="erp-form-title">营销</h1><Link v-if="canManageEmails" class="erp-btn erp-btn-primary" href="/marketing/emails">邮件中心</Link></div><p class="erp-form-subtitle">订阅身份与授权事实的统一只读工作台。</p></div></div>
       <div class="marketing-kpi-grid">
         <article class="erp-form-card"><p>订阅者身份</p><strong>{{ metrics.subscribers }}</strong></article>
         <article class="erp-form-card"><p>订阅事实</p><strong>{{ metrics.subscriptions }}</strong></article>

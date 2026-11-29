@@ -34,7 +34,7 @@ const setValue=(key:string,value:string)=>{draft.value={...draft.value,[key]:val
 const request=async(payload:Record<string,string>)=>{
  if(busy.value)return null
  busy.value=true;message.value=''
- try{return (await axios.post('/settings/emails/woo',payload)).data.data}
+ try{return (await axios.post('/marketing/emails/woo',payload)).data.data}
  catch(e){message.value=axios.isAxiosError(e)?String(e.response?.data?.message??'请求失败，请同步后核查。'):'请求失败，请同步后核查。';return null}
  finally{busy.value=false}
 }
@@ -56,7 +56,7 @@ const refresh=()=>router.reload({only:['woo']})
 </script>
 <template>
 <Head title="邮件中心 · BYL ERP"/>
-<AuthenticatedLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'设置',href:'/settings'},'邮件中心']">
+<AuthenticatedLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'邮件中心']">
 <section class="mvp-page">
  <div class="mvp-page-heading"><div class="mvp-actions"><h2>邮件中心</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),{id:'appearance',name:'邮件外观'}]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
  <AffiliatePanel v-if="affiliate&&(manageAffiliate||tab==='records')" :key="tab==='records'?'records':'settings'" v-bind="affiliate" :initial-tab="tab==='records'?'records':'settings'"/>

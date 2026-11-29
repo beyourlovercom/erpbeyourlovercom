@@ -41,6 +41,7 @@ return [
         ['key' => 'marketing-campaigns', 'label' => '营销活动', 'path' => '/marketing/campaigns', 'route' => 'marketing.campaigns', 'permission' => 'marketing.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
         ['key' => 'marketing-automations', 'label' => '自动化营销', 'path' => '/marketing/automations', 'route' => 'marketing.automations', 'permission' => 'marketing.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
         ['key' => 'marketing-promotions', 'label' => '优惠促销', 'path' => '/marketing/promotions', 'route' => 'marketing.promotions', 'permission' => 'marketing.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
+        ['key' => 'marketing-emails', 'label' => '邮件中心', 'path' => '/marketing/emails', 'route' => 'marketing.emails', 'permission' => 'system.permissions.manage', 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false],
     ]],
     ['key' => 'kol', 'label' => '网红', 'emoji' => '⭐', 'path' => '/kol', 'route' => 'shell.kol', 'permission' => 'kol.view', 'status' => 'in_progress', 'progress' => 77, 'placeholder' => false, 'children' => [
         ['key' => 'kol-library', 'label' => '红人库', 'path' => '/kol/library', 'route' => 'kol.library', 'permission' => 'kol.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
@@ -97,6 +98,5 @@ return [
         ['key' => 'settings-audit-logs', 'label' => '操作日志', 'path' => '/settings/audit-logs', 'route' => 'settings.audit-logs', 'permission' => 'prototype.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
         ['key' => 'settings-changelog', 'label' => '版本更新', 'path' => '/settings/changelog', 'route' => 'settings.changelog', 'permission' => 'system.permissions.manage', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'settings-backup', 'label' => '备份与迁移', 'path' => '/settings/backup', 'route' => 'backup.index', 'permission' => 'backup.view', 'status' => 'in_progress', 'progress' => 20, 'placeholder' => false],
-        ['key' => 'settings-emails', 'label' => '邮件中心', 'path' => '/settings/emails', 'route' => 'settings.emails', 'permission' => 'system.permissions.manage', 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false],
     ]],
 ];

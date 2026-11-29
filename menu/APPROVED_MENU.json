@@ -534,6 +534,21 @@
       "sort": 50
     },
     {
+      "code": "marketing-emails",
+      "parent_code": "marketing",
+      "level": 2,
+      "label_zh": "邮件中心",
+      "slug": "emails",
+      "url": "/marketing/emails",
+      "route": "marketing.emails",
+      "permission": "system.permissions.manage",
+      "emoji": null,
+      "function_zh": "统一管理 WooCommerce 原生邮件与 Affiliate Email，保留原触发系统；候选阶段只读官网配置，逐步开放受控写入。",
+      "status": "in_progress",
+      "progress": 40,
+      "sort": 60
+    },
+    {
       "code": "kol",
       "parent_code": null,
       "level": 1,
@@ -1237,21 +1252,6 @@
       "status": "in_progress",
       "progress": 20,
       "sort": 80
-    },
-    {
-      "code": "settings-emails",
-      "parent_code": "settings",
-      "level": 2,
-      "label_zh": "邮件中心",
-      "slug": "emails",
-      "url": "/settings/emails",
-      "route": "settings.emails",
-      "permission": "system.permissions.manage",
-      "emoji": null,
-      "function_zh": "统一管理 WooCommerce 原生邮件与 Affiliate Email，保留原触发系统；候选阶段只读官网配置，逐步开放受控写入。",
-      "status": "in_progress",
-      "progress": 40,
-      "sort": 90
     }
   ]
 }
