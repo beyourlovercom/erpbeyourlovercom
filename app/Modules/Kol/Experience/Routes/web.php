@@ -22,6 +22,12 @@ use Inertia\Inertia;
 Route::middleware(['web', 'auth', 'can:kol.view'])->group(function (): void {
     Route::get('/kol', KolOverviewController::class)->name('shell.kol');
     Route::get('/kol/overview', fn () => redirect()->route('shell.kol'))->name('kol.overview');
+    Route::middleware(['can:system.permissions.manage','can:kol.affiliates.manage'])->group(function (): void {
+        Route::get('/kol/email-center', [\App\Modules\Kol\Experience\Controllers\KolEmailCenterController::class,'index'])->name('kol.email-center');
+        Route::patch('/kol/email-center/settings', [\App\Modules\Kol\Experience\Controllers\KolEmailCenterController::class,'update'])->name('kol.email-center.settings');
+        Route::post('/kol/email-center/tasks/{task}/cancel', [\App\Modules\Kol\Experience\Controllers\KolEmailCenterController::class,'cancel'])->name('kol.email-center.cancel');
+    });
+
 
     Route::post('/kol/smart-input/shape', \App\Modules\Kol\Experience\Controllers\KolSmartShapeController::class)->middleware('throttle:6,1')->name('kol.smart-input.shape');
     Route::post('/kol/smart-input/fixture', \App\Modules\Kol\Experience\Controllers\KolSmartInputController::class)->middleware('throttle:6,1')->name('kol.smart-input.fixture');

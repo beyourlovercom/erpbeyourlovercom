@@ -463,3 +463,13 @@ Artisan::command('xlwms:drain-us-ny-batch', function (): int {
 if (app()->environment('production') && UsNyOutboundBatch::liveEnabled()) {
     Schedule::command('xlwms:drain-us-ny-batch')->everyMinute()->name('xlwms.us-ny.batch.drain')->withoutOverlapping(15)->onOneServer()->runInBackground();
 }
+
+// ERP1 KOL welcome dispatcher. No live sends in local/UAT; never auto-retry uncertain mail.
+Artisan::command('kol:drain-welcome-email', function (): int {
+    if (!app()->environment('production')) return \Illuminate\Console\Command::SUCCESS;
+    $this->line(json_encode(app(\App\Modules\Kol\Application\Email\WelcomeMailCenter::class)->drain(app(\App\Modules\Kol\Application\Contracts\WelcomeMailTransport::class))));
+    return \Illuminate\Console\Command::SUCCESS;
+});
+if (app()->environment('production') && config('kol.email_center.enabled', false)) {
+    Schedule::command('kol:drain-welcome-email')->everyMinute()->name('kol.email-center.welcome')->withoutOverlapping(15)->onOneServer();
+}

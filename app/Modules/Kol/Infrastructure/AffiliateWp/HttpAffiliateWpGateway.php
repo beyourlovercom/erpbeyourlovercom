@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use JsonException;
 
-final class HttpAffiliateWpGateway implements AffiliateWpGateway
+final class HttpAffiliateWpGateway implements AffiliateWpGateway, \App\Modules\Kol\Application\Contracts\WelcomeMailTransport
 {
     private const string Namespace = '/wp-json/andy-core/v1/erp';
 
@@ -126,7 +126,12 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway
         });
     }
 
-    private function post(string $path, #[\SensitiveParameter] array $payload, ?string $idempotencyKey): ConnectorResponse
+    public function sendQueuedWelcome(#[\SensitiveParameter] array $payload, string $idempotencyKey): ConnectorResponse
+    {
+        return $this->post('/affiliates/welcome/send', $payload, $idempotencyKey, false);
+    }
+
+    private function post(string $path, #[\SensitiveParameter] array $payload, ?string $idempotencyKey, bool $retry = true): ConnectorResponse
     {
         $this->guardConfigured();
         $this->guardMutationIdempotencyKey($path, $idempotencyKey);
@@ -136,7 +141,7 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway
         $body = $this->encodeJson($payload);
 
         // Idempotency key is preserved across all retry attempts; only nonce/timestamp/signature are refreshed.
-        return $this->executeWithRetry(function () use ($baseUrl, $pathWithQuery, $body, $idempotencyKey): ConnectorResponse {
+        $attempt = function () use ($baseUrl, $pathWithQuery, $body, $idempotencyKey): ConnectorResponse {
             [$timestamp, $nonce] = $this->freshNonceAndTimestamp();
             $headers = HmacV1Signer::headers(
                 'POST', $pathWithQuery, $this->connectionKey(), $this->keyId(),
@@ -158,7 +163,8 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway
             }
 
             return $this->parseResponse($request->post($baseUrl.$pathWithQuery));
-        });
+        };
+        return $retry ? $this->executeWithRetry($attempt) : $attempt();
     }
 
     /**

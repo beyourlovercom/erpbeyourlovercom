@@ -26,6 +26,7 @@ final class KolServiceProvider extends ServiceProvider
             : HttpAffiliateWpGateway::class;
 
         $this->app->bind(AffiliateWpGateway::class, $gateway);
+        $this->app->bind(\App\Modules\Kol\Application\Contracts\WelcomeMailTransport::class, HttpAffiliateWpGateway::class);
         $this->app->bind(WooCouponSettingsGateway::class,
             $this->app->environment(['local', 'testing']) && (bool) config('services.andy_core.uat_fake', false)
                 ? LocalUatWooCouponSettingsGateway::class

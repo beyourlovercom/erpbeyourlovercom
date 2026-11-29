@@ -39,6 +39,7 @@ final class KolOverviewController
             'filters' => $filters,
             'ownerOptions' => $ownerOptions,
             'canOperate' => KolScope::canOperate($user),
+            'canManageEmailCenter' => $user->can('system.permissions.manage') && $user->can('kol.affiliates.manage'),
             'canManageViews' => $canManageViews,
             'canManageApprovals' => $user->can('kol.approvals.manage'),
             'canAccessPayouts' => $user->can('kol.payouts.request') || $user->can('kol.payouts.approve') || $user->can('kol.payouts.manage'),

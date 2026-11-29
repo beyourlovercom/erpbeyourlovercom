@@ -80,7 +80,7 @@ final class KolProvisioningService
             throw new DomainException('WordPress password does not satisfy the create-provision policy.');
         }
 
-        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, true, $username, $affiliateName, $affiliateUrlSlug, (bool) config('kol.create_auto_provision.native_welcome', false));
+        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, true, $username, $affiliateName, $affiliateUrlSlug, ((bool) config('kol.create_auto_provision.native_welcome', false) || \App\Modules\Kol\Application\Email\WelcomeMailCenter::active()));
     }
 
     public function provisionForExisting(string $connectionKey, int $kolId, Authenticatable $actor, #[\SensitiveParameter] string $password, ?string $username = null, ?string $affiliateName = null, ?string $affiliateUrlSlug = null): Model
