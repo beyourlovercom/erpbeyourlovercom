@@ -71,6 +71,23 @@ final class CarrierWorkspaceTest extends TestCase
         );
     }
 
+    public function test_registry_carrier_ledger_preserves_carrier_and_role_scope(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $user = $this->userWith(['orders.view', 'logistics.view']);
+        $one = $this->shipment($user, 'DHL', 'DHL-REGISTRY', 1.0, 2.0, 'USD', null);
+        $other = $this->shipment($user, '4PX', '4PX-REGISTRY', 1.0, 2.0, 'USD', null);
+        $one->order->update(['order_note' => 'Synthetic carrier ledger']);
+        $this->actingAs($user)->get('/logistics/carriers/DHL?order_fields=of__orders__order_note,of__shipment_carrier_billing__actual_cost')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('orderRegistryPilotEnabled', true)
+                ->where('shipments.total', 1)
+                ->where('shipments.data.0.order_id', $one->order_id)
+                ->where('orderFields.values.'.$one->order_id.'.of__orders__order_note', 'Synthetic carrier ledger')
+                ->missing('orderFields.values.'.$one->order_id.'.of__shipment_carrier_billing__actual_cost')
+                ->missing('orderFields.values.'.$other->order_id));
+    }
+
     public function test_historical_logistics_shipments_do_not_pollute_carrier_workspace(): void
     {
         $user = $this->userWith(['logistics.view']);

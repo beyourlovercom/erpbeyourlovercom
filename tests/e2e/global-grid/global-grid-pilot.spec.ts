@@ -1703,3 +1703,28 @@ test('R53-W8 external: dedicated procurement grid uses selectable fields and pre
   console.log('R53_W8_PURCHASE_GRID_PASS')
 
 })
+
+test('R53-W8B carrier: shipment ledger keeps order identity, selectable fields and evidence',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.goto('/logistics/carriers/DHL')
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await expect(grid.getByText('R53-W8B-CARRIER',{exact:true})).toBeVisible({timeout:15000})
+  await grid.getByRole('button',{name:/\u5217\u8bbe\u7f6e/}).click()
+  const settings=page.getByTestId('grid-v2-settings')
+  const field='of__orders__order_note'
+  await settings.getByLabel('\u641c\u7d22\u5b57\u6bb5').fill(field)
+  await settings.getByRole('checkbox').check()
+  const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+  await settings.getByRole('button',{name:'\u4fdd\u5b58\u8bbe\u7f6e'}).click()
+  const response=await receipt
+  expect(response.status()).toBe(200)
+  const projection=(await response.json()).props.orderFields
+  expect(Object.values(projection.values).some((row:any)=>row[field]==='Synthetic carrier ledger note')).toBe(true)
+  await expect(grid.locator('.ag-cell[col-id="'+field+'"]').filter({hasText:'Synthetic carrier ledger note'})).toBeVisible({timeout:10000})
+  const row=grid.locator('.ag-row').filter({hasText:'R53-W8B-CARRIER'})
+  await row.getByRole('button',{name:'\u67e5\u770b\u51ed\u8bc1',exact:true}).click()
+  await expect(page.getByTestId('carrier-ledger-evidence')).toContainText('R53-W8B-EVIDENCE')
+  console.log('R53_W8B_CARRIER_LEDGER_PASS')
+})

@@ -78,6 +78,7 @@ final class WarehouseController
         return Inertia::render('Inventory/WarehouseShow',[
             'warehouse'=>$this->payload($w),
             'caApiStockEnabled'=>$w->code==='CA' && app()->environment('production') && config('wlwy.ca_inventory_apply_enabled'),
+            'orderRegistryPilotEnabled'=>\App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'moreplusInventoryPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_provider_preview.'.$w->id) : null,
             'moreplusFifoPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_fifo_preview.'.$w->id) : null,
             'clearanceProducts'=>$this->clearance->listForWarehouse($w),

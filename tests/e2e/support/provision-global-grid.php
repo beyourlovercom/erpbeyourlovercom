@@ -512,3 +512,12 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8 external')) {
         $purchase->items()->create(['source_order_item_id'=>$item->id,'product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>'Synthetic external product','source_quantity'=>2,'purchase_quantity'=>2]);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8B carrier')) {
+    DB::transaction(function () use ($owner,$warehouse,$product): void {
+        $order=Order::create(['internal_order_number'=>'INT-R53-W8B-CARRIER','erp_order_id'=>'R53-W8B-CARRIER','source_type'=>OrderSourceType::Manual,'order_kind'=>OrderKind::Customer,'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::Shipped,'owner_id'=>$owner->id,'order_note'=>'Synthetic carrier ledger note','currency'=>'USD']);
+        $order->items()->create(['product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>'Synthetic carrier product','quantity'=>1,'unit_price'=>'2.00','line_revenue'=>'2.00']);
+        $shipment=$order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','carrier'=>'DHL','service'=>'Express','tracking_number'=>'R53-W8B-TRACK','shipped_at'=>now()]);
+        $shipment->billingEvidence()->create(['actual_cost'=>2,'currency'=>'USD','data_source'=>'synthetic','raw_evidence'=>['synthetic_receipt'=>'R53-W8B-EVIDENCE']]);
+    });
+}

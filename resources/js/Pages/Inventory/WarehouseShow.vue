@@ -41,7 +41,7 @@ type RestockProjection={rule:{history_days:number;formula:string;final_formula:s
 type RestockColumnKey='final'|'formula'|'manual'|'sku'|'label_sku'|'name'|'units_per_carton'|'shipped120'|'available'|'on_hand'|'reserved'|'weight'|'weight_source'
 type LatestRestockPlan={id:number;reference:string;status:string;snapshot_checksum:string;summary:{final_units:number;products_to_restock:number;snapshot_products:number;cartons_known:number;products_missing_units_per_carton:number;label_sku_overrides:number};confirmed_at:string|null}
 type RestockLabelJob={id:number;reference:string;document_kind:string;status:string;status_label:string;status_detail:string;progress_percent:number;received_artifact_files:number;expected_artifact_files:number;last_heartbeat_at:string|null;attempt_count:number;next_attempt_at:string|null;is_retry_scheduled:boolean;requested_at:string|null;started_at:string|null;completed_at:string|null;failed_at:string|null;last_error_message:string|null;is_terminal:boolean;artifact_count:number;has_pi:boolean;has_package:boolean}
-const props=withDefaults(defineProps<{orderFields?:OrderFieldRegistryProjection|null;warehouse:W;clearanceProducts:ClearanceProduct[];clearanceCandidates:ClearanceCandidate[];costCenter?:WarehouseCostCenter;billImportPreview?:BillImportPreview|null;billReconciliationHistory?:BillHistory[];billReconciliationDashboard?:ReconciliationDashboard|null;billReconciliationPreview?:ReconciliationPreview|null;inboundProjection?:InboundProjection|null;restockProjection?:RestockProjection|null;latestRestockPlan?:LatestRestockPlan|null;latestRestockLabelJob?:RestockLabelJob|null;shipmentProjection?:ShipmentProjection|null;moreplusInventoryPreview?:MorePlusStockPreview|null;moreplusFifoPreview?:MorePlusFifoPreview|null;caApiStockEnabled?:boolean;canOperate:boolean;canManage:boolean;canEditProducts?:boolean}>(),{costCenter:()=>({months:[]}),billImportPreview:null,billReconciliationHistory:()=>[],billReconciliationDashboard:null,billReconciliationPreview:null,inboundProjection:null,restockProjection:null,latestRestockPlan:null,latestRestockLabelJob:null,shipmentProjection:null,moreplusInventoryPreview:null,moreplusFifoPreview:null,canEditProducts:false})
+const props=withDefaults(defineProps<{orderFields?:OrderFieldRegistryProjection|null;orderRegistryPilotEnabled?:boolean;warehouse:W;clearanceProducts:ClearanceProduct[];clearanceCandidates:ClearanceCandidate[];costCenter?:WarehouseCostCenter;billImportPreview?:BillImportPreview|null;billReconciliationHistory?:BillHistory[];billReconciliationDashboard?:ReconciliationDashboard|null;billReconciliationPreview?:ReconciliationPreview|null;inboundProjection?:InboundProjection|null;restockProjection?:RestockProjection|null;latestRestockPlan?:LatestRestockPlan|null;latestRestockLabelJob?:RestockLabelJob|null;shipmentProjection?:ShipmentProjection|null;moreplusInventoryPreview?:MorePlusStockPreview|null;moreplusFifoPreview?:MorePlusFifoPreview|null;caApiStockEnabled?:boolean;canOperate:boolean;canManage:boolean;canEditProducts?:boolean}>(),{costCenter:()=>({months:[]}),billImportPreview:null,billReconciliationHistory:()=>[],billReconciliationDashboard:null,billReconciliationPreview:null,inboundProjection:null,restockProjection:null,latestRestockPlan:null,latestRestockLabelJob:null,shipmentProjection:null,moreplusInventoryPreview:null,moreplusFifoPreview:null,canEditProducts:false})
 const warehousePath=`/inventory/${props.warehouse.public_slug||props.warehouse.slug}`
 const isMorePlus=computed(()=>props.warehouse.code.toUpperCase()==='US-LA')
 const lastReadLabel=(status:string)=>({
@@ -267,6 +267,39 @@ const warehouseRestockColumns:ColDef<TemplateRow>[]=restockDefinitions.map(c=>({
 const warehouseRestockGroups={'备货数量':['final','formula','manual','shipped120','available','on_hand','reserved'],'商品资料':['sku','label_sku','name','units_per_carton','weight','weight_source']}
 
 const warehouseDomainCol=<T,>(colId:string,headerName:string,width:number,read:(i:T)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as T):null,...extra})
+type PreviewStockRow=MorePlusStockPreview['rows'][number]
+type PreviewAbsentRow=NonNullable<MorePlusStockPreview['absent_rows']>[number]
+type PreviewFifoRow=MorePlusFifoPreview['rows'][number]
+const previewStockCol=warehouseDomainCol<PreviewStockRow>
+const previewAbsentCol=warehouseDomainCol<PreviewAbsentRow>
+const previewFifoCol=warehouseDomainCol<PreviewFifoRow>
+const moreplusStockColumns=[
+ previewStockCol('provider_sku','MorePlus SKU',160,r=>r.provider_sku),
+ previewStockCol('canonical_sku','ERP SKU',160,r=>r.canonical_sku??'未匹配'),
+ previewStockCol('provider_physical','仓库实物',120,r=>r.provider_physical),
+ previewStockCol('provider_available','仓库可用',120,r=>r.provider_available),
+ previewStockCol('local_qoh','ERP 当前',120,r=>r.local_qoh),
+ previewStockCol('local_reserved','ERP 预留',120,r=>r.local_reserved),
+ previewStockCol('status','结论',225,r=>r.status==='ready'?'可同步':r.status==='unchanged'?'一致':moreplusBlockLabel(r.reason)),
+ previewStockCol('reason','原因代码',220,r=>r.reason,{hide:true}),
+]
+const moreplusAbsentColumns=[
+ previewAbsentCol('sku','完整海外仓列表缺席 SKU',230,r=>r.sku),
+ previewAbsentCol('local_qoh','ERP 原实物',130,r=>r.local_qoh),
+ previewAbsentCol('local_reserved','ERP 预留（历史）',150,r=>r.local_reserved),
+ previewAbsentCol('action','ERP 同步动作',280,()=>props.moreplusInventoryPreview?.absent_zero_eligible?'ERP 实物/可用归零，保留历史':'等待 SKU 核验'),
+]
+const moreplusFifoColumns=[
+ previewFifoCol('provider_sku','MorePlus SKU',160,r=>r.provider_sku),
+ previewFifoCol('canonical_sku','ERP SKU',160,r=>r.canonical_sku,{hide:true}),
+ previewFifoCol('qoh','ERP 当前',110,r=>r.qoh),
+ previewFifoCol('physical','仓库实物',110,r=>r.physical),
+ previewFifoCol('delta','历史差异',110,r=>r.delta),
+ previewFifoCol('lot_changes','历史日期 / 账务模拟',300,r=>r.lot_changes.map(l=>l.date+'：'+l.before+' → '+l.after).join('；')||'—'),
+ previewFifoCol('aging_count','库龄历史',125,r=>r.aging_count),
+ previewFifoCol('status','结论',225,r=>r.status==='ready_fifo'?'仅记录差异':fifoBlockLabel(r.reason)),
+ previewFifoCol('reason','原因代码',220,r=>r.reason,{hide:true}),
+]
 const costCol=warehouseDomainCol<WarehouseCostEntry>
 const clearanceCol=warehouseDomainCol<ClearanceProduct>
 const shipmentCol=warehouseDomainCol<ShipmentProjectionRow>
@@ -316,7 +349,8 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
       <p><strong>FIFO / 库龄账务差异 · 只读</strong>：供历史分析 {{moreplusFifoPreview.ready_fifo}} 个 SKU / {{moreplusFifoPreview.ready_units}} 件；另有 {{moreplusFifoPreview.blocked}} 个须单独复核。</p>
       <small>此处仅供会计核对，严禁修改海外仓实物库存、批次或历史库龄费用。</small>
       <details v-if="moreplusFifoPreview.rows.length"><summary>查看拟调整的批次及受阻明细</summary>
-        <div class="table-shell" style="max-height:240px;overflow:auto"><table><thead><tr><th>MorePlus SKU</th><th>ERP 当前</th><th>仓库实物</th><th>历史差异</th><th>历史日期 / 账务模拟</th><th>库龄历史</th><th>结论</th></tr></thead>
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.inventory.moreplus.fifo-preview.v2" title="FIFO / 库龄差异" :columns="moreplusFifoColumns" :rows="moreplusFifoPreview.rows" :required-column-ids="[]" row-identity-key="provider_sku" :default-pinned-right="0" cell-text-selection/>
+        <div v-else class="table-shell" style="max-height:240px;overflow:auto"><table><thead><tr><th>MorePlus SKU</th><th>ERP 当前</th><th>仓库实物</th><th>历史差异</th><th>历史日期 / 账务模拟</th><th>库龄历史</th><th>结论</th></tr></thead>
         <tbody><tr v-for="r in moreplusFifoPreview.rows" :key="r.provider_sku"><td>{{r.provider_sku}}</td><td>{{r.qoh}}</td><td>{{r.physical}}</td><td>{{r.delta}}</td><td>{{r.lot_changes.length?r.lot_changes.map(l=>l.date+'：'+l.before+' → '+l.after).join('；'):'—'}}</td><td>{{r.aging_count}} 条保留</td><td>{{r.status==='ready_fifo'?'仅记录差异':fifoBlockLabel(r.reason)}}</td></tr></tbody></table></div>
       </details>
     </div>
@@ -325,14 +359,16 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
       共 {{moreplusInventoryPreview.absent_qoh||0}} 件旧账。
       {{moreplusInventoryPreview.absent_zero_eligible?'下一次单向同步将这些 SKU 的 ERP 实物及可用数归零，保留财务历史。':'本次存在 SKU 身份异常，缺席 SKU 暂不归零。'}}
     </p>
-    <div v-if="moreplusInventoryPreview.absent_rows?.length" class="table-shell" style="max-height:190px;overflow:auto">
+    <GlobalGridTemplates v-if="orderRegistryPilotEnabled && moreplusInventoryPreview.absent_rows?.length" namespace="grid.inventory.moreplus.absent-preview.v2" title="缺席 SKU 对账" :columns="moreplusAbsentColumns" :rows="moreplusInventoryPreview.absent_rows" :required-column-ids="[]" row-identity-key="sku" :default-pinned-right="0" cell-text-selection/>
+    <div v-else-if="moreplusInventoryPreview.absent_rows?.length" class="table-shell" style="max-height:190px;overflow:auto">
       <table><thead><tr><th>完整海外仓列表缺席 SKU</th><th>ERP 原实物</th><th>ERP 预留（历史）</th><th>ERP 同步动作</th></tr></thead>
       <tbody><tr v-for="row in moreplusInventoryPreview.absent_rows" :key="row.sku">
         <td>{{row.sku}}</td><td>{{row.local_qoh}}</td><td>{{row.local_reserved}}</td>
         <td>{{moreplusInventoryPreview.absent_zero_eligible?'ERP 实物/可用归零，保留历史':'等待 SKU 核验'}}</td>
       </tr></tbody></table>
     </div>
-    <div v-if="moreplusInventoryPreview.rows.length" class="table-shell" style="max-height:300px;overflow:auto">
+    <GlobalGridTemplates v-if="orderRegistryPilotEnabled && moreplusInventoryPreview.rows.length" namespace="grid.inventory.moreplus.stock-preview.v2" title="MorePlus 库存差异" :columns="moreplusStockColumns" :rows="moreplusInventoryPreview.rows" :required-column-ids="[]" row-identity-key="provider_sku" :default-pinned-right="0" cell-text-selection/>
+    <div v-else-if="moreplusInventoryPreview.rows.length" class="table-shell" style="max-height:300px;overflow:auto">
       <table><thead><tr><th>MorePlus SKU</th><th>ERP SKU</th><th>仓库实物</th><th>仓库可用</th><th>ERP 当前</th><th>ERP 预留</th><th>结论</th></tr></thead>
       <tbody><tr v-for="r in moreplusInventoryPreview.rows" :key="r.provider_sku"><td>{{r.provider_sku}}</td><td>{{r.canonical_sku||'未匹配'}}</td><td>{{r.provider_physical??'—'}}</td><td>{{r.provider_available}}</td><td>{{r.local_qoh}}</td><td>{{r.local_reserved}}</td><td>{{r.status==='ready'?'可同步':r.status==='unchanged'?'一致':moreplusBlockLabel(r.reason)}}</td></tr></tbody></table>
     </div>

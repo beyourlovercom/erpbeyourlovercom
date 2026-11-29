@@ -140,6 +140,19 @@ describe('MorePlus inventory stock sync in Warehouse 360', () => {
     expect(wrapper.text()).toContain('153')
     expect(wrapper.text()).toContain('ERP 实物/可用归零，保留历史')
   })
+  it('renders the three authorized read-only preview grids without invoking inventory writes', async () => {
+    formPost.mockClear()
+    const fifo={checksum:'b'.repeat(64),ready_fifo:1,ready_units:3,blocked:0,apply_enabled:false,rows:[{provider_sku:'MP-FIFO',canonical_sku:'MP-FIFO',qoh:10,physical:7,delta:3,aging_count:8,status:'ready_fifo' as const,reason:null,lot_changes:[{date:'2026-01-06',before:6,after:3}]}]}
+    const missing={...preview,absent_count:1,absent_qoh:2,absent_zero_eligible:true,absent_rows:[{sku:'MP-ABSENT',local_qoh:2,local_reserved:0}]}
+    const wrapper=mount(WarehouseShow,{props:{...props,orderRegistryPilotEnabled:true,moreplusInventoryPreview:missing,moreplusFifoPreview:fifo},global:{stubs:{GlobalGridTemplates:{props:['namespace','rows','columns','rowIdentityKey'],template:'<div class="preview-grid-stub" :data-namespace="namespace" />'}}}})
+    await wrapper.findAll('button').find(b=>b.text()==='查看明细')!.trigger('click')
+    const grids=wrapper.findAll('.preview-grid-stub')
+    expect(grids.map(g=>g.attributes('data-namespace'))).toEqual(['grid.inventory.moreplus.fifo-preview.v2','grid.inventory.moreplus.absent-preview.v2','grid.inventory.moreplus.stock-preview.v2'])
+    expect(wrapper.find('.moreplus-compact-preview table').exists()).toBe(false)
+    expect(formPost).not.toHaveBeenCalled()
+    const viewer=mount(WarehouseShow,{props:{...props,canOperate:false,orderRegistryPilotEnabled:true,moreplusInventoryPreview:missing,moreplusFifoPreview:fifo}})
+    expect(viewer.find('.moreplus-compact-preview').exists()).toBe(false)
+  })
   it('uses a one-line summary and never shows the full 45-SKU table by default', async () => {
     const wrapper = mount(WarehouseShow, { props: { ...props, moreplusInventoryPreview: preview } })
     expect(wrapper.find('.moreplus-compact-bar').exists()).toBe(true)

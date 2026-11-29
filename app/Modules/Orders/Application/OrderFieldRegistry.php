@@ -946,6 +946,63 @@ final class OrderFieldRegistry
             ['id'=>'of__structured__shipment_carrier_billing_raw_evidence_delivery_evidence_subtag','label'=>'妥投子状态','group'=>'妥投来源证据','relation'=>'','attribute'=>'raw_evidence','permission'=>'analysis.view','resolver'=>'evidence_structured','table'=>'shipment_carrier_billing','scope'=>'shipment','path'=>'delivery_evidence.subtag'],
             ['id'=>'of__structured__shipment_carrier_billing_raw_evidence_delivery_evidence_provider_updated_at','label'=>'妥投更新时间','group'=>'妥投来源证据','relation'=>'','attribute'=>'raw_evidence','permission'=>'analysis.view','resolver'=>'evidence_structured','table'=>'shipment_carrier_billing','scope'=>'shipment','path'=>'delivery_evidence.provider_updated_at'],
             ['id'=>'of__structured__shipment_carrier_billing_raw_evidence_delivery_evidence_normalized_delivery_status','label'=>'妥投标准状态','group'=>'妥投来源证据','relation'=>'','attribute'=>'raw_evidence','permission'=>'analysis.view','resolver'=>'evidence_structured','table'=>'shipment_carrier_billing','scope'=>'shipment','path'=>'delivery_evidence.normalized_delivery_status'],
+            ['id'=>'of__carrier_billing_import_batches__id','label'=>'物流账单批次 · 批次ID','group'=>'物流账单批次','relation'=>'','attribute'=>'id','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__provider','label'=>'物流账单批次 · 账单服务商','group'=>'物流账单批次','relation'=>'','attribute'=>'provider','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__parser_version','label'=>'物流账单批次 · 解析版本','group'=>'物流账单批次','relation'=>'','attribute'=>'parser_version','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__status','label'=>'物流账单批次 · 批次状态','group'=>'物流账单批次','relation'=>'','attribute'=>'status','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__applied_by','label'=>'物流账单批次 · 应用人ID','group'=>'物流账单批次','relation'=>'','attribute'=>'applied_by','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__applied_at','label'=>'物流账单批次 · 应用时间','group'=>'物流账单批次','relation'=>'','attribute'=>'applied_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__created_at','label'=>'物流账单批次 · 创建时间','group'=>'物流账单批次','relation'=>'','attribute'=>'created_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__carrier_billing_import_batches__updated_at','label'=>'物流账单批次 · 更新时间','group'=>'物流账单批次','relation'=>'','attribute'=>'updated_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'carrier_billing_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__id','label'=>'仓储账单批次 · 批次ID','group'=>'仓储账单批次','relation'=>'','attribute'=>'id','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__provider','label'=>'仓储账单批次 · 账单服务商','group'=>'仓储账单批次','relation'=>'','attribute'=>'provider','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__warehouse_id','label'=>'仓储账单批次 · 仓库ID','group'=>'仓储账单批次','relation'=>'','attribute'=>'warehouse_id','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__billing_period_start','label'=>'仓储账单批次 · 计费期开始','group'=>'仓储账单批次','relation'=>'','attribute'=>'billing_period_start','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__billing_period_end','label'=>'仓储账单批次 · 计费期结束','group'=>'仓储账单批次','relation'=>'','attribute'=>'billing_period_end','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__parser_version','label'=>'仓储账单批次 · 解析版本','group'=>'仓储账单批次','relation'=>'','attribute'=>'parser_version','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__status','label'=>'仓储账单批次 · 批次状态','group'=>'仓储账单批次','relation'=>'','attribute'=>'status','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__currency','label'=>'仓储账单批次 · 币种','group'=>'仓储账单批次','relation'=>'','attribute'=>'currency','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__allocation_rate_per_unit','label'=>'仓储账单批次 · 单位分摊费率','group'=>'仓储账单批次','relation'=>'','attribute'=>'allocation_rate_per_unit','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__applied_by','label'=>'仓储账单批次 · 应用人ID','group'=>'仓储账单批次','relation'=>'','attribute'=>'applied_by','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__applied_at','label'=>'仓储账单批次 · 应用时间','group'=>'仓储账单批次','relation'=>'','attribute'=>'applied_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__created_at','label'=>'仓储账单批次 · 创建时间','group'=>'仓储账单批次','relation'=>'','attribute'=>'created_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__warehouse_storage_cost_import_batches__updated_at','label'=>'仓储账单批次 · 更新时间','group'=>'仓储账单批次','relation'=>'','attribute'=>'updated_at','permission'=>'analysis.view','resolver'=>'evidence','table'=>'warehouse_storage_cost_import_batches','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__id','label'=>'同步批次 · 运行ID','group'=>'同步批次','relation'=>'','attribute'=>'id','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__run_type','label'=>'同步批次 · 运行类型','group'=>'同步批次','relation'=>'','attribute'=>'run_type','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__provider_key','label'=>'同步批次 · 服务商','group'=>'同步批次','relation'=>'','attribute'=>'provider_key','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__status','label'=>'同步批次 · 批次状态','group'=>'同步批次','relation'=>'','attribute'=>'status','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__initiated_by','label'=>'同步批次 · 发起人ID','group'=>'同步批次','relation'=>'','attribute'=>'initiated_by','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__started_at','label'=>'同步批次 · 开始时间','group'=>'同步批次','relation'=>'','attribute'=>'started_at','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__completed_at','label'=>'同步批次 · 完成时间','group'=>'同步批次','relation'=>'','attribute'=>'completed_at','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__created_at','label'=>'同步批次 · 创建时间','group'=>'同步批次','relation'=>'','attribute'=>'created_at','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__sync_runs__updated_at','label'=>'同步批次 · 更新时间','group'=>'同步批次','relation'=>'','attribute'=>'updated_at','permission'=>'sync.view','resolver'=>'evidence','table'=>'sync_runs','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__id','label'=>'MorePlus推单批次 · 批次ID','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__operator_user_id','label'=>'MorePlus推单批次 · 操作人ID','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'operator_user_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__status','label'=>'MorePlus推单批次 · 批次状态','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__dry_run','label'=>'MorePlus推单批次 · 模拟运行','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'dry_run','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__finished_at','label'=>'MorePlus推单批次 · 结束时间','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'finished_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__created_at','label'=>'MorePlus推单批次 · 创建时间','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'created_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__shipout_production_batches__updated_at','label'=>'MorePlus推单批次 · 更新时间','group'=>'MorePlus推单批次','relation'=>'','attribute'=>'updated_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'shipout_production_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__id','label'=>'德国推单批次 · 批次ID','group'=>'德国推单批次','relation'=>'','attribute'=>'id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__operator_user_id','label'=>'德国推单批次 · 操作人ID','group'=>'德国推单批次','relation'=>'','attribute'=>'operator_user_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__status','label'=>'德国推单批次 · 批次状态','group'=>'德国推单批次','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__dry_run','label'=>'德国推单批次 · 模拟运行','group'=>'德国推单批次','relation'=>'','attribute'=>'dry_run','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__finished_at','label'=>'德国推单批次 · 结束时间','group'=>'德国推单批次','relation'=>'','attribute'=>'finished_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__created_at','label'=>'德国推单批次 · 创建时间','group'=>'德国推单批次','relation'=>'','attribute'=>'created_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_de_dispatch_batches__updated_at','label'=>'德国推单批次 · 更新时间','group'=>'德国推单批次','relation'=>'','attribute'=>'updated_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_de_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__id','label'=>'纽约推单批次 · 批次ID','group'=>'纽约推单批次','relation'=>'','attribute'=>'id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__operator_user_id','label'=>'纽约推单批次 · 操作人ID','group'=>'纽约推单批次','relation'=>'','attribute'=>'operator_user_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__status','label'=>'纽约推单批次 · 批次状态','group'=>'纽约推单批次','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__dry_run','label'=>'纽约推单批次 · 模拟运行','group'=>'纽约推单批次','relation'=>'','attribute'=>'dry_run','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__finished_at','label'=>'纽约推单批次 · 结束时间','group'=>'纽约推单批次','relation'=>'','attribute'=>'finished_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__created_at','label'=>'纽约推单批次 · 创建时间','group'=>'纽约推单批次','relation'=>'','attribute'=>'created_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__xlwms_ny_dispatch_batches__updated_at','label'=>'纽约推单批次 · 更新时间','group'=>'纽约推单批次','relation'=>'','attribute'=>'updated_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'xlwms_ny_dispatch_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__id','label'=>'加拿大推单批次 · 批次ID','group'=>'加拿大推单批次','relation'=>'','attribute'=>'id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__operator_user_id','label'=>'加拿大推单批次 · 操作人ID','group'=>'加拿大推单批次','relation'=>'','attribute'=>'operator_user_id','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__status','label'=>'加拿大推单批次 · 批次状态','group'=>'加拿大推单批次','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__dry_run','label'=>'加拿大推单批次 · 模拟运行','group'=>'加拿大推单批次','relation'=>'','attribute'=>'dry_run','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__created_at','label'=>'加拿大推单批次 · 创建时间','group'=>'加拿大推单批次','relation'=>'','attribute'=>'created_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
+            ['id'=>'of__wlwy_ca_batches__updated_at','label'=>'加拿大推单批次 · 更新时间','group'=>'加拿大推单批次','relation'=>'','attribute'=>'updated_at','permission'=>'logistics.view','resolver'=>'evidence','table'=>'wlwy_ca_batches','scope'=>'linked_batch'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_sku','label'=>'补发商品SKU','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].sku'],
             ['id'=>'of__structured__xlwms_reshipments_sku_quantity_snapshot_list_quantity','label'=>'补发商品数量','group'=>'补发商品快照','relation'=>'','attribute'=>'sku_quantity_snapshot','permission'=>'logistics.view','resolver'=>'evidence_structured','table'=>'xlwms_reshipments','scope'=>'original_shipment_order','path'=>'[].quantity'],
         ];
@@ -1124,6 +1181,38 @@ final class OrderFieldRegistry
         foreach ($byTable as $table => $definitions) {
             $scope = $definitions->first()['scope'];
             $query = \Illuminate\Support\Facades\DB::table($table.' as t');
+            if ($scope === 'linked_batch') {
+                // Static FK paths only. A matching batch never authorizes its other item rows.
+                [$items, $foreignKey, $linkScope] = match ($table) {
+                    'carrier_billing_import_batches' => ['carrier_billing_import_rows','batch_id','shipment'],
+                    'warehouse_storage_cost_import_batches' => ['warehouse_storage_cost_import_rows','batch_id','order_or_shipment'],
+                    'sync_runs' => ['sync_run_items','sync_run_id','order_or_shipment'],
+                    'shipout_production_batches' => ['shipout_production_batch_items','batch_id','order'],
+                    'xlwms_de_dispatch_batches' => ['xlwms_de_dispatch_batch_items','batch_id','order'],
+                    'xlwms_ny_dispatch_batches' => ['xlwms_ny_dispatch_batch_items','batch_id','order'],
+                    'wlwy_ca_batches' => ['wlwy_ca_batch_items','batch_id','shipment_order'],
+                    default => throw new \LogicException('Unregistered linked batch'),
+                };
+                $query->join($items.' as i','i.'.$foreignKey,'=','t.id');
+                $db = \Illuminate\Support\Facades\DB::class;
+                $orderKey = 'i.order_id';
+                if (in_array($linkScope,['shipment','shipment_order'],true)) {
+                    $query->join('shipments as s','s.id','=','i.shipment_id');
+                    if ($linkScope === 'shipment_order') $query->whereColumn('s.order_id','i.order_id');
+                    $orderKey = 's.order_id';
+                } elseif ($linkScope === 'order_or_shipment') {
+                    $query->leftJoin('shipments as s','s.id','=','i.shipment_id')
+                        ->where(fn ($q) => $q->whereNull('i.shipment_id')->orWhereNotNull('s.id'))
+                        ->where(fn ($q) => $q->whereNull('i.order_id')->orWhereNull('i.shipment_id')->orWhereColumn('s.order_id','i.order_id'));
+                    $orderKey = 'COALESCE(i.order_id,s.order_id)';
+                }
+                $columns = $definitions->pluck('attribute')->push('id')->unique()->map(fn ($name) => 't.'.$name)->all();
+                $records = $query->whereIn($db::raw($orderKey),$orderIds)->orderBy('t.id')
+                    ->get([...$columns,$db::raw($orderKey.' as scope_order_id')])
+                    ->unique(fn ($record) => $record->scope_order_id.':'.$record->id);
+                $result[$table] = $records->groupBy('scope_order_id')->all();
+                continue;
+            }
             if (in_array($scope, ['audit_typed','outbox_typed'], true)) {
                 $type = $scope === 'audit_typed' ? 'entity_type' : 'aggregate_type';
                 $key = $scope === 'audit_typed' ? 'entity_id' : 'aggregate_id';

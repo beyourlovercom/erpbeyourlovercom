@@ -3,7 +3,10 @@ import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { currentContactQuery } from '../../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref, defineAsyncComponent } from 'vue'
+import type { ColDef } from 'ag-grid-community'
+import type { OrderFieldRegistryProjection } from '../../../Components/DataGrid/orderFieldRegistry'
+const GlobalGridTemplates = defineAsyncComponent(()=>import('../../../Components/DataGrid/GlobalGridTemplates.vue'))
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import StatusBar from '../../../Components/Logistics/StatusBar.vue'
 import ColumnSettingsHeader from '../../../Components/DataGrid/ColumnSettingsHeader.vue'
@@ -24,14 +27,14 @@ type Summary = {
 }
 type Item = { sku: string | null; product_summary: string | null; product_url?: string | null; quantity: number }
 type LedgerRow = { contact_user_name?: string | null;
-  id: number; shipped_at: string | null; erp_order_id: string | null
+  id: number; order_id?: number; shipped_at: string | null; erp_order_id: string | null
   order_kind: string | null; order_url?: string | null; warehouse_name: string | null; destination_country: string | null; carrier: string | null
   service: string | null; service_display_name?: string | null; tracking_number: string | null; items: Item[]; chargeable_weight_kg: string | number | null
   actual_cost: string | number | null; currency: string | null; shipment_status: string | null; delivery_status: string | null
   handler_name: string | null; recipient_name: string | null; billing_document_number: string | null; provider_reference: string | null
   data_source: string | null; billed_at: string | null; raw_evidence: Record<string, unknown> | unknown[] | null
 }
-type Paginated<T> = { data: T[]; current_page: number; last_page: number; total: number }
+type Paginated<T> = { data: T[]; current_page: number; last_page: number; per_page?:number; total: number }
 
 type CarrierServiceMaster = {
   id: number | null
@@ -63,7 +66,7 @@ const definitions: GridColumnDefinition<ColumnKey>[] = [
 ]
 const grid = reactive(useAccountGridPreferences<ColumnKey>({ namespace: 'grid.logistics.carriers.show.v1', definitions, requiredKeys: ['order_number'] }))
 
-const props = defineProps<{ carrier: string; carrierDisplayName: string; carrierMaster: CarrierMaster; canEditCarrier: boolean; summary: Summary; shipments: Paginated<LedgerRow>; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
+const props = defineProps<{ orderFields?:OrderFieldRegistryProjection|null; orderRegistryPilotEnabled?:boolean; ledgerGridNamespace?:string; carrier: string; carrierDisplayName: string; carrierMaster: CarrierMaster; canEditCarrier: boolean; summary: Summary; shipments: Paginated<LedgerRow>; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
 const dateTime = (value: string | null) => value ? new Date(value).toLocaleString() : '—'
 const money = (costs: CurrencyCost[], field: 'total' | 'average') => costs.length === 0 ? '—' : costs.map((row) => {
   const value = row[field]
@@ -75,6 +78,15 @@ const itemText = (items: Item[]) => items.length === 0 ? '—' : items.map((item
 const deliveryCount = (value: number) => props.summary.delivery_status_coverage === 0 ? '—' : String(value)
 const goToPage = (page: number) => router.get(`/logistics/carriers/${encodeURIComponent(props.carrier)}`, { ...currentContactQuery(), page }, { preserveState: true, replace: true })
 
+type GridRow=Record<string,unknown>
+const ledgerRows=computed<GridRow[]>(()=>props.shipments.data.map(row=>({
+ ...row,order_number:row.erp_order_id??'—',contact:row.contact_user_name??'未分配',shipped_at:dateTime(row.shipped_at),order_kind:orderKind(row.order_kind),warehouse:row.warehouse_name??'—',destination:orderCountryLabel(row.destination_country),channel:row.service_display_name??row.service??'—',tracking:row.tracking_number??'—',weight:row.chargeable_weight_kg===null?'—':Number(row.chargeable_weight_kg).toFixed(3)+' kg',cost:rowMoney(row),handler:row.handler_name??'—',recipient:row.recipient_name??'—',billing:row.billing_document_number??row.provider_reference??'—',source:row.data_source??'—',evidence:!!row.raw_evidence
+})))
+const ledgerColumns:ColDef<GridRow>[]=definitions.map(d=>({colId:d.key,field:d.key==='items'?undefined:d.key,headerName:d.label,width:d.key==='items'?270:d.key==='order_number'?195:155,sortable:false,filter:false,...(d.key==='items'?{valueGetter:p=>p.data?itemText(p.data.items as Item[]):null}:{})}))
+ledgerColumns.push({colId:'actions',headerName:'操作',width:140,pinned:'right',lockVisible:true,lockPinned:true,sortable:false,filter:false})
+const ledgerPager=computed(()=>({...props.shipments,per_page:props.shipments.per_page??50}))
+const selectedEvidence=ref<LedgerRow|null>(null)
+const openEvidence=(id:number)=>{selectedEvidence.value=props.shipments.data.find(row=>row.id===id)??null}
 const editorOpen = ref(false)
 const editorSaving = ref(false)
 const editorError = ref('')
@@ -149,7 +161,19 @@ const saveCarrier = () => {
       </div>
       <p v-if="summary.delivery_status_coverage === 0" class="carrier-evidence-note">暂无真实签收状态证据；运输中 / 已签收 / 异常不做推断。</p>
 
-      <div class="mvp-table-wrap ledger-wrap">
+      <GlobalGridTemplates v-if="orderRegistryPilotEnabled" :namespace="ledgerGridNamespace??'grid.logistics.carriers.ledger.v2'" :legacy-preference-namespaces="['grid.logistics.carriers.show.v1']"
+        title="物流商发货明细" :rows="ledgerRows" :columns="ledgerColumns" :required-column-ids="['actions']" :order-fields="orderFields" order-field-row-key="order_id"
+        :page="ledgerPager" :show-search="false" server-page-size-locked cell-text-selection @page-change="goToPage">
+        <template #cell-order_number="{row}"><Link v-if="row.order_url" :href="String(row.order_url)">{{row.order_number}}</Link><span v-else>{{row.order_number}}</span></template>
+        <template #cell-items="{row}"><template v-for="(item,i) in (row.items as Item[])" :key="i"><Link v-if="item.product_url" :href="item.product_url">{{orderSkuLabel(item)}}</Link><span v-else>{{orderSkuLabel(item)}}</span> × {{item.quantity}}；</template></template>
+        <template #cell-evidence="{row}"><button v-if="row.evidence" type="button" class="mvp-button" @click="openEvidence(Number(row.id))">查看凭证</button><span v-else>—</span></template>
+        <template #cell-actions="{row}"><Link v-if="row.order_url" :href="String(row.order_url)">查看订单</Link><span v-else>—</span></template>
+      </GlobalGridTemplates>
+      <div v-if="orderRegistryPilotEnabled && selectedEvidence" class="mvp-card" data-testid="carrier-ledger-evidence">
+        <strong>{{selectedEvidence.erp_order_id}}</strong><button type="button" class="mvp-button" @click="selectedEvidence=null">关闭凭证</button>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{JSON.stringify(selectedEvidence.raw_evidence,null,2)}}</pre>
+      </div>
+      <div v-if="!orderRegistryPilotEnabled" class="mvp-table-wrap ledger-wrap">
         <table class="mvp-table ledger-table">
           <thead><tr><th v-for="column in grid.visibleColumns" :key="column.key">{{ column.label }}</th><ColumnSettingsHeader :columns="grid.columns" :required-keys="['order_number']" :sync-state="grid.syncState" @toggle="grid.toggle" @start-drag="grid.startDrag" @drop="grid.drop" @reset="grid.reset" /></tr></thead>
           <tbody>
@@ -160,7 +184,7 @@ const saveCarrier = () => {
           </tbody>
         </table>
       </div>
-      <div v-if="shipments.last_page > 1" class="mvp-pagination"><button class="mvp-button" :disabled="shipments.current_page <= 1" @click="goToPage(shipments.current_page - 1)">上一页</button><span>第 {{ shipments.current_page }} / {{ shipments.last_page }} 页 · 共 {{ shipments.total }} 条</span><button class="mvp-button" :disabled="shipments.current_page >= shipments.last_page" @click="goToPage(shipments.current_page + 1)">下一页</button></div>
+      <div v-if="!orderRegistryPilotEnabled && shipments.last_page > 1" class="mvp-pagination"><button class="mvp-button" :disabled="shipments.current_page <= 1" @click="goToPage(shipments.current_page - 1)">上一页</button><span>第 {{ shipments.current_page }} / {{ shipments.last_page }} 页 · 共 {{ shipments.total }} 条</span><button class="mvp-button" :disabled="shipments.current_page >= shipments.last_page" @click="goToPage(shipments.current_page + 1)">下一页</button></div>
     </section>
 
     <div v-if="editorOpen" class="carrier-editor-backdrop" @click.self="closeEditor">

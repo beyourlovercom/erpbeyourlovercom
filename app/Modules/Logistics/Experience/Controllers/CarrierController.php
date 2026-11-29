@@ -121,7 +121,15 @@ final class CarrierController
             ->withQueryString();
 
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
+        $registryPilot = \App\Modules\Orders\Application\OrderFieldRegistry::enabled();
+        $orderFields = $registryPilot ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage(
+            $request, $shipments->getCollection()->pluck('order')->filter(), 'grid.logistics.carriers.ledger.v2'
+        ) : null;
+
         return Inertia::render('Logistics/Carriers/Show', [
+            'orderFields' => $orderFields,
+            'orderRegistryPilotEnabled' => $registryPilot,
+            'ledgerGridNamespace' => 'grid.logistics.carriers.ledger.v2',
             'carrier' => $carrier,
             'carrierDisplayName' => $master->displayName(),
             'carrierMaster' => $this->carrierMasterData($master),
@@ -295,6 +303,7 @@ final class CarrierController
 
         return [
             'id' => $shipment->id,
+            'order_id' => $shipment->order_id,
             'shipped_at' => $shipment->shipped_at?->toIso8601String(),
             'erp_order_id' => $order?->erp_order_id,
             ...app(\App\Modules\Orders\Application\OrderContactProjection::class)->for($order),

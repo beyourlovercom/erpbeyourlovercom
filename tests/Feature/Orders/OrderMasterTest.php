@@ -259,23 +259,60 @@ final class OrderMasterTest extends TestCase
         $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-tracking','operation'=>'woocommerce.tracking_outbound','aggregate_type'=>'shipment','aggregate_id'=>(string)$order->shipment->id,'payload'=>json_encode(['provider_order_id'=>42,'line_items'=>[['id'=>11,'quantity'=>2],['id'=>12,'quantity'=>1]],'secret'=>'PRIVATE-TEST-ONLY'])]);
         $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-other-tracking','operation'=>'woocommerce.tracking_outbound','aggregate_type'=>'shipment','aggregate_id'=>(string)$other->shipment->id,'payload'=>json_encode(['provider_order_id'=>43,'tracking_number'=>'OTHER-TRACK'])]);
         $db::table('sync_outbox')->insert(['idempotency_key'=>'fixture-unknown-operation','operation'=>'unknown.operation','aggregate_type'=>'order','aggregate_id'=>(string)$order->id,'payload'=>json_encode(['provider_order_id'=>'UNREVIEWED-PAYLOAD'])]);
+        $syncRun=$db::table('sync_runs')->insertGetId(['run_type'=>'fixture','status'=>'completed','context'=>json_encode(['secret'=>'PRIVATE-TEST-ONLY'])]);
+        $otherRun=$db::table('sync_runs')->insertGetId(['run_type'=>'OTHER-RUN']);
+        $db::table('sync_run_items')->insert([
+            ['sync_run_id'=>$syncRun,'sequence'=>1,'operation'=>'fixture','order_id'=>$order->id,'shipment_id'=>$order->shipment->id],
+            ['sync_run_id'=>$syncRun,'sequence'=>2,'operation'=>'fixture','order_id'=>$order->id,'shipment_id'=>null],
+            ['sync_run_id'=>$otherRun,'sequence'=>1,'operation'=>'fixture','order_id'=>$order->id,'shipment_id'=>$other->shipment->id],
+        ]);
+        $carrierBatch=$db::table('carrier_billing_import_batches')->insertGetId(['provider'=>'SYNTHETIC-BATCH','original_filename'=>'fixture.xlsx','source_checksum'=>str_repeat('b',64),'parser_version'=>'v1','plan_checksum'=>str_repeat('c',64)]);
+        $db::table('carrier_billing_import_rows')->insert(['batch_id'=>$carrierBatch,'source_row_number'=>1,'shipment_id'=>$order->shipment->id,'decision'=>'ready','row_hash'=>str_repeat('d',64),'raw_data'=>'{}','normalized_data'=>'{}']);
+        $mpBatch='00000000-0000-4000-8000-000000000001';
+        $db::table('shipout_production_batches')->insert(['id'=>$mpBatch,'operator_user_id'=>$actor->id,'status'=>'completed','dry_run'=>true,'total'=>1]);
+        $db::table('shipout_production_batch_items')->insert(['batch_id'=>$mpBatch,'order_id'=>$order->id,'order_no'=>'SYNTHETIC','status'=>'completed']);
+        $warehouse=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->firstOrFail();
+        $storageBatch=$db::table('warehouse_storage_cost_import_batches')->insertGetId(['provider'=>'fixture','warehouse_id'=>$warehouse->id,'billing_period_start'=>'2026-01-01','billing_period_end'=>'2026-01-31','original_filename'=>'fixture.xlsx','source_checksum'=>str_repeat('a',64),'parser_version'=>'v1','plan_checksum'=>str_repeat('b',64),'storage_pool_amount'=>0,'currency'=>'USD','allocation_rate_per_unit'=>0,'total_rows'=>1,'ready_count'=>1,'excluded_count'=>0,'review_count'=>0,'total_outbound_units'=>1,'ready_customer_units'=>1,'excluded_units'=>0,'review_units'=>0]);
+        $db::table('warehouse_storage_cost_import_rows')->insert(['batch_id'=>$storageBatch,'source_row_number'=>1,'order_id'=>$order->id,'shipment_id'=>$order->shipment->id,'outbound_units'=>1,'decision'=>'ready','row_hash'=>str_repeat('c',64),'raw_data'=>'{}','normalized_data'=>'{}']);
+        foreach (['de','ny'] as $index=>$region) {
+            $dispatchId='00000000-0000-4000-8000-00000000000'.($index+2);
+            $db::table('xlwms_'.$region.'_dispatch_batches')->insert(['id'=>$dispatchId,'operator_user_id'=>$actor->id,'status'=>'queued','dry_run'=>false,'total'=>1]);
+            $db::table('xlwms_'.$region.'_dispatch_batch_items')->insert(['batch_id'=>$dispatchId,'order_id'=>$order->id,'order_no'=>'SYNTHETIC','status'=>'queued','payload_hash'=>str_repeat('a',64)]);
+        }
+        $caId='00000000-0000-4000-8000-000000000004';
+        $db::table('wlwy_ca_batches')->insert(['id'=>$caId,'operator_user_id'=>$actor->id,'status'=>'queued','dry_run'=>false]);
+        $db::table('wlwy_ca_batch_items')->insert(['batch_id'=>$caId,'order_id'=>$order->id,'shipment_id'=>$order->shipment->id,'order_no'=>'SYNTHETIC','reference'=>'SYNTHETIC','payload_hash'=>str_repeat('a',64),'status'=>'queued','dry_run'=>false]);
+        $caOther='00000000-0000-4000-8000-000000000005';
+        $db::table('wlwy_ca_batches')->insert(['id'=>$caOther,'operator_user_id'=>$actor->id,'status'=>'OTHER-CA','dry_run'=>false]);
+        $db::table('wlwy_ca_batch_items')->insert(['batch_id'=>$caOther,'order_id'=>$order->id,'shipment_id'=>$other->shipment->id,'order_no'=>'SYNTHETIC','reference'=>'OTHER','payload_hash'=>str_repeat('a',64),'status'=>'queued','dry_run'=>false]);
         $attempt=$order->shipmentAttempts()->create(['shipment_id'=>$order->shipment->id,'attempt_number'=>1,'shipment_status'=>'shipped','tracking_number'=>'HIST-ATTEMPT','snapshotted_at'=>now(),'evidence_snapshot'=>['packaging'=>[['packaged_weight_kg'=>'0.25'],['packaged_weight_kg'=>null]],'billing'=>['actual_cost'=>'3.50','raw_evidence'=>['secret'=>'PRIVATE-TEST-ONLY']]]]);
         $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(924,$meta['catalog']);
+        $this->assertCount(981,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
+        // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
+        $layout=['version'=>1,'compactColumns'=>array_map(fn ($id)=>[$id,0,180,null],$ids),'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
+        $this->assertLessThanOrEqual(65535,strlen(json_encode($layout,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)));
+        $prefUrl='/ui/preferences/grid.orders.master.v1';
+        $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertOk()->assertJsonPath('value.compactColumns.0.0',$ids[0]);
+        $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
+        $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
+        $savedRequest->setUserResolver(fn ()=>$actor);
+        $this->assertCount(981,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
+
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
         $compact='b1.'.$meta['catalogRevision'].'.'.$bits;
         $this->assertLessThan(400,strlen($compact));
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(924,$result['selected']);
+        $this->assertCount(981,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(924,$row);
+        $this->assertCount(981,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
         $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
@@ -291,6 +328,20 @@ final class OrderMasterTest extends TestCase
         $this->assertSame([0,null],array_column($row['of__structured__logistics_historical_order_materialization_rows_materialization_manifest_items_list_quantity'],'value'));
         $this->assertSame(['synthetic'],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_provider'],'value'));
         $this->assertSame(['Delivered'],array_column($row['of__structured__shipment_carrier_billing_raw_evidence_delivery_evidence_tag'],'value'));
+        $this->assertSame([['record_id'=>$syncRun,'value'=>'fixture']],$row['of__sync_runs__run_type']);
+        $this->assertSame([['record_id'=>$carrierBatch,'value'=>'SYNTHETIC-BATCH']],$row['of__carrier_billing_import_batches__provider']);
+        $this->assertSame([['record_id'=>$mpBatch,'value'=>'completed']],$row['of__shipout_production_batches__status']);
+        $this->assertStringNotContainsString('OTHER-RUN',json_encode($row));
+        $this->assertSame([['record_id'=>$storageBatch,'value'=>'USD']],$row['of__warehouse_storage_cost_import_batches__currency']);
+        $this->assertEquals([0],array_column($row['of__warehouse_storage_cost_import_batches__allocation_rate_per_unit'],'value'));
+        $this->assertSame(['queued'],array_column($row['of__xlwms_de_dispatch_batches__status'],'value'));
+        $this->assertSame(['queued'],array_column($row['of__xlwms_ny_dispatch_batches__status'],'value'));
+        $this->assertSame([['record_id'=>$caId,'value'=>'queued']],$row['of__wlwy_ca_batches__status']);
+        $this->assertStringNotContainsString('OTHER-CA',json_encode($row));
+        $this->assertArrayNotHasKey('of__sync_runs__context',$row);
+        $this->assertArrayNotHasKey('of__carrier_billing_import_batches__source_checksum',$row);
+
+
         $this->assertSame([42],array_column($row['of__structured__sync_outbox_payload_provider_order_id'],'value'));
         $this->assertSame([2,1],array_column($row['of__structured__sync_outbox_payload_line_items_list_quantity'],'value'));
         $this->assertStringNotContainsString('OTHER-TRACK',json_encode($row));
