@@ -89,6 +89,32 @@ final class KolEmailCenterTest extends TestCase
         self::assertSame(['sent' => 0, 'needs_review' => 0], $center->drain($mock));
     }
 
+    public function test_opt_in_real_redis_expiry_and_erasure(): void
+    {
+        $port = getenv('BYL_EMAIL_CENTER_ISOLATED_REDIS_PORT');
+        if (! $port) {
+            $this->markTestSkipped('Dedicated loopback Redis fixture not supplied.');
+        }
+        config(['database.redis.cache.url' => null, 'database.redis.cache.host' => '127.0.0.1', 'database.redis.cache.port' => (int) $port, 'database.redis.cache.password' => null, 'database.redis.cache.username' => null, 'kol.email_center.secret_store' => 'redis']);
+        [$k,$a,$c] = $this->fixture();
+        $center = app(WelcomeMailCenter::class);
+        $center->assertReady();
+        $value = 'Fixture'.bin2hex(random_bytes(12));
+        self::assertSame('pending', $center->enqueue($k, $a, $c, $value));
+        $task = DB::table('kol_email_tasks')->sole();
+        $key = 'kol-email-secret:v1:'.$task->id;
+        $cipher = Cache::store('redis')->get($key);
+        self::assertIsString($cipher);
+        self::assertStringNotContainsString($value, $cipher);
+        self::assertStringNotContainsString($value, json_encode($task));
+        $store = Cache::store('redis')->getStore();
+        $ttl = $store->connection()->ttl($store->getPrefix().$key);
+        self::assertGreaterThan(0, $ttl);
+        self::assertLessThanOrEqual(13800, $ttl);
+        self::assertTrue($center->cancel($task->id, $this->actor()->id));
+        self::assertNull(Cache::store('redis')->get($key));
+    }
+
     public function test_cancelled_task_never_dispatches(): void
     {
         [$k,$a,$c] = $this->fixture();
