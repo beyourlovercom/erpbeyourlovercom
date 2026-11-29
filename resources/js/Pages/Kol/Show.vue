@@ -2,6 +2,7 @@
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { orderAuditTime } from '../../lib/orderAuditDisplay'
 
 type SocialMetric = { followers: number | null; raw_followers_value: string | null; measured_at: string | null }
 type SocialAccount = { id: number; platform: string; handle: string | null; profile_url: string | null; is_active: boolean; latest_metric: SocialMetric | null }
@@ -40,6 +41,7 @@ type KolDetail = {
 
 const props = defineProps<{
   kol: KolDetail
+  emailRecords?: Array<{id:string;type_label:string;recipient:string;subject:string;status:string;status_label:string;result_label:string|null;actor:string;time:string|null;due_at:string|null}>
   canOperate: boolean
   canCreateOrders?: boolean
   onboardingToken?: string|null
@@ -485,11 +487,28 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
 
         </div>
       </section>
+      <section class="erp-form-card kol-mail-audit" data-testid="kol-email-records">
+        <h2 class="erp-form-card-title">发件记录 <small class="kol-mail-audit-meta">（北京时间）</small></h2>
+        <ul class="kol-mail-audit-list" v-if="emailRecords?.length">
+          <li v-for="mail in emailRecords" :key="mail.id" class="kol-mail-audit-item">
+            <span class="kol-mail-audit-action">{{ mail.type_label }} · {{ mail.recipient }} · {{ mail.status_label }}<template v-if="mail.result_label && mail.status !== 'sent'"> · {{ mail.result_label }}</template><template v-if="mail.status === 'pending'"> · 计划发送 {{ orderAuditTime(mail.due_at) }}</template></span>
+            <small class="kol-mail-audit-meta">{{ mail.actor }} · {{ orderAuditTime(mail.time) }}</small>
+          </li>
+        </ul>
+        <p v-else class="kol-mail-audit-meta">暂无发件记录</p>
+      </section>
     </section>
   </AuthenticatedLayout>
 </template>
 
 <style scoped>
+.kol-mail-audit { margin-top: 16px; }
+.kol-mail-audit-list { overflow-x: auto; list-style: none; padding: 0; margin: 0; }
+.kol-mail-audit-item { display: flex; flex-wrap: nowrap; gap: 12px; min-width: max-content; white-space: nowrap; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #e4eaed; font-size: 14px; }
+.kol-mail-audit-item:last-child { border-bottom: none; }
+.kol-mail-audit-action { color: #344b53; }
+.kol-mail-audit-meta { font-size: 12px; color: #7a8c94; }
+
 .kol-provision-alert { border: 1px solid #f59e0b; border-left: 4px solid #d97706; border-radius: 8px; background: #fffbeb; color: #78350f; padding: 12px 14px; margin: 10px 0 16px; font-size: 13px; }
 .kol-provision-alert strong { font-size: 14px; }
 .kol-provision-alert p { margin: 5px 0; overflow-wrap: anywhere; }

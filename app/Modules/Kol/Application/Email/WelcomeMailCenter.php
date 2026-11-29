@@ -5,8 +5,10 @@ namespace App\Modules\Kol\Application\Email;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Encryption\Encrypter;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
@@ -118,6 +120,44 @@ final class WelcomeMailCenter
         }
     }
 
+    /** Safe, scoped metadata only: never return the stored template or credentials. */
+    public function recordsForKol(int $kolId): array
+    {
+        if (! Schema::hasTable('kol_email_tasks')) {
+            return [];
+        }
+        $time = static fn ($value) => $value ? Carbon::parse($value, config('app.timezone'))->toIso8601String() : null;
+
+        return DB::table('kol_email_tasks as t')
+            ->leftJoin('users as u', 'u.id', '=', 't.cancelled_by')
+            ->where('t.kol_id', $kolId)
+            ->orderByDesc('t.created_at')
+            ->get(['t.id', 't.type', 't.recipient', 't.subject', 't.status', 't.result_code', 't.created_at', 't.due_at', 't.claimed_at', 't.sent_at', 't.updated_at', 't.cancelled_by', 'u.name as cancelled_by_name'])
+            ->map(function ($t) use ($time) {
+                return [
+                    'id' => $t->id, 'type_label' => $t->type === self::TYPE ? '网红欢迎邮件' : '邮件',
+                    'recipient' => $t->recipient, 'subject' => $t->subject, 'status' => $t->status,
+                    'status_label' => match ($t->status) {
+                        'preparing' => '准备中','pending' => '待发送','sending' => '发送中',
+                        'sent' => $t->result_code === 'MAIL_RECEIPT_VERIFIED' ? '已确认收件' : '已发送（SMTP 已接受）',
+                        'needs_review' => '发送待核查','cancelled' => '已取消',default => '状态待核查',
+                    },
+                    'result_label' => match ($t->result_code) {
+                        'MAIL_RECEIPT_VERIFIED' => '实际收件核实','MAIL_ACCEPTED' => 'SMTP 已接受',
+                        'PROVIDER_NEEDS_REVIEW' => '官网未确认发送','RECEIPT_IDENTITY_MISMATCH' => '回执身份不一致',
+                        'IDENTITY_CHANGED' => '网红或优惠码信息已变更','SECRET_MISSING' => '临时凭据已失效',
+                        'SECRET_ERASE_FAILED' => '临时凭据清理未确认','SECRET_STAGING_FAILED' => '临时凭据保存失败',
+                        'EXPIRED_OR_UNCERTAIN' => '任务过期或发送待核查','SEND_UNCERTAIN' => '发送结果未确认，禁止自动重发',
+                        'IDENTITY_NOT_VERIFIED' => '账号身份未核实','AUTO_DISABLED' => '自动发送已关闭',
+                        'CANCELLED' => '人工取消',null => null,default => '发送结果待核查',
+                    },
+                    'actor' => $t->cancelled_by !== null ? ($t->cancelled_by_name ?: '未知账号（ID：'.$t->cancelled_by.'）') : ($t->result_code === 'MAIL_RECEIPT_VERIFIED' ? '人工核实（执行账号未确认）' : '系统自动执行'),
+                    'time' => $time($t->sent_at ?? ($t->status === 'pending' ? $t->created_at : ($t->status === 'sending' ? $t->claimed_at : $t->updated_at))),
+                    'due_at' => $time($t->due_at),
+                ];
+            })->all();
+    }
+
     public function cancel(string $id, int $actor): bool
     {
         $updated = DB::table('kol_email_tasks')->where('id', $id)->where('status', 'pending')->update(['status' => 'cancelled', 'cancelled_by' => $actor, 'result_code' => 'CANCELLED', 'updated_at' => now()]);
@@ -184,8 +224,16 @@ final class WelcomeMailCenter
                 if ($r->ok && $r->connectionKey === $task->connection_key && (int) ($r->data['affiliate_id'] ?? 0) === (int) $task->affiliate_id && (int) ($r->data['coupon_id'] ?? 0) === (int) $task->coupon_id && ($r->data['welcome_status'] ?? null) === 'mail_accepted') {
                     $status = 'sent';
                     $code = 'MAIL_ACCEPTED';
+                } elseif ($r->ok && $r->connectionKey === $task->connection_key && (int) ($r->data['affiliate_id'] ?? 0) === (int) $task->affiliate_id && (int) ($r->data['coupon_id'] ?? 0) === (int) $task->coupon_id) {
+                    $code = 'PROVIDER_NEEDS_REVIEW';
+                } else {
+                    $code = 'RECEIPT_IDENTITY_MISMATCH';
                 }
-            } catch (Throwable) { /* No exception, body, or password in the log; no retry. */
+            } catch (Throwable $exception) {
+                // Only fixed internal codes, never exception payloads or credentials.
+                if (in_array($exception->getMessage(), ['SECRET_MISSING', 'SECRET_ERASE_FAILED', 'IDENTITY_CHANGED'], true)) {
+                    $code = $exception->getMessage();
+                }
             } finally {
                 unset($secret,$password,$payload,$r);
                 try {

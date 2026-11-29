@@ -123,6 +123,22 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(router.get).toHaveBeenLastCalledWith('/products/skus',expect.objectContaining({page:1}),expect.anything())
     w.unmount()
   })
+  it('selects exactly one version and submits the expected complete version list',async()=>{
+    vi.mocked(axios.put).mockResolvedValueOnce({data:{removed:1,factory_availability_held:false}})
+    const w=mount(Skus,{props});await flushPromises()
+    const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[]
+    cols.find(c=>c.colId==='material_code').cellRendererParams.activate(grid.props('rows')[0])
+    await w.vm.$nextTick()
+    const dialog=w.get('[role=dialog]')
+    const save=()=>dialog.findAll('button').find(b=>b.text()==='确定选择版本')!
+    expect(save().attributes('disabled')).toBeDefined()
+    await dialog.get('[aria-label="选择 001-A"]').setValue(true)
+    await dialog.get('[aria-label="选择 002-A"]').setValue(true)
+    expect((dialog.get('[aria-label="选择 001-A"]').element as HTMLInputElement).checked).toBe(false)
+    await save().trigger('click');await flushPromises()
+    expect(axios.put).toHaveBeenLastCalledWith('/products/5/material-version-selection',{material_id:2,expected_ids:[1,2]})
+    w.unmount()
+  })
   it('does not expose edit or add controls when permission is denied',async()=>{
     const w=mount(Skus,{props:{...props,canOperate:false}});await flushPromises()
     const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[]
