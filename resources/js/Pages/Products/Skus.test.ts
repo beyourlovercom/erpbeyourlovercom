@@ -33,6 +33,10 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(grid.props('rows')[0].material_code).toBe('001-A / 002-A')
     expect(grid.props('rows')[0].material_name).toBe('未登记')
     expect(grid.props('rows')[0].source_material_name).toBe('完整名称 A / 完整名称 B')
+    const rawNameColumn=grid.props('columns').find((c:any)=>c.colId==='source_material_name')
+    expect(rawNameColumn?.initialHide).toBe(true)
+    expect(rawNameColumn?.hide).toBeUndefined()
+
     expect(grid.props('rows')[0].name_status).toBe('缺少名称')
     expect(grid.props('filterColumns')).toContain('material_name')
     grid.vm.$emit('column-search-change',{colId:'material_name',value:'为空'})

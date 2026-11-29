@@ -179,7 +179,7 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
   {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:true,filter:false,tooltipField:'material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
   {colId:'name_status',field:'name_status',headerName:'名称核对',width:135,sortable:true,filter:false},
-  {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,hide:true,tooltipField:'source_material_name',
+  {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,initialHide:true,tooltipField:'source_material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku)}},
   {colId:'website_sku',field:'website_sku',headerName:'网站 SKU',width:160,sortable:true,filter:false,tooltipField:'website_sku'},
   ...warehouses.map(w=>({colId:w.key,field:w.key,headerName:w.label,width:145,sortable:true,filter:false,tooltipField:w.key,

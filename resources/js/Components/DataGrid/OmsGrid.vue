@@ -434,7 +434,7 @@ const resetGrid = () => {
   // restore original per-definition visibility before recomputing pins.
   api.value.applyColumnState({ state: leafColumns.value.map(column => ({
     colId: column.colId ?? column.field ?? '',
-    hide: column.hide === true,
+    hide: (column.hide ?? column.initialHide) === true,
   })).filter(column => column.colId) })
   api.value.setFilterModel(null)
   api.value.setGridOption('quickFilterText', '')
@@ -448,7 +448,7 @@ const resetGrid = () => {
   // Explicit Grid API visibility is needed for formerly lockVisible columns:
   // resetting their state and pinning alone does not always re-show them.
   api.value.setColumnsVisible(leafColumns.value
-    .filter(column => column.hide !== true)
+    .filter(column => (column.hide ?? column.initialHide) !== true)
     .map(column => column.colId ?? column.field ?? '').filter(Boolean), true)
   restoring = false
   // Commit the preference cache BEFORE a real server-page navigation.
