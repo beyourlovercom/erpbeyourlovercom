@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OmsGrid from './OmsGrid.vue'
 
-type Column = { colId: string; hide?: boolean; pinned?: string | null; width?: number }
+type Column = { colId: string; hide?: boolean; initialHide?: boolean; pinned?: string | null; width?: number }
 const mock = vi.hoisted(() => ({
   actorId: 71,
   state: [] as Column[],
@@ -40,11 +40,15 @@ vi.mock('ag-grid-vue3', async () => {
           getSelectedRows: () => mock.selected,
           forEachNode: () => undefined,
           setGridOption: () => undefined,
-          setColumnsVisible: () => undefined,
+          setColumnsVisible: (ids: string[], visible: boolean) => {
+            mock.state=mock.state.map(c=>ids.includes(c.colId)?{...c,hide:!visible}:c)
+          },
+          resetColumnState: () => {mock.state=(props.columnDefs as Column[]).map(c=>({colId:c.colId,hide:c.hide??c.initialHide??false}))},
+          setFilterModel: () => undefined,
           paginationGetPageSize: () => 50,
         }
         vue.onMounted(() => {
-          mock.state = (props.columnDefs as Column[]).map(column => ({ colId: column.colId }))
+          mock.state = (props.columnDefs as Column[]).map(column => ({ colId: column.colId, hide:column.hide??column.initialHide??false }))
           emit('grid-ready', { api })
         })
         // Simulate the AG Grid default: new definitions can reset column order
@@ -54,6 +58,13 @@ vi.mock('ag-grid-vue3', async () => {
             mock.state = (definitions as Column[]).map(column => ({ colId: column.colId }))
             emit('column-moved')
           }
+          // AG Grid reapplies stateful hide on definition updates, but initialHide
+          // is used only on creation. Model that distinction in this regression.
+          const updates=new Map((definitions as Column[]).map(c=>[c.colId,c]))
+          mock.state=mock.state.map(c=>{
+            const d=updates.get(c.colId)
+            return d?.hide===undefined?c:{...c,hide:d.hide}
+          })
         })
         return () => vue.h('div', { class: 'fake-ag-grid' }, [
           vue.h('button', { class: 'simulate-grid-select', onClick: () => {
@@ -149,6 +160,24 @@ describe('account-level Grid column stability', () => {
       }) }))
     expect(mock.put.mock.lastCall?.[1].value.columns.map((column: Column) => column.colId))
       .toEqual(['order', 'sku', 'quantity', 'status', 'actions'])
+  })
+
+  it('preserves a default-hidden column after server reload and resets only on explicit restore defaults', async () => {
+    const columns=[...definitions,{colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',initialHide:true}]
+    const wrapper=mount(OmsGrid,{props:{namespace,columns,rows:[{id:1}],serverPagination:{current_page:1,last_page:1,per_page:50,total:1},requiredColumnIds:['order']}})
+    await flushPromises()
+    await wrapper.findAll('button').find(b=>b.text().includes('列设置'))!.trigger('click')
+    const checkbox=()=>wrapper.get('[aria-label="显示原表物料名称"]')
+    expect((checkbox().element as HTMLInputElement).checked).toBe(false)
+    await checkbox().setValue(true)
+    await wrapper.setProps({columns:columns.map(c=>({...c})),rows:[{id:1,source_material_name:'updated'}],serverPagination:{current_page:1,last_page:1,per_page:50,total:1}})
+    await flushPromises()
+    expect(mock.state.find(c=>c.colId==='source_material_name')?.hide).toBe(false)
+    expect((checkbox().element as HTMLInputElement).checked).toBe(true)
+    await wrapper.findAll('button').find(b=>b.text()==='恢复默认')!.trigger('click')
+    expect(mock.state.find(c=>c.colId==='source_material_name')?.hide).toBe(true)
+    expect((checkbox().element as HTMLInputElement).checked).toBe(false)
+    wrapper.unmount()
   })
 
   it('flushes a pending change on navigation and keeps user accounts isolated in the same browser', async () => {
