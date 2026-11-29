@@ -17,8 +17,8 @@ const tab = ref<'settings'|'records'>(props.initialTab??'settings')
 const preview = ref(false)
 const values: Record<string,string> = {user_name:'ExampleCreator',name:'Example Creator',initial_password:'DemoPassword123',coupon_code:'DEMO20',referral_rate:'20%',login_url:'https://www.beyourlover.com/affiliate-login/',referral_url:'https://www.beyourlover.com/ref/examplecreator/'}
 const demoBody = computed(()=> '<!doctype html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;;"></head><body>'+ form.body.replace(/\{([^{}]+)\}/g,(_,key:string)=>values[key]??'['+key+']').replace(/\n/g,'<br>') +'</body></html>')
-const navigate=(params: Record<string,string|number>)=>router.get('/settings/emails',{tab:'records',search:props.search,per_page:props.tasks.per_page,...params},{preserveState:true,preserveScroll:true,replace:true})
-const cancel=(row:GridListRow)=>{if(window.confirm('确定取消这封尚未发送的欢迎邮件？取消后不自动重发。'))router.post('/settings/emails/affiliate/tasks/'+String(row.id)+'/cancel',{}, {preserveScroll:true})}
+const navigate=(params: Record<string,string|number>)=>router.get('/marketing/emails',{tab:'records',search:props.search,per_page:props.tasks.per_page,...params},{preserveState:true,preserveScroll:true,replace:true})
+const cancel=(row:GridListRow)=>{if(window.confirm('确定取消这封尚未发送的欢迎邮件？取消后不自动重发。'))router.post('/marketing/emails/affiliate/tasks/'+String(row.id)+'/cancel',{}, {preserveScroll:true})}
 const columns: KolModuleColumn[]=[
  {key:'kol_id',label:'网红 ID',kind:'link',hrefFor:r=>'/kol/library/'+String(r.kol_id),width:100},
  {key:'recipient',label:'收件邮箱',width:240},{key:'coupon_code',label:'优惠码',width:145},{key:'status_label',label:'邮件状态',width:130},
@@ -31,7 +31,7 @@ const appendVariable=(v:string)=>{form.body+=' {'+v+'}'}
 <template>
   <section class="mvp-page email-center">
    <div class="mvp-page-heading"><div class="mvp-actions"><button class="mvp-button" :class="{'mvp-button-primary':tab==='settings'}" @click="tab='settings'">欢迎邮件</button><button class="mvp-button" :class="{'mvp-button-primary':tab==='records'}" @click="tab='records'">发送记录 · {{tasks.total}}</button></div>
-    <div v-if="tab==='settings'" class="mvp-actions"><button class="mvp-button" @click="preview=!preview">{{preview?'关闭预览':'模拟预览'}}</button><button class="mvp-button mvp-button-primary" :disabled="form.processing" @click="form.patch('/settings/emails/affiliate/settings',{preserveScroll:true})">保存设置</button></div>
+    <div v-if="tab==='settings'" class="mvp-actions"><button class="mvp-button" @click="preview=!preview">{{preview?'关闭预览':'模拟预览'}}</button><button class="mvp-button mvp-button-primary" :disabled="form.processing" @click="form.patch('/marketing/emails/affiliate/settings',{preserveScroll:true})">保存设置</button></div>
    </div>
    <div v-if="tab==='settings'" class="mail-editor">
     <div class="mvp-card mail-fields">
