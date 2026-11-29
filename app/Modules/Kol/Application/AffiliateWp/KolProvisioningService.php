@@ -93,7 +93,7 @@ final class KolProvisioningService
             throw new DomainException('WordPress password does not satisfy the provision policy.');
         }
 
-        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, false, $username, $affiliateName, $affiliateUrlSlug);
+        return $this->provisionInternal($connectionKey, $kolId, $actor, $password, false, $username, $affiliateName, $affiliateUrlSlug, WelcomeMailCenter::active());
     }
 
     private function provisionInternal(string $connectionKey, int $kolId, Authenticatable $actor, #[\SensitiveParameter] ?string $password, bool $requireApproval, ?string $username, ?string $affiliateName, ?string $affiliateUrlSlug = null, bool $deferWelcome = false): Model
