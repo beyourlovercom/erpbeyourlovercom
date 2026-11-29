@@ -256,6 +256,45 @@ final class FactoryNativeImportTest extends TestCase
         $this->assertDatabaseHas('products',['id'=>$wrong->id,'material_full_name'=>'Wrong name']);
     }
 
+    public function test_matrix_visibility_is_global_reversible_and_only_affects_matrix_and_export(): void
+    {
+        $p=Product::create(['sku'=>'HIDE-A','name'=>'A','source_type'=>'manual','is_active'=>true,'material_full_name'=>null]);
+        $q=Product::create(['sku'=>'HIDE-B','name'=>'B','source_type'=>'manual','is_active'=>false]);
+        $r=Product::create(['sku'=>'HIDE-C','name'=>'C','source_type'=>'manual','is_active'=>true]);
+        $factory=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$p->id,'quantity_on_hand'=>31,'quantity_reserved'=>2]);
+        $v=ProductMaterialVersion::create(['product_id'=>$p->id,'material_code'=>'HIDE-CODE','code_key'=>'HIDE-CODE','material_name'=>'Original','binding_source'=>'manual_verified','factory_stock_approved'=>true]);
+        $url='/products/skus/visibility';
+        $payload=['changes'=>[['id'=>$p->id,'hidden'=>true,'expected_hidden'=>false],['id'=>$q->id,'hidden'=>true,'expected_hidden'=>false]]];
+        $viewer=$this->actor(['products.view']);
+        $operator=$this->actor(['products.view','products.operate']);
+        $this->actingAs($viewer)->getJson($url)->assertForbidden();
+        $this->putJson($url,$payload)->assertForbidden();
+        $this->actingAs($operator)->putJson($url,$payload)->assertOk()->assertJsonPath('updated',2);
+        $this->getJson($url)->assertOk()->assertJsonPath('products.0.hidden',true)->assertJsonPath('products.1.hidden',true);
+        $this->putJson($url,['changes'=>[['id'=>$p->id,'hidden'=>false,'expected_hidden'=>false],['id'=>$r->id,'hidden'=>true,'expected_hidden'=>false]]])->assertConflict();
+        $this->assertDatabaseHas('products',['id'=>$r->id,'sku_matrix_hidden'=>false]);
+        $this->actingAs($viewer)->withoutVite()->get('/products/skus?name_status=missing&per_page=20')->assertOk()->assertInertia(fn($page)=>$page->where('products.total',1)->where('products.data.0.sku','HIDE-C')->where('hiddenProductCount',2));
+        $this->get('/products/skus?search=HIDE-A')->assertOk()->assertInertia(fn($page)=>$page->where('products.total',0));
+        $response=$this->get('/products/skus/export?name_status=missing')->assertOk();
+        $path=tempnam(sys_get_temp_dir(),'sku-hidden-');
+        try {
+            file_put_contents($path,$response->streamedContent());
+            $book=(new \PhpOffice\PhpSpreadsheet\Reader\Xlsx())->load($path);
+            $matrix=$book->getSheetByName('SKU映射中心');
+            self::assertSame(2,$matrix->getHighestDataRow());
+            self::assertSame('HIDE-C',$matrix->getCell('B2')->getValue());
+            $book->disconnectWorksheets();
+        } finally {unlink($path);}
+        $this->assertDatabaseHas('products',['id'=>$p->id,'is_active'=>true,'sku_matrix_hidden'=>true,'material_full_name'=>null]);
+        $this->assertDatabaseHas('products',['id'=>$q->id,'is_active'=>false,'sku_matrix_hidden'=>true]);
+        $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>31,'quantity_reserved'=>2]);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$v->id,'factory_stock_approved'=>true,'material_name'=>'Original']);
+        $this->assertSame(3,Product::businessCatalog()->count());
+        $this->actingAs($operator)->putJson($url,['changes'=>[['id'=>$p->id,'hidden'=>false,'expected_hidden'=>true]]])->assertOk()->assertJsonPath('updated',1);
+        $this->actingAs($viewer)->get('/products/skus?search=HIDE-A')->assertOk()->assertInertia(fn($page)=>$page->where('products.total',1)->where('products.data.0.sku','HIDE-A'));
+    }
+
     public function test_sku_matrix_export_contains_master_and_raw_names_and_literal_skus(): void
     {
         $p=Product::create(['sku'=>'EXPORT-001','name'=>'Website title','source_type'=>'manual','product_type'=>'simple','is_active'=>true]);

@@ -4,6 +4,8 @@ import Skus from './Skus.vue'
 import SkuMappingGridCell from './SkuMappingGridCell.vue'
 import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
 import { router } from '@inertiajs/vue3'
+import axios from 'axios'
+vi.mock('axios',()=>({default:{get:vi.fn(),put:vi.fn(),post:vi.fn()}}))
 
 vi.mock('@inertiajs/vue3',()=>({
   Head:{template:'<span/>'},router:{get:vi.fn(),put:vi.fn(),reload:vi.fn()},
@@ -40,7 +42,7 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(w.find('a[href*="export"]').attributes('href')).toContain('name_status=mismatch')
     const filterGroup=w.get('.sku-matrix-filters')
     expect(filterGroup.findAll('select')).toHaveLength(2)
-    expect(filterGroup.get('.sku-clear-filters').text()).toBe('清空筛选')
+    expect(filterGroup.get('[aria-label="清空筛选"]').text()).toBe('清空筛选')
     expect(grid.props('page')).toEqual({current_page:1,last_page:3,total:101,per_page:50})
     expect(w.findComponent({name:'OmsGrid'}).props('preferenceScope')).toBe('account')
     grid.vm.$emit('page-size-change',100)
@@ -93,6 +95,30 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(dialog.text()).not.toContain('确认属于同一实际商品')
     w.unmount()
   })
+  it('loads the complete visibility list and saves only changed selections',async()=>{
+    vi.mocked(axios.get).mockResolvedValueOnce({data:{products:[
+      {id:5,sku:'TEST-A',name:'A',material_name:null,is_active:true,hidden:false},
+      {id:7,sku:'TEMP-B',name:'B',material_name:'Raw B',is_active:false,hidden:true},
+      {id:8,sku:'TEMP-C',name:'C',material_name:'Raw C',is_active:true,hidden:false},
+    ]}})
+    vi.mocked(axios.put).mockResolvedValueOnce({data:{updated:2}})
+    const w=mount(Skus,{props});await flushPromises()
+    await w.findAll('button').find(b=>b.text()==='隐藏产品')!.trigger('click');await flushPromises()
+    const dialog=w.get('[aria-label="隐藏产品管理"]')
+    expect(dialog.text()).toContain('正常显示（2）')
+    expect(dialog.text()).toContain('已隐藏（1）')
+    await dialog.get('[aria-label="搜索隐藏管理产品"]').setValue('Raw')
+    expect(dialog.text()).not.toContain('TEST-A')
+    await dialog.get('[aria-label="选择 TEMP-C"]').setValue(true)
+    await dialog.findAll('button').find(b=>b.text()==='批量隐藏')!.trigger('click')
+    await dialog.get('[aria-label="恢复 TEMP-B"]').trigger('click')
+    await dialog.findAll('button').find(b=>b.text()==='保存')!.trigger('click');await flushPromises()
+    expect(axios.put).toHaveBeenLastCalledWith('/products/skus/visibility',{changes:[
+      {id:7,hidden:false,expected_hidden:true},{id:8,hidden:true,expected_hidden:false},
+    ]})
+    expect(router.get).toHaveBeenLastCalledWith('/products/skus',expect.objectContaining({page:1}),expect.anything())
+    w.unmount()
+  })
   it('does not expose edit or add controls when permission is denied',async()=>{
     const w=mount(Skus,{props:{...props,canOperate:false}});await flushPromises()
     const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[]
@@ -100,6 +126,7 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(cols.find(c=>c.colId==='material_code').cellRendererParams.canAdd(row)).toBe(false)
     expect(cols.find(c=>c.colId==='DE').cellRendererParams.canActivate(row)).toBe(false)
     expect(w.text()).not.toContain('Excel 批量维护')
+    expect(w.text()).not.toContain('隐藏产品')
     w.unmount()
   })
   it('cell buttons dispatch existing callbacks and reject unsafe image URLs',async()=>{

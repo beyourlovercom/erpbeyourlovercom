@@ -5,6 +5,10 @@ namespace App\Modules\Products\Experience\Controllers;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMaterialVersion;
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
@@ -29,7 +33,7 @@ final class ProductSkuController
     {
         $filters=$request->only(['search']);
         $search=trim((string)($filters['search']??''));
-        $query=Product::query()->businessCatalog()->with(['materialVersions','warehouseSkus','media','providerSnapshots'])
+        $query=Product::query()->businessCatalog()->where('sku_matrix_hidden',false)->with(['materialVersions','warehouseSkus','media','providerSnapshots'])
             ->withCount('skuAliases');
         if ($search!=='') {
             $pattern='%'.$search.'%';
@@ -144,6 +148,7 @@ final class ProductSkuController
             'products'=>$products->toArray(),'filters'=>$filters,
             'unmappedMaterialCount'=>ProductMaterialVersion::query()->whereNull('product_id')->count(),
             'canOperate'=>(bool)$request->user()?->can('products.operate'),
+            'hiddenProductCount'=>Product::query()->businessCatalog()->where('sku_matrix_hidden',true)->count(),
             'canApproveStock'=>(bool)$request->user()?->can('inventory.operate'),
             'unmappedMaterials'=>ProductMaterialVersion::query()->whereNull('product_id')
                 ->when($search!=='',fn($q)=>$q->where(fn($q)=>$q->where('material_code','like','%'.$search.'%')->orWhere('material_name','like','%'.$search.'%')))
@@ -151,6 +156,52 @@ final class ProductSkuController
             'productOptions'=>$request->user()?->can('products.operate')?Product::query()->businessCatalog()->where('is_active',true)->whereNotNull('sku')->orderBy('sku')->get(['id','sku']):[],
 
         ]);
+    }
+
+    /** Independent global display preference: never changes product activation, mapping or stock. */
+    public function visibility(Request $request): JsonResponse
+    {
+        $rows=Product::query()->businessCatalog()->orderBy('sku')->orderBy('id')
+            ->get(['id','sku','name','material_full_name','is_active','sku_matrix_hidden'])
+            ->map(fn(Product $p)=>[
+                'id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'material_name'=>$p->material_full_name,
+                'is_active'=>(bool)$p->is_active,'hidden'=>(bool)$p->sku_matrix_hidden,
+            ])->values();
+        return response()->json(['products'=>$rows])->header('Cache-Control','no-store, private');
+    }
+
+    public function updateVisibility(Request $request, AuditRecorder $audit): JsonResponse
+    {
+        $data=$request->validate([
+            'changes'=>['required','array','min:1','max:5000'],
+            'changes.*.id'=>['required','integer','distinct'],
+            'changes.*.hidden'=>['required','boolean'],
+            'changes.*.expected_hidden'=>['required','boolean'],
+        ]);
+        $changes=collect($data['changes'])->keyBy('id');
+        $updated=DB::transaction(function() use($changes,$request,$audit): int {
+            $rows=Product::query()->businessCatalog()->whereIn('id',$changes->keys())
+                ->orderBy('id')->lockForUpdate()->get();
+            abort_unless($rows->count()===$changes->count(),422,'存在不属于当前商品目录的产品，请刷新后重试');
+            foreach($rows as $p) {
+                abort_if((bool)$p->sku_matrix_hidden!==(bool)$changes[$p->id]['expected_hidden'],409,'隐藏名单已被其他员工修改，请取消后重新打开');
+            }
+            $count=0;
+            foreach($rows as $p) {
+                $before=(bool)$p->sku_matrix_hidden;
+                $after=(bool)$changes[$p->id]['hidden'];
+                if($before===$after) continue;
+                // Update only the display preference, not the product lifecycle or timestamps.
+                DB::table('products')->where('id',$p->id)->update(['sku_matrix_hidden'=>$after]);
+                $audit->record(AuditActor::user($request->user(),AuditSource::Web),
+                    'product.sku_matrix_visibility_updated',Product::class,$p->id,
+                    ['sku_matrix_hidden'=>$before],['sku_matrix_hidden'=>$after,'sku'=>$p->sku],
+                    'sku_matrix_display_only');
+                $count++;
+            }
+            return $count;
+        });
+        return response()->json(['updated'=>$updated]);
     }
 
     public function autoMatch(Request $request, \App\Modules\Products\Application\MaterialNameSkuMatcher $matcher): \Illuminate\Http\JsonResponse
