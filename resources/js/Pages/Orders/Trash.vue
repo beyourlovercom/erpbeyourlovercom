@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { Head, router } from '@inertiajs/vue3'
 import { computed as gridComputed } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type Row = { contact_user_name?: string | null; id: number; number: string; kind: string | null; owner: string | null; deleted_at: string | null; deleted_by: number | null; archival_mode: 'preserved' | 'soft_deleted' }
-const props=defineProps<{ orders: { data: Row[]; links: { url: string | null; label: string; active: boolean }[]; current_page?:number; last_page?:number; per_page?:number; total?:number } }>()
+const props=defineProps<{orderFields?:OrderFieldRegistryProjection|null;  orders: { data: Row[]; links: { url: string | null; label: string; active: boolean }[]; current_page?:number; last_page?:number; per_page?:number; total?:number } }>()
 const restore = (order: Row) => {
   if (!window.confirm(`恢复订单 ${order.number}？`)) return
   router.post(`/orders/trash/${order.id}/restore`)
@@ -36,7 +37,7 @@ function goGridPage(page:number){
           <a href="/orders" class="erp-btn erp-btn-secondary">返回订单</a>
         </div>
         <div class="erp-form-card">
-      <GlobalGridTemplates namespace="grid.orders.trash.v2" title="订单回收站" :rows="trashRows" :columns="trashColumns"
+      <GlobalGridTemplates :order-fields="orderFields" namespace="grid.orders.trash.v2" title="订单回收站" :rows="trashRows" :columns="trashColumns"
         :field-groups="{'订单信息':['number','contact_label','kind','owner_label'],'移除信息':['mode_label','deleted_at'],'操作':['actions']}"
         :required-column-ids="['number','actions']" :page="trashPager" :show-search="false" server-page-size-locked cell-text-selection @page-change="goGridPage">
         <template #cell-actions="{row: order}"><button type="button" class="erp-btn erp-btn-secondary" @click="restore(order)">恢复</button><span class="text-slate-500 text-xs">保留记录 · 不可永久删除</span></template>

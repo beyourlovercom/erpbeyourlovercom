@@ -620,7 +620,9 @@ final class LogisticsController
         $shipments = $shipments->paginate($grid['pageSize'])->withQueryString();
         app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
 
+        $orderFields = $grid['enabled'] ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.l2.awaiting.global.v1') : null;
         return Inertia::render('Logistics/AwaitingTracking', [
+            'orderFields' => $orderFields,
             'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(),
             'statusBar' => $this->statusSummary->statusBar(),
             'canOperate' => $this->executionAccess->allows($request->user()),
@@ -644,7 +646,9 @@ final class LogisticsController
         $shipments = $shipments->paginate($grid['pageSize'])->withQueryString();
         app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
 
+        $orderFields = $grid['enabled'] ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.l2.transit.global.v1') : null;
         return Inertia::render('Logistics/InTransit', [
+            'orderFields' => $orderFields,
             'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(),
             'statusBar' => $this->statusSummary->statusBar(),
             'canOperate' => $this->executionAccess->allows($request->user()),
@@ -666,7 +670,9 @@ final class LogisticsController
         $shipments = $shipments->paginate($grid['pageSize'])->withQueryString();
         app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
 
+        $orderFields = $grid['enabled'] ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.l2.exceptions.global.v1') : null;
         return Inertia::render('Logistics/Exceptions', [
+            'orderFields' => $orderFields,
             'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(),
             'statusBar' => $this->statusSummary->statusBar(),
             'canOperate' => $this->executionAccess->allows($request->user()),
@@ -750,7 +756,9 @@ final class LogisticsController
         $reviews = $query->latest('requested_at')->paginate($pageSize)->withQueryString();
         app(OrderContactProjection::class)->prime($reviews->getCollection()->pluck('order'));
 
+        $orderFields = $gridPilot ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $reviews->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.review.global.v1') : null;
         return Inertia::render('Logistics/Review', [
+            'orderFields' => $orderFields,
             'reviews' => $reviews->through(fn (LogisticsReview $review): array => [...$this->queueRow($review->order->shipment), 'review_id' => $review->id, 'reason' => $review->reason, 'trigger' => $review->trigger, 'requested_at' => $review->requested_at?->toIso8601String()])->toArray(),
             'statusBar' => $this->statusSummary->statusBar(),
             'canOperate' => $this->executionAccess->allows($request->user()),

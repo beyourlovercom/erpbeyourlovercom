@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
@@ -53,6 +54,7 @@ const showExternalMaterial = computed(() => externalMaterialColumns.visibleColum
   .some(column => column.key === 'material_full_name'))
 
 const props = withDefaults(defineProps<{
+  orderFields?:OrderFieldRegistryProjection|null
   view:string; rows:PageRows; viewCounts:Record<string,number>; canOperate:boolean; canReview:boolean; canLogisticsView?:boolean; canProcurementOperate?:boolean; canProcurementRelease?:boolean; canArchive?:boolean; canTrackingSync?:boolean
   trackingImportProvider:'4px'|'weship'|'generic'|null; trackingImportPreview:Preview|null; providerStatus:ProviderStatus
   carrierOptions:CarrierOption[]
@@ -964,7 +966,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </div>
       </section>
       <div v-if="globalGridPilotEnabled && view!=='outsource'" class="domestic-grid-main">
-        <GlobalGrid :key="'domestic-grid-'+view"
+        <GlobalGrid :order-fields="orderFields" :key="'domestic-grid-'+view"
           :namespace="'grid.logistics.domestic.'+view+'.global.v1'"
           :column-settings-version="domesticGridSettingsVersion" :field-groups="domesticGridFieldGroups"
           :legacy-preference-namespaces="['grid.logistics.domestic.global.v1']"

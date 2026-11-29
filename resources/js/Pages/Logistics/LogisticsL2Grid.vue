@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
@@ -15,7 +16,7 @@ export type L2Row = {
   shipment_status:string;order_url:string|null;paused?:boolean
 }
 type Pager = {data:L2Row[];current_page:number;last_page:number;per_page:number;total:number}
-const props = defineProps<{
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null;
   mode:L2Mode;path:string;title:string;shipments:Pager;canOperate:boolean
   search?:string;sort?:{colId:string;direction:'asc'|'desc'}
 }>()
@@ -103,7 +104,7 @@ const filterColumn = (filter:{colId:string;value:string}) => {
 }
 </script>
 <template>
-  <GlobalGrid :column-settings-version="2" :field-groups="{'订单信息':['order','contact','recipient','country'],'物流信息':['warehouse','carrier','tracking_number','shipped_at'],'异常与操作':['reason','actions']}" :namespace="'grid.logistics.l2.'+mode+'.global.v1'"
+  <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','recipient','country'],'物流信息':['warehouse','carrier','tracking_number','shipped_at'],'异常与操作':['reason','actions']}" :namespace="'grid.logistics.l2.'+mode+'.global.v1'"
     :title="title" :columns="columns" :rows="rows" :required-column-ids="['order']"
     :row-identity-key="'shipment_id'" :page="shipments" :search="props.search??''"
     :sort="orderSort" :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterColumn" search-placeholder="搜索全部订单号 / 收件人 / Tracking / 物流商..."

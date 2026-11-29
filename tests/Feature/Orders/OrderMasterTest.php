@@ -147,6 +147,78 @@ final class OrderMasterTest extends TestCase
         );
     }
 
+    public function test_order_field_registry_projects_only_selected_authorized_fields_for_current_rows(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $viewer = $this->userWith(['orders.view']);
+        $finance = $this->userWith(['orders.view','analysis.view']);
+        $order = $this->makeOrder($viewer,'registry-test');
+        $order->address()->create(['recipient_name'=>'Synthetic Recipient','phone'=>'010-123456','country'=>'US','city'=>'Test City','postal_code'=>'00000']);
+        $one = $order->items()->create(['sku'=>'A','product_summary'=>'A','quantity'=>1,'unit_price'=>'2.00','line_revenue'=>'2.00']);
+        $two = $order->items()->create(['sku'=>'B','product_summary'=>'B','quantity'=>3,'unit_price'=>'4.00','line_revenue'=>'12.00']);
+        $order->financials()->create(['currency'=>'USD','amount_paid'=>'14.00']);
+        $other = $this->makeOrder($viewer,'registry-other');
+        $fields = 'of__order_addresses__phone,of__order_items__quantity,of__order_financials__amount_paid,of__users__password';
+        $this->actingAs($viewer)->get('/orders?search='.$order->erp_order_id.'&order_fields='.$fields)->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('orders.total',1)
+                ->where('orderFields.catalog',fn ($catalog)=>collect($catalog)->pluck('id')->contains('of__order_addresses__phone')
+                    && !collect($catalog)->pluck('id')->contains('of__order_financials__amount_paid'))
+                ->where('orderFields.selected',['of__order_addresses__phone','of__order_items__quantity'])
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__phone','010-123456')
+                ->where('orderFields.values.'.$order->id.'.of__order_items__quantity',[['record_id'=>$one->id,'value'=>1],['record_id'=>$two->id,'value'=>3]])
+                ->missing('orderFields.values.'.$order->id.'.of__order_financials__amount_paid')
+                ->missing('orderFields.values.'.$order->id.'.of__order_addresses__city')
+                ->missing('orderFields.values.'.$order->id.'.of__users__password')
+                ->missing('orderFields.values.'.$other->id));
+        $this->actingAs($finance)->get('/orders?search='.$order->erp_order_id.'&order_fields=of__order_financials__amount_paid')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields.values.'.$order->id.'.of__order_financials__amount_paid','14.00'));
+        $this->actingAs($viewer)->get('/orders?search='.$order->erp_order_id.'&order_fields=')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields.selected',[])->where('orderFields.values',[]));
+        config()->set('order_field_registry.pilot', false);
+        $this->get('/orders?order_fields=of__order_addresses__phone')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('orderFields',null));
+    }
+
+    public function test_order_field_registry_uses_account_preferences_and_preserves_kol_scope(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $actor = $this->userWith(['orders.view','kol.view']);
+        $other = $this->userWith(['orders.view','kol.view']);
+        $owned = $this->makeOrder($actor,'registry-owned','kol_fulfillment');
+        $hidden = $this->makeOrder($other,'registry-hidden','kol_fulfillment');
+        $owned->forceFill(['order_note'=>'Owned note'])->save();
+        $hidden->forceFill(['order_note'=>'Hidden note'])->save();
+        \App\Modules\Shell\Infrastructure\Models\UserUiPreference::create([
+            'user_id'=>$actor->id,'namespace'=>'grid.orders.master.v1',
+            'value'=>['columns'=>[['colId'=>'of__orders__order_note','hide'=>false]]],
+        ]);
+        $this->actingAs($actor)->get('/orders')->assertOk()->assertInertia(fn ($page) => $page
+            ->where('orderFields.selected',['of__orders__order_note'])
+            ->where('orderFields.values.'.$owned->id.'.of__orders__order_note','Owned note')
+            ->missing('orderFields.values.'.$hidden->id));
+        $this->actingAs($other)->get('/orders')->assertOk()->assertInertia(fn ($page) => $page
+            ->where('orderFields.selected',[])->where('orderFields.values',[]));
+    }
+
+    public function test_order_field_registry_customer_and_tracking_and_trash_keep_row_scope(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view','customers.view','system.permissions.manage']);
+        $order=$this->makeOrder($actor,'registry-transit');
+        $order->forceFill(['order_note'=>'Transit note','order_status'=>'shipped'])->save();
+        $order->shipment()->create(['shipment_status'=>'shipped','tracking_number'=>'REGISTRY-TRACK','shipped_at'=>now()]);
+        $trash=$this->makeOrder($actor,'registry-trash');
+        $trash->forceFill(['order_note'=>'Trash note'])->save();
+        $trash->delete();
+        $this->actingAs($actor)->get('/customers/orders?search='.$order->erp_order_id.'&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$order->id.'.of__orders__order_note','Transit note')->missing('orderFields.values.'.$trash->id));
+        $this->get('/logistics/in-transit?global_grid=1&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$order->id.'.of__orders__order_note','Transit note')->missing('orderFields.values.'.$trash->id));
+        $this->get('/orders/trash?order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$trash->id.'.of__orders__order_note','Trash note')->missing('orderFields.values.'.$order->id));
+    }
+
     private function userWith(array $keys): User
     {
         $user = User::factory()->create(['is_active' => true]);

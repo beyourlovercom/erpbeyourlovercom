@@ -143,6 +143,7 @@ final class DomesticLogisticsController
         $fallbackProducts = $itemMetadata->fallbackProductsForOrders($rows->getCollection());
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments($rows->getCollection()
             ->map(fn (Order $order): int => (int) $order->shipment?->id)->all());
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
         $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts));
 
         // Inertia partial row reloads do not need nine independent view counts.
@@ -162,6 +163,7 @@ final class DomesticLogisticsController
         $preview = $previewProvider ? session("domestic_tracking_preview_{$previewProvider}") : null;
 
         return Inertia::render('Logistics/Domestic/Index', [
+            'orderFields' => $orderFields,
             'view' => $view,
             'rows' => $rows,
             'globalGridPilotAvailable' => $gridAvailable,

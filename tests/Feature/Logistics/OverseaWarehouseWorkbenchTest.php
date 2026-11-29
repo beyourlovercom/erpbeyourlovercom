@@ -136,6 +136,21 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseCount('order_warehouse_route_histories', 5);
     }
 
+    public function test_order_field_registry_uses_same_catalog_and_preserves_warehouse_scope(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view']);
+        $warehouses=$this->warehouses();
+        $ny=$this->orderAt($warehouses['US-NY'],'007-REGISTRY-NY');
+        $de=$this->orderAt($warehouses['DE'],'007-REGISTRY-DE','DE');
+        $master=null;
+        $this->actingAs($actor)->get('/orders')->assertInertia(function ($page) use (&$master){$page->where('orderFields.catalog',function ($catalog) use (&$master){$master=$catalog->all();return true;});});
+        $this->get('/logistics/oversea/us-ny?view=review&order_fields=of__orders__erp_order_id')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('rows.total',1)->where('orderFields.catalog',$master)
+                ->where('orderFields.values.'.$ny->id.'.of__orders__erp_order_id','007-REGISTRY-NY')
+                ->missing('orderFields.values.'.$de->id));
+    }
+
     public function test_oversea_global_grid_is_default_with_explicit_legacy_fallback(): void
     {
         $user = $this->userWith(['logistics.view']);

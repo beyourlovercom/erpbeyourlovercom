@@ -196,7 +196,10 @@ final class OverseaWarehouseController
         $metadata = app(ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($shipments->getCollection()->pluck('order')->filter()->values());
 
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.oversea.'.$view.'.global.v1');
+
         return Inertia::render('Logistics/Oversea/Show', [
+            'orderFields' => $orderFields,
             'warehouseKey' => $warehouseKey,
             'warehouse' => $selectedWarehouse,
             'warehouseOptions' => array_values($warehouseMap),

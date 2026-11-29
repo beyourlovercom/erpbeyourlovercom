@@ -145,7 +145,9 @@ final class OrderController
         $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($orders->getCollection());
 
+        $orderFields = $customerGlobalGridEnabled ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), $scope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : 'grid.orders.customer.global.v1') : null;
         return Inertia::render('Orders/Index', [
+            'orderFields' => $orderFields,
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
@@ -27,7 +28,7 @@ type ShipmentRow = { contact_user_name?: string | null;
 }
 type Paginated<T> = { data: T[]; current_page: number; last_page: number; per_page: number; total: number }
 
-const props = defineProps<{ shipments: Paginated<ShipmentRow>; statusBar?: { key: string; label: string; url: string; count: number }[]; canOperate: boolean;
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null;  shipments: Paginated<ShipmentRow>; statusBar?: { key: string; label: string; url: string; count: number }[]; canOperate: boolean;
   globalGridPilotAvailable?:boolean;globalGridPilotEnabled?:boolean;
   gridSearch?:string;gridSort?:{colId:string;direction:'asc'|'desc'} }>()
 const selectedGridRow = ref<L2Row|null>(null)
@@ -82,7 +83,7 @@ const goToPage = (page: number) => router.get('/logistics/in-transit', { ...curr
         type="button" class="mvp-button" data-testid="l2-global-grid-toggle" @click="toggleGrid">
         {{ globalGridPilotEnabled?'返回原表':'体验新版表格' }}</button></div>
       </div>
-      <LogisticsL2Grid v-if="globalGridPilotEnabled" :mode="'transit'" path="/logistics/in-transit" title="运输中"
+      <LogisticsL2Grid :order-fields="orderFields" v-if="globalGridPilotEnabled" :mode="'transit'" path="/logistics/in-transit" title="运输中"
         :shipments="shipments" :can-operate="canOperate" :search="gridSearch" :sort="gridSort"
         @open="selectedGridRow=$event" @copy="copyTracking($event)" />
       <div v-if="globalGridPilotEnabled && selectedGridRow && canOperate" class="l2-grid-editor" data-testid="l2-grid-editor">

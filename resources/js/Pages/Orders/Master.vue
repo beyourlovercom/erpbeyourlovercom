@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { Head, Link, router } from '@inertiajs/vue3'
 import axios from 'axios'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
@@ -24,6 +25,7 @@ type MasterOrder = {
 type Pager = { data: MasterOrder[]; current_page: number; last_page: number; per_page: number; total: number }
 type MasterFilters = Record<string, string>
 const props = defineProps<{
+  orderFields?:OrderFieldRegistryProjection|null
   orders: Pager
   counts: Record<string, number>
   filters: MasterFilters
@@ -175,7 +177,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
         <select v-model="source" aria-label="订单来源" @change="go({ page: 1 })"><option v-for="item in sources" :key="item.key" :value="item.key">{{ item.label }}</option></select>
       </form>
       <Suspense>
-        <GlobalGrid
+        <GlobalGrid :order-fields="orderFields"
           namespace="grid.orders.master.v1" :column-settings-version="2" :field-groups="fieldGroups" :cell-text-selection="true" title="订单总表" :rows="rows" :columns="columns" :required-column-ids="['order_number']"
           :page="orders" :show-search="false" :enable-selection="false"
           :sort="{ colId: props.filters.sort ?? 'date', direction: props.filters.direction === 'asc' ? 'asc' : 'desc' }"

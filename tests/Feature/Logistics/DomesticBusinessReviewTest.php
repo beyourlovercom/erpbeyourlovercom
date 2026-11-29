@@ -24,6 +24,21 @@ final class DomesticBusinessReviewTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_order_field_registry_uses_same_catalog_and_preserves_domestic_queue(): void
+    {
+        $this->withoutVite();
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view','domestic.review']);
+        $order=$this->order();
+        $order->forceFill(['order_note'=>'Synthetic domestic note'])->save();
+        $this->actingAs($actor)->get('/orders?order_fields=of__orders__order_note')->assertOk();
+        $master=null;
+        $this->get('/orders')->assertInertia(function ($page) use (&$master){$page->where('orderFields.catalog',function ($catalog) use (&$master){$master=$catalog->all();return true;});});
+        $response=$this->get('/logistics/china?view=review&order_fields=of__orders__order_note')->assertOk()
+            ->assertInertia(fn ($page)=>$page->where('rows.total',1)->where('orderFields.catalog',$master)
+                ->where('orderFields.values.'.$order->id.'.of__orders__order_note','Synthetic domestic note'));
+    }
+
     public function test_pending_mixed_order_has_persistent_liquid_flag_and_material_name_from_sku_fallback(): void
     {
         $this->withoutVite();

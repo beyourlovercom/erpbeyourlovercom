@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import type { ColDef } from 'ag-grid-community'
+import { computed, ref, watch } from 'vue'
+import { router } from '@inertiajs/vue3'
+import {orderRegistryColumns,orderRegistryGroups,type OrderFieldRegistryProjection} from './orderFieldRegistry'
 import OmsGrid from './OmsGrid.vue'
 import type { FieldGroups } from './gridFieldCatalog'
 
@@ -14,6 +17,8 @@ const props = withDefaults(defineProps<{
   columns: ColDef<Row>[]
   rows: Row[]
   requiredColumnIds: string[]
+  orderFields?: OrderFieldRegistryProjection|null
+  orderFieldRowKey?:string
   page?: Pager | null
   serverPageSizeLocked?: boolean
   rowIdentityKey?: string
@@ -34,6 +39,27 @@ const props = withDefaults(defineProps<{
   page: null, rowIdentityKey: 'id', showSearch: true, enableSelection: false, cellTextSelection: false, clientCsvExport: false, defaultPinnedRight: 1, defaultPinnedLeft: 1, rememberClientFilters: false,
   filterColumns: () => [], filterValues: () => ({}),
 })
+// Catalogue metadata is stable between data-only requests; do not reset grid
+// column state when the selected values arrive.
+const registryCatalogue=ref<OrderFieldRegistryProjection|null>(null)
+watch(()=>props.orderFields?.catalog, catalog=>{
+  if(JSON.stringify(registryCatalogue.value?.catalog??null)!==JSON.stringify(catalog??null))
+    registryCatalogue.value=catalog?{catalog,selected:[],values:{}}:null
+},{immediate:true})
+const effectiveColumns=computed(()=>orderRegistryColumns(props.columns,registryCatalogue.value))
+const effectiveRows=computed(()=>props.orderFields?props.rows.map(row=>({...row,__orderRegistryValues:props.orderFields?.values[String(row[props.orderFieldRowKey??'id'])]??{}})):props.rows)
+let requestedKey:string|null=null
+function requestVisibleOrderFields(ids:string[]){
+  if(!props.orderFields)return
+  const allowed=new Set(props.orderFields.catalog.map(f=>f.id))
+  const selected=ids.filter(id=>allowed.has(id)).sort()
+  const key=selected.join(',')
+  if(key===[...props.orderFields.selected].sort().join(',')||key===requestedKey)return
+  requestedKey=key
+  router.reload({only:['orderFields'],data:{order_fields:key},onFinish:()=>{requestedKey=null}})
+}
+const effectiveGroups=computed(()=>orderRegistryGroups(props.fieldGroups,props.orderFields))
+const effectiveRequired=computed(()=>props.orderFields?props.requiredColumnIds.filter(id=>id==='actions'||id==='line'):props.requiredColumnIds)
 const emit = defineEmits<{
   (event: 'page-change', page: number): void
   (event: 'page-size-change', size: number | 'all'): void
@@ -47,12 +73,12 @@ const emit = defineEmits<{
 <template>
   <div data-testid="erp-global-grid-v1" class="erp-global-grid-v1">
     <OmsGrid
-      :namespace="namespace" :column-settings-version="columnSettingsVersion" :field-groups="fieldGroups"
+      :namespace="namespace" :column-settings-version="columnSettingsVersion" :field-groups="effectiveGroups"
       :legacy-preference-namespaces="legacyPreferenceNamespaces"
       :title="title"
-      :columns="columns"
-      :rows="rows"
-      :required-column-ids="requiredColumnIds"
+      :columns="effectiveColumns"
+      :rows="effectiveRows"
+      :required-column-ids="effectiveRequired"
       :server-pagination="props.page ?? undefined"
       :server-page-size-locked="serverPageSizeLocked"
       :row-identity-key="rowIdentityKey"
@@ -73,6 +99,7 @@ const emit = defineEmits<{
       :default-pinned-left="defaultPinnedLeft"
       :remember-client-filters="rememberClientFilters"
       :default-pinned-right="defaultPinnedRight"
+      @visible-columns-change="requestVisibleOrderFields"
       @selection-change="emit('selection-change', $event)"
       @page-change="emit('page-change', $event)"
       @page-size-change="emit('page-size-change', $event)"

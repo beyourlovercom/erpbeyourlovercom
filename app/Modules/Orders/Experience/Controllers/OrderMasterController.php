@@ -139,7 +139,10 @@ final class OrderMasterController
         $fallback = $metadata->fallbackProductsForOrders($orders->getCollection());
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.master.v1');
+
         return Inertia::render('Orders/Master', [
+            'orderFields' => $orderFields,
             'orders' => $orders->through(function (Order $order) use ($metadata, $fallback): array {
                 $parent = $order->fulfillmentParent;
                 $workflowPolicy = app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user());
