@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
+import type {ColDef} from 'ag-grid-community'
+import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import OrderWorkflowStatusPill from '../../Components/Orders/OrderWorkflowStatusPill.vue'
 
 type Workflow = { code: string; en: string; zh: string; color: string; source: string; mutable?: boolean }
 type WorkflowOption = { code: string; en: string; zh: string; color: string; mutable: boolean }
 type Order = { contact_user_name?: string | null; id: number; erp_order_id: string | null; order_kind: string | null; order_status: string | null; workflow_revision: number; workflow_status_projection: Workflow; workflow_status_options: WorkflowOption[]; can_change_status: boolean; operational_archived_at: string | null; archived_by: string | null; owner: string | null; direct_archive: boolean; fulfillment_parent_id: number | null }
-const props = defineProps<{ orders: { data: Order[]; current_page: number; last_page: number; total: number }; canRestore: boolean; canChangeStatus: boolean; filters: { search: string; per_page: string } }>()
+const props = defineProps<{ orderFields?:OrderFieldRegistryProjection|null; orders: { data: Order[]; current_page: number; last_page: number; total: number }; canRestore: boolean; canChangeStatus: boolean; filters: { search: string; per_page: string } }>()
 const search = ref(props.filters.search)
 const submitSearch = () => router.get('/orders/archive', { ...currentContactQuery(), search: search.value.trim(), per_page: props.filters.per_page, page: 1 }, { preserveState: true, replace: true })
 const pageHref = (page: number) => '/orders/archive?' + new URLSearchParams({ ...currentContactQuery(), search: props.filters.search, per_page: props.filters.per_page, page: String(page) }).toString()
@@ -23,6 +26,21 @@ const statusLabel = (status: string | null): string => {
 const restore = (order: Order) => {
   if (window.confirm('确认恢复此订单的运营资格？')) router.post('/orders/archive/' + order.id + '/restore', {}, { preserveScroll: true })
 }
+const archiveRows=computed(()=>props.orders.data.map(order=>({...order,
+  id:order.id,number:order.erp_order_id??('#'+order.id),contact:order.contact_user_name??'未分配',
+  kind_label:order.order_kind==='fulfillment_derived'?'履约子订单':order.order_kind==='kol_fulfillment'?'网红订单':'客户订单',
+  archived_time:order.operational_archived_at?new Date(order.operational_archived_at).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'—',
+})))
+const archiveColumns:ColDef<Record<string,unknown>>[]=[
+ {field:'number',headerName:'ERP订单号',width:190},{field:'contact',headerName:'订单联络人',width:135},
+ {field:'kind_label',headerName:'类型',width:125},{field:'archived_time',headerName:'归档时间',width:180},
+ {field:'archived_by',headerName:'归档人',width:120},{colId:'status',headerName:'状态',width:280},
+ {colId:'actions',headerName:'操作',width:220,pinned:'right',lockPinned:true,lockVisible:true},
+]
+const archivePager=computed(()=>({...props.orders,per_page:Number(props.filters.per_page)||50}))
+const archivePage=(page:number)=>router.get(pageHref(page),{},{preserveState:true,replace:true})
+const archiveSize=(size:number|'all')=>{if(size!=='all')router.get('/orders/archive',{...currentContactQuery(),search:props.filters.search,per_page:size,page:1},{preserveState:true,replace:true})}
+const sourceOrder=(row:Record<string,unknown>)=>props.orders.data.find(o=>o.id===Number(row.id))!
 </script>
 
 <template>
@@ -39,7 +57,14 @@ const restore = (order: Order) => {
         <button v-if="props.filters.search" class="mvp-button" type="button" @click="search = ''; submitSearch()">清除</button>
         <span class="archive-result-count">匹配 {{ props.orders.total }} 单 · 搜索覆盖全部分页</span>
       </form>
-      <div class="mvp-table-wrap"><table class="mvp-table archive-table">
+      <GlobalGridTemplates v-if="orderFields" namespace="grid.orders.archive.v2" title="归档清单"
+        :order-fields="orderFields" :rows="archiveRows" :columns="archiveColumns" :required-column-ids="['actions']"
+        :page="archivePager" :show-search="false" cell-text-selection @page-change="archivePage" @page-size-change="archiveSize">
+        <template #cell-number="{row}"><Link :href="detailPath(sourceOrder(row))">{{ row.number }}</Link></template>
+        <template #cell-status="{row}"><OrderWorkflowStatusPill :order-id="sourceOrder(row).id" :projection="sourceOrder(row).workflow_status_projection" :revision="sourceOrder(row).workflow_revision" :options="sourceOrder(row).workflow_status_options" :can-edit="props.canChangeStatus && sourceOrder(row).can_change_status" /><small class="archive-canonical-status">原业务状态：{{ statusLabel(sourceOrder(row).order_status) }}</small></template>
+        <template #cell-actions="{row}"><Link :href="detailPath(sourceOrder(row))">查看</Link><button v-if="props.canRestore && sourceOrder(row).direct_archive" class="mvp-button" type="button" @click="restore(sourceOrder(row))">恢复运营</button><span v-else-if="!sourceOrder(row).direct_archive">随主单归档 · <Link v-if="sourceOrder(row).fulfillment_parent_id" :href="'/orders/'+sourceOrder(row).fulfillment_parent_id">查看主单</Link></span><span v-else-if="props.canChangeStatus && sourceOrder(row).can_change_status">可在状态列修改</span><span v-else>只读</span></template>
+      </GlobalGridTemplates>
+      <div v-else class="mvp-table-wrap"><table class="mvp-table archive-table">
         <thead><tr><th>ERP订单号</th><th>订单联络人</th><th>类型</th><th>归档时间</th><th>归档人</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="order in props.orders.data" :key="order.id">
@@ -52,7 +77,7 @@ const restore = (order: Order) => {
           <tr v-if="!props.orders.data.length"><td colspan="7" class="mvp-empty">暂无运营归档订单</td></tr>
         </tbody>
       </table></div>
-      <nav v-if="props.orders.last_page > 1" class="mvp-actions" aria-label="归档订单分页">
+      <nav v-if="!orderFields && props.orders.last_page > 1" class="mvp-actions" aria-label="归档订单分页">
         <Link v-if="props.orders.current_page > 1" class="mvp-button" :href="pageHref(props.orders.current_page - 1)">上一页</Link>
         <span>第 {{ props.orders.current_page }} / {{ props.orders.last_page }} 页 · 共 {{ props.orders.total }} 单</span>
         <Link v-if="props.orders.current_page < props.orders.last_page" class="mvp-button" :href="pageHref(props.orders.current_page + 1)">下一页</Link>

@@ -453,3 +453,18 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'Product Inventory V2 real bro
     });
 }
 fwrite(STDOUT, "GLOBAL_GRID_SYNTHETIC_FIXTURES_PASS: 1 product, 1 inventory, 1 procurement, 1 domestic review; disposable SQLite only\n");
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W4 native registry')) {
+    DB::transaction(function () use ($owner): void {
+        foreach (['ARCHIVE','CANCELLED','COMPLETED'] as $case) {
+            $order=Order::create([
+                'internal_order_number'=>'INT-R53-W4-'.$case,'erp_order_id'=>'R53-W4-'.$case,
+                'source_type'=>OrderSourceType::Manual,'order_kind'=>OrderKind::Customer,
+                'order_date'=>now()->toDateString(),'order_status'=>match($case){'CANCELLED'=>'cancelled','COMPLETED'=>'completed',default=>'pending_shipment'},
+                'owner_id'=>$owner->id,'order_note'=>'Synthetic '.$case,
+            ]);
+            if ($case==='ARCHIVE') $order->forceFill(['operational_archived_at'=>now(),'operational_archived_by'=>$owner->id])->save();
+            if ($case==='COMPLETED') $order->shipment()->create(['shipment_status'=>'completed','shipped_at'=>now(),'tracking_number'=>'R53-W4-TRACK']);
+        }
+    });
+}

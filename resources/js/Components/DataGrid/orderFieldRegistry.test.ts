@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest'
-import {orderRegistryColumns,orderRegistryGroups,registryText} from './orderFieldRegistry'
+import {orderRegistryColumns,orderRegistryGroups,registryText,encodeRegistrySelection} from './orderFieldRegistry'
 import {existingFieldCatalog,changeDraftVisibility} from './gridFieldCatalog'
 describe('shared order registry pilot',()=>{
  it('makes every authorized extra field selectable and existing business fields removable',()=>{
@@ -13,4 +13,12 @@ describe('shared order registry pilot',()=>{
   expect(registryText([{record_id:7,value:0},{record_id:8,value:null},{record_id:9,value:3}])).toBe('0 / — / 3')
   expect(registryText(false)).toBe('否')
  })
+})
+
+it('encodes hundreds of choices without large URL payloads',()=>{
+ const catalog=Array.from({length:440},(_,i)=>({id:'of__test__'+i,label:'字段'+i,group:'测试'}))
+ const projection={catalog,catalogRevision:'a'.repeat(64),selected:[],values:{}}
+ const selection=encodeRegistrySelection(projection,catalog.map(f=>f.id))
+ expect(selection).toBe('b1.'+'a'.repeat(64)+'.'+'f'.repeat(110))
+ expect(encodeRegistrySelection(projection,[catalog[0].id,catalog[3].id,catalog[4].id])).toMatch(/^b1\.[a-f0-9]{64}\.91[0]+$/)
 })

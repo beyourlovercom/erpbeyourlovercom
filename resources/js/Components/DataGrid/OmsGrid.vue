@@ -255,7 +255,7 @@ const onSelectionChanged = (event: { api: GridApi<GridRow>; source?: string }) =
 watch(() => props.selectedOrderIds, () => restoreSelections())
 const getRowId = (params: { data: GridRow }) => String(params.data[props.rowIdentityKey ?? 'id'] ?? '')
 const snapshot = (): OmsGridPreference => ({
-  version: 1, columns: (api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)),
+  version: 1, columns: (api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
 })

@@ -1568,3 +1568,28 @@ test('R53-F123 registry: user selects a field, removes order number and receives
   await expect(grid.locator('.ag-cell[col-id="order_number"]')).toHaveCount(0)
   console.log('R53_F123_SELECTED_FIELDS_BROWSER_PASS')
 })
+
+test('R53-W4 native registry: archive, cancelled and completed use selectable common fields',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,note] of [
+    ['/orders/archive','R53-W4-ARCHIVE','Synthetic ARCHIVE'],
+    ['/logistics/cancelled','R53-W4-CANCELLED','Synthetic CANCELLED'],
+    ['/logistics/completed','R53-W4-COMPLETED','Synthetic COMPLETED'],
+  ]){
+    await page.goto(path)
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    await settings.getByLabel('搜索字段').fill('of__orders__order_note')
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    expect((await receipt).status()).toBe(200)
+    await expect(grid.locator('.ag-cell[col-id="of__orders__order_note"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    console.log('R53_W4_NATIVE_REGISTRY_PASS',path)
+  }
+})

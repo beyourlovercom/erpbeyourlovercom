@@ -2,7 +2,7 @@
 import type { ColDef } from 'ag-grid-community'
 import { computed, ref, watch } from 'vue'
 import { router } from '@inertiajs/vue3'
-import {orderRegistryColumns,orderRegistryGroups,type OrderFieldRegistryProjection} from './orderFieldRegistry'
+import {orderRegistryColumns,orderRegistryGroups,encodeRegistrySelection,type OrderFieldRegistryProjection} from './orderFieldRegistry'
 import OmsGrid from './OmsGrid.vue'
 import type { FieldGroups } from './gridFieldCatalog'
 
@@ -56,7 +56,7 @@ function requestVisibleOrderFields(ids:string[]){
   const key=selected.join(',')
   if(key===[...props.orderFields.selected].sort().join(',')||key===requestedKey)return
   requestedKey=key
-  router.reload({only:['orderFields'],data:{order_fields:key},onFinish:()=>{requestedKey=null}})
+  router.reload({only:['orderFields'],data:{order_fields:encodeRegistrySelection(props.orderFields,selected)},onFinish:()=>{requestedKey=null}})
 }
 const effectiveGroups=computed(()=>orderRegistryGroups(props.fieldGroups,props.orderFields))
 const effectiveRequired=computed(()=>props.orderFields?props.requiredColumnIds.filter(id=>id==='actions'||id==='line'):props.requiredColumnIds)

@@ -170,7 +170,9 @@ final class LogisticsController
             ->filter(fn (array $warehouse): bool => in_array(strtoupper((string) ($warehouse['code'] ?? '')), $allowedCodes, true))
             ->values()->all();
 
+        $orderFields = $gridPilot ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.logistics.allocation.global.v1') : null;
         return Inertia::render('Logistics/FulfillmentAllocation', [
+            'orderFields' => $orderFields,
             'orders' => $orders->through(fn (Order $order): array => $this->data($order, $context, $activeReservations, $paymentDecisions, $entryEligible))->toArray(),
             'warehouses' => $warehouses,
             'carrierOptions' => $this->carrierServices->options(),
@@ -781,7 +783,8 @@ final class LogisticsController
 
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
-        return Inertia::render('Logistics/Cancelled', ['orders' => $orders->through(fn (Order $order) => $this->orderProjection($order))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.logistics.cancelled.v2');
+        return Inertia::render('Logistics/Cancelled', ['orderFields' => $orderFields, 'orders' => $orders->through(fn (Order $order) => $this->orderProjection($order))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
     }
 
     public function decideReview(Request $request, Order $order): RedirectResponse
@@ -1041,7 +1044,8 @@ final class LogisticsController
         $shipments = $query->latest('shipped_at')->latest('id')->paginate(self::PER_PAGE)->withQueryString();
         app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
 
-        return Inertia::render($component, ['shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
+        $orderFields = $component === 'Logistics/Completed' ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.completed.v2') : null;
+        return Inertia::render($component, ['orderFields' => $orderFields, 'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
     }
 
     private function orderProjection(Order $order): array

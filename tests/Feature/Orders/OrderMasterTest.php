@@ -219,6 +219,77 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$trash->id.'.of__orders__order_note','Trash note')->missing('orderFields.values.'.$order->id));
     }
 
+    public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
+    {
+        config()->set('order_field_registry.pilot', true);
+        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view']);
+        $order=$this->makeOrder($actor,'registry-expanded');
+        $other=$this->makeOrder($actor,'registry-other-evidence');
+        $product=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W4','name'=>'Synthetic product','material_full_name'=>'R53-W4 库存名','weight_kg'=>'0.25']);
+        $item=$order->items()->create(['product_id'=>$product->id,'sku'=>'R53-W4','product_summary'=>'Original snapshot','quantity'=>2,'unit_price'=>'2.00','line_revenue'=>'4.00']);
+        $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note A']);
+        $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note B']);
+        $order->costEntries()->create(['cost_type'=>'product','amount'=>'2.00','currency'=>'USD','status'=>'confirmed']);
+        $order->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS','tracking_number'=>'SYNTHETIC-TRACK']);
+        $other->shipment()->create(['shipment_status'=>'pending']);
+        $db=\Illuminate\Support\Facades\DB::class;
+        $readback=$db::table('shipout_oms_readbacks')->insertGetId(['order_id'=>$order->id,'provider_order_id'=>'SYNTHETIC-OMS-1','provider_status'=>3,'state'=>'confirmed','checked_at'=>now(),'created_at'=>now()]);
+        $db::table('shipout_oms_readbacks')->insert(['order_id'=>$other->id,'provider_order_id'=>'OTHER-ORDER','provider_status'=>3,'state'=>'confirmed','checked_at'=>now(),'created_at'=>now()]);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $request=\Illuminate\Http\Request::create('/orders','GET');
+        $request->setUserResolver(fn ()=>$actor);
+        $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertCount(440,$meta['catalog']);
+        $ids=array_column($meta['catalog'],'id');
+        $this->assertSame(count($ids),count(array_unique($ids)));
+        $bits=str_repeat('f', (int)ceil(count($ids)/4));
+        $compact='b1.'.$meta['catalogRevision'].'.'.$bits;
+        $this->assertLessThan(200,strlen($compact));
+        $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
+        $request->setUserResolver(fn ()=>$actor);
+        $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertCount(440,$result['selected']);
+        $row=$result['values'][$order->id];
+        $this->assertCount(440,$row);
+        $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
+        $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
+        $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
+        $this->assertArrayNotHasKey($other->id,$result['values']);
+        $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);
+        $this->assertArrayNotHasKey('of__shipout_dispatch_attempts__payload_hash',$row);
+        $this->assertArrayNotHasKey('of__shipment_carrier_billing__raw_evidence',$row);
+        $reader=$this->userWith(['orders.view']);
+        $request->setUserResolver(fn ()=>$reader);
+        $denied=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
+        $this->assertSame([],$denied['selected']);
+        $this->assertSame([],$denied['values']);
+        $this->assertNotContains('of__order_cost_entries__amount',array_column($denied['catalog'],'id'));
+        $this->assertNotContains('of__shipout_oms_readbacks__provider_order_id',array_column($denied['catalog'],'id'));
+    }
+
+    public function test_order_field_registry_expanded_native_surfaces_keep_queue_boundaries(): void
+    {
+        config()->set('order_field_registry.pilot',true);
+        $actor=$this->userWith(['orders.view','logistics.view','system.permissions.manage']);
+        $archived=$this->makeOrder($actor,'registry-archived');
+        $archived->forceFill(['operational_archived_at'=>now(),'order_note'=>'Archive only'])->save();
+        $cancelled=$this->makeOrder($actor,'registry-cancelled');
+        $cancelled->forceFill(['order_status'=>'cancelled','order_note'=>'Cancelled only'])->save();
+        $completed=$this->makeOrder($actor,'registry-completed');
+        $completed->forceFill(['order_status'=>'completed','order_note'=>'Completed only'])->save();
+        $completed->shipment()->create(['shipment_status'=>'completed','shipped_at'=>now()]);
+        $this->actingAs($actor);
+        foreach ([
+            ['/orders/archive',$archived,'Archive only'],
+            ['/logistics/cancelled',$cancelled,'Cancelled only'],
+            ['/logistics/completed',$completed,'Completed only'],
+        ] as [$path,$expected,$note]) {
+            $this->get($path.'?order_fields=of__orders__order_note')->assertOk()
+                ->assertInertia(fn ($page)=>$page->where('orderFields.values.'.$expected->id.'.of__orders__order_note',$note)
+                    ->where('orderFields.values',fn ($values)=>count($values)===1));
+        }
+    }
+
     private function userWith(array $keys): User
     {
         $user = User::factory()->create(['is_active' => true]);

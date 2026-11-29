@@ -76,7 +76,9 @@ final class OrderOperationalArchiveController
             ->paginate((int) ($filters['per_page'] ?? 50))->withQueryString();
 
         app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($orders->getCollection());
+        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.archive.v2');
         return Inertia::render('Orders/Archive', [
+            'orderFields' => $orderFields,
             'orders' => $orders->through(fn (Order $order): array => [
                 'id' => $order->id,
                 'erp_order_id' => $order->erp_order_id,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
@@ -46,7 +47,7 @@ type TabKey = 'pending'|'rejected'|'recommendation'|'inventory'|'manual'|'gift'|
 type AllocationView = 'pending'|'rejected'|'processed'|'all'
 const viewForTab = (tab:TabKey):AllocationView => ['rejected','processed','all'].includes(tab) ? tab as AllocationView : 'pending'
 
-const props = defineProps<{ orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
 const serverView = computed<AllocationView>(() => props.allocationView ?? (props.rejectionFilter ? 'rejected' : 'pending'))
 const activeTab = ref<TabKey>(serverView.value)
 watch(serverView, view => {
@@ -971,7 +972,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <button type="button" @click="changeTab('rejected')">查看驳回订单</button>
         <button type="button" class="alert-close" aria-label="知道了，不再重复提醒" @click="dismissRejectionNotice">×</button>
       </div>
-      <GlobalGrid v-if="globalGridPilotEnabled"
+      <GlobalGrid v-if="globalGridPilotEnabled" :order-fields="orderFields" :column-settings-version="orderFields?2:1"
         :key="'allocation-grid-'+activeTab"
         namespace="grid.logistics.allocation.global.v1" title="待分仓"
         :rows="allocationGridRows" :columns="allocationGridColumns" :required-column-ids="['order_number','workflow_status','warehouse_route']"
