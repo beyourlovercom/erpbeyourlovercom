@@ -20,8 +20,10 @@ use Inertia\Response;
 final class ProductSkuController
 {
     private const CODES=['FACTORY','DE','CA','US-LA','US-NY','US-SM'];
-    private const HEADERS=['产品图片','ERP SKU','库存表代码','库存表名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量'];
+    private const HEADERS=['产品图片','ERP SKU','库存表代码','库存表名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量','原表物料名称','名称核对'];
     private const EDIT_HEADERS=['类型','ERP SKU','库存表代码','库存表名称','仓库代码','仓库 SKU','核实依据','确认同一商品','工厂库存范围已核实'];
+
+    private const FILTER_COLUMNS=['sku','material_code','material_name','source_material_name','name_status','website_sku','FACTORY','DE','CA','US-LA','US-NY','US-SM','alias_count'];
 
     private function query(Request $request): \Illuminate\Database\Eloquent\Builder
     {
@@ -45,9 +47,7 @@ final class ProductSkuController
             $warehouse=Warehouse::query()->where('code',$missing)->where('is_active',true)->first();
             if ($warehouse) $query->whereDoesntHave('warehouseSkus',fn($q)=>$q->where('warehouse_id',$warehouse->id)->where('is_active',true)->whereNotNull('verified_at'));
         }
-        $sort=$request->query('sort')==='alias_count'?'sku_aliases_count':'sku';
-        $direction=$request->query('direction')==='desc'?'desc':'asc';
-        return $query->orderBy($sort,$direction)->orderBy('id');
+        return $query->orderBy('id');
     }
 
     private function project(Product $p, $warehouses): array
@@ -66,21 +66,80 @@ final class ProductSkuController
             $image=null;
             if ($media && $media->storage_path && Storage::disk('local')->exists($media->storage_path)) $image=route('products.media.show',$media->id);
             elseif ($media && filter_var($media->source_url,FILTER_VALIDATE_URL) && str_starts_with($media->source_url,'https://')) $image=$media->source_url;
+            $names=$p->materialVersions->pluck('material_name')->filter(fn($name)=>trim((string)$name)!=='')->uniqueStrict()->values();
+            $master=(string)$p->material_full_name;
+            $nameStatus=trim($master)===''?'missing':($names->isEmpty()?'unverified':($names->containsStrict($master)?'matched':'mismatch'));
             return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'source_type'=>$p->source_type,'is_active'=>(bool)$p->is_active,
-                'material_name'=>$p->material_full_name,'image_url'=>$image,
+                'material_name'=>$p->material_full_name,'source_material_name'=>$names->implode(' / '),'name_status'=>$nameStatus,'multiple_names'=>$names->count()>1,'image_url'=>$image,
                 'material_versions'=>$p->materialVersions->map(fn($m)=>$m->only(['id','material_code','material_name','factory_stock_approved','factory_physical_qty']))->values(),
                 'website_skus'=>$p->providerSnapshots->where('provider','woocommerce')->pluck('provider_sku')->filter()->unique()->values(),
                 'mappings'=>$mappings,'alias_count'=>$p->sku_aliases_count];
     }
 
+    private function nameStatusLabel(array $row): string
+    {
+        return match($row['name_status']) {
+            'missing'=>'缺少名称', 'mismatch'=>'名称不一致', 'unverified'=>'无原表记录', default=>'已匹配',
+        };
+    }
+
+    private function columnValue(array $row,string $key): string|int
+    {
+        return match($key) {
+            'material_code'=>$row['material_versions']->pluck('material_code')->implode(' / '),
+            'website_sku'=>$row['website_skus']->implode(' / '),
+            'name_status'=>$this->nameStatusLabel($row),
+            'alias_count'=>(int)$row['alias_count'],
+            default=>in_array($key,self::CODES,true)?($row['mappings'][$key]['sku']??''):(string)($row[$key]??''),
+        };
+    }
+
+    private function columnFilters(Request $request): array
+    {
+        $raw=$request->query('column_filters',[]);
+        if (!is_array($raw)) return [];
+        return array_filter(array_intersect_key($raw,array_flip(self::FILTER_COLUMNS)),fn($v)=>is_string($v)&&trim($v)!=='');
+    }
+
+    /** Project/filter all catalog rows before pagination so counts, ordering and export agree. */
+    private function matrix(Request $request,$warehouses): \Illuminate\Support\Collection
+    {
+        $rows=$this->query($request)->get()->map(fn(Product $p)=>$this->project($p,$warehouses));
+        $status=$request->query('name_status');
+        if ($status==='multiple') $rows=$rows->filter(fn($r)=>$r['multiple_names']);
+        elseif ($status==='issues') $rows=$rows->filter(fn($r)=>in_array($r['name_status'],['missing','mismatch','unverified'],true));
+        elseif (in_array($status,['missing','matched','mismatch','unverified'],true)) $rows=$rows->where('name_status',$status);
+        foreach($this->columnFilters($request) as $key=>$value) {
+            $value=trim($value);
+            $rows=$rows->filter(function($r)use($key,$value){
+                $actual=(string)$this->columnValue($r,$key);
+                return match($value) {
+                    '为空'=>trim($actual)==='', '非空'=>trim($actual)!=='',
+                    default=>mb_stripos($actual,$value)!==false,
+                };
+            });
+        }
+        $sort=$request->query('sort');
+        if (!in_array($sort,self::FILTER_COLUMNS,true)) $sort='sku';
+        $direction=$request->query('direction')==='desc'?-1:1;
+        return $rows->sort(function($a,$b)use($sort,$direction){
+            $x=$this->columnValue($a,$sort);$y=$this->columnValue($b,$sort);
+            $cmp=$sort==='alias_count'?($x<=>$y):strnatcasecmp((string)$x,(string)$y);
+            return $cmp===0?($a['id']<=>$b['id']):$cmp*$direction;
+        })->values();
+    }
+
     public function index(Request $request): Response
     {
-        $filters=$request->only(['search','missing','per_page','sort','direction']);
+        $filters=$request->only(['search','missing','per_page','sort','direction','name_status']);
+        $filters['column_filters']=$this->columnFilters($request);
         $search=trim((string)($filters['search']??''));
         $warehouses=Warehouse::query()->where('is_active',true)->get()->keyBy(fn($w)=>strtoupper($w->code));
         $perPage=(int)$request->query('per_page',50);
-        $products=$this->query($request)->paginate(in_array($perPage,[20,50,100],true)?$perPage:50)->withQueryString();
-        $products->through(fn(Product $p)=>$this->project($p,$warehouses));
+        $perPage=in_array($perPage,[20,50,100],true)?$perPage:50;
+        $rows=$this->matrix($request,$warehouses);
+        $page=min(max(1,(int)$request->query('page',1)),max(1,(int)ceil($rows->count()/$perPage)));
+        $products=(new \Illuminate\Pagination\LengthAwarePaginator($rows->forPage($page,$perPage)->values(),$rows->count(),$perPage,$page,['path'=>$request->url()]))->withQueryString();
         return Inertia::render('Products/Skus',[
             'products'=>$products->toArray(),'filters'=>$filters,
             'unmappedMaterialCount'=>ProductMaterialVersion::query()->whereNull('product_id')->count(),
@@ -106,20 +165,20 @@ final class ProductSkuController
         $matrix=$book->getActiveSheet();$matrix->setTitle('SKU映射中心');
         $matrix->fromArray(self::HEADERS,null,'A1');
         $n=2;
-        foreach($this->query($request)->get() as $p) {
-            $r=$this->project($p,$warehouses);
+        foreach($this->matrix($request,$warehouses) as $r) {
             $values=[$r['image_url']??'', $r['sku']??'',
                 $r['material_versions']->pluck('material_code')->implode("\n"),
-                $r['material_versions']->pluck('material_name')->implode("\n") ?: ($r['material_name']??''),
+                $r['material_name']??'',
                 $r['website_skus']->implode("\n")];
             foreach(self::CODES as $code) $values[]=$r['mappings'][$code]['sku']??'';
             $values[]=(string)$r['alias_count'];
+            $values[]=$r['source_material_name'];$values[]=$this->nameStatusLabel($r);
             foreach($values as $i=>$value) $matrix->setCellValueExplicit([$i+1,$n],(string)$value,DataType::TYPE_STRING);
             $n++;
         }
-        $matrix->freezePane('C2');$matrix->setAutoFilter('A1:L'.max(1,$n-1));
-        foreach(['A'=>30,'B'=>22,'C'=>30,'D'=>65,'E'=>24,'F'=>22,'G'=>22,'H'=>22,'I'=>22,'J'=>22,'K'=>22,'L'=>12] as $col=>$width) $matrix->getColumnDimension($col)->setWidth($width);
-        $matrix->getStyle('A1:L1')->getFont()->setBold(true);
+        $matrix->freezePane('C2');$matrix->setAutoFilter('A1:N'.max(1,$n-1));
+        foreach(['A'=>30,'B'=>22,'C'=>30,'D'=>65,'E'=>24,'F'=>22,'G'=>22,'H'=>22,'I'=>22,'J'=>22,'K'=>22,'L'=>12,'M'=>65,'N'=>20] as $col=>$width) $matrix->getColumnDimension($col)->setWidth($width);
+        $matrix->getStyle('A1:N1')->getFont()->setBold(true);
         $matrix->getStyle('C2:D'.max(2,$n-1))->getAlignment()->setWrapText(true);
         $edit=$book->createSheet();$edit->setTitle('批量维护');$edit->fromArray(self::EDIT_HEADERS);
         $edit->freezePane('C2');$edit->getStyle('A1:I1')->getFont()->setBold(true);
