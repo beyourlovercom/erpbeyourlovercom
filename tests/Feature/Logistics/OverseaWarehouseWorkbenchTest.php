@@ -596,7 +596,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->where('rows.total', 1)
             ->where('rows.data.0.order_id', $ny->id)
             ->where('rows.data.0.items.0.sku', 'REVIEW-SKU')
-            ->where('rows.data.0.items.0.sku_display', 'REVIEW-SKU-闹钟')
+            ->where('rows.data.0.items.0.sku_display', '闹钟')
             ->where('rows.data.0.line', 1)
             ->where('rows.data.0.carrier', 'USPS')
             ->where('rows.data.0.review_status', 'pending'));

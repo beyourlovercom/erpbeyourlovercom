@@ -1466,7 +1466,7 @@ test('order SKU labels use product master names consistently across shipping tab
   const guard=await installBrowserGuards(context,page)
   await page.setViewportSize({width:4200,height:1000})
   await loginThroughUi(page,syntheticUsers().authorized)
-  const label=process.env.BYL_E2E_SKU_NAME_FIXTURE==='1'?'E2E-SKU-0001-闹钟':'E2E-SKU-0001-E2E Synthetic Product'
+  const label=process.env.BYL_E2E_SKU_NAME_FIXTURE==='1'?'E2E-SKU-0001：闹钟':'E2E-SKU-0001'
   await page.goto('/orders?search=007-E2E-GG-BULK-01')
   const master=page.getByTestId('erp-global-grid-v1')
   await expect(master.getByText('007-E2E-GG-BULK-01',{exact:true})).toBeVisible({timeout:15000})

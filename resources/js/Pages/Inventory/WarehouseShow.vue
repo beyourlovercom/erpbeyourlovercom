@@ -215,7 +215,7 @@ const loadShipments=(page=1)=>router.get(warehousePath,{shipment_page:page,shipm
 const applyShipmentFilters=()=>loadShipments(1)
 const changeShipmentPerPage=()=>loadShipments(1)
 const shipmentStatusLabel=(status:string)=>({pending:'待发货',shipped:'已发货',exception:'异常',completed:'已完成',cancelled:'已取消'}[status]||status)
-const shipmentItemsLabel=(row:ShipmentProjectionRow)=>row.items.map(i=>`${i.sku_display||i.sku||i.name||'无SKU'} × ${i.quantity}`).join(' / ')||'—'
+const shipmentItemsLabel=(row:ShipmentProjectionRow)=>row.items.map(i=>`${i.sku_display||i.sku||'无SKU'} × ${i.quantity}`).join(' / ')||'—'
 const shipmentCostLabel=(row:ShipmentProjectionRow)=>[row.last_mile_cost?`尾程 ${row.last_mile_cost.currency} ${row.last_mile_cost.amount}`:null,row.handling_cost?`Handling ${row.handling_cost.currency} ${row.handling_cost.amount}`:null].filter(Boolean).join(' · ')||'—'
 const billPeriod=(category:string)=>{const p=props.billImportPreview?.periods?.[category];return p?(p.start===p.end?p.start:`${p.start} → ${p.end}`):'—'}
 const selectBill=(event:Event)=>{bill.bill=(event.target as HTMLInputElement).files?.[0]||null;bill.clearErrors()}
