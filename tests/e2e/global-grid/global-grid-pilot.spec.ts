@@ -522,7 +522,7 @@ test('R4 compact short-list auto-height: no empty canvas, footer follows last ro
   expect(measured.cardHeight).toBeLessThan(300)
   expect(measured.cardHeight).toBeGreaterThan(130)
   expect(measured.remaining).toBeGreaterThanOrEqual(-2)
-  expect(measured.remaining).toBeLessThan(15)
+  expect(measured.remaining).toBeLessThan(35)
   expect(measured.cardBottom-measured.footerBottom).toBeLessThan(4)
   // The existing layout expand button still takes the whole viewport.
   await grid.getByRole('button',{name:'最大化列表'}).click()
@@ -1459,4 +1459,49 @@ test('order country labels are consistent on real logistics grids and native fal
   }
   await guard.assertClean()
   console.log('ORDER_COUNTRY_LISTS_BROWSER_PASS')
+})
+
+
+test('R53 horizontal scrollbar reserves its own row below the last data row', async ({page})=>{
+  await page.setViewportSize({width:1120,height:900})
+  // Exercise AG Grid's invisible/native-overlay scrollbar branch regardless
+  // of the runner OS. The actual grid, scrolling viewport and rows remain real.
+  await page.addInitScript(()=>{
+    document.addEventListener('DOMContentLoaded',()=>{
+      const style=document.createElement('style')
+      style.textContent='.ag-scrollbar-probe{scrollbar-width:none!important}'
+      document.head.appendChild(style)
+    },{once:true})
+  })
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  await page.goto('/logistics/china?view=pending&search=007-1111-c99990',{waitUntil:'domcontentloaded'})
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]')
+  await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:16000})
+  await expect(grid.getByText('007-1111-c99990',{exact:true})).toBeVisible()
+  await expect(grid.locator('.oms-grid')).toHaveClass(/is-auto-height/)
+  const bar=grid.locator('.ag-body-horizontal-scroll')
+  await expect(bar).toHaveClass(/ag-scrollbar-invisible/)
+  await expect(bar).toBeVisible()
+  await expect.poll(async()=>await grid.evaluate(root=>{
+    const row=root.querySelector('.ag-grid-scrolling-rows .ag-row-last')??root.querySelector('.ag-grid-scrolling-rows .ag-row')
+    const scroll=root.querySelector('.ag-body-horizontal-scroll')!
+    const footer=root.querySelector('.oms-server-pagination')!
+    if(!row)return false
+    const r=row.getBoundingClientRect(),h=scroll.getBoundingClientRect(),f=footer.getBoundingClientRect()
+    return h.height>0 && h.top>=r.bottom-1 && f.top>=h.bottom-1
+  })).toBe(true)
+  const viewport=bar.locator('.ag-body-horizontal-scroll-viewport')
+  const movement=await viewport.evaluate(el=>{
+    const max=el.scrollWidth-el.clientWidth
+    el.scrollLeft=Math.min(200,max)
+    return {max,left:el.scrollLeft}
+  })
+  expect(movement.max).toBeGreaterThan(0)
+  expect(movement.left).toBeGreaterThan(0)
+  await grid.getByRole('button',{name:'密度：紧凑'}).click()
+  await expect.poll(async()=>await grid.evaluate(root=>{
+    const last=root.querySelector('.ag-grid-scrolling-rows .ag-row-last')??root.querySelector('.ag-grid-scrolling-rows .ag-row')!
+    const scroll=root.querySelector('.ag-body-horizontal-scroll')!
+    return scroll.getBoundingClientRect().top-last.getBoundingClientRect().bottom
+  })).toBeGreaterThanOrEqual(-1)
 })

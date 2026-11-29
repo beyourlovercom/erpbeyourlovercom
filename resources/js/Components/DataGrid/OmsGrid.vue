@@ -644,6 +644,12 @@ onBeforeUnmount(() => {
 .oms-title{display:flex;flex-direction:column;min-width:155px;gap:2px;font-size:14px}.oms-title small{font-size:11px;color:#64748b}
 .oms-spacer{flex:1}.oms-actions{display:flex;gap:6px}.oms-search{width:min(200px,35vw);height:30px;padding:5px 9px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px}
 .oms-workspace{display:flex;min-height:0;flex:1}.oms-main{position:relative;display:flex;flex-direction:column;min-width:0;flex:1}.oms-ag-grid{min-height:0;flex:1;width:100%}
+/* AG Grid uses absolute positioning for OS overlay scrollbars. Keep the
+   horizontal scrollbar in the document flow so it cannot cover data rows,
+   including the last compact row. Its native calculated height and hidden
+   state still control whether space is reserved; vertical scroll is unchanged. */
+.oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible){position:relative;inset:auto;flex:none;background:var(--ag-data-background-color,#fff)}
+.oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible.ag-apple-scrollbar){opacity:1;visibility:visible}
 .oms-grid-layout-loading{position:absolute;inset:40px 0 40px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;pointer-events:none}
 .oms-pagination-size{position:absolute;left:12px;bottom:0;z-index:2;height:32px;display:flex;align-items:center;gap:6px;background:#fff;font-size:11px;color:#64748b}.oms-pagination-size select{padding:3px 5px;min-width:66px;font-size:12px}
 .oms-server-pagination{height:38px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px;border-top:1px solid #dbe1e9;font-size:12px;color:#526072;white-space:nowrap}
