@@ -37,6 +37,7 @@ return [
         'videos' => ['label' => '视频教程', 'path' => '/guides/videos'],
         'manuals' => ['label' => '操作手册', 'path' => '/guides/manuals'],
         'changelog' => ['label' => '版本更新', 'path' => '/settings/changelog'],
+        'emails' => ['label' => '邮件中心', 'path' => '/settings/emails'],
     ]],
     'accounting' => ['icon' => '💰', 'label' => '算账', 'children' => [
         'cost-calculation' => ['label' => '成本核算表', 'path' => '/accounting/cost-calculation'],

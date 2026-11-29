@@ -29,6 +29,18 @@ final class LocalUatAffiliateWpGateway implements AffiliateWpGateway
             return $this->response(['items' => [], 'next_cursor' => null]);
         }
 
+        if ($resource === 'woo-email-settings') {
+            return $this->response(['items' => [[
+                'provider' => 'woocommerce', 'source_id' => 'new_order', 'label' => 'New order (UAT)',
+                'description' => 'Synthetic email configuration, never a live provider.',
+                'runtime_enabled' => true, 'is_manual' => false, 'recipient' => 'admin@example.test',
+                'content_type' => 'text/html', 'editor_label' => 'WooCommerce', 'current_editor' => 'woocommerce',
+                'revision' => str_repeat('a', 64), 'settings_writable' => true,
+                'fields' => [['key' => 'subject', 'label' => 'Subject', 'type' => 'text', 'value' => 'Original {order_number}', 'options' => [], 'editable' => true]],
+                'unsupported_fields' => [],
+            ]], 'next_cursor' => null]);
+        }
+
         if ($resource === 'email-templates') {
             return $this->response([
                 'resource_contract_version' => 'email-os-published-v1',

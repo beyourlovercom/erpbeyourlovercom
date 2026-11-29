@@ -20,6 +20,7 @@ use App\Modules\Kol\Experience\Controllers\PayoutWorkflowController;
 use App\Modules\Kol\Experience\Controllers\ReferralCommissionController;
 use App\Modules\Kol\Experience\Controllers\SavedViewController;
 use App\Modules\Kol\Experience\Controllers\TencentKolImportController;
+use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
@@ -27,7 +28,7 @@ Route::middleware(['web', 'auth', 'can:kol.view'])->group(function (): void {
     Route::get('/kol', KolOverviewController::class)->name('shell.kol');
     Route::get('/kol/overview', fn () => redirect()->route('shell.kol'))->name('kol.overview');
     Route::middleware(['can:system.permissions.manage', 'can:kol.affiliates.manage'])->group(function (): void {
-        Route::get('/kol/email-center', [KolEmailCenterController::class, 'index'])->name('kol.email-center');
+        Route::get('/kol/email-center', fn () => redirect('/settings/emails?tab=affiliate'))->name('kol.email-center');
         Route::patch('/kol/email-center/settings', [KolEmailCenterController::class, 'update'])->name('kol.email-center.settings');
         Route::post('/kol/email-center/tasks/{task}/cancel', [KolEmailCenterController::class, 'cancel'])->name('kol.email-center.cancel');
     });
@@ -156,4 +157,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/kol/payouts/{payoutRequest}/approve', [PayoutWorkflowController::class, 'approve'])->name('kol.payouts.approve');
     Route::post('/kol/payouts/{payoutRequest}/reject', [PayoutWorkflowController::class, 'reject'])->name('kol.payouts.reject');
     Route::post('/kol/payouts/{payoutRequest}/complete', [PayoutWorkflowController::class, 'complete'])->name('kol.payouts.complete');
+});
+
+Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(function (): void {
+    Route::get('/settings/emails', [KolEmailCenterController::class, 'index'])->name('settings.emails');
+    Route::post('/settings/emails/woo', WooEmailManagementController::class)
+        ->middleware('throttle:20,1')->name('settings.emails.woo');
+    Route::middleware(['can:kol.view', 'can:kol.affiliates.manage'])->group(function (): void {
+        Route::patch('/settings/emails/affiliate/settings', [KolEmailCenterController::class, 'update'])->name('settings.emails.affiliate.settings');
+        Route::post('/settings/emails/affiliate/tasks/{task}/cancel', [KolEmailCenterController::class, 'cancel'])->name('settings.emails.affiliate.cancel');
+    });
 });

@@ -6,6 +6,7 @@ use App\Modules\Kol\Application\Contracts\AffiliateCommissionEvidenceReader;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
+use App\Modules\Kol\Application\Contracts\WooEmailManagementGateway;
 use App\Modules\Kol\Experience\Console\Commands\AffiliateAccountPreviewCommand;
 use App\Modules\Kol\Experience\Console\Commands\AffiliateWpHealthCommand;
 use App\Modules\Kol\Experience\Console\Commands\ApplyKolAffiliateBindingProductionCommand;
@@ -28,6 +29,7 @@ final class KolServiceProvider extends ServiceProvider
 
         $this->app->bind(AffiliateWpGateway::class, $gateway);
         $this->app->bind(WelcomeMailTransport::class, HttpAffiliateWpGateway::class);
+        $this->app->bind(WooEmailManagementGateway::class, HttpAffiliateWpGateway::class);
         $this->app->bind(WooCouponSettingsGateway::class,
             $this->app->environment(['local', 'testing']) && (bool) config('services.andy_core.uat_fake', false)
                 ? LocalUatWooCouponSettingsGateway::class
