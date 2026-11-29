@@ -1550,6 +1550,28 @@ test('R53-F123 registry: user selects a field, removes order number and receives
   await grid.getByRole('button',{name:/列设置/}).click()
   const settings=page.getByTestId('grid-v2-settings')
   await expect(settings).toBeVisible()
+  // Owner-approved compact Mabang-inspired layout: real rendered geometry.
+  await page.setViewportSize({width:1440,height:900})
+  const layout=await settings.evaluate(dialog=>{
+    const panels=dialog.querySelectorAll<HTMLElement>('.grid-v2-panel')
+    const available=panels[0].getBoundingClientRect(), selected=panels[1].getBoundingClientRect()
+    const groups=Array.from(dialog.querySelectorAll<HTMLElement>('.grid-v2-fields'))
+    const maxPerRow=Math.max(...groups.map(group=>{
+      const rows=new Map<number,number>()
+      group.querySelectorAll<HTMLElement>('.grid-v2-field').forEach(field=>{
+        const y=Math.round(field.getBoundingClientRect().top)
+        rows.set(y,(rows.get(y)??0)+1)
+      })
+      return Math.max(0,...rows.values())
+    }))
+    return {ratio:available.width/(available.width+selected.width),maxPerRow,selectedFits:panels[1].scrollWidth<=panels[1].clientWidth+1}
+  })
+  expect(layout.ratio).toBeGreaterThanOrEqual(.70)
+  expect(layout.ratio).toBeLessThanOrEqual(.77)
+  expect(layout.maxPerRow).toBeGreaterThanOrEqual(3)
+  expect(layout.selectedFits).toBe(true)
+  console.log('R53_COMPACT_COLUMN_SETTINGS_PASS',JSON.stringify(layout))
+  await page.setViewportSize({width:4200,height:1000})
   await settings.getByLabel('搜索字段').fill('of__order_addresses__phone')
   await expect(settings.getByRole('checkbox')).toHaveCount(1)
   await settings.getByRole('checkbox').check()
