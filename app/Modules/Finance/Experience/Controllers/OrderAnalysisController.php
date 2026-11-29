@@ -44,7 +44,9 @@ final class OrderAnalysisController
         $pagination = $paginator->toArray();
         unset($pagination['data']);
 
+        $orderFields=app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request,$paginator->getCollection(),'grid.finance.order-profit.v2');
         return Inertia::render('Finance/OrderAnalysis', [
+            'orderFields'=>$orderFields,
             // Preserve the inherited `orders[]` Inertia contract while exposing pagination separately.
             'orders' => $orders,
             'pagination' => $pagination,

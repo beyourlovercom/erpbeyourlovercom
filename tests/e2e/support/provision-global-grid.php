@@ -468,3 +468,16 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W4 native registry')) {
         }
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W5 registry')) {
+    DB::transaction(function () use ($owner): void {
+        foreach (['KOL','FIN'] as $case) {
+            $order=Order::create([
+                'internal_order_number'=>'INT-R53-W5-'.$case,'erp_order_id'=>'R53-W5-'.$case,
+                'source_type'=>OrderSourceType::Manual,'order_kind'=>$case==='KOL'?OrderKind::KolFulfillment:OrderKind::Customer,
+                'order_date'=>now()->toDateString(),'order_status'=>OrderStatus::PendingShipment,
+                'owner_id'=>$owner->id,'order_note'=>'Synthetic '.$case,'currency'=>'USD',
+            ]);
+        }
+    });
+}

@@ -70,12 +70,15 @@ export function sanitizeOmsGridPreference(
   allowedIds: string[],
 ): OmsGridPreference | null {
   if (!raw || typeof raw !== 'object') return null
-  const value = raw as Partial<OmsGridPreference>
-  if (!Array.isArray(value.columns)) return null
+  const value = raw as Partial<OmsGridPreference> & {compactColumns?:unknown[]}
+  const inputColumns=Array.isArray(value.compactColumns)
+    ? value.compactColumns.map(c=>Array.isArray(c)?{colId:c[0],hide:c[1]===1,width:c[2],sort:c[3]}:null)
+    : value.columns
+  if (!Array.isArray(inputColumns)) return null
   const valid = new Set(allowedIds)
   const used = new Set<string>()
   const columns: ColumnState[] = []
-  for (const input of value.columns) {
+  for (const input of inputColumns) {
     if (!input || typeof input !== 'object' || typeof input.colId !== 'string') continue
     if (!valid.has(input.colId) || used.has(input.colId)) continue
     used.add(input.colId)
@@ -113,4 +116,13 @@ export function sanitizeLegacyNativeGridPreference(raw: unknown, allowedIds: str
   }
   if (!columns.length) return null
   return {version:1,columns,pinnedLeft,pinnedRight,density:'compact',pageSize:50}
+}
+
+
+/** Compact only large registry layouts; retain stable IDs, order and width.
+ * The old format remains readable, and revoked/unknown IDs still sanitize. */
+export function serializeOmsGridPreference(value:OmsGridPreference) {
+ if(value.columns.length<400)return value
+ const {columns,...rest}=value
+ return {...rest,compactColumns:columns.map(c=>[c.colId,c.hide?1:0,c.width??null,c.sort??null])}
 }

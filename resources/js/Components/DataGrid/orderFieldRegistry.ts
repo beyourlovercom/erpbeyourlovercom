@@ -6,9 +6,9 @@ export type OrderFieldRegistryProjection={
  catalog:{id:string;label:string;group:string}[]
  catalogRevision?:string
  selected:string[]
- values:Record<string,Record<string,Scalar|{record_id:number;value:Scalar}[]>>
+ values:Record<string,Record<string,Scalar|{record_id:number|string;value:Scalar}[]>>
 }
-export function registryText(value:Scalar|{record_id:number;value:Scalar}[]|undefined):string {
+export function registryText(value:Scalar|{record_id:number|string;value:Scalar}[]|undefined):string {
  const display=(v:Scalar|undefined)=>v===null||v===undefined?'—':typeof v==='boolean'?(v?'是':'否'):String(v)
  return Array.isArray(value)?value.map(v=>display(v.value)).join(' / ')||'—':display(value)
 }

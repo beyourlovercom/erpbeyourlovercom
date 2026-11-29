@@ -14,7 +14,7 @@ import {
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
   type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent,
 } from 'ag-grid-community'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
@@ -281,7 +281,7 @@ const save = async () => {
     pendingValue = null
     syncState.value = 'saving'
     try {
-      await axios.put('/ui/preferences/' + encodeURIComponent(props.namespace), { value })
+      await axios.put('/ui/preferences/' + encodeURIComponent(props.namespace), { value:serializeOmsGridPreference(value) })
       syncState.value = 'saved'
     } catch {
       // Keep the newer edit (if there is one) queued for a future attempt.

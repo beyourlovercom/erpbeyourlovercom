@@ -1593,3 +1593,32 @@ test('R53-W4 native registry: archive, cancelled and completed use selectable co
     console.log('R53_W4_NATIVE_REGISTRY_PASS',path)
   }
 })
+
+test('R53-W5 registry: KOL orders and finance keep actions with common selectable fields',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:4200,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  for(const [path,number,note] of [
+    ['/kol/orders?search=R53-W5-KOL','R53-W5-KOL','Synthetic KOL'],
+    ['/accounting/order-costs?search=R53-W5-FIN','R53-W5-FIN','Synthetic FIN'],
+  ]){
+    await page.goto(path)
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
+    await grid.getByRole('button',{name:/列设置/}).click()
+    const settings=page.getByTestId('grid-v2-settings')
+    await settings.getByLabel('搜索字段').fill('of__orders__order_note')
+    await expect(settings.getByRole('checkbox')).toHaveCount(1)
+    await settings.getByRole('checkbox').check()
+    const receipt=page.waitForResponse(r=>r.url().includes('order_fields=b1.')&&r.request().headers()['x-inertia-partial-data']==='orderFields')
+    await settings.getByRole('button',{name:'保存设置'}).click()
+    expect((await receipt).status()).toBe(200)
+    await expect(grid.locator('.ag-cell[col-id="of__orders__order_note"]').filter({hasText:note})).toBeVisible({timeout:10000})
+    if(path.startsWith('/accounting')){
+      await expect(grid.getByRole('link',{name:'成本公式',exact:true})).toBeVisible()
+      await grid.getByRole('button',{name:'订单事实',exact:true}).click()
+      await expect(grid.getByRole('button',{name:'查看中',exact:true})).toBeVisible()
+    }else await expect(grid.getByRole('link',{name:'查看',exact:true})).toBeVisible()
+    console.log('R53_W5_REGISTRY_PASS',path)
+  }
+})
