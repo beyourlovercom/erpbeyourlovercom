@@ -587,6 +587,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouses = $this->warehouses();
         $ny = $this->orderAt($warehouses['US-NY'], '007-OVERSEA-NY');
+        Product::query()->where('sku', 'REVIEW-SKU')->update(['material_full_name' => '闹钟']);
         $this->orderAt($warehouses['DE'], '007-OVERSEA-DE', 'DE');
 
         $this->actingAs($user)->get('/logistics/oversea/us-ny?view=review')->assertInertia(fn (Assert $page) => $page
@@ -594,6 +595,8 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->where('warehouse.label', '美东纽约仓')
             ->where('rows.total', 1)
             ->where('rows.data.0.order_id', $ny->id)
+            ->where('rows.data.0.items.0.sku', 'REVIEW-SKU')
+            ->where('rows.data.0.items.0.sku_display', '闹钟')
             ->where('rows.data.0.line', 1)
             ->where('rows.data.0.carrier', 'USPS')
             ->where('rows.data.0.review_status', 'pending'));

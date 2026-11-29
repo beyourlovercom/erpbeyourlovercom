@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
@@ -77,7 +78,7 @@ const columnDefinitions: GridColumnDefinition<ColumnKey>[] = [
   { key:'recipient', label:'收件人', defaultVisible:true },
   { key:'country', label:'国家', defaultVisible:true },
   { key:'items', label:'SKU / 数量', defaultVisible:true },
-  { key:'material_full_name', label:'库存表名称', defaultVisible:true },
+  { key:'material_full_name', label:'库存表名称', defaultVisible:false },
 ]
 type TrackingImportRow = { row:number; order_id:number|null; order_number:string; tracking_number:string; carrier:string|null; shipped_at:string; shipped_time_source:'provider'|'apply'; provider_order_reference:string|null; provider_service:string|null; provider_status:string|null; status:'apply'|'noop'|'blocked'; message:string }
 type TrackingImportPreview = { token:string; rows:TrackingImportRow[]; apply_count:number; noop_count:number; blocked_count:number }
@@ -1342,7 +1343,7 @@ const reject = (row:Row) => {
   rowErrors[row.order_id] = ''
   router.post(`/logistics/oversea/orders/${row.order_id}/reject`, { note }, { preserveScroll:true, preserveState:true })
 }
-const itemText = (row:Row) => row.items.map(item => `${item.sku ?? '无SKU'} × ${item.quantity}`).join(' / ') || '—'
+const itemText = (row:Row) => row.items.map(item => `${orderSkuLabel(item)} × ${item.quantity}`).join(' / ') || '—'
 const materialText = (row:Row) => row.items.map(item => item.material_full_name ? `${item.sku??'无SKU'}：${item.material_full_name}` : null).filter(Boolean).join('；') || '—'
 const pageUrl = (page:number, perPage:number = props.rows.per_page || 50) => {
   if(!gridEnabled.value)return `${basePath.value}?view=${encodeURIComponent(props.view)}&page=${page}&per_page=${perPage}`
@@ -1477,7 +1478,7 @@ const overseaGridRows = computed<GridListRow[]>(()=>visibleRows.value.map(row=>(
   warehouse_name:row.warehouse_name??'—',carrier:carrierDisplay(row.carrier),service:row.service??'—',
   tracking_number:row.tracking_number||(props.warehouseKey==='de-tianyun'?row.xlwms?.oms_tracking_no:'')||'',note:row.note??'',
   recipient_name:row.recipient_name??'—',country:row.country??'—',
-  sku:row.items.map(item=>item.sku??'无SKU').join(' / ')||'—',
+  sku:row.items.map(orderSkuLabel).join(' / ')||'—',
   material_full_name:materialText(row),
   quantity:row.items.map(item=>item.quantity).join(' / ')||'—',
   tracking_sync_status:row.source_type==='woocommerce'?trackingLabel(row.tracking_sync_status):'—',
@@ -1534,8 +1535,8 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'note',field:'note',headerName:'备注',width:180,tooltipField:'note'}),
   gridColumn({colId:'recipient',field:'recipient_name',headerName:'收件人',width:140}),
   gridColumn({colId:'country',field:'country',headerName:'国家',width:106}),
-  gridColumn({colId:'sku',field:'sku',headerName:'SKU',width:210,tooltipField:'sku'}),
-  gridColumn({colId:'material_full_name',field:'material_full_name',headerName:'库存表名称',width:300,hide:false,tooltipField:'material_full_name'}),
+  gridColumn({colId:'sku',field:'sku',headerName:'SKU',width:260,tooltipField:'sku'}),
+  gridColumn({colId:'material_full_name',field:'material_full_name',headerName:'库存表名称',width:300,hide:true,tooltipField:'material_full_name'}),
   gridColumn({colId:'quantity',field:'quantity',headerName:'数量',width:95}),
   gridColumn({colId:'sync',field:'tracking_sync_status',headerName:'官网同步',width:126}),
   gridColumn({colId:'shipped_at',field:'shipped_at',headerName:'发货时间',width:188,sortable:true}),

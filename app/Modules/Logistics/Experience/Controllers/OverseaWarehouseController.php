@@ -33,6 +33,7 @@ use App\Modules\Orders\Application\OrderWorkflowGridOptions;
 use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductOrderItemMetadata;
 use DomainException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
@@ -192,6 +193,9 @@ final class OverseaWarehouseController
             && $this->executionAccess->allows($request->user())
             && (bool) config('xlwms.live_dispatch_enabled', false);
 
+        $metadata = app(ProductOrderItemMetadata::class);
+        $fallbackProducts = $metadata->fallbackProductsForOrders($shipments->getCollection()->pluck('order')->filter()->values());
+
         return Inertia::render('Logistics/Oversea/Show', [
             'warehouseKey' => $warehouseKey,
             'warehouse' => $selectedWarehouse,
@@ -202,7 +206,7 @@ final class OverseaWarehouseController
             'gridSort' => $gridEnabled ? ['colId' => $sortCol, 'direction' => $sortDir] : null,
             'gridFilters' => $gridEnabled ? $gridFilters : ['carrier' => '', 'tracking' => '', 'contact' => $gridFilters['contact']],
             'rows' => $shipments->through(fn (Shipment $shipment, int $index): array => [
-                ...$this->row($shipment, $start + $index + 1, $xlwmsAttempts->get($shipment->order_id.':'.$shipment->warehouse_id), $trackingStatuses[(int) $shipment->id] ?? null, $webDraftAttempts->get($shipment->order_id), $shipOutAttempts->get($shipment->order_id), $shipOutBatchItems->get($shipment->order_id), $shipOutReadbacks->get($shipment->order_id)),
+                ...$this->row($shipment, $start + $index + 1, $xlwmsAttempts->get($shipment->order_id.':'.$shipment->warehouse_id), $trackingStatuses[(int) $shipment->id] ?? null, $webDraftAttempts->get($shipment->order_id), $shipOutAttempts->get($shipment->order_id), $shipOutBatchItems->get($shipment->order_id), $shipOutReadbacks->get($shipment->order_id), $fallbackProducts),
                 ...($shipment->warehouse?->code === 'CA' && $caAttempts->has($shipment->id)
                     ? ['warehouse_dispatch' => CanadaOutboundBatch::projection($caAttempts->get($shipment->id), (string) $shipment->shipment_status)] : []),
                 // Logistics access alone is not enough for editing an order's staff workflow progress.
@@ -679,7 +683,7 @@ final class OverseaWarehouseController
         return $counts;
     }
 
-    private function row(Shipment $shipment, int $line, ?XlwmsDispatchAttempt $xlwms = null, ?array $tracking = null, ?XlwmsWebDraftAttempt $webDraft = null, ?object $shipOutAttempt = null, ?object $shipOutBatchItem = null, ?object $shipOutReadback = null): array
+    private function row(Shipment $shipment, int $line, ?XlwmsDispatchAttempt $xlwms = null, ?array $tracking = null, ?XlwmsWebDraftAttempt $webDraft = null, ?object $shipOutAttempt = null, ?object $shipOutBatchItem = null, ?object $shipOutReadback = null, array $fallbackProducts = []): array
     {
         $order = $shipment->order;
         $trackingState = app(LogisticsTrackingListStatus::class)
@@ -747,6 +751,7 @@ final class OverseaWarehouseController
 
             'items' => $order?->items->map(fn ($item): array => [
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sku_display' => WarehouseSkuPresentation::label($item, app(ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts)),
                 'final_sku' => $item->final_sku,
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'quantity' => (int) $item->quantity,

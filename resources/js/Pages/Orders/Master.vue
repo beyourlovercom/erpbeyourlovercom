@@ -19,7 +19,7 @@ type MasterOrder = {
   workflow_revision?: number; can_edit_workflow_status?: boolean
   workflow_status_options?: { code: string; en: string; zh: string; color: string; mutable: boolean }[]
   warehouse: string | null; recipient: string | null; email: string | null
-  skus: string; material_full_name: string; date: string | null; owner: string | null; contact_user_name?: string | null; detail_url: string
+  skus: string; sku_display?:string; material_full_name: string; date: string | null; owner: string | null; contact_user_name?: string | null; detail_url: string
 }
 type Pager = { data: MasterOrder[]; current_page: number; last_page: number; per_page: number; total: number }
 type MasterFilters = Record<string, string>
@@ -114,7 +114,7 @@ const rows = computed<GridListRow[]>(() => props.orders.data.map(order => ({
   warehouse: order.warehouse ?? '未分仓',
   recipient: order.recipient ?? '—',
   email: order.email ?? '—',
-  sku: order.skus || '—',
+  sku: order.sku_display || order.skus || '—',
   material_full_name: order.material_full_name || '—',
   date: order.date ?? '—',
   owner: order.owner ?? '—',
@@ -140,7 +140,7 @@ const columns: ColDef<GridListRow>[] = [
   gridColumn({ colId: 'recipient', field: 'recipient', headerName: '收件人', width: 152 }),
   gridColumn({ colId: 'email', field: 'email', headerName: '客户邮箱', width: 210 }),
   gridColumn({ colId: 'sku', field: 'sku', headerName: 'SKU', width: 225 }),
-  gridColumn({ colId: 'material_full_name', field: 'material_full_name', headerName: '库存表名称', width: 350, hide: false, tooltipField: 'material_full_name' }),
+  gridColumn({ colId: 'material_full_name', field: 'material_full_name', headerName: '库存表名称', width: 350, hide: true, tooltipField: 'material_full_name' }),
   gridColumn({ colId: 'owner', field: 'owner', headerName: '负责人', width: 120 }),
   gridColumn({ colId: 'actions', field: 'id', headerName: '操作', width: 185, pinned: 'right',
     cellRenderer: GlobalGridCell, cellRendererParams: { mode: 'actions',

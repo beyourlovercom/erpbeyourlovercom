@@ -308,6 +308,7 @@ final class CarrierController
             'tracking_number' => $shipment->tracking_number,
             'items' => $order?->items->map(fn ($item): array => [
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sku_display' => WarehouseSkuPresentation::label($item),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'product_summary' => $item->product_summary,
                 'product_id' => $item->product_id,

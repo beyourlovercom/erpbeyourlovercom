@@ -20,6 +20,21 @@ final class WarehouseSkuPresentation
         return $sku;
     }
 
+    /** Display only; never feed this label into a warehouse payload. */
+    public static function label(OrderItem $item, ?\App\Modules\Products\Infrastructure\Models\Product $product = null): string
+    {
+        $sku = self::sku($item);
+        if ($sku === '实际礼品SKU未登记') {
+            return $sku;
+        }
+        $product ??= $item->relationLoaded('product') ? $item->product : null;
+        // The inventory name is already a complete display label. Do not
+        // append, strip or otherwise rewrite SKU prefixes in master data.
+        $name = (string) $product?->material_full_name;
+
+        return trim($name) !== '' ? $name : ($sku !== '' ? $sku : '无SKU');
+    }
+
     public static function verified(OrderItem $item): bool
     {
         $final = trim((string) $item->final_sku);

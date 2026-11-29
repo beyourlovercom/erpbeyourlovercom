@@ -65,7 +65,7 @@ const columns = computed<ColDef<Record<string, unknown>>[]>(() => [
   { ...basic('order_note', 'order_note', '备注', 265, true),
     cellStyle: params => params.value && params.value !== '—' ? { color: '#c62828', fontWeight: '600' } : null,
     tooltipField: 'order_note' },
-  basic('sku', 'sku_list', 'SKU', 174, true),
+  basic('sku', 'sku_list', 'SKU', 260, true),
   basic('quantity', 'order_quantity', 'SKU数量', 94, true),
   basic('order_total_quantity', 'order_total_quantity', '订单总件数', 110),
   basic('source', 'source_label', '来源', 116, true, true),
