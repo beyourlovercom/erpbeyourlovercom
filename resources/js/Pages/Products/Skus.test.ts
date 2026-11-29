@@ -22,13 +22,25 @@ const props={products:{data:[product],current_page:1,last_page:3,total:101,per_p
   productOptions:[{id:5,sku:'TEST-A'}],canOperate:true,canApproveStock:true}
 
 describe('SKU matrix shared Grid regression',()=>{
-  it('uses shared grid by default, all twelve columns, and server pagination',async()=>{
+  it('uses shared grid by default, all fourteen columns, and server pagination',async()=>{
     const w=mount(Skus,{props});await flushPromises()
     const grid=w.findComponent(GlobalGrid)
     expect(grid.exists()).toBe(true)
     expect(w.find('table').exists()).toBe(false)
-    expect(grid.props('columns').map((c:any)=>c.headerName)).toEqual(['产品图片','ERP SKU','库存表代码','库存表名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量'])
+    expect(grid.props('columns').map((c:any)=>c.headerName)).toEqual(['产品图片','ERP SKU','库存表代码','库存表名称','名称核对','原表物料名称','网站 SKU','中国工厂','德国仓','加拿大仓','美西 MorePlus','美东','美世迈仓','别名数量'])
     expect(grid.props('rows')[0].material_code).toBe('001-A / 002-A')
+    expect(grid.props('rows')[0].material_name).toBe('未登记')
+    expect(grid.props('rows')[0].source_material_name).toBe('完整名称 A / 完整名称 B')
+    expect(grid.props('rows')[0].name_status).toBe('缺少名称')
+    expect(grid.props('filterColumns')).toContain('material_name')
+    grid.vm.$emit('column-search-change',{colId:'material_name',value:'为空'})
+    expect(router.get).toHaveBeenLastCalledWith('/products/skus',expect.objectContaining({column_filters:{material_name:'为空'},page:1}),expect.anything())
+    await w.get('[aria-label="名称核对筛选"]').setValue('mismatch')
+    expect(router.get).toHaveBeenLastCalledWith('/products/skus',expect.objectContaining({name_status:'mismatch',page:1}),expect.anything())
+    expect(w.find('a[href*="export"]').attributes('href')).toContain('name_status=mismatch')
+    const filterGroup=w.get('.sku-matrix-filters')
+    expect(filterGroup.findAll('select')).toHaveLength(2)
+    expect(filterGroup.get('.sku-clear-filters').text()).toBe('清空筛选')
     expect(grid.props('page')).toEqual({current_page:1,last_page:3,total:101,per_page:50})
     expect(w.findComponent({name:'OmsGrid'}).props('preferenceScope')).toBe('account')
     grid.vm.$emit('page-size-change',100)
