@@ -32,12 +32,14 @@ return [
         'skus' => ['label' => 'SKU', 'path' => '/products/skus'],
         'sku-aliases' => ['label' => 'SKU别名', 'path' => '/products/sku-aliases'],
     ]],
+    'marketing' => ['icon' => '📣', 'label' => '营销', 'children' => [
+        'emails' => ['label' => '邮件中心', 'path' => '/marketing/emails'],
+    ]],
     'guides' => ['icon' => '📖', 'label' => '指南', 'children' => [
         'index' => ['label' => '全部教程', 'path' => '/guides'],
         'videos' => ['label' => '视频教程', 'path' => '/guides/videos'],
         'manuals' => ['label' => '操作手册', 'path' => '/guides/manuals'],
         'changelog' => ['label' => '版本更新', 'path' => '/settings/changelog'],
-        'emails' => ['label' => '邮件中心', 'path' => '/settings/emails'],
     ]],
     'accounting' => ['icon' => '💰', 'label' => '算账', 'children' => [
         'cost-calculation' => ['label' => '成本核算表', 'path' => '/accounting/cost-calculation'],

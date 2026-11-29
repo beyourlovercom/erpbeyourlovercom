@@ -54,7 +54,7 @@ final class KolEmailCenterTest extends TestCase
     public function test_settings_access_and_template_validation(): void
     {
         $this->actingAs($this->actor(false))->get('/kol/email-center')->assertForbidden();
-        $this->actingAs($this->actor())->get('/kol/email-center')->assertRedirect('/settings/emails?tab=affiliate');
+        $this->actingAs($this->actor())->get('/kol/email-center')->assertRedirect('/marketing/emails?tab=affiliate');
         $data = WelcomeTemplate::defaults();
         self::assertSame(60, $data['delay_minutes']);
         $data['delay_minutes'] = 30;
