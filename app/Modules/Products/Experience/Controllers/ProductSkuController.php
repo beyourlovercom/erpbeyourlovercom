@@ -74,7 +74,7 @@ final class ProductSkuController
             $master=(string)$p->material_full_name;
             $nameStatus=trim($master)===''?'missing':($names->isEmpty()?'unverified':($names->containsStrict($master)?'matched':'mismatch'));
             return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'source_type'=>$p->source_type,'is_active'=>(bool)$p->is_active,
-                'material_name'=>$p->material_full_name,'source_material_name'=>$names->implode(' / '),'name_status'=>$nameStatus,'multiple_names'=>$names->count()>1,'image_url'=>$image,
+                'selected_material_code_key'=>$p->selected_material_code_key,'material_name'=>$p->material_full_name,'source_material_name'=>$names->implode(' / '),'name_status'=>$nameStatus,'multiple_names'=>$names->count()>1,'image_url'=>$image,
                 'material_versions'=>$p->materialVersions->map(fn($m)=>$m->only(['id','material_code','material_name','factory_stock_approved','factory_physical_qty']))->values(),
                 'website_skus'=>$p->providerSnapshots->where('provider','woocommerce')->pluck('provider_sku')->filter()->unique()->values(),
                 'mappings'=>$mappings,'alias_count'=>$p->sku_aliases_count];

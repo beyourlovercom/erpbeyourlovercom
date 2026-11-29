@@ -74,7 +74,9 @@ final class MaterialNameSkuMatcher
                 if (count($owners)>1 || ($match && $owners!==[] && !in_array($match['product_id'],$owners,true))) {
                     $conflicts++;$remaining++;continue;
                 }
-                if (!$match) {$remaining++;continue;}
+                if (!$match || $v->binding_source==='manual_excluded') {$remaining++;continue;}
+                $target=Product::query()->lockForUpdate()->find($match['product_id']);
+                if (!$target || ($target->selected_material_code_key && $target->selected_material_code_key!==$v->code_key)) {$remaining++;continue;}
                 $v->fill(['product_id'=>$match['product_id'],'binding_source'=>'material_name_sku_exact',
                     'binding_evidence'=>$this->evidence($match),'verified_by'=>$actor->getAuthIdentifier(),'verified_at'=>now()])->save();
                 $affected[$match['product_id']]=true;
