@@ -546,3 +546,14 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8E')) {
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::query()->updateOrCreate(['user_id'=>$owner->id,'namespace'=>'grid.marketing.subscribers.v1'],['value'=>['columns'=>[['key'=>'provider','visible'=>true],['key'=>'email','visible'=>true],['key'=>'name','visible'=>false],['key'=>'status','visible'=>true],['key'=>'source_site','visible'=>true],['key'=>'list','visible'=>true],['key'=>'subscribed_at','visible'=>true],['key'=>'unsubscribed_at','visible'=>true],['key'=>'last_synced_at','visible'=>true]]]]);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8F')) {
+    DB::transaction(function () use ($owner): void {
+        $c=\App\Modules\Customers\Infrastructure\Models\Customer::create(['name'=>'R53-W8F-Customer','email'=>'r53-w8f@example.test','source_type'=>'manual','owner_id'=>$owner->id]);
+        $g=\App\Modules\Customers\Infrastructure\Models\CustomerGroup::create(['name'=>'R53-W8F-Group']);
+        $g->memberships()->create(['customer_id'=>$c->id,'added_by'=>$owner->id]);
+        foreach (['library','groups'] as $name) {
+            \App\Modules\Shell\Infrastructure\Models\UserUiPreference::query()->updateOrCreate(['user_id'=>$owner->id,'namespace'=>'grid.customers.'.$name.'.v1'],['value'=>['columns'=>[['key'=>'phone','visible'=>true],['key'=>'email','visible'=>false],['key'=>'registered_at','visible'=>true]]]]);
+        }
+    });
+}

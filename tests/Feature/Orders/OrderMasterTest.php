@@ -471,7 +471,10 @@ final class OrderMasterTest extends TestCase
         $this->assertLessThanOrEqual(262144,strlen(json_encode($layout,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)));
         $prefUrl='/ui/preferences/grid.orders.master.v1';
         $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertOk()->assertJsonPath('value.compactColumns.0.0',$ids[0]);
-        $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
+        $layoutReadback=$this->actingAs($actor)->getJson($prefUrl)->assertOk()->json('value');
+        // JSON objects are unordered in MySQL; column tuples and order remain strict.
+        $expected=$layout; ksort($expected); ksort($layoutReadback);
+        $this->assertSame($expected,$layoutReadback);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
         $this->assertCount(1294,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);

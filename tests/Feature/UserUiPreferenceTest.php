@@ -25,7 +25,9 @@ final class UserUiPreferenceTest extends TestCase
         $layout=['version'=>1,'compactColumns'=>$columns,'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
         $this->assertGreaterThan(65535,strlen(json_encode($layout)));
         $this->actingAs($user)->putJson($url,['value'=>$layout])->assertOk();
-        $this->actingAs($user)->getJson($url)->assertOk()->assertJsonPath('value',$layout);
+        $readback=$this->actingAs($user)->getJson($url)->assertOk()->json('value');
+        $expected=$layout; ksort($expected); ksort($readback);
+        $this->assertSame($expected,$readback);
         $this->actingAs($other)->getJson($url)->assertOk()->assertJsonPath('value',null);
         $malformed=$layout;
         $malformed['compactColumns'][0][2]=['arbitrary'=>'blob'];
@@ -33,7 +35,9 @@ final class UserUiPreferenceTest extends TestCase
         $malformed=$layout+['blob'=>str_repeat('x',500)];
         $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();
         $this->actingAs($user)->putJson('/ui/preferences/other.settings',['value'=>$layout])->assertUnprocessable();
-        $this->actingAs($user)->getJson($url)->assertOk()->assertJsonPath('value',$layout);
+        $readback=$this->actingAs($user)->getJson($url)->assertOk()->json('value');
+        $expected=$layout; ksort($expected); ksort($readback);
+        $this->assertSame($expected,$readback);
     }
 
     public function test_oversized_preference_payload_is_rejected(): void

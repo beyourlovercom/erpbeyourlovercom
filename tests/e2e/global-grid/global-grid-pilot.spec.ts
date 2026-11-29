@@ -1802,3 +1802,28 @@ test('R53-W8E company user subscriber grids preserve authority and legacy column
   await expect(page).toHaveURL(/page=2/)
   console.log('R53_W8E_SUBSCRIBER_PAGINATION_PREF_PASS')
 })
+
+
+test('R53-W8F customer library and groups retain scoped preferences and group operations',async({page})=>{
+  test.skip(process.env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT!=='1','isolated registry pilot only')
+  await page.setViewportSize({width:3600,height:1000})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const grid=page.locator('[data-testid="erp-global-grid-v1"]:visible')
+  await page.goto('/customers/library?search=R53-W8F')
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="email"]')).toHaveCount(0)
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="phone"]')).toBeVisible()
+  await expect(grid.getByRole('link',{name:'查看',exact:true})).toBeVisible()
+  console.log('R53_W8F_CUSTOMER_LIBRARY_PASS')
+  await page.goto('/customers/groups')
+  await page.getByRole('link',{name:/R53-W8F-Group/}).click()
+  await expect(page).toHaveURL(/group=manual/)
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible({timeout:15000})
+  await expect(grid.locator('.ag-header-cell[role="columnheader"][col-id="email"]')).toHaveCount(0)
+  await expect(grid.getByRole('button',{name:'移出分组',exact:true})).toBeVisible()
+  // Confirm-only guard: dismiss without changing membership.
+  page.once('dialog',dialog=>dialog.dismiss())
+  await grid.getByRole('button',{name:'移出分组',exact:true}).click()
+  await expect(grid.getByText('R53-W8F-Customer',{exact:true})).toBeVisible()
+  console.log('R53_W8F_CUSTOMER_GROUP_PASS')
+})

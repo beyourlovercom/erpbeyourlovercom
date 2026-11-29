@@ -4,7 +4,7 @@ export type GridColumnDefinition<K extends string> = { key: K; label: string; de
 export type GridPreferenceColumn<K extends string> = { key: K; visible: boolean }
 export type GridPreferenceValue<K extends string> = { columns: GridPreferenceColumn<K>[] }
 type GridRuntimeColumn<K extends string> = GridColumnDefinition<K> & { visible: boolean }
-type Options<K extends string> = { namespace: string; definitions: GridColumnDefinition<K>[]; requiredKeys?: K[]; serverValue?: GridPreferenceValue<K> | null; legacyCacheKeys?: string[] }
+type Options<K extends string> = { namespace: string; definitions: GridColumnDefinition<K>[]; requiredKeys?: K[]; serverValue?: GridPreferenceValue<K> | null; legacyCacheKeys?: string[]; enabled?:boolean }
 const storageAvailable = () => typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
 const normalizeStored = <K extends string>(raw: unknown): GridPreferenceValue<K> | null => {
     if (Array.isArray(raw)) return { columns: raw as GridPreferenceColumn<K>[] }
@@ -30,7 +30,7 @@ export function useAccountGridPreferences<K extends string>(options: Options<K>)
     }
     let initialValue = options.serverValue ?? null
     let shouldMigrateLocal = false
-    if (options.serverValue == null && storageAvailable()) {
+    if (options.enabled !== false && options.serverValue == null && storageAvailable()) {
         for (const key of [cacheKey, ...(options.legacyCacheKeys ?? [])]) {
             const raw = window.localStorage.getItem(key)
             if (!raw) continue
@@ -47,13 +47,14 @@ export function useAccountGridPreferences<K extends string>(options: Options<K>)
     const value = (): GridPreferenceValue<K> => ({ columns: columns.value.map(({ key, visible }) => ({ key, visible })) })
     const cache = () => { if (storageAvailable()) window.localStorage.setItem(cacheKey, JSON.stringify(value())) }
     const sync = async () => {
+        if(options.enabled===false)return
         cache(); syncState.value = 'saving'
         try { await axios.put(`/ui/preferences/${encodeURIComponent(options.namespace)}`, { value: value() }); syncState.value = 'saved' }
         catch { syncState.value = 'error' }
     }
-    if (options.serverValue != null) cache()
+    if (options.enabled !== false && options.serverValue != null) cache()
     onMounted(async () => {
-        if (options.serverValue != null) return
+        if (options.enabled === false || options.serverValue != null) return
         try {
             const response = await axios.get(`/ui/preferences/${encodeURIComponent(options.namespace)}`)
             const serverValue = normalizeStored<K>(response.data?.value)
