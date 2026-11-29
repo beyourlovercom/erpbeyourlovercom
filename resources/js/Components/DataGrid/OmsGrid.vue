@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import axios from 'axios'
+import { readonlyCellText, writeReadonlyCellText } from './readonlyCellClipboard'
+import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { usePage } from '@inertiajs/vue3'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AgGridVue } from 'ag-grid-vue3'
@@ -12,7 +14,7 @@ import {
   QuickFilterModule, CsvExportModule, TooltipModule, ColumnAutoSizeModule,
   GridStateModule, EventApiModule, CellApiModule, DragAndDropModule,
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
-  type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent,
+  type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent, type CellDoubleClickedEvent,
 } from 'ag-grid-community'
 import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
@@ -138,6 +140,14 @@ const defaultColDef: ColDef<GridRow> = { sortable: true, filter: true, floatingF
 const effectiveDefaultColDef = computed<ColDef<GridRow>>(() => props.serverPagination
   ? { ...defaultColDef, sortable: false, filter: false, floatingFilter: false }
   : defaultColDef)
+const copyReadonlyCell=async(event:CellDoubleClickedEvent<GridRow>)=>{
+  if(!event.node||!event.column)return
+  const params=event.colDef.cellRendererParams
+  const text=readonlyCellText({target:event.event?.target??null,editable:event.column.isCellEditable(event.node),columnId:event.column.getColId(),mode:params&&typeof params==='object'?params.mode:undefined,value:event.value})
+  if(text===null)return
+  const copied=await writeReadonlyCellText(text)
+  publishGlobalFeedback({state:copied?'SUCCESS':'ERROR',title:copied?'已复制':'复制失败',message:copied?'':'剪切板不可用，请手动复制',copyable:false})
+}
 const rowSelection = { mode: 'multiRow' as const, selectAll: 'currentPage' as const }
 const localeText = { page: '页', to: '至', of: '共', nextPage: '下一页', previousPage: '上一页', firstPage: '首页', lastPage: '末页', pageSizeSelectorLabel: '每页', noRowsToShow: '暂无数据' }
 const rowHeight = computed(() => density.value === 'compact' ? 32 : 42)
@@ -587,6 +597,7 @@ onBeforeUnmount(() => {
           :locale-text="localeText"
           :animate-rows="false"
           @grid-ready="onReady"
+          @cell-double-clicked="copyReadonlyCell"
           @column-moved="scheduleSave"
           @column-resized="scheduleSave"
           @column-visible="scheduleSave"

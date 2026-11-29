@@ -1304,7 +1304,7 @@ test('R5-L2 all three logistics pilot Grids preserve native workflows, roles and
   console.log('R5_L2_THREE_QUEUES_ZERO_SHIPMENT_WRITES_PASS')
 })
 
-test('only domestic and overseas pending Global Grids allow native double-click copy without mutations', async ({ context, page }) => {
+test('R53 global readonly cell double-click copies complete text without mutations', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await loginThroughUi(page, syntheticUsers().logisticsOperator)
@@ -1330,14 +1330,20 @@ test('only domestic and overseas pending Global Grids allow native double-click 
     const text = (await textCell.textContent())?.trim() ?? ''
     expect(text.length).toBeGreaterThan(1)
     await textCell.dblclick({ position: { x: 24, y: 14 } })
-    const selected = await page.evaluate(() => window.getSelection()?.toString().trim() ?? '')
-    expect(selected.length).toBeGreaterThan(0)
-    expect(text.includes(selected)).toBe(true)
-    await page.keyboard.press('ControlOrMeta+C')
-    const copied = await page.evaluate(() => navigator.clipboard.readText())
-    expect(copied.trim()).toBe(selected)
-    console.log('PENDING_GRID_TEXT_SELECTION_BROWSER_PASS', label, selected)
+    await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe(text)
+    console.log('R53_GLOBAL_READONLY_COPY_PASS', label)
   }
+  await context.clearCookies()
+  await loginThroughUi(page,syntheticUsers().authorized)
+  await page.setViewportSize({width:4200,height:1000})
+  await page.goto('/orders?search=007-E2E-GG-BULK-01')
+  const master=page.getByTestId('erp-global-grid-v1')
+  await expect(master.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:16000})
+  const masterCell=master.locator('.ag-cell[col-id="sku"]').filter({hasText:/E2E-SKU/}).first()
+  await expect(masterCell).toBeVisible()
+  const displayed=(await masterCell.innerText()).trim()
+  await masterCell.dblclick()
+  await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe(displayed)
   expect(mutations).toEqual([])
 })
 

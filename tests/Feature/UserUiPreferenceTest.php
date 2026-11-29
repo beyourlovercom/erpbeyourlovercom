@@ -16,6 +16,26 @@ final class UserUiPreferenceTest extends TestCase
         $this->actingAs($b)->getJson($url)->assertOk()->assertJsonPath('value', null);
     }
     public function test_preference_routes_require_authentication(): void { $this->get('/ui/preferences/grid.customers.groups.v1')->assertRedirect('/login'); }
+    public function test_large_compact_grid_layout_is_bounded_and_account_scoped(): void
+    {
+        $user=User::factory()->create();
+        $other=User::factory()->create();
+        $url='/ui/preferences/grid.orders.master.v1';
+        $columns=array_map(fn ($i)=>['of__synthetic__'.str_repeat('a',45).$i,0,180,null],range(1,1600));
+        $layout=['version'=>1,'compactColumns'=>$columns,'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
+        $this->assertGreaterThan(65535,strlen(json_encode($layout)));
+        $this->actingAs($user)->putJson($url,['value'=>$layout])->assertOk();
+        $this->actingAs($user)->getJson($url)->assertOk()->assertJsonPath('value',$layout);
+        $this->actingAs($other)->getJson($url)->assertOk()->assertJsonPath('value',null);
+        $malformed=$layout;
+        $malformed['compactColumns'][0][2]=['arbitrary'=>'blob'];
+        $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();
+        $malformed=$layout+['blob'=>str_repeat('x',500)];
+        $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();
+        $this->actingAs($user)->putJson('/ui/preferences/other.settings',['value'=>$layout])->assertUnprocessable();
+        $this->actingAs($user)->getJson($url)->assertOk()->assertJsonPath('value',$layout);
+    }
+
     public function test_oversized_preference_payload_is_rejected(): void
     {
         $user = User::factory()->create();

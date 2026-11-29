@@ -222,11 +222,22 @@ final class OrderMasterTest extends TestCase
     public function test_order_field_registry_full_catalog_compact_selection_and_scoped_evidence(): void
     {
         config()->set('order_field_registry.pilot', true);
-        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view','sync.view']);
+        $actor=$this->userWith(['orders.view','analysis.view','system.permissions.manage','logistics.view','inventory.view','products.view','procurement.view','sync.view','customers.view']);
         $order=$this->makeOrder($actor,'registry-expanded');
         $other=$this->makeOrder($actor,'registry-other-evidence');
         $product=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-W4','name'=>'Synthetic product','material_full_name'=>'R53-W4 库存名','weight_kg'=>'0.25']);
         $item=$order->items()->create(['product_id'=>$product->id,'sku'=>'R53-W4','product_summary'=>'Original snapshot','quantity'=>2,'unit_price'=>'2.00','line_revenue'=>'4.00']);
+        $unrelatedProduct=Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>'R53-UNRELATED','name'=>'OTHER-PRODUCT']);
+        $other->items()->create(['product_id'=>$unrelatedProduct->id,'sku'=>'R53-UNRELATED','product_summary'=>'Other product snapshot','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+        $db=\Illuminate\Support\Facades\DB::class;
+        $db::table('product_material_versions')->insert(['product_id'=>$product->id,'material_code'=>'R53-MATERIAL','code_key'=>'R53-MATERIAL','material_name'=>'Synthetic material']);
+        $db::table('product_material_versions')->insert(['product_id'=>$unrelatedProduct->id,'material_code'=>'OTHER-MATERIAL','code_key'=>'OTHER-MATERIAL','material_name'=>'OTHER-MATERIAL']);
+        $customer=$db::table('customers')->insertGetId(['name'=>'Synthetic customer master','email'=>'synthetic-customer@example.test','source_type'=>'manual']);
+        $otherCustomer=$db::table('customers')->insertGetId(['name'=>'OTHER-CUSTOMER','email'=>'other-customer@example.test','source_type'=>'manual']);
+        $order->update(['customer_id'=>$customer]);
+        $other->update(['customer_id'=>$otherCustomer]);
+        $db::table('customer_addresses')->insert(['customer_id'=>$customer,'address_type'=>'shipping','name'=>'Synthetic current customer address','country_code'=>'US']);
+        $db::table('customer_addresses')->insert(['customer_id'=>$otherCustomer,'address_type'=>'shipping','name'=>'OTHER-CUSTOMER-ADDRESS','country_code'=>'US']);
         $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note A']);
         $order->noteEntries()->create(['author_user_id'=>$actor->id,'author_name'=>'Synthetic Operator','body'=>'Note B']);
         $order->costEntries()->create(['cost_type'=>'product','amount'=>'2.00','currency'=>'USD','status'=>'confirmed']);
@@ -290,18 +301,18 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(981,$meta['catalog']);
+        $this->assertCount(1119,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         $this->assertSame(count($ids),count(array_unique($ids)));
         // Actual authenticated preference endpoint + DB round-trip, not only a payload estimate.
         $layout=['version'=>1,'compactColumns'=>array_map(fn ($id)=>[$id,0,180,null],$ids),'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
-        $this->assertLessThanOrEqual(65535,strlen(json_encode($layout,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)));
+        $this->assertLessThanOrEqual(262144,strlen(json_encode($layout,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)));
         $prefUrl='/ui/preferences/grid.orders.master.v1';
         $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertOk()->assertJsonPath('value.compactColumns.0.0',$ids[0]);
         $this->actingAs($actor)->getJson($prefUrl)->assertOk()->assertJsonPath('value',$layout);
         $savedRequest=\Illuminate\Http\Request::create('/orders','GET');
         $savedRequest->setUserResolver(fn ()=>$actor);
-        $this->assertCount(981,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
+        $this->assertCount(1119,$registry->forPage($savedRequest,collect([$order]),'grid.orders.master.v1')['selected']);
         \App\Modules\Shell\Infrastructure\Models\UserUiPreference::where('user_id',$actor->id)->where('namespace','grid.orders.master.v1')->delete();
 
         $bits=str_repeat('f', (int)ceil(count($ids)/4));
@@ -310,11 +321,19 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(981,$result['selected']);
+        $this->assertCount(1119,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(981,$row);
+        $this->assertCount(1119,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
         $this->assertSame(['Note A','Note B'],array_column($row['of__order_note_entries__body'],'value'));
+        $this->assertSame([['record_id'=>$product->id,'value'=>'R53-W4']],$row['of__products__sku']);
+        $this->assertSame(['R53-MATERIAL'],array_column($row['of__product_material_versions__material_code'],'value'));
+        $this->assertSame('Synthetic customer master',$row['of__customers__name']);
+        $this->assertSame(['Synthetic current customer address'],array_column($row['of__customer_addresses__name'],'value'));
+        $this->assertStringNotContainsString('OTHER-PRODUCT',json_encode($row));
+        $this->assertStringNotContainsString('OTHER-MATERIAL',json_encode($row));
+        $this->assertStringNotContainsString('OTHER-CUSTOMER',json_encode($row));
+
         $this->assertSame([['record_id'=>$readback,'value'=>'SYNTHETIC-OMS-1']],$row['of__shipout_oms_readbacks__provider_order_id']);
         $this->assertArrayNotHasKey($other->id,$result['values']);
         $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);

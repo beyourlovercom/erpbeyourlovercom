@@ -300,6 +300,71 @@ const moreplusFifoColumns=[
  previewFifoCol('status','结论',225,r=>r.status==='ready_fifo'?'仅记录差异':fifoBlockLabel(r.reason)),
  previewFifoCol('reason','原因代码',220,r=>r.reason,{hide:true}),
 ]
+const inboundItemCol=warehouseDomainCol<InboundItem>
+const inboundItemColumns=[
+ inboundItemCol('sku','SKU',180,r=>r.canonical_sku||r.source_sku||'未识别'),
+ inboundItemCol('source_sku','原始 SKU',165,r=>r.source_sku,{hide:true}),
+ inboundItemCol('canonical_sku','正式 SKU',165,r=>r.canonical_sku,{hide:true}),
+ inboundItemCol('product','产品',240,r=>r.product_name),
+ inboundItemCol('source_product_name','原始产品',230,r=>r.source_product_name,{hide:true}),
+ inboundItemCol('quantity','数量',100,r=>r.quantity),
+ inboundItemCol('evidence','证据',130,r=>r.evidence_type==='actual_manifest'?'实际运输单':r.evidence_type==='planned_pi'?'PI 计划':'补充证据'),
+ inboundItemCol('match','匹配',110,r=>r.match_status==='matched'?'已匹配':'待复核'),
+ inboundItemCol('note','备注',230,r=>r.note),
+ inboundItemCol('updated_at','更新时间',190,r=>r.updated_at,{hide:true}),
+ inboundItemCol('product_id','产品 ID',110,r=>r.product_id,{hide:true}),
+ inboundItemCol('actions','操作',140,()=>null,{sortable:false,filter:false,lockVisible:true}),
+]
+const warningCol=warehouseDomainCol<Item>
+const warningColumns=computed(()=>[
+ warningCol('sku','SKU',170,r=>r.product.sku),
+ warningCol('product','产品',240,r=>r.product.name),
+ warningCol('available','可用库存',120,r=>r.quantity_available),
+ ...(isFactory.value?[
+  warningCol('sales_90d','近90天销量',130,r=>r.factory_demand?.sales_90d),
+  warningCol('monthly_average','月均销量',120,r=>r.factory_demand?.monthly_average),
+  warningCol('two_month_demand','2个月需求',130,r=>r.factory_demand?.two_month_demand),
+  warningCol('shortage','缺口',110,r=>r.factory_demand?.shortage_quantity),
+ ]:[warningCol('location','库位',130,r=>r.location)]),
+ warningCol('status','库存状态',140,r=>isFactory.value?r.factory_demand?.status_label:r.stock_status_label),
+ warningCol('on_hand','实物库存',120,r=>r.quantity_on_hand,{hide:true}),
+ warningCol('reserved','预留库存',120,r=>r.quantity_reserved,{hide:true}),
+])
+type BillReview=ReconciliationDashboard['review_queue'][number]
+const billReviewCol=warehouseDomainCol<BillReview>
+const billReviewColumns=[
+ billReviewCol('bill','账单',170,r=>r.invoice_number||'Batch #'+r.batch_id),
+ billReviewCol('category','费用类型',140,r=>r.category),
+ billReviewCol('currency','币种',95,r=>r.currency),
+ billReviewCol('amount','金额',125,r=>r.amount),
+ billReviewCol('tracking','Tracking',180,r=>r.tracking_number),
+ billReviewCol('references','Order Ref',220,r=>r.source_order_references.join(', ')),
+ billReviewCol('decision','决策',130,r=>r.decision),
+ billReviewCol('reason','原因',220,r=>r.reason_code),
+ billReviewCol('shipment_id','Shipment ID',130,r=>r.shipment_id),
+ billReviewCol('order_id','Order ID',130,r=>r.order_id),
+ billReviewCol('batch_id','批次ID',110,r=>r.batch_id,{hide:true}),
+]
+// Read-only review rows have no durable source row ID in the existing projection.
+// Use page-local ordinal identity (no write actions or saved selection).
+const billReviewRows=computed(()=>reconciliationReviews.value.map((r,index)=>({...r,review_row_id:index+1})))
+const billHistoryCol=warehouseDomainCol<BillHistory>
+const billHistoryColumns=computed(()=>[
+ billHistoryCol('invoice','账单',180,r=>r.invoice_number||'Batch #'+r.id),
+ billHistoryCol('provider','服务商',155,r=>r.provider),
+ billHistoryCol('invoice_date','账单日期',145,r=>r.invoice_date),
+ billHistoryCol('currency','币种',95,r=>r.currency),
+ billHistoryCol('total','金额',140,r=>r.invoice_total),
+ billHistoryCol('rows','证据行数',120,r=>r.total_rows),
+ billHistoryCol('shipping','运费',130,r=>r.shipping_total),
+ billHistoryCol('handling','出库费',130,r=>r.parcel_outbound_total),
+ billHistoryCol('storage','仓储费',130,r=>r.storage_total),
+ billHistoryCol('status','匹配状态',190,r=>r.supported?(r.reconciliation?reconciliationStatus(r.reconciliation.status):'按需核销'):'待接 Provider Adapter'),
+ billHistoryCol('review','Review',110,r=>r.reconciliation?.shipping?(r.reconciliation.shipping.review||0)+(r.reconciliation.parcel_outbound?.review||0)+(r.reconciliation.storage?.review_count||0):null),
+ billHistoryCol('excluded','Excluded',110,r=>r.reconciliation?.shipping?(r.reconciliation.shipping.excluded||0)+(r.reconciliation.parcel_outbound?.excluded||0)+(r.reconciliation.storage?.excluded_count||0):null),
+ billHistoryCol('applied_at','导入时间',180,r=>r.applied_at,{hide:true}),
+ ...(props.canManage?[billHistoryCol('actions','操作',165,()=>null,{sortable:false,filter:false,lockVisible:true})]:[]),
+])
 const costCol=warehouseDomainCol<WarehouseCostEntry>
 const clearanceCol=warehouseDomainCol<ClearanceProduct>
 const shipmentCol=warehouseDomainCol<ShipmentProjectionRow>
@@ -410,7 +475,23 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
           <button v-if="canOperate&&batch.next_status" type="button" class="button primary" :disabled="inboundAdvancing===batch.id||(batch.next_status==='ready'&&batch.activation_blocked_count>0)" @click="advanceInbound(batch)">{{inboundAdvancing===batch.id?'更新中…':batch.next_status_label}}</button>
           <span v-else-if="batch.status==='ready'" class="inbound-ready-mark">✓ 已进入正常发货</span>
         </div>
-        <div class="table-shell"><table><thead><tr><th>SKU</th><th>产品</th><th>数量</th><th>证据</th><th>匹配</th><th>备注</th><th>操作</th></tr></thead><tbody><tr v-for="item in batch.items" :key="item.id"><td><strong>{{item.canonical_sku||item.source_sku||'未识别'}}</strong><small v-if="item.source_sku&&item.source_sku!==item.canonical_sku">原始：{{item.source_sku}}</small></td><td>{{item.product_name||'—'}}</td><td>{{item.quantity}}</td><td>{{item.evidence_type==='actual_manifest'?'实际运输单':item.evidence_type==='planned_pi'?'PI 计划':'补充证据'}}</td><td><span class="source-pill" :class="{review:item.match_status!=='matched'}">{{item.match_status==='matched'?'已匹配':'待复核'}}</span></td><td>{{item.note||'—'}}</td><td class="inbound-review-cell">
+        <GlobalGridTemplates v-if="orderRegistryPilotEnabled" :namespace="'grid.inventory.warehouse.inbound-items.v2.'+warehouse.code.toLowerCase()+'.'+batch.id" title="入仓明细" :rows="batch.items" :columns="inboundItemColumns" :required-column-ids="['actions']" row-identity-key="id" :default-pinned-right="1" cell-text-selection>
+          <template #cell-sku="{row:record}"><template v-for="item in [record as unknown as InboundItem]" :key="item.id"><strong>{{item.canonical_sku||item.source_sku||'未识别'}}</strong><small v-if="item.source_sku&&item.source_sku!==item.canonical_sku">原始：{{item.source_sku}}</small></template></template>
+          <template #cell-actions="{row:record}"><template v-for="item in [record as unknown as InboundItem]" :key="item.id"><button v-if="canOperate&&batch.status==='received'&&(item.match_status!=='matched'||!item.product_id)" type="button" class="inbound-review-trigger" @click="openInboundReview(item)">复核 SKU</button><span v-else-if="item.match_status==='matched'" class="inbound-reviewed-mark">✓ 已匹配</span></template></template>
+        </GlobalGridTemplates>
+        <template v-if="orderRegistryPilotEnabled"><template v-for="item in batch.items.filter(i=>i.id===reviewItemId)" :key="item.id">
+            <div v-if="reviewItemId===item.id&&batch.status==='received'&&canOperate" class="inbound-review-form">
+              <strong>人工匹配正式 SKU</strong>
+              <small>实际运输单 {{item.quantity}} 件不变；请选择确认过的产品型号/颜色。</small>
+              <InventorySkuCombobox v-model="reviewSku" v-model:product-id="reviewProductId" />
+              <textarea v-model="reviewReason" maxlength="255" rows="2" placeholder="复核依据：型号/颜色、实物标签等（至少 4 字）" />
+              <div class="inbound-review-actions">
+                <button type="button" class="button primary" :disabled="reviewSaving||!reviewProductId||reviewReason.trim().length<4" @click="saveInboundReview(batch,item)">{{reviewSaving?'保存中…':'保存并复核'}}</button>
+                <button type="button" class="button ghost" :disabled="reviewSaving" @click="closeInboundReview">取消</button>
+              </div>
+            </div>
+        </template></template>
+        <div v-else class="table-shell"><table><thead><tr><th>SKU</th><th>产品</th><th>数量</th><th>证据</th><th>匹配</th><th>备注</th><th>操作</th></tr></thead><tbody><tr v-for="item in batch.items" :key="item.id"><td><strong>{{item.canonical_sku||item.source_sku||'未识别'}}</strong><small v-if="item.source_sku&&item.source_sku!==item.canonical_sku">原始：{{item.source_sku}}</small></td><td>{{item.product_name||'—'}}</td><td>{{item.quantity}}</td><td>{{item.evidence_type==='actual_manifest'?'实际运输单':item.evidence_type==='planned_pi'?'PI 计划':'补充证据'}}</td><td><span class="source-pill" :class="{review:item.match_status!=='matched'}">{{item.match_status==='matched'?'已匹配':'待复核'}}</span></td><td>{{item.note||'—'}}</td><td class="inbound-review-cell">
             <button v-if="canOperate&&batch.status==='received'&&(item.match_status!=='matched'||!item.product_id)" type="button" class="inbound-review-trigger" @click="openInboundReview(item)">复核 SKU</button>
             <span v-else-if="item.match_status==='matched'" class="inbound-reviewed-mark">✓ 已匹配</span>
             <div v-if="reviewItemId===item.id&&batch.status==='received'&&canOperate" class="inbound-review-form">
@@ -445,7 +526,8 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
 <section v-if="activeTab==='exceptions'" class="primary-panel exception-panel">
   <div class="section-heading"><div><p class="section-kicker">EXCEPTIONS</p><h3>异常与待复核</h3><p>{{isFactory?'中国工厂按近90天有效付费销量测算两个月需求；不足即库存告急，覆盖比例越低越靠前。':'只展示已有库存预警和真实账单核销 Review。'}}</p></div></div>
   <div class="exception-summary"><article><span>{{isFactory?'库存告急':'库存预警'}}</span><strong>{{inventoryWarnings.length}}</strong></article><article><span>账单 Review / Excluded</span><strong>{{reconciliationReviews.length}}</strong></article></div>
-  <div v-if="inventoryWarnings.length" class="table-shell"><table><thead><tr><th>SKU / 产品</th><th>可用库存</th><template v-if="isFactory"><th>近90天销量</th><th>月均销量</th><th>2个月需求</th><th>缺口</th></template><th>库存状态</th><th v-if="!isFactory">库位</th></tr></thead><tbody>
+  <GlobalGridTemplates v-if="orderRegistryPilotEnabled && inventoryWarnings.length" :namespace="'grid.inventory.warehouse.warnings.v2.'+warehouse.code.toLowerCase()" title="库存预警" :rows="inventoryWarnings" :columns="warningColumns" :required-column-ids="[]" row-identity-key="id" :default-pinned-right="0" cell-text-selection/>
+  <div v-else-if="inventoryWarnings.length" class="table-shell"><table><thead><tr><th>SKU / 产品</th><th>可用库存</th><template v-if="isFactory"><th>近90天销量</th><th>月均销量</th><th>2个月需求</th><th>缺口</th></template><th>库存状态</th><th v-if="!isFactory">库位</th></tr></thead><tbody>
     <tr v-for="i in inventoryWarnings" :key="i.id"><td><strong>{{i.product.sku}}</strong><small>{{i.product.name}}</small></td><td>{{i.quantity_available}}</td><template v-if="isFactory"><td>{{i.factory_demand?.sales_90d}}</td><td>{{i.factory_demand?.monthly_average}}</td><td>{{i.factory_demand?.two_month_demand}}</td><td class="demand-shortage">{{i.factory_demand?.shortage_quantity}}</td></template><td><span class="stock-badge" :class="isFactory?'stock-low_stock':'stock-'+i.stock_status">{{isFactory?i.factory_demand?.status_label:i.stock_status_label}}</span></td><td v-if="!isFactory">{{i.location||'—'}}</td></tr>
   </tbody></table></div><div v-if="!inventoryWarnings.length && !reconciliationReviews.length" class="overview-empty">当前没有库存或成本异常。</div>
 </section>
@@ -571,7 +653,7 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
     <div v-if="billReconciliationDashboard" class="reconciliation-dashboard">
       <div class="cost-kpis"><article><span>账单批次</span><strong>{{billReconciliationDashboard.totals.batches}}</strong><small>{{billReconciliationDashboard.totals.rows}} 条真实费用证据</small></article><article><span>Shipment 匹配</span><strong>{{billReconciliationDashboard.mode==='lightweight'?'按需':billReconciliationDashboard.totals.matched_shipments}}</strong><small>{{billReconciliationDashboard.mode==='lightweight'?'点击具体账单后计算':billReconciliationDashboard.totals.matched_orders+' 个真实订单'}}</small></article><article><span>核销状态</span><strong>{{billReconciliationDashboard.mode==='lightweight'?'按需':billReconciliationDashboard.totals.ready+' / '+billReconciliationDashboard.totals.review}}</strong><small>{{billReconciliationDashboard.mode==='lightweight'?'首屏不重复跑 Shipment reconciliation':billReconciliationDashboard.totals.excluded+' Excluded'}}</small></article><article><span>Accounting Delta</span><strong>{{billReconciliationDashboard.accounting_delta.enabled?'AUTO':'DRY'}}</strong><small>{{billReconciliationDashboard.accounting_delta.gate}} · {{billReconciliationDashboard.accounting_delta.candidate_count||0}} candidates</small></article></div>
       <div v-if="billReconciliationDashboard.months.length" class="bill-monthly"><span v-for="month in billReconciliationDashboard.months" :key="month.month"><b>{{month.month}}</b> {{Object.entries(month.currencies).map(([c,a])=>`${c} ${a}`).join(' · ')}} · {{month.status==='on_demand'?'账单已导入 · 核销按需计算':reconciliationStatus(month.status)}}</span></div>
-      <details v-if="billReconciliationDashboard.review_queue.length" class="cost-import-panel"><summary><div><strong>Review / Excluded 队列</strong><small>{{billReconciliationDashboard.review_queue.length}} 条需要人工确认或明确排除的物流费用</small></div><span>展开</span></summary><div class="table-shell"><table><thead><tr><th>账单</th><th>费用</th><th>Tracking / Order Ref</th><th>决策</th><th>原因</th><th>目标</th></tr></thead><tbody><tr v-for="row in billReconciliationDashboard.review_queue" :key="`${row.batch_id}-${row.category}-${row.tracking_number||row.source_order_references.join('-')}`"><td>{{row.invoice_number||`Batch #${row.batch_id}`}}</td><td>{{row.category}} · {{row.currency}} {{row.amount}}</td><td>{{row.tracking_number||row.source_order_references.join(', ')||'—'}}</td><td>{{row.decision}}</td><td>{{row.reason_code||'—'}}</td><td>Shipment {{row.shipment_id||'—'}} · Order {{row.order_id||'—'}}</td></tr></tbody></table></div></details>
+      <details v-if="billReconciliationDashboard.review_queue.length" class="cost-import-panel"><summary><div><strong>Review / Excluded 队列</strong><small>{{billReconciliationDashboard.review_queue.length}} 条需要人工确认或明确排除的物流费用</small></div><span>展开</span></summary><GlobalGridTemplates v-if="orderRegistryPilotEnabled" :namespace="'grid.inventory.warehouse.bill-review.v2.'+warehouse.code.toLowerCase()" title="Review / Excluded" :rows="billReviewRows" :columns="billReviewColumns" row-identity-key="review_row_id" :required-column-ids="[]" :default-pinned-right="0" cell-text-selection/><div v-else class="table-shell"><table><thead><tr><th>账单</th><th>费用</th><th>Tracking / Order Ref</th><th>决策</th><th>原因</th><th>目标</th></tr></thead><tbody><tr v-for="row in billReconciliationDashboard.review_queue" :key="`${row.batch_id}-${row.category}-${row.tracking_number||row.source_order_references.join('-')}`"><td>{{row.invoice_number||`Batch #${row.batch_id}`}}</td><td>{{row.category}} · {{row.currency}} {{row.amount}}</td><td>{{row.tracking_number||row.source_order_references.join(', ')||'—'}}</td><td>{{row.decision}}</td><td>{{row.reason_code||'—'}}</td><td>Shipment {{row.shipment_id||'—'}} · Order {{row.order_id||'—'}}</td></tr></tbody></table></div></details>
     </div>
     <p v-if="reconciliationApply.errors.reconciliation" class="import-error">{{reconciliationApply.errors.reconciliation}}</p>
     <div v-if="billReconciliationPreview" class="reconciliation-preview">
@@ -579,7 +661,10 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
       <div class="reconciliation-counts"><span>Shipping <b>{{billReconciliationPreview.shipping.ready}}</b> ready / <em>{{billReconciliationPreview.shipping.review}}</em> review / {{billReconciliationPreview.shipping.excluded}} excluded</span><span>Handling <b>{{billReconciliationPreview.parcel_outbound.ready}}</b> ready / <em>{{billReconciliationPreview.parcel_outbound.review}}</em> review / {{billReconciliationPreview.parcel_outbound.excluded}} excluded</span><span>Storage <b>{{billReconciliationPreview.storage.ready_count}}</b> ready / <em>{{billReconciliationPreview.storage.review_count}}</em> review / {{billReconciliationPreview.storage.excluded_count}} excluded</span></div>
       <button v-if="canManage" class="button primary" type="button" :disabled="reconciliationApply.processing" @click="applyReconciliation">确认核销真实物流成本</button>
     </div>
-    <div class="table-shell"><table class="reconciliation-table"><thead><tr><th>账单</th><th>金额</th><th>费用明细</th><th>匹配状态</th><th>Review / Excluded</th><th v-if="canManage">操作</th></tr></thead><tbody>
+    <GlobalGridTemplates v-if="orderRegistryPilotEnabled" :namespace="'grid.inventory.warehouse.bill-history.v2.'+warehouse.code.toLowerCase()" title="账单历史" :rows="billReconciliationHistory" :columns="billHistoryColumns" row-identity-key="id" :required-column-ids="canManage?['actions']:[]" :default-pinned-right="canManage?1:0" cell-text-selection>
+      <template #cell-actions="{row:record}"><template v-for="batch in [record as unknown as BillHistory]" :key="batch.id"><button v-if="canManage && batch.supported" type="button" class="text-button" @click="previewReconciliation(batch)">计算核销预览</button><span v-else>—</span></template></template>
+    </GlobalGridTemplates>
+    <div v-else class="table-shell"><table class="reconciliation-table"><thead><tr><th>账单</th><th>金额</th><th>费用明细</th><th>匹配状态</th><th>Review / Excluded</th><th v-if="canManage">操作</th></tr></thead><tbody>
       <tr v-for="batch in billReconciliationHistory" :key="batch.id"><td><strong>{{batch.invoice_number||`Batch #${batch.id}`}}</strong><small>{{batch.provider}} · {{batch.invoice_date||'—'}}</small></td><td><strong>{{batch.currency}} {{batch.invoice_total}}</strong><small>{{batch.total_rows}} 条账单证据</small></td><td><small>Shipping {{batch.shipping_total}} · Handling {{batch.parcel_outbound_total}} · Storage {{batch.storage_total}}</small></td><td><span class="reconciliation-status" :class="batch.reconciliation?.status||'on-demand'">{{batch.supported?(batch.reconciliation?reconciliationStatus(batch.reconciliation.status):'按需核销'):'待接 Provider Adapter'}}</span></td><td><template v-if="batch.reconciliation?.shipping"><strong class="review-number">{{(batch.reconciliation.shipping.review||0)+(batch.reconciliation.parcel_outbound?.review||0)+(batch.reconciliation.storage?.review_count||0)}}</strong><small>Review · {{(batch.reconciliation.shipping.excluded||0)+(batch.reconciliation.parcel_outbound?.excluded||0)+(batch.reconciliation.storage?.excluded_count||0)}} Excluded</small></template><span v-else>点击预览后计算</span></td><td v-if="canManage"><button v-if="batch.supported" type="button" class="text-button" @click="previewReconciliation(batch)">计算核销预览</button><span v-else>—</span></td></tr>
     </tbody></table></div>
   </section>

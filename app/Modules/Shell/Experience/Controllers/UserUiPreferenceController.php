@@ -10,15 +10,40 @@ final class UserUiPreferenceController
     {
         return response()->json(['namespace' => $namespace, 'value' => $this->preferences->get($request->user(), $namespace)]);
     }
+    // Large registry layouts contain stable column IDs and primitive presentation
+    // values only. Keep the historical 64 KiB limit for arbitrary preferences.
+    private function isBoundedCompactGridLayout(string $namespace, mixed $value): bool
+    {
+        if (! str_starts_with($namespace, 'grid.') || ! is_array($value) || ($value['version'] ?? null) !== 1) return false;
+        if (array_diff(array_keys($value), ['version','compactColumns','pinnedLeft','pinnedRight','density','pageSize'])) return false;
+        $columns = $value['compactColumns'] ?? null;
+        if (! is_array($columns) || ! array_is_list($columns) || count($columns) < 400 || count($columns) > 4096) return false;
+        foreach ($columns as $column) {
+            if (! is_array($column) || ! array_is_list($column) || count($column) !== 4) return false;
+            [$id,$hide,$width,$sort] = $column;
+            if (! is_string($id) || strlen($id) > 200 || ! preg_match('/^[A-Za-z0-9_.:-]+$/D',$id)) return false;
+            if (! in_array($hide,[0,1],true)) return false;
+            if ($width !== null && (! is_int($width) || $width < 0 || $width > 10000)) return false;
+            if (! in_array($sort,[null,'asc','desc'],true)) return false;
+        }
+        foreach (['pinnedLeft','pinnedRight'] as $key) {
+            if (isset($value[$key]) && (! is_int($value[$key]) || $value[$key] < 0 || $value[$key] > 4096)) return false;
+        }
+        if (isset($value['density']) && ! in_array($value['density'],['compact','standard'],true)) return false;
+        if (isset($value['pageSize']) && $value['pageSize'] !== 'all' && (! is_int($value['pageSize']) || $value['pageSize'] < 1 || $value['pageSize'] > 10000)) return false;
+        return true;
+    }
+
     public function update(Request $request, string $namespace): JsonResponse
     {
         $validated = $request->validate([
             'value' => [
                 'required',
                 'array',
-                function (string $attribute, mixed $value, $fail): void {
+                function (string $attribute, mixed $value, $fail) use ($namespace): void {
                     $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                    if ($encoded === false || strlen($encoded) > 65535) {
+                    $limit = $this->isBoundedCompactGridLayout($namespace, $value) ? 262144 : 65535;
+                    if ($encoded === false || strlen($encoded) > $limit) {
                         $fail('Preference payload is too large.');
                     }
                 },
