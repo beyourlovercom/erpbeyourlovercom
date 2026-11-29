@@ -41,7 +41,7 @@ final class WooEmailInventory
                         if (! is_array($field) || ! in_array($field['key'] ?? null, ['enabled', 'recipient', 'subject', 'heading', 'additional_content', 'email_type', 'subject_paid', 'heading_paid', 'subject_full', 'subject_partial', 'heading_full', 'heading_partial'], true) || ! is_string($field['value'] ?? null)) {
                             continue;
                         }
-                        $row['fields'][] = array_intersect_key($field, array_flip(['key', 'label', 'type', 'value', 'options', 'description', 'editable']));
+                        $row['fields'][] = array_intersect_key($field, array_flip(['key', 'label', 'type', 'value', 'options', 'description', 'editable', 'placeholder']));
                     }
                     $row['unsupported_fields'] = array_values(array_map(fn ($f) => array_intersect_key($f, array_flip(['key', 'label', 'type'])), array_filter((array) ($item['unsupported_fields'] ?? []), 'is_array')));
                     $items[] = $row;

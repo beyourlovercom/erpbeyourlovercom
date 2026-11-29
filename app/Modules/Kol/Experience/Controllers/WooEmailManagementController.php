@@ -46,7 +46,7 @@ final class WooEmailManagementController
             }
             // Audit metadata only, never rendered messages, recipient values or raw input.
             if ($write) {
-                Log::info('官网邮件配置操作', ['actor_id' => $request->user()->getAuthIdentifier(), 'operation' => $op, 'email_id' => $data['email_id'] ?? null, 'field' => $data['field'] ?? null, 'request_id' => $result->requestId]);
+                Log::info('官网邮件配置操作', ['actor_id' => $request->user()->getAuthIdentifier(), 'beijing_time' => now('Asia/Shanghai')->format('Y-m-d H:i:s'), 'operation' => $op, 'email_id' => $data['email_id'] ?? null, 'field' => $data['field'] ?? null, 'request_id' => $result->requestId]);
             }
 
             return response()->json(['data' => $result->data]);

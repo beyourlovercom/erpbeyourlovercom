@@ -7,7 +7,7 @@ import KolModuleGrid, {type KolModuleColumn} from '../../Kol/Shared/KolModuleGri
 import AffiliatePanel from './AffiliatePanel.vue'
 import type {GridListRow} from '../../../Components/DataGrid/useGlobalGridListAdapter'
 
-type Field={key:string;label:string;type:string;value:string;description?:string;editable?:boolean;options?:{label:string;value:string}[]}
+type Field={key:string;label:string;type:string;value:string;description?:string;placeholder?:string;editable?:boolean;options?:{label:string;value:string}[]}
 type WooRow=GridListRow & {id:string;label:string;status_label:string;provider:string;recipient:string;content_type:string;editor_label:string;source_id:string;revision:string;settings_writable?:boolean;fields:Field[];unsupported_fields:{key:string;label:string;type:string}[]}
 type Affiliate={settings:{enabled:boolean;delay_minutes:number;subject:string;body:string};active:boolean;variables:string[];search:string;tasks:{data:GridListRow[];current_page:number;last_page:number;per_page:number;total:number}}
 const props=defineProps<{woo:{status:string;items:WooRow[]};affiliate:Affiliate|null;wooWriteEnabled:boolean}>()
@@ -65,9 +65,9 @@ const refresh=()=>router.reload({only:['woo']})
   <p v-if="selected">{{selected.description}}</p>
   <div v-for="field in visibleFields" :key="field.key" class="field-line">
    <label>{{field.label}}
-    <textarea v-if="field.type==='textarea'" :value="valueFor(field)" :readonly="!field.editable||!wooWriteEnabled" rows="3" @input="setValue(field.key,($event.target as HTMLTextAreaElement).value)"/>
+    <textarea v-if="field.type==='textarea'" :value="valueFor(field)" :readonly="!field.editable||!wooWriteEnabled" :placeholder="field.placeholder" rows="3" @input="setValue(field.key,($event.target as HTMLTextAreaElement).value)"/>
     <select v-else-if="field.type==='select'||field.type==='checkbox'" :value="valueFor(field)" :disabled="!field.editable||!wooWriteEnabled" @change="setValue(field.key,($event.target as HTMLSelectElement).value)"><option v-for="opt in field.type==='checkbox'?[{value:'yes',label:'启用'},{value:'no',label:'关闭'}]:field.options??[]" :key="opt.value" :value="opt.value">{{opt.label}}</option></select>
-    <input v-else :type="field.type==='color'?'color':field.type==='number'?'number':'text'" :value="valueFor(field)" :readonly="!field.editable||!wooWriteEnabled" @input="setValue(field.key,($event.target as HTMLInputElement).value)"/>
+    <input v-else :type="field.type==='color'?'color':field.type==='number'?'number':'text'" :value="valueFor(field)" :placeholder="field.placeholder" :readonly="!field.editable||!wooWriteEnabled" @input="setValue(field.key,($event.target as HTMLInputElement).value)"/>
     <small>{{field.description}}</small>
    </label>
    <button v-if="field.editable&&wooWriteEnabled" class="mvp-button" :disabled="busy||valueFor(field)===field.value" @click="saveField(field)">保存</button>
