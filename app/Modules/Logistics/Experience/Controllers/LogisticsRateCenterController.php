@@ -66,6 +66,8 @@ final class LogisticsRateCenterController
 
         return Inertia::render('Logistics/RateCenter/Index', [
             'versions' => $versions, 'selectedVersion' => $version, 'view' => $view, 'search' => $search, 'rows' => $rows,
+            'uspsWarehouses' => DB::table('warehouses')->where('country_code', 'US')->where('is_active', true)
+                ->orderBy('priority')->orderBy('code')->get(['code', 'name', 'postal_code']),
             'canImport' => (bool) ($request->user()?->can('logistics.operate') && $request->user()?->can('system.permissions.manage')),
         ]);
     }
@@ -105,7 +107,7 @@ final class LogisticsRateCenterController
     public function quote(Request $request, FulfillmentPlanCostEstimator $estimator): JsonResponse
     {
         $input = $request->validate(['version_id' => 'required|integer|min:1', 'warehouse_code' => 'required|string|max:32', 'carrier' => 'required|string|max:64', 'service' => 'required|string|max:96', 'country' => 'required|string|size:2', 'postal_code' => 'nullable|string|max:32',
-            'mode' => 'nullable|in:approved,draft_transport', 'as_of' => 'required|date_format:Y-m-d', 'handling_policy' => 'required|in:supplier,internal', 'packages' => 'required|array|min:1|max:100',
+            'mode' => 'nullable|in:approved,draft_transport', 'reference_zone' => 'nullable|string|regex:/^[1-9]$/D', 'as_of' => 'required|date_format:Y-m-d', 'handling_policy' => 'required|in:supplier,internal', 'packages' => 'required|array|min:1|max:100',
             'packages.*.weight_kg' => 'required|numeric|gt:0|max:1000', 'packages.*.weight_basis' => 'required|in:measured_packaged,estimated_packaged,bare',
             'packages.*.dimensions_cm' => 'required|array|size:3', 'packages.*.dimensions_cm.*' => 'required|numeric|gt:0|max:10000',
             'packages.*.item_count' => 'required|integer|min:1|max:10000', 'packages.*.eligibility' => 'required|in:confirmed,unknown,denied']);

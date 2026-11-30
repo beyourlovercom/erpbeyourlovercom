@@ -128,14 +128,27 @@ final class AllocationRatePreviewService
         $versionIds = $effective->where('status', 'approved')->pluck('id')
             ->concat($effective->where('status', 'draft')->groupBy('book_id')->map(fn ($book) => $book->first()->id))->values();
         $versions = DB::table('logistics_rate_versions as v')
+            ->join('logistics_rate_books as b', 'b.id', '=', 'v.book_id')
             ->join('logistics_rate_components as c', 'c.version_id', '=', 'v.id')
             ->whereIn('v.id', $versionIds)
-            ->whereIn('c.warehouse_code', $warehouses)->where('c.destination_country', $country)->where('c.component_type', 'transport')
-            ->select('v.id', 'v.book_id', 'v.version_number', 'v.status', 'v.effective_from', 'c.warehouse_code', 'c.carrier', 'c.service')
+            ->where('c.destination_country', $country)->where('c.component_type', 'transport')
+            ->where(function ($query) use ($warehouses, $country): void {
+                $query->whereIn('c.warehouse_code', $warehouses);
+                if ($country === 'US') {
+                    // USPS public commercial postage is stored once as a public ratebook;
+                    // its zone evidence and origin ZIP remain warehouse-specific at quote time.
+                    $query->orWhere(fn ($public) => $public->where('c.warehouse_code', 'USPS-PUBLIC')
+                        ->where('c.carrier', 'USPS')->where('b.key', 'usps_public_20261004'));
+                }
+            })
+            ->select('v.id', 'v.book_id', 'v.version_number', 'v.status', 'v.effective_from',
+                'b.key as book_key', 'c.warehouse_code', 'c.carrier', 'c.service')
             ->distinct()->orderByDesc('v.version_number')->orderByDesc('v.id')->get();
         $rows = [];
         foreach ($warehouses as $warehouse) {
-            $routes = $versions->where('warehouse_code', $warehouse)->groupBy(fn ($v) => $v->carrier.'|'.$v->service);
+            $routes = $versions->filter(fn ($v) => $v->warehouse_code === $warehouse
+                || ($country === 'US' && $v->book_key === 'usps_public_20261004' && $v->warehouse_code === 'USPS-PUBLIC'))
+                ->groupBy(fn ($v) => $v->carrier.'|'.$v->service);
             if ($routes->isEmpty()) {
                 $rows[] = ['warehouse_code' => $warehouse, 'carrier' => null, 'service' => null, 'status' => 'unavailable', 'reason' => 'rate_scope_missing', 'amount_cny' => null, 'native_totals' => null, 'extra_item_usd' => null];
 
@@ -145,8 +158,13 @@ final class AllocationRatePreviewService
                 $approved = $route->where('status', 'approved');
                 $candidates = $approved->isNotEmpty() ? $approved : $route->where('status', 'draft');
                 $v = $candidates->first();
-                $row = ['warehouse_code' => $warehouse, 'carrier' => $v->carrier, 'service' => $v->service, 'version_id' => (int) $v->id, 'version_number' => (int) $v->version_number, 'version_status' => $v->status,
-                    'status' => 'unavailable', 'reason' => null, 'amount_cny' => null, 'native_totals' => null, 'extra_item_usd' => $warehouse === 'FACTORY' ? null : max(0, $count - 1)];
+                $publicUsps = $v->book_key === 'usps_public_20261004';
+                $row = ['warehouse_code' => $warehouse, 'carrier' => $v->carrier, 'service' => $v->service, 'version_id' => (int) $v->id,
+                    'version_number' => (int) $v->version_number, 'version_status' => $v->status, 'book_key' => $v->book_key,
+                    'status' => 'unavailable', 'reason' => null, 'amount_cny' => null, 'native_totals' => null,
+                    // USPS postage is priced per parcel weight/dimensions; do not add the
+                    // warehouse's separate per-extra-item handling estimate to public postage.
+                    'extra_item_usd' => ($warehouse === 'FACTORY' || $publicUsps) ? null : max(0, $count - 1)];
                 if ($candidates->count() !== 1) {
                     $rows[] = [...$row, 'reason' => 'rate_version_ambiguous'];
 
@@ -168,8 +186,9 @@ final class AllocationRatePreviewService
                 $row = [...$row, 'status' => $partial ? 'weight_only_reference' : ($draft ? 'draft_reference' : ($ready ? 'approved_reference' : 'unavailable')), 'reason' => $quote['reason'] ?? null,
                     'amount_cny' => ($draft || $partial) ? ($quote['reference_total_cny'] ?? null) : ($quote['total_cny'] ?? null),
                     'native_totals' => ($draft || $partial) ? ($quote['reference_native_totals'] ?? null) : ($quote['native_totals'] ?? null),
-                    'components' => $quote['components'] ?? [], 'zone' => $quote['zone'] ?? null, 'fx' => $quote['fx'] ?? null,
-                    'extra_item_usd' => ($ready || ($partial && $v->status === 'approved')) ? null : $row['extra_item_usd']];
+                    'components' => $quote['components'] ?? [], 'zone' => $quote['zone'] ?? null,
+                    'package_zones' => $quote['package_zones'] ?? [], 'origin_zip' => $quote['origin_zip'] ?? null, 'fx' => $quote['fx'] ?? null,
+                    'extra_item_usd' => ($publicUsps || $ready || ($partial && $v->status === 'approved')) ? null : $row['extra_item_usd']];
                 $rows[] = $row;
             }
         }

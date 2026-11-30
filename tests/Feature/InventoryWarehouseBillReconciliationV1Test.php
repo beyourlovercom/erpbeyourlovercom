@@ -66,6 +66,38 @@ final class InventoryWarehouseBillReconciliationV1Test extends TestCase
         }
     }
 
+    public function test_speeda_us_ny_exact_gate_applies_actual_shipping_and_handling_idempotently(): void
+    {
+        [$warehouse, $batch] = $this->speedaFixture();
+        $service = app(WarehouseBillReconciliationService::class);
+        $preview = $service->preview($warehouse, $batch);
+        $this->assertSame(1, $preview['shipping']['ready']);
+        $this->assertSame(1, $preview['shipping']['excluded']);
+        $this->assertSame('source_marked_kol', $preview['groups']['shipping'][1]['reason_code']);
+        $this->assertSame(1, $preview['parcel_outbound']['ready']);
+
+        $result = $service->applyExact($warehouse, $batch, $preview['source_checksum'], $preview['plan_checksum']);
+        $this->assertSame(1, $result['shipping_created']);
+        $this->assertSame(1, $result['handling_created']);
+        $this->assertDatabaseCount('shipment_carrier_billing', 1);
+        $this->assertDatabaseCount('shipment_overseas_handling_billing', 1);
+        $this->assertDatabaseHas('shipment_carrier_billing', [
+            'data_source' => 'warehouse_bill_bridge:speeda-us-ny', 'actual_cost' => '10.0000',
+        ]);
+        $this->assertDatabaseHas('shipment_overseas_handling_billing', [
+            'data_source' => 'warehouse_bill_bridge:speeda-us-ny', 'actual_cost' => '2.5000',
+        ]);
+
+        $after = $service->preview($warehouse, $batch);
+        $this->assertSame(1, $after['shipping']['skip']);
+        $this->assertSame(1, $after['parcel_outbound']['skip']);
+        $again = $service->applyExact($warehouse, $batch, $after['source_checksum'], $after['plan_checksum']);
+        $this->assertSame(0, $again['shipping_created']);
+        $this->assertSame(0, $again['handling_created']);
+        $this->assertDatabaseCount('shipment_carrier_billing', 1);
+        $this->assertDatabaseCount('shipment_overseas_handling_billing', 1);
+    }
+
     public function test_manager_routes_are_authorized_and_history_is_exposed(): void
     {
         [$warehouse,$batch]=$this->fixture();
@@ -75,12 +107,14 @@ final class InventoryWarehouseBillReconciliationV1Test extends TestCase
         $this->actingAs($manager)->get('/inventory/us-la')->assertOk()->assertInertia(fn($page)=>$page
             ->where('billReconciliationHistory.0.id',$batch->id)
             ->where('billReconciliationHistory.0.supported',true)
-            ->where('billReconciliationHistory.0.reconciliation.status','ready')
-            ->where('billReconciliationDashboard.totals.batches',1)
-            ->where('billReconciliationDashboard.totals.rows',3)
-            ->where('billReconciliationDashboard.totals.matched_shipments',1)
-            ->where('billReconciliationDashboard.totals.matched_orders',1)
-            ->where('billReconciliationPreview.batch_id',$batch->id));
+            ->where('billReconciliationHistory.0.reconciliation', null)
+            ->where('billReconciliationHistory.0.reconciliation_mode', 'on_demand')
+            ->where('billReconciliationDashboard.mode', 'lightweight')
+            ->where('billReconciliationDashboard.totals.batches', 1)
+            ->where('billReconciliationDashboard.totals.rows', 3)
+            ->where('billReconciliationDashboard.totals.matched_shipments', null)
+            ->where('billReconciliationDashboard.totals.matched_orders', null)
+            ->where('billReconciliationPreview.batch_id', $batch->id));
         $this->actingAs($viewer)->post('/inventory/us-la/costs/reconciliation/'.$batch->id.'/preview')->assertForbidden();
     }
 
@@ -115,9 +149,51 @@ final class InventoryWarehouseBillReconciliationV1Test extends TestCase
         return [$warehouse,$batch];
     }
 
-    private function row(WarehouseBillImportBatch $batch,string $category,int $sourceRow,string $amount,int $qty,?string $tracking): void
+    /** @return array{0:Warehouse,1:WarehouseBillImportBatch} */
+    private function speedaFixture(): array
     {
-        WarehouseBillImportRow::query()->create(['batch_id'=>$batch->id,'category'=>$category,'source_sheet'=>$category,'source_row_number'=>$sourceRow,'transaction_number'=>'TR-'.$sourceRow,'outbound_order_number'=>'OB-'.$sourceRow,'tracking_number'=>$tracking,'charged_on'=>'2026-08-15','quantity'=>$qty,'charge_item_name'=>$category,'charge_amount'=>$amount,'row_hash'=>hash('sha256',$category.$sourceRow),'raw_data'=>[],'normalized_data'=>[]]);
+        $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
+        $order = Order::query()->create([
+            'internal_order_number' => 'WLCR-NY-'.strtoupper(uniqid()),
+            'erp_order_id' => '007-0801-c41148',
+            'source_type' => 'manual', 'order_kind' => 'customer',
+            'order_date' => '2026-08-01', 'order_status' => 'shipped', 'currency' => 'USD',
+        ]);
+        $order->shipment()->create([
+            'warehouse_id' => $warehouse->id, 'shipment_status' => 'shipped',
+            'tracking_number' => 'TRACK-WLCR-NY-1',
+        ]);
+        $batch = WarehouseBillImportBatch::query()->create([
+            'provider' => 'speeda-us-ny', 'warehouse_id' => $warehouse->id,
+            'original_filename' => 'speeda-us-ny-wlcr.xlsx',
+            'source_checksum' => str_repeat('c', 64), 'parser_version' => 'speeda-us-ny-bill-v1',
+            'plan_checksum' => str_repeat('d', 64), 'status' => 'applied',
+            'invoice_number' => 'IN-WLCR-NY', 'client_name' => 'US-NY',
+            'invoice_date' => '2026-08-15', 'currency' => 'USD',
+            'invoice_total' => '13.5000', 'shipping_total' => '11.0000',
+            'parcel_outbound_total' => '2.5000', 'storage_total' => '0.0000',
+            'total_rows' => 3, 'shipping_rows' => 2, 'parcel_outbound_rows' => 1,
+            'storage_rows' => 0, 'applied_at' => now(),
+        ]);
+        $this->row($batch, 'shipping', 1, '10.0000', 1, 'TRACK-WLCR-NY-1');
+        $kolOrder = Order::query()->create([
+            'internal_order_number' => 'WLCR-NY-KOL-'.strtoupper(uniqid()),
+            'source_type' => 'manual', 'order_kind' => 'customer',
+            'order_date' => '2026-08-01', 'order_status' => 'shipped', 'currency' => 'USD',
+        ]);
+        $kolOrder->shipment()->create([
+            'warehouse_id' => $warehouse->id, 'shipment_status' => 'shipped',
+            'tracking_number' => 'TRACK-WLCR-NY-KOL',
+        ]);
+        $this->row($batch, 'shipping', 2, '1.0000', 1, 'TRACK-WLCR-NY-KOL', 'KOL26073104-007');
+        $this->row($batch, 'parcel_outbound', 3, '2.5000', 2, 'TRACK-WLCR-NY-1');
+
+        return [$warehouse, $batch];
+    }
+
+    private function row(WarehouseBillImportBatch $batch,string $category,int $sourceRow,string $amount,int $qty,?string $tracking,?string $sourceRef=null): void
+    {
+        WarehouseBillImportRow::query()->create(['batch_id'=>$batch->id,'category'=>$category,'source_sheet'=>$category,'source_row_number'=>$sourceRow,'transaction_number'=>'TR-'.$sourceRow,'outbound_order_number'=>'OB-'.$sourceRow,'tracking_number'=>$tracking,'charged_on'=>'2026-08-15','quantity'=>$qty,'charge_item_name'=>$category,'charge_amount'=>$amount,'row_hash'=>hash('sha256',$category.$sourceRow),'raw_data'=>[],'normalized_data'=>['source_order_reference'=>$sourceRef]]);
     }
 
     private function userWith(array $permissions): User

@@ -9,6 +9,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportRow;
 use App\Modules\Inventory\Infrastructure\WarehouseCost\MorePlusCostBridgeService;
+use App\Modules\Inventory\Infrastructure\WarehouseCost\SpeedaUsNyCostBridgeService;
 use App\Modules\Logistics\Infrastructure\Models\ShipmentCarrierBilling;
 use App\Modules\Logistics\Infrastructure\Models\ShipmentOverseasHandlingBilling;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -51,6 +52,47 @@ final class InventoryMorePlusCostBridgeP5Test extends TestCase
         $this->assertSame(1,$again['shipping']['skip']); $this->assertSame(1,$again['parcel_outbound']['skip']); $this->assertTrue($again['storage']['already_applied']);
         $againApply=$service->apply($batch->id); $this->assertSame(0,$againApply['shipping_created']); $this->assertSame(0,$againApply['handling_created']);
         $this->assertDatabaseCount('shipment_carrier_billing',1); $this->assertDatabaseCount('shipment_overseas_handling_billing',1); $this->assertDatabaseCount('warehouse_storage_cost_import_batches',1);
+    }
+
+    public function test_speeda_us_ny_actual_bill_reuses_existing_order_profit_cost_pipeline(): void
+    {
+        [$batch, $order] = $this->speedaFixture();
+        $service = app(SpeedaUsNyCostBridgeService::class);
+        $preview = $service->preview($batch->id);
+        $this->assertSame(1, $preview['shipping']['ready']);
+        $this->assertSame('10.0000', $preview['groups']['shipping'][0]['amount']);
+        $this->assertCount(2, $preview['groups']['shipping'][0]['source_row_ids']);
+        $this->assertSame(1, $preview['parcel_outbound']['ready']);
+
+        $result = $service->apply($batch->id);
+        $this->assertSame(1, $result['shipping_created']);
+        $this->assertSame(1, $result['handling_created']);
+        $this->assertDatabaseHas('shipment_carrier_billing', ['data_source' => 'warehouse_bill_bridge:speeda-us-ny']);
+        $this->assertDatabaseHas('shipment_overseas_handling_billing', ['data_source' => 'warehouse_bill_bridge:speeda-us-ny']);
+
+        $finance = app(CostMaterializationService::class);
+        $this->assertSame('10.00', $finance->previewCarrierBillingGate($order)['candidates'][0]['amount']);
+        $this->assertSame('2.50', $finance->previewOverseasHandlingGate($order)['candidates'][0]['amount']);
+        $finance->applyCarrierBillingGate($order);
+        $finance->applyOverseasHandlingGate($order);
+        $this->assertDatabaseHas('order_cost_entries', [
+            'order_id' => $order->id, 'cost_type' => 'last_mile_cost',
+            'amount' => '10.00', 'provenance' => 'provider_import',
+        ]);
+        $this->assertDatabaseHas('order_cost_entries', [
+            'order_id' => $order->id, 'cost_type' => 'overseas_handling_cost',
+            'amount' => '2.50', 'provenance' => 'provider_import',
+        ]);
+
+        $store = app(AccountingContinuousDeltaCandidateStore::class);
+        $orders = $store->candidates(CarbonImmutable::now('UTC')->subMinute(), CarbonImmutable::now('UTC')->addMinute(), 100);
+        $this->assertTrue($orders->contains(fn ($candidate) => (int) $candidate->id === (int) $order->id));
+
+        $again = $service->preview($batch->id);
+        $this->assertSame(1, $again['shipping']['skip']);
+        $this->assertSame(1, $again['parcel_outbound']['skip']);
+        $this->assertSame(0, $service->apply($batch->id)['shipping_created']);
+        $this->assertDatabaseCount('order_cost_entries', 2);
     }
 
     public function test_bridge_never_overwrites_existing_shipping_or_handling_fact(): void
@@ -129,6 +171,39 @@ final class InventoryMorePlusCostBridgeP5Test extends TestCase
             $this->artisan('inventory:bridge-moreplus-costs',$args)->assertSuccessful();
             $this->assertDatabaseCount('shipment_carrier_billing',1); $this->assertDatabaseCount('shipment_overseas_handling_billing',1);
         } finally { putenv('ERP_MOREPLUS_COST_BRIDGE_PRODUCTION_APPLY_ENABLED'); $this->app['env']=$old; }
+    }
+
+    /** @return array{0:WarehouseBillImportBatch,1:Order,2:\App\Modules\Logistics\Infrastructure\Models\Shipment} */
+    private function speedaFixture(): array
+    {
+        $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
+        $order = Order::query()->create([
+            'internal_order_number' => 'SPEEDA-P5-'.strtoupper(uniqid()),
+            'erp_order_id' => '007-0801-c41148',
+            'source_type' => 'manual', 'order_kind' => 'customer',
+            'order_date' => '2026-08-01', 'order_status' => 'shipped', 'currency' => 'USD',
+        ]);
+        $shipment = $order->shipment()->create([
+            'warehouse_id' => $warehouse->id, 'shipment_status' => 'shipped',
+            'tracking_number' => 'TRACK-SPEEDA-P5-1',
+        ]);
+        $batch = WarehouseBillImportBatch::query()->create([
+            'provider' => 'speeda-us-ny', 'warehouse_id' => $warehouse->id,
+            'original_filename' => 'speeda-us-ny-p5.xlsx',
+            'source_checksum' => str_repeat('e', 64), 'parser_version' => 'speeda-us-ny-bill-v1',
+            'plan_checksum' => str_repeat('f', 64), 'status' => 'applied',
+            'invoice_number' => 'IN-SPEEDA-P5', 'client_name' => 'US-NY',
+            'invoice_date' => '2026-08-10', 'currency' => 'USD',
+            'invoice_total' => '12.5000', 'shipping_total' => '10.0000',
+            'parcel_outbound_total' => '2.5000', 'storage_total' => '0.0000',
+            'total_rows' => 3, 'shipping_rows' => 2, 'parcel_outbound_rows' => 1,
+            'storage_rows' => 0, 'applied_at' => now(),
+        ]);
+        $this->row($batch, 'shipping', 1, '2026-08-10', '7.0000', 1, 'TRACK-SPEEDA-P5-1', 'TR-SPEEDA-SHIP-1', 'OB-SPEEDA-1', 'C41148-007');
+        $this->row($batch, 'shipping', 2, '2026-08-10', '3.0000', 1, 'TRACK-SPEEDA-P5-1', 'TR-SPEEDA-SHIP-2', 'OB-SPEEDA-1', 'C41148-007');
+        $this->row($batch, 'parcel_outbound', 3, '2026-08-10', '2.5000', 2, 'TRACK-SPEEDA-P5-1', 'TR-SPEEDA-PARCEL', 'OB-SPEEDA-1', 'C41148-007');
+
+        return [$batch, $order, $shipment];
     }
 
     /** @return array{0:WarehouseBillImportBatch,1:Order,2?:\App\Modules\Logistics\Infrastructure\Models\Shipment} */

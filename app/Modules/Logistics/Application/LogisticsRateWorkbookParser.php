@@ -20,6 +20,7 @@ final class LogisticsRateWorkbookParser
             throw new RuntimeException('工作表过多');
         }
         $source = match (true) {
+            in_array('PM Comm', $names, true) && in_array('USPS Ground Advantage Comm', $names, true) => 'usps_public_20261004',
             in_array('USPS尾程', $names, true) && in_array('GOFO尾程', $names, true) => 'speeda_us',
             in_array('DE-DHL （本地）', $names, true) && in_array('库内基础服务费用', $names, true) => 'tianyun_de',
             in_array('SD经济挂号-带电', $names, true) => 'speeda_sd',
@@ -27,6 +28,7 @@ final class LogisticsRateWorkbookParser
             default => throw new RuntimeException('无法识别报价表结构，未导入'),
         };
         $selected = match ($source) {
+            'usps_public_20261004' => ['PM Comm', 'USPS Ground Advantage Comm'],
             'speeda_us' => ['USPS尾程', 'GOFO尾程', '美东仓USPS分区表', '美西仓USPS分区表', 'GOFO美东分区表', '出入库订单出操作费'],
             'tianyun_de' => ['DE-DHL （本地）', '库内基础服务费用', 'DE -DHL （国际）'],
             'speeda_sd' => ['SD标准-特货', 'SDZH欧洲含税-普货', 'SDZH欧洲含税-带电', 'SDZH欧洲含税-化妆品', 'SD标准挂号-带电', 'SD经济挂号-带电', 'SD标准挂号-普货', 'SD经济挂号-普货', 'SD岛屿专线-普货', 'SD-S小包'],
@@ -37,6 +39,17 @@ final class LogisticsRateWorkbookParser
             $out['warnings'][] = '地区例外资料，仅保留原始文件；不能自动生成运费或当前税务规则。';
 
             return $out;
+        }
+        if ($source === 'usps_public_20261004') {
+            // The reviewed seasonal release has an exact source identity and expiry.
+            // A later workbook must be reviewed separately, not silently assigned this date.
+            if (hash_file('sha256', $path) !== '4674cc49fac54a6193e4f521b11138668a5d66d989aa88edc5a857757fe42645') {
+                throw new RuntimeException('USPS 官方文件版本未核验');
+            }
+            $out['effective_from'] = '2026-10-04';
+            $out['effective_until'] = '2027-01-16';
+            $out['warnings'][] = 'USPS公开商业基础费率，不是仓库协议价；无发货ZIP分区表，禁止自动分仓或实际成本入账。';
+            $out['warnings'][] = '仅标准重量费率；原件另有Flat Rate、Cubic、Oversized及附加费，保留原件待核验。';
         }
         $selected = array_values(array_intersect($selected, $names));
         // Explicitly bounded rows; postal sheets with larger matrices remain review-only.
@@ -57,7 +70,9 @@ final class LogisticsRateWorkbookParser
                 if (! $sheet) {
                     continue;
                 }
-                if ($source === 'speeda_us') {
+                if ($source === 'usps_public_20261004') {
+                    $this->uspsPublicMatrix($sheet, $out, $name === 'PM Comm');
+                } elseif ($source === 'speeda_us') {
                     if ($name === 'USPS尾程') {
                         $this->usMatrix($sheet, $out, false);
                     } elseif ($name === 'GOFO尾程') {
@@ -127,6 +142,79 @@ final class LogisticsRateWorkbookParser
             'destination_country' => $country, 'destination_zone' => $zone, 'component_type' => $type, 'currency' => $currency,
             'weight_unit' => $unit, 'pricing_mode' => $mode, 'rule_spec' => ['coverage_complete' => false, ...$rule],
             'source_sheet' => $sheet, 'source_cells' => $cells, 'review_status' => 'needs_review', 'bands' => $bands];
+    }
+
+    private function uspsPublicMatrix(Worksheet $s, array &$out, bool $priority): void
+    {
+        $service = $priority ? 'priority' : 'ground_advantage';
+        $header = $priority ? 'Priority Mail - Commercial' : 'USPS Ground Advantage';
+        $zoneRow = $priority ? 13 : 5;
+        $rows = $priority ? range(14, 84) : [...range(6, 9), ...range(11, 80)];
+        if ($this->value($s, 'A1') !== $header || (! $priority && $this->value($s, 'A3') !== 'Commercial')) {
+            throw new RuntimeException('USPS 商业报价表标题不符');
+        }
+        for ($zone = 1; $zone <= 9; $zone++) {
+            $col = chr(ord('A') + $zone);
+            if ($this->value($s, $col.$zoneRow) !== 'Zone '.$zone) {
+                throw new RuntimeException('USPS 分区列不符');
+            }
+            $previous = '0';
+            $bands = [];
+            foreach ($rows as $i => $row) {
+                $expected = $priority ? ($i === 0 ? 0.5 : $i) : ($i < 4 ? [4, 8, 12, 15.999][$i] : ($i - 3));
+                $weight = $this->value($s, 'A'.$row);
+                $price = $this->value($s, $col.$row);
+                if (! is_numeric($weight) || abs((float) $weight - $expected) > 0.0000001 || ! is_numeric($price) || (float) $price <= 0) {
+                    throw new RuntimeException('USPS 重量或价格档位异常');
+                }
+                $max = $priority || $i < 4 ? $expected : $expected * 16;
+                $max = (string) $max;
+                $bands[] = $this->band($i + 1, $previous, $max, number_format((float) $price, 2, '.', ''), null, null,
+                    'A'.$row.':'.$col.$row, ['original_weight' => $weight, 'original_unit' => $priority || $i >= 4 ? 'lb' : 'oz', 'original_price' => $price]);
+                $previous = $max;
+            }
+            // No warehouse identity or ZIP mapping is asserted by this workbook.
+            $length22Fee = $this->value($s, 'E'.($priority ? 87 : 86));
+            $length30Fee = $this->value($s, 'E'.($priority ? 88 : 87));
+            $volumeFee = $this->value($s, 'E'.($priority ? 89 : 88));
+            if (! is_numeric($length22Fee) || ! is_numeric($length30Fee) || ! is_numeric($volumeFee)) {
+                throw new RuntimeException('USPS 非标准尺寸附加费缺失，禁止生成不完整规则');
+            }
+            $rule = ['basis' => 'conditional_max', 'volume_unit' => 'in3_lb', 'dim_divisor' => 139,
+                'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil', 'dim_rounding_increment' => $priority ? 1 : 16,
+                'dim_max_lb' => 70, 'max_actual_kg' => 31.7514659, 'max_billed' => $priority ? 70 : 1120,
+                'max_girth_cm' => 330.201,
+                'nonstandard_length_fees' => [
+                    ['min_exclusive_in' => 22, 'max_inclusive_in' => 30, 'amount' => (float) $length22Fee],
+                    ['min_exclusive_in' => 30, 'max_inclusive_in' => 130, 'amount' => (float) $length30Fee],
+                ],
+                'nonstandard_volume_threshold_in3' => 3456, 'nonstandard_volume_fee' => (float) $volumeFee,
+                'oversized_length_girth_min_in' => 108, 'oversized_length_girth_max_in' => 130,
+            ];
+            if (! $priority) {
+                $oversized = $this->value($s, $col.'81');
+                if (! is_numeric($oversized) || (float) $oversized <= 0) {
+                    throw new RuntimeException('USPS Ground Advantage 超大包裹费率缺失');
+                }
+                $rule['oversized_amount'] = (float) $oversized;
+            }
+            $this->component($out, 'usps.public.'.$service.'.'.$zone, 'USPS-PUBLIC', 'USPS', $service, 'US', (string) $zone,
+                'transport', 'USD', $priority ? 'lb' : 'oz', 'fixed_band', $rule,
+                $s->getTitle(), 'A'.$rows[0].':'.$col.end($rows), $bands);
+        }
+        $fees = [];
+        $includedFeeRows = $priority ? [87, 88, 89] : [86, 87, 88];
+        foreach ($priority ? range(86, 94) : range(84, 92) as $row) {
+            if (in_array($row, $includedFeeRows, true)) {
+                continue;
+            }
+            $label = $this->value($s, 'A'.$row);
+            $price = $this->value($s, 'E'.$row);
+            if ($label !== null && is_numeric($price)) {
+                $fees[] = $label.' USD '.number_format((float) $price, 2, '.', '').' (E'.$row.')';
+            }
+        }
+        $out['warnings'][] = $s->getTitle().' 未自动计入的人工判定附加费：'.implode('; ', $fees);
     }
 
     private function usMatrix(Worksheet $s, array &$out, bool $gofo): void

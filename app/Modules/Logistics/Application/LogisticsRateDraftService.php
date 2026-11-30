@@ -11,6 +11,7 @@ use RuntimeException;
 final class LogisticsRateDraftService
 {
     private const BOOKS = [
+        'usps_public_20261004' => ['USPS', 'USPS 官方公开商业费率 2026-10-04'],
         'speeda_us' => ['速达', '美国海外仓报价'],
         'tianyun_de' => ['天运', '德国海外仓报价'],
         'speeda_sd' => ['速达', '国内小包报价'],
@@ -109,7 +110,7 @@ final class LogisticsRateDraftService
             'sheets' => $parsed['sheets'], 'parsed_sheets' => $parsed['parsed_sheets'], 'warnings' => $parsed['warnings'],
             'component_count' => count($parsed['components']), 'band_count' => array_sum(array_map(fn ($c) => count($c['bands']), $parsed['components'])),
             'zone_count' => count($parsed['zones']), 'counts' => $counts, 'changes' => $changes, 'change_sample_limit' => 250,
-            'approval_allowed' => false];
+            'approval_allowed' => false, 'effective_from' => $parsed['effective_from'] ?? null, 'effective_until' => $parsed['effective_until'] ?? null];
     }
 
     private function canonical(mixed $value): mixed
@@ -159,6 +160,12 @@ final class LogisticsRateDraftService
         $parsed = $this->parse($file);
         if (! hash_equals($parsed['sha256'], $expectedHash)) {
             throw ValidationException::withMessages(['file' => '文件已变化，请重新预览。']);
+        }
+        if (isset($parsed['effective_from'])) {
+            if ($effectiveFrom !== null && $effectiveFrom !== $parsed['effective_from']) {
+                throw ValidationException::withMessages(['effective_from' => '官方费率生效日与已核验版本不一致。']);
+            }
+            $effectiveFrom = $parsed['effective_from'];
         }
         $sha = $parsed['sha256'];
         $ext = strtolower($file->getClientOriginalExtension());
@@ -217,7 +224,7 @@ final class LogisticsRateDraftService
                 $source = DB::table('logistics_rate_source_files')->where('sha256', $sha)->first();
             }
             $version = DB::table('logistics_rate_versions')->insertGetId(['book_id' => $book->id, 'source_file_id' => $source->id,
-                'version_number' => ($latest?->version_number ?? 0) + 1, 'status' => 'draft', 'effective_from' => $effectiveFrom,
+                'version_number' => ($latest?->version_number ?? 0) + 1, 'status' => 'draft', 'effective_from' => $effectiveFrom, 'effective_until' => $parsed['effective_until'] ?? null,
                 'notes' => json_encode(['sheets' => $parsed['sheets'], 'parsed_sheets' => $parsed['parsed_sheets'], 'warnings' => $parsed['warnings']], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
                 'created_at' => now(), 'updated_at' => now()]);
             foreach ($parsed['components'] as $c) {

@@ -37,13 +37,15 @@ final class WarehouseBillReconciliationService
     {
         $this->assertBatchWarehouse($warehouse, $batch);
         if (! $this->supports($batch)) throw new RuntimeException('warehouse_bill_reconciliation_provider_unsupported');
-        if (strtolower((string)$batch->provider) === 'speeda-us-ny') {
-            throw new RuntimeException('warehouse_bill_reconciliation_provider_apply_not_enabled');
-        }
         if (app()->environment('production') && ! filter_var(getenv('ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)) {
             throw new RuntimeException('warehouse_bill_reconciliation_production_apply_disabled');
         }
-        $fresh = $this->morePlus->preview((int) $batch->id);
+        $bridge = match (strtolower((string) $batch->provider)) {
+            'moreplus' => $this->morePlus,
+            'speeda-us-ny' => $this->speedaUsNy,
+            default => throw new RuntimeException('warehouse_bill_reconciliation_provider_unsupported'),
+        };
+        $fresh = $bridge->preview((int) $batch->id);
         $source = strtolower(trim($expectedSource));
         $plan = strtolower(trim($expectedPlan));
         if (preg_match('/^[a-f0-9]{64}$/D', $source) !== 1 || preg_match('/^[a-f0-9]{64}$/D', $plan) !== 1
@@ -51,7 +53,7 @@ final class WarehouseBillReconciliationService
             || ! hash_equals($plan, strtolower((string) $fresh['plan_checksum']))) {
             throw new RuntimeException('warehouse_bill_reconciliation_preflight_mismatch');
         }
-        $result = $this->morePlus->apply((int) $batch->id);
+        $result = $bridge->apply((int) $batch->id);
         $result['accounting_delta'] = $this->syncAccountingDelta();
         return $result;
     }
@@ -126,7 +128,9 @@ final class WarehouseBillReconciliationService
     {
         $ready=(int)$preview['shipping']['ready']+(int)$preview['parcel_outbound']['ready'];
         $review=(int)$preview['shipping']['review']+(int)$preview['parcel_outbound']['review']+(int)($preview['storage']['review_count']??0);
-        $done=$ready===0 && (int)$preview['shipping']['skip']>0 && (int)$preview['parcel_outbound']['skip']>0 && (bool)($preview['storage']['already_applied']??false);
+        $storageDone = ($preview['provider'] ?? null) === 'speeda-us-ny'
+            || (bool) ($preview['storage']['already_applied'] ?? false);
+        $done=$ready===0 && (int)$preview['shipping']['skip']>0 && (int)$preview['parcel_outbound']['skip']>0 && $storageDone;
         if ($done) return $review>0?'applied_with_review':'applied';
         return $ready>0?'ready':'review';
     }

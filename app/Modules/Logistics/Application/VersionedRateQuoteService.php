@@ -58,17 +58,53 @@ final class VersionedRateQuoteService
         if (! $version->effective_from || $date < $version->effective_from || ($version->effective_until && $date > $version->effective_until)) {
             return $this->blocked('rate_version_outside_effective_dates');
         }
-        $rows = DB::table('logistics_rate_components')->where('version_id', $id)
-            ->where('warehouse_code', $warehouse)->where('carrier', $carrier)->where('service', $service)
-            ->where('destination_country', $country)->orderBy('id')->get();
+        $bookKey = DB::table('logistics_rate_books')->where('id', $version->book_id)->value('key');
+        $public = $bookKey === 'usps_public_20261004';
+        $zone = null;
+        $zoneRows = collect();
+        $originZip = null;
+        if ($public) {
+            if (! $draft || $weightOnly || $carrier !== 'USPS' || ! in_array($service, ['priority', 'ground_advantage'], true) || $country !== 'US') {
+                return $this->blocked('public_zone_reference_only');
+            }
+            $zip = trim($postal);
+            if (! preg_match('/^\d{5}(?:-\d{4})?$/D', $zip)) {
+                return $this->blocked('postal_code_invalid');
+            }
+            $originZip = DB::table('warehouses')->where('code', $warehouse)->where('country_code', 'US')
+                ->where('is_active', true)->value('postal_code');
+            if (! is_string($originZip) || ! preg_match('/^\d{5}$/D', trim($originZip))) {
+                return $this->blocked('warehouse_origin_zip_missing');
+            }
+            $zoneRows = DB::table('logistics_rate_zones')->where('version_id', $id)->where('warehouse_code', $warehouse)
+                ->where('carrier', 'USPS')->where('destination_country', 'US')->get();
+            $originPrefix = substr(trim($originZip), 0, 3);
+            $versionNotes = json_decode($version->notes ?? '[]', true);
+            $zoneChartValidUntil = is_array($versionNotes) ? ($versionNotes['usps_zone_chart_sync']['valid_until'] ?? null) : null;
+            if ($zoneRows->isEmpty() || $zoneRows->contains(fn ($row) => ! str_starts_with((string) $row->source_cells, 'GetZoneChart/'.$originPrefix.'/'))) {
+                return $this->blocked('usps_zone_chart_missing');
+            }
+            if (! is_string($zoneChartValidUntil) || $date > $zoneChartValidUntil) {
+                return $this->blocked('usps_zone_chart_outside_validity');
+            }
+            $rows = DB::table('logistics_rate_components')->where('version_id', $id)
+                ->where('warehouse_code', 'USPS-PUBLIC')->where('carrier', $carrier)->where('service', $service)
+                ->where('destination_country', $country)->orderBy('id')->get();
+        } else {
+            if (($request['reference_zone'] ?? null) !== null) {
+                return $this->blocked('public_zone_reference_only');
+            }
+            $rows = DB::table('logistics_rate_components')->where('version_id', $id)
+                ->where('warehouse_code', $warehouse)->where('carrier', $carrier)->where('service', $service)
+                ->where('destination_country', $country)->orderBy('id')->get();
+        }
         if ($draft) {
             $rows = $rows->where('component_type', 'transport')->values();
         }
         if ($rows->isEmpty()) {
             return $this->blocked('rate_scope_missing');
         }
-        $zone = null;
-        if ($rows->contains(fn ($r) => $r->destination_zone !== null)) {
+        if (! $public && $rows->contains(fn ($r) => $r->destination_zone !== null)) {
             $zones = DB::table('logistics_rate_zones')->where('version_id', $id)
                 ->where('warehouse_code', $warehouse)->where('carrier', $carrier)->where('service', $service)
                 ->where('destination_country', $country)->get();
@@ -102,26 +138,27 @@ final class VersionedRateQuoteService
         if (! $draft && $rows->contains(fn ($r) => $r->review_status !== 'verified')) {
             return $this->blocked('rate_rule_unreviewed');
         }
-        // Explicit coverage marker on approved transport rule; no implicit zero handling.
-        $transport = $rows->where('component_type', 'transport')->values();
-        $handlingRows = $rows->where('component_type', 'handling')->values();
-        if ($transport->count() !== 1 || $handlingRows->count() > 1 || $rows->count() !== $transport->count() + $handlingRows->count()) {
-            return $this->blocked('rate_components_missing_or_ambiguous');
-        }
-        $transportRule = json_decode($transport[0]->rule_spec, true);
-        if (is_array($transportRule) && isset($transportRule['catalog_restriction_source_cell'])) {
-            return $this->blocked('supplier_catalog_restriction');
-        }
-
-        if (! is_array($transportRule) || (! $draft && (($transportRule['coverage_complete'] ?? false) !== true
-            || ($handlingRows->isEmpty() && ($transportRule['handling_included'] ?? false) !== true)))) {
-            return $this->blocked('rate_coverage_unverified');
+        if (! $public) {
+            // Explicit coverage marker on approved transport rule; no implicit zero handling.
+            $transport = $rows->where('component_type', 'transport')->values();
+            $handlingRows = $rows->where('component_type', 'handling')->values();
+            if ($transport->count() !== 1 || $handlingRows->count() > 1 || $rows->count() !== $transport->count() + $handlingRows->count()) {
+                return $this->blocked('rate_components_missing_or_ambiguous');
+            }
+            $transportRule = json_decode($transport[0]->rule_spec, true);
+            if (is_array($transportRule) && isset($transportRule['catalog_restriction_source_cell'])) {
+                return $this->blocked('supplier_catalog_restriction');
+            }
+            if (! is_array($transportRule) || (! $draft && (($transportRule['coverage_complete'] ?? false) !== true
+                || ($handlingRows->isEmpty() && ($transportRule['handling_included'] ?? false) !== true)))) {
+                return $this->blocked('rate_coverage_unverified');
+            }
         }
         $result = [];
-        $orderedRows = $transport->concat($handlingRows);
-        $rateBands = DB::table('logistics_rate_bands')->whereIn('component_id', $orderedRows->pluck('id'))->orderBy('sequence')->get()->groupBy('component_id');
+        $packageZones = [];
+        $rateBands = DB::table('logistics_rate_bands')->whereIn('component_id', $rows->pluck('id'))->orderBy('sequence')->get()->groupBy('component_id');
         foreach ($packages as $index => $package) {
-            if (! is_array($package) || ($package['eligibility'] ?? null) !== 'confirmed') {
+            if (! is_array($package) || (! $public && ($package['eligibility'] ?? null) !== 'confirmed')) {
                 return $this->blocked('eligibility_unconfirmed');
             }
             $rawWeight = $package['weight_kg'] ?? null;
@@ -142,6 +179,22 @@ final class VersionedRateQuoteService
                 return $this->blocked('invalid_measurement');
             }
             $dims = $weightOnly ? [] : array_values(array_map('floatval', $dims));
+            $packageRows = $rows;
+            $packageZone = $zone;
+            if ($public) {
+                $packageZone = $this->uspsZone($zoneRows, substr(trim($postal), 0, 5), $service, $gross);
+                if ($packageZone === null) {
+                    return $this->blocked('postal_zone_missing_or_ambiguous');
+                }
+                $packageZones[$index] = $packageZone;
+                $packageRows = $rows->where('destination_zone', $packageZone)->values();
+            }
+            $transport = $packageRows->where('component_type', 'transport')->values();
+            $handlingRows = $packageRows->where('component_type', 'handling')->values();
+            if ($transport->count() !== 1 || $handlingRows->count() > 1 || $packageRows->count() !== $transport->count() + $handlingRows->count()) {
+                return $this->blocked('rate_components_missing_or_ambiguous');
+            }
+            $orderedRows = $transport->concat($handlingRows);
             foreach ($orderedRows as $row) {
                 $out = $this->component($row, $gross, $dims, $quantity, $date, $postal, $handling, $warehouse, $rateBands->get($row->id, collect()), $weightOnly);
                 if (isset($out['reason'])) {
@@ -149,7 +202,8 @@ final class VersionedRateQuoteService
                 }
                 $result[] = ['package_index' => $index, 'component_id' => $row->id, 'component_key' => $row->component_key,
                     'component_type' => $row->component_type, 'source_sheet' => $row->source_sheet, 'weight_basis' => $basis,
-                    'input_weight_kg' => (float) $rawWeight, 'gross_weight_kg' => $gross, 'currency' => $row->currency, ...$out];
+                    'input_weight_kg' => (float) $rawWeight, 'gross_weight_kg' => $gross, 'currency' => $row->currency,
+                    'zone' => $packageZone, ...$out];
             }
             if (! $draft && $warehouse !== 'FACTORY' && $handling === 'internal' && $quantity > 1) {
                 $result[] = ['package_index' => $index, 'component_type' => 'extra_item_handling', 'component_key' => 'owner_internal_extra_item',
@@ -161,25 +215,76 @@ final class VersionedRateQuoteService
             $totals[$line['currency']] = round(($totals[$line['currency']] ?? 0) + $line['amount'], 6);
         }
         $fx = $this->fx->convertToCny(array_map(fn ($currency, $amount) => ['currency' => $currency, 'revenue' => $amount], array_keys($totals), array_values($totals)));
+        $usedZones = array_values(array_unique(array_values($packageZones ?: ($zone !== null ? [0 => $zone] : []))));
+        $summaryZone = count($usedZones) === 1 ? $usedZones[0] : null;
 
         if ($weightOnly) {
-            return ['status' => 'weight_only_reference', 'reason' => 'dimensions_unavailable', 'version_id' => $id, 'as_of' => $date, 'zone' => $zone,
+            return ['status' => 'weight_only_reference', 'reason' => 'dimensions_unavailable', 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
                 'components' => $result, 'native_totals' => null, 'total_cny' => null, 'reference_native_totals' => $totals,
                 'reference_total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null, 'fx' => $fx,
                 'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $draft ? 'draft_actual_weight_transport_only' : 'actual_weight_only'];
         }
         if ($draft) {
-            return ['status' => 'draft_estimate', 'reason' => 'unapproved_transport_reference', 'version_id' => $id, 'as_of' => $date, 'zone' => $zone,
+            return ['status' => 'draft_estimate', 'reason' => $public ? 'public_zone_base_reference_only' : 'unapproved_transport_reference', 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
                 'components' => $result, 'native_totals' => null, 'total_cny' => null, 'reference_native_totals' => $totals,
                 'reference_total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null, 'fx' => $fx,
-                'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => 'transport_only'];
+                'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $public ? 'public_base_transport_only' : 'transport_only'];
         }
 
         return ['status' => ($fx['available'] ?? false) ? 'ready' : 'fx_unavailable',
             'reason' => ($fx['available'] ?? false) ? null : ($fx['reason'] ?? 'fx_unavailable'),
-            'version_id' => $id, 'as_of' => $date, 'zone' => $zone, 'components' => $result,
+            'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null, 'components' => $result,
             'native_totals' => $totals, 'total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null,
             'fx' => $fx, 'estimate_only' => true];
+    }
+
+    private function uspsZone(Collection $zones, string $destinationZip, string $service, float $grossKg): ?string
+    {
+        $exceptionService = match ($service) {
+            'priority' => 'priority',
+            'ground_advantage' => $grossKg < 0.45359237 ? 'ground_advantage_under_16oz' : 'ground_advantage',
+            default => null,
+        };
+        if ($exceptionService === null || ! preg_match('/^\d{5}$/D', $destinationZip)) {
+            return null;
+        }
+        $matches = function (string $scope, int $digits) use ($zones, $destinationZip) {
+            return $zones->filter(function ($row) use ($scope, $digits, $destinationZip) {
+                if ($row->review_status !== 'verified' || $row->service !== $scope || ! in_array($row->postal_match_type, ['prefix', 'range', 'exact'], true)
+                    || strlen((string) $row->postal_start) !== $digits || strlen((string) ($row->postal_end ?? $row->postal_start)) !== $digits) {
+                    return false;
+                }
+                $start = (string) $row->postal_start;
+                $end = (string) ($row->postal_end ?? $start);
+                if (! ctype_digit($start) || ! ctype_digit($end)) {
+                    return false;
+                }
+                if ($digits === 5 && $row->postal_match_type === 'prefix') {
+                    return false;
+                }
+                if ($digits === 3 && $row->postal_match_type === 'exact') {
+                    return false;
+                }
+                $value = substr($destinationZip, 0, $digits);
+
+                return strcmp($value, $start) >= 0 && strcmp($value, $end) <= 0;
+            })->values();
+        };
+        foreach ([$exceptionService, '*'] as $scope) {
+            $exception = $matches($scope, 5);
+            if ($exception->count() > 1) {
+                return null;
+            }
+            if ($exception->count() === 1) {
+                return preg_match('/^[1-9]$/D', (string) $exception[0]->zone_label) ? (string) $exception[0]->zone_label : null;
+            }
+        }
+        $base = $matches('*', 3);
+        if ($base->count() !== 1 || ! preg_match('/^[1-9]$/D', (string) $base[0]->zone_label)) {
+            return null;
+        }
+
+        return (string) $base[0]->zone_label;
     }
 
     private function positive(mixed $v): bool
@@ -197,7 +302,9 @@ final class VersionedRateQuoteService
         $rule = json_decode($row->rule_spec, true);
         $known = ['basis', 'dim_divisor', 'volume_unit', 'volume_threshold', 'minimum', 'increment', 'max_actual_kg', 'max_billed',
             'max_dimensions_cm', 'min_dimensions_cm', 'max_girth_cm', 'excluded_zip_prefixes', 'fuel_percent', 'seasonal_fee', 'seasonal_mmdd',
-            'coverage_complete', 'handling_included', 'rounding_tiers'];
+            'coverage_complete', 'handling_included', 'rounding_tiers', 'dim_inches_rounding', 'dim_max_lb', 'dim_rounding_increment',
+            'oversized_amount', 'oversized_length_girth_min_in', 'oversized_length_girth_max_in', 'nonstandard_length_fees',
+            'nonstandard_volume_threshold_in3', 'nonstandard_volume_fee'];
         if (! is_array($rule) || array_diff(array_keys($rule), $known)) {
             return ['reason' => 'rule_unsupported'];
         }
@@ -253,6 +360,13 @@ final class VersionedRateQuoteService
         if (! in_array($basis, ['actual', 'max', 'conditional_max'], true)) {
             return ['reason' => 'rule_unsupported'];
         }
+        // Opt-in per source version; never alter an existing supplier's DIM convention.
+        $inchRounding = $rule['dim_inches_rounding'] ?? null;
+        $dimMaxLb = $rule['dim_max_lb'] ?? null;
+        if (($inchRounding !== null && ($inchRounding !== 'ceil' || ($rule['volume_unit'] ?? null) !== 'in3_lb' || $basis === 'actual'))
+            || ($dimMaxLb !== null && (! $this->positive($dimMaxLb) || ($rule['volume_unit'] ?? null) !== 'in3_lb' || $basis === 'actual'))) {
+            return ['reason' => 'rule_unsupported'];
+        }
         $raw = $actual;
         if ($basis !== 'actual' && ! $weightOnly) {
             if (! $this->positive($rule['dim_divisor'] ?? null)) {
@@ -263,8 +377,21 @@ final class VersionedRateQuoteService
                 $volumeNative = $volume;
                 $dim = ($volumeNative / (float) $rule['dim_divisor']) * $factor;
             } elseif ($volumeUnit === 'in3_lb') {
-                $volumeNative = $volume / (2.54 ** 3);
-                $dim = ($volumeNative / (float) $rule['dim_divisor']) * 0.45359237 * $factor;
+                $volumeNative = $inchRounding === 'ceil'
+                    ? array_product(array_map(static fn (float $cm): float => ceil(round($cm / 2.54, 10)), $dims))
+                    : $volume / (2.54 ** 3);
+                $dimLb = $volumeNative / (float) $rule['dim_divisor'];
+                if ($dimMaxLb !== null) {
+                    $dimLb = min($dimLb, (float) $dimMaxLb);
+                }
+                $dim = $dimLb * 0.45359237 * $factor;
+                if ($volumeNative > (float) ($rule['volume_threshold'] ?? 0) && isset($rule['dim_rounding_increment'])) {
+                    if (! $this->positive($rule['dim_rounding_increment'])) {
+                        return ['reason' => 'rule_unsupported'];
+                    }
+                    $dimStep = (float) $rule['dim_rounding_increment'];
+                    $dim = ceil(round($dim / $dimStep, 10)) * $dimStep;
+                }
             } else {
                 return ['reason' => 'rule_unsupported'];
             }
@@ -328,20 +455,44 @@ final class VersionedRateQuoteService
         if (isset($rule['max_billed']) && (! $this->positive($rule['max_billed']) || $billed > (float) $rule['max_billed'])) {
             return ['reason' => 'package_weight_outside_rule'];
         }
-        $bands = $rateBands->filter(function ($band) use ($billed) {
-            $min = $band->min_weight === null || ($band->min_inclusive ? $billed >= (float) $band->min_weight : $billed > (float) $band->min_weight);
-            $max = $band->max_weight === null || ($band->max_inclusive ? $billed <= (float) $band->max_weight : $billed < (float) $band->max_weight);
+        // USPS nonstandard and length-plus-girth measurements are rounded to the nearest inch;
+        // dimensional weight above one cubic foot separately uses upward whole-inch rounding.
+        $inchDims = $weightOnly ? [] : array_map(static fn (float $cm): float => round($cm / 2.54), $dims);
+        rsort($inchDims, SORT_NUMERIC);
+        $lengthPlusGirth = $weightOnly ? null : $inchDims[0] + 2 * ($inchDims[1] + $inchDims[2]);
+        $oversized = false;
+        if (! $weightOnly && $row->carrier === 'USPS') {
+            $maximumLengthPlusGirth = (float) ($rule['oversized_length_girth_max_in'] ?? 130);
+            if ($lengthPlusGirth > $maximumLengthPlusGirth) {
+                return ['reason' => 'package_dimensions_outside_rule'];
+            }
+        }
+        if (! $weightOnly && $row->service === 'ground_advantage') {
+            $minimumOversize = (float) ($rule['oversized_length_girth_min_in'] ?? 108);
+            $oversized = $lengthPlusGirth > $minimumOversize;
+            if ($oversized && ! $this->positive($rule['oversized_amount'] ?? null)) {
+                return ['reason' => 'oversized_rate_missing'];
+            }
+        }
+        $band = null;
+        if ($oversized) {
+            $base = (float) $rule['oversized_amount'];
+        } else {
+            $bands = $rateBands->filter(function ($band) use ($billed) {
+                $min = $band->min_weight === null || ($band->min_inclusive ? $billed >= (float) $band->min_weight : $billed > (float) $band->min_weight);
+                $max = $band->max_weight === null || ($band->max_inclusive ? $billed <= (float) $band->max_weight : $billed < (float) $band->max_weight);
 
-            return $min && $max;
-        })->values();
-        if ($bands->count() !== 1) {
-            return ['reason' => 'weight_band_missing_or_ambiguous'];
+                return $min && $max;
+            })->values();
+            if ($bands->count() !== 1) {
+                return ['reason' => 'weight_band_missing_or_ambiguous'];
+            }
+            $band = $bands[0];
+            if (! is_numeric($band->fixed_amount) || (float) $band->fixed_amount < 0) {
+                return ['reason' => 'invalid_rate_amount'];
+            }
+            $base = (float) $band->fixed_amount;
         }
-        $band = $bands[0];
-        if (! is_numeric($band->fixed_amount) || (float) $band->fixed_amount < 0) {
-            return ['reason' => 'invalid_rate_amount'];
-        }
-        $base = (float) $band->fixed_amount;
         if ($row->pricing_mode === 'linear_band') {
             if (! is_numeric($band->per_weight_amount) || (float) $band->per_weight_amount < 0) {
                 return ['reason' => 'invalid_rate_amount'];
@@ -366,16 +517,43 @@ final class VersionedRateQuoteService
                 $seasonal = (float) $rule['seasonal_fee'];
             }
         }
+        $nonstandard = 0.0;
+        if (! $weightOnly && ! $oversized && isset($rule['nonstandard_length_fees'])) {
+            if (! is_array($rule['nonstandard_length_fees'])) {
+                return ['reason' => 'rule_unsupported'];
+            }
+            foreach ($rule['nonstandard_length_fees'] as $fee) {
+                if (! is_array($fee) || ! $this->positive($fee['min_exclusive_in'] ?? null)
+                    || ! $this->positive($fee['max_inclusive_in'] ?? null) || ! is_numeric($fee['amount'] ?? null) || (float) $fee['amount'] < 0) {
+                    return ['reason' => 'rule_unsupported'];
+                }
+                if ($inchDims[0] > (float) $fee['min_exclusive_in'] && $inchDims[0] <= (float) $fee['max_inclusive_in']) {
+                    $nonstandard += (float) $fee['amount'];
+                    break;
+                }
+            }
+        }
+        if (! $weightOnly && ! $oversized && isset($rule['nonstandard_volume_threshold_in3'], $rule['nonstandard_volume_fee'])) {
+            if (! $this->positive($rule['nonstandard_volume_threshold_in3']) || ! is_numeric($rule['nonstandard_volume_fee']) || (float) $rule['nonstandard_volume_fee'] < 0) {
+                return ['reason' => 'rule_unsupported'];
+            }
+            $feeDimensions = array_map(static fn (float $cm): float => round($cm / 2.54), $dims);
+            $feeVolume = array_product($feeDimensions);
+            if ($feeVolume > (float) $rule['nonstandard_volume_threshold_in3']) {
+                $nonstandard += (float) $rule['nonstandard_volume_fee'];
+            }
+        }
         $fuel = $rule['fuel_percent'] ?? 0;
         if (! is_numeric($fuel) || (float) $fuel < 0 || (float) $fuel > 100) {
             return ['reason' => 'rule_unsupported'];
         }
-        $amount = round(($base + $extra + $seasonal) * (1 + (float) $fuel / 100), 6);
+        $amount = round(($base + $extra + $seasonal + $nonstandard) * (1 + (float) $fuel / 100), 6);
 
         return ['amount' => $amount, 'base_amount' => round($base, 6), 'extra_item_amount' => round($extra, 6),
-            'seasonal_amount' => $seasonal, 'fuel_amount' => round($amount - $base - $extra - $seasonal, 6),
+            'seasonal_amount' => $seasonal, 'nonstandard_amount' => round($nonstandard, 6), 'oversized_price_applied' => $oversized,
+            'fuel_amount' => round($amount - $base - $extra - $seasonal - $nonstandard, 6),
             'actual_weight' => round($actual, 9), 'dimensional_weight' => $dim === null ? null : round($dim, 9),
             'pre_rounding_weight' => round($raw, 9), 'billable_weight' => $billed, 'weight_unit' => $unit,
-            'band_id' => $band->id, 'source_cells' => $band->source_cells, 'rule' => $rule];
+            'band_id' => $band?->id, 'source_cells' => $band?->source_cells ?? ($oversized ? $row->source_cells : null), 'rule' => $rule];
     }
 }

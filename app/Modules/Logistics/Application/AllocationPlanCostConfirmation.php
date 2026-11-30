@@ -118,7 +118,8 @@ final class AllocationPlanCostConfirmation
                 'dhl paket domestic','paket_domestic','domestic' => 'domestic','dhl paket international','paket_international','international' => 'international',default => null
             },
             'USPS' => match ($service) {
-                'usps ground advantage','ground_advantage','ground advantage' => 'ground_advantage',default => null
+                'usps ground advantage','ground_advantage','ground advantage' => 'ground_advantage',
+                'usps priority mail','priority_mail','priority mail','usps priority','priority' => 'priority',default => null
             },
             'GOFO' => match ($service) {
                 'gofo express','express' => 'express',default => null
