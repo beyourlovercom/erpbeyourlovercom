@@ -643,7 +643,7 @@ const revokeAllocationBusy = ref(false)
 async function revokeAllocation() {
   const token = props.allocationUi?.reallocation_token
   if (!token || revokeAllocationBusy.value) return
-  if (!window.confirm('确认撤销分仓？将清空当前分仓方案；如有子单，将永久归档。订单恢复待分仓。请确认旧发货表、仓库或物流商均未处理；ERP 不会取消外部发货。')) return
+  if (!window.confirm('确认撤销分仓？将清空当前分仓方案；如有子单，将永久归档。订单恢复待分仓。ERP 不会取消外部发货；重新发货前请人工核对旧发货表和仓库实际处理结果，避免重复发货。')) return
   revokeAllocationBusy.value = true
   try {
     const { data } = await axios.post('/logistics/orders/'+props.order.id+'/fulfillment-allocation/reset', {confirmed:true,token}, {headers:{Accept:'application/json'}})

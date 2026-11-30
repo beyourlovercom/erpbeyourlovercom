@@ -19,6 +19,8 @@ final class AllocationDispatchFence
         abort_unless(DB::transactionLevel() > 0, 500, '发货声明必须处于事务内。');
         $order = Order::query()->whereKey($id)->lockForUpdate()->firstOrFail();
         abort_if($order->isOperationallyArchived() || $order->archived_at !== null
+            || ParentFulfillmentReallocationService::requiresFreshIdentity($order)
+            || $order->originalFulfillmentChildren()->exists()
             || $order->workflow_status === 'pending_allocation' || $order->allocation_frozen
             || (! $historicalDraft && $order->order_status?->value !== 'pending_shipment')
             || self::revision($order) !== $revision, 409, '分仓已变化，请刷新后重新发货。');

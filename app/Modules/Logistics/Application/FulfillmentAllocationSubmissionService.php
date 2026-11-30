@@ -346,6 +346,9 @@ final class FulfillmentAllocationSubmissionService
     {
         $ids = [$order->id, ...Order::withTrashed()->where('fulfillment_parent_id', $order->id)
             ->where('fulfillment_role', 'original')->pluck('id')->all()];
+        if (ParentFulfillmentReallocationService::requiresFreshIdentity($order)) {
+            $ids = array_values(array_filter($ids, fn ($id) => (int) $id !== (int) $order->id));
+        }
         abort_if(ProcurementOrder::query()
             ->whereIn('source_order_id', $ids)->where('origin', 'external')
             ->whereNotIn('status', ['pending', 'cancelled'])->exists(),
@@ -403,7 +406,7 @@ final class FulfillmentAllocationSubmissionService
             ->whereNotIn('source_order_id', $activeExternalIds)
             ->where('status', 'pending')
             ->update(['status' => 'cancelled', 'status_updated_at' => now()]);
-        $plan['execution_status'] = count($resultOrders) > 1 ? 'derived_orders_materialized' : 'single_order_assigned';
+        $plan['execution_status'] = ($resultOrders[0]['derived'] ?? false) ? 'derived_orders_materialized' : 'single_order_assigned';
         $allocation->forceFill(['plan_snapshot' => $plan])->save();
 
         // A previously rejected overseas review must not block the next Dede
