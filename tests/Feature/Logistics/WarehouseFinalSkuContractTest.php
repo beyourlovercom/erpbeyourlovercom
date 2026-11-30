@@ -286,6 +286,19 @@ final class WarehouseFinalSkuContractTest extends TestCase
         app(WarehouseFinalSkuResolver::class)->forShipment($order->shipment, $order->items->firstOrFail());
     }
 
+    public function test_factory_inactive_product_blocker_names_sku_warehouse_and_action(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $product = $this->product('SF036C');
+        $product->forceFill(['is_active' => false])->save();
+        $factory = $this->warehouse('FACTORY');
+        $order = $this->order($product, $factory);
+        self::assertSame(['产品 SF036C（中国工厂）：ERP 产品已停用，请在产品管理中核实并启用后重试。'],
+            app(WarehouseFinalSkuResolver::class)->blockers($order));
+        $product->forceFill(['is_active' => true])->save();
+        self::assertSame([], app(WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
+    }
+
     public function test_strict_factory_never_accepts_gift_placeholder_or_inactive_product(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);

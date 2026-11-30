@@ -9,6 +9,7 @@ type IslandState = 'IDLE' | 'COMPACT' | 'EXPANDED'
 const presentation = ref<IslandState>('IDLE')
 let retractTimer: ReturnType<typeof setTimeout> | undefined
 
+const persistent = computed(() => ['ERROR', 'BLOCKED'].includes(props.feedback.state))
 const copyable = computed(() => isCopyableFeedback(props.feedback))
 const feedbackKey = computed(() => [
     props.feedback.state,
@@ -42,6 +43,7 @@ watch(feedbackKey, () => {
         return
     }
     presentation.value = 'EXPANDED'
+    if (persistent.value) return
     retractTimer = setTimeout(() => {
         presentation.value = 'COMPACT'
         retractTimer = undefined
@@ -76,7 +78,8 @@ onBeforeUnmount(clearRetractTimer)
         <span v-if="feedback.next" class="feedback-next">下一步：{{ feedback.next }}</span>
       </span>
     </button>
-    <button v-else type="button" class="feedback-compact" aria-label="展开全局提醒" @click="expand">
+    <button v-if="presentation === 'EXPANDED' && persistent" class="feedback-dismiss" type="button" aria-label="收起错误详情" @click="presentation = 'COMPACT'">×</button>
+    <button v-if="presentation !== 'EXPANDED'" type="button" class="feedback-compact" aria-label="展开全局提醒" @click="expand">
       <span class="feedback-icon" aria-hidden="true">{{ feedback.state === 'IDLE' ? '•' : feedback.state === 'ERROR' ? '!' : feedback.state === 'SUCCESS' ? '✓' : '•' }}</span>
       <span>{{ feedback.state === 'IDLE' ? '全局提醒' : feedback.title || '全局提醒' }}</span>
     </button>
@@ -161,6 +164,8 @@ onBeforeUnmount(clearRetractTimer)
 .feedback-expanded.success .feedback-icon { background: #3e9b6b; }
 .feedback-expanded.error .feedback-icon { background: #c45d42; }
 .feedback-expanded.blocked .feedback-icon { background: #b78a31; }
+.feedback-expanded.error, .feedback-expanded.blocked { padding-right: 36px; max-height: 55vh; overflow-y: auto; }
+.global-feedback-island-shell .feedback-dismiss { position: absolute; right: 7px; top: 5px; cursor: pointer; padding: 2px 6px; font-size: 18px; }
 .feedback-copy {
   min-width: 0;
   flex: 1 1 auto;
@@ -171,7 +176,8 @@ onBeforeUnmount(clearRetractTimer)
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .feedback-copy strong {
   font-size: 13px;

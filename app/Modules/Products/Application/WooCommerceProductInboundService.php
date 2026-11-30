@@ -137,7 +137,7 @@ final class WooCommerceProductInboundService
 
         return DB::transaction(function () use ($product, $remote, $sku, $connection, $id): array {
             $created = $product === null;
-            $resolved = $product ?? $this->products->create(['source_type' => 'woocommerce', 'product_type' => (string) ($remote['type'] ?? 'simple'), 'sku' => $sku, 'name' => $this->text($remote['name'] ?? ''), 'is_active' => ($remote['status'] ?? '') === 'publish', 'has_liquid' => ProductLiquidSkuPolicy::defaultsToLiquid($sku)]);
+            $resolved = $product ?? $this->products->create(['source_type' => 'woocommerce', 'product_type' => (string) ($remote['type'] ?? 'simple'), 'sku' => $sku, 'name' => $this->text($remote['name'] ?? ''), 'is_active' => in_array($remote['status'] ?? '', ['publish', 'private'], true), 'has_liquid' => ProductLiquidSkuPolicy::defaultsToLiquid($sku)]);
             $this->externalRefs->upsert((int) $resolved->id, 'woocommerce', $connection, $id, 'product');
 
             return ['product' => $resolved, 'created' => $created];
@@ -165,7 +165,8 @@ final class WooCommerceProductInboundService
         $id = (string) ((int) $remote['id']);
         $previousHash = $this->store->snapshotHash('woocommerce', $connection, $id);
         $changed = $previousHash === null || $previousHash !== $hash;
-        $attributes = ['source_type' => 'woocommerce', 'product_type' => (string) ($remote['type'] ?? 'simple'), 'name' => $this->text($remote['name'] ?? ''), 'sale_price' => $this->decimal($remote['sale_price'] ?? null), 'regular_price' => $this->decimal($remote['regular_price'] ?? null), 'is_active' => ($remote['status'] ?? '') === 'publish'];
+        $attributes = ['source_type' => 'woocommerce', 'product_type' => (string) ($remote['type'] ?? 'simple'), 'name' => $this->text($remote['name'] ?? ''), 'sale_price' => $this->decimal($remote['sale_price'] ?? null), 'regular_price' => $this->decimal($remote['regular_price'] ?? null)];
+        // Storefront visibility is provider metadata, not ERP lifecycle authority.
         $brand = $this->wooBrand($remote);
         // A deliberate ERP override is canonical until the operator clears it.
         if ($brand !== null) {
