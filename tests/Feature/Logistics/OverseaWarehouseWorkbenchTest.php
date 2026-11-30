@@ -1326,6 +1326,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouses = $this->warehouses();
         $order = $this->orderAt($warehouses['US-LA'], '007erp-0920-c40761');
+        $order->address()->update(['province_state' => 'Colorado', 'city' => 'Boulder', 'postal_code' => '80302']);
         $second = Product::query()->create(['sku' => 'SECOND-SKU', 'name' => 'Second Product', 'product_type' => 'simple', 'is_active' => true]);
         WarehouseInventory::query()->create(['warehouse_id' => $warehouses['US-LA']->id, 'product_id' => $second->id, 'quantity_on_hand' => 100, 'quantity_reserved' => 0]);
         $order->items()->create([
@@ -1346,6 +1347,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertSame('C40761-007', $rows[1][0]);
         $this->assertSame('REVIEW-SKU', $rows[1][1]);
         $this->assertSame('Review Company', $rows[1][6]);
+        $this->assertSame('CO', $rows[1][9]);
         $this->assertSame('+1 555 0100', $rows[1][13]);
         $this->assertSame('review.recipient@example.test', $rows[1][14]);
         $this->assertSame('Selected by Warehouse', $rows[1][15]);
@@ -1417,6 +1419,9 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
 
         foreach ($cases as [$code, $erp, $country, $url, $expected]) {
             $order = $this->orderAt($warehouses[$code], $erp, $country);
+            if ($country === 'US') {
+                $order->address()->update(['province_state' => 'Colorado', 'city' => 'Boulder', 'postal_code' => '80302']);
+            }
             $this->markAsPaidWooOrder($order, 'WC-'.$code);
             $this->actingAs($user)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
             $response = $this->actingAs($user)->get($url)->assertOk();
@@ -1436,6 +1441,9 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             $this->assertSame('+1 555 0100', $rows[1][11]);
             $this->assertSame('review.recipient@example.test', $rows[1][12]);
             $this->assertSame('Review Company', $rows[1][14]);
+            if ($country === 'US') {
+                $this->assertSame('CO', $rows[1][16]);
+            }
             $this->assertSame('REVIEW-SKU', $rows[1][24]);
             $this->assertSame('2', $rows[1][25]);
             $rawXml = $this->xlsxXml($response->getContent());

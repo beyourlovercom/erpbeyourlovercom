@@ -101,6 +101,7 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
             'oms_warehouse_code' => 'US01', 'app_key_encrypted' => 'NY_TEST_KEY', 'app_secret_encrypted' => 'NY_TEST_SECRET']);
         WarehouseInventory::query()->create(['warehouse_id' => $ny->id, 'product_id' => $item->product_id,
             'quantity_on_hand' => 10, 'quantity_reserved' => 0]);
+        $o->address()->update(['province_state' => 'Colorado', 'city' => 'Boulder', 'postal_code' => '80302']);
         Http::fake();
         $preview = app(\App\Modules\Logistics\Application\Xlwms\SingleOrderPreview::class);
         self::assertContains('final_sku_not_verified', $preview->forOrder($o->fresh(), false, false, 'US-NY')['blockers']);
@@ -109,6 +110,8 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $p = $preview->forOrder($o->fresh(), false, false, 'US-NY');
         self::assertSame([], $p['blockers']);
         self::assertSame('US01', $p['payload']['whCode']);
+        self::assertSame('CO', $p['payload']['provinceCode']);
+        self::assertSame('Colorado', $p['payload']['provinceName']);
         self::assertSame('USPS-NJ', $p['payload']['logisticsChannel']);
         self::assertSame('NY-PHYSICAL', $p['payload']['productList'][0]['sku']);
         $o->shipment()->update(['carrier' => 'UPS', 'service' => 'UPS-NJ']);

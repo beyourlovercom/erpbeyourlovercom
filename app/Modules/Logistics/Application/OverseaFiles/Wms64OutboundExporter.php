@@ -172,7 +172,7 @@ final class Wms64OutboundExporter
             abort_if($value === '', 422, "订单 {$order} 缺少州/省，不能导出仓库文件。");
         }
 
-        return $value;
+        return \App\Support\Countries\UsStateStandard::forAddress($country, $value) ?? $value;
     }
 
     private function optional(mixed $value): ?string

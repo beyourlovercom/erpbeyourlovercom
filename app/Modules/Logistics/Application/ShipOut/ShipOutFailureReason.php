@@ -36,7 +36,7 @@ final class ShipOutFailureReason
             'PROVIDER_STOCK_INSUFFICIENT' => '仓库反馈库存不足；请核对实际可用库存',
             'PROVIDER_SHIPPING_ERROR' => '仓库运输服务异常；请核对渠道及面单',
             'PROVIDER_CANCELLED_OTHER' => '仓库取消订单但未返回可识别原因；请在 OMS 核对详细取消说明',
-            'SHIPOUT_R10_US_ADDRESS_INVALID' => '美国地址州代码无效；州须为两位代码（如 CO），请核对州、城市及邮编是否填反',
+            'SHIPOUT_R10_US_ADDRESS_INVALID' => '美国地址州代码无效；请输入有效州名或两位代码（如 Colorado / CO），请核对州、城市及邮编是否填反',
             'SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE' => '仓库没有精确匹配的可用 SKU；请核对 SKU 和库存',
             'SHIPOUT_R10_INSUFFICIENT_AVAILABLE_STOCK' => '仓库可用库存不足；请核对库存',
             'SHIPOUT_R10_PRIOR_ATTEMPT_BLOCKED', 'SHIPOUT_R10_PROVIDER_ORDER_EXISTS' => '已有仓库提交记录；请核对 OMS，取消未出库的订单可重新分仓后提交新履约',

@@ -11,6 +11,7 @@ use App\Modules\Products\Application\OutboundOrderSkuResolver;
 use App\Modules\Products\Application\SkuMatchKey;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use App\Modules\Products\Infrastructure\Models\ProductSkuAlias;
+use App\Support\Countries\UsStateStandard;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -131,7 +132,7 @@ final class ShipOutProductionCanaryPreflight
         }
 
         // Validate known local address errors before any external network request.
-        if (! preg_match('/^[A-Z]{2}$/D', (string) ($payload[0]['toAddress']['stateCode'] ?? ''))
+        if (UsStateStandard::resolve($payload[0]['toAddress']['stateCode'] ?? null) === null
             || ($payload[0]['toAddress']['countryCode'] ?? null) !== 'US') {
             throw new RuntimeException('SHIPOUT_R10_US_ADDRESS_INVALID');
         }

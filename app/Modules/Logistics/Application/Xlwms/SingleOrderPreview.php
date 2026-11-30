@@ -44,8 +44,11 @@ final class SingleOrderPreview
         $country = (\App\Support\Countries\CountryStandard::resolve($address?->country) ?? '');
         $add(strlen($country) !== 2, 'country_iso2_missing');
         $state = strtoupper(trim((string) ($address?->province_state ?? '')));
+        if ($country === 'US') {
+            $state = \App\Support\Countries\UsStateStandard::resolve($address?->province_state) ?? $state;
+        }
         $add(! $state && $warehouseCode !== 'DE', 'province_missing');
-        $add(in_array($country, ['US', 'CA', 'AU'], true) && ! preg_match('/^[A-Z]{2,3}$/', $state), 'province_code_not_confirmed');
+        $add(($country === 'US' && \App\Support\Countries\UsStateStandard::resolve($state) === null) || (in_array($country, ['CA', 'AU'], true) && ! preg_match('/^[A-Z]{2,3}$/', $state)), 'province_code_not_confirmed');
 
         // Owner 2026-10-29: US-SM needs NO shipping service / NO label.
         // Always create a DRAFT; a draft is not a warehouse-received outbound.
