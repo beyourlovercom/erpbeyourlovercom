@@ -74,6 +74,29 @@ final class WooCommerceAutomaticOrderSyncTest extends TestCase
             && str_contains($request->url(), 'modified_after=2026-08-27T01%3A00%3A00%2B00%3A00'));
     }
 
+    public function test_automatic_sync_expands_composite_using_same_canonical_import(): void
+    {
+        foreach (['M1', 'N1'] as $sku) {
+            Product::create(['sku' => $sku, 'name' => $sku, 'product_type' => 'simple']);
+        }
+        Http::fake(function (Request $request) {
+            if (str_ends_with($request->url(), '/orders/790')) {
+                return Http::response($this->wooOrder(790, '01:05:00', 0), 200);
+            }
+            $payload = $this->wooOrder(791, '01:10:00', 0);
+            $payload['line_items'][0]['id'] = 10791;
+            $payload['line_items'][0]['sku'] = 'M1&N1';
+            $payload['line_items'][0]['quantity'] = 2;
+            return Http::response([$payload], 200, ['X-WP-TotalPages' => '1']);
+        });
+        app(WooCommerceInboundService::class)->importOne(790, null);
+        $this->artisan('orders:sync-woocommerce --json')->assertSuccessful();
+        $items = Order::latest('id')->firstOrFail()->items()->orderBy('woocommerce_component_index')->get();
+        $this->assertSame(['M1', 'N1'], $items->pluck('sku')->all());
+        $this->assertSame([2, 2], $items->pluck('quantity')->all());
+        $this->assertSame([10791, 10791], $items->pluck('woocommerce_line_item_id')->all());
+    }
+
     public function test_automatic_sync_excludes_marked_dev_sandbox_order_and_advances_checkpoint(): void
     {
         Product::create([

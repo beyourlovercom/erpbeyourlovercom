@@ -253,21 +253,7 @@ final class WooCommerceTrackingOutboundService
             throw new DomainException('发货记录缺少物流商、Tracking 或发货时间。');
         }
 
-        $lineItems = $order->items->map(function ($item): array {
-            $providerId = (int) ($item->woocommerce_line_item_id ?? 0);
-            $quantity = (int) $item->quantity;
-            if ($providerId <= 0 || $quantity <= 0) {
-                throw new DomainException('履约包裹缺少可靠的 Woo line-item identity，禁止按 SKU 猜测写回。');
-            }
-
-            return ['id' => $providerId, 'quantity' => $quantity];
-        })->values()->all();
-        if ($lineItems === []) {
-            throw new DomainException('履约包裹没有可绑定的 Woo line items。');
-        }
-        if (count(array_unique(array_column($lineItems, 'id'))) !== count($lineItems)) {
-            throw new DomainException('履约包裹包含重复的 Woo line-item identity。');
-        }
+        $lineItems = WooCompositeTrackingBindings::forPackage($order, $root);
 
         $descriptor = $this->gateway->descriptor();
         if (! ($descriptor['configured'] ?? false)) {
