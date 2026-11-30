@@ -35,6 +35,15 @@ final class ParentFulfillmentReallocationService
         ], JSON_THROW_ON_ERROR));
     }
 
+    /** UI eligibility only; reset always rechecks the entire family under locks. */
+    public static function hasAllocation(Order $order, ?FulfillmentAllocation $allocation, bool $hasOriginalChildren): bool
+    {
+        return $order->fulfillment_parent_id === null && ! $order->isOperationallyArchived()
+            && $order->archived_at === null && ! $order->trashed()
+            && $order->order_status?->value === 'pending_shipment'
+            && ($hasOriginalChildren || $allocation?->status === 'submitted' || $order->shipment?->warehouse_id !== null);
+    }
+
     /** @return array{archived_count:int,workflow_revision:int} */
     public function reset(Order $order, string $token, Authenticatable $actor): array
     {
@@ -48,7 +57,7 @@ final class ParentFulfillmentReallocationService
             $allocation = $root->fulfillmentAllocation()->lockForUpdate()->first();
             abort_unless(hash_equals(self::token($root, $allocation), $token), 409, '分仓方案已变化，请刷新后重新确认。');
             $children = $root->activeFulfillmentChildren()->orderBy('id')->lockForUpdate()->get();
-            abort_if($children->isEmpty() && ($allocation?->status !== 'submitted' && ! $root->shipment()->whereNotNull('warehouse_id')->exists()), 409, '没有需要撤销的当前分仓。');
+            abort_unless(self::hasAllocation($root, $allocation, $children->isNotEmpty()), 409, '没有需要撤销的当前分仓。');
             abort_if($children->contains(fn (Order $child) => ! in_array($child->fulfillment_role, [null, 'original'], true)), 409,
                 '存在补发履约，请先人工核对，不能整单重新分仓。');
             $family = collect([$root])->concat($children);
@@ -118,6 +127,7 @@ final class ParentFulfillmentReallocationService
                     'warehouse_id' => null, 'warehouse_selection_source' => null,
                     'carrier' => null, 'service' => null, 'carrier_service_id' => null,
                     'carrier_selection_source' => null, 'handled_by' => null, 'shipment_status' => 'pending',
+                    'tracking_number' => null, 'shipped_at' => null, 'logistics_note' => null,
                 ])->save();
             }
             foreach ($root->items()->lockForUpdate()->get() as $item) {

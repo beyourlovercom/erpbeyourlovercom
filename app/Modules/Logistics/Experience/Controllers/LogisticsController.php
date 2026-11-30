@@ -98,13 +98,15 @@ final class LogisticsController
         $base = $this->statusSummary->pendingAllocationQuery();
         $ordinaryTotal = (clone $base)->count();
         $ordinaryProcessedTotal = $this->rejectionReadModel->onlyProcessed(clone $base)->count();
-        // Split parents are never executable allocation rows. Preserve the existing
-        // guarded family-reset entry as a read-only history record, not as pending.
+        // All assigned root orders (single or split) are history rows, not new
+        // pending allocation work. Exclude the ordinary base to keep counts disjoint.
         $parentHistory = Order::query()->eligibleForOperations()
             ->whereNull('fulfillment_parent_id')
             ->where('order_status', 'pending_shipment')
-            ->whereHas('originalFulfillmentChildren')
-            ->whereHas('fulfillmentAllocation', fn ($q) => $q->where('status', 'submitted'))
+            ->where(fn ($q) => $q->whereHas('originalFulfillmentChildren')
+                ->orWhereHas('fulfillmentAllocation', fn ($a) => $a->where('status', 'submitted'))
+                ->orWhereHas('shipment', fn ($s) => $s->whereNotNull('warehouse_id')))
+            ->whereNotIn('orders.id', (clone $base)->select('orders.id'))
             ->whereDoesntHave('externalReferences', fn ($q) => $q->where('provider', 'historical_logistics'));
         $parentHistoryTotal = (clone $parentHistory)->count();
         $allTotal = $ordinaryTotal + $parentHistoryTotal;
@@ -1157,8 +1159,10 @@ final class LogisticsController
             'workflow_revision' => (int) $order->workflow_revision,
             'read_only_parent' => $readOnlyParent,
             'reallocation_generation' => $order->fulfillment_parent_id === null ? $this->reallocationGenerationForPreview($order) : null,
-            'reallocation_token' => $order->fulfillment_parent_id === null && $order->originalFulfillmentChildren->isNotEmpty()
+            'reallocation_token' => $this->allocationAccess->allows(auth()->user())
+                && ParentFulfillmentReallocationService::hasAllocation($order, $allocation, $readOnlyParent)
                 ? ParentFulfillmentReallocationService::token($order, $allocation) : null,
+            'assigned_history' => $order->shipment?->warehouse_id !== null && $order->workflow_status !== 'pending_allocation',
             'can_edit_workflow_status' => ! $readOnlyParent && app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['can_edit'],
             'workflow_status_options' => app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['options'],
             'external_order_number' => $order->external_order_number,

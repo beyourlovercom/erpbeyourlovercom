@@ -643,14 +643,14 @@ const revokeAllocationBusy = ref(false)
 async function revokeAllocation() {
   const token = props.allocationUi?.reallocation_token
   if (!token || revokeAllocationBusy.value) return
-  if (!window.confirm('确认撤销分仓？旧履约子单将永久归档，不再参与母订单发货。母订单恢复待分仓。请确认旧发货表、仓库或物流商均未处理，或已实际取消；ERP 归档不会取消外部发货。')) return
+  if (!window.confirm('确认撤销分仓？将清空当前分仓方案；如有子单，将永久归档。订单恢复待分仓。请确认旧发货表、仓库或物流商均未处理；ERP 不会取消外部发货。')) return
   revokeAllocationBusy.value = true
   try {
     const { data } = await axios.post('/logistics/orders/'+props.order.id+'/fulfillment-allocation/reset', {confirmed:true,token}, {headers:{Accept:'application/json'}})
     if (data.status !== 'reset') throw new Error('撤销结果未确认')
     reallocationOpen.value = false
     allocationSelections.value = {}
-    publishGlobalFeedback({state:'SUCCESS',title:'已撤销分仓',message:'原履约已归档，母订单恢复待分仓。'})
+    publishGlobalFeedback({state:'SUCCESS',title:'已撤销分仓',message:'原分仓已清空，订单恢复待分仓。'})
     router.reload({onFinish:()=>{revokeAllocationBusy.value=false}})
   } catch (error) {
     publishGlobalFeedback({state:'ERROR',title:'撤销未确认',message:axios.isAxiosError(error)?error.response?.data?.message ?? '请刷新后核对，禁止重复提交。':'请刷新后核对，禁止重复提交。'})

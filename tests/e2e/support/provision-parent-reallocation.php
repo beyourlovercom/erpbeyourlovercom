@@ -42,6 +42,13 @@ if (in_array('--verify', $argv, true)) {
         || Order::query()->eligibleForOperations()->whereIn('id', $old->pluck('id'))->exists()) {
         throw new RuntimeException('Database readback mismatch');
     }
+    $single = Order::query()->where('erp_order_id', 'C9900002-007')->firstOrFail();
+    if ($single->fulfillmentChildren()->exists() || $single->fulfillmentAllocation?->status !== 'submitted'
+        || $single->shipment?->warehouse?->code !== 'US-NY'
+        || ! $single->workflowStatusHistory()->where('to_status', 'pending_allocation')->exists()) {
+        throw new RuntimeException('Single warehouse reset readback mismatch');
+    }
+    echo "R5_SINGLE_DB_READBACK_PASS: original identity retained and reassigned to US-NY\n";
     echo "R5_DB_READBACK_PASS: old A/B archived; active A-2/B-2; actor verified\n";
     exit;
 }
@@ -68,4 +75,18 @@ app(FulfillmentAllocationSubmissionService::class)->submitManual($order, $assign
 $order->refresh();
 app(\App\Modules\Orders\Application\OrderWorkflowStatusService::class)->set($order,'pending_allocation',$order->workflow_revision,$actor);
 $order->forceFill(['domestic_reject_reason'=>'模拟：原分仓方案失败','domestic_rejected_by'=>$actor->id,'domestic_rejected_at'=>now()])->save();
-echo "R5_FIXTURE_PASS: synthetic split A/B only\n";
+if (getenv('BYL_E2E_PARENT_REALLOCATION') !== '1') {
+    echo "R5_FIXTURE_PASS: synthetic split A/B only\n";
+    return;
+}
+$single = Order::query()->create([
+    'internal_order_number'=>'E2E-REALLOCATION-SINGLE', 'erp_order_id'=>'C9900002-007',
+    'external_order_number'=>'E2E-REALLOCATION-SINGLE','source_type'=>'manual','order_kind'=>'customer',
+    'order_date'=>now()->toDateString(),'order_status'=>'pending_shipment','currency'=>'USD','owner_id'=>$actor->id,
+]);
+$single->address()->create($order->address->only(['recipient_name','country','province_state','city','address_line_1','postal_code','phone']));
+$product = Product::query()->where('sku','E2E-REALLOC-1')->firstOrFail();
+$item = $single->items()->create(['product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>$product->name,
+    'quantity'=>1,'unit_price'=>'10.00','line_revenue'=>'10.00']);
+app(FulfillmentAllocationSubmissionService::class)->submitManual($single, [['order_item_id'=>$item->id,'source_code'=>'FACTORY']], 'Synthetic single first allocation', $actor, true);
+echo "R5_FIXTURE_PASS: synthetic split A/B and single warehouse\n";

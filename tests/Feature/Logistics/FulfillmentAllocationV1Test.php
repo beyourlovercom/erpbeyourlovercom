@@ -868,6 +868,9 @@ final class FulfillmentAllocationV1Test extends TestCase
         $revision = $root->workflow_revision;
         $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('allocationUi.reallocation_token', $token)->where('allocationUi.status', 'submitted'));
+        $this->get('/logistics/wait-stock?allocation_view=processed')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('orders.data.0.id', $root->id)->where('orders.data.0.reallocation_token', $token)
+            ->where('orders.data.0.assigned_history', true)->where('processedTotal', 1)->where('pendingTotal', 0)->where('allTotal', 1));
         $this->actingAs($viewer)->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('allocationUi.reallocation_token', null));
         $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertForbidden();
@@ -881,6 +884,36 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->postJson($base.'/manual', ['assignments' => $assignments])->assertConflict();
         $this->postJson($base.'/manual', ['assignments' => $assignments, 'expected_workflow_revision' => $root->fresh()->workflow_revision])->assertOk();
         $this->assertSame('FACTORY', $root->fresh()->shipment->warehouse->code);
+        $this->assertSame(0, $root->fulfillmentChildren()->count());
+    }
+
+    public function test_legacy_single_warehouse_without_allocation_row_can_be_reset(): void
+    {
+        [, $root] = $this->scenario(1);
+        $actor = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
+        $root->shipment()->create(['warehouse_id' => $factory->id, 'shipment_status' => 'pending',
+            'carrier' => '4PX', 'service' => '普通', 'logistics_note' => 'old allocation']);
+        $root->refresh();
+        $token = ParentFulfillmentReallocationService::token($root, null);
+        $this->actingAs($actor)->get('/logistics/wait-stock?allocation_view=processed')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('orders.data.0.id', $root->id)->where('orders.data.0.reallocation_token', $token)
+            ->where('orders.data.0.assigned_history', true)->where('processedTotal', 1)->where('pendingTotal', 0));
+        $this->get('/customers/orders/'.$root->id)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('allocationUi.reallocation_token', $token));
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $root->shipment()->update(['tracking_number' => 'SYNTHETIC-TRACK']);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertConflict();
+        $this->assertSame($factory->id, $root->fresh()->shipment->warehouse_id);
+        $root->shipment()->update(['tracking_number' => null]);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk()->assertJsonPath('archived_count', 0);
+        $this->assertNull($root->fresh()->shipment->warehouse_id);
+        $this->assertNull($root->fresh()->shipment->carrier);
+        $this->assertNull($root->fresh()->shipment->logistics_note);
+        $this->assertSame('pending_allocation', $root->fresh()->workflow_status);
+        $this->get('/logistics/wait-stock')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('orders.data.0.id', $root->id)->where('orders.data.0.reallocation_token', null)
+            ->where('pendingTotal', 1)->where('processedTotal', 0)->where('allTotal', 1));
     }
 
     public function test_revoke_blocks_queued_provider_batch_before_any_archive(): void
