@@ -1988,7 +1988,7 @@ const compactPages = computed<(number|string)[]>(() => {
                         <small v-else>正式发货未授权；只能查询和预检，不会发送订单。</small>
                       </div>
                       <small v-if="row.shipout_production?.status==='oms_quarantined'" class="xlwms-error" role="alert">
-                        {{row.shipout_production?.label || shipoutBatchReason(row.warehouse_dispatch?.failure_code||null)}}。本单禁止自动重发；请核实原 OMS 后人工处理。
+                        {{row.shipout_production?.label || shipoutBatchReason(row.warehouse_dispatch?.failure_code||null)}}。下发异常已隔离，本单禁止自动重发；请 Dede 核实原 OMS 后人工处理。
                       </small>
                       <button v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.fulfillment_parent_id && shipoutProductionOperatorAllowed" type="button" class="xlwms-action primary" :disabled="shipoutProdBusy[row.order_id]" @click="prepareMorePlusRetry(row)">准备重新推单</button>
                       <small v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry" class="xlwms-note">{{row.fulfillment_parent_id?'拆分履约须核对同母单其他子单；请联系分仓人员，不能整单重复发货。':'先解决取消原因，再准备重推、重新分仓及审核；系统保留历史并生成新履约单号。'}}</small>
@@ -2008,7 +2008,7 @@ const compactPages = computed<(number|string)[]>(() => {
                         提交结果待人工核对，禁止再次下发；请查询正式 OMS。
                       </small>
                       <small v-if="shipoutProdStatus[row.order_id]?.reconciliation==='PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW'" class="xlwms-error" role="alert">
-                        OMS 已取消／中止 · {{shipoutProdStatus[row.order_id].provider_order_id||'仓库订单 ID 未返回'}}。{{shipoutBatchReason(shipoutProdStatus[row.order_id].provider_failure_code||'PROVIDER_CANCELLED_OTHER')}}。禁止自动重发；不能同步 Tracking 或标记已发货。
+                        OMS 已取消／中止 · {{shipoutProdStatus[row.order_id].provider_order_id||'仓库订单 ID 未返回'}}。{{shipoutBatchReason(shipoutProdStatus[row.order_id].provider_failure_code||'PROVIDER_CANCELLED_OTHER')}}。禁止重发原 OMS 单号；禁止自动重发，不能同步 Tracking 或标记已发货。
                       </small>
                       <small v-else-if="shipoutProdStatus[row.order_id]" class="xlwms-note">
                         OMS：{{shipoutProdStatus[row.order_id].reconciliation==='NO_ERP_ATTEMPT_AND_NO_OMS_ORDER'?'ERP 未提交，OMS 无此单':shipoutProdStatus[row.order_id].reconciliation==='OMS_ORDER_WITHOUT_ERP_LEDGER_MANUAL_REVIEW'?'OMS 有单但 ERP 无记录，人工核对':shipoutProdStatus[row.order_id].reconciliation==='ORDER_VISIBLE_MANUAL_REVIEW_ONLY'?(shipoutProdStatus[row.order_id].oms_persisted_state==='provider_shipped'?'ShipOut 已发货 · ERP 待 Tracking 回写':shipoutProdStatus[row.order_id].oms_persisted_state==='warehouse_awaiting'?'仓库待处理':shipoutProdStatus[row.order_id].oms_persisted_state==='confirmed'?'仓库处理中（已核实）':'仓库订单可见 · 核实中'):'待仓库确认'}} · {{shipoutProdStatus[row.order_id].provider_order_id||'暂无仓库订单 ID'}} · {{shipoutProdStatus[row.order_id].oms_persisted_state==='provider_shipped'?'ERP 仍未完成 Tracking 同步':'ERP 未标记发货'}}

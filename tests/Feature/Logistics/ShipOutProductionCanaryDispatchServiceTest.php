@@ -5,6 +5,7 @@ namespace Tests\Feature\Logistics;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryPreflight;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryReconcileService;
@@ -1230,7 +1231,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123'])
             ->assertOk()->assertJsonPath('status', 'retry_prepared');
         $this->assertSame('pending_allocation', $order->fresh()->workflow_status);
-        $this->assertTrue(\App\Modules\Logistics\Application\ParentFulfillmentReallocationService::requiresFreshIdentity($order->fresh()));
+        $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($order->fresh()));
         $this->assertDatabaseHas('shipout_dispatch_attempts', ['order_id' => $order->id, 'provider_order_id' => 'ORDER-123', 'status' => 'acknowledged']);
         Http::assertSentCount(2);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');

@@ -2,12 +2,17 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
+use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
+use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
@@ -97,8 +102,8 @@ final class ShipOutProductionV1Controller
 
     /** Local-only retry preparation; no provider create, no reused OMS reference. */
     public function prepareCancelledRetry(Order $order, Request $request,
-        \App\Modules\Logistics\Application\ParentFulfillmentReallocationService $reallocation,
-        \App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway $gateway,
+        ParentFulfillmentReallocationService $reallocation,
+        ShipOutProductionReadOnlyGateway $gateway,
         ShipOutProductionV1OperatorAccess $operatorAccess): JsonResponse
     {
         $this->guardWarehouse($order);
@@ -114,9 +119,9 @@ final class ShipOutProductionV1Controller
             && ! $order->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
                 ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
             409, 'ERP 已存在物流或出库证据，不能直接准备重推。');
-        $attempt = \Illuminate\Support\Facades\DB::table('shipout_dispatch_attempts')
+        $attempt = DB::table('shipout_dispatch_attempts')
             ->where('order_id', $order->id)->where('status', 'acknowledged')
-            ->where('provider_warehouse_id', \App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)->first();
+            ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)->first();
         abort_unless($attempt && (string) $attempt->provider_order_id === $data['provider_order_id'], 409, '原 OMS 单号不一致，请刷新核对。');
         $token = $reallocation::token($order, $order->fulfillmentAllocation);
         try {
@@ -125,6 +130,7 @@ final class ShipOutProductionV1Controller
         } catch (RuntimeException $error) {
             return $this->blocked($error->getMessage());
         }
+
         // The canonical service locks the root and rechecks its revision.
         // Old attempt remains immutable; next allocation must use a new child identity.
         return response()->json(['status' => 'retry_prepared', ...$reallocation->reset($order, $token, $request->user(), true)]);
@@ -345,7 +351,7 @@ final class ShipOutProductionV1Controller
 
         return response()->json([
             'error_code' => $code,
-            'message' => \App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason::message($code),
+            'message' => ShipOutFailureReason::message($code),
             'retry_same_order' => false,
             'erp_shipment_unchanged' => true,
             'woo_unchanged' => true,

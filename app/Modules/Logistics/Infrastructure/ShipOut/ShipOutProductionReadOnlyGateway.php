@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
+use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -104,7 +105,7 @@ final class ShipOutProductionReadOnlyGateway
             if (in_array($status, [6, 11], true)) {
                 // Never expose arbitrary provider cancelReason text; may contain
                 // customer data, account identifiers, or untrusted content.
-                $result['cancel_category'] = \App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason::classify($record['cancelReason'] ?? null);
+                $result['cancel_category'] = ShipOutFailureReason::classify($record['cancelReason'] ?? null);
             }
             $rows[] = $result;
         }
