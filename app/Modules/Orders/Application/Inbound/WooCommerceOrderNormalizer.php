@@ -296,12 +296,19 @@ final class WooCommerceOrderNormalizer
         }
 
         $result = [];
+        $seen = [];
         foreach ($lineItems as $line) {
             if (! is_array($line)) {
                 continue;
             }
             $quantity = max(1, (int) ($line['quantity'] ?? 1));
             $lineItemId = (int) ($line['id'] ?? 0);
+            if ($lineItemId > 0 && isset($seen[$lineItemId])) {
+                throw new InvalidArgumentException('WOO_DUPLICATE_LINE_ITEM_ID');
+            }
+            if ($lineItemId > 0) {
+                $seen[$lineItemId] = true;
+            }
             $variationId = (int) ($line['variation_id'] ?? 0);
             $productId = (int) ($line['product_id'] ?? 0);
             $remoteProductId = $variationId > 0 ? $variationId : $productId;
@@ -310,7 +317,7 @@ final class WooCommerceOrderNormalizer
             if ($price === '') {
                 $price = number_format(((float) ($line['total'] ?? 0)) / $quantity, 2, '.', '');
             }
-            $result[] = [
+            $item = [
                 'woocommerce_line_item_id' => $lineItemId > 0 ? $lineItemId : null,
                 'woocommerce_product_id' => $remoteProductId > 0 ? $remoteProductId : null,
                 'woocommerce_reference_type' => $referenceType,
@@ -319,6 +326,43 @@ final class WooCommerceOrderNormalizer
                 'quantity' => $quantity,
                 'unit_price' => number_format((float) $price, 2, '.', ''),
             ];
+            if (! str_contains($item['sku'], '&')) {
+                $result[] = $item;
+                continue;
+            }
+
+            $components = array_map('trim', explode('&', $item['sku']));
+            if ($lineItemId <= 0 || in_array('', $components, true)) {
+                throw new InvalidArgumentException('WOO_INVALID_COMPOSITE_SKU: '.$item['sku']);
+            }
+            // Distribute the original ERP unit price in integer cents; never
+            // multiply the sale price by the number of physical components.
+            $cents = $this->moneyCents($item['unit_price']);
+            $count = count($components);
+            // Woo line total is the financial source, including any cent
+            // remainder that cannot be represented by a two-decimal unit price.
+            $total = isset($line['total']) && trim((string) $line['total']) !== ''
+                ? $this->moneyCents($line['total']) : $cents * $quantity;
+            foreach ($components as $index => $sku) {
+                $share = intdiv($cents, $count);
+                $remainder = $cents % $count;
+                if ($index < abs($remainder)) {
+                    $share += $remainder <=> 0;
+                }
+                $revenue = intdiv($total, $count);
+                if ($index < abs($total % $count)) {
+                    $revenue += ($total % $count) <=> 0;
+                }
+                $result[] = [
+                    ...$item,
+                    'woocommerce_component_index' => $index + 1,
+                    'woocommerce_product_id' => null,
+                    'sku' => $sku,
+                    'product_summary' => '',
+                    'unit_price' => $this->formatCents($share),
+                    'line_revenue' => $this->formatCents($revenue),
+                ];
+            }
         }
 
         return $result;

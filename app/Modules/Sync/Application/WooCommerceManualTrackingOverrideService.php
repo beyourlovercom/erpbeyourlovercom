@@ -185,7 +185,9 @@ final class WooCommerceManualTrackingOverrideService
                 'id' => (int) $item->woocommerce_line_item_id,
                 'quantity' => (int) $item->quantity,
             ])->all();
-            if (count(array_unique(array_column($lineItems, 'id'))) !== count($lineItems)) {
+            if ($order->items->contains(fn ($item) => (int) $item->woocommerce_component_index > 0)) {
+                $lineItems = WooCompositeTrackingBindings::forPackage($order, $root);
+            } elseif (count(array_unique(array_column($lineItems, 'id'))) !== count($lineItems)) {
                 $lineItems = [];
             }
         }

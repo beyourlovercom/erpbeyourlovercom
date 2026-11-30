@@ -171,6 +171,7 @@ final class FulfillmentDerivedOrderService
                 'source_product_id' => $segmentItem['source_product_id'] ?? $source->fulfillmentSourceProductId(),
                 'source_product_summary' => $source->source_product_summary ?? $source->product_summary ?? '',
                 'woocommerce_line_item_id' => $source->woocommerce_line_item_id,
+                'woocommerce_component_index' => $source->woocommerce_component_index ?? 0,
                 'product_summary' => $resolvedSummary !== '' ? $resolvedSummary : $source->product_summary,
                 'sku' => $resolvedSku !== '' ? $resolvedSku : $source->sku,
                 'source_sku' => $source->source_sku ?: $source->sku,

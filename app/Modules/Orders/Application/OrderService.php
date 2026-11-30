@@ -163,7 +163,13 @@ final class OrderService
             if ($safeAddress !== []) {
                 $order->address()->updateOrCreate(['order_id' => $order->getKey()], $safeAddress);
             }
-            if ($created || (! $allocated && ! isset($protected['items']))) {
+            // Historical terminal orders must not be rewritten just because a
+            // newly deployed normalizer now expands a source bundle.
+            $compositeHistoryProtected = ! $created
+                && in_array($localStatus, [OrderStatus::Shipped->value, OrderStatus::Completed->value,
+                    OrderStatus::CompletedDelivered->value, OrderStatus::Cancelled->value], true)
+                && collect($data->items)->contains(fn ($item) => ! empty($item['woocommerce_component_index']));
+            if ($created || (! $allocated && ! isset($protected['items']) && ! $compositeHistoryProtected)) {
                 $this->reconcileInboundItems($order, $data);
             } elseif ($this->hasInboundItemDrift($order, $data)) {
                 $this->record($actor, 'order.inbound_items_conflict_preserved', $order,
@@ -278,22 +284,25 @@ final class OrderService
      */
     private function reconcileInboundItems(Model $order, NormalizedInboundOrder $data): void
     {
-        $existing = $order->items()->get()->keyBy('woocommerce_line_item_id');
+        $existing = $order->items()->get()->keyBy(fn ($item) => $this->inboundItemKey($item->woocommerce_line_item_id, $item->woocommerce_component_index));
         $keepIds = [];
         $seen = [];
         $wooReference = $data->provider.':'.$data->reference;
         foreach ($data->items as $item) {
             $lineId = isset($item['woocommerce_line_item_id']) ? (int) $item['woocommerce_line_item_id'] : null;
-            if ($lineId && isset($seen[$lineId])) {
+            $component = (int) ($item['woocommerce_component_index'] ?? 0);
+            $key = $this->inboundItemKey($lineId, $component);
+            if ($lineId && isset($seen[$key])) {
                 throw new \RuntimeException('WOO_DUPLICATE_LINE_ITEM_ID');
             }
             if ($lineId) {
-                $seen[$lineId] = true;
+                $seen[$key] = true;
             }
             $resolved = $this->resolveInboundProductFields($item, $wooReference, $data->connectionKey);
             $values = [
                 'product_id' => $resolved['product_id'],
                 'woocommerce_line_item_id' => $lineId,
+                'woocommerce_component_index' => $component,
                 'sku' => $resolved['sku'],
                 'source_sku' => $resolved['sku'],
                 'source_product_id' => $resolved['product_id'],
@@ -301,9 +310,9 @@ final class OrderService
                 'product_summary' => $resolved['product_summary'],
                 'quantity' => (int) $item['quantity'],
                 'unit_price' => (string) $item['unit_price'],
-                'line_revenue' => $this->lineRevenue((string) $item['unit_price'], (int) $item['quantity']),
+                'line_revenue' => $item['line_revenue'] ?? $this->lineRevenue((string) $item['unit_price'], (int) $item['quantity']),
             ];
-            $existingItem = $lineId ? $existing->get($lineId) : null;
+            $existingItem = $lineId ? $existing->get($key) : null;
             if ($existingItem) {
                 $existingItem->fill($values);
                 if ($existingItem->isDirty()) {
@@ -317,15 +326,20 @@ final class OrderService
         $order->items()->whereNotIn('id', $keepIds)->delete();
     }
 
+    private function inboundItemKey(mixed $lineId, mixed $component): string
+    {
+        return (int) $lineId.':'.(int) $component;
+    }
+
     private function hasInboundItemDrift(Model $order, NormalizedInboundOrder $data): bool
     {
-        $local = $order->items()->get()->keyBy('woocommerce_line_item_id');
+        $local = $order->items()->get()->keyBy(fn ($item) => $this->inboundItemKey($item->woocommerce_line_item_id, $item->woocommerce_component_index));
         if ($local->count() !== count($data->items)) {
             return true;
         }
         foreach ($data->items as $incoming) {
             $id = (int) ($incoming['woocommerce_line_item_id'] ?? 0);
-            $item = $id ? $local->get($id) : null;
+            $item = $id ? $local->get($this->inboundItemKey($id, $incoming['woocommerce_component_index'] ?? 0)) : null;
             if (! $item) {
                 return true;
             }
@@ -333,7 +347,8 @@ final class OrderService
             // physical warehouse SKU is intentionally allowed to differ.
             if (trim((string) ($item->source_sku ?: $item->sku)) !== trim((string) ($incoming['sku'] ?? ''))
                 || (int) $item->quantity !== (int) ($incoming['quantity'] ?? 0)
-                || abs((float) $item->unit_price - (float) ($incoming['unit_price'] ?? 0)) > 0.001) {
+                || abs((float) $item->unit_price - (float) ($incoming['unit_price'] ?? 0)) > 0.001
+                || (isset($incoming['line_revenue']) && abs((float) $item->line_revenue - (float) $incoming['line_revenue']) > 0.001)) {
                 return true;
             }
         }
@@ -780,7 +795,7 @@ final class OrderService
     private function resolveInboundProductFields(array $item, ?string $wooReference = null, ?string $connectionKey = null): array
     {
         $product = null;
-        $remoteId = $item['woocommerce_product_id'] ?? null;
+        $remoteId = ! empty($item['woocommerce_component_index']) ? null : ($item['woocommerce_product_id'] ?? null);
 
         if (! empty($remoteId)) {
             // Step 1: connection-scoped external reference lookup (M1.4 authority).

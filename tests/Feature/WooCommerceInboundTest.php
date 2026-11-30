@@ -516,6 +516,90 @@ final class WooCommerceInboundTest extends TestCase
         self::assertSame($source->id, $saved->source_product_id);
     }
 
+    public function test_composite_sku_resolves_each_component_and_reimport_preserves_ids_and_revenue(): void
+    {
+        $user = $this->userWith(['sync.operate']);
+        Product::create(['woocommerce_product_id' => 8800, 'sku' => 'M1 & N1', 'name' => 'Bundle', 'product_type' => 'simple']);
+        $ids = [];
+        foreach (['M1', 'N1', 'A1'] as $sku) {
+            $ids[] = Product::create(['sku' => $sku, 'name' => 'Product '.$sku, 'product_type' => 'simple'])->id;
+        }
+        $payload = $this->wooOrder(880, '880', 'processing', '10.01', 8800, ' M1 & N1&A1 ');
+        $payload['line_items'][0]['quantity'] = 2;
+        $payload['line_items'][0]['total'] = '20.01';
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/880' => Http::response($payload, 200)]);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 880])->assertSessionHasNoErrors();
+        $order = Order::firstOrFail();
+        $items = $order->items()->orderBy('woocommerce_component_index')->get();
+        $this->assertSame(['M1', 'N1', 'A1'], $items->pluck('sku')->all());
+        $this->assertSame($ids, $items->pluck('product_id')->all());
+        $this->assertSame(['Product M1', 'Product N1', 'Product A1'], $items->pluck('product_summary')->all());
+        $this->assertSame([2, 2, 2], $items->pluck('quantity')->all());
+        $this->assertSame([1, 2, 3], $items->pluck('woocommerce_component_index')->all());
+        $this->assertSame([100880, 100880, 100880], $items->pluck('woocommerce_line_item_id')->all());
+        $this->assertSame(2001, $items->sum(fn ($item) => (int) round((float) $item->line_revenue * 100)));
+        $this->assertSame('6.67', $items[0]->line_revenue);
+        $this->assertSame([['id' => 100880, 'quantity' => 2]], \App\Modules\Sync\Application\WooCompositeTrackingBindings::forPackage($order, $order));
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 880])->assertSessionHasNoErrors();
+        $this->assertSame($items->pluck('id')->all(), $order->items()->orderBy('woocommerce_component_index')->pluck('id')->all());
+        $this->assertSame(3, $order->items()->count());
+    }
+
+    public function test_composite_unknown_component_cannot_inherit_bundle_product_id(): void
+    {
+        $user = $this->userWith(['sync.operate']);
+        Product::create(['woocommerce_product_id' => 8801, 'sku' => 'M1 & MISSING', 'name' => 'Bundle', 'product_type' => 'simple']);
+        $known = Product::create(['sku' => 'M1', 'name' => 'M1', 'product_type' => 'simple']);
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/881' => Http::response(
+            $this->wooOrder(881, '881', 'processing', '10.00', 8801, 'M1 & MISSING'), 200
+        )]);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 881])->assertSessionHasNoErrors();
+        $items = Order::firstOrFail()->items()->orderBy('woocommerce_component_index')->get();
+        $this->assertSame($known->id, $items[0]->product_id);
+        $this->assertSame('MISSING', $items[1]->sku);
+        $this->assertNull($items[1]->product_id);
+        $this->assertSame(2, Product::count());
+        $preview = app(\App\Modules\Logistics\Application\FulfillmentPlanPreviewService::class)
+            ->preview('DE', $items->toArray());
+        $this->assertSame('blocked', $preview['status']);
+        $this->assertSame('unresolved_or_empty_items', $preview['reason_code']);
+    }
+
+    public function test_legacy_composite_is_expanded_on_resync_only_before_allocation(): void
+    {
+        $user = $this->userWith(['sync.operate']);
+        $bundle = Product::create(['woocommerce_product_id' => 8803, 'sku' => 'M1 & N1', 'name' => 'Bundle', 'product_type' => 'simple']);
+        foreach (['M1', 'N1'] as $sku) {
+            Product::create(['sku' => $sku, 'name' => $sku, 'product_type' => 'simple']);
+        }
+        $legacy = $this->wooOrder(883, '883', 'processing', '10.00', 8803, 'LEGACY');
+        $new = $this->wooOrder(883, '883', 'processing', '10.00', 8803, 'M1 & N1');
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/883')->push($legacy)->push($new);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 883])->assertSessionHasNoErrors();
+        $order = Order::firstOrFail();
+        $this->assertSame($bundle->id, $order->items()->firstOrFail()->product_id);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 883])->assertSessionHasNoErrors();
+        $this->assertSame(['M1', 'N1'], $order->items()->orderBy('woocommerce_component_index')->pluck('sku')->all());
+
+        $legacy = $this->wooOrder(884, '884', 'processing', '10.00', 8803, 'LEGACY');
+        $new = $this->wooOrder(884, '884', 'processing', '10.00', 8803, 'M1 & N1');
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/884')->push($legacy)->push($new);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 884])->assertSessionHasNoErrors();
+        $allocated = Order::latest('id')->firstOrFail();
+        $original = $allocated->items()->firstOrFail();
+        $allocated->fulfillmentAllocation()->create(['status' => 'submitted', 'decision_source' => 'manual', 'plan_snapshot' => ['segments' => []]]);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 884])->assertSessionHasNoErrors();
+        $this->assertSame([$original->id], $allocated->items()->pluck('id')->all());
+        $this->assertDatabaseHas('audit_records', ['action' => 'order.inbound_items_conflict_preserved']);
+    }
+
+    public function test_composite_invalid_separator_fails_without_partial_import(): void
+    {
+        $payload = $this->wooOrder(882, '882', 'processing', '10.00', 0, 'M1 && A1');
+        $this->expectExceptionMessage('WOO_INVALID_COMPOSITE_SKU');
+        app(\App\Modules\Orders\Application\Inbound\WooCommerceOrderNormalizer::class)->normalize($payload, 'shop-a');
+    }
+
     private function userWith(array $permissions): User
     {
         $role = Role::create(['key' => 'woo-inbound-'.uniqid(), 'label' => 'Woo Inbound']);

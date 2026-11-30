@@ -349,6 +349,44 @@ final class WooCommerceTrackingOutboundTest extends TestCase
         $this->assertSame($parent->id, $prepared['root_order']->id);
     }
 
+    public function test_composite_tracking_binds_original_woo_quantity_once_and_partial_child_uses_order_level(): void
+    {
+        [, $root] = $this->scenario();
+        $root->items()->delete();
+        foreach ([1, 2, 3] as $index) {
+            $root->items()->create([
+                'woocommerce_line_item_id' => 1001, 'woocommerce_component_index' => $index,
+                'sku' => 'SKU-'.$index, 'product_summary' => 'Component', 'quantity' => 2,
+                'unit_price' => '2.00', 'line_revenue' => '4.00',
+            ]);
+        }
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        $service = app(WooCommerceTrackingOutboundService::class);
+        $root = $root->fresh();
+        $this->assertSame([['id' => 1001, 'quantity' => 2]], $service->describeOrder($root)['line_items']);
+
+        $child = Order::create([
+            'fulfillment_parent_id' => $root->id, 'fulfillment_suffix' => 'A',
+            'internal_order_number' => 'COMPOSITE-CHILD-A', 'source_type' => 'manual_other',
+            'order_kind' => 'fulfillment_derived', 'order_date' => '2026-11-30',
+            'order_status' => 'shipped', 'currency' => 'USD',
+        ]);
+        $child->items()->create([
+            'woocommerce_line_item_id' => 1001, 'woocommerce_component_index' => 1,
+            'sku' => 'SKU-1', 'product_summary' => 'Component', 'quantity' => 2,
+            'unit_price' => '2.00', 'line_revenue' => '4.00',
+        ]);
+        $child->shipment()->create([
+            'shipment_status' => 'shipped', 'carrier' => 'USPS',
+            'tracking_number' => 'COMPOSITE-A', 'shipped_at' => '2026-11-30T01:00:00Z',
+        ]);
+        $prepared = $service->describeOrder($child->fresh());
+        $this->assertSame(7001, $prepared['provider_order_id']);
+        $this->assertSame([], $prepared['line_items']);
+        $this->assertSame($root->id, $prepared['root_order']->id);
+    }
+
     private function scenario(string $carrier = 'DHL'): array
     {
         $user = $this->userWith(['sync.view', 'sync.operate']);
