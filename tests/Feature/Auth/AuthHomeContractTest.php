@@ -17,6 +17,7 @@ class AuthHomeContractTest extends TestCase
 
     public function test_guests_receive_the_same_login_component_at_root_and_login(): void
     {
+        $this->withoutVite();
         $this->get('/')->assertOk()->assertSee('"component":"Auth\\/Login"', false);
         $this->get('/login')->assertOk()->assertSee('"component":"Auth\\/Login"', false);
     }
