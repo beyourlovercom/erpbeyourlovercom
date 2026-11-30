@@ -1155,7 +1155,10 @@ final class XlwmsInventorySyncServiceTest extends TestCase
     {
         $gateway = Mockery::mock(XlwmsInventoryGateway::class);
         $gateway->shouldReceive('productPage')->andReturnUsing(fn (): array => ['code' => 200, 'data' => ['records' => array_map(fn (string $sku): array => ['sku' => $sku, 'productName' => $sku], $catalogSkus), 'total' => count($catalogSkus), 'page' => 1, 'pageSize' => 10, 'pages' => 1], 'msg' => 'OK']);
-        $gateway->shouldReceive('integratedInventoryPage')->andReturnUsing(function () use ($catalogSkus, $inventorySkus, $locked, $totals, $omsWarehouseCode): array {
+        $gateway->shouldReceive('integratedInventoryPage')->andReturnUsing(function (WarehouseOpenApiConnection $connection, array $request) use ($catalogSkus, $inventorySkus, $locked, $totals, $omsWarehouseCode): array {
+            self::assertSame($connection->oms_warehouse_code, $request['whCodeList'] ?? null);
+            self::assertArrayNotHasKey('whCode', $request);
+            self::assertSame(0, $request['stockType'] ?? null);
             $records = [];
             foreach (($inventorySkus ?? $catalogSkus) as $index => $sku) { $total = $totals[$sku] ?? ($index === 0 ? 10 : 5); $records[] = ['sku' => $sku, 'whCode' => $omsWarehouseCode, 'stockType' => 0, 'productTotalAmount' => $total, 'productStockDtl' => ['availableAmount' => $total - $locked, 'lockAmount' => $locked, 'transportAmount' => 0]]; }
             return ['code' => 200, 'data' => ['records' => $records, 'total' => count($records), 'page' => 1, 'pageSize' => 10, 'pages' => 1], 'msg' => 'OK'];

@@ -21,3 +21,8 @@
 - DE physical proof、US-NY、CA、MorePlus、库存超期报告、仓库出库回归。
 - US Mac SQLite 253 tests / 2129 assertions PASS；精确候选前端构建 PASS（workspace tabs verifier）。
 - 正式前：完整 CI、Owner Dev UAT、单独生产发布批准；核对自动同步开关；正式 API 新鲜快照、3 个 SKU 可用量、旧 lot/fee 不变、真实异常 SKU 保持隔离。发布后再写 canonical changelog；未发布不写已上线记录。
+
+
+## 正式 API 范围校验发现及修复
+
+PR #982 正式版本 f86f715d 已部署；Owner 明确批准受控正式验收代替独立 Dev。首次世迈仓 apply 返回 OMS_WAREHOUSE_SCOPE_MISMATCH，库存写入被安全拦截。只读完整分页：旧请求 whCode=Yangfan 返回 51 条，Yangfan 29、XIAOYU 22。Xlwms 综合库存接口文档镜像（2026-11-03 schema）定义 whCodeList（字符串、多个仓库逗号分隔），不是 whCode。改用 whCodeList 后，真实只读严格分页：Yangfan 29 条、Hannover 63 条、US01 25 条，所有行仓库代码精确匹配且数量校验通过。Pillow-blue/green/grey API 可用 4/3/7，锁定均 0。修复只涉及综合库存读接口两个调用点，保留严谨 parser、分页、身份和锁定保护；不得混仓过滤后绕开原有范围验证。
