@@ -34,7 +34,8 @@ final class FulfillmentDerivedOrderService
         $segments = collect($plan['segments'] ?? [])->values();
         abort_if($segments->isEmpty() || $segments->count() > self::MAX_SEGMENTS, 422, '履约方案必须包含 1–26 个发货段');
 
-        if ($segments->count() === 1) {
+        $retiredRootIdentity = ParentFulfillmentReallocationService::requiresFreshIdentity($parent);
+        if ($segments->count() === 1 && ! $retiredRootIdentity) {
             $segment = $segments->first();
             $this->assertParentShipmentMayBeReplaced($parent);
             $this->clearPendingChildren($parent);
@@ -47,7 +48,9 @@ final class FulfillmentDerivedOrderService
 
         abort_if(blank($parent->erp_order_id), 422, '原订单缺少 ERP 订单号，不能生成拆分订单');
         abort_if(strlen((string) $parent->erp_order_id) > 63, 422, '原订单号过长，不能追加拆单后缀');
-        $this->assertParentShipmentMayBeReplaced($parent);
+        if (! $retiredRootIdentity) {
+            $this->assertParentShipmentMayBeReplaced($parent);
+        }
         $this->restoreSourceItems($parent);
         $parent->load('items');
         if (config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
@@ -56,7 +59,11 @@ final class FulfillmentDerivedOrderService
         if (config('wlwy.ca_inventory_apply_enabled')) {
             app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)->sync($parent, 0, $actor, 'CA');
         }
-        $parent->shipment?->delete();
+        // A retired root shipment can own immutable warehouse events. Keep it
+        // unassigned instead of cascading deletion of historical state.
+        if (! $retiredRootIdentity) {
+            $parent->shipment?->delete();
+        }
 
         $children = collect();
         $generation = $this->allocationGeneration($parent, $segments->count());

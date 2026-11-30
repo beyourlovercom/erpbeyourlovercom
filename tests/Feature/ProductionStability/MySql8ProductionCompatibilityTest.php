@@ -114,13 +114,23 @@ final class MySql8ProductionCompatibilityTest extends TestCase
                 DB::rollBack();
                 throw $e;
             }
+            $reset->reset($first, $firstToken, $actor);
+            $this->assertNull($first->fresh()->shipment->warehouse_id);
+            $this->assertSame('pending_allocation', $first->fresh()->workflow_status);
+            $this->assertDatabaseHas('shipout_dispatch_attempts', ['order_id' => $first->id, 'status' => 'in_flight']);
+            $this->assertTrue($reset::requiresFreshIdentity($first));
+            app(FulfillmentAllocationSubmissionService::class)->submitManual($first->fresh(), [
+                ['order_item_id' => $first->items()->firstOrFail()->id, 'source_code' => 'FACTORY'],
+            ], 'Synthetic retired identity', $actor, true, $first->fresh()->workflow_revision);
+            $this->assertNull($first->fresh()->shipment->warehouse_id);
+            $newChild = $first->originalFulfillmentChildren()->sole();
+            $this->assertNotSame($first->id, $newChild->id);
             try {
-                $reset->reset($first, $firstToken, $actor);
-                $this->fail('Withdrawal ignored a committed outbound claim');
+                DB::transaction(fn () => $fence::lock($first->id, $fence::revision($first->fresh()), $factory->id));
+                $this->fail('Retired root was eligible for a new dispatch');
             } catch (HttpException $e) {
                 $this->assertSame(409, $e->getStatusCode());
             }
-            $this->assertSame($factory->id, (int) $first->fresh()->shipment->warehouse_id);
 
             // Withdrawal wins: a preflight from the old allocation must wait,
             // then fail even when the same warehouse is selected again.
