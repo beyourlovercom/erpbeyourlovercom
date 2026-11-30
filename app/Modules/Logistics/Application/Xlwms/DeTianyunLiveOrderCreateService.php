@@ -59,6 +59,8 @@ final class DeTianyunLiveOrderCreateService
         // Retain the unique attempt ledger forever. A separately claimed and
         // audited recovery may reopen ONLY a proven pre-CREATE failure.
         $attempt = DB::transaction(function () use ($order, $actorId, $fresh, $recoveryAttemptId) {
+            \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $order->id,
+                \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
             $prior = XlwmsDispatchAttempt::query()->where('order_id', $order->id)->lockForUpdate()->first();
             if ($recoveryAttemptId !== null) {
                 if (! $prior || ! DeTianyunPreflightRecovery::eligible($prior, $order, $recoveryAttemptId)

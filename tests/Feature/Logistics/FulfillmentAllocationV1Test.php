@@ -950,6 +950,32 @@ final class FulfillmentAllocationV1Test extends TestCase
             ->where('pendingTotal', 1)->where('processedTotal', 0)->where('allTotal', 1));
     }
 
+    public function test_dispatch_fence_rejects_old_single_warehouse_snapshot_after_reset_and_reassignment(): void
+    {
+        [$actor, $root] = $this->scenario(1);
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
+        $root->refresh();
+        $oldRevision = \App\Modules\Logistics\Application\AllocationDispatchFence::revision($root);
+        $oldWarehouse = (int) $root->shipment->warehouse_id;
+        DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
+        $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk();
+        $this->postJson($base.'/manual', ['assignments' => $assignments,
+            'expected_workflow_revision' => $root->fresh()->workflow_revision, 'stock_exception_acknowledged' => true])->assertOk();
+        try {
+            DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
+            $this->fail('Stale claim survived reset/reassign to same warehouse');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+        }
+        $fresh = $root->fresh();
+        DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($fresh->id,
+            \App\Modules\Logistics\Application\AllocationDispatchFence::revision($fresh), $oldWarehouse));
+        $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $root->id]);
+    }
+
     public function test_revoke_blocks_queued_provider_batch_before_any_archive(): void
     {
         [$actor, $root] = $this->scenario(2);

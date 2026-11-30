@@ -77,6 +77,7 @@ final class DeTianyunOutboundBatchService
                 'order_id' => $id,
                 'order_no' => (string) ($order?->erp_order_id ?: $id),
                 'payload_hash' => $payloadHash,
+                'allocation_revision' => $order ? \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order) : null,
                 'ready' => $blockers === [],
                 'blockers' => $blockers,
                 ...(isset($recovery[$id]) ? ['recovery_attempt_id' => (int) $recovery[$id]] : []),
@@ -174,6 +175,7 @@ final class DeTianyunOutboundBatchService
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
                 foreach ($eligible as $item) {
+                    \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $item['order_id'], $item['allocation_revision']);
                     DB::table('order_operational_markers')->where('order_id', $item['order_id'])
                         ->where('marker', WarehouseExceptionResolution::RETRY_RELEASED)->delete();
                     DB::table('xlwms_de_dispatch_batch_items')->insert([

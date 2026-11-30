@@ -63,10 +63,8 @@ final class ParentFulfillmentReallocationService
             $family = collect([$root])->concat($children);
             $ids = $family->pluck('id')->all();
             $shipments = Shipment::query()->whereIn('order_id', $ids)->orderBy('order_id')->lockForUpdate()->get()->keyBy('order_id');
-            // Owner business rule: an existing tracking number requires manual
-            // reconciliation; a historical review or dispatch attempt alone does not.
             // Check the entire family before any writes, including historical tracking
-            // retained by shipment attempts. Archival never cancels a remote OMS order.
+            // and durable dispatch claims. Archival never cancels a remote OMS order.
             foreach ($family as $member) {
                 $shipment = $shipments->get($member->id);
                 $attempts = $member->shipmentAttempts()->lockForUpdate()->get(['id', 'tracking_number']);
@@ -78,10 +76,12 @@ final class ParentFulfillmentReallocationService
                     '履约 '.$member->erp_order_id.' 已有物流单号，请人工确认是否已发货，并手工调整母订单。不能自动归档。');
             }
             foreach (['shipout_dispatch_attempts', 'xlwms_dispatch_attempts', 'warehouse_dispatch_states',
-                'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items'] as $table) {
-                abort_if(DB::table($table)->whereIn('order_id', $ids)->exists(), 409,
+                'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items', 'xlwms_web_draft_attempts'] as $table) {
+                abort_if(DB::table($table)->whereIn('order_id', $ids)->lockForUpdate()->first() !== null, 409,
                     '已有仓库推送或排队记录，禁止直接撤销分仓，请先核实仓库处理结果。');
             }
+            abort_if(DB::table('xlwms_reshipments')->whereIn('original_order_id', $ids)->lockForUpdate()->first() !== null, 409,
+                '存在仓库补发记录，禁止直接撤销分仓。');
             abort_if(\App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
                 ->whereIn('source_order_id', $ids)->where('origin', 'external')->where('status', '!=', 'cancelled')->exists(),
                 409, '存在未取消的外采任务，请先处理采购单。');
@@ -157,7 +157,7 @@ final class ParentFulfillmentReallocationService
             $revision = (int) $root->workflow_revision + 1;
             $routeRevision = (int) $root->routing_revision + 1;
             $root->forceFill([
-                'workflow_status' => 'pending_allocation', 'workflow_revision' => $revision,
+                'workflow_status' => 'pending_allocation', 'workflow_revision' => $revision, 'allocation_frozen' => false,
                 'routing_warehouse_code' => 'UNASSIGNED', 'routing_revision' => $routeRevision,
                 'domestic_reject_reason' => null, 'domestic_rejected_by' => null, 'domestic_rejected_at' => null,
             ])->save();

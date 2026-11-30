@@ -64,7 +64,8 @@ final class WarehouseBatchDispatch
         }
         $third = (string) ($preview['oms_reference'] ?? 'BYL-ERP-'.$orderId);
         $fingerprint = (string) ($preview['payload_hash'] ?? hash('sha256', $third));
-        [$attempt, $claimed] = $this->claim($orderId, $warehouseId, $third, $fingerprint, $actorId);
+        [$attempt, $claimed] = $this->claim($orderId, $warehouseId, $third, $fingerprint, $actorId,
+            \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order));
 
         // Only the first claimant may continue. A concurrent/double click can
         // never pass through this guard into another provider create.
@@ -172,9 +173,10 @@ final class WarehouseBatchDispatch
     }
 
     /** @return array{0:XlwmsDispatchAttempt,1:bool} */
-    private function claim(int $orderId, int $warehouseId, string $third, string $fingerprint, int $actorId): array
+    private function claim(int $orderId, int $warehouseId, string $third, string $fingerprint, int $actorId, array $revision): array
     {
-        return DB::transaction(function () use ($orderId, $warehouseId, $third, $fingerprint, $actorId): array {
+        return DB::transaction(function () use ($orderId, $warehouseId, $third, $fingerprint, $actorId, $revision): array {
+            \App\Modules\Logistics\Application\AllocationDispatchFence::lock($orderId, $revision, $warehouseId);
             $existing = XlwmsDispatchAttempt::query()->where('order_id', $orderId)->lockForUpdate()->first();
             if ($existing) {
                 // Only a proven PRE-CREATE local block may be re-claimed.

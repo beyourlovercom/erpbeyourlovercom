@@ -2,9 +2,11 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -138,6 +140,8 @@ final class ShipOutProductionBatchService
     private function snapshot(?array $selectedOrderIds): array
     {
         $ids = $this->candidateIds($selectedOrderIds);
+        $revisions = Order::query()->whereIn('id', $ids)
+            ->orderBy('id')->get()->mapWithKeys(fn ($order) => [$order->id => AllocationDispatchFence::revision($order)])->all();
         // ALL means all pending rows in this warehouse, including unreviewed
         // and out-of-stock rows in the scan. It does NOT grant POST permission
         // to the excluded rows. Every live order still passes per-order guards.
@@ -187,6 +191,7 @@ final class ShipOutProductionBatchService
 
         return [
             'ids' => $ids,
+            'revisions' => $revisions,
             'preview' => [
                 'scope' => $selectedOrderIds === null ? 'all' : 'selected',
                 'scan_count' => $scanned,
@@ -202,6 +207,7 @@ final class ShipOutProductionBatchService
                     'selected_ids' => $selectedOrderIds,
                     'scanned' => $scanned,
                     'candidate_ids' => $ids,
+                    'allocation_revisions' => $revisions,
                 ], JSON_THROW_ON_ERROR)),
                 'dry_run' => ! app()->environment('production'),
             ],
@@ -227,7 +233,7 @@ final class ShipOutProductionBatchService
                 throw new RuntimeException('SHIPOUT_BATCH_ALREADY_RUNNING');
             }
             $id = (string) Str::uuid();
-            DB::transaction(function () use ($id, $operator, $preview, $ids): void {
+            DB::transaction(function () use ($id, $operator, $preview, $ids, $snapshot): void {
                 DB::table('shipout_production_batches')->insert([
                     'id' => $id,
                     'operator_user_id' => $operator,
@@ -238,6 +244,7 @@ final class ShipOutProductionBatchService
                 ]);
                 $rows = [];
                 foreach ($ids as $orderId) {
+                    AllocationDispatchFence::lock($orderId, $snapshot['revisions'][$orderId]);
                     DB::table('order_operational_markers')->where('order_id', $orderId)
                         ->where('marker', WarehouseExceptionResolution::RETRY_RELEASED)->delete();
                     $order = DB::table('orders')->where('id', $orderId)->first(['erp_order_id']);

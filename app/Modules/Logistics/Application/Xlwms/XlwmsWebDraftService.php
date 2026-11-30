@@ -29,8 +29,8 @@ final class XlwmsWebDraftService
         abort_unless($plan['ready_for_remote_check'],422,'OMS_WEB_DRAFT_INPUT_INVALID:'.implode(',',$plan['blockers']));
 
         $attempt=DB::transaction(function () use ($order,$plan,$actorId): XlwmsWebDraftAttempt {
-            $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            abort_if($lockedOrder->isOperationallyArchived(), 409, '归档订单不能创建仓库草稿。');
+            \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $order->id,
+                \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id, historicalDraft: true);
             // This lock covers concurrent in-flight clicks, NOT historical
             // drafts, canceled, shipped or previously completed OMS orders.
             $active=XlwmsWebDraftAttempt::query()->where('order_id',$order->id)

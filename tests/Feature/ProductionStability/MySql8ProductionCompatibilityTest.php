@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\ProductionStability;
 
+use App\Models\Role;
 use App\Models\User;
 use App\Modules\Backup\Application\LocalDatabaseBackupService;
 use App\Modules\Finance\Application\ConfirmedLossProjection;
@@ -9,7 +10,9 @@ use App\Modules\Inventory\Application\InventoryAvailabilityProjection;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService;
+use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
@@ -17,11 +20,13 @@ use App\Modules\Orders\Application\OrderIdentityService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 final class MySql8ProductionCompatibilityTest extends TestCase
@@ -47,6 +52,104 @@ final class MySql8ProductionCompatibilityTest extends TestCase
         $this->assertStringStartsWith('8.', $version, 'Production compatibility gate requires MySQL 8.x.');
 
         Artisan::call('migrate:fresh', ['--force' => true]);
+    }
+
+    public function test_allocation_withdrawal_and_dispatch_share_mysql_row_lock(): void
+    {
+        $fence = AllocationDispatchFence::class;
+        $reset = app(ParentFulfillmentReallocationService::class);
+        $actor = User::factory()->create(['is_active' => true]);
+        $role = Role::query()->create(['key' => 'reset-race-operator', 'label' => 'Synthetic reset race']);
+        $role->permissions()->firstOrCreate(['key' => 'logistics.operate'], ['label' => 'logistics.operate']);
+        $actor->roles()->attach($role);
+        $product = Product::create(['sku' => 'RESET-RACE-SKU', 'name' => 'Synthetic reset race', 'is_active' => true,
+            'product_type' => 'simple', 'source_type' => 'manual']);
+        $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
+        $makeOrder = function (string $suffix) use ($product, $actor): Order {
+            $order = Order::create([
+                'internal_order_number' => 'RESET-RACE-'.$suffix, 'erp_order_id' => 'C990099'.$suffix.'-007',
+                'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => now()->toDateString(),
+                'order_status' => 'pending_shipment', 'currency' => 'USD',
+            ]);
+            $order->address()->create(['recipient_name' => 'Synthetic Race', 'phone' => '10000000000',
+                'country' => 'US', 'province_state' => 'NY', 'city' => 'New York', 'address_line_1' => '123 Test Ave', 'postal_code' => '10001']);
+            $item = $order->items()->create(['product_id' => $product->id, 'sku' => $product->sku,
+                'product_summary' => $product->name, 'quantity' => 1, 'unit_price' => '10.00', 'line_revenue' => '10.00']);
+            app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
+                ['order_item_id' => $item->id, 'source_code' => 'FACTORY'],
+            ], 'Synthetic race allocation', $actor, true);
+
+            return $order->fresh();
+        };
+        $first = $makeOrder('1');
+        $second = $makeOrder('2');
+        $primary = DB::getDefaultConnection();
+        $peer = 'allocation_race_peer';
+        config(['database.connections.'.$peer => config('database.connections.'.$primary)]);
+        DB::connection($peer)->statement('SET SESSION innodb_lock_wait_timeout = 1');
+        $assertPeerBlocked = function (callable $callback) use ($primary, $peer): void {
+            DB::setDefaultConnection($peer);
+            try {
+                $callback();
+                $this->fail('Concurrent writer did not respect the allocation row lock');
+            } catch (QueryException $e) {
+                $this->assertSame(1205, (int) ($e->errorInfo[1] ?? 0));
+            } finally {
+                DB::setDefaultConnection($primary);
+            }
+        };
+        try {
+            // Claim wins: withdrawal must wait, then see the durable attempt.
+            $firstToken = $reset::token($first, $first->fulfillmentAllocation);
+            DB::beginTransaction();
+            try {
+                $fence::lock($first->id, $fence::revision($first), $factory->id);
+                DB::table('shipout_dispatch_attempts')->insert([
+                    'order_id' => $first->id, 'order_no' => $first->erp_order_id, 'provider_warehouse_id' => 'synthetic',
+                    'payload_hash' => str_repeat('a', 64), 'status' => 'in_flight', 'created_at' => now(), 'updated_at' => now(),
+                ]);
+                $assertPeerBlocked(fn () => $reset->reset($first, $firstToken, $actor));
+                DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                throw $e;
+            }
+            try {
+                $reset->reset($first, $firstToken, $actor);
+                $this->fail('Withdrawal ignored a committed outbound claim');
+            } catch (HttpException $e) {
+                $this->assertSame(409, $e->getStatusCode());
+            }
+            $this->assertSame($factory->id, (int) $first->fresh()->shipment->warehouse_id);
+
+            // Withdrawal wins: a preflight from the old allocation must wait,
+            // then fail even when the same warehouse is selected again.
+            $oldRevision = $fence::revision($second);
+            DB::beginTransaction();
+            try {
+                $reset->reset($second, $reset::token($second, $second->fulfillmentAllocation), $actor);
+                $assertPeerBlocked(fn () => DB::transaction(fn () => $fence::lock($second->id, $oldRevision, $factory->id)));
+                DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                throw $e;
+            }
+            $this->assertSame('pending_allocation', $second->fresh()->workflow_status);
+            app(FulfillmentAllocationSubmissionService::class)->submitManual($second->fresh(), [
+                ['order_item_id' => $second->items()->firstOrFail()->id, 'source_code' => 'FACTORY'],
+            ], 'Synthetic race reallocation', $actor, true, $second->fresh()->workflow_revision);
+            try {
+                DB::transaction(fn () => $fence::lock($second->id, $oldRevision, $factory->id));
+                $this->fail('Old dispatch preflight survived the same-warehouse reallocation');
+            } catch (HttpException $e) {
+                $this->assertSame(409, $e->getStatusCode());
+            }
+            $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $second->id]);
+            DB::transaction(fn () => $fence::lock($second->id, $fence::revision($second->fresh()), $factory->id));
+        } finally {
+            DB::setDefaultConnection($primary);
+            DB::purge($peer);
+        }
     }
 
     public function test_us_ny_timestamp_and_real_manual_allocation_across_mysql_session_zones(): void
