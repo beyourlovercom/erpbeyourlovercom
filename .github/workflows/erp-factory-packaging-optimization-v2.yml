@@ -117,13 +117,33 @@ jobs:
               echo "PACKAGING_UPGRADE_MYSQL_SCHEMA_LEDGER_PASS\n";
             '
           }
+          mark_migration_latest() {
+            local path="$1"
+            local name
+            name="$(basename "$path" .php)"
+            MIGRATION_NAME="$name" php -r '
+              $pdo = new PDO("mysql:host=127.0.0.1;port=3306;dbname=erp_packaging_test", getenv("DB_USERNAME"), getenv("DB_PASSWORD"));
+              $name = (string) getenv("MIGRATION_NAME");
+              $max = (int) $pdo->query("SELECT COALESCE(MAX(batch), 0) FROM migrations")->fetchColumn();
+              $stmt = $pdo->prepare("UPDATE migrations SET batch = ? WHERE migration = ?");
+              $stmt->execute([$max + 1, $name]);
+              if ($stmt->rowCount() !== 1) exit(1);
+              echo "PACKAGING_MIGRATION_ISOLATED_BATCH_PASS\\n";
+            '
+          }
+          # Laravel rolls back the latest global migration batch, even when --path is
+          # scoped. Isolate each target migration in a fresh batch so newer unrelated
+          # ERP migrations cannot shadow the migration under test.
           check_upgrade 1
+          mark_migration_latest "$upgrade"
           php artisan migrate:rollback --step=1 --path="$upgrade" --force
           check_upgrade 0
           check_photo 1
+          mark_migration_latest "$photo"
           php artisan migrate:rollback --step=1 --path="$photo" --force
           check_photo 0
           check_schema 1
+          mark_migration_latest "$migration"
           php artisan migrate:rollback --step=1 --path="$migration" --force
           check_schema 0
           php artisan migrate --path="$migration" --force

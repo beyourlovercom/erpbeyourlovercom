@@ -45,3 +45,44 @@ Owner uploaded the exact final XLSX; SHA-256 4674cc49fac54a6193e4f521b11138668a5
 - Isolated SQLite regression: 50 tests, 520 assertions, 2 existing conditional skips, zero failures, including the exact official workbook, ZIP3/ZIP5 exception mapping (including a 5-digit exact entry in Column3), two warehouse origins, Ground Advantage under/over 16 oz, DIM rounding, nonstandard fees, oversized pricing, and official zone-chart validity cutoff.
 - Frontend `npm run typecheck` and `npm run build` pass.
 - No production ratebook import, zone import, warehouse update, release, or ERP2 change is performed by this worktree test run.
+
+
+## 2026-11-30 continuation: origin confirmation, bill calibration, allocation and accounting reuse
+
+### One-time warehouse-origin completion (ERP1 Production)
+- Owner confirmed that Amazon US-AMZ dispatches from the same physical MorePlus origin; no separate Amazon address is to be invented or independently sourced.
+- Using the existing InventoryService::updateWarehouse path, the one-time profile write copied the verified US-LA address to US-AMZ and read back the persisted result:
+  - us-la / MorePlus: 13767 Freeway Dr., Santa Fe Springs, CA 90703.
+  - US-AMZ / Amazon: same 13767 Freeway Dr., Santa Fe Springs, CA 90703.
+  - US-NY: 51 Railroad Ave, Closter, NJ 07624.
+  - US-SM: 2734 Thompson Creek Rd b, Pomona, CA 91767.
+- Production read-back confirmed all four active US warehouses have ZIPs. MorePlus and Amazon share one origin ZIP3 chart fetch (907); the zone rows remain warehouse-scoped. This is a one-time profile maintenance only; no scheduled sync or permanent address rule was added.
+- No ratebook or USPS zone rows have yet been imported to Production; those remain after PR merge/deploy.
+
+### MorePlus actual-bill calibration sample
+- Library source: 尾程运费匹配结果.xlsx, SHA-256 ac9ba61571bd36fba4ea0f9dffe2f343f6758b5e9b5e295e169927d81f2d4ca1.
+- Shipping sheet: 235 bill lines, total USD 3,079.07; 234 USPS Ground Advantage and 1 USPS Priority Mail.
+- Matched C-reference bill lines to ERP customer orders and resolved destination ZIPs using the official USPS chart for origin ZIP3 907, effective 2026-10-01. 114 bill lines had a unique Zone (113 unique ERP orders; one order has two bill lines). One destination ZIP 96740 is not covered by a unique chart match and remains unresolved; it is not guessed.
+- For the 114 matched Ground Advantage bill lines, calculated published USPS Commercial base postage was USD 1,545.06 versus MorePlus billed USD 1,562.14 (delta +USD 17.08; mean +USD 0.15/line; median +USD 0.38; 96/114 lines within USD 1). The sample supports the official commercial table as a good estimate but does not justify a global percentage/flat correction; keep actual billed cost authoritative.
+- Source dimensions do not declare units. The sample was interpreted as centimetres after cross-checking MF414A's ERP packaging record (33.7 × 16.9 × 13.1 cm) against matching bill dimensions. Treat this as a calibration assumption, not a production accounting fact.
+- These 114 mapped bill lines currently point to ERP orders that remain pending-shipment or cancelled and do not have matching ERP shipment tracking records. They may validate the published estimate, but must not be posted to Order Profit until shipment identity/status is reconciled. The sole Priority Mail line is not in this matched sample; Priority calibration remains open.
+- Existing Production MorePlus batch 1 remains unchanged: bridge preview reported 115 already-applied skips, 109 review rows and 41 excluded rows. No new financial rows were written in this continuation.
+
+### A-USPS-3 / Speeda US-NY actual-cost bridge
+- SpeedaUsNyCostBridgeService is now version 2 and supports exact, idempotent application of grouped tracking rows to the existing ShipmentCarrierBilling and ShipmentOverseasHandlingBilling evidence models.
+- The bridge refuses to overwrite different existing facts, keeps ambiguous/missing shipment identity in review, excludes KOL source references, records row IDs/hashes/source checksum and audit provenance, and rechecks the plan checksum inside the write transaction.
+- WarehouseBillReconciliationService::applyExact now routes both MorePlus and Speeda US-NY through the same exact source/plan preflight and production process gate.
+- Actual Speeda evidence reuses the existing CostMaterializationService, AccountingContinuousDeltaCandidateStore and order_cost_entries / Order Profit pipeline; no second ledger or USPS-specific accounting table was added.
+- Read-only Production previews across five Speeda US-NY bill batches showed 375 shipping rows: 267 exact-ready, 31 review and 77 excluded. No Speeda bill was applied in Production; ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED remains a required explicit production gate.
+
+### A-USPS-4 / smart-allocation preview
+- AllocationRatePreviewService now reuses the single USPS-PUBLIC ratebook for every active US warehouse while passing the selected real warehouse code to the quote service for origin ZIP and warehouse-specific zone evidence.
+- Public USPS quotes now appear in the existing allocation preview as draft_reference, display origin ZIP and Zone, and never add the supplier per-extra-item markup to USPS postage.
+- AllocationPlanCostConfirmation consumes the same reference quote as partial_reference; it does not create order_cost_entries or an actual allocation snapshot. Public estimates remain excluded from automatic ranking until the source version is reviewed/approved and bill calibration is sufficiently complete.
+- Confirmed warehouse bills remain the authoritative actual cost path into Order Profit.
+
+### Additional verification
+- Focused ERP1 regression suite: 58 tests, 668 assertions, 3 existing conditional skips, 0 failures. Includes USPS rate/zone resolution, all four US warehouse origins, allocation-preview public-rate reuse, Speeda exact apply/idempotency, and Speeda actual cost materialization through the existing Order Profit pipeline.
+- npm run typecheck, npm run build, workspace-tab build guard, PHP lint and git diff --check pass.
+- Packaging MySQL CI previously failed because migrate:rollback --path still selected a newer unrelated migration batch. The packaging workflow now isolates each target migration in its own latest batch before rollback/reapply; this changes only the ephemeral CI test database.
+- No Production USPS ratebook import, zone-chart import, Speeda actual-bill apply, ratebook approval, automatic allocation ranking or ERP2 change has been performed.

@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Modules\Audit\Infrastructure\Models\AuditRecord;
 use App\Modules\Finance\Application\FxReferenceSettingsService;
 use App\Modules\Inventory\Infrastructure\Models\PackagingMeasurementRecord;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\FulfillmentAllocationDecisionService;
 use App\Modules\Logistics\Application\FulfillmentPlanPreviewService;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -61,10 +62,11 @@ final class AllocationRatePreviewTest extends TestCase
             'approved_by' => $status === 'approved' ? $u->id : null, 'approved_at' => $status === 'approved' ? now() : null]);
     }
 
-    private function rateComponent(int $v, string $warehouse, string $country, string $carrier, string $service, string $type, float $fixed, ?float $linear = null, bool $approved = false): void
+    private function rateComponent(int $v, string $warehouse, string $country, string $carrier, string $service, string $type, float $fixed, ?float $linear = null, bool $approved = false, ?string $zone = null): void
     {
-        $id = DB::table('logistics_rate_components')->insertGetId(['version_id' => $v, 'component_key' => strtolower($warehouse.'.'.$service.'.'.$type), 'warehouse_code' => $warehouse,
-            'destination_country' => $country, 'carrier' => $carrier, 'service' => $service, 'component_type' => $type, 'currency' => $warehouse === 'FACTORY' ? 'CNY' : ($country === 'DE' ? 'EUR' : 'USD'),
+        $id = DB::table('logistics_rate_components')->insertGetId(['version_id' => $v, 'component_key' => strtolower($warehouse.'.'.$service.'.'.$type.'.'.($zone ?? 'all')), 'warehouse_code' => $warehouse,
+            'destination_country' => $country, 'carrier' => $carrier, 'service' => $service, 'destination_zone' => $zone,
+            'component_type' => $type, 'currency' => $warehouse === 'FACTORY' ? 'CNY' : ($country === 'DE' ? 'EUR' : 'USD'),
             'weight_unit' => 'kg', 'pricing_mode' => $linear === null ? 'fixed_band' : 'linear_band', 'rule_spec' => json_encode(['basis' => 'max', 'dim_divisor' => 6000, 'volume_unit' => 'cm3_kg', 'coverage_complete' => $approved, 'handling_included' => $warehouse === 'FACTORY']),
             'source_sheet' => 'Synthetic', 'source_cells' => 'A1:D1', 'review_status' => $approved ? 'verified' : 'needs_review']);
         DB::table('logistics_rate_bands')->insert(['component_id' => $id, 'sequence' => 1, 'min_weight' => 0, 'max_weight' => 100, 'min_inclusive' => false, 'max_inclusive' => true, 'fixed_amount' => $fixed,
@@ -145,6 +147,76 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertSame('missing', $r['measurement_evidence'][0]['dimension_source']);
         $this->assertEqualsWithDelta(2.1, $r['measurement']['weight_kg'], 0.000001);
         $this->assertEqualsCanonicalizing($items->pluck('product_id')->all(), $r['missing_product_ids']);
+        $this->assertDatabaseCount('fulfillment_allocations', 0);
+    }
+
+    public function test_public_usps_postage_is_reused_for_each_warehouse_in_allocation_preview_without_extra_item_markup(): void
+    {
+        $u = $this->actor(['logistics.view', 'logistics.operate']);
+        $o = $this->order($u);
+        $v = $this->version($u, 'usps_public_20261004');
+        DB::table('logistics_rate_versions')->where('id', $v)->update([
+            'effective_from' => '2026-10-04', 'effective_until' => '2027-01-16',
+            'notes' => json_encode(['usps_zone_chart_sync' => ['valid_until' => '2026-12-30']]),
+        ]);
+
+        $origins = [
+            ['US-LA', 'us-la', '90703', '907', '8'],
+            ['US-NY', 'us-ny', '07624', '076', '2'],
+            ['US-SM', 'us-sm', '91767', '917', '8'],
+            ['US-AMZ', 'us-amz', '90703', '907', '8'],
+        ];
+        foreach ($origins as [$code, $slug, $zip, $prefix, $zone]) {
+            Warehouse::query()->updateOrCreate(['code' => $code], [
+                'slug' => $slug, 'name' => $code, 'country_code' => 'US',
+                'postal_code' => $zip, 'is_active' => true,
+            ]);
+            DB::table('logistics_rate_zones')->insert([
+                'version_id' => $v, 'zone_key' => 'usps.'.strtolower($code).'.*.range.100-212',
+                'warehouse_code' => $code, 'carrier' => 'USPS', 'service' => '*', 'destination_country' => 'US',
+                'postal_match_type' => 'range', 'postal_start' => '100', 'postal_end' => '212',
+                'zone_label' => $zone, 'review_status' => 'verified', 'source_sheet' => 'USPS Zone Chart 2026-11-01',
+                'source_cells' => 'GetZoneChart/'.$prefix.'/Column0:0',
+            ]);
+        }
+        $this->rateComponent($v, 'USPS-PUBLIC', 'US', 'USPS', 'priority', 'transport', 10, null, false, '2');
+        $this->rateComponent($v, 'USPS-PUBLIC', 'US', 'USPS', 'priority', 'transport', 16, null, false, '8');
+        app(FxReferenceSettingsService::class)->save(['USD' => 7.5], ['USD' => false], null);
+
+        $url = '/logistics/orders/'.$o->id.'/fulfillment-allocation/rate-preview';
+        $result = $this->actingAs($u)->getJson($url)->assertOk()
+            ->assertJsonPath('eligible_for_ranking', false)->json();
+        $rows = collect($result['rows']);
+        $la = $rows->firstWhere('warehouse_code', 'US-LA');
+        $ny = $rows->firstWhere('warehouse_code', 'US-NY');
+        $sm = $rows->firstWhere('warehouse_code', 'US-SM');
+        $amazon = $rows->firstWhere('warehouse_code', 'US-AMZ');
+        foreach ([$la, $ny, $sm, $amazon] as $row) {
+            $this->assertSame('draft_reference', $row['status'], json_encode($row, JSON_UNESCAPED_UNICODE));
+            $this->assertSame('usps_public_20261004', $row['book_key']);
+            $this->assertNull($row['extra_item_usd']);
+            $this->assertSame('10001', $o->address->postal_code);
+        }
+        $this->assertSame('8', $la['zone']);
+        $this->assertSame('90703', $la['origin_zip']);
+        $this->assertEquals(120, $la['amount_cny']);
+        $this->assertSame('2', $ny['zone']);
+        $this->assertSame('07624', $ny['origin_zip']);
+        $this->assertEquals(75, $ny['amount_cny']);
+        $this->assertSame('8', $sm['zone']);
+        $this->assertSame('8', $amazon['zone']);
+
+        $items = $o->items()->get()->map(fn ($i) => ['order_item_id' => $i->id,
+            'resolved_product_id' => $i->product_id, 'resolved_fulfillment_sku' => $i->sku,
+            'quantity' => $i->quantity])->all();
+        $plan = ['segments' => [['source_code' => 'US-LA', 'carrier' => 'USPS', 'service' => 'Priority Mail', 'items' => $items]]];
+        $confirmation = app(\App\Modules\Logistics\Application\AllocationPlanCostConfirmation::class)->quote($o, $plan, $u);
+        $group = $confirmation['groups'][0];
+        $this->assertSame('partial_reference', $group['status']);
+        $this->assertEquals(16, $group['native_totals']['USD']); // No per-extra-item markup on public USPS postage.
+        $this->assertNull($confirmation['total_cny']);
+        $this->assertTrue($confirmation['estimate_only']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
         $this->assertDatabaseCount('fulfillment_allocations', 0);
     }
 
