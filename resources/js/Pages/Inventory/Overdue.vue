@@ -5,6 +5,9 @@ import { computed as gridComputed } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type OverdueRow = {
   warehouse_id:number; warehouse_code:string; warehouse_name:string; product_id:number
@@ -95,8 +98,8 @@ const goToPage=(page:number)=>{
 </script>
 
 <template>
-<Head title="超期库存 · BYL ERP"/>
-<AuthenticatedLayout title="超期库存" :breadcrumbs="breadcrumbs">
+<Head v-if="!inPilotHost" title="超期库存 · BYL ERP"/>
+<PageLayout title="超期库存" :breadcrumbs="breadcrumbs">
 <section class="mvp-page overdue-page">
   <header class="mvp-page-heading">
     <div>
@@ -175,7 +178,7 @@ const goToPage=(page:number)=>{
   </section>
   <p class="overdue-footnote">说明：满 90 天按入库日期计算，等于 90 天当天即入选；此报表仅供库存查询，不自动修改库存，也不直接改变 P9 仓储费用。缺日期的库存不推测入库时间；批次账差异将标记待复核。</p>
 </section>
-</AuthenticatedLayout>
+</PageLayout>
 </template>
 
 <style scoped>

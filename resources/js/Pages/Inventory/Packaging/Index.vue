@@ -5,6 +5,9 @@ import { computed as gridComputed } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplates.vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 type RecordRow={id:number;status:string;product:{sku:string|null;name:string};warehouse:string|null;operator:string|null;measured_at:string|null;dimensions:string;packaged_weight_kg:string|null;media_count:number}
 type Input={weight_kg:number|null;length_cm:number|null;width_cm:number|null;height_cm:number|null;status:string;source:string}
 type Row={product_id:number;sku:string;name:string;material_name:string|null;input:Input;needs_measurement:boolean;awaiting_review:boolean;coverage_status:string;measurement_counts:Record<string,number>}
@@ -60,8 +63,8 @@ function goGridPage(page:number){
 function gridPageSize(size:number|'all'){if(typeof size==='number'&&[20,50,100].includes(size)){pageSize.value=size;navigate()}}
 </script>
 <template>
-<Head title="包装与测量 · BYL ERP"/>
-<AuthenticatedLayout title="包装与测量" :breadcrumbs="[{label:'库存',href:'/inventory'},'包装与测量']">
+<Head v-if="!inPilotHost" title="包装与测量 · BYL ERP"/>
+<PageLayout title="包装与测量" :breadcrumbs="[{label:'库存',href:'/inventory'},'包装与测量']">
 <section class="mvp-page packaging-workspace">
 <div class="heading"><h2>包装与测量</h2><nav aria-label="包装视图"><button v-if="canReview" :class="{active:tab==='optimization'}" @click="navigate('optimization')">包装优化</button><button :class="{active:tab==='records'}" @click="navigate('records')">测量记录</button><button v-if="canReview" :class="{active:tab==='standards'}" @click="navigate('standards')">包装标准</button></nav><div class="mvp-actions"><Link v-if="canSubmit" class="mvp-button mvp-button-primary" href="/inventory/packaging/create">＋ 新建测量</Link></div></div>
 <div v-if="optimization" class="stats"><span>商品 <b>{{optimization.stats.total}}</b></span><span>待补录 <b>{{optimization.stats.missing}}</b></span><span>完整标准 <b>{{optimization.stats.complete}}</b></span><span>待审核 <b>{{optimization.stats.review}}</b></span><span>预计月节省 <b>待核算</b></span></div>
@@ -86,7 +89,7 @@ function gridPageSize(size:number|'all'){if(typeof size==='number'&&[20,50,100].
 <p class="footnote">本页试算不会修改包装标准、订单或库存。草稿仅参考运费，不参与排名；图片常规选填，复核时必传。实际月节省须具备完整的历史与正式报价证据。</p>
 </section>
 </section>
-</AuthenticatedLayout>
+</PageLayout>
 </template>
 <style scoped>
 .packaging-grid-small{display:block;line-height:1.1;font-size:10px;color:#64748b;overflow:hidden;text-overflow:ellipsis;max-width:220px}

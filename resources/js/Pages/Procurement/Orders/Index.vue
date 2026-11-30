@@ -6,6 +6,9 @@ import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import ColumnSettingsHeader from '../../../Components/DataGrid/ColumnSettingsHeader.vue'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../../Composables/useAccountGridPreferences'
 
@@ -120,8 +123,8 @@ const logistics = (order: ProcurementRow) => {
 </script>
 
 <template>
-  <Head title="采购订单 · BYL ERP" />
-  <AuthenticatedLayout title="采购" :breadcrumbs="[{ label: '采购', href: '/purchase' }]">
+  <Head v-if="!inPilotHost" title="采购订单 · BYL ERP" />
+  <PageLayout title="采购" :breadcrumbs="[{ label: '采购', href: '/purchase' }]">
     <section class="mvp-page procurement-index" :class="{'global-grid-active':globalGridPilotEnabled}">
       <div class="mvp-page-heading">
         <div>
@@ -195,7 +198,7 @@ const logistics = (order: ProcurementRow) => {
         <div v-if="visibleOrders.length === 0" class="mvp-card mvp-empty">暂无匹配的采购订单</div>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

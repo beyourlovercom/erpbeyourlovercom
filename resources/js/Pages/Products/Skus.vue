@@ -7,6 +7,9 @@ import SkuMappingGridCell from './SkuMappingGridCell.vue'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 
 type Material = {id:number;material_code:string;material_name:string;factory_stock_approved?:boolean;factory_physical_qty?:number|null}
@@ -218,8 +221,8 @@ const unboundColumns:ColDef<GridRow>[]=[
 </script>
 
 <template>
-  <Head title="SKU 映射中心" />
-  <AuthenticatedLayout title="SKU 映射中心" :breadcrumbs="[{label:'产品',href:'/products'},'SKU 映射中心']">
+  <Head v-if="!inPilotHost" title="SKU 映射中心" />
+  <PageLayout title="SKU 映射中心" :breadcrumbs="[{label:'产品',href:'/products'},'SKU 映射中心']">
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div class="flex items-center gap-2 flex-wrap">
@@ -356,7 +359,7 @@ const unboundColumns:ColDef<GridRow>[]=[
       </form>
     </div>
     <div v-if="imagePreview" role="dialog" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="imagePreview=null"><img :src="imagePreview" class="max-h-[80vh] max-w-[90vw]" alt="产品图片"/></div>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

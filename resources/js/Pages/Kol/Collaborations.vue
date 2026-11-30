@@ -3,6 +3,9 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import KolModuleGrid, { type KolModuleColumn } from './Shared/KolModuleGrid.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type ProductRow = { id: number; product_id: number | null; sku: string; name: string | null; quantity: number }
 type Collaboration = { id: number; kol_id: number; kol: { id: number; display_name: string } | null; title: string | null; post_url: string | null; cooperation_type: string | null; status: string; approval_status:string; agreement_amount: number | null; currency: string; agreed_at: string | null; planned_publish_at: string | null; fulfillment_required: boolean; owner: { id: number; name: string } | null; products: ProductRow[] }
@@ -39,8 +42,8 @@ const gridColumns:KolModuleColumn[]=[
 const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'KOL',href:'/kol'},{label:'合作记录'}]
 </script>
 <template>
-  <Head title="KOL 合作记录 · BYL ERP" />
-  <AuthenticatedLayout title="合作记录" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="KOL 合作记录 · BYL ERP" />
+  <PageLayout title="合作记录" :breadcrumbs="breadcrumbs">
     <section class="collab-page">
       <div class="collab-toolbar">
         <div><h2>正式合作记录</h2><p>Opportunity 确认后进入正式 Collaboration；寄样/发货仍走 canonical KOL Order。</p></div>
@@ -59,7 +62,7 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'KOL',href:'/kol
         </tbody></table>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 <style scoped>
 .kol-grid-switch{display:flex;align-items:center;justify-content:space-between;gap:12px}.kol-grid-switch button{border:1px solid #cbd5e1;border-radius:7px;background:#fff;padding:7px 12px;cursor:pointer}

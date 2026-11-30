@@ -2,6 +2,9 @@
 import { computed } from 'vue'
 import { Head, Link, useForm } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import { ref } from 'vue'
 import KolModuleGrid, { type KolModuleColumn } from './Shared/KolModuleGrid.vue'
 
@@ -49,8 +52,8 @@ function orderLabel(row:ReferralRow):string { return row.order?.erp_order_id || 
 </script>
 
 <template>
-  <Head title="佣金与结算 · BYL ERP" />
-  <AuthenticatedLayout title="佣金与结算" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="佣金与结算 · BYL ERP" />
+  <PageLayout title="佣金与结算" :breadcrumbs="breadcrumbs">
     <section class="mvp-page commission-page">
       <div class="mvp-page-heading commission-heading">
         <div><p class="mvp-kicker">KOL · AffiliateWP</p><h2>Referral / Commission</h2><p>AffiliateWP Referral 是佣金事实；ERP 只投影到 canonical KOL 与 Order，不创建第二套订单或付款账本。</p></div>
@@ -88,7 +91,7 @@ function orderLabel(row:ReferralRow):string { return row.order?.erp_order_id || 
       </div>
       <div v-else class="mvp-card empty"><strong>暂无 Referral mirror</strong><p>Manager 可执行完整 Referral 同步；普通 KOL 用户仅查看自己范围内已解析记录。</p></div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

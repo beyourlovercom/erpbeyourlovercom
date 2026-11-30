@@ -6,6 +6,9 @@ import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplate
 import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import { useAccountGridPreferences, type GridColumnDefinition, type GridPreferenceValue } from '../../../Composables/useAccountGridPreferences'
 
 type CustomerAddress = {
@@ -355,8 +358,8 @@ const removeRow=(row:TemplateRow)=>{const c=customerFor(row);if(props.canOperate
 const changePage=(page:number)=>router.get(workspaceBasePath.value,{...props.filters,page},{preserveState:true,preserveScroll:true,replace:true})
 </script>
 <template>
-    <Head :title="`${workspaceTitle} · BYL ERP`" />
-    <AuthenticatedLayout :title="workspaceTitle" :breadcrumbs="['BYL ERP', '客户', workspaceTitle]">
+    <Head v-if="!inPilotHost" :title="`${workspaceTitle} · BYL ERP`" />
+    <PageLayout :title="workspaceTitle" :breadcrumbs="['BYL ERP', '客户', workspaceTitle]">
         <div class="erp-form-page">
             <div class="erp-form-content">
                 <div class="erp-form-header-row customer-list-header-row">
@@ -638,7 +641,7 @@ const changePage=(page:number)=>router.get(workspaceBasePath.value,{...props.fil
                 </div>
             </div>
         </div>
-    </AuthenticatedLayout>
+    </PageLayout>
 </template>
 <style scoped>
 .groups-workspace { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 18px; align-items: start; min-width: 0; }

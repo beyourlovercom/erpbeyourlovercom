@@ -4,6 +4,9 @@ import { computed as gridComputed } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 type W={slug:string;public_slug:string;code:string;name:string;name_en:string|null;country_code:string|null;address:string;role_label:string;is_fulfillment_warehouse:boolean;ownership_type:'owned'|'external';is_active:boolean;priority:number;product_count:number|null;quantity_on_hand:number|null;inventory_state:'confirmed'|'partial_only'|'manual'|'never_imported';inventory_state_label:string;last_inventory_at:string|null;fulfillment_available_on:string|null;fulfillment_state:'preparing'|'awaiting_inventory'|'ready'|'not_ready';fulfillment_state_label:string}
 const props=defineProps<{warehouses:W[];canManage:boolean}>()
 const breadcrumbs=[{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/inventory'},'仓库清单']
@@ -32,7 +35,7 @@ const warehouseColumns:ColDef<GridRow>[]=[
 const warehouseGroups={'仓库信息':['name','code','role_label','country_label','address_label','ownership_label','priority','active_label'],
   '库存与履约':['product_count','quantity_on_hand','inventory_state_label','last_update','fulfillment_state_label','fulfillment_available_on']}
 </script>
-<template><Head title="仓库清单 · BYL ERP"/><AuthenticatedLayout title="仓库清单" :breadcrumbs="breadcrumbs"><section class="mvp-page">
+<template><Head v-if="!inPilotHost" title="仓库清单 · BYL ERP"/><PageLayout title="仓库清单" :breadcrumbs="breadcrumbs"><section class="mvp-page">
 <div class="mvp-page-heading"><div><p class="mvp-kicker">Warehouse Master</p><h2>仓库清单</h2></div><Link v-if="canManage" class="mvp-button mvp-button-primary" href="/inventory/add">增加仓库</Link></div>
 <GlobalGridTemplates namespace="grid.inventory.warehouse-list.v2" title="仓库清单"
   :columns="warehouseColumns" :rows="warehouseRows" :field-groups="warehouseGroups"
@@ -41,5 +44,5 @@ const warehouseGroups={'仓库信息':['name','code','role_label','country_label
   <template #cell-product_count="{row: w}">{{w.product_count??'—'}}</template>
   <template #cell-quantity_on_hand="{row: w}">{{w.quantity_on_hand??'—'}}</template>
   <template #cell-fulfillment_available_on="{row: w}">{{w.fulfillment_available_on||'—'}}</template>
-</GlobalGridTemplates></section></AuthenticatedLayout></template>
+</GlobalGridTemplates></section></PageLayout></template>
 <style scoped>.warehouse-en{display:block;color:#64748b;font-size:11px;line-height:1.1}</style>

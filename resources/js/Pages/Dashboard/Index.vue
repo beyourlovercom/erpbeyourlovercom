@@ -2,6 +2,9 @@
 import { computed } from 'vue'
 import { Head, Link } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type DashboardWorkspace = { role:string; label:string; mode:'boss'|'work'; eyebrow:string; title:string; description:string }
 type DashboardVisibility = { operations:boolean; inventory:boolean; sync:boolean; finance:boolean; procurement:boolean }
@@ -58,8 +61,8 @@ const chart = computed(() => {
 </script>
 
 <template>
-  <Head title="仪表盘 · BYL ERP" />
-  <AuthenticatedLayout title="仪表盘" :breadcrumbs="['BYL ERP', '仪表盘']">
+  <Head v-if="!inPilotHost" title="仪表盘 · BYL ERP" />
+  <PageLayout title="仪表盘" :breadcrumbs="['BYL ERP', '仪表盘']">
     <section class="dashboard-shell-page">
       <header class="dashboard-hero">
         <div>
@@ -222,7 +225,7 @@ const chart = computed(() => {
 
       <section v-if="!roleSnapshot && !visibility.operations && !visibility.inventory && !visibility.sync && !visibility.finance && !visibility.procurement" class="dashboard-empty">当前账号暂无可展示的业务总览模块。</section>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

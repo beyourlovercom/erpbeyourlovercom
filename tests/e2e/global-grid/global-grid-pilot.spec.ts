@@ -2045,3 +2045,58 @@ test('T0 workspace true KeepAlive three actual order pages', async ({page})=>{
   expect(requests).toEqual([])
   console.log('T2_KEEPALIVE_INDEPENDENT_FILTER_SCROLL_PASS')
 })
+
+
+test('T4 expanded workspace admits audited ERP lists and preserves cross-module instances', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_EXPANDED!=='1','expanded isolated pilot only')
+  test.setTimeout(180000)
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const catalogue=['/orders','/customers/orders','/kol/orders','/dashboard','/orders/collaboration','/orders/procurement','/customers','/customers/library','/customers/groups','/customers/companies','/products/list','/products/skus','/products/factory-parameters','/inventory','/inventory/list','/inventory/products','/inventory/overdue','/inventory/packaging','/accounting','/purchase','/purchase/orders','/kol','/kol/library','/kol/collaborations','/kol/commissions','/kol/payouts','/marketing','/marketing/subscribers','/logistics/awaiting-tracking','/logistics/exceptions','/logistics/review','/logistics/completed','/logistics/cancelled','/logistics/in-transit','/sync','/sync/kol','/sync/exports','/settings/changelog']
+  const host=page.locator('[data-pilot-active]')
+  const results:{path:string;pass:boolean;status:number|null;detail?:string}[]=[]
+  for(const path of catalogue){
+    let status:number|null=null
+    try{
+      const response=await page.goto(path,{waitUntil:'domcontentloaded'})
+      status=response?.status()??null
+      await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:8000})
+      await expect(page.locator('#main-content')).toHaveCount(1)
+      await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+      results.push({path,pass:true,status})
+    }catch(error){results.push({path,pass:false,status,detail:String(error).slice(0,240)})}
+  }
+  console.log('T4_ROUTE_RESULTS',JSON.stringify(results))
+  // All routes must render the actual approved host, not just return HTTP 200.
+  expect(results.filter(r=>!r.pass)).toEqual([])
+  const warm=['/orders','/dashboard','/inventory','/accounting','/kol','/marketing','/sync']
+  await page.goto(warm[0])
+  const labels:Record<string,string>={}
+  const record=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:15000})
+    const label=await page.locator('.erp-workspace-tab-open[aria-current="page"]').innerText()
+    labels[path]=label
+    await page.waitForTimeout(250)
+    await page.locator('#main-content').evaluate((el,path)=>{
+      const w=window as unknown as {pilotNodes?:Record<string,Element|null>}
+      w.pilotNodes??={};w.pilotNodes[path]=el.firstElementChild
+    },path)
+  }
+  await record(warm[0])
+  for(const path of warm.slice(1)){
+    await page.locator('nav.shell-primary-nav a[href="'+path+'"]').first().click()
+    await record(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  for(let i=0;i<21;i++){
+    const path=warm[i%warm.length]
+    await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.locator('#main-content').evaluate((el,path)=>{
+      return el.firstElementChild===(window as unknown as {pilotNodes:Record<string,Element>}).pilotNodes[path]
+    },path)).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T4_CROSS_MODULE_KEEPALIVE_PASS',JSON.stringify({routes:results.length,warmRoutes:warm.length,switches:21,requests:requests.length}))
+})

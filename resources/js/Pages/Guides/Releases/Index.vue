@@ -2,6 +2,9 @@
 import { Head } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type ChangelogEntry = { date: string; html: string }
 const props = defineProps<{ entries: ChangelogEntry[]; initialDate: string | null }>()
@@ -18,8 +21,8 @@ const selectDate = (date: string) => {
 </script>
 
 <template>
-  <Head title="版本记录 · BYL ERP" />
-  <AuthenticatedLayout title="版本记录" :breadcrumbs="['BYL ERP', '设置', '版本记录']">
+  <Head v-if="!inPilotHost" title="版本记录 · BYL ERP" />
+  <PageLayout title="版本记录" :breadcrumbs="['BYL ERP', '设置', '版本记录']">
     <section class="mvp-page changelog-page">
       <div class="mvp-page-heading">
         <div>
@@ -55,7 +58,7 @@ const selectDate = (date: string) => {
 
       <div v-else class="mvp-card mvp-empty">暂无版本记录。</div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

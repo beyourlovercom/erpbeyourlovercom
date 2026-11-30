@@ -6,6 +6,7 @@ import GlobalNavigation from '../Components/AppShell/GlobalNavigation.vue'
 import TopBar, { type BreadcrumbItem } from '../Components/AppShell/TopBar.vue'
 import WorkspaceTabs from '../Components/AppShell/WorkspaceTabs.vue'
 import { workspaceHotCache, workspaceHotStatus } from '../lib/workspaceHotCache'
+import { clearPilotPages } from '../lib/workspaceKeepAlivePilot'
 import {
     canonicalFeedbackCopyText,
     copyFailureFeedback,
@@ -57,7 +58,7 @@ const refreshWorkspaceCanary = () => {
 }
 watch(() => [page.url, page.props.auth.user.id], refreshWorkspaceCanary)
 // Opt-out releases all browser-only hot snapshots, without touching order data.
-watch(workspaceTabsEnabled, enabled => { if (!enabled) { workspaceHotCache.clear(); workspaceHotStatus.value = 'idle' } })
+watch(workspaceTabsEnabled, enabled => { if (!enabled) { clearPilotPages(); workspaceHotCache.clear(); workspaceHotStatus.value = 'idle' } })
 
 const updateNarrowScreen = (event: MediaQueryListEvent | MediaQueryList) => {
     isNarrowScreen.value = event.matches
@@ -163,7 +164,7 @@ const currentPath = computed(() => page.url.split('?')[0])
         :current-title="title"
         :user-id="page.props.auth.user.id"
       />
-      <main id="main-content" class="shell-content" tabindex="-1" :aria-busy="workspaceHotStatus !== 'idle'"><slot /></main>
+      <main id="main-content" class="shell-content" tabindex="-1" :aria-busy="workspaceHotStatus !== 'idle'" :inert="workspaceHotStatus !== 'idle' ? true : undefined"><slot /></main>
     </div>
   </div>
 </template>

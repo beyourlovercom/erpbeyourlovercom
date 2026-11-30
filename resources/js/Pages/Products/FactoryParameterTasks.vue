@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
 import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Task = {product_id:number;sku:string|null;name:string|null;status:'已填'|'必填'|'待填';latest_status:string|null;required:boolean}
 const props=defineProps<{tasks:Task[];orderRegistryPilotEnabled?:boolean}>()
@@ -23,8 +26,8 @@ const columns=[
 ]
 </script>
 <template>
- <Head title="我的产品参数填报任务"/>
- <AuthenticatedLayout title="我的产品参数任务" :breadcrumbs="['BYL ERP','Product OS','我的填报任务']">
+ <Head v-if="!inPilotHost" title="我的产品参数填报任务"/>
+ <PageLayout title="我的产品参数任务" :breadcrumbs="['BYL ERP','Product OS','我的填报任务']">
  <main class="factory-inbox">
   <header><h1>我的产品参数任务</h1><p>仅展示已指派给我的产品 · 直接填写参数与配件，无需另行发送表格</p></header>
   <div class="toolbar">
@@ -46,7 +49,7 @@ const columns=[
    </table>
   </div>
  </main>
- </AuthenticatedLayout>
+ </PageLayout>
 </template>
 <style scoped>
 .factory-inbox{max-width:1170px;margin:0 auto;padding:18px 14px 35px;color:#243e30}

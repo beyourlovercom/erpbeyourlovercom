@@ -2,6 +2,9 @@
 import { Head, Link } from '@inertiajs/vue3'
 import { router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type RevenueByCurrency = { currency: string; revenue: number }
 
@@ -25,8 +28,8 @@ const money = (value: number, currency: string) =>
 const exportCsv = () => { window.location.href = '/customers/library/export?format=csv' }
 </script>
 <template>
-    <Head title="客户总览 · BYL ERP" />
-    <AuthenticatedLayout title="客户" :breadcrumbs="['BYL ERP', '客户总览']">
+    <Head v-if="!inPilotHost" title="客户总览 · BYL ERP" />
+    <PageLayout title="客户" :breadcrumbs="['BYL ERP', '客户总览']">
         <div class="erp-form-page">
             <div class="erp-form-content">
                 <div class="erp-form-header-row">
@@ -109,7 +112,7 @@ const exportCsv = () => { window.location.href = '/customers/library/export?form
                 </section>
             </div>
         </div>
-    </AuthenticatedLayout>
+    </PageLayout>
 </template>
 <style scoped>
 .customer-kpi-grid {

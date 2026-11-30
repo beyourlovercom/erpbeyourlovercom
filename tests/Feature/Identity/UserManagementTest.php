@@ -19,6 +19,29 @@ final class UserManagementTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_workspace_pilot_lease_is_scoped_to_permissions_and_disabled_in_production(): void
+    {
+        config(['workspace_keepalive.pilot' => true]);
+        $user = $this->userWith(['dashboard.view', 'orders.view'], 'workspace_lease_test');
+        $first = $user->workspacePermissionFingerprint();
+        $role = $user->roles()->firstOrFail();
+        $role->permissions()->detach(Permission::where('key', 'orders.view')->firstOrFail()->id);
+        $fresh = $user->fresh();
+        $this->assertNotSame($first, $fresh->workspacePermissionFingerprint());
+        $this->assertFalse($fresh->hasPermission('orders.view'));
+        $this->actingAs($fresh)->get('/orders')->assertForbidden();
+        $this->get('/dashboard')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('workspaceKeepAlivePilot', true)
+            ->where('workspaceKeepAliveLease.scope', fn ($scope) => is_string($scope) && preg_match('/^[a-f0-9]{64}$/', $scope) === 1)
+            ->where('workspaceKeepAliveLease.full', true));
+        $prior = app()->environment();
+        try {
+            app()->detectEnvironment(fn (): string => 'production');
+            $this->get('/dashboard')->assertOk()->assertInertia(fn (Assert $page) => $page
+                ->where('workspaceKeepAlivePilot', false)->where('workspaceKeepAliveLease', null));
+        } finally { app()->detectEnvironment(fn (): string => $prior); }
+    }
+
     public function test_unauthenticated_and_unauthorized_access_is_rejected_server_side(): void
     {
         $this->get('/settings/users')->assertRedirect('/login');

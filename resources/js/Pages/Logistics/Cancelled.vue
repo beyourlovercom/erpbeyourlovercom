@@ -8,6 +8,9 @@ import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import StatusBar from '../../Components/Logistics/StatusBar.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
@@ -37,8 +40,8 @@ const cancelledColumns:ColDef<Record<string,unknown>>[]=[
 </script>
 
 <template>
-  <Head title="已取消 · BYL ERP" />
-  <AuthenticatedLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '已取消']">
+  <Head v-if="!inPilotHost" title="已取消 · BYL ERP" />
+  <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '已取消']">
     <section class="mvp-page">
       <StatusBar :statuses="statusBar" />
       <div class="mvp-page-heading">
@@ -79,5 +82,5 @@ const cancelledColumns:ColDef<Record<string,unknown>>[]=[
         <button class="mvp-button" type="button" :disabled="orders.current_page >= orders.last_page" @click="goToPage(orders.current_page + 1)">下一页</button>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

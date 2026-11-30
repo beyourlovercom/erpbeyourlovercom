@@ -5,6 +5,9 @@ import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { reactive, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import LogisticsL2Grid, { type L2Row } from './LogisticsL2Grid.vue'
 import StatusBar from '../../Components/Logistics/StatusBar.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
@@ -60,8 +63,8 @@ const goToPage = (page: number) => router.get('/logistics/exceptions', { ...curr
 </script>
 
 <template>
-  <Head title="异常订单 · BYL ERP" />
-  <AuthenticatedLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '异常订单']">
+  <Head v-if="!inPilotHost" title="异常订单 · BYL ERP" />
+  <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '异常订单']">
     <section class="mvp-page">
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics OS V1</p><h2>异常订单</h2><p>物流状态异常的待处理订单。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div>
@@ -98,7 +101,7 @@ const goToPage = (page: number) => router.get('/logistics/exceptions', { ...curr
         <button class="mvp-button" :disabled="shipments.current_page >= shipments.last_page" @click="goToPage(shipments.current_page + 1)">下一页</button>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

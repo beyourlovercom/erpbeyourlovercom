@@ -4,7 +4,7 @@ import { router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
 import { workspaceHotCache, workspaceHotStatus, WORKSPACE_HOT_FRESH_MS } from '../../lib/workspaceHotCache'
 import { workspaceViewState } from '../../lib/workspaceViewState'
-import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys } from '../../lib/workspaceKeepAlivePilot'
+import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
   visitWorkspaceTab, workspaceKey, toggleWorkspacePin, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
@@ -102,6 +102,7 @@ const visitCurrent = () => {
   if (!ready.value) return
   const result = visitWorkspaceTab(tabs.value, props.currentUrl, props.currentTitle)
   tabs.value = result.tabs
+  if(result.evicted)forgetPilotPage(result.evicted.key)
   notice.value = result.evicted ? '已休眠并移除最久未访问的非固定标签' : ''
   save()
   void nextTick(() => strip.value?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({
@@ -154,6 +155,9 @@ let approvedTabNavigation: string | null = null
 const beforeRouteChange = router.on('before', event => {
   const next = event.detail.visit.url
   const target = next.pathname + next.search + next.hash
+  if(page.props.workspaceKeepAlivePilot===true && workspaceKey(target)!==activeKey.value && pilotBusy()){
+    notice.value='正在完成当前请求，请稍后切换';event.preventDefault();return
+  }
   // Inertia's silent authoritative reload uses the *same route*. The new
   // Grid has not restored its scroll yet; capturing that interim 0 would
   // destroy the outgoing snapshot. Hot navigation already captured explicitly.
@@ -172,15 +176,24 @@ const open = (tab: WorkspaceTab) => {
   if (!allowLeave()) return
   captureViewState()
   approvedTabNavigation = tab.href
-  const pilot = isPilotPage(page as unknown as Page) && getPilotPage(tab.href, props.userId, page.version)
+  const pilotEnabled = page.props.workspaceKeepAlivePilot===true
+  if (pilotEnabled && pilotBusy()) { notice.value = '正在完成当前请求，请稍后切换'; return }
+  const pilot = pilotEnabled && getPilotPage(tab.href, props.userId, page.version, pilotLease(page as unknown as Page)?.scope??null)
   if (pilot) {
     pilotRestoringRoute = workspaceViewState.snapshot(tab.href,props.userId) ? tab.href : null
-    const visit = {url:pilot.href,component:pilot.component,props:pilot.props,preserveState:true,preserveScroll:true,flash:{},rememberedState:{},
+    markPilotRestore(tab.key)
+    const visit = {url:pilot.href,component:pilot.component,props:{...pilot.props,auth:page.props.auth,shellNavigation:page.props.shellNavigation,notificationCenter:page.props.notificationCenter,flash:{}},preserveState:true,preserveScroll:true,flash:{},rememberedState:{},
       onSuccess:()=>{void nextTick(restoreViewState)}}
     router.push(visit)
     return
   }
   pilotRestoringRoute = null
+  // Expired or invalid pilot data must reach the authoritative controller;
+  // never resurrect it through the old snapshot fallback.
+  if(pilotEnabled && isPilotTarget(tab.href,page.props.workspaceKeepAliveExpanded===true)){
+    router.visit(tab.href,{preserveState:true,preserveScroll:true})
+    return
+  }
   const hot = workspaceHotCache.get(tab.href, props.userId, page.version)
   hotSize.value = workspaceHotCache.size
   if (hot) {
@@ -214,13 +227,13 @@ const open = (tab: WorkspaceTab) => {
 }
 const close = (tab: WorkspaceTab) => {
   if (tab.pinned) { notice.value = '请先取消固定，再关闭该标签'; return }
-  if (hotStatus.value !== 'idle') return
+  if (hotStatus.value !== 'idle' || (page.props.workspaceKeepAlivePilot===true && pilotBusy())) return
+  if (tab.key === activeKey.value && !allowLeave()) return
   forgetPilotPage(tab.key)
   workspaceHotCache.evict(tab.key)
   workspaceViewState.evict(tab.key)
   try { workspaceViewState.save(props.userId, window.sessionStorage) } catch { /* optional */ }
   hotSize.value = workspaceHotCache.size
-  if (tab.key === activeKey.value && !allowLeave()) return
   const result = closeWorkspaceTab(tabs.value, tab.key, activeKey.value)
   if (result.nextHref && dirty.value) approvedTabNavigation = result.nextHref
   tabs.value = result.tabs

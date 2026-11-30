@@ -40,6 +40,18 @@ class User extends Authenticatable
         return $state['super_admin'] || isset($state['permissions'][$permission]);
     }
 
+    /** Opaque client workspace scope; authorization itself remains server-side. */
+    public function workspacePermissionFingerprint(): string
+    {
+        $state = $this->permissionState();
+        $keys = array_keys($state['permissions']);
+        sort($keys, SORT_STRING);
+        $roles = $this->roles()->pluck('key')->all();
+        sort($roles, SORT_STRING);
+
+        return hash('sha256', json_encode([$this->id, $this->is_active, $this->permission_mode, $state['super_admin'], $keys, $roles], JSON_THROW_ON_ERROR));
+    }
+
     /** @return array{super_admin:bool,permissions:array<string,true>} */
     private function permissionState(): array
     {

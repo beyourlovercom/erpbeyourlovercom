@@ -4,6 +4,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
 import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type DomainCard = {
   key: string; title: string; subtitle: string; href: string; last_sync_at: string | null
@@ -44,8 +47,8 @@ const manualColumns=[timeColumn,initiator,...commonColumns]
 const automaticColumns=[timeColumn,...commonColumns,{...initiator,initialHide:true}]
 </script>
 <template>
-  <Head title="同步总览 · BYL ERP" />
-  <AuthenticatedLayout title="同步" :breadcrumbs="['BYL ERP', '同步']">
+  <Head v-if="!inPilotHost" title="同步总览 · BYL ERP" />
+  <PageLayout title="同步" :breadcrumbs="['BYL ERP', '同步']">
     <section class="mvp-page sync-overview">
       <div class="mvp-page-heading">
         <div>
@@ -114,7 +117,7 @@ const automaticColumns=[timeColumn,...commonColumns,{...initiator,initialHide:tr
         </table></div>
       </section>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

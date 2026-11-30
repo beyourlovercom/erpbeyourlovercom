@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplate
 import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Company = { id: number; name: string; legal_name: string | null; website_domain_normalized: string | null; country_code: string | null; registration_number: string | null; owner?: { name: string } | null; status: string; archived_at: string | null; website_url?:string|null; industry?:string|null; created_at?:string|null; updated_at?:string|null }
 const props = defineProps<{ companies: Company[]; filters: Record<string, string>; owners: { id: number; name: string }[]; canOperate: boolean; orderRegistryPilotEnabled?:boolean }>()
@@ -28,8 +31,8 @@ const companyFor=(row:TemplateRow)=>props.companies.find(c=>c.id===row.id)
 const restoreRow=(row:TemplateRow)=>{const c=companyFor(row);if(props.canOperate&&c?.archived_at) restore(c)}
 </script>
 <template>
-  <Head title="公司 · BYL ERP" />
-  <AuthenticatedLayout title="公司" :breadcrumbs="['BYL ERP', '客户', '公司']">
+  <Head v-if="!inPilotHost" title="公司 · BYL ERP" />
+  <PageLayout title="公司" :breadcrumbs="['BYL ERP', '客户', '公司']">
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">客户主数据</p><h2>公司</h2><p>维护公司主数据档案。</p></div>
@@ -65,5 +68,5 @@ const restoreRow=(row:TemplateRow)=>{const c=companyFor(row);if(props.canOperate
         </table>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
