@@ -4,6 +4,7 @@ use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
+use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
 use App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
@@ -17,6 +18,7 @@ use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Application\Xlwms\UsNyTrackingRefresh;
 use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\SyncOrchestrationRepository;
 use App\Modules\Sync\Application\OrderSyncProgressSnapshot;
 use App\Modules\Sync\Application\SyncOrchestrationService;
@@ -333,8 +335,8 @@ if (! app()->environment('production')
         ->withoutOverlapping(25);
 }
 
-// R12: signed OMS GET-only observation plus guarded local tracking staging.
-// Never submits/retries an order, advances shipment status, or touches Woo.
+// V2: signed OMS GET-only observation, tracking staging and verified local fulfillment.
+// No provider POST; website handoff uses the existing audited sync channel.
 Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): int {
     $limit = min(50, max(1, (int) $this->option('limit')));
     if (! app()->environment('production')
@@ -351,13 +353,14 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
         ->join('warehouses as w', 'w.id', '=', 's.warehouse_id')
         ->whereRaw('UPPER(w.code) = ?', ['US-LA'])
         ->where('s.shipment_status', 'pending')->whereNull('s.shipped_at')
-        ->where(fn ($q) => $q->whereNull('s.tracking_number')->orWhere('s.tracking_number', ''))
+        ->whereExists(fn ($q) => $q->selectRaw('1')->from('orders as o')
+            ->whereColumn('o.id', 'a.order_id')->where('o.order_status', 'pending_shipment')
+            ->whereNull('o.deleted_at')->whereNull('o.archived_at')->whereNull('o.operational_archived_at'))
         ->whereNotExists(function ($q): void {
             $q->selectRaw('1')->from('shipout_oms_readbacks as r')
                 ->whereColumn('r.order_id', 'a.order_id')
                 ->whereRaw('r.id = (SELECT MAX(r2.id) FROM shipout_oms_readbacks r2 WHERE r2.order_id = a.order_id)')
-                ->where(fn ($t) => $t->where('r.state', 'cancelled')
-                    ->orWhere(fn ($f) => $f->where('r.state', 'provider_shipped')->where('r.reason_code', 'TERMINAL_TRACKING_REVIEW')));
+                ->where('r.state', 'cancelled');
         })
         // shipout_dispatch_attempts.order_id is UNIQUE: DISTINCT is not
         // needed and MySQL 8 rejects DISTINCT ordered by unselected a.id.
@@ -370,7 +373,7 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
         return Command::SUCCESS;
     }
 
-    $result = ['mode' => 'signed_get_and_local_audit', 'checked' => 0, 'unverified' => 0, 'tracking_staged' => 0, 'terminal_tracking_review' => 0];
+    $result = ['mode' => 'signed_get_and_local_audit', 'checked' => 0, 'unverified' => 0, 'tracking_staged' => 0, 'shipped' => 0, 'terminal_tracking_review' => 0];
     $observer = app(ShipOutProductionOmsReadbackService::class);
     foreach ($ids as $id) {
         try {
@@ -379,23 +382,35 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
             if (in_array($read['oms_persisted_state'] ?? null, ['warehouse_awaiting', 'visible', 'confirmed', 'provider_shipped'], true)) {
                 $staged = false;
                 try {
-                    $staged = app(ShipOutPeriodicTrackingStage::class)->stage($id);
+                    if (DB::table('shipments')->where('order_id', $id)
+                        ->where(fn ($q) => $q->whereNull('tracking_number')->orWhere('tracking_number', ''))->exists()) {
+                        $staged = app(ShipOutPeriodicTrackingStage::class)->stage($id);
+                    }
                 } catch (Throwable) {
                     // Final status is verified, but tracking/outbound proof is not.
                 }
                 if ($staged) {
                     $result['tracking_staged']++;
-                } elseif (($read['oms_persisted_state'] ?? null) === 'provider_shipped') {
-                    $last = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
-                    if ($last && $last->state === 'provider_shipped') {
-                        DB::table('shipout_oms_readbacks')->insert([
-                            'order_id' => $id, 'provider_order_id' => $last->provider_order_id,
-                            'provider_status' => $last->provider_status, 'state' => 'provider_shipped',
-                            'reason_code' => 'TERMINAL_TRACKING_REVIEW',
-                            'checked_at' => $last->checked_at, 'created_at' => now(),
-                        ]);
+                }
+                if (($read['oms_persisted_state'] ?? null) === 'provider_shipped') {
+                    $order = Order::query()->eligibleForOperations()->find($id);
+                    $completion = $order
+                        ? app(ShipOutMorePlusVerifiedTrackingCompletion::class)->tryComplete($order, null)
+                        : ['status' => 'awaiting_outbound_proof'];
+                    if ($completion['status'] === 'shipped') {
+                        $result['shipped']++;
+                    } else {
+                        $last = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
+                        if ($last && $last->state === 'provider_shipped') {
+                            DB::table('shipout_oms_readbacks')->insert([
+                                'order_id' => $id, 'provider_order_id' => $last->provider_order_id,
+                                'provider_status' => $last->provider_status, 'state' => 'provider_shipped',
+                                'reason_code' => 'TERMINAL_TRACKING_REVIEW',
+                                'checked_at' => $last->checked_at, 'created_at' => now(),
+                            ]);
+                        }
+                        $result['terminal_tracking_review']++;
                     }
-                    $result['terminal_tracking_review']++;
                 }
             }
         } catch (Throwable) {
@@ -407,7 +422,7 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
     $this->info(json_encode($result));
 
     return Command::SUCCESS;
-})->purpose('Signed MorePlus OMS snapshots and verified tracking staging; zero provider writes.');
+})->purpose('Signed MorePlus OMS snapshots and verified shipment completion; zero provider writes.');
 
 if (app()->environment('production') && (bool) config('shipout.oms_reconciliation_enabled', false)) {
     Schedule::command('shipout:reconcile-oms --apply --no-interaction')

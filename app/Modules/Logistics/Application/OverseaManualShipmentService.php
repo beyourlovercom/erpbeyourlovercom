@@ -60,7 +60,7 @@ final class OverseaManualShipmentService
 
             return $updated->fresh(['shipment.overseaReview', 'items', 'externalReferences']);
         });
-        $sync = $this->syncHandoff->afterShipmentSaved($shipped);
+        $sync = $this->syncHandoff->afterShipmentSaved($shipped, oversea: true, actor: $actor);
 
         return ['order' => $shipped, 'sync' => $sync];
     }
@@ -120,7 +120,7 @@ final class OverseaManualShipmentService
         });
 
         // Shipment persistence is complete. Sync OS owns remote Tracking + order status.
-        $sync = $this->syncHandoff->afterShipmentSaved($shipped);
+        $sync = $this->syncHandoff->afterShipmentSaved($shipped, oversea: true, actor: $actor);
 
         return [
             'order' => $shipped->fresh(['shipment.overseaReview']),

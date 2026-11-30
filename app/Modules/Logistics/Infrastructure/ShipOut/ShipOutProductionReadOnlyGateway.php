@@ -201,18 +201,16 @@ final class ShipOutProductionReadOnlyGateway
             throw new RuntimeException('SHIPOUT_PROD_OUTBOUND_NOT_VERIFIED');
         }
 
-        if ($allowProcessing) {
-            $tracking = trim((string) $shipped['trackingNumber']);
-            // A single ERP tracking field must not collapse different package labels.
-            foreach ($shipped['packageList'] as $package) {
-                if (! is_array($package) || trim((string) ($package['trackingNumber'] ?? '')) !== $tracking) {
-                    throw new RuntimeException('SHIPOUT_PROD_OUTBOUND_NOT_VERIFIED');
-                }
+        $tracking = trim((string) $shipped['trackingNumber']);
+        // Both discovered and already-saved tracking must match every package.
+        foreach ($shipped['packageList'] as $package) {
+            if (! is_array($package) || trim((string) ($package['trackingNumber'] ?? '')) !== $tracking) {
+                throw new RuntimeException('SHIPOUT_PROD_OUTBOUND_NOT_VERIFIED');
             }
-            if ($data['status'] !== 4) {
-                // A label while processing is not physical outbound evidence.
-                return ['tracking_number' => $tracking];
-            }
+        }
+        if ($allowProcessing && $data['status'] !== 4) {
+            // A label while processing is not physical outbound evidence.
+            return ['tracking_number' => $tracking];
         }
 
         $reference = trim((string) ($shipped['outboundNO'] ?? ''));

@@ -2521,6 +2521,24 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
     }
 
     /** @return array<string,Warehouse> */
+    public function test_operator_tracking_save_with_explicit_confirm_shipped_intent_reuses_shipment_service(): void
+    {
+        $operator = $this->userWith(['logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['logistics.view']);
+        $warehouse = $this->warehouses()['US-SM'];
+        $order = $this->orderAt($warehouse, '007-G-TRACKING-CONFIRM-SM');
+        $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+        $order->shipment()->update(['carrier' => 'USPS']);
+        $url = "/logistics/oversea/orders/{$order->id}/draft";
+        $payload = ['tracking_number' => '9400111899223856988123', 'confirm_shipped' => true];
+        $this->actingAs($viewer)->patchJson($url, $payload)->assertForbidden();
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending']);
+        $this->actingAs($operator)->patchJson($url, $payload)->assertOk()
+            ->assertJsonPath('auto_shipped', true)->assertJsonPath('shipment_status', 'shipped');
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'shipped', 'tracking_number' => $payload['tracking_number']]);
+        $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $order->id, 'progress' => 'shipped']);
+    }
+
     public function test_bulk_ship_requires_operator_and_previews_without_writes_then_is_one_use(): void
     {
         $operator = $this->userWith(['logistics.view', 'logistics.operate']);

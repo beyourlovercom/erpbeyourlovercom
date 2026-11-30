@@ -22,13 +22,13 @@ final class ShipOutMorePlusVerifiedTrackingCompletion
     ) {}
 
     /** @return array{status:string,website_sync:string|null} */
-    public function tryComplete(Order $order, Authenticatable $actor): array
+    public function tryComplete(Order $order, ?Authenticatable $actor): array
     {
         $order->load(['shipment.warehouse', 'shipment.overseaReview']);
         $shipment = $order->shipment;
         $review = $shipment?->overseaReview;
         if (! $shipment || $shipment->shipment_status !== 'pending'
-            || (string) ($shipment->warehouse?->code ?? '') !== 'US-LA'
+            || strcasecmp((string) ($shipment->warehouse?->code ?? ''), 'US-LA') !== 0
             || $review?->status !== 'approved'
             || (int) $review->reviewed_warehouse_id !== (int) $shipment->warehouse_id
             || $order->order_status?->value !== 'pending_shipment'
@@ -78,7 +78,9 @@ final class ShipOutMorePlusVerifiedTrackingCompletion
             }
 
             return ['status' => 'shipped', 'website_sync' => $result['website_sync']];
-        } catch (\Throwable) {
+        } catch (\Throwable $error) {
+            Log::warning('MOREPLUS_VERIFIED_COMPLETION_FAILED', ['order_id' => $order->id, 'type' => $error::class]);
+
             // The Tracking draft is already saved. Never infer shipped or
             // trigger a second submission if the provider is unavailable.
             return ['status' => 'awaiting_outbound_proof', 'website_sync' => null];

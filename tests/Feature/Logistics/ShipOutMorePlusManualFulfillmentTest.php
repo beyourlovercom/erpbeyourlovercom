@@ -12,6 +12,7 @@ use App\Modules\Logistics\Infrastructure\Models\CarrierService;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -130,7 +131,8 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_manual_woo_confirmation_queues_outbox_for_periodic_sync_only(): void
+    #[DataProvider('overseaSyncModes')]
+    public function test_manual_woo_confirmation_queues_or_immediately_syncs_only_when_enabled(bool $immediate): void
     {
         [$user, $order] = $this->prepare();
         $this->attempt($order);
@@ -163,12 +165,19 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
             'services.woocommerce.consumer_secret' => 'cs_test',
             'services.woocommerce.connection_key' => 'shop-a',
         ]);
-        $gateway = \Mockery::mock(WooCommerceTrackingGateway::class);
+        config()->set('tracking_sync_v2.oversea_immediate_enabled', $immediate);
+        $gateway = \Mockery::mock(WooCommerceTrackingGateway::class.', '.WooCommerceTrackingBatchInspector::class);
         $gateway->shouldReceive('descriptor')->andReturn([
             'configured' => true, 'url' => 'https://shop.test', 'connection_key' => 'shop-a',
         ]);
-        // No expectation permitting syncTracking or syncOrderStatus: any
-        // immediate Woo call would fail this test and never be sent.
+        if ($immediate) {
+            $gateway->shouldReceive('syncTracking')->once()->andReturn(['written' => true, 'verified' => true]);
+            $gateway->shouldReceive('inspectTrackingBatch')->once()->with([99001])->andReturn([
+                99001 => ['tracking_items' => [['tracking_number' => $this->data($order->id)['tracking_number'], 'provider' => 'usps']]],
+            ]);
+            $gateway->shouldReceive('syncOrderStatus')->once()->with(99001, 'completed')
+                ->andReturn(['written' => true, 'verified' => true, 'status' => 'completed']);
+        }
         $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
 
         Http::preventStrayRequests();
@@ -178,13 +187,18 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         $this->assertDatabaseHas('sync_outbox', [
             'operation' => 'woocommerce.tracking_outbound',
             'aggregate_id' => (string) $order->fresh()->shipment->id,
-            'status' => 'pending', 'attempts' => 0,
+            'status' => $immediate ? 'completed' : 'pending', 'attempts' => $immediate ? 1 : 0,
         ]);
         $this->assertDatabaseHas('manual_syncs', [
-            'order_id' => $order->id, 'website_sync_status' => 'pending',
+            'order_id' => $order->id, 'website_sync_status' => $immediate ? 'completed' : 'pending',
         ]);
         $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
         Http::assertNothingSent();
+    }
+
+    public static function overseaSyncModes(): array
+    {
+        return ['periodic only' => [false], 'overseas immediate enabled' => [true]];
     }
 
     public function test_duplicate_provider_order_is_not_eligible_for_manual_reshipment(): void
@@ -321,14 +335,15 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
             config()->set('shipout.oms_reconciliation_enabled', true);
             $before = count(Http::recorded());
             $this->artisan('shipout:reconcile-oms --apply')->assertExitCode(0);
-            self::assertSame($before, count(Http::recorded()));
+            self::assertGreaterThan($before, count(Http::recorded()));
+            self::assertSame('pending', $order->fresh()->shipment->shipment_status);
             Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         } finally {
             $this->app->instance('env', $old);
         }
     }
 
-    public function test_periodic_final_status_without_tracking_stops_and_preserves_evidence(): void
+    public function test_periodic_final_status_without_tracking_retries_and_preserves_evidence(): void
     {
         [, $order] = $this->prepare();
         $this->setupVerifiedAutoShip($order);
@@ -358,6 +373,99 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
             $this->assertDatabaseCount('shipout_oms_readbacks', 3);
             Http::assertSentCount(2);
             $this->artisan('shipout:reconcile-oms --apply')->assertExitCode(0);
+            Http::assertSentCount(4);
+            Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        } finally {
+            $this->app->instance('env', $old);
+        }
+    }
+
+    #[DataProvider('periodicTrackingStatuses')]
+    public function test_periodic_reconciliation_keeps_polling_existing_tracking_and_only_ships_on_outbound_proof(int $status, string $state): void
+    {
+        [, $order] = $this->prepare();
+        $this->setupVerifiedAutoShip($order);
+        $tracking = '9434650105794040132223';
+        $order->shipment()->update(['tracking_number' => $tracking]);
+        DB::table('shipout_oms_readbacks')->where('order_id', $order->id)->update(['state' => $state, 'provider_status' => $status]);
+        config()->set('shipout.oms_reconciliation_enabled', true);
+        $time = now('UTC')->subHour()->format('Y-m-d H:i:s');
+        Http::preventStrayRequests();
+        Http::fake(function ($request) use ($status, $tracking, $time) {
+            if (str_contains($request->url(), 'queryListV2')) {
+                return Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [[
+                    'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
+                    'warehouseId' => '1265864414750314497', 'status' => $status,
+                ]]]]);
+            }
+
+            return Http::response(['result' => 'OK', 'data' => [
+                'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
+                'warehouseId' => '1265864414750314497', 'status' => $status,
+                'orderShipments' => [[
+                    'outboundNO' => 'OUTBOUND-123', 'outboundStatus' => $status === 4 ? 4 : 0,
+                    'trackingNumber' => $tracking, 'shippedTime' => $time,
+                    'packageList' => [['trackingNumber' => $tracking]],
+                ]],
+            ]]);
+        });
+        $old = $this->app['env'];
+        $this->app->instance('env', 'production');
+        try {
+            $this->artisan('shipout:reconcile-oms --apply')->assertExitCode(0);
+            self::assertSame($status === 4 ? 'shipped' : 'pending', $order->fresh()->shipment->shipment_status);
+            self::assertSame($tracking, $order->fresh()->shipment->tracking_number);
+            Http::assertSentCount($status === 4 ? 2 : 1);
+            Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+            if ($status === 4) {
+                self::assertSame($time, $order->fresh()->shipment->shipped_at->utc()->format('Y-m-d H:i:s'));
+                $this->artisan('shipout:reconcile-oms --apply')->assertExitCode(0);
+                Http::assertSentCount(2);
+            }
+        } finally {
+            $this->app->instance('env', $old);
+        }
+    }
+
+    public function test_moreplus_bulk_confirm_uses_fresh_oms_and_outbound_proof_without_provider_post(): void
+    {
+        [$user, $order] = $this->prepare();
+        $this->setupVerifiedAutoShip($order);
+        $tracking = '9434650105794040132223';
+        $order->shipment()->update(['tracking_number' => $tracking, 'service' => 'Priority']);
+        $time = now('UTC')->subHour()->format('Y-m-d H:i:s');
+        Http::preventStrayRequests();
+        Http::fake(function ($request) use ($tracking, $time) {
+            if (str_contains($request->url(), 'queryListV2')) {
+                return Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [[
+                    'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
+                    'warehouseId' => '1265864414750314497', 'status' => 4,
+                ]]]]);
+            }
+
+            return Http::response(['result' => 'OK', 'data' => [
+                'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
+                'warehouseId' => '1265864414750314497', 'status' => 4,
+                'orderShipments' => [[
+                    'outboundNO' => 'OUTBOUND-123', 'outboundStatus' => 4,
+                    'trackingNumber' => $tracking, 'shippedTime' => $time,
+                    'packageList' => [['trackingNumber' => $tracking]],
+                ]],
+            ]]);
+        });
+        $old = $this->app['env'];
+        $this->app->instance('env', 'production');
+        try {
+            $this->withSession(['_token' => str_repeat('c', 40)])
+                ->withHeader('X-CSRF-TOKEN', str_repeat('c', 40));
+            $preview = $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/preview', [
+                'order_ids' => [$order->id],
+            ])->assertOk()->assertJsonPath('eligible_count', 1)->json();
+            Http::assertNothingSent();
+            $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/apply', [
+                'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
+            ])->assertOk()->assertJsonPath('success_count', 1);
+            self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
             Http::assertSentCount(2);
             Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         } finally {
