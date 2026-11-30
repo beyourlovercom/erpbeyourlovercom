@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePage } from '@inertiajs/vue3'
 import GlobalFeedbackIsland from '../Components/AppShell/GlobalFeedbackIsland.vue'
 import GlobalNavigation from '../Components/AppShell/GlobalNavigation.vue'
 import TopBar, { type BreadcrumbItem } from '../Components/AppShell/TopBar.vue'
 import WorkspaceTabs from '../Components/AppShell/WorkspaceTabs.vue'
 import { workspaceHotCache, workspaceHotStatus } from '../lib/workspaceHotCache'
+import { clearPilotPages, pilotContentKey, pilotShellMetaKey } from '../lib/workspaceKeepAlivePilot'
 import {
     canonicalFeedbackCopyText,
     copyFailureFeedback,
@@ -18,7 +19,11 @@ import {
 } from '../lib/globalFeedback'
 import type { ShellPageProps } from '../types/navigation'
 
-defineProps<{ title: string; breadcrumbs: (string | BreadcrumbItem)[] }>()
+defineOptions({inheritAttrs:false})
+const props=defineProps<{ title: string; breadcrumbs: (string | BreadcrumbItem)[] }>()
+const nestedWorkspace=inject(pilotContentKey,false)
+const updateShellMeta=inject(pilotShellMetaKey,null)
+if(nestedWorkspace)watch(()=>[props.title,props.breadcrumbs],()=>updateShellMeta?.({title:props.title,breadcrumbs:props.breadcrumbs}),{immediate:true})
 const page = usePage<ShellPageProps>()
 const sidebarCollapsed = ref(false)
 const mobileOpen = ref(false)
@@ -55,9 +60,9 @@ const refreshWorkspaceCanary = () => {
         workspaceTabsEnabled.value = mode === '1' || (mode !== '0' && defaultOn)
     }
 }
-watch(() => [page.url, page.props.auth.user.id], refreshWorkspaceCanary)
+if(!nestedWorkspace)watch(() => [page.url, page.props.auth.user.id], refreshWorkspaceCanary)
 // Opt-out releases all browser-only hot snapshots, without touching order data.
-watch(workspaceTabsEnabled, enabled => { if (!enabled) { workspaceHotCache.clear(); workspaceHotStatus.value = 'idle' } })
+if(!nestedWorkspace)watch(workspaceTabsEnabled, enabled => { if (!enabled) { clearPilotPages(); workspaceHotCache.clear(); workspaceHotStatus.value = 'idle' } })
 
 const updateNarrowScreen = (event: MediaQueryListEvent | MediaQueryList) => {
     isNarrowScreen.value = event.matches
@@ -99,7 +104,7 @@ const publishCurrentFlash = () => {
     if (value) publishGlobalFeedback(value)
 }
 
-watch(
+if(!nestedWorkspace)watch(
     () => page.props.flash?.feedback_id,
     publishCurrentFlash,
     { immediate: true },
@@ -122,6 +127,7 @@ const copyGlobalFeedback = async () => {
 }
 
 onMounted(() => {
+    if(nestedWorkspace)return
     refreshWorkspaceCanary()
     sidebarCollapsed.value = readCollapsed()
     narrowScreenQuery = window.matchMedia?.('(max-width: 800px)')
@@ -134,7 +140,8 @@ const currentPath = computed(() => page.url.split('?')[0])
 </script>
 
 <template>
-  <div class="authenticated-shell" :class="{ 'mobile-nav-open': mobileOpen, 'sidebar-collapsed': sidebarCollapsed, 'workspace-data-locked': workspaceHotStatus !== 'idle' }">
+  <template v-if="nestedWorkspace"><slot /></template>
+  <div v-else v-bind="$attrs" class="authenticated-shell" :class="{ 'mobile-nav-open': mobileOpen, 'sidebar-collapsed': sidebarCollapsed, 'workspace-data-locked': workspaceHotStatus !== 'idle' }">
     <GlobalFeedbackIsland :feedback="globalFeedback" @copy="copyGlobalFeedback" />
     <div class="shell-mobile-backdrop" aria-hidden="true" @click="mobileOpen = false"></div>
     <GlobalNavigation
@@ -163,7 +170,7 @@ const currentPath = computed(() => page.url.split('?')[0])
         :current-title="title"
         :user-id="page.props.auth.user.id"
       />
-      <main id="main-content" class="shell-content" tabindex="-1" :aria-busy="workspaceHotStatus !== 'idle'"><slot /></main>
+      <main id="main-content" class="shell-content" tabindex="-1" :aria-busy="workspaceHotStatus !== 'idle'" :inert="workspaceHotStatus !== 'idle' ? true : undefined"><slot /></main>
     </div>
   </div>
 </template>

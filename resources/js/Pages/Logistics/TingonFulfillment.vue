@@ -5,6 +5,9 @@ import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { Head, router } from '@inertiajs/vue3'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import OrderWarehouseRouteGridCell from '../../Components/Orders/OrderWarehouseRouteGridCell.vue'
 import OrderWorkflowGridCell from '../../Components/Orders/OrderWorkflowGridCell.vue'
@@ -123,8 +126,8 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
 </script>
 
 <template>
-  <Head title="Tingon发货 · BYL ERP" />
-  <AuthenticatedLayout title="Tingon发货" :breadcrumbs="['物流','Tingon发货']">
+  <Head v-if="!inPilotHost" title="Tingon发货 · BYL ERP" />
+  <PageLayout title="Tingon发货" :breadcrumbs="['物流','Tingon发货']">
     <section class="space-y-3 px-3 pb-4 pt-2">
       <div class="flex flex-wrap items-center gap-2">
         <button v-for="t in tabs" :key="t.key" type="button"
@@ -170,5 +173,5 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
         </div>
       </form>
     </div>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

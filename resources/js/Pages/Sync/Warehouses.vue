@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, onActivated, onDeactivated, reactive, ref } from 'vue'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
 import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
+import { useWorkspaceActivity } from '../../lib/workspaceActivity'
+const workspaceActivity = useWorkspaceActivity()
 
 type Counts = { provider:number; matched:number; unmatched:number; blocked:number }
 type Warehouse = {
@@ -152,7 +157,7 @@ function errorLabel(code:string) {
   return map[code] || ('同步未完成：'+code)
 }
 async function requestJson(url:string, method:'GET'|'POST'='GET',body?:Record<string,unknown>) {
-  const response=await fetch(url,{method,credentials:'same-origin',
+  const response=await workspaceActivity.request(url,{method,credentials:'same-origin',
     headers:{Accept:'application/json',...(method==='POST'?{'X-CSRF-TOKEN':token(),'Content-Type':'application/json'}:{} )},
     ...(body ? {body:JSON.stringify(body)} : {})})
   const data=await response.json()
@@ -228,6 +233,7 @@ function stopPolling(id:number) {
   timers.delete(id)
 }
 async function poll(w:Warehouse, runId:number) {
+  if(!workspaceActivity.active.value)return
   try {
     const result=await requestJson('/sync/warehouses/'+w.id+'/sync/'+runId) as SyncResult
     resultById[w.id]=result
@@ -241,6 +247,7 @@ async function poll(w:Warehouse, runId:number) {
   }
 }
 function watchRun(w:Warehouse,runId:number) {
+  if(!workspaceActivity.active.value)return
   stopPolling(w.id)
   timers.set(w.id,setInterval(()=>void poll(w,runId),1500))
   void poll(w,runId)
@@ -275,6 +282,15 @@ onMounted(()=>{
   }
 })
 onUnmounted(()=>{++detailRequestSerial;for(const id of timers.keys())stopPolling(id)})
+onDeactivated(()=>{++detailRequestSerial;detailLoading.value=false;for(const id of timers.keys())stopPolling(id)})
+onActivated(()=>{
+  for(const w of props.warehouses){
+    const result=resultById[w.id]
+    const id=result&&['queued','running'].includes(result.status)?result.run_id:!result?w.active_run_id:null
+    if(id&&w.can_sync&&!timers.has(w.id))watchRun(w,id)
+  }
+})
+
 const stockCol=(colId:string,headerName:string,width:number,read:(r:InventoryRow)=>unknown,extra:Partial<ColDef<TemplateRow>>={}):ColDef<TemplateRow>=>({colId,headerName,width,valueGetter:p=>p.data?read(p.data as unknown as InventoryRow):null,...extra})
 const stockColumns=[
  stockCol('provider_sku','OMS SKU',190,r=>r.provider_sku),stockCol('erp_sku','ERP SKU',175,r=>r.erp_sku),
@@ -302,8 +318,8 @@ const historyColumns=[
 </script>
 
 <template>
-  <Head title="同步仓库 · BYL ERP" />
-  <AuthenticatedLayout title="同步仓库" :breadcrumbs="['BYL ERP', '同步', '同步仓库']">
+  <Head v-if="!inPilotHost" title="同步仓库 · BYL ERP" />
+  <PageLayout title="同步仓库" :breadcrumbs="['BYL ERP', '同步', '同步仓库']">
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div>
@@ -478,7 +494,7 @@ const historyColumns=[
       </table></div>
       <p class="mvp-muted">“读取成功”只表示 OMS 快照已保存；只有“ERP 库存已同步”才表示库存写入。当前仅德国天运仓在隔离 Dev 开放主动同步；其他仓库按钮保持禁用。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

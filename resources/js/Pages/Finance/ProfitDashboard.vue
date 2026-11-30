@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
 import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type MetricRow = { label: string; confirmed_order_count: number; revenue_usd: string; cost_usd: string; profit_usd: string; margin: number | null; drilldown_url: string }
 type TrendRow = { date: string; revenue_usd: string; cost_usd: string; profit_usd: string }
@@ -54,8 +57,8 @@ const metricColumns=[
 </script>
 
 <template>
-    <Head title="算账总览 · BYL ERP" />
-    <AuthenticatedLayout title="算账总览" :breadcrumbs="['BYL ERP', '算账', '概览']">
+    <Head v-if="!inPilotHost" title="算账总览 · BYL ERP" />
+    <PageLayout title="算账总览" :breadcrumbs="['BYL ERP', '算账', '概览']">
         <section class="mvp-page accounting-dashboard">
             <div class="mvp-page-heading">
                 <div><p class="mvp-kicker">FINANCE / PROFIT DASHBOARD</p><h2>算账总览</h2><p>仅确认或已对账订单进入确认金额；历史物流订单、估算与 FX 未冻结订单均不进入 USD 汇总。</p></div>
@@ -123,7 +126,7 @@ const metricColumns=[
             </div>
             <p class="allocation-note"><strong>产品分摊规则：</strong>{{ allocation_rule }}</p>
         </section>
-    </AuthenticatedLayout>
+    </PageLayout>
 </template>
 
 <style scoped>

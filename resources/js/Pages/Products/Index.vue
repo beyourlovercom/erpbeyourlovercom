@@ -5,6 +5,9 @@ import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
 
@@ -291,8 +294,8 @@ const doDelete = () => {
 </script>
 
 <template>
-  <Head title="产品列表 · BYL ERP" />
-  <AuthenticatedLayout title="产品列表" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="产品列表 · BYL ERP" />
+  <PageLayout title="产品列表" :breadcrumbs="breadcrumbs">
     <section class="mvp-page product-grid-page">
       <div class="mvp-page-heading">
         <div>
@@ -478,7 +481,7 @@ const doDelete = () => {
       </template>
       <p class="grid-data-note">CNF、物料名称、包装尺寸、品牌尚未建立可靠的数据映射，可在列设置中开启查看；未知库存保持空白，不按 0 计算。包装箱数仅引用已保存的包装方案。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

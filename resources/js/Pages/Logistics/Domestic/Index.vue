@@ -22,6 +22,11 @@ import { publishGlobalFeedback } from '../../../lib/globalFeedback'
 import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
 import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
+import { useWorkspaceActivity } from '../../../lib/workspaceActivity'
+const workspaceActivity = useWorkspaceActivity()
 import OrderWorkflowStatusPill from '../../../Components/Orders/OrderWorkflowStatusPill.vue'
 import OrderWorkflowGridCell from '../../../Components/Orders/OrderWorkflowGridCell.vue'
 import OrderWarehouseRouteSelect from '../../../Components/Orders/OrderWarehouseRouteSelect.vue'
@@ -641,7 +646,7 @@ const showBarcode = async (row:Row) => {
   barcodeErrorOrderId.value = row.order_id
   barcodeLoading.value = true
   try {
-    const response = await fetch('/logistics/china/orders/' + row.order_id + '/barcode-69', { headers:{Accept:'application/json'} })
+    const response = await workspaceActivity.request('/logistics/china/orders/' + row.order_id + '/barcode-69', { headers:{Accept:'application/json'} })
     const data = await response.json()
     if (!response.ok) throw new Error(data.message || '条码不存在或订单不符合条件')
     barcodePreview.value = { orderId:row.order_id, items:data.items }
@@ -754,7 +759,7 @@ const chooseUpload = () => {
   uploadInput.value?.click()
 }
 const importPost = async (url:string, body:BodyInit, isJson = false):Promise<Record<string,any>> => {
-  const response = await fetch(url, {
+  const response = await workspaceActivity.request(url, {
     method:'POST', credentials:'same-origin', cache:'no-store',
     headers:{Accept:'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders(),
       ...(isJson ? {'Content-Type':'application/json'} : {})},
@@ -830,8 +835,8 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
 </script>
 
 <template>
-  <Head title="国内发货 · BYL ERP" />
-  <AuthenticatedLayout title="国内发货" :breadcrumbs="['BYL ERP','物流','国内发货']">
+  <Head v-if="!inPilotHost" title="国内发货 · BYL ERP" />
+  <PageLayout title="国内发货" :breadcrumbs="['BYL ERP','物流','国内发货']">
     <section class="domestic-page domestic-compact-workspace">
       <CompactWorkspaceToolbar>
         <template #navigation>
@@ -1196,7 +1201,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </section>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

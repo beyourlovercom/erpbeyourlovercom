@@ -5,6 +5,9 @@ import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 const InventoryMatrix = defineAsyncComponent(() => import('./InventoryMatrix.vue'))
 const InventoryLogisticsGrid = defineAsyncComponent(() => import('./InventoryLogisticsGrid.vue'))
 type InventoryView = 'product'|'warehouse'|'logistics'|'sources'
@@ -195,8 +198,8 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/
 </script>
 
 <template>
-  <Head title="产品库存 · BYL ERP"/>
-  <AuthenticatedLayout title="产品库存" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="产品库存 · BYL ERP"/>
+  <PageLayout title="产品库存" :breadcrumbs="breadcrumbs">
     <section class="mvp-page">
       <div class="inventory-view-toolbar">
         <div class="inventory-view-switch" role="group" aria-label="库存视图">
@@ -259,7 +262,7 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/
       <p class="text-xs text-slate-500">实物库存包含仓库锁定货品；可用库存与分仓口径一致。API 核验时间可通过列设置查看。</p>
       </template>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

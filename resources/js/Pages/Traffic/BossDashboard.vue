@@ -2,6 +2,9 @@
 import { Head, router } from '@inertiajs/vue3'
 import { computed, reactive } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type TrendRow = { date:string; impressions:number; clicks:number; spend:string; provider_conversions:number; inquiries:number; qualified_inquiries:null }
 type CampaignRow = { external_campaign_id:string; name:string; status:string|null; advertising_channel_type:string|null; impressions:number; clicks:number; spend:string; provider_conversions:number }
@@ -45,8 +48,8 @@ const pathFor = (field:'spend'|'inquiries') => {
 </script>
 
 <template>
-  <Head :title="`${project.name} 流量总览 · BYL ERP`" />
-  <AuthenticatedLayout title="流量总览" :breadcrumbs="['BYL ERP', '营销', '流量总览']">
+  <Head v-if="!inPilotHost" :title="`${project.name} 流量总览 · BYL ERP`" />
+  <PageLayout title="流量总览" :breadcrumbs="['BYL ERP', '营销', '流量总览']">
     <section class="mvp-page traffic-boss-dashboard">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">YBY TRAFFIC / BOSS DASHBOARD</p><h2>{{ project.name }} · 流量总览</h2><p>Google Ads 投放与 Inquiry Metrics 的老板视角汇总。当前询盘只做到项目 / 来源级，不虚构 Campaign 级归因。</p></div>
@@ -102,7 +105,7 @@ const pathFor = (field:'spend'|'inquiries') => {
         </aside>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

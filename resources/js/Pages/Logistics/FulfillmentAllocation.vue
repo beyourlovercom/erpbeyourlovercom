@@ -17,6 +17,11 @@ import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../Co
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
+import { useWorkspaceActivity } from '../../lib/workspaceActivity'
+const workspaceActivity = useWorkspaceActivity()
 import StockExceptionConfirmDialog from '../../Components/Logistics/StockExceptionConfirmDialog.vue'
 import OfflineWarehouseMap from '../../Components/Logistics/OfflineWarehouseMap.vue'
 import AllocationRatePreview from '../../Components/Logistics/AllocationRatePreview.vue'
@@ -193,7 +198,7 @@ async function loadReplacementCatalog(){
   if(replacementCatalogLoaded.value||replacementCatalogLoading.value)return
   replacementCatalogLoading.value=true
   try{
-    const r=await fetch('/logistics/wait-stock/allocation-products',{credentials:'same-origin',headers:{Accept:'application/json'}})
+    const r=await workspaceActivity.request('/logistics/wait-stock/allocation-products',{credentials:'same-origin',headers:{Accept:'application/json'}})
     if(!r.ok)throw new Error('产品目录读取失败')
     replacementProducts.value=(await r.json()).products??[]
     replacementCatalogLoaded.value=true
@@ -213,7 +218,7 @@ async function fetchReplacementAvailability(id:number){
   delete replacementAvailability[id]
   replacementLoading.value++
   try{
-    const r=await fetch('/logistics/wait-stock/allocation-products?product_id='+id,{credentials:'same-origin',headers:{Accept:'application/json'}})
+    const r=await workspaceActivity.request('/logistics/wait-stock/allocation-products?product_id='+id,{credentials:'same-origin',headers:{Accept:'application/json'}})
     if(!r.ok)throw new Error('库存读取失败')
     replacementAvailability[id]=(await r.json()).availability??[]
   }catch{replacementAvailability[id]=[];submitError.value='替换商品库存读取失败，库存未知，请人工核实。'}finally{replacementLoading.value--}
@@ -453,7 +458,7 @@ async function prepareGridBatch(payload:{action:string;reason:string}){
   for(const id of ids){const key=props.orders.data.find(o=>o.id===id)?.allocation_decision.recommended_plan_key;if(key)planKeys[String(id)]=key}
   draft.costLoading=true
   try{
-    const res=await fetch('/logistics/wait-stock/batch-allocation/cost-preview',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},body:JSON.stringify({order_ids:ids,action,warehouse_code:action==='warehouse'?draft.action.slice('warehouse:'.length):undefined,plan_keys:planKeys})})
+    const res=await workspaceActivity.request('/logistics/wait-stock/batch-allocation/cost-preview',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},body:JSON.stringify({order_ids:ids,action,warehouse_code:action==='warehouse'?draft.action.slice('warehouse:'.length):undefined,plan_keys:planKeys})})
     if(!res.ok)throw new Error('批量费用预估失败')
     const body=await res.json() as {results:Array<{order_id:number;ok:boolean;quote?:AllocationCost;message?:string}>}
     if(batchReview.value!==draft)return
@@ -483,7 +488,7 @@ async function confirmGridBatch(){
   bulkBusy.value=true
   batchReview.value=null
   try {
-    const response=await fetch(archive?'/orders/archive/batch':'/logistics/wait-stock/batch-allocation',{
+    const response=await workspaceActivity.request(archive?'/orders/archive/batch':'/logistics/wait-stock/batch-allocation',{
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
       body:JSON.stringify(archive?{order_ids:draft.ids}:{order_ids:draft.ids,action,warehouse_code:warehouseCode,
@@ -733,7 +738,7 @@ function submissionMessage(body:{message?:string;errors?:Record<string,string[]>
 }
 async function readBackAllocation(orderId:number):Promise<SubmissionStatus|null>{
   try {
-    const response=await fetch('/logistics/orders/'+orderId+'/fulfillment-allocation/status',{
+    const response=await workspaceActivity.request('/logistics/orders/'+orderId+'/fulfillment-allocation/status',{
       credentials:'same-origin',headers:{Accept:'application/json'},
     })
     return response.ok ? await response.json() as SubmissionStatus : null
@@ -795,7 +800,7 @@ const selectedCostError=ref('')
 const selectedCostRefresh=ref(0)
 const selectedCostInput=computed(()=>{
   const order=selectedOrder.value
-  if(!order||processed(order)||!props.canOperate||itemEdit.value||itemSaving.value||replacementLoading.value||splitConstraintError(order))return null
+  if(!workspaceActivity.active.value||!order||processed(order)||!props.canOperate||itemEdit.value||itemSaving.value||replacementLoading.value||splitConstraintError(order))return null
   const payload=matchesRecommendation(order)?{mode:'recommended',plan_key:order.allocation_decision.recommended_plan_key}:{mode:'manual',assignments:manualCostAssignments(order)}
   return {id:order.id,revision:order.workflow_revision,itemsRevision:order.items_revision,payload,items:order.items.map(i=>[i.id,i.product_id,i.quantity])}
 })
@@ -824,7 +829,7 @@ async function submitRecommended(){
   if(!order||!decision?.recommended_plan_key||!decision.can_use_recommendation||!props.canOperate||submitting.value)return
   submitting.value=true;submitError.value=''
   try{
-    const response=await fetch('/logistics/orders/'+order.id+'/fulfillment-allocation/recommended',{
+    const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/recommended',{
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
       body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken()}),
     })
@@ -854,7 +859,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
   let submittedRequest = false
   try {
     // Preflight uses the exact physical SKU/OMS resolver as submission, but makes no writes.
-    const preflight = await fetch('/logistics/orders/'+order.id+'/fulfillment-allocation/preflight', {
+    const preflight = await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/preflight', {
       method:'POST', credentials:'same-origin',
       headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
       body:JSON.stringify({assignments}),
@@ -869,7 +874,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
       throw new Error(detail||'实际 SKU 未验证，无法分仓。')
     }
     submittedRequest=true
-    const response = await fetch('/logistics/orders/' + order.id + '/fulfillment-allocation/manual', {
+    const response = await workspaceActivity.request('/logistics/orders/' + order.id + '/fulfillment-allocation/manual', {
       method: 'POST', credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...csrfHeaders() },
       body: JSON.stringify({
@@ -913,7 +918,7 @@ async function resetParentAllocation(){
   submitting.value=true; submitError.value=''
   let refreshing=false
   try{
-    const response=await fetch('/logistics/orders/'+order.id+'/fulfillment-allocation/reset',{
+    const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/reset',{
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
       body:JSON.stringify({confirmed:true,token:order.reallocation_token}),
     })
@@ -947,8 +952,8 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
 </script>
 
 <template>
-  <Head title="待分仓 · BYL ERP" />
-  <AuthenticatedLayout title="待分仓" :breadcrumbs="['BYL ERP','物流','待分仓']">
+  <Head v-if="!inPilotHost" title="待分仓 · BYL ERP" />
+  <PageLayout title="待分仓" :breadcrumbs="['BYL ERP','物流','待分仓']">
     <section class="allocation-page">
       <header class="page-heading">
         <div class="title-row"><h1>待分仓</h1><span class="version">V1.2.1</span></div>
@@ -1128,7 +1133,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       :server-warning="stockServerWarning"
       @cancel="stockConfirmOpen = false"
       @confirm="confirmStockException" />
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

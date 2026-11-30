@@ -2,6 +2,9 @@
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import { useAccountGridPreferences, type GridColumnDefinition, type GridPreferenceValue } from '../../Composables/useAccountGridPreferences'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
@@ -290,8 +293,8 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, '网红', '红人
 </script>
 
 <template>
-  <Head title="红人库 · BYL ERP" />
-  <AuthenticatedLayout title="红人库" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="红人库 · BYL ERP" />
+  <PageLayout title="红人库" :breadcrumbs="breadcrumbs">
     <section class="mvp-page kol-library-global-page">
       <div class="mvp-page-heading">
         <div>
@@ -529,7 +532,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, '网红', '红人
         </div>
       </div>
     </div>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

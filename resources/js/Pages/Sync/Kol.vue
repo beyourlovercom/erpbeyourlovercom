@@ -4,6 +4,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type {TemplateRow} from '../../Components/DataGrid/GridTemplateCell'
 import type {ColDef} from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Platform = { key: string; label: string; status: string; last_sync_at: string | null }
 defineProps<{ platforms: Platform[]; orderRegistryPilotEnabled?:boolean }>()
@@ -17,8 +20,8 @@ const columns=[
 </script>
 
 <template>
-  <Head title="同步网红 · BYL ERP" />
-  <AuthenticatedLayout title="同步网红" :breadcrumbs="['BYL ERP', '同步', '同步网红']">
+  <Head v-if="!inPilotHost" title="同步网红 · BYL ERP" />
+  <PageLayout title="同步网红" :breadcrumbs="['BYL ERP', '同步', '同步网红']">
     <section class="mvp-page">
       <div class="mvp-page-heading"><div><p class="mvp-kicker">KOL SYNC</p><h2>同步网红</h2><p>从外部社交平台同步网红公开资料和平台指标，人工维护字段保持独立。</p></div></div>
       <GlobalGridTemplates v-if="orderRegistryPilotEnabled" namespace="grid.sync.kol.platforms.v2" title="平台连接" :columns="columns" :rows="platforms" :required-column-ids="[]" :default-pinned-right="0" :show-search="false" row-identity-key="key" cell-text-selection/>
@@ -33,5 +36,5 @@ const columns=[
       </table></div>
       <a class="mvp-button" href="/sync">返回同步总览</a>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

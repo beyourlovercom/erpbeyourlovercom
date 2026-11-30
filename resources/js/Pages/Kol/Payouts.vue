@@ -2,6 +2,9 @@
 import { computed, reactive, ref } from 'vue'
 import { Head, router, useForm } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import KolModuleGrid, { type KolModuleColumn } from './Shared/KolModuleGrid.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
@@ -68,8 +71,8 @@ function money(currency:string,amount:string):string { return `${currency} ${amo
 </script>
 
 <template>
-  <Head title="结算工作流 · BYL ERP" />
-  <AuthenticatedLayout title="结算工作流" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="结算工作流 · BYL ERP" />
+  <PageLayout title="结算工作流" :breadcrumbs="breadcrumbs">
     <section class="mvp-page payout-page">
       <div class="mvp-page-heading payout-heading">
         <div><p class="mvp-kicker">KOL · Payout</p><h2>Commission Payout Workflow</h2><p>Referral 是佣金事实；ERP 先创建结算申请并审批，批准后才允许把人工 PayPal 付款证据写回 AffiliateWP。</p></div>
@@ -113,7 +116,7 @@ function money(currency:string,amount:string):string { return `${currency} ${amo
         <div v-else-if="requests.length === 0" class="empty">暂无结算申请。</div>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

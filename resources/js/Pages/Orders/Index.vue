@@ -12,6 +12,9 @@ import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
 import OrderWorkflowStatusPill from '../../Components/Orders/OrderWorkflowStatusPill.vue'
@@ -294,8 +297,8 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
 </script>
 
 <template>
-  <Head :title="`${heading} · BYL ERP`" />
-  <AuthenticatedLayout :title="heading" :breadcrumbs="['BYL ERP', heading]">
+  <Head v-if="!inPilotHost" :title="`${heading} · BYL ERP`" />
+  <PageLayout :title="heading" :breadcrumbs="['BYL ERP', heading]">
     <section class="mvp-page orders-page">
       <div class="mvp-page-heading">
         <div><p v-if="orderKind !== 'customer'" class="mvp-kicker">订单核心</p><h2>{{ heading }}</h2><p v-if="orderKind !== 'customer'">统一维护 Website、KOL 和 Manual Other 订单。</p></div>
@@ -394,7 +397,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
       </Suspense>
       <div v-if="!modernGridEnabled && orders.last_page > 1" class="mvp-pagination"><button class="mvp-button" type="button" :disabled="orders.current_page <= 1" @click="goToPage(orders.current_page - 1)">上一页</button><span>第 {{ orders.current_page }} / {{ orders.last_page }} 页 · 共 {{ orders.total }} 条</span><button class="mvp-button" type="button" :disabled="orders.current_page >= orders.last_page" @click="goToPage(orders.current_page + 1)">下一页</button></div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

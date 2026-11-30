@@ -24,10 +24,20 @@ class HandleInertiaRequests extends Middleware
             'evidence_id' => $request->session()->get('evidence_id'),
         ];
         $hasFeedback = collect($flash)->contains(fn ($value): bool => is_string($value) && trim($value) !== '');
+        $workspaceProduction = app()->environment('production') && config('workspace_keepalive.production_enabled') === true;
+        $workspacePilot = $user !== null && ($workspaceProduction || (app()->environment(['local', 'testing']) && config('workspace_keepalive.pilot') === true));
+
 
         return [
             ...parent::share($request),
             'auth' => ['user' => $user?->only(['id', 'name', 'email'])],
+            'workspaceKeepAlivePilot' => \Inertia\Inertia::always($workspacePilot),
+            'workspaceKeepAliveExpanded' => \Inertia\Inertia::always($workspacePilot && ($workspaceProduction || config('workspace_keepalive.expanded') === true)),
+            'workspaceKeepAliveLease' => \Inertia\Inertia::always(fn () => $workspacePilot ? [
+                'scope' => hash_hmac('sha256', $request->session()->getId().'|'.$user->workspacePermissionFingerprint(), (string) config('app.key')),
+                'issuedAt' => (int) floor(microtime(true) * 1000),
+                'full' => ! $request->headers->has('X-Inertia-Partial-Data') && ! $request->headers->has('X-Inertia-Partial-Except'),
+            ] : null),
             // Only execute shared shell queries when Inertia actually requests these props.
             // Partial reloads of a table/order must not re-query navigation and notifications.
             'shellNavigation' => fn () => $user ? app(ErpShellNavigation::class)->for($user) : [],

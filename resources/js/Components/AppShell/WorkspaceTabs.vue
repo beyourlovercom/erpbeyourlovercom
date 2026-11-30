@@ -4,6 +4,7 @@ import { router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
 import { workspaceHotCache, workspaceHotStatus, WORKSPACE_HOT_FRESH_MS } from '../../lib/workspaceHotCache'
 import { workspaceViewState } from '../../lib/workspaceViewState'
+import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
   visitWorkspaceTab, workspaceKey, toggleWorkspacePin, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
@@ -23,8 +24,11 @@ const keyForStorage = computed(() => storageKeyForUser(props.userId))
 
 // D5 stores only scroll offsets for the exact server-backed URL. Search, sort,
 // filters and page numbers stay owned by existing ERP route query parameters.
+// KeepAlive detaches AG Grid while its dimensions are being restored. A fast
+// subsequent switch must not overwrite the saved viewport with interim zero.
+let pilotRestoringRoute: string | null = null
 const captureViewState = () => {
-  if (typeof document === 'undefined') return
+  if (typeof document === 'undefined' || pilotRestoringRoute === props.currentUrl) return
   if (workspaceViewState.capture(props.currentUrl, props.userId, document, window)) {
     try { workspaceViewState.save(props.userId, window.sessionStorage) }
     catch { /* private browser sessions: memory-only state restore */ }
@@ -40,8 +44,14 @@ const restoreViewState = () => {
   if (restoreFrame !== null) cancelAnimationFrame(restoreFrame)
   const route = props.currentUrl
   const snapshot = workspaceViewState.snapshot(route, props.userId)
-  if (!snapshot) return
+  const pilot = isPilotPage(page as unknown as Page)
+  if (!snapshot) {
+    if (pilotRestoringRoute === route) pilotRestoringRoute = null
+    return
+  }
+  if (pilot) pilotRestoringRoute = route
   let attempts = 0
+  let stableFrames = 0
   const attempt = () => {
     if (!mounted || props.currentUrl !== route || currentBrowserRoute() !== route) return
     const gridSelectors = Object.keys(snapshot.scrolls).filter(selector => selector.includes('.ag-'))
@@ -62,6 +72,22 @@ const restoreViewState = () => {
       return
     }
     workspaceViewState.restore(route, props.userId, document, window)
+    if (pilot) {
+      // Detached grids may reset their scroll on the next ResizeObserver frame.
+      // Confirm across successive rendered frames; never capture that reset.
+      const matches = Object.entries(snapshot.scrolls).every(([selector, pos]) => {
+        const el = document.querySelector<HTMLElement>(selector)
+        if (!el) return false
+        return Math.abs(el.scrollLeft - Math.min(pos.left, Math.max(0, el.scrollWidth - el.clientWidth))) <= 2
+          && Math.abs(el.scrollTop - Math.min(pos.top, Math.max(0, el.scrollHeight - el.clientHeight))) <= 2
+      })
+      stableFrames = matches && scrollRangeReady ? stableFrames + 1 : 0
+      if (stableFrames < 4 && attempts++ < 90) {
+        restoreFrame = requestAnimationFrame(attempt)
+        return
+      }
+      if (pilotRestoringRoute === route) pilotRestoringRoute = null
+    }
     restoreFrame = null
   }
   restoreFrame = requestAnimationFrame(attempt)
@@ -76,6 +102,7 @@ const visitCurrent = () => {
   if (!ready.value) return
   const result = visitWorkspaceTab(tabs.value, props.currentUrl, props.currentTitle)
   tabs.value = result.tabs
+  if(result.evicted)forgetPilotPage(result.evicted.key)
   notice.value = result.evicted ? '已休眠并移除最久未访问的非固定标签' : ''
   save()
   void nextTick(() => strip.value?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({
@@ -112,6 +139,7 @@ watch(() => props.userId, () => {
   ready.value = false
   tabs.value = []
   dirty.value = false
+  clearPilotPages()
   workspaceHotCache.clear()
   workspaceViewState.clear()
   hotStatus.value = 'idle'
@@ -127,6 +155,9 @@ let approvedTabNavigation: string | null = null
 const beforeRouteChange = router.on('before', event => {
   const next = event.detail.visit.url
   const target = next.pathname + next.search + next.hash
+  if(page.props.workspaceKeepAlivePilot===true && workspaceKey(target)!==activeKey.value && pilotBusy()){
+    notice.value='正在完成当前请求，请稍后切换';event.preventDefault();return
+  }
   // Inertia's silent authoritative reload uses the *same route*. The new
   // Grid has not restored its scroll yet; capturing that interim 0 would
   // destroy the outgoing snapshot. Hot navigation already captured explicitly.
@@ -145,6 +176,24 @@ const open = (tab: WorkspaceTab) => {
   if (!allowLeave()) return
   captureViewState()
   approvedTabNavigation = tab.href
+  const pilotEnabled = page.props.workspaceKeepAlivePilot===true
+  if (pilotEnabled && pilotBusy()) { notice.value = '正在完成当前请求，请稍后切换'; return }
+  const pilot = pilotEnabled && getPilotPage(tab.href, props.userId, page.version, pilotLease(page as unknown as Page)?.scope??null)
+  if (pilot) {
+    pilotRestoringRoute = workspaceViewState.snapshot(tab.href,props.userId) ? tab.href : null
+    markPilotRestore(tab.key)
+    const visit = {url:pilot.href,component:pilot.component,props:{...pilot.props,auth:page.props.auth,shellNavigation:page.props.shellNavigation,notificationCenter:page.props.notificationCenter,flash:{}},preserveState:true,preserveScroll:true,flash:{},rememberedState:{},
+      onSuccess:()=>{void nextTick(restoreViewState)}}
+    router.push(visit)
+    return
+  }
+  pilotRestoringRoute = null
+  // Expired or invalid pilot data must reach the authoritative controller;
+  // never resurrect it through the old snapshot fallback.
+  if(pilotEnabled && isPilotTarget(tab.href,page.props.workspaceKeepAliveExpanded===true)){
+    router.visit(tab.href,{preserveState:true,preserveScroll:true})
+    return
+  }
   const hot = workspaceHotCache.get(tab.href, props.userId, page.version)
   hotSize.value = workspaceHotCache.size
   if (hot) {
@@ -178,12 +227,13 @@ const open = (tab: WorkspaceTab) => {
 }
 const close = (tab: WorkspaceTab) => {
   if (tab.pinned) { notice.value = '请先取消固定，再关闭该标签'; return }
-  if (hotStatus.value !== 'idle') return
+  if (hotStatus.value !== 'idle' || (page.props.workspaceKeepAlivePilot===true && pilotBusy())) return
+  if (tab.key === activeKey.value && !allowLeave()) return
+  forgetPilotPage(tab.key)
   workspaceHotCache.evict(tab.key)
   workspaceViewState.evict(tab.key)
   try { workspaceViewState.save(props.userId, window.sessionStorage) } catch { /* optional */ }
   hotSize.value = workspaceHotCache.size
-  if (tab.key === activeKey.value && !allowLeave()) return
   const result = closeWorkspaceTab(tabs.value, tab.key, activeKey.value)
   if (result.nextHref && dirty.value) approvedTabNavigation = result.nextHref
   tabs.value = result.tabs
@@ -198,6 +248,7 @@ const togglePin = (tab: WorkspaceTab) => {
   save()
 }
 const sleepOthers = () => {
+  for(const key of pilotCachedKeys.value) if(key!==activeKey.value) forgetPilotPage(key)
   workspaceHotCache.sleepOthers(activeKey.value)
   hotSize.value = workspaceHotCache.size
   notice.value = '其他页面已休眠；固定入口仍保留'

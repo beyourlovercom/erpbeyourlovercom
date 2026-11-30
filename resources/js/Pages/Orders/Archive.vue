@@ -6,6 +6,9 @@ import type {ColDef} from 'ag-grid-community'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import OrderWorkflowStatusPill from '../../Components/Orders/OrderWorkflowStatusPill.vue'
 
 type Workflow = { code: string; en: string; zh: string; color: string; source: string; mutable?: boolean }
@@ -44,8 +47,8 @@ const sourceOrder=(row:Record<string,unknown>)=>props.orders.data.find(o=>o.id==
 </script>
 
 <template>
-  <Head title="归档清单 · BYL ERP" />
-  <AuthenticatedLayout title="归档清单" :breadcrumbs="['BYL ERP', '归档清单']">
+  <Head v-if="!inPilotHost" title="归档清单 · BYL ERP" />
+  <PageLayout title="归档清单" :breadcrumbs="['BYL ERP', '归档清单']">
     <section class="mvp-page orders-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">订单运营</p><h2>归档清单</h2></div>
@@ -84,7 +87,7 @@ const sourceOrder=(row:Record<string,unknown>)=>props.orders.data.find(o=>o.id==
       </nav>
       <p class="archive-help-footer">主订单与履约子订单可独立归档。运营/管理员在状态列更改归档订单状态后，订单会自动恢复并进入对应业务队列；真实物流历史不受影响。已发货订单需要再发货时，请在「履约发货」创建补发/重发子单。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

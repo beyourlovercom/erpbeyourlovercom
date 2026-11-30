@@ -1942,3 +1942,248 @@ test('R53-W8I factory assigned tasks and confirmed profit drilldown grids',async
   await expect(page).toHaveURL(/profit_status=confirmed/)
   console.log('R53_W8I_FINANCE_CONFIRMED_DRILLDOWN_PASS')
 })
+
+
+test('T0 workspace true KeepAlive three actual order pages', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_PILOT!=='1','isolated KeepAlive pilot only')
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const lifecycle:string[]=[]
+  page.on('console',msg=>{if(msg.text().startsWith('PILOT_')) lifecycle.push(msg.text())})
+  await page.goto('/orders')
+  const paths=['/orders','/customers/orders','/kol/orders']
+  const host=page.locator('[data-pilot-active]')
+  await expect(host).toHaveAttribute('data-pilot-active','/orders')
+  const tabs=page.locator('nav.erp-workspace-tabs')
+  const grid=page.locator('#main-content [data-testid="erp-global-grid-v1"] .ag-root-wrapper')
+  await expect(tabs).toBeVisible()
+  await expect(grid).toBeVisible({timeout:20000})
+  const register=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect(grid).toBeVisible({timeout:20000})
+    const key=path==='/orders'?'kind':'order_status'
+    const value=path==='/orders'?'customer':path==='/customers/orders'?'pending_shipment':'completed'
+    const select=path==='/orders'?'select[aria-label="订单类型"]':'select[aria-label="真实订单状态"]'
+    await page.locator(select).selectOption(value)
+    if(path!=='/orders') await page.locator('.mvp-toolbar button[type=submit]').click()
+    await page.waitForURL(url=>url.searchParams.get(key)===value)
+    await page.waitForTimeout(800)
+    const scroll=await page.locator('#main-content .ag-body-horizontal-scroll-viewport').first().evaluate((el,path)=>{
+      const max=el.scrollWidth-el.clientWidth
+      el.scrollLeft=Math.min(max,path==='/orders'?220:path==='/customers/orders'?360:480)
+      el.dispatchEvent(new Event('scroll',{bubbles:true}))
+      return el.scrollLeft
+    },path)
+    expect(scroll).toBeGreaterThan(0)
+    await page.waitForTimeout(300)
+    await page.evaluate(state=>{const w=window as unknown as {pilotStates?:Record<string,typeof state>};w.pilotStates??={};w.pilotStates[state.path]=state},{path,key,value,select,scroll})
+    console.log('PILOT_REGISTER',path,await host.getAttribute('data-pilot-cached'))
+    await grid.evaluate((element,path)=>{
+      const w=window as unknown as {pilotGrids?:Record<string,Element>}
+      w.pilotGrids??={};w.pilotGrids[path]=element
+    },path)
+  }
+  await register(paths[0])
+  for(const path of paths.slice(1)){
+    await page.locator('nav.shell-primary-nav a[href="'+path+'"]').click()
+    await expect(page).toHaveURL(new RegExp(path+'(?:\\?|$)'))
+    await register(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  const metrics=await page.evaluate(async(paths)=>{
+    const nodes=(window as unknown as {pilotGrids:Record<string,Element>}).pilotGrids
+    const titles=['订单总表','客户订单','网红履约订单']
+    const samples:number[]=[]
+    let progressSeen=false
+    const observer=new MutationObserver(()=>{if(document.querySelector('#nprogress'))progressSeen=true})
+    observer.observe(document.documentElement,{childList:true,subtree:true})
+    try{
+      for(let i=0;i<100;i++){
+        const path=paths[i%3], title=titles[i%3]
+        const button=Array.from(document.querySelectorAll<HTMLButtonElement>('.erp-workspace-tab-open')).find(b=>b.textContent?.trim()===title)
+        if(!button)throw Error('Missing tab '+path)
+        const start=performance.now()
+        button.click()
+        await new Promise<void>((resolve,reject)=>{
+          const tick=()=>{
+            if(document.querySelector('#nprogress'))progressSeen=true
+            const host=document.querySelector('[data-pilot-active]')
+            const node=document.querySelector('#main-content [data-testid="erp-global-grid-v1"] .ag-root-wrapper')
+            if(location.pathname===path && host?.getAttribute('data-pilot-active')===path && node===nodes[path] && node.getBoundingClientRect().width>0){
+              samples.push(performance.now()-start);resolve();return
+            }
+            if(performance.now()-start>5000){reject(Error('No retained grid '+path));return}
+            requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+        })
+      }
+    }finally{observer.disconnect()}
+    const sorted=samples.sort((a,b)=>a-b)
+    return {switches:samples.length,progressSeen,paintP50:Math.round(sorted[49]),paintP95:Math.round(sorted[94]),paintMax:Math.round(sorted[99])}
+  },paths)
+  await page.waitForTimeout(650)
+  expect(requests).toEqual([])
+  expect(metrics.switches).toBe(100)
+  expect(metrics.progressSeen).toBe(false)
+  expect(lifecycle.filter(x=>x.startsWith('PILOT_MOUNT'))).toHaveLength(3)
+  expect(lifecycle.filter(x=>x.startsWith('PILOT_UNMOUNT'))).toHaveLength(0)
+  console.log('T0_KEEPALIVE_REAL_GRID_PASS',JSON.stringify({...metrics,documentOrInertiaRequests:requests.length,identicalGridNodes:true,mounts:3,unmounts:0}))
+  for(const [i,path] of paths.entries()){
+    const title=['订单总表','客户订单','网红履约订单'][i]
+    await tabs.locator('.erp-workspace-tab-open').filter({hasText:title}).click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.evaluate(path=>{
+      const state=(window as unknown as {pilotStates:Record<string,{key:string,value:string,select:string,scroll:number}>}).pilotStates[path]
+      const left=document.querySelector('#main-content .ag-body-horizontal-scroll-viewport')?.scrollLeft
+      return new URL(location.href).searchParams.get(state.key)===state.value
+        && document.querySelector<HTMLSelectElement>('#main-content '+state.select)?.value===state.value
+        && Math.abs((left??-1)-state.scroll)<=2
+    },path),{timeout:5000,message:'independent filter and scroll '+path}).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T2_KEEPALIVE_INDEPENDENT_FILTER_SCROLL_PASS')
+})
+
+
+test('T4 expanded workspace admits audited ERP lists and preserves cross-module instances', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_EXPANDED!=='1','expanded isolated pilot only')
+  test.setTimeout(180000)
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const catalogue=['/orders','/customers/orders','/kol/orders','/dashboard','/orders/collaboration','/orders/procurement','/customers','/customers/library','/customers/groups','/customers/companies','/products/list','/products/skus','/products/factory-parameters','/inventory','/inventory/list','/inventory/products','/inventory/overdue','/inventory/packaging','/accounting','/purchase','/purchase/orders','/kol','/kol/library','/kol/collaborations','/kol/commissions','/kol/payouts','/marketing','/marketing/subscribers','/logistics/awaiting-tracking','/logistics/exceptions','/logistics/review','/logistics/completed','/logistics/cancelled','/logistics/in-transit','/sync','/sync/kol','/sync/exports','/settings/changelog']
+  const host=page.locator('[data-pilot-active]')
+  const results:{path:string;pass:boolean;status:number|null;detail?:string}[]=[]
+  for(const path of catalogue){
+    let status:number|null=null
+    try{
+      const response=await page.goto(path,{waitUntil:'domcontentloaded'})
+      status=response?.status()??null
+      await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:8000})
+      await expect(page.locator('#main-content')).toHaveCount(1)
+      await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+      results.push({path,pass:true,status})
+    }catch(error){results.push({path,pass:false,status,detail:String(error).slice(0,240)})}
+  }
+  console.log('T4_ROUTE_RESULTS',JSON.stringify(results))
+  // All routes must render the actual approved host, not just return HTTP 200.
+  expect(results.filter(r=>!r.pass)).toEqual([])
+  const warm=['/orders','/dashboard','/inventory','/accounting','/kol','/marketing','/sync']
+  await page.goto(warm[0])
+  const labels:Record<string,string>={}
+  const record=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:15000})
+    const label=await page.locator('.erp-workspace-tab-open[aria-current="page"]').innerText()
+    labels[path]=label
+    await page.waitForTimeout(250)
+    await page.locator('#main-content').evaluate((el,path)=>{
+      const w=window as unknown as {pilotNodes?:Record<string,Element|null>}
+      w.pilotNodes??={};w.pilotNodes[path]=el.firstElementChild
+    },path)
+  }
+  await record(warm[0])
+  for(const path of warm.slice(1)){
+    await page.locator('nav.shell-primary-nav a[href="'+path+'"]').first().click()
+    await record(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  for(let i=0;i<21;i++){
+    const path=warm[i%warm.length]
+    await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.locator('#main-content').evaluate((el,path)=>{
+      return el.firstElementChild===(window as unknown as {pilotNodes:Record<string,Element>}).pilotNodes[path]
+    },path)).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T4_CROSS_MODULE_KEEPALIVE_PASS',JSON.stringify({routes:results.length,warmRoutes:warm.length,switches:21,requests:requests.length}))
+})
+
+
+test('T4B complex warehouse and operational pages retain route-specific instances', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_EXPANDED!=='1','expanded isolated pilot only')
+  test.setTimeout(200000)
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const paths=['/logistics/china',...['review','stockout','pending','frozen','outsource','today-4px','today-weship','exceptions','today','all'].map(v=>'/logistics/china?view='+v),'/logistics/oversea',...['us-ny','us-moreplus','us-3sm','de-tianyun','ca'].map(v=>'/logistics/oversea/'+v),'/logistics/wait-stock','/purchase/external','/sync/warehouses','/sync/orders','/marketing/emails','/orders/archive','/products','/products/sku-aliases','/products/weight-evidence','/accounting/order-costs','/logistics/carriers','/logistics/rates','/logistics/tingon','/kol/affiliatewp','/marketing/traffic','/guides','/guides/videos','/guides/manuals','/settings/users']
+  const host=page.locator('[data-pilot-active]')
+  const results:{path:string;pass:boolean;status:number|null;detail?:string}[]=[]
+  for(const path of paths){
+    let status:number|null=null
+    try{
+      const response=await page.goto(path,{waitUntil:'domcontentloaded'})
+      status=response?.status()??null
+      await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:5000})
+      await expect(page.locator('#main-content')).toHaveCount(1)
+      await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+      results.push({path,pass:true,status})
+    }catch(error){results.push({path,pass:false,status,detail:String(error).slice(0,260)})}
+  }
+  console.log('T4B_ROUTE_RESULTS',JSON.stringify(results))
+  expect(results.filter(r=>!r.pass)).toEqual([])
+  // Load each via actual Inertia navigation rather than a browser document GET.
+  // Use existing sidebar and domestic view links; no business mutation.
+  await page.goto('/logistics/china?view=pending')
+  await expect(host).toHaveAttribute('data-pilot-active','/logistics/china?view=pending')
+  const warm=['/logistics/china?view=pending','/logistics/china?view=review','/logistics/oversea','/logistics/wait-stock','/sync/warehouses']
+  const labels:Record<string,string>={}
+  const record=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:15000})
+    await page.waitForTimeout(500)
+    labels[path]=await page.locator('.erp-workspace-tab-open[aria-current="page"]').innerText()
+    await page.locator('#main-content').evaluate((el,path)=>{
+      const w=window as unknown as {pilotNodes?:Record<string,Element|null>}
+      w.pilotNodes??={};w.pilotNodes[path]=el.firstElementChild
+    },path)
+  }
+  await record(warm[0])
+  // DOM UI link if present; use the real Inertia router for paths without sidebar entries.
+  for(const path of warm.slice(1)){
+    if(path==='/logistics/china?view=review'){
+      await page.locator('nav[aria-label="国内发货业务视图"] button').filter({hasText:'待审核'}).first().click()
+    }else{
+      if(path==='/sync/warehouses'){
+        await page.locator('nav.shell-primary-nav a[href="/sync"]').first().click()
+        await expect(host).toHaveAttribute('data-pilot-active','/sync')
+      }
+      const link=page.locator('nav.shell-primary-nav a[href="'+path+'"]').first()
+      await expect(link).toBeAttached({timeout:5000})
+      await link.click()
+    }
+    await record(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  for(let i=0;i<20;i++){
+    const path=warm[i%warm.length]
+    await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.locator('#main-content').evaluate((el,path)=>el.firstElementChild===(window as unknown as {pilotNodes:Record<string,Element>}).pilotNodes[path],path)).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T4B_COMPLEX_KEEPALIVE_PASS',JSON.stringify({routes:results.length,switches:20,requests:requests.length}))
+  // A normal, non-retained editor must not discard the warm workspace.
+  const path=warm[0]
+  await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+  await expect(host).toHaveAttribute('data-pilot-active',path)
+  // Navigate to the existing customer-order creation screen via UI.
+  await page.locator('nav.shell-primary-nav a[href="/orders"]').first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/orders')
+  await page.locator('nav.shell-primary-nav a[href="/customers/orders"]').first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders')
+  const orderGrid=page.locator('#main-content')
+  await orderGrid.evaluate(el=>{(window as unknown as {customerNode:Element|null}).customerNode=el.firstElementChild})
+  const create=page.locator('a[href="/customers/orders/create"]').first()
+  await create.click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders/create')
+  await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+  const beforeReturn=requests.length
+  await page.locator('.erp-workspace-tab-open').filter({hasText:'客户订单'}).filter({hasNotText:'新增'}).first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders')
+  await expect.poll(()=>orderGrid.evaluate(el=>el.firstElementChild===(window as unknown as {customerNode:Element|null}).customerNode)).toBe(true)
+  expect(requests.length).toBe(beforeReturn)
+  console.log('T4B_TRANSIENT_FORM_PRESERVES_WARM_PAGE_PASS')
+
+})

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Head, Link } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Guide = { id:number; slug:string; content_type:string; title:string; summary:string|null; status:string; published_at:string|null; updated_at:string|null }
 defineProps<{ title:string; contentType:string|null; guides:Guide[]; canManage:boolean }>()
@@ -8,8 +11,8 @@ const typeLabel = (type:string) => ({ tutorial:'教程', video:'视频', manual:
 </script>
 
 <template>
-  <Head :title="`${title} · BYL ERP`" />
-  <AuthenticatedLayout :title="title" :breadcrumbs="['BYL ERP', '指南', title]">
+  <Head v-if="!inPilotHost" :title="`${title} · BYL ERP`" />
+  <PageLayout :title="title" :breadcrumbs="['BYL ERP', '指南', title]">
     <section class="mvp-page guide-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">ERP KNOWLEDGE BASE</p><h2>{{ title }}</h2><p>Markdown 教程、操作手册与视频说明的统一知识库。</p></div>
@@ -28,7 +31,7 @@ const typeLabel = (type:string) => ({ tutorial:'教程', video:'视频', manual:
         <div v-if="!guides.length" class="mvp-empty">当前分类暂无{{ canManage ? '内容' : '已发布内容' }}。</div>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

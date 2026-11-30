@@ -4,6 +4,9 @@ import { Head, router } from '@inertiajs/vue3'
 import type { ColDef } from 'ag-grid-community'
 import axios from 'axios'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
 
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
@@ -82,8 +85,8 @@ watch(()=>props.selectedVersion?.id,()=>{trial.value=null;reviewOpen.value=false
 </script>
 
 <template>
-  <Head title="物流报价 · BYL ERP" />
-  <AuthenticatedLayout title="物流报价" :breadcrumbs="['BYL ERP','物流','物流报价']">
+  <Head v-if="!inPilotHost" title="物流报价 · BYL ERP" />
+  <PageLayout title="物流报价" :breadcrumbs="['BYL ERP','物流','物流报价']">
     <section class="mvp-page rate-center">
       <div class="rate-heading">
         <div class="rate-tabs">
@@ -147,7 +150,7 @@ watch(()=>props.selectedVersion?.id,()=>{trial.value=null;reviewOpen.value=false
       </div>
       <p class="rate-muted">原始报价及历史版本保留。运费试算不产生发货、财务账单或包装标准写入。未审核、缺少必要数据或规则冲突时不使用估算价格。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

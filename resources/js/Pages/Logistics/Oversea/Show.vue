@@ -4,8 +4,13 @@ import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
-import { computed, defineAsyncComponent, nextTick, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, defineAsyncComponent, nextTick, reactive, ref, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
+import { useWorkspaceActivity } from '../../../lib/workspaceActivity'
+const workspaceActivity = useWorkspaceActivity()
 import OrderWorkflowStatusPill from '../../../Components/Orders/OrderWorkflowStatusPill.vue'
 import ColumnSettingsHeader from '../../../Components/DataGrid/ColumnSettingsHeader.vue'
 import type { NewValueParams, ColDef } from 'ag-grid-community'
@@ -264,13 +269,23 @@ function stopShipoutBatchPolling() {
 }
 // Polls below are GET-only status checks. Skip them while this Chrome tab is
 // hidden; on becoming visible, read the latest status immediately.
-const pollShipoutBatchIfVisible=()=>{if(document.visibilityState!=='hidden')void shipoutBatchPoll()}
+const pollShipoutBatchIfVisible=()=>{if(workspaceActivity.active.value&&document.visibilityState!=='hidden')void shipoutBatchPoll()}
 const onShipoutBatchVisible=()=>{
-  if(document.visibilityState!=='visible'||!shipoutBatchStatus.value)return
+  if(!workspaceActivity.active.value||document.visibilityState!=='visible'||!shipoutBatchStatus.value)return
   if(['completed','completed_partial','paused'].includes(shipoutBatchStatus.value.status))return
   void shipoutBatchPoll()
 }
 onUnmounted(()=>{ stopShipoutBatchPolling();document.removeEventListener('visibilitychange',onShipoutBatchVisible) })
+onDeactivated(()=>{stopShipoutBatchPolling();document.removeEventListener('visibilitychange',onShipoutBatchVisible)})
+onActivated(()=>{
+  document.addEventListener('visibilitychange',onShipoutBatchVisible)
+  const last=shipoutBatchStatus.value
+  if(last&&!['completed','completed_partial','paused'].includes(last.status)&&!shipoutBatchTimer){
+    pollShipoutBatchIfVisible()
+    shipoutBatchTimer=setInterval(pollShipoutBatchIfVisible,5000)
+  }
+})
+
 onMounted(()=>{
   document.addEventListener('visibilitychange',onShipoutBatchVisible)
   const last=isCaBatch.value ? props.caLatestBatch : isNyBatch.value ? props.nyLatestBatch : isDeTianyunBatch.value ? props.deTianyunLatestBatch : props.shipoutProductionLatestBatch
@@ -285,7 +300,7 @@ onMounted(()=>{
 async function shipoutBatchApi(url:string, data?:Record<string,string>) {
   const csrf=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   if(data&&!csrf)throw Error('CSRF 校验信息缺失')
-  const response=await fetch(url,{method:data?'POST':'GET',credentials:'same-origin',cache:'no-store',
+  const response=await workspaceActivity.request(url,{method:data?'POST':'GET',credentials:'same-origin',cache:'no-store',
     headers:{Accept:'application/json',...(data?{'Content-Type':'application/json','X-CSRF-TOKEN':csrf||''}:{})},
     ...(data?{body:JSON.stringify(data)}:{})})
   const result=await response.json().catch(()=>({}))
@@ -323,7 +338,7 @@ async function shipoutBatchCheck(forcedIds:number[]|null=null) {
   finally{shipoutBatchBusy.value=false}
 }
 async function shipoutBatchPoll() {
-  if(!shipoutBatchStatus.value||shipoutBatchPollInFlight)return
+  if(!workspaceActivity.active.value||!shipoutBatchStatus.value||shipoutBatchPollInFlight)return
   const id=shipoutBatchStatus.value.batch_id
   const base=shipoutBatchApiBase.value
   shipoutBatchPollInFlight=true
@@ -430,7 +445,7 @@ async function shipoutProdRequest(row:Row, action:'preflight'|'send'|'status', p
   const csrf=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   if(!isGet && !csrf) throw Error('CSRF 校验信息缺失')
   const url='/logistics/oversea/us-moreplus/orders/'+row.order_id+'/shipout/production/'+action
-  const response=await fetch(url,{
+  const response=await workspaceActivity.request(url,{
     method:isGet?'GET':'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{Accept:'application/json',...(isGet?{}:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf||''})},
     ...(isGet?{}:{body:JSON.stringify(payload)}),
@@ -620,7 +635,7 @@ async function shipoutStageLabel(row:Row) {
     data.append('label',file)
     data.append('carrier_id',shipoutLabelCarriers[row.order_id]||'1')
     data.append('tracking_number',shipoutLabelTracking[row.order_id]||'')
-    const r=await fetch('/logistics/oversea/us-moreplus/orders/'+row.order_id+'/shipout/label-stage',{
+    const r=await workspaceActivity.request('/logistics/oversea/us-moreplus/orders/'+row.order_id+'/shipout/label-stage',{
       method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{Accept:'application/json','X-CSRF-TOKEN':csrf},body:data,
     })
@@ -646,7 +661,7 @@ async function shipoutRequest(row:Row,action:'preflight'|'send'|'status'|'apply'
   const privatePreflight=action==='preflight' && payload.mode==='6'
   const isGet=action==='preflight' && !privatePreflight
   const endpoint=isGet?base+'?mode='+encodeURIComponent(payload.mode||'9'):base
-  const response=await fetch(endpoint,{
+  const response=await workspaceActivity.request(endpoint,{
     method:isGet?'GET':'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{Accept:'application/json',...(isGet?{}:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf||''})},
     ...(isGet?{}:{body:JSON.stringify(payload)}),
@@ -776,7 +791,7 @@ const syncWarehouse = async () => {
   const token=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   batchBusy.value=true; batchError.value=''; batchResult.value=null
   try {
-    const response=await fetch('/logistics/oversea/us-3sm/xlwms/sync',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json',...(token?{'X-CSRF-TOKEN':token}:{})},body:'{}'})
+    const response=await workspaceActivity.request('/logistics/oversea/us-3sm/xlwms/sync',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json',...(token?{'X-CSRF-TOKEN':token}:{})},body:'{}'})
     if (!response.ok) throw Error(response.status===403?'当前账号没有此操作权限':response.status===429?'操作过于频繁，请稍后再试':'同步失败（HTTP '+response.status+'）')
     batchResult.value=await response.json()
     const created=batchResult.value?.summary?.created ?? 0
@@ -791,7 +806,7 @@ const refreshOmsStatuses = async () => {
   const token=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   refreshBusy.value=true;refreshResult.value=null
   try{
-    const res=await fetch('/logistics/oversea/us-3sm/xlwms/refresh-statuses',{
+    const res=await workspaceActivity.request('/logistics/oversea/us-3sm/xlwms/refresh-statuses',{
       method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{Accept:'application/json',...(token?{'X-CSRF-TOKEN':token}:{})},
     })
@@ -847,7 +862,7 @@ const manualDownloadText = (row:Row) => hasOmsHistory(row) ? '重新下载订单
 async function omsRequest(row:Row,action:string,payload:Record<string,string>={}) {
   const token=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   if (!token && action!=='preflight') throw Error('CSRF_MISSING')
-  const res=await fetch(omsEndpoint(row,action),{
+  const res=await workspaceActivity.request(omsEndpoint(row,action),{
     method:action==='preflight'?'GET':'POST',
     credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{Accept:'application/json',...(token?{'X-CSRF-TOKEN':token}:{}),
@@ -1144,7 +1159,7 @@ const reviewBulkOptions = computed(()=> {
   return result
 })
 const batchShipPost = async (path:string, data:Record<string,unknown>) => {
-  const response=await fetch(path,{
+  const response=await workspaceActivity.request(path,{
     method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{Accept:'application/json','Content-Type':'application/json',
       'X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
@@ -1230,7 +1245,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
     }
     bulkBusy.value=true
     try{
-      const response=await fetch('/logistics/oversea/batch-return-allocation',{
+      const response=await workspaceActivity.request('/logistics/oversea/batch-return-allocation',{
         method:'POST',credentials:'same-origin',cache:'no-store',
         headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
         body:JSON.stringify({order_ids:ids}),
@@ -1273,7 +1288,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
   bulkBusy.value=true
   const ids=[...reviewSelection.value]
   try{
-    const response=await fetch('/logistics/oversea/batch-review', {
+    const response=await workspaceActivity.request('/logistics/oversea/batch-review', {
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
       body:JSON.stringify({order_ids:ids,action:payload.action,reason:payload.reason}),
@@ -1302,7 +1317,7 @@ const confirmArchive = async () => {
   bulkBusy.value=true
   archivePending.value=null
   try{
-    const response=await fetch('/orders/archive/batch', {
+    const response=await workspaceActivity.request('/orders/archive/batch', {
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
       body:JSON.stringify({order_ids:ids}),
@@ -1621,8 +1636,8 @@ const compactPages = computed<(number|string)[]>(() => {
 </script>
 
 <template>
-  <Head :title="`${pageTitle} · BYL ERP`" />
-  <AuthenticatedLayout title="物流" :breadcrumbs="['BYL ERP','物流','海外仓发货', warehouse?.label ?? '全部海外仓']">
+  <Head v-if="!inPilotHost" :title="`${pageTitle} · BYL ERP`" />
+  <PageLayout title="物流" :breadcrumbs="['BYL ERP','物流','海外仓发货', warehouse?.label ?? '全部海外仓']">
     <section class="oversea-page">
       <div class="oversea-workbench">
         <aside class="warehouse-rail" aria-label="海外仓切换" data-testid="oversea-compact-warehouse-rail">
@@ -2097,7 +2112,7 @@ const compactPages = computed<(number|string)[]>(() => {
         </main>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

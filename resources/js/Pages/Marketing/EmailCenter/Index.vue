@@ -3,6 +3,9 @@ import { Head, router, usePage } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import axios from 'axios'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import KolModuleGrid, {type KolModuleColumn} from '../../Kol/Shared/KolModuleGrid.vue'
 import AffiliatePanel from './AffiliatePanel.vue'
 import type {GridListRow} from '../../../Components/DataGrid/useGlobalGridListAdapter'
@@ -55,8 +58,8 @@ const sendTest=async()=>{if(!selected.value||!recipient.value||!window.confirm('
 const refresh=()=>router.reload({only:['woo']})
 </script>
 <template>
-<Head title="邮件中心 · BYL ERP"/>
-<AuthenticatedLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'邮件中心']">
+<Head v-if="!inPilotHost" title="邮件中心 · BYL ERP"/>
+<PageLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'邮件中心']">
 <section class="mvp-page">
  <div class="mvp-page-heading"><div class="mvp-actions"><h2>邮件中心</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),{id:'appearance',name:'邮件外观'}]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
  <AffiliatePanel v-if="affiliate&&(manageAffiliate||tab==='records')" :key="tab==='records'?'records':'settings'" v-bind="affiliate" :initial-tab="tab==='records'?'records':'settings'"/>
@@ -83,7 +86,7 @@ const refresh=()=>router.reload({only:['woo']})
   <small v-if="woo.status!=='ready'&&tab!=='affiliate'">官网原生邮件配置暂不可用，未使用静态数据代替；Affiliate 设置仍可独立查看。</small>
  </template>
 </section>
-</AuthenticatedLayout>
+</PageLayout>
 </template>
 <style scoped>
 .field-panel{display:grid;gap:12px}.field-panel label{display:grid;gap:5px;font-size:13px}.field-line{display:flex;gap:8px;align-items:end}.field-line label{flex:1}.field-panel input,.field-panel textarea,.field-panel select{border:1px solid #cbd5e1;border-radius:5px;padding:8px;width:100%;background:transparent}.field-panel small{color:#64748b}

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type ExportOption = { key: string; label: string; href: string }
 defineProps<{ exports: ExportOption[] }>()
 </script>
 
 <template>
-  <Head title="导出平台订单 · BYL ERP" />
-  <AuthenticatedLayout title="导出平台订单" :breadcrumbs="['BYL ERP', '同步', '导出平台订单']">
+  <Head v-if="!inPilotHost" title="导出平台订单 · BYL ERP" />
+  <PageLayout title="导出平台订单" :breadcrumbs="['BYL ERP', '同步', '导出平台订单']">
     <section class="mvp-page">
       <div class="mvp-page-heading"><div><p class="mvp-kicker">ORDER EXPORT</p><h2>导出平台订单</h2><p>导出只生成数据文件，不修改订单、Shipment 或同步状态。</p></div></div>
       <div class="mvp-form">
@@ -20,5 +23,5 @@ defineProps<{ exports: ExportOption[] }>()
       </div>
       <a class="mvp-button" href="/sync">返回同步总览</a>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

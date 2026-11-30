@@ -3,7 +3,7 @@ import axios from 'axios'
 import { readonlyCellText, writeReadonlyCellText } from './readonlyCellClipboard'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { usePage } from '@inertiajs/vue3'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { AgGridVue } from 'ag-grid-vue3'
 import OmsServerFloatingFilter from './OmsServerFloatingFilter.vue'
 import GridFieldSettings from './GridFieldSettings.vue'
@@ -548,6 +548,16 @@ const onKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && maximized.value) void toggleMaximize()
 }
 if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown)
+onDeactivated(() => {
+  if(searchTimer) {clearTimeout(searchTimer);searchTimer=undefined}
+  if(typeof window!=='undefined') window.removeEventListener('keydown',onKeydown)
+  if(maximized.value) document.body.style.overflow=''
+})
+onActivated(() => {
+  if(typeof window!=='undefined') window.addEventListener('keydown',onKeydown)
+  if(maximized.value) document.body.style.overflow='hidden'
+})
+
 onBeforeUnmount(() => {
   if (timer) { clearTimeout(timer); timer = undefined }
   // An Inertia navigation or successful batch review may unmount this Grid

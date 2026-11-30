@@ -2,6 +2,9 @@
 import { Head, Link } from '@inertiajs/vue3'
 import { ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type WarehouseSummary = {
     slug: string
@@ -58,8 +61,8 @@ const handleMetricKey=(event:KeyboardEvent)=>{
 </script>
 
 <template>
-<Head title="库存 · BYL ERP"/>
-<AuthenticatedLayout title="库存" :breadcrumbs="breadcrumbs">
+<Head v-if="!inPilotHost" title="库存 · BYL ERP"/>
+<PageLayout title="库存" :breadcrumbs="breadcrumbs">
 <section class="mvp-page">
   <div class="mvp-page-heading">
     <div><p class="mvp-kicker">Warehouse Master / Inventory Truth</p><h2>库存概览</h2><p>7 个 Warehouse Master；其中 6 个参与待分仓，007 仅用于库存统计。</p></div>
@@ -105,7 +108,7 @@ const handleMetricKey=(event:KeyboardEvent)=>{
     </div>
   </div>
 </section>
-</AuthenticatedLayout>
+</PageLayout>
 </template>
 
 <style scoped>

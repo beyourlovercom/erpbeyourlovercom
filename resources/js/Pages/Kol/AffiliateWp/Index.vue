@@ -3,6 +3,9 @@ import { computed, ref } from 'vue'
 import KolModuleGrid, { type KolModuleColumn } from '../Shared/KolModuleGrid.vue'
 import { Head, Link, useForm } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import CouponPanel, { type CouponCandidate, type CouponRow } from './CouponPanel.vue'
 
 type AffiliateRow = {
@@ -163,8 +166,8 @@ function formatSyncTime(value: string | null): string {
 </script>
 
 <template>
-  <Head title="AffiliateWP · BYL ERP" />
-  <AuthenticatedLayout title="AffiliateWP" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="AffiliateWP · BYL ERP" />
+  <PageLayout title="AffiliateWP" :breadcrumbs="breadcrumbs">
     <section class="mvp-page affiliatewp-page">
       <div class="mvp-page-heading affiliatewp-heading">
         <div>
@@ -279,7 +282,7 @@ function formatSyncTime(value: string | null): string {
       </div>
       </template>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>
