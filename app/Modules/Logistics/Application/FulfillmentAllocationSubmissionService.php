@@ -335,7 +335,8 @@ final class FulfillmentAllocationSubmissionService
 
     private function assertReallocationRevision(Order $order, ?int $expectedRevision): void
     {
-        if ($order->fulfillmentChildren()->where('fulfillment_role', Order::SUPERSEDED_FULFILLMENT_ROLE)->exists()) {
+        if ($expectedRevision !== null || $order->fulfillmentChildren()->where('fulfillment_role', Order::SUPERSEDED_FULFILLMENT_ROLE)->exists()
+            || DB::table('audit_records')->where('action', 'fulfillment.parent_reallocation_reset')->where('entity_id', (string) $order->id)->exists()) {
             abort_unless($expectedRevision !== null && (int) $order->workflow_revision === $expectedRevision,
                 409, '历史分仓已归档，请刷新履约方案后重新提交，勿使用旧分仓页面。');
         }

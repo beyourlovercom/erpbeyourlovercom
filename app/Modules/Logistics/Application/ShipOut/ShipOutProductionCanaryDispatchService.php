@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionCanaryOutboundTransport;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -97,15 +98,19 @@ final class ShipOutProductionCanaryDispatchService
         // A once-per-order and once-per-warehouse-reference durable lock.
         // Never hold a DB transaction open across network I/O.
         try {
-            $inserted = DB::table('shipout_dispatch_attempts')->insertOrIgnore([
-                'order_id' => $erpOrderId,
-                'order_no' => $summary['order_no'],
-                'provider_warehouse_id' => $summary['warehouse_id'],
-                'payload_hash' => $summary['payload_hash'],
-                'status' => 'in_flight',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            $inserted = DB::transaction(function () use ($erpOrderId, $summary, $preflight) {
+                AllocationDispatchFence::lock($erpOrderId, $preflight['allocation_revision']);
+
+                return DB::table('shipout_dispatch_attempts')->insertOrIgnore([
+                    'order_id' => $erpOrderId,
+                    'order_no' => $summary['order_no'],
+                    'provider_warehouse_id' => $summary['warehouse_id'],
+                    'payload_hash' => $summary['payload_hash'],
+                    'status' => 'in_flight',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            });
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_R10_ATTEMPT_LEDGER_UNAVAILABLE');
         }

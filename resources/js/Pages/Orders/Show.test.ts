@@ -1375,3 +1375,26 @@ describe('Append-only internal order notes', () => {
     expect(wrapper.get('[data-testid="order-note-thread"]').text()).toContain('暂无追加记录')
   })
 })
+
+describe('withdraw allocation from order detail', () => {
+  it('uses the canonical reset endpoint after explicit confirmation and reloads', async () => {
+    const token = 'a'.repeat(64)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({data:{status:'reset',archived_count:2}})
+    const wrapper = mount(Show, {props:{order:baseOrder,audit,allocationUi:{
+      status:'submitted',can_operate:false,can_reallocate:false,reallocation_token:token,requires_full_flow:false,
+      selectable_warehouse_ids:[],recommended_warehouse_ids:{},selected_warehouse_ids:{},recommended_plan_key:null,
+      can_use_recommendation:false,full_allocation_url:'/logistics/wait-stock',
+    }}})
+    await wrapper.get('[data-testid="revoke-allocation"]').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(post).toHaveBeenCalledWith('/logistics/orders/1/fulfillment-allocation/reset',{confirmed:true,token},{headers:{Accept:'application/json'}})
+    expect(router.reload).toHaveBeenCalled()
+    confirm.mockRestore(); post.mockRestore()
+  })
+  it('does not show the action when the server provides no reset token', () => {
+    const wrapper = mount(Show, {props:{order:baseOrder,audit}})
+    expect(wrapper.find('[data-testid="revoke-allocation"]').exists()).toBe(false)
+  })
+})

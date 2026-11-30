@@ -872,7 +872,7 @@ describe('parent reallocation confirmation', () => {
     await wrapper.findAll('button').find(button=>button.text()==='查看方案')!.trigger('click')
     document.body.querySelector<HTMLButtonElement>('[data-testid="reallocation-open"]')!.click()
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="reallocation-confirm"]')?.textContent).toContain('警告：此操作将归档所有相关子订单！')
+    expect(document.body.querySelector('[data-testid="reallocation-confirm"]')?.textContent).toContain('警告：此操作将清空当前分仓方案！')
     expect(fetchMock).not.toHaveBeenCalled()
     document.body.querySelector<HTMLButtonElement>('[data-testid="reallocation-confirm"] button')!.click()
     await flushPromises()

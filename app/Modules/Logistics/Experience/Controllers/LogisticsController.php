@@ -98,13 +98,15 @@ final class LogisticsController
         $base = $this->statusSummary->pendingAllocationQuery();
         $ordinaryTotal = (clone $base)->count();
         $ordinaryProcessedTotal = $this->rejectionReadModel->onlyProcessed(clone $base)->count();
-        // Split parents are never executable allocation rows. Preserve the existing
-        // guarded family-reset entry as a read-only history record, not as pending.
+        // All assigned root orders (single or split) are history rows, not new
+        // pending allocation work. Exclude the ordinary base to keep counts disjoint.
         $parentHistory = Order::query()->eligibleForOperations()
             ->whereNull('fulfillment_parent_id')
             ->where('order_status', 'pending_shipment')
-            ->whereHas('originalFulfillmentChildren')
-            ->whereHas('fulfillmentAllocation', fn ($q) => $q->where('status', 'submitted'))
+            ->where(fn ($q) => $q->whereHas('originalFulfillmentChildren')
+                ->orWhereHas('fulfillmentAllocation', fn ($a) => $a->where('status', 'submitted'))
+                ->orWhereHas('shipment', fn ($s) => $s->whereNotNull('warehouse_id')))
+            ->whereNotIn('orders.id', (clone $base)->select('orders.id'))
             ->whereDoesntHave('externalReferences', fn ($q) => $q->where('provider', 'historical_logistics'));
         $parentHistoryTotal = (clone $parentHistory)->count();
         $allTotal = $ordinaryTotal + $parentHistoryTotal;
@@ -218,6 +220,8 @@ final class LogisticsController
             'warehouse_code' => ['required_if:action,warehouse', 'nullable', 'string', Rule::in($allowedWarehouseCodes)],
             'plan_keys' => ['sometimes', 'array'],
             'plan_keys.*' => ['string', 'max:128'],
+            'workflow_revisions' => ['sometimes', 'array'],
+            'workflow_revisions.*' => ['nullable', 'integer', 'min:0'],
             'confirmed' => ['required', 'accepted'],
             'cost_tokens'=>['sometimes','array'],
             'cost_tokens.*'=>['nullable','string','size:64'],
@@ -255,11 +259,12 @@ final class LogisticsController
                     $locked = Order::query()->with(['items', 'fulfillmentAllocation'])
                         ->lockForUpdate()->findOrFail($order->id);
                     abort_if($locked->fulfillmentAllocation?->status === 'submitted', 409, '该订单已完成分仓，未重复提交。');
+                    $revision = isset($data['workflow_revisions'][(string) $id]) ? (int) $data['workflow_revisions'][(string) $id] : null;
 
                     if ($data['action'] === 'recommend') {
                         $planKey = trim((string) ($data['plan_keys'][(string) $id] ?? ''));
                         abort_if($planKey === '', 422, '本订单无可确认的系统推荐，请人工分仓。');
-                        $this->allocationSubmissions->submitRecommended($locked,$planKey,null,$request->user(),null,$data['cost_tokens'][(string)$id]??null);
+                        $this->allocationSubmissions->submitRecommended($locked,$planKey,null,$request->user(),$revision,$data['cost_tokens'][(string)$id]??null);
                     } else {
                         abort_if($locked->items->isEmpty() || $locked->items->contains(
                             fn ($item): bool => strcasecmp(trim((string) ($item->source_sku ?: $item->sku)), 'gift') === 0
@@ -269,7 +274,7 @@ final class LogisticsController
                             'source_code' => $warehouseCode,
                         ])->values()->all();
                         // A bulk click cannot silently acknowledge missing/short stock.
-                        $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,null,$data['cost_tokens'][(string)$id]??null);
+                        $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,$revision,$data['cost_tokens'][(string)$id]??null);
                     }
                 });
                 $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已完成分仓'];
@@ -542,12 +547,13 @@ final class LogisticsController
             'assignments' => ['required', 'array', 'min:1'],
             'assignments.*.order_item_id' => ['required', 'integer'],
             'assignments.*.warehouse_id' => ['required', 'integer', Rule::exists('warehouses', 'id')->where('is_active', true)],
+            'expected_workflow_revision' => ['nullable', 'integer', 'min:0'],
             'stock_exception_acknowledged' => ['sometimes', 'boolean'],
         ]);
 
         $normalized = $this->normalizeQuickAssignments($order,$data['assignments']);
 
-        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),null,$data['cost_confirmation']??null));
+        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
 
         return back()->with('success', '分仓已提交');
     }
@@ -1179,8 +1185,10 @@ final class LogisticsController
             'read_only_parent' => $readOnlyParent,
             'allocation_frozen' => (bool) $order->allocation_frozen,
             'reallocation_generation' => $order->fulfillment_parent_id === null ? $this->reallocationGenerationForPreview($order) : null,
-            'reallocation_token' => $order->fulfillment_parent_id === null && $order->originalFulfillmentChildren->isNotEmpty()
+            'reallocation_token' => $this->allocationAccess->allows(auth()->user())
+                && ParentFulfillmentReallocationService::hasAllocation($order, $allocation, $readOnlyParent)
                 ? ParentFulfillmentReallocationService::token($order, $allocation) : null,
+            'assigned_history' => $order->shipment?->warehouse_id !== null && $order->workflow_status !== 'pending_allocation',
             'can_edit_workflow_status' => ! $readOnlyParent && app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['can_edit'],
             'workflow_status_options' => app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['options'],
             'external_order_number' => $order->external_order_number,

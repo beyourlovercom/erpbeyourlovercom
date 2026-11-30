@@ -69,14 +69,18 @@ final class ShipOutSandboxDispatchService
             throw new RuntimeException('SHIPOUT_PREFLIGHT_STALE');
         }
         try {
-            $inserted = DB::table('shipout_dispatch_attempts')->insertOrIgnore([
+            $inserted = DB::transaction(function () use ($order, $orderNo, $whId, $hash) {
+                \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $order->id,
+                    \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
+                return DB::table('shipout_dispatch_attempts')->insertOrIgnore([
                 'order_id' => $order->id,
                 'order_no' => $orderNo,
                 'provider_warehouse_id' => $whId,
                 'payload_hash' => $hash,
                 'status' => 'uncertain',
                 'created_at' => now(), 'updated_at' => now(),
-            ]);
+                ]);
+            });
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_ATTEMPT_LEDGER_UNAVAILABLE');
         }

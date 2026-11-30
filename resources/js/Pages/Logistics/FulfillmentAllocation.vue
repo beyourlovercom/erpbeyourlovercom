@@ -45,7 +45,7 @@ type DerivedOrderRecord = { order_id:number; erp_order_id:string|null; contact_u
 type ExistingAllocation = { status:string; decision_source:'system_recommendation'|'manual'; selected_plan_key:string|null; decision_note:string|null; plan_snapshot:(Plan & { derived_orders?:DerivedOrderRecord[];cost_confirmation?:AllocationCost })|null; submitted_at:string|null }
 type CarrierRoute = { carrier:string|null; carrier_label:string|null; service:string|null; automatic:boolean }
 type AllocationRejection = { source:string; reason:string; by:string|null; at:string|null }
-type Order = { allocation_frozen?:boolean; read_only_parent?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
+type Order = { allocation_frozen?:boolean; read_only_parent?:boolean; assigned_history?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
 type Warehouse = { id:number; slug:string; code:string; name:string; country_code:string|null; can_auto_allocate:boolean }
 type CarrierOption = { value:string; label:string }
 type Paginated<T> = { data:T[]; current_page:number; last_page:number; per_page:number; total:number }
@@ -229,7 +229,7 @@ async function fetchReplacementAvailability(id:number){
 // Selection is intentionally scoped to the visible server page and business tab.
 const selectedBulkOrderIds = ref<number[]>([])
 const bulkBusy = ref(false)
-type BatchReview = {action:string; label:string; ids:number[]; skipped:number[]; quotes?:Record<string,AllocationCost>; costError?:string; costLoading?:boolean}
+type BatchReview = {action:string; label:string; ids:number[]; skipped:number[]; revisions:Record<string,number>; quotes?:Record<string,AllocationCost>; costError?:string; costLoading?:boolean}
 const batchReview = ref<BatchReview|null>(null)
 
 const gridSearchText = ref(props.gridSearch ?? '')
@@ -375,7 +375,7 @@ const selectedStockWarnings = computed(() => {
 // An overseas rejection revokes the *effective* completion state even when
 // historical fulfillment_allocations.status still says submitted. Keep a
 // successful local reallocation processed until the refreshed server page lands.
-const processed = (order:Order) => Boolean(order.read_only_parent || localSubmitted[order.id]
+const processed = (order:Order) => Boolean(order.read_only_parent || (order.assigned_history && !order.allocation_rejection) || localSubmitted[order.id]
   || (order.fulfillment_allocation?.status === 'submitted' && !order.allocation_rejection))
 const hasGift = (order:Order) => order.items.some(item => item.is_gift)
 const guidanceById = computed(() => new Map(props.orders.data.map(order =>
@@ -454,7 +454,7 @@ async function prepareGridBatch(payload:{action:string;reason:string}){
   batchReview.value={
     action:payload.action,
     label:bulkOptions.value.find(option=>option.value===payload.action)?.label??'批量操作',
-    ids,skipped,
+    ids,skipped,revisions:Object.fromEntries(selectedBulkOrders.value.filter(o=>ids.includes(o.id)&&o.workflow_revision!==undefined).map(o=>[String(o.id),o.workflow_revision!])),
   }
   const draft=batchReview.value
   if(payload.action==='archive'||!ids.length||!draft)return
@@ -497,7 +497,7 @@ async function confirmGridBatch(){
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify(archive?{order_ids:draft.ids}:{order_ids:draft.ids,action,warehouse_code:warehouseCode,
-        plan_keys:planKeys,confirmed:true,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
+        plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
     })
     const result=await response.json().catch(()=>({})) as {
       message?:string; results?:Array<{order_id:number;ok:boolean;message:string}>}
@@ -959,7 +959,7 @@ async function resetParentAllocation(){
       onSuccess:()=>{const fresh=props.orders.data.find(row=>row.id===order.id);if(fresh)openPlan(fresh)},
       onFinish:()=>{submitting.value=false},
     })
-    publishGlobalFeedback({state:'SUCCESS',title:'原履约已归档',message:'母订单已返回待分仓，请重新选择仓库。'})
+    publishGlobalFeedback({state:'SUCCESS',title:'已撤销分仓',message:'订单已返回待分仓，请重新选择仓库。'})
   }catch(error){
     refreshing=false
     submitError.value=(error instanceof Error?error.message:'重新分仓未确认')+'；如状态不明，请刷新后核对，不要重复提交。'
@@ -1138,14 +1138,14 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <small>来源：{{ selectedOrder.allocation_rejection.source }} · 驳回人：{{ selectedOrder.allocation_rejection.by ?? '—' }} · 时间：{{ selectedOrder.allocation_rejection.at ? new Date(selectedOrder.allocation_rejection.at).toLocaleString('zh-CN') : '—' }}</small>
       </div>
       <label v-if="!processed(selectedOrder)" class="note-field">运营备注（选填）<textarea v-model="decisionNote" rows="2" placeholder="客户特殊要求、临时仓库情况、人工调整原因…" maxlength="500"/><small>{{ decisionNote.length }}/500</small></label><div v-else-if="selectedOrder.fulfillment_allocation?.decision_note" class="record-note"><strong>运营备注</strong><span>{{ selectedOrder.fulfillment_allocation.decision_note }}</span></div>
-      <footer class="modal-actions"><button v-if="props.canOperate&&!processed(selectedOrder)&&!selectedOrder.allocation_frozen" type="button" class="secondary" style="margin-right:auto" data-testid="allocation-freeze" :disabled="submitting||itemSaving||!!itemEdit||replacementLoading>0" @click="freezeAllocation">冻结分仓</button><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">重新分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
+      <footer class="modal-actions"><button v-if="props.canOperate&&!processed(selectedOrder)&&!selectedOrder.allocation_frozen" type="button" class="secondary" style="margin-right:auto" data-testid="allocation-freeze" :disabled="submitting||itemSaving||!!itemEdit||replacementLoading>0" @click="freezeAllocation">冻结分仓</button><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">撤销分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
     </section></div></Teleport>
     <div v-if="reallocationConfirmOpen && selectedOrder" class="modal-backdrop reallocation-confirm" data-testid="reallocation-confirm">
-      <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认重新分仓">
-        <header><h2>⚠️ 确认重新分仓？</h2></header>
-        <p class="batch-caution"><strong>警告：此操作将归档所有相关子订单！</strong></p>
-        <p>所有子订单均无物流单号时直接归档，母订单恢复待分仓；任一子订单已有物流单号时，请人工确认发货并手工调整母订单。归档不等于外部仓库撤单，已推送订单请核实仓库是否仍会发货。</p>
-        <footer><button class="secondary" type="button" @click="reallocationConfirmOpen=false">取消</button><button class="secondary reallocation-danger" type="button" data-testid="reallocation-confirm-submit" :disabled="submitting" @click="resetParentAllocation">确认归档并重新分仓</button></footer>
+      <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认撤销分仓">
+        <header><h2>⚠️ 确认撤销分仓？</h2></header>
+        <p class="batch-caution"><strong>{{ selectedOrder.read_only_parent ? "警告：此操作将归档所有相关子订单！" : "警告：此操作将清空当前分仓方案！" }}</strong></p>
+        <p>单仓订单清空仓库与履约方案；拆单订单另归档原子订单。订单恢复待分仓。已发货、有单号或存在仓库推送记录的订单禁止直接撤销。ERP 不会撤回外部发货表或仓库订单，请先确认未实际发货。</p>
+        <footer><button class="secondary" type="button" @click="reallocationConfirmOpen=false">取消</button><button class="secondary reallocation-danger" type="button" data-testid="reallocation-confirm-submit" :disabled="submitting" @click="resetParentAllocation">确认撤销分仓</button></footer>
       </section>
     </div>
     <StockExceptionConfirmDialog v-if="stockConfirmOpen && selectedOrder"
