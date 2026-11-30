@@ -1961,7 +1961,22 @@ test('T0 workspace true KeepAlive three actual order pages', async ({page})=>{
   const register=async(path:string)=>{
     await expect(host).toHaveAttribute('data-pilot-active',path)
     await expect(grid).toBeVisible({timeout:20000})
-    await page.waitForTimeout(600)
+    const key=path==='/orders'?'kind':'order_status'
+    const value=path==='/orders'?'customer':path==='/customers/orders'?'pending_shipment':'completed'
+    const select=path==='/orders'?'select[aria-label="订单类型"]':'select[aria-label="真实订单状态"]'
+    await page.locator(select).selectOption(value)
+    if(path!=='/orders') await page.locator('.mvp-toolbar button[type=submit]').click()
+    await page.waitForURL(url=>url.searchParams.get(key)===value)
+    await page.waitForTimeout(800)
+    const scroll=await page.locator('#main-content .ag-body-horizontal-scroll-viewport').first().evaluate((el,path)=>{
+      const max=el.scrollWidth-el.clientWidth
+      el.scrollLeft=Math.min(max,path==='/orders'?220:path==='/customers/orders'?360:480)
+      el.dispatchEvent(new Event('scroll',{bubbles:true}))
+      return el.scrollLeft
+    },path)
+    expect(scroll).toBeGreaterThan(0)
+    await page.waitForTimeout(300)
+    await page.evaluate(state=>{const w=window as unknown as {pilotStates?:Record<string,typeof state>};w.pilotStates??={};w.pilotStates[state.path]=state},{path,key,value,select,scroll})
     console.log('PILOT_REGISTER',path,await host.getAttribute('data-pilot-cached'))
     await grid.evaluate((element,path)=>{
       const w=window as unknown as {pilotGrids?:Record<string,Element>}
@@ -2015,4 +2030,18 @@ test('T0 workspace true KeepAlive three actual order pages', async ({page})=>{
   expect(lifecycle.filter(x=>x.startsWith('PILOT_MOUNT'))).toHaveLength(3)
   expect(lifecycle.filter(x=>x.startsWith('PILOT_UNMOUNT'))).toHaveLength(0)
   console.log('T0_KEEPALIVE_REAL_GRID_PASS',JSON.stringify({...metrics,documentOrInertiaRequests:requests.length,identicalGridNodes:true,mounts:3,unmounts:0}))
+  for(const [i,path] of paths.entries()){
+    const title=['订单总表','客户订单','网红履约订单'][i]
+    await tabs.locator('.erp-workspace-tab-open').filter({hasText:title}).click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.evaluate(path=>{
+      const state=(window as unknown as {pilotStates:Record<string,{key:string,value:string,select:string,scroll:number}>}).pilotStates[path]
+      const left=document.querySelector('#main-content .ag-body-horizontal-scroll-viewport')?.scrollLeft
+      return new URL(location.href).searchParams.get(state.key)===state.value
+        && document.querySelector<HTMLSelectElement>('#main-content '+state.select)?.value===state.value
+        && Math.abs((left??-1)-state.scroll)<=2
+    },path),{timeout:5000,message:'independent filter and scroll '+path}).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T2_KEEPALIVE_INDEPENDENT_FILTER_SCROLL_PASS')
 })

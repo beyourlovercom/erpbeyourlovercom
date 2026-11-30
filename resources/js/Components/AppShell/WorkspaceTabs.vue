@@ -24,8 +24,11 @@ const keyForStorage = computed(() => storageKeyForUser(props.userId))
 
 // D5 stores only scroll offsets for the exact server-backed URL. Search, sort,
 // filters and page numbers stay owned by existing ERP route query parameters.
+// KeepAlive detaches AG Grid while its dimensions are being restored. A fast
+// subsequent switch must not overwrite the saved viewport with interim zero.
+let pilotRestoringRoute: string | null = null
 const captureViewState = () => {
-  if (typeof document === 'undefined') return
+  if (typeof document === 'undefined' || pilotRestoringRoute === props.currentUrl) return
   if (workspaceViewState.capture(props.currentUrl, props.userId, document, window)) {
     try { workspaceViewState.save(props.userId, window.sessionStorage) }
     catch { /* private browser sessions: memory-only state restore */ }
@@ -41,8 +44,14 @@ const restoreViewState = () => {
   if (restoreFrame !== null) cancelAnimationFrame(restoreFrame)
   const route = props.currentUrl
   const snapshot = workspaceViewState.snapshot(route, props.userId)
-  if (!snapshot) return
+  const pilot = isPilotPage(page as unknown as Page)
+  if (!snapshot) {
+    if (pilotRestoringRoute === route) pilotRestoringRoute = null
+    return
+  }
+  if (pilot) pilotRestoringRoute = route
   let attempts = 0
+  let stableFrames = 0
   const attempt = () => {
     if (!mounted || props.currentUrl !== route || currentBrowserRoute() !== route) return
     const gridSelectors = Object.keys(snapshot.scrolls).filter(selector => selector.includes('.ag-'))
@@ -63,6 +72,22 @@ const restoreViewState = () => {
       return
     }
     workspaceViewState.restore(route, props.userId, document, window)
+    if (pilot) {
+      // Detached grids may reset their scroll on the next ResizeObserver frame.
+      // Confirm across successive rendered frames; never capture that reset.
+      const matches = Object.entries(snapshot.scrolls).every(([selector, pos]) => {
+        const el = document.querySelector<HTMLElement>(selector)
+        if (!el) return false
+        return Math.abs(el.scrollLeft - Math.min(pos.left, Math.max(0, el.scrollWidth - el.clientWidth))) <= 2
+          && Math.abs(el.scrollTop - Math.min(pos.top, Math.max(0, el.scrollHeight - el.clientHeight))) <= 2
+      })
+      stableFrames = matches && scrollRangeReady ? stableFrames + 1 : 0
+      if (stableFrames < 4 && attempts++ < 90) {
+        restoreFrame = requestAnimationFrame(attempt)
+        return
+      }
+      if (pilotRestoringRoute === route) pilotRestoringRoute = null
+    }
     restoreFrame = null
   }
   restoreFrame = requestAnimationFrame(attempt)
@@ -149,10 +174,13 @@ const open = (tab: WorkspaceTab) => {
   approvedTabNavigation = tab.href
   const pilot = isPilotPage(page as unknown as Page) && getPilotPage(tab.href, props.userId, page.version)
   if (pilot) {
-    const visit = {url:pilot.href,component:pilot.component,props:pilot.props,preserveState:true,preserveScroll:true,flash:{},rememberedState:{}}
+    pilotRestoringRoute = workspaceViewState.snapshot(tab.href,props.userId) ? tab.href : null
+    const visit = {url:pilot.href,component:pilot.component,props:pilot.props,preserveState:true,preserveScroll:true,flash:{},rememberedState:{},
+      onSuccess:()=>{void nextTick(restoreViewState)}}
     router.push(visit)
     return
   }
+  pilotRestoringRoute = null
   const hot = workspaceHotCache.get(tab.href, props.userId, page.version)
   hotSize.value = workspaceHotCache.size
   if (hot) {
