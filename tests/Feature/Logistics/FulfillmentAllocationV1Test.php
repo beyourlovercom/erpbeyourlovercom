@@ -535,6 +535,29 @@ final class FulfillmentAllocationV1Test extends TestCase
         self::assertSame([91001, 91002], $children->map(fn ($child) => $child->items->first()?->woocommerce_line_item_id)->all());
     }
 
+    public function test_composite_components_keep_woo_identity_across_independent_warehouse_allocation(): void
+    {
+        [$user, $order] = $this->scenario(2);
+        $items = $order->items()->orderBy('id')->get();
+        foreach ($items as $index => $item) {
+            $item->forceFill(['woocommerce_line_item_id' => 91003, 'woocommerce_component_index' => $index + 1])->save();
+        }
+        $this->actingAs($user)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual', [
+            'assignments' => [
+                ['order_item_id' => $items[0]->id, 'source_code' => 'US-LA'],
+                ['order_item_id' => $items[1]->id, 'source_code' => 'FACTORY'],
+            ],
+            'decision_note' => 'Verify separate physical bundle components',
+            'stock_exception_acknowledged' => true,
+        ])->assertOk();
+
+        $children = $order->fresh()->fulfillmentChildren()->with('items')->orderBy('fulfillment_suffix')->get();
+        self::assertCount(2, $children);
+        self::assertSame([91003, 91003], $children->map(fn ($child) => $child->items->first()->woocommerce_line_item_id)->all());
+        self::assertSame([1, 2], $children->map(fn ($child) => $child->items->first()->woocommerce_component_index)->all());
+        self::assertSame($items->pluck('sku')->all(), $children->map(fn ($child) => $child->items->first()->source_sku)->all());
+    }
+
     public function test_manual_multi_source_materializes_a_b_c_from_three_overseas_sources(): void
     {
         [$user, $order] = $this->scenario(3);

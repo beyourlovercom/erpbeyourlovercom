@@ -115,6 +115,7 @@ final class ReplacementFulfillmentService
                 $replacement->items()->create([
                     'product_id' => $productId,
                     'woocommerce_line_item_id' => $source->woocommerce_line_item_id,
+                    'woocommerce_component_index' => $source->woocommerce_component_index ?? 0,
                     'product_summary' => $resolved?->product_summary ?? $source->product_summary,
                     'sku' => $finalSku,
                     'source_sku' => $source->source_sku ?: $source->sku,

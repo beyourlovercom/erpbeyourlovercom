@@ -85,5 +85,7 @@ jobs:
         run: php artisan test tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Unit/Logistics/FulfillmentOriginalIdentityTest.php tests/Feature/OrderIdentityContractTest.php
       - name: Orders and KOL HTTP authorization and identity regression
         run: php artisan test tests/Feature/Orders tests/Feature/Kol
+      - name: Composite SKU inbound, reconciliation and tracking regression
+        run: php artisan test tests/Feature/WooCommerceInboundTest.php tests/Feature/WooCommerceAutomaticOrderSyncTest.php tests/Feature/WooCommerceTrackingOutboundTest.php
       - name: Diff check
         run: git diff --check origin/main...HEAD
