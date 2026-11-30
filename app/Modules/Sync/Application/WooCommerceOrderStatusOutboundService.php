@@ -18,7 +18,7 @@ final class WooCommerceOrderStatusOutboundService
     ) {}
 
     /** @return array<string,mixed> */
-    public function pushOne(Order $order, bool $verifyRemote = false, ?Authenticatable $recoveryActor = null): array
+    public function pushOne(Order $order, bool $verifyRemote = false, ?Authenticatable $recoveryActor = null, bool $deferTrackingEvidence = false, ?string $expectedIntentKey = null): array
     {
         $aggregate = $this->aggregateStatus->reconcile($order);
         /** @var Order $root */
@@ -58,29 +58,21 @@ final class WooCommerceOrderStatusOutboundService
             ];
         }
         $wooStatus = (string) $aggregate['woo_status'];
-        if (in_array($wooStatus, ['completed', 'completed-delivered'], true)) {
-            try {
-                $evidence = $this->completionTrackingEvidence->check($root, $providerOrderId);
-            } catch (Throwable) {
-                return [
-                    'status' => 'blocked_tracking_not_verified',
-                    'aggregate' => $aggregate['aggregate'],
-                    'woo_status' => $wooStatus,
-                    'reason' => 'woo_tracking_inspection_failed',
-                ];
-            }
-            if (! $evidence['verified']) {
-                return [
-                    'status' => 'blocked_tracking_not_verified',
-                    'aggregate' => $aggregate['aggregate'],
-                    'woo_status' => $wooStatus,
-                    'reason' => $evidence['reason'],
-                ];
+        $needsEvidence = in_array($wooStatus, ['completed', 'completed-delivered'], true);
+        if ($needsEvidence && ! $deferTrackingEvidence) {
+            $reason = $this->unverifiedTrackingReason($root, $providerOrderId);
+            if ($reason !== null) {
+                return ['status' => 'blocked_tracking_not_verified', 'aggregate' => $aggregate['aggregate'],
+                    'woo_status' => $wooStatus, 'reason' => $reason];
             }
         }
         $fingerprint = hash('sha256', implode('|', [$connectionKey, $providerOrderId, $aggregate['aggregate'], $wooStatus, $aggregate['state_fingerprint']]));
+        $intentKey = 'woo-order-status:'.$fingerprint;
+        if ($expectedIntentKey !== null && ! hash_equals($expectedIntentKey, $intentKey)) {
+            return ['status' => 'truth_changed'];
+        }
         $record = $this->outbox->enqueue([
-            'idempotency_key' => 'woo-order-status:'.$fingerprint,
+            'idempotency_key' => $intentKey,
             'operation' => 'woocommerce.order_status_outbound',
             'aggregate_type' => 'order',
             'aggregate_id' => (string) $root->getKey(),
@@ -136,6 +128,18 @@ final class WooCommerceOrderStatusOutboundService
 
         $claimed = $this->outbox->claim($record->id);
         $lockToken = (string) $claimed->lock_token;
+        if ($needsEvidence && $deferTrackingEvidence) {
+            $reason = $this->unverifiedTrackingReason($root, $providerOrderId);
+            if ($reason !== null) {
+                $canRetry = (int) $claimed->attempts < (int) $claimed->max_attempts;
+                $record = $canRetry
+                    ? $this->outbox->retry($claimed->id, $lockToken, 'woo_tracking_evidence_pending', $reason)
+                    : $this->outbox->fail($claimed->id, $lockToken, 'woo_tracking_evidence_pending', $reason);
+
+                return ['status' => $canRetry ? 'retry_scheduled' : 'failed', 'aggregate' => $aggregate['aggregate'],
+                    'woo_status' => $wooStatus, 'outbox' => $record, 'reason' => $reason];
+            }
+        }
         try {
             $remote = $this->gateway->syncOrderStatus($providerOrderId, $wooStatus);
         } catch (WooCommerceOrderStatusUnsupportedException $exception) {
@@ -163,5 +167,16 @@ final class WooCommerceOrderStatusOutboundService
             'status' => 'completed', 'aggregate' => $aggregate['aggregate'], 'woo_status' => $wooStatus,
             'written' => (bool) ($remote['written'] ?? false), 'outbox' => $completed,
         ];
+    }
+
+    private function unverifiedTrackingReason(Order $root, int $providerOrderId): ?string
+    {
+        try {
+            $evidence = $this->completionTrackingEvidence->check($root, $providerOrderId);
+
+            return $evidence['verified'] ? null : $evidence['reason'];
+        } catch (Throwable) {
+            return 'woo_tracking_inspection_failed';
+        }
     }
 }

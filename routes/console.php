@@ -4,6 +4,7 @@ use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
+use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
 use App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
@@ -22,10 +23,13 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\SyncOrchestrationRepository;
 use App\Modules\Sync\Application\OrderSyncProgressSnapshot;
 use App\Modules\Sync\Application\SyncOrchestrationService;
+use App\Modules\Sync\Application\SyncOutboxService;
+use App\Modules\Sync\Application\WooCommerceOrderStatusOutboundService;
 use Illuminate\Console\Command;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Facades\Schema;
 
@@ -317,6 +321,67 @@ if ((bool) config('warehouse_storage_aging.monthly_enabled', false)) {
         ->onOneServer();
 }
 
+// ERP1 overseas status-only compensation. A separate cutover fence prevents
+// historical intents from silently draining. Never sends warehouse requests.
+Artisan::command('tracking:retry-oversea-status {--apply}', function (): int {
+    $baseline = (string) config('tracking_sync_v2.oversea_status_min_outbox_id', '');
+    if (! app()->environment('production') || ! config('tracking_sync_v2.oversea_immediate_enabled', false)
+        || ! ctype_digit($baseline)) {
+        $this->warn('OVERSEA_STATUS_RETRY_DISABLED');
+
+        return Command::SUCCESS;
+    }
+    $records = DB::table('sync_outbox as b')
+        ->where('b.id', '>', (int) $baseline)->where('b.operation', 'woocommerce.order_status_outbound')
+        ->where('b.aggregate_type', 'order')->where('b.status', 'pending')
+        ->where('b.available_at', '<=', now())->whereColumn('b.attempts', '<', 'b.max_attempts')
+        ->whereIn('b.payload->woo_status', ['completed', 'completed-delivered'])
+        ->whereExists(function ($q): void {
+            $q->selectRaw('1')->from('orders as root')->whereRaw('root.id = b.aggregate_id')
+                ->whereNull('root.deleted_at')->whereNull('root.archived_at')->whereNull('root.operational_archived_at')
+                ->whereIn('root.order_status', ['completed', 'completed_delivered'])
+                ->whereExists(function ($s): void {
+                    $s->selectRaw('1')->from('shipments as sh')->join('warehouses as w', 'w.id', '=', 'sh.warehouse_id')
+                        ->join('orders as child', 'child.id', '=', 'sh.order_id')
+                        ->whereRaw('(child.id = root.id OR child.fulfillment_parent_id = root.id)')
+                        ->whereNull('child.deleted_at')->whereNull('child.archived_at')->whereNull('child.operational_archived_at')
+                        ->where('sh.shipment_status', 'shipped')
+                        ->whereIn(DB::raw('UPPER(w.code)'), ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA']);
+                });
+        })
+        ->orderBy('b.updated_at')->orderBy('b.id')->limit(20)->get(['b.id', 'b.aggregate_id', 'b.idempotency_key']);
+    $counts = ['candidates' => $records->count()];
+    if ($this->option('apply')) {
+        foreach ($records as $record) {
+            try {
+                $order = Order::query()->eligibleForOperations()->find((int) $record->aggregate_id);
+                $result = $order ? app(WooCommerceOrderStatusOutboundService::class)
+                    ->pushOne($order, deferTrackingEvidence: true, expectedIntentKey: $record->idempotency_key) : ['status' => 'missing'];
+                $status = $result['status'] ?? 'unknown';
+                if ($status === 'truth_changed') {
+                    // Retire the exact stale intent rather than retrying it forever.
+                    $outbox = app(SyncOutboxService::class);
+                    $claimed = $outbox->claim((int) $record->id);
+                    $outbox->fail($claimed->id, (string) $claimed->lock_token, 'oversea_status_truth_changed', '订单履约状态已变化，旧同步任务停止，请核对最新记录。');
+                }
+            } catch (Throwable $error) {
+                $status = 'exception';
+                Log::warning('OVERSEA_STATUS_RETRY_ERROR', ['outbox_id' => $record->id, 'type' => $error::class]);
+            }
+            $counts[$status] = ($counts[$status] ?? 0) + 1;
+        }
+    }
+    $this->info(json_encode($counts));
+
+    return Command::SUCCESS;
+})->purpose('Retry post-cutover overseas Woo completion intents only; preview by default.');
+
+if (app()->environment('production') && config('tracking_sync_v2.oversea_immediate_enabled', false)
+    && ctype_digit((string) config('tracking_sync_v2.oversea_status_min_outbox_id', ''))) {
+    Schedule::command('tracking:retry-oversea-status --apply --no-interaction')->everyFiveMinutes()
+        ->name('tracking.woocommerce.oversea-status.retry')->withoutOverlapping(10)->onOneServer();
+}
+
 // Expired encrypted ShipOut sandbox labels are disposable and must not be
 // retained indefinitely. Enabled only for an authorized mode 6 environment.
 if (! app()->environment('production')
@@ -431,6 +496,33 @@ if (app()->environment('production') && (bool) config('shipout.oms_reconciliatio
         ->withoutOverlapping(15)
         ->onOneServer()->runInBackground();
 }
+
+// Explicit selection only: historical completed/pending mismatch repair.
+Artisan::command('shipout:repair-completed-shipment {ids*} {--apply}', function (): int {
+    if (! app()->environment('production') || ! config('shipout.production_read_enabled', false)) {
+        $this->warn('MOREPLUS_HISTORY_REPAIR_DISABLED');
+
+        return Command::FAILURE;
+    }
+    $ids = $this->argument('ids');
+    if (count($ids) > 20 || collect($ids)->contains(fn ($id) => ! ctype_digit((string) $id) || (int) $id < 1)) {
+        return Command::FAILURE;
+    }
+    $failed = 0;
+    foreach (array_unique($ids) as $id) {
+        try {
+            $result = app(ShipOutCompletedShipmentRepair::class)
+                ->repair((int) $id, (bool) $this->option('apply'));
+        } catch (Throwable $error) {
+            $failed++;
+            $result = ['order_id' => (int) $id, 'status' => 'needs_review', 'code' => 'MOREPLUS_HISTORY_REPAIR_BLOCKED'];
+            Log::warning('MOREPLUS_HISTORY_REPAIR_BLOCKED', ['order_id' => (int) $id, 'type' => $error::class]);
+        }
+        $this->info(json_encode($result));
+    }
+
+    return $failed ? Command::FAILURE : Command::SUCCESS;
+})->purpose('Explicit historical MorePlus completed-order shipment repair; signed preview by default.');
 
 // CA02 stock mirror: disabled until exact mapping and production release approval.
 Artisan::command('wlwy:sync-ca-physical {--apply} {--dry-run}', function (): int {

@@ -36,8 +36,10 @@ final class ShipmentWebsiteSyncHandoff
                 && $result['status'] === 'pending') {
                 $dispatch = $this->outbound->pushOne($fresh, $actor);
                 if (($dispatch['status'] ?? null) === 'completed') {
-                    return ['status' => ($dispatch['order_status_sync'] ?? null) === 'completed'
-                        ? 'already_synced' : 'handoff_failed'];
+                    $status = $dispatch['order_status_sync'] ?? null;
+
+                    return ['status' => $status === 'completed' ? 'already_synced'
+                        : (in_array($status, ['retry_scheduled', 'retry_wait', 'processing'], true) ? 'pending' : 'handoff_failed')];
                 }
 
                 return ['status' => in_array($dispatch['status'] ?? null, ['processing', 'retry_scheduled', 'retry_wait'], true)

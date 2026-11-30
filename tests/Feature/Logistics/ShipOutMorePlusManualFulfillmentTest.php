@@ -132,7 +132,7 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
     }
 
     #[DataProvider('overseaSyncModes')]
-    public function test_manual_woo_confirmation_queues_or_immediately_syncs_only_when_enabled(bool $immediate): void
+    public function test_manual_woo_confirmation_queues_or_immediately_syncs_only_when_enabled(bool $immediate, string $failure = ''): void
     {
         [$user, $order] = $this->prepare();
         $this->attempt($order);
@@ -172,9 +172,17 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         ]);
         if ($immediate) {
             $gateway->shouldReceive('syncTracking')->once()->andReturn(['written' => true, 'verified' => true]);
-            $gateway->shouldReceive('inspectTrackingBatch')->once()->with([99001])->andReturn([
-                99001 => ['tracking_items' => [['tracking_number' => $this->data($order->id)['tracking_number'], 'provider' => 'usps']]],
-            ]);
+            $evidence = [99001 => ['tracking_items' => [['tracking_number' => $this->data($order->id)['tracking_number'], 'provider' => 'usps']]]];
+            if ($failure === 'evidence') {
+                $gateway->shouldReceive('inspectTrackingBatch')->once()->with([99001])->andReturn([99001 => ['tracking_items' => []]]);
+                $gateway->shouldReceive('inspectTrackingBatch')->once()->with([99001])->andReturn($evidence);
+            } else {
+                $gateway->shouldReceive('inspectTrackingBatch')->times($failure === 'status' ? 2 : 1)->with([99001])->andReturn($evidence);
+            }
+            if ($failure === 'status') {
+                $gateway->shouldReceive('syncOrderStatus')->once()->with(99001, 'completed')
+                    ->andThrow(new \RuntimeException('Synthetic temporary status transport failure'));
+            }
             $gateway->shouldReceive('syncOrderStatus')->once()->with(99001, 'completed')
                 ->andReturn(['written' => true, 'verified' => true, 'status' => 'completed']);
         }
@@ -192,13 +200,31 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         $this->assertDatabaseHas('manual_syncs', [
             'order_id' => $order->id, 'website_sync_status' => $immediate ? 'completed' : 'pending',
         ]);
+        if ($failure !== '') {
+            $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.order_status_outbound',
+                'aggregate_id' => (string) $order->id, 'status' => 'pending', 'attempts' => 1]);
+            $this->travel(31)->minutes();
+            config()->set('tracking_sync_v2.oversea_status_min_outbox_id', '0');
+            $old = $this->app['env'];
+            $this->app->instance('env', 'production');
+            try {
+                $this->artisan('tracking:retry-oversea-status')->assertExitCode(0);
+                $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.order_status_outbound', 'status' => 'pending']);
+                $this->artisan('tracking:retry-oversea-status --apply')->assertExitCode(0);
+                $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.order_status_outbound', 'status' => 'completed', 'attempts' => 2]);
+                $this->artisan('tracking:retry-oversea-status --apply')->assertExitCode(0);
+            } finally {
+                $this->app->instance('env', $old);
+            }
+        }
         $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
         Http::assertNothingSent();
     }
 
     public static function overseaSyncModes(): array
     {
-        return ['periodic only' => [false], 'overseas immediate enabled' => [true]];
+        return ['periodic only' => [false], 'overseas immediate enabled' => [true],
+            'remote evidence lag' => [true, 'evidence'], 'temporary status write failure' => [true, 'status']];
     }
 
     public function test_duplicate_provider_order_is_not_eligible_for_manual_reshipment(): void
@@ -466,6 +492,72 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
                 'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
             ])->assertOk()->assertJsonPath('success_count', 1);
             self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+            Http::assertSentCount(2);
+            Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        } finally {
+            $this->app->instance('env', $old);
+        }
+    }
+
+    public static function historicalRepairModes(): array
+    {
+        return ['standalone' => [false], 'partially shipped Woo split' => [true]];
+    }
+
+    #[DataProvider('historicalRepairModes')]
+    public function test_explicit_historical_repair_preserves_completed_order_without_inventory_or_provider_replay(bool $split): void
+    {
+        [, $order] = $this->prepare();
+        $this->setupVerifiedAutoShip($order);
+        $order->forceFill(['order_status' => 'completed'])->save();
+        if ($split) {
+            $root = Order::query()->create(['internal_order_number' => 'HIST-ROOT', 'erp_order_id' => 'HIST-ROOT',
+                'source_type' => 'woocommerce', 'order_kind' => 'customer', 'order_date' => now()->toDateString(),
+                'order_status' => 'completed', 'currency' => 'USD']);
+            $root->externalReferences()->create(['provider' => 'woocommerce', 'connection_key' => 'shop-a', 'reference' => '99002']);
+            $order->forceFill(['fulfillment_parent_id' => $root->id, 'fulfillment_role' => 'original',
+                'fulfillment_suffix' => 'A', 'order_kind' => 'fulfillment_derived'])->save();
+            $order->items()->first()->forceFill(['woocommerce_line_item_id' => 990021])->save();
+            $sibling = Order::query()->create(['internal_order_number' => 'HIST-B', 'erp_order_id' => 'HIST-B',
+                'source_type' => 'manual_other', 'order_kind' => 'fulfillment_derived', 'order_date' => now()->toDateString(),
+                'order_status' => 'pending_shipment', 'currency' => 'USD', 'fulfillment_parent_id' => $root->id,
+                'fulfillment_role' => 'original', 'fulfillment_suffix' => 'B']);
+            $sibling->shipment()->create(['shipment_status' => 'pending']);
+            $gateway = \Mockery::mock(WooCommerceTrackingGateway::class);
+            $gateway->shouldReceive('descriptor')->andReturn(['configured' => true, 'url' => 'https://shop.test', 'connection_key' => 'shop-a']);
+            $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        }
+        $tracking = '9434650105794040132223';
+        $order->shipment()->update(['tracking_number' => $tracking, 'service' => 'Priority']);
+        $time = now('UTC')->subDays(2)->format('Y-m-d H:i:s');
+        Http::preventStrayRequests();
+        Http::fake(['https://open.shipout.com/api/*' => Http::response(['result' => 'OK', 'data' => [
+            'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
+            'warehouseId' => '1265864414750314497', 'status' => 4,
+            'orderShipments' => [[
+                'outboundNO' => 'OUTBOUND-123', 'outboundStatus' => 4,
+                'trackingNumber' => $tracking, 'shippedTime' => $time,
+                'packageList' => [['trackingNumber' => $tracking]],
+            ]],
+        ]])]);
+        $old = $this->app['env'];
+        $this->app->instance('env', 'production');
+        try {
+            $this->artisan('shipout:repair-completed-shipment', ['ids' => [$order->id]])->assertExitCode(0);
+            self::assertSame('pending', $order->fresh()->shipment->shipment_status);
+            $this->artisan('shipout:repair-completed-shipment', ['ids' => [$order->id], '--apply' => true])->assertExitCode(0);
+            self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+            self::assertSame('completed', $order->fresh()->order_status->value);
+            if ($split) {
+                self::assertSame('pending_shipment', $root->fresh()->order_status->value);
+                self::assertSame('pending', $sibling->fresh()->shipment->shipment_status);
+                $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.tracking_outbound', 'status' => 'pending']);
+            }
+            self::assertSame($time, $order->fresh()->shipment->shipped_at->utc()->format('Y-m-d H:i:s'));
+            $this->assertDatabaseHas('audit_records', ['action' => 'shipment.moreplus_completed_history_repaired']);
+            $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $order->id, 'progress' => 'shipped']);
+            $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
+            $this->artisan('shipout:repair-completed-shipment', ['ids' => [$order->id], '--apply' => true])->assertExitCode(1);
             Http::assertSentCount(2);
             Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         } finally {
