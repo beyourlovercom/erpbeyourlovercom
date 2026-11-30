@@ -67,9 +67,8 @@ final class DomesticShippingHold
             || $order->operationalMarkers->contains(fn ($m) => in_array($m->marker, ['domestic_stockout', 'stockout', ...OrderManualHoldStatus::HOLD_MARKERS], true))) {
             return '仍有未通过的仓库审核、缺货或异常，请先处理实际业务问题。';
         }
-        if ($command === self::TRACKING_STOCKOUT && blank($shipment->tracking_number)) {
-            return '有单号/缺货必须保留已有真实物流单号。';
-        }
+        // Manual stockout can be discovered before or after a tracking draft.
+        // Preserve the persisted command code and any existing tracking number.
 
         return null;
     }
