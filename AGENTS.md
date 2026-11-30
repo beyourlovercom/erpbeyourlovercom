@@ -4,6 +4,12 @@ For every overseas warehouse, verified physical/provider-available stock is inde
 
 ---
 
+# OWNER-FROZEN ERP1 MANUAL ALLOCATION WITHDRAWAL V1.1 (2026-11-30)
+
+An authorized, explicitly confirmed withdrawal of an allocated root order must return it to pending allocation regardless of historical logistics status, tracking, provider submission/queue, procurement, replacement or committed stock. Do not use these as withdrawal vetoes. Preserve actual historical fulfillment, warehouse/OMS evidence, financial records and committed stock; release only reserved stock, retire queued local dispatch and archive old children without reusing their identifiers. A previously used root dispatch identity must remain retired and a fresh fulfillment identity must be used even for a single new warehouse. Reset is ERP-local, not proof of remote cancellation, not permission to auto-retry a provider write and not a bypass of actual dispatch authorization. Staff must reconcile prior physical shipments before dispatching again. Keep permission, explicit confirmation, revision/concurrency checks, atomic rollback, and independent actual-dispatch validation. ERP1 only.
+
+---
+
 # OWNER-FROZEN ERP1 MANUAL FULFILLMENT PRODUCT STATUS (2026-11-30)
 
 Product catalogue activation, storefront visibility and SKU matrix hiding are not fulfillment authorization. For explicitly selected existing products, ERP1 must allow allocation, replacement, gift selection, export and shipment regardless of product is_active. Factory uses the selected canonical physical SKU (or verified factory override) and staff determine actual stock/dispatch. Do not reactivate products to make orders eligible. Retain actual SKU identity, warehouse-specific verified mapping for external providers, permissions, duplicate-dispatch safeguards and independent provider/stock checks. Do not fabricate mappings or provider stock. ERP1 only; production release gates remain in force.

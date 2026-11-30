@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
-import { orderSkuLabel } from '../../../lib/orderSkuLabel'
+import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
@@ -245,7 +245,7 @@ const domesticGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({
   sku:row.items.map(orderSkuLabel).join(' / ') || '—',
   has_liquid:Boolean(row.has_liquid),
   liquid_skus:row.liquid_skus??[],
-  material_full_name:row.items.map(item=>item.material_full_name?`${item.sku??'无SKU'}：${item.material_full_name}`:null).filter(Boolean).join('；')||'—',
+  material_full_name:orderMaterialNames(row.items),
   country:row.country??'',
   source_type:row.source_type??'',
   tracking_sync_code:row.tracking_sync_status??'',
@@ -621,7 +621,7 @@ function releasePurchase(row:Row){
 const previewRows = computed(() => props.trackingImportPreview?.rows.slice(0, 30) ?? [])
 const itemText = (row:Row) => row.items.map(item => orderSkuLabel(item) + ' × ' + item.quantity).join(' / ') || '—'
 const externalGridEnabled = computed(()=>props.view==='outsource' && props.globalGridPilotEnabled && !!props.orderRegistryPilotEnabled)
-const externalGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({ ...row,id:row.order_id,external_items:itemText(row),external_material:row.items.map(item=>item.material_full_name||'—').join(' / ')||'—' })))
+const externalGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({ ...row,id:row.order_id,external_items:itemText(row),external_material:orderMaterialNames(row.items) })))
 const externalGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   {field:'erp_order_id',headerName:'ERP订单',width:190},
   {colId:'workflow',headerName:'订单状态',width:165},
@@ -994,7 +994,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                     :order-id="row.order_id" :projection="row.routing_warehouse"
                     :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /></td>
                   <td>{{ itemText(row) }}</td>
-                  <td v-if="showExternalMaterial" :title="row.items.map(item=>item.material_full_name?`${item.sku??'无SKU'}：${item.material_full_name}`:null).filter(Boolean).join('；')">{{row.items.map(item=>item.material_full_name?`${item.sku??'无SKU'}：${item.material_full_name}`:null).filter(Boolean).join('；')||'—'}}</td>
+                  <td v-if="showExternalMaterial" :title="row.items.map(item=>item.material_full_name).filter(Boolean).join('；')">{{orderMaterialNames(row.items)}}</td>
                   <td><a v-if="row.procurement" :href="'/purchase/orders/'+row.procurement.id">{{ row.procurement.number }}</a><span v-else>待创建采购单</span></td>
                   <td><strong v-if="row.procurement">{{ ({pending:'待采购',purchasing:'采购中',ordered:'已下单 / 运输中',arrived:'已到货 · 待Vita确认',released:'已放行 · 国内待发货'})[row.procurement.status as 'pending'|'purchasing'|'ordered'|'arrived'|'released']??row.procurement.status }}</strong><span v-else>待采购登记</span></td>
                   <td>

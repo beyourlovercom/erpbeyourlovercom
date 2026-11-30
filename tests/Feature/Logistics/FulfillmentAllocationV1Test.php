@@ -937,10 +937,9 @@ final class FulfillmentAllocationV1Test extends TestCase
             ->where('allocationUi.reallocation_token', $token));
         $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
         $root->shipment()->update(['tracking_number' => 'SYNTHETIC-TRACK']);
-        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertConflict();
-        $this->assertSame($factory->id, $root->fresh()->shipment->warehouse_id);
-        $root->shipment()->update(['tracking_number' => null]);
         $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk()->assertJsonPath('archived_count', 0);
+        $this->assertDatabaseHas('shipment_attempts', ['order_id' => $root->id, 'tracking_number' => 'SYNTHETIC-TRACK']);
+        $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
         $this->assertNull($root->fresh()->shipment->warehouse_id);
         $this->assertNull($root->fresh()->shipment->carrier);
         $this->assertNull($root->fresh()->shipment->logistics_note);
@@ -976,7 +975,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $root->id]);
     }
 
-    public function test_revoke_blocks_queued_provider_batch_before_any_archive(): void
+    public function test_revoke_retires_queued_provider_batch_and_archives_children(): void
     {
         [$actor, $root] = $this->scenario(2);
         $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
@@ -991,64 +990,88 @@ final class FulfillmentAllocationV1Test extends TestCase
             'order_no' => $child->erp_order_id, 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
-        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertConflict();
-        $this->assertCount(2, $root->originalFulfillmentChildren()->get());
-        $this->assertSame('submitted', $root->fresh()->fulfillmentAllocation->status);
-        $this->assertNull($child->fresh()->operational_archived_at);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk();
+        $this->assertCount(0, $root->originalFulfillmentChildren()->get());
+        $this->assertSame('rejected', $root->fresh()->fulfillmentAllocation->status);
+        $this->assertNotNull($child->fresh()->operational_archived_at);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $child->id, 'status' => 'skipped', 'result_code' => 'ALLOCATION_WITHDRAWN']);
+        $this->assertTrue(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($root->id)->exists());
     }
 
-    public function test_parent_reset_blocks_tracking_and_uncertain_or_completed_dispatch_without_tracking(): void
+    public function test_revoke_preserves_cancelled_provider_and_tracking_evidence_and_creates_fresh_generation(): void
     {
         [$actor, $parent] = $this->scenario(2);
-        $this->actingAs($actor)->postJson('/logistics/orders/'.$parent->id.'/fulfillment-allocation/manual', [
-            'assignments' => [
-                ['order_item_id' => $parent->items[0]->id, 'source_code' => 'US-LA'],
-                ['order_item_id' => $parent->items[1]->id, 'source_code' => 'FACTORY'],
-            ], 'stock_exception_acknowledged' => true,
-        ])->assertOk();
+        $base = '/logistics/orders/'.$parent->id.'/fulfillment-allocation';
+        $assignments = [
+            ['order_item_id' => $parent->items[0]->id, 'source_code' => 'US-LA'],
+            ['order_item_id' => $parent->items[1]->id, 'source_code' => 'FACTORY'],
+        ];
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
         $children = $parent->originalFulfillmentChildren()->orderBy('fulfillment_suffix')->get();
-        $children->last()->shipment()->update(['tracking_number' => 'TEST-TRACKING']);
+        $child = $children->first();
+        $attemptId = DB::table('shipout_dispatch_attempts')->insertGetId([
+            'order_id' => $child->id, 'order_no' => $child->erp_order_id,
+            'provider_warehouse_id' => 'synthetic', 'payload_hash' => str_repeat('0', 64),
+            'status' => 'acknowledged', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $child->id,
+            'order_no' => $child->erp_order_id, 'status' => 'provider_cancelled', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $children->last()->shipment()->update(['tracking_number' => 'HISTORICAL-TRACKING']);
         $parent->refresh();
         $token = ParentFulfillmentReallocationService::token($parent, $parent->fulfillmentAllocation);
-        $reset = '/logistics/orders/'.$parent->id.'/fulfillment-allocation/reset';
-        $this->actingAs($actor)->postJson($reset, [
-            'confirmed' => true, 'token' => $token,
-        ])->assertConflict()->assertJsonPath('message', '履约 '.$children->last()->erp_order_id.' 已有物流单号，请人工确认是否已发货，并手工调整母订单。不能自动归档。');
-        $this->assertCount(2, $parent->originalFulfillmentChildren()->get());
-        $this->assertSame('submitted', $parent->fulfillmentAllocation()->firstOrFail()->status);
-        $this->assertDatabaseMissing('audit_records', ['action' => 'fulfillment.parent_reallocation_reset', 'entity_id' => (string) $parent->id]);
-        $children->last()->shipment()->update(['tracking_number' => null]);
-        $historical = ShipmentAttempt::query()->create([
-            'order_id' => $children->last()->id, 'attempt_number' => 1, 'shipment_status' => 'historical_evidence',
-            'tracking_number' => 'HISTORICAL-TRACKING', 'snapshotted_at' => now(),
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk()->assertJsonPath('archived_count', 2);
+        $this->assertCount(0, $parent->originalFulfillmentChildren()->get());
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attemptId, 'status' => 'acknowledged']);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $child->id, 'status' => 'provider_cancelled']);
+        $this->assertSame('HISTORICAL-TRACKING', $children->last()->fresh()->shipment->tracking_number);
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true,
+            'expected_workflow_revision' => $parent->fresh()->workflow_revision])->assertOk();
+        $this->assertSame(['A-2', 'B-2'], $parent->originalFulfillmentChildren()->orderBy('fulfillment_suffix')->pluck('fulfillment_suffix')->all());
+        $this->assertCount(4, $parent->fulfillmentChildren()->get());
+    }
+
+    public function test_revoke_single_order_with_provider_history_never_reuses_old_dispatch_identity(): void
+    {
+        [$actor, $root] = $this->scenario(1);
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $root->id,
+            'order_no' => $root->erp_order_id, 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
         ]);
-        $this->actingAs($actor)->postJson($reset, ['confirmed' => true, 'token' => $token])->assertConflict();
-        $this->assertCount(2, $parent->originalFulfillmentChildren()->get());
-        // Retain a prior attempt but remove the synthetic tracking value to test the no-number branch.
-        $historical->forceFill(['tracking_number' => null])->save();
-        // Prior manual export status and uncertain OMS dispatch without tracking
-        // are retained but are not standalone vetoes under the Owner rule.
-        $factory = $children->last();
-        $workflow = app(OrderWorkflowStatusService::class);
-        $workflow->set($factory, 'sending', $factory->workflow_revision, $actor);
-        $factory->refresh();
-        $workflow->set($factory, 'pending_review', $factory->workflow_revision, $actor);
-        $attemptId = DB::table('shipout_dispatch_attempts')->insertGetId([
-            'order_id' => $children->first()->id, 'order_no' => $children->first()->erp_order_id,
-            'provider_warehouse_id' => 'synthetic', 'payload_hash' => str_repeat('0', 64),
-            'status' => 'uncertain', 'created_at' => now(), 'updated_at' => now(),
-        ]);
-        $children->first()->forceFill(['order_status' => 'completed'])->save();
-        $children->first()->overseaWarehouseReview()->update(['status' => 'approved']);
-        $factory->shipment()->update(['tracking_number' => '   ']);
-        $this->actingAs($actor)->postJson($reset, [
-            'confirmed' => true, 'token' => $token,
-        ])->assertConflict();
-        $this->assertCount(2, $parent->originalFulfillmentChildren()->get());
-        $this->assertCount(2, $parent->fulfillmentChildren()->get());
-        $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attemptId, 'status' => 'uncertain']);
-        $this->assertDatabaseHas('shipment_attempts', ['id' => $historical->id, 'tracking_number' => null]);
-        $this->assertDatabaseHas('order_workflow_status_histories', ['order_id' => $factory->id, 'to_status' => 'sending']);
+        $root->refresh();
+        $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk();
+        $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true,
+            'expected_workflow_revision' => $root->fresh()->workflow_revision])->assertOk();
+        $this->assertNull($root->fresh()->shipment->warehouse_id);
+        $child = $root->originalFulfillmentChildren()->sole();
+        $this->assertNotSame($root->id, $child->id);
+        $this->assertSame('FACTORY', $child->shipment->warehouse->code);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $root->id, 'status' => 'skipped']);
+    }
+
+    public function test_revoke_completed_root_restores_allocation_without_erasing_physical_shipment(): void
+    {
+        [$actor, $root] = $this->scenario(1);
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
+        $root->shipment()->update(['tracking_number' => 'SYNTHETIC-SHIPPED', 'shipment_status' => 'shipped', 'shipped_at' => now()]);
+        $root->forceFill(['order_status' => 'completed'])->save();
+        $root->refresh();
+        $this->assertTrue(ParentFulfillmentReallocationService::hasAllocation($root, $root->fulfillmentAllocation, false));
+        $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk();
+        $this->assertSame('pending_shipment', $root->fresh()->order_status->value);
+        $this->assertSame('pending_allocation', $root->fresh()->workflow_status);
+        $this->assertDatabaseHas('shipment_attempts', ['order_id' => $root->id, 'tracking_number' => 'SYNTHETIC-SHIPPED', 'shipment_status' => 'shipped']);
+        $this->assertTrue(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($root->id)->exists());
+        $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
     }
 
     private function scenario(int $itemCount): array

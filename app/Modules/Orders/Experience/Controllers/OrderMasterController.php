@@ -243,8 +243,8 @@ final class OrderMasterController
                     'material_full_name' => $order->items->map(function ($item) use ($metadata, $fallback): ?string {
                         $name = $metadata->productForItem($item, $fallback)?->material_full_name;
 
-                        return $name ? WarehouseSkuPresentation::sku($item).'：'.$name : null;
-                    })->filter()->unique()->implode('；'),
+                        return WarehouseSkuPresentation::compactMaterialName($name);
+                    })->filter()->implode('；'),
                     'date' => $order->order_date?->toDateString(),
                     'owner' => $order->owner?->name,
                     ...app(OrderContactProjection::class)->for($order),

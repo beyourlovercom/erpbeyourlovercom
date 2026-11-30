@@ -1512,15 +1512,15 @@ test('R53 horizontal scrollbar reserves its own row below the last data row', as
   })).toBeGreaterThanOrEqual(-1)
 })
 
-test('order SKU labels use product master names consistently across shipping tables',async({page,context})=>{
+test('order SKU labels show only SKU consistently across shipping tables',async({page,context})=>{
   const guard=await installBrowserGuards(context,page)
   await page.setViewportSize({width:4200,height:1000})
   await loginThroughUi(page,syntheticUsers().authorized)
-  const label=process.env.BYL_E2E_SKU_NAME_FIXTURE==='1'?'E2E-SKU-0001：闹钟':'E2E-SKU-0001'
+  const label='E2E-SKU-0001'
   await page.goto('/orders?search=007-E2E-GG-BULK-01')
   const master=page.getByTestId('erp-global-grid-v1')
   await expect(master.getByText('007-E2E-GG-BULK-01',{exact:true})).toBeVisible({timeout:15000})
-  await expect(master.locator('.ag-cell[col-id="sku"]').first()).toContainText(label)
+  await expect(master.locator('.ag-cell[col-id="sku"]').first()).toHaveText(label)
   console.log('SKU_LIST_RENDER_PASS /orders')
   await context.clearCookies()
   await loginThroughUi(page,syntheticUsers().logisticsOperator)
@@ -1532,6 +1532,7 @@ test('order SKU labels use product master names consistently across shipping tab
     const grid=page.getByTestId('erp-global-grid-v1')
     await expect(grid.getByText(number,{exact:true})).toBeVisible({timeout:15000})
     await expect(grid.locator('.ag-cell[col-id="sku"]').first()).toContainText(label,{timeout:10000})
+    await expect(grid.locator('.ag-cell[col-id="sku"]').first()).not.toContainText('闹钟')
     console.log('SKU_LIST_RENDER_PASS',url)
   }
   await page.goto('/logistics/china?view=pending&global_grid=0&search=007-1111-c99990')

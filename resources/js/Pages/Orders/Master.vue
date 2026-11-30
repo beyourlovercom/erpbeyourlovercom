@@ -123,7 +123,7 @@ const rows = computed<GridListRow[]>(() => props.orders.data.map(order => ({
   warehouse: order.warehouse ?? '未分仓',
   recipient: order.recipient ?? '—',
   email: order.email ?? '—',
-  sku: order.sku_display || order.skus || '—',
+  sku: order.skus || '—',
   material_full_name: order.material_full_name || '—',
   date: order.date ?? '—',
   owner: order.owner ?? '—',

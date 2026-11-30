@@ -15,13 +15,12 @@ use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
-/** Atomic withdrawal of an unshipped allocation; historical fulfillment identities remain read-only. */
+/** Explicit operator withdrawal; prior fulfillment evidence is retained, not a reset veto. */
 final class ParentFulfillmentReallocationService
 {
     public function __construct(
         private readonly AuditRecorder $audit,
         private readonly InventoryReservationRepository $reservations,
-        private readonly FulfillmentPaymentGate $payment,
         private readonly LogisticsStatusSummary $queues,
         private readonly OrderAuxiliaryStatusService $auxiliary,
     ) {}
@@ -40,8 +39,16 @@ final class ParentFulfillmentReallocationService
     {
         return $order->fulfillment_parent_id === null && ! $order->isOperationallyArchived()
             && $order->archived_at === null && ! $order->trashed()
-            && $order->order_status?->value === 'pending_shipment'
             && ($hasOriginalChildren || $allocation?->status === 'submitted' || $order->shipment?->warehouse_id !== null);
+    }
+
+    /** A retired root identity may still be referenced by external ledgers. */
+    public static function requiresFreshIdentity(Order $order): bool
+    {
+        return \App\Modules\Audit\Infrastructure\Models\AuditRecord::query()
+            ->where('action', 'fulfillment.parent_reallocation_reset')
+            ->where('entity_id', (string) $order->id)
+            ->where('after->root_requires_new_fulfillment_identity', true)->exists();
     }
 
     /** @return array{archived_count:int,workflow_revision:int} */
@@ -52,46 +59,48 @@ final class ParentFulfillmentReallocationService
             KolOrderAccessScope::authorize($actor, $root);
             abort_if($root->fulfillment_parent_id !== null || $root->isOperationallyArchived()
                 || $root->archived_at !== null, 409, '只能重新分仓未归档母订单。');
-            abort_unless($root->order_status?->value === 'pending_shipment', 409, '母订单不是待发货状态。');
-            $this->payment->assertAllowed($root);
             $allocation = $root->fulfillmentAllocation()->lockForUpdate()->first();
             abort_unless(hash_equals(self::token($root, $allocation), $token), 409, '分仓方案已变化，请刷新后重新确认。');
             $children = $root->activeFulfillmentChildren()->orderBy('id')->lockForUpdate()->get();
             abort_unless(self::hasAllocation($root, $allocation, $children->isNotEmpty()), 409, '没有需要撤销的当前分仓。');
-            abort_if($children->contains(fn (Order $child) => ! in_array($child->fulfillment_role, [null, 'original'], true)), 409,
-                '存在补发履约，请先人工核对，不能整单重新分仓。');
             $family = collect([$root])->concat($children);
             $ids = $family->pluck('id')->all();
             $shipments = Shipment::query()->whereIn('order_id', $ids)->orderBy('order_id')->lockForUpdate()->get()->keyBy('order_id');
-            // Check the entire family before any writes, including historical tracking
-            // and durable dispatch claims. Archival never cancels a remote OMS order.
-            foreach ($family as $member) {
-                $shipment = $shipments->get($member->id);
-                $attempts = $member->shipmentAttempts()->lockForUpdate()->get(['id', 'tracking_number']);
-                abort_if(in_array($member->order_status?->value, ['shipped', 'completed', 'completed_delivered'], true)
-                    || in_array($shipment?->shipment_status, ['shipped', 'completed'], true)
-                    || $shipment?->shipped_at !== null
-                    || filled($shipment?->tracking_number)
-                    || $attempts->contains(fn ($attempt) => filled($attempt->tracking_number)), 409,
-                    '履约 '.$member->erp_order_id.' 已有物流单号，请人工确认是否已发货，并手工调整母订单。不能自动归档。');
-            }
+            $parentShipment = $shipments->get($root->id);
+            $evidence = [];
+            $rootHasHistory = self::requiresFreshIdentity($root) || $root->shipmentAttempts()->exists()
+                || ($parentShipment && ($parentShipment->shipment_status !== 'pending'
+                    || filled($parentShipment->tracking_number) || $parentShipment->shipped_at !== null))
+                || $root->order_status?->value !== 'pending_shipment';
+            // Preserve all durable claims. A queued item can be retired locally,
+            // but an in-flight or acknowledged external write is not a cancellation.
             foreach (['shipout_dispatch_attempts', 'xlwms_dispatch_attempts', 'warehouse_dispatch_states',
                 'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items', 'xlwms_web_draft_attempts'] as $table) {
-                abort_if(DB::table($table)->whereIn('order_id', $ids)->lockForUpdate()->first() !== null, 409,
-                    '已有仓库推送或排队记录，禁止直接撤销分仓，请先核实仓库处理结果。');
+                $rows = DB::table($table)->whereIn('order_id', $ids)->lockForUpdate()->get();
+                if ($rows->isNotEmpty()) {
+                    $evidence[$table] = $rows->map(fn ($row) => ['id' => $row->id, 'order_id' => $row->order_id, 'status' => $row->status ?? null])->all();
+                    $rootHasHistory = $rootHasHistory || $rows->contains(fn ($row) => (int) $row->order_id === (int) $root->id);
+                }
+                if (in_array($table, ['shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items'], true)) {
+                    DB::table($table)->whereIn('order_id', $ids)->where('status', 'queued')
+                        ->update(['status' => 'skipped', 'result_code' => 'ALLOCATION_WITHDRAWN', 'updated_at' => now()]);
+                }
             }
-            abort_if(DB::table('xlwms_reshipments')->whereIn('original_order_id', $ids)->lockForUpdate()->first() !== null, 409,
-                '存在仓库补发记录，禁止直接撤销分仓。');
-            abort_if(\App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
-                ->whereIn('source_order_id', $ids)->where('origin', 'external')->where('status', '!=', 'cancelled')->exists(),
-                409, '存在未取消的外采任务，请先处理采购单。');
-            $parentShipment = $shipments->get($root->id);
-            abort_if($children->isNotEmpty() && $parentShipment && $parentShipment->warehouse_id !== null, 409, '母订单仍有独立发货仓，请先核对。');
-            // Release only currently reserved stock. Never reverse committed stock or
-            // alter historical procurement/dispatch evidence based on missing tracking.
+            $reshipments = DB::table('xlwms_reshipments')->whereIn('original_order_id', $ids)->lockForUpdate()->get();
+            $evidence['xlwms_reshipments'] = $reshipments->map(fn ($row) => ['id' => $row->id, 'original_order_id' => $row->original_order_id])->all();
+            $rootHasHistory = $rootHasHistory || $reshipments->contains(fn ($row) => (int) $row->original_order_id === (int) $root->id);
+            $procurement = \App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
+                ->whereIn('source_order_id', $ids)->where('origin', 'external')->lockForUpdate()->get();
+            $evidence['procurement'] = $procurement->map(fn ($row) => $row->only(['id', 'source_order_id', 'status']))->all();
+            $rootHasHistory = $rootHasHistory || $procurement->contains(fn ($row) => (int) $row->source_order_id === (int) $root->id && $row->status !== 'cancelled');
+            \App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
+                ->whereIn('id', $procurement->where('status', 'pending')->pluck('id'))
+                ->update(['status' => 'cancelled', 'status_updated_at' => now()]);
             $reservations = DB::table('inventory_reservations')->whereIn('order_id', $ids)->orderBy('id')->lockForUpdate()->get();
-            abort_if($reservations->contains(fn ($reservation) => $reservation->status === 'committed'), 409, '存在已扣减库存，请先核实实际出库。');
-            // All validation is complete. Release reservations via canonical
+            $rootHasHistory = $rootHasHistory || $reservations->contains(fn ($row) => (int) $row->order_id === (int) $root->id && $row->status === 'committed');
+            $evidence['reservations'] = $reservations->map(fn ($row) => ['id' => $row->id, 'order_id' => $row->order_id, 'status' => $row->status])->all();
+            // Release only reserved inventory; never reverse actual stock deductions.
+            // Release reservations via canonical
             // repository and archive only the old children, never delete them.
             foreach ($reservations->where('status', 'reserved') as $reservation) {
                 $released = $this->reservations->release((int) $reservation->id, (int) $actor->getAuthIdentifier(), 'parent_fulfillment_reallocation');
@@ -100,6 +109,9 @@ final class ParentFulfillmentReallocationService
                     ['status' => 'reserved'], $released, 'parent_fulfillment_reallocation');
             }
             $before = [
+                'order_status' => $root->order_status?->value,
+                'prior_evidence' => $evidence,
+                'root_requires_new_fulfillment_identity' => $rootHasHistory,
                 'workflow_status' => $root->workflow_status,
                 'routing_warehouse_code' => $root->routing_warehouse_code,
                 'allocation' => $allocation?->toArray(),
@@ -110,6 +122,7 @@ final class ParentFulfillmentReallocationService
                 ]))->all(),
             ];
             foreach ($children as $child) {
+                $oldRole = $child->fulfillment_role;
                 $child->forceFill([
                     'fulfillment_role' => Order::SUPERSEDED_FULFILLMENT_ROLE,
                     'operational_archived_at' => now(),
@@ -117,12 +130,20 @@ final class ParentFulfillmentReallocationService
                 ])->save();
                 $this->audit->record(
                     AuditActor::user($actor, AuditSource::Web), 'fulfillment.child_superseded',
-                    Order::class, $child->id, ['fulfillment_role' => 'original'],
+                    Order::class, $child->id, ['fulfillment_role' => $oldRole],
                     ['fulfillment_role' => Order::SUPERSEDED_FULFILLMENT_ROLE, 'parent_id' => $root->id],
                     'parent_fulfillment_reallocation',
                 );
             }
             if ($parentShipment) {
+                if ($rootHasHistory) {
+                    \App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt::query()->create([
+                        ...$parentShipment->only(['warehouse_id', 'warehouse_selection_source', 'carrier', 'service', 'carrier_selection_source', 'tracking_number', 'shipped_at', 'logistics_note', 'handled_by', 'shipment_status']),
+                        'order_id' => $root->id, 'shipment_id' => $parentShipment->id,
+                        'attempt_number' => ((int) $root->shipmentAttempts()->max('attempt_number')) + 1,
+                        'snapshotted_by' => $actor->getAuthIdentifier(), 'snapshotted_at' => now(),
+                    ]);
+                }
                 $parentShipment->forceFill([
                     'warehouse_id' => null, 'warehouse_selection_source' => null,
                     'carrier' => null, 'service' => null, 'carrier_service_id' => null,
@@ -157,6 +178,7 @@ final class ParentFulfillmentReallocationService
             $revision = (int) $root->workflow_revision + 1;
             $routeRevision = (int) $root->routing_revision + 1;
             $root->forceFill([
+                'order_status' => 'pending_shipment',
                 'workflow_status' => 'pending_allocation', 'workflow_revision' => $revision, 'allocation_frozen' => false,
                 'routing_warehouse_code' => 'UNASSIGNED', 'routing_revision' => $routeRevision,
                 'domestic_reject_reason' => null, 'domestic_rejected_by' => null, 'domestic_rejected_at' => null,
@@ -174,7 +196,7 @@ final class ParentFulfillmentReallocationService
                 AuditActor::user($actor, AuditSource::Web), 'fulfillment.parent_reallocation_reset',
                 Order::class, $root->id, $before,
                 ['archived_child_ids' => $children->pluck('id')->all(), 'workflow_status' => 'pending_allocation',
-                    'workflow_revision' => $revision], 'parent_fulfillment_reallocation',
+                    'workflow_revision' => $revision, 'root_requires_new_fulfillment_identity' => $rootHasHistory], 'parent_fulfillment_reallocation',
             );
             abort_unless($this->queues->pendingAllocationQuery()->whereKey($root->id)->exists(), 409,
                 '母订单无法返回待分仓，已回滚全部操作。');

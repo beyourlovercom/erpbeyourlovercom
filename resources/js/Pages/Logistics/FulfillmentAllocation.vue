@@ -1144,7 +1144,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认撤销分仓">
         <header><h2>⚠️ 确认撤销分仓？</h2></header>
         <p class="batch-caution"><strong>{{ selectedOrder.read_only_parent ? "警告：此操作将归档所有相关子订单！" : "警告：此操作将清空当前分仓方案！" }}</strong></p>
-        <p>单仓订单清空仓库与履约方案；拆单订单另归档原子订单。订单恢复待分仓。已发货、有单号或存在仓库推送记录的订单禁止直接撤销。ERP 不会撤回外部发货表或仓库订单，请先确认未实际发货。</p>
+        <p>单仓订单清空仓库与履约方案；拆单订单另归档原子订单。订单恢复待分仓。历史推送、物流单号及发货记录不会阻止撤销，原记录保留。ERP 不会撤回外部发货表或仓库订单；重新发货前请人工核对旧仓库处理结果，避免重复发货。</p>
         <footer><button class="secondary" type="button" @click="reallocationConfirmOpen=false">取消</button><button class="secondary reallocation-danger" type="button" data-testid="reallocation-confirm-submit" :disabled="submitting" @click="resetParentAllocation">确认撤销分仓</button></footer>
       </section>
     </div>

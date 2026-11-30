@@ -388,6 +388,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $order = $this->factoryOrder(false);
         $url = '/orders/'.$order->id.'/workflow-status';
         $this->actingAs($actor)->patchJson($url, ['workflow_status' => 'missing_info', 'expected_workflow_revision' => 0])->assertStatus(409);
+        $this->actingAs($actor)->patchJson($url, ['workflow_status' => 'domestic_hold_tracking_stockout', 'expected_workflow_revision' => 0])->assertStatus(409);
         $this->assertNull($order->fresh()->workflow_status);
         $policy = app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class)->for($order->fresh(), $actor);
         self::assertFalse(collect($policy['options'])->firstWhere('code', 'missing_info')['mutable']);
@@ -399,9 +400,6 @@ final class DomesticInlineTrackingTest extends TestCase
         $actor = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
         $order = $this->factoryOrder(true);
         $url = '/orders/'.$order->id.'/workflow-status';
-        $this->actingAs($actor)->patchJson($url, [
-            'workflow_status' => 'domestic_hold_tracking_stockout', 'expected_workflow_revision' => 0,
-        ])->assertStatus(409);
         $this->actingAs($actor)->patchJson($url, [
             'workflow_status' => 'missing_info', 'expected_workflow_revision' => 0,
         ])->assertOk();
@@ -483,9 +481,19 @@ final class DomesticInlineTrackingTest extends TestCase
                     ->where('rows.data.0.workflow_status_projection.code', 'missing_info'));
                 self::assertFalse(app(\App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility::class)->allows($order->fresh()));
                 $this->patchJson($url, ['workflow_status' => 'resume_domestic_hold', 'expected_workflow_revision' => 1])->assertOk();
-                $order->shipment()->update(['tracking_number' => 'HOLD-'.$order->id]);
+                self::assertNull($order->fresh()->shipment->tracking_number);
+                self::assertTrue(collect($policy->for($order->fresh(), $actor)['options'])->firstWhere('code', 'domestic_hold_tracking_stockout')['mutable']);
                 $this->patchJson($url, ['workflow_status' => 'domestic_hold_tracking_stockout', 'expected_workflow_revision' => 2])->assertOk();
+                $this->get('/logistics/china?view=frozen')->assertInertia(fn ($page) => $page
+                    ->where('rows.total', 1)->where('rows.data.0.order_id', $order->id)
+                    ->where('rows.data.0.workflow_status_projection.code', 'domestic_hold_tracking_stockout')
+                    ->where('rows.data.0.workflow_status_projection.zh', '待发-缺货'));
+                self::assertFalse(app(\App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility::class)->allows($order->fresh()));
+                self::assertNull($order->fresh()->shipment->tracking_number);
                 $this->patchJson($url, ['workflow_status' => 'resume_domestic_hold', 'expected_workflow_revision' => 3])->assertOk();
+                $order->shipment()->update(['tracking_number' => 'HOLD-'.$order->id]);
+                $this->patchJson($url, ['workflow_status' => 'domestic_hold_tracking_stockout', 'expected_workflow_revision' => 4])->assertOk();
+                $this->patchJson($url, ['workflow_status' => 'resume_domestic_hold', 'expected_workflow_revision' => 5])->assertOk();
                 self::assertSame('sending', $order->fresh()->workflow_status);
                 self::assertSame('HOLD-'.$order->id, $order->fresh()->shipment->tracking_number);
                 self::assertSame('pending_shipment', $order->fresh()->order_status->value);

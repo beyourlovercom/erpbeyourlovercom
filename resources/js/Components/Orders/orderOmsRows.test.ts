@@ -120,10 +120,10 @@ describe('OMS order-column projection', () => {
 
 import { toOrderOmsRow as skuSummaryRow, toOrderOmsItemRows as skuItemRows } from './orderOmsRows'
 
-it('uses inventory labels for visible sku cells while still filtering and counting raw SKUs',()=>{
+it('uses raw SKUs for visible cells while filtering and counting raw SKUs',()=>{
   const order={id:1,erp_order_id:'TEST',items:[{sku:'617',sku_display:'617-闹钟',quantity:2},{sku:'618',sku_display:'618-Clock',quantity:1}]}
-  expect(skuSummaryRow(order).sku_list).toBe('617-闹钟, 618-Clock')
+  expect(skuSummaryRow(order).sku_list).toBe('617, 618')
   expect(skuSummaryRow(order).sku_type_count).toBe(2)
-  expect(skuItemRows(order,{sku:'617'}).map(r=>r.sku_list)).toEqual(['617-闹钟'])
+  expect(skuItemRows(order,{sku:'617'}).map(r=>r.sku_list)).toEqual(['617'])
   expect(order.items[0].sku).toBe('617')
 })
