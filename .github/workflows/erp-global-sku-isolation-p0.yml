@@ -49,6 +49,7 @@ jobs:
             tests/Feature/Logistics/DeTianyunLiveOutboundGatewayTest.php \
             tests/Feature/DeTianyunSkuSyncV2Test.php \
             tests/Feature/Logistics/ShipOutProductionBatchTest.php \
+            tests/Unit/UsStateStandardTest.php \
             tests/Feature/Logistics/ShipOutProductionCanaryDispatchServiceTest.php \
             tests/Feature/Logistics/ShipOutProductionDuplicateRiskGuardTest.php \
             tests/Feature/Logistics/WarehouseFinalSkuContractTest.php \

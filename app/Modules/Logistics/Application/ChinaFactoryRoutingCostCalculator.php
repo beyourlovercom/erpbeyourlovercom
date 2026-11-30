@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Support\Countries\UsStateStandard;
+
 final class ChinaFactoryRoutingCostCalculator
 {
     /** @param array<string,mixed> $destinationContext @param array<int,array<string,mixed>> $items */
@@ -55,7 +57,7 @@ final class ChinaFactoryRoutingCostCalculator
 
     private function isUnservedUsDestination(array $context, array $prefixes): bool
     {
-        $state = strtoupper(trim((string) ($context['province_state'] ?? $context['state'] ?? '')));
+        $state = (UsStateStandard::resolve($context['province_state'] ?? $context['state'] ?? null) ?? strtoupper(trim((string) ($context['province_state'] ?? $context['state'] ?? ''))));
         $city = strtoupper(trim((string) ($context['city'] ?? '')));
         if (in_array($state, ['AK', 'HI', 'AA', 'AE', 'AP'], true) || in_array($city, ['APO', 'FPO', 'DPO'], true)) return true;
         $postal = preg_replace('/[^0-9]/', '', (string) ($context['postal_code'] ?? $context['zip'] ?? ''));

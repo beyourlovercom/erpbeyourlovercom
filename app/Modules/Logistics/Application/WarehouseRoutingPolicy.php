@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Support\Countries\UsStateStandard;
+
 final class WarehouseRoutingPolicy
 {
     public function destinationAllowed(?string $country, string $warehouse): bool
@@ -166,7 +168,7 @@ final class WarehouseRoutingPolicy
     {
         $rule = $this->usMilitaryRule();
         $city = strtoupper(trim((string) ($destinationContext['city'] ?? '')));
-        $state = strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? '')));
+        $state = (UsStateStandard::resolve($destinationContext['province_state'] ?? $destinationContext['state'] ?? null) ?? strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? ''))));
         $cities = array_map(fn ($v): string => strtoupper(trim((string) $v)), (array) ($rule['city_codes'] ?? []));
         $states = array_map(fn ($v): string => strtoupper(trim((string) $v)), (array) ($rule['state_codes'] ?? []));
         return ($city !== '' && in_array($city, $cities, true)) || ($state !== '' && in_array($state, $states, true));
@@ -175,7 +177,7 @@ final class WarehouseRoutingPolicy
     public function isUsAkHiDestination(array $destinationContext): bool
     {
         if ($this->isUsMilitaryDestination($destinationContext)) return false;
-        $state = strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? '')));
+        $state = (UsStateStandard::resolve($destinationContext['province_state'] ?? $destinationContext['state'] ?? null) ?? strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? ''))));
         $states = array_map(fn ($v): string => strtoupper(trim((string) $v)), (array) ($this->usAkHiRule()['state_codes'] ?? []));
         return $state !== '' && in_array($state, $states, true);
     }

@@ -1195,6 +1195,26 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNotSent(fn ($request) => $request->method() === 'POST');
     }
 
+    public function test_us_full_state_name_is_normalized_in_legacy_order_preview_and_payload(): void
+    {
+        $order = $this->order();
+        // Query update simulates a historical address before the new model write rule.
+        $order->address()->update(['province_state' => ' Colorado ', 'city' => 'Boulder', 'postal_code' => '80302']);
+        $this->enableProductionV1();
+        $this->fakeProvider();
+        $this->getJson("/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/preflight")
+            ->assertOk()->assertJsonPath('ready', true);
+        $prepared = app(ShipOutProductionCanaryPreflight::class)
+            ->buildApproved($order->id, $this->shipDate());
+        $this->assertSame('CO', $prepared['payload'][0]['toAddress']['stateCode']);
+        $this->assertSame(' Colorado ', $order->address()->firstOrFail()->getRawOriginal('province_state'));
+        $address = $order->address()->firstOrFail();
+        $address->update(['province_state' => 'New York']);
+        $this->assertSame('NY', $address->fresh()->province_state);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
     public function test_address_validation_error_is_visible_to_employee(): void
     {
         $order = $this->order();

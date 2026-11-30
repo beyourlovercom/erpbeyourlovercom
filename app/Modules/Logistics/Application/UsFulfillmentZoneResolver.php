@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Support\Countries\UsStateStandard;
+
 final class UsFulfillmentZoneResolver
 {
     /** @return array<string,mixed> */
@@ -9,7 +11,7 @@ final class UsFulfillmentZoneResolver
     {
         $rule = config('warehouse_routing.countries.US.rules.physical_zone', []);
         $postal = trim((string) $postalCode);
-        $state = strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? '')));
+        $state = (UsStateStandard::resolve($destinationContext['province_state'] ?? $destinationContext['state'] ?? null) ?? strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? ''))));
 
         if (! preg_match('/^(\d{5})(?:-\d{4})?$/D', $postal, $match)) {
             return $this->result('invalid_or_missing_zip', null, null, $postal !== '' ? $postal : null, $state, []);

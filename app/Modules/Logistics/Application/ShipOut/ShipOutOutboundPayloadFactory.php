@@ -6,6 +6,7 @@ use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
+use App\Support\Countries\UsStateStandard;
 use RuntimeException;
 
 /**
@@ -131,7 +132,7 @@ final class ShipOutOutboundPayloadFactory
                 'addressLine1' => trim((string) $a->address_line_1),
                 'addressLine2' => trim((string) $a->address_line_2),
                 'city' => trim((string) $a->city),
-                'stateCode' => strtoupper(trim((string) $a->province_state)),
+                'stateCode' => UsStateStandard::resolve($a->province_state) ?? strtoupper(trim((string) $a->province_state)),
                 'zipCode' => trim((string) $a->postal_code),
                 'countryCode' => 'US',
             ],

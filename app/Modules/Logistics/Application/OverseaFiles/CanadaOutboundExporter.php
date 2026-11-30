@@ -94,7 +94,7 @@ final class CanadaOutboundExporter
             abort_if($value === '', 422, "订单 {$order} 缺少州/省，不能导出加拿大仓文件。");
         }
 
-        return $value;
+        return \App\Support\Countries\UsStateStandard::forAddress($country, $value) ?? $value;
     }
 
     private function optional(mixed $value): ?string

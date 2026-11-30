@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Application;
 
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
+use App\Support\Countries\UsStateStandard;
 use Illuminate\Support\Collection;
 
 final class WarehouseRecommendationService
@@ -69,7 +70,7 @@ final class WarehouseRecommendationService
         }
 
         if ($countryCode === 'US' && $this->routing->isUsAkHiDestination($destinationContext)) {
-            $state = strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? '')));
+            $state = (UsStateStandard::resolve($destinationContext['province_state'] ?? $destinationContext['state'] ?? null) ?? strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? ''))));
 
             return $this->blocked(
                 'us_ak_hi_cost_review_required',
