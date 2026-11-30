@@ -311,6 +311,10 @@ final class ShipOutProductionBatchService
                 }
             }
         }
+        foreach ($items as $item) {
+            $item->result_message = in_array($item->status, ['provider_cancelled', 'needs_review', 'failed', 'uncertain', 'skipped', 'local_stockout'], true)
+                && filled($item->result_code) ? ShipOutFailureReason::message((string) $item->result_code) : null;
+        }
         $effectiveStatus = $recovered && $batch->status === 'completed_partial' && $items->every(fn ($item) => in_array($item->status, ['oms_visible', 'simulated'], true))
             ? 'completed' : $batch->status;
 

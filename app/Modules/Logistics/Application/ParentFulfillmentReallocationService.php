@@ -52,9 +52,9 @@ final class ParentFulfillmentReallocationService
     }
 
     /** @return array{archived_count:int,workflow_revision:int} */
-    public function reset(Order $order, string $token, Authenticatable $actor): array
+    public function reset(Order $order, string $token, Authenticatable $actor, bool $cancelledRetry = false): array
     {
-        return DB::transaction(function () use ($order, $token, $actor): array {
+        return DB::transaction(function () use ($order, $token, $actor, $cancelledRetry): array {
             $root = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             KolOrderAccessScope::authorize($actor, $root);
             abort_if($root->fulfillment_parent_id !== null || $root->isOperationallyArchived()
@@ -67,6 +67,14 @@ final class ParentFulfillmentReallocationService
             $ids = $family->pluck('id')->all();
             $shipments = Shipment::query()->whereIn('order_id', $ids)->orderBy('order_id')->lockForUpdate()->get()->keyBy('order_id');
             $parentShipment = $shipments->get($root->id);
+            if ($cancelledRetry) {
+                abort_unless($children->isEmpty() && $parentShipment?->shipment_status === 'pending'
+                    && blank($parentShipment->tracking_number) && $parentShipment->shipped_at === null
+                    && strtoupper((string) $parentShipment->warehouse?->code) === 'US-LA'
+                    && ! $root->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
+                        ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
+                    409, '订单分仓或出库证据已变化，请刷新后核对。');
+            }
             $evidence = [];
             $rootHasHistory = self::requiresFreshIdentity($root) || $root->shipmentAttempts()->exists()
                 || ($parentShipment && ($parentShipment->shipment_status !== 'pending'

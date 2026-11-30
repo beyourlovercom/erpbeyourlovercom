@@ -104,18 +104,39 @@ final class ShipOutProductionReadOnlyGateway
             if (in_array($status, [6, 11], true)) {
                 // Never expose arbitrary provider cancelReason text; may contain
                 // customer data, account identifiers, or untrusted content.
-                $reason = strtolower((string) ($record['cancelReason'] ?? ''));
-                $result['cancel_category'] = str_contains($reason, 'duplicated order')
-                    || str_contains($reason, 'duplicate order')
-                    ? 'PROVIDER_DUPLICATE_ORDER'
-                    : (str_contains($reason, 'ezeeship')
-                        ? 'PROVIDER_EZEESHIP_SHIPPING_ERROR'
-                        : 'PROVIDER_CANCELLED_OTHER');
+                $result['cancel_category'] = \App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason::classify($record['cancelReason'] ?? null);
             }
             $rows[] = $result;
         }
 
         return ['records' => $rows, 'total' => $data['total']];
+    }
+
+    /** Fresh signed detail proof for an explicitly selected cancelled, unshipped order. */
+    public function assertCancelledUnshipped(string $warehouseId, string $orderId, string $orderNo): void
+    {
+        if ($warehouseId !== trim((string) config('shipout.production_warehouse_id', ''))
+            || trim((string) config('shipout.production_client_org_id', '')) === ''
+            || ! preg_match('/^[A-Za-z0-9._-]{1,60}$/D', $orderNo)
+            || ! preg_match('/^[A-Za-z0-9._-]{3,100}$/D', $orderId)) {
+            throw new RuntimeException('SHIPOUT_RETRY_IDENTITY_UNBOUND');
+        }
+        $data = $this->get(self::ORDER_DETAIL, [
+            'orderId' => $orderId, 'warehouseId' => $warehouseId, 'version' => 'v2',
+        ])['data'] ?? null;
+        if (! is_array($data) || (string) ($data['orderId'] ?? '') !== $orderId
+            || ($data['orderNO'] ?? '') !== $orderNo
+            || (isset($data['warehouseId']) && (string) $data['warehouseId'] !== $warehouseId)
+            || ($data['status'] ?? null) !== 6
+            || ! is_array($data['orderShipments'] ?? null) || ! array_is_list($data['orderShipments'])) {
+            throw new RuntimeException('SHIPOUT_RETRY_CANCEL_NOT_VERIFIED');
+        }
+        foreach ($data['orderShipments'] as $shipment) {
+            if (! is_array($shipment) || ($shipment['outboundStatus'] ?? null) !== 0
+                || filled($shipment['shippedTime'] ?? null) || filled($shipment['trackingNumber'] ?? null)) {
+                throw new RuntimeException('SHIPOUT_RETRY_OUTBOUND_EVIDENCE');
+            }
+        }
     }
 
     /**

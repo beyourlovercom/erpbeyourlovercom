@@ -1194,6 +1194,48 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNotSent(fn ($request) => $request->method() === 'POST');
     }
 
+    public function test_address_validation_error_is_visible_to_employee(): void
+    {
+        $order = $this->order();
+        $order->address()->update(['province_state' => 'Boulder', 'city' => 'Colorado']);
+        $this->enableProductionV1();
+        $this->fakeProvider();
+        $response = $this->getJson("/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/preflight")
+            ->assertStatus(409)->assertJsonPath('error_code', 'SHIPOUT_R10_US_ADDRESS_INVALID');
+        $this->assertStringContainsString('州代码无效', $response->json('message'));
+        $this->assertStringContainsString('城市', $response->json('message'));
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_cancelled_retry_prepare_preserves_attempt_and_returns_root_to_allocation_without_post(): void
+    {
+        $order = $this->order();
+        $this->allowSyntheticHttpPost();
+        $this->enableProductionV1();
+        DB::table('shipout_dispatch_attempts')->insert([
+            'order_id' => $order->id, 'order_no' => self::REF, 'provider_warehouse_id' => self::WAREHOUSE,
+            'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged', 'provider_order_id' => 'ORDER-123',
+            'result_code' => 'ASYNC_ACCEPTED_QUERY_REQUIRED', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $detail = ['orderId' => 'ORDER-123', 'orderNO' => self::REF, 'warehouseId' => self::WAREHOUSE,
+            'status' => 6, 'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]]];
+        Http::fake(['https://open.shipout.com/api/*' => Http::sequence()
+            ->push(['result' => 'OK', 'data' => array_replace($detail, ['status' => 3])])
+            ->push(['result' => 'OK', 'data' => $detail])]);
+        $url = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/retry-prepare";
+        $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123'])
+            ->assertStatus(409)->assertJsonPath('error_code', 'SHIPOUT_RETRY_CANCEL_NOT_VERIFIED');
+        $this->assertNotNull($order->fresh()->shipment->warehouse_id);
+        $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123'])
+            ->assertOk()->assertJsonPath('status', 'retry_prepared');
+        $this->assertSame('pending_allocation', $order->fresh()->workflow_status);
+        $this->assertTrue(\App\Modules\Logistics\Application\ParentFulfillmentReallocationService::requiresFreshIdentity($order->fresh()));
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['order_id' => $order->id, 'provider_order_id' => 'ORDER-123', 'status' => 'acknowledged']);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
     public function test_v1_production_send_route_denies_non_operator(): void
     {
         $order = $this->order();

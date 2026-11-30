@@ -18,6 +18,9 @@ type Params = {
   resolveException?:(row:Row)=>void
   canResolveException?:boolean
   exceptionBusy?:()=>boolean
+  canPrepareCancelledRetry?:(id:number)=>boolean
+  prepareCancelledRetry?:(id:number)=>void
+  cancelledRetryBusy?:(id:number)=>boolean
   native: (row:Row) => void
   approve: (row:Row) => void
   stockout: (row:Row) => void
@@ -103,7 +106,11 @@ onBeforeUnmount(removeListeners)
 <template>
   <div class="domestic-grid-cell-actions">
     <div class="domestic-grid-cell-main">
-      <template v-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
+      <template v-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
+        <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">准备重推</button>
+        <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
+      </template>
+      <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.resolveException(row)">解除异常</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>

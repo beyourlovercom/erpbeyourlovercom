@@ -115,3 +115,19 @@ it('offers a dedicated resolve-exception action to the authorized operator only'
   expect(denied.find('button').exists()).toBe(false)
   denied.unmount()
 })
+
+it('offers explicit cancelled MorePlus retry preparation, never auto-dispatches',async()=>{
+  const prepareCancelledRetry=vi.fn()
+  const resolveException=vi.fn()
+  const params={...base,view:'exceptions',canOperate:true,canResolveException:true,resolveException,
+    canPrepareCancelledRetry:()=>true,prepareCancelledRetry,cancelledRetryBusy:()=>false}
+  const wrapper=mount(Cell,{props:{params}})
+  expect(wrapper.findAll('button').map(b=>b.text())).toEqual(['准备重推','原操作'])
+  await wrapper.findAll('button')[0].trigger('click')
+  expect(prepareCancelledRetry).toHaveBeenCalledWith(42)
+  expect(resolveException).not.toHaveBeenCalled()
+  const busy=mount(Cell,{props:{params:{...params,cancelledRetryBusy:()=>true}}})
+  expect(busy.findAll('button')[0].attributes('disabled')).toBeDefined()
+  const other=mount(Cell,{props:{params:{...params,canPrepareCancelledRetry:()=>false}}})
+  expect(other.findAll('button').map(b=>b.text())).toEqual(['解除异常','原操作'])
+})

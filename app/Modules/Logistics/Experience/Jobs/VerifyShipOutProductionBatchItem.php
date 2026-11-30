@@ -52,10 +52,7 @@ final class VerifyShipOutProductionBatchItem implements ShouldQueue
             if ($result['reconciliation'] === 'PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW') {
                 $newStatus = 'provider_cancelled';
                 $candidate = (string) ($result['provider_failure_code'] ?? '');
-                $code = in_array($candidate, [
-                    'PROVIDER_DUPLICATE_ORDER', 'PROVIDER_EZEESHIP_SHIPPING_ERROR',
-                    'PROVIDER_CANCELLED_OTHER',
-                ], true) ? $candidate : 'PROVIDER_CANCELLED_OTHER';
+                $code = in_array($candidate, \App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason::CANCEL_CODES, true) ? $candidate : 'PROVIDER_CANCELLED_OTHER';
                 $terminal = true;
             } elseif ($result['reconciliation'] === 'ORDER_VISIBLE_MANUAL_REVIEW_ONLY') {
                 if ($this->check >= 2) {

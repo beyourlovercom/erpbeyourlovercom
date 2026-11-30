@@ -196,6 +196,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         [ShipOutProductionV1Controller::class, 'status'])
         ->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.shipout.production.status:'])
         ->whereNumber('order')->name('logistics.shipout.production.status');
+    Route::post('/logistics/oversea/us-moreplus/orders/{order}/shipout/production/retry-prepare',
+        [ShipOutProductionV1Controller::class, 'prepareCancelledRetry'])
+        ->middleware(['can:logistics.view', RequireShipOutProductionV1Operator::class, 'throttle:100,1,erp-logistics:logistics.shipout.production.retry-prepare:'])
+        ->whereNumber('order')->name('logistics.shipout.production.retry-prepare');
     Route::get('/logistics/oversea/us-moreplus/shipout/batch/preview',
         [ShipOutProductionBatchController::class, 'preview'])
         ->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.shipout.production.batch.preview:'])
