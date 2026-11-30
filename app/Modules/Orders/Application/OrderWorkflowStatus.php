@@ -34,7 +34,7 @@ final class OrderWorkflowStatus
             'archived' => ['en' => 'Archived', 'zh' => '已归档', 'color' => 'neutral', 'mutable' => false],
             'progress_conflict' => ['en' => 'Reconciliation Required', 'zh' => '状态待对账', 'color' => 'red', 'mutable' => false],
             'sending' => ['en' => 'Sending', 'zh' => '待发', 'color' => 'neutral', 'mutable' => true],
-            DomesticShippingHold::TRACKING_STOCKOUT => ['en' => 'Shipping hold - stockout with tracking', 'zh' => '有单号/缺货', 'color' => 'red', 'mutable' => true],
+            DomesticShippingHold::TRACKING_STOCKOUT => ['en' => 'Pending shipment - stockout', 'zh' => '待发-缺货', 'color' => 'red', 'mutable' => true],
             'allocated' => ['en' => 'Allocated', 'zh' => '已分仓', 'color' => 'blue', 'mutable' => false],
             'sent' => ['en' => 'Sent', 'zh' => '已发等单号', 'color' => 'blue', 'mutable' => false],
             'resent' => ['en' => 'Resent', 'zh' => '补发订单', 'color' => 'blue', 'mutable' => true],
