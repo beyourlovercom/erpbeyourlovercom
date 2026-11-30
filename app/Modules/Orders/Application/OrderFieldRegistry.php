@@ -69,7 +69,7 @@ final class OrderFieldRegistry
             ['id'=>'of__derived__domestic_business_date','label'=>'国内业务成交日期（月日）','group'=>'业务日期','relation'=>'','attribute'=>'date','permission'=>'orders.view','resolver'=>'business_date'],
             ['id'=>'of__derived__workflow_zh','label'=>'业务状态','group'=>'业务状态','relation'=>'','attribute'=>'zh','permission'=>'orders.view','resolver'=>'workflow'],
             ['id'=>'of__derived__warehouse_sku','label'=>'仓库履约SKU','group'=>'商品明细','relation'=>'items.product','attribute'=>'sku','permission'=>'orders.view','resolver'=>'item'],
-            ['id'=>'of__derived__sku_display','label'=>'库存表名称 / SKU','group'=>'商品明细','relation'=>'items.product','attribute'=>'label','permission'=>'orders.view','resolver'=>'item'],
+            ['id'=>'of__derived__sku_display','label'=>'显示SKU','group'=>'商品明细','relation'=>'items.product','attribute'=>'label','permission'=>'orders.view','resolver'=>'item'],
             ['id'=>'of__warehouse_dispatch_states__status','label'=>'推单状态','group'=>'物流推单状态','relation'=>'','attribute'=>'status','permission'=>'logistics.view','resolver'=>'evidence','table'=>'warehouse_dispatch_states','scope'=>'shipment_order'],
             ['id'=>'of__warehouse_dispatch_states__provider_order_no','label'=>'仓库OMS订单号','group'=>'物流推单状态','relation'=>'','attribute'=>'provider_order_no','permission'=>'logistics.view','resolver'=>'evidence','table'=>'warehouse_dispatch_states','scope'=>'shipment_order'],
             ['id'=>'of__shipment_carrier_billing__chargeable_weight_kg','label'=>'尾程物流账单 · 计费重量kg','group'=>'尾程账单','relation'=>'','attribute'=>'chargeable_weight_kg','permission'=>'analysis.view','resolver'=>'evidence','table'=>'shipment_carrier_billing','scope'=>'shipment'],

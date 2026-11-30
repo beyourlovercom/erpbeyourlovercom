@@ -259,13 +259,22 @@ final class OrderMasterTest extends TestCase
             'sku' => 'BV339A', 'product_summary' => 'Massager',
             'quantity' => 1, 'unit_price' => '1.00', 'line_revenue' => '1.00',
         ]);
+        Product::create([
+            'source_type' => 'manual', 'product_type' => 'simple',
+            'sku' => 'COMPACT-SECOND', 'name' => 'Second product',
+            'material_full_name' => str_repeat('中', 21),
+        ]);
+        $order->items()->create([
+            'sku' => 'COMPACT-SECOND', 'product_summary' => 'Second product',
+            'quantity' => 1, 'unit_price' => '1.00', 'line_revenue' => '1.00',
+        ]);
         $this->actingAs($viewer)->get('/orders?search=BV339A')->assertOk()
             ->assertInertia(fn ($page) => $page
                 ->where('orders.total', 1)
-                ->where('orders.data.0.skus', 'BV339A')
-                ->where('orders.data.0.sku_display', 'BV339A胸部按摩仪成品紫色含润滑油版')
+                ->where('orders.data.0.skus', 'BV339A / COMPACT-SECOND')
+                ->where('orders.data.0.sku_display', 'BV339A / COMPACT-SECOND')
                 ->where('orders.data.0.material_full_name',
-                    'BV339A：BV339A胸部按摩仪成品紫色含润滑油版'));
+                    'BV339A胸部按摩仪成品紫色含润滑油版；'.str_repeat('中', 19).'…'));
     }
 
     public function test_old_master_url_redirects_and_preserves_filter_query(): void
@@ -423,7 +432,7 @@ final class OrderMasterTest extends TestCase
         $this->assertCount(56,$result['selected']);
         $row=$result['values'][$order->id];
         $this->assertCount(56,$row);
-        $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4 库存名']],$row['of__derived__sku_display']);
+        $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4']],$row['of__derived__sku_display']);
         $this->assertSame('Note B',$row['of__orders__order_note']);
         $this->assertArrayNotHasKey($other->id,$result['values']);
         $this->assertSame('SYNTHETIC-TRACK',$row['of__shipments__tracking_number']);

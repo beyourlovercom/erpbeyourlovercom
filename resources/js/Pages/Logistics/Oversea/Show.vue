@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
-import { orderSkuLabel } from '../../../lib/orderSkuLabel'
+import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
@@ -1361,7 +1361,7 @@ const reject = (row:Row) => {
   router.post(`/logistics/oversea/orders/${row.order_id}/reject`, { note }, { preserveScroll:true, preserveState:true })
 }
 const itemText = (row:Row) => row.items.map(item => `${orderSkuLabel(item)} × ${item.quantity}`).join(' / ') || '—'
-const materialText = (row:Row) => row.items.map(item => item.material_full_name ? `${item.sku??'无SKU'}：${item.material_full_name}` : null).filter(Boolean).join('；') || '—'
+const materialText = (row:Row) => orderMaterialNames(row.items)
 const pageUrl = (page:number, perPage:number = props.rows.per_page || 50) => {
   if(!gridEnabled.value)return `${basePath.value}?view=${encodeURIComponent(props.view)}&page=${page}&per_page=${perPage}`
   const q=new URLSearchParams({view:props.view,page:String(page),per_page:String(perPage),global_grid:gridEnabled.value?'1':'0'})
