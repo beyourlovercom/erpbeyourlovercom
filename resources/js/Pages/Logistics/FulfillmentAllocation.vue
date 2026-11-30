@@ -13,6 +13,7 @@ import OrderWarehouseRouteSelect from '../../Components/Orders/OrderWarehouseRou
 import OrderWarehouseRouteGridCell from '../../Components/Orders/OrderWarehouseRouteGridCell.vue'
 import GridBatchFooterControls from '../../Components/DataGrid/GridBatchFooterControls.vue'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
+import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -462,7 +463,7 @@ async function prepareGridBatch(payload:{action:string;reason:string}){
   for(const id of ids){const key=props.orders.data.find(o=>o.id===id)?.allocation_decision.recommended_plan_key;if(key)planKeys[String(id)]=key}
   draft.costLoading=true
   try{
-    const res=await workspaceActivity.request('/logistics/wait-stock/batch-allocation/cost-preview',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},body:JSON.stringify({order_ids:ids,action,warehouse_code:action==='warehouse'?draft.action.slice('warehouse:'.length):undefined,plan_keys:planKeys})})
+    const res=await workspaceActivity.request('/logistics/wait-stock/batch-allocation/cost-preview',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},body:JSON.stringify({order_ids:ids,action,warehouse_code:action==='warehouse'?draft.action.slice('warehouse:'.length):undefined,plan_keys:planKeys})})
     if(!res.ok)throw new Error('批量费用预估失败')
     const body=await res.json() as {results:Array<{order_id:number;ok:boolean;quote?:AllocationCost;message?:string}>}
     if(batchReview.value!==draft)return
@@ -494,7 +495,7 @@ async function confirmGridBatch(){
   try {
     const response=await workspaceActivity.request(archive?'/orders/archive/batch':'/logistics/wait-stock/batch-allocation',{
       method:'POST',credentials:'same-origin',cache:'no-store',
-      headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify(archive?{order_ids:draft.ids}:{order_ids:draft.ids,action,warehouse_code:warehouseCode,
         plan_keys:planKeys,confirmed:true,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
     })
@@ -560,7 +561,6 @@ const carrierLabel = (carrier:string|null|undefined) => props.carrierOptions.fin
 const zonePriorityLabel = (zone:Zone|null) => !zone?.warehouse_priority?.length ? '—' : zone.warehouse_priority.map(sourceLabel).join(' → ')
 const zoneShort = (order:Order) => order.us_fulfillment_zone?.status === 'matched' ? order.us_fulfillment_zone.zone_label ?? '已识别' : (order.country === 'US' ? '需人工确认' : '—')
 
-function csrfHeaders():Record<string,string>{ const m=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content??''; if(m) return {'X-CSRF-TOKEN':m}; const x=decodeURIComponent(document.cookie.split('; ').find(r=>r.startsWith('XSRF-TOKEN='))?.split('=')[1]??''); return x?{'X-XSRF-TOKEN':x}:{} }
 function money(v:number|null|undefined,c:string|null|undefined){ if(v==null||!c)return '—'; return `${c==='CNY'?'¥':c+' '}${Number(v).toFixed(2)}` }
 function addressLine(order:Order){ return [order.address_line_1,order.address_line_2,order.city,order.province_state,order.postal_code,order.country].filter(Boolean).join(', ') }
 function recommendedSegment(order:Order,item:Item){ return order.allocation_decision.recommended_plan?.segments.find(segment => segment.items.some(planItem => (item.product_id != null && planItem.product_id === item.product_id) || (!!item.sku && planItem.sku === item.sku))) }
@@ -834,7 +834,7 @@ async function freezeAllocation(){
   submitting.value=true;submitError.value=''
   try{
     const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/freeze',{
-      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({}),
     })
     const body=await response.json().catch(()=>({}))
@@ -850,7 +850,7 @@ async function submitRecommended(){
   submitting.value=true;submitError.value=''
   try{
     const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/recommended',{
-      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken(),...(order.allocation_frozen ? {confirm_frozen_allocation:true} : {})}),
     })
     const body=await response.json().catch(()=>({})) as {message?:string;submitted_at?:string;errors?:Record<string,string[]>}
@@ -881,7 +881,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
     // Preflight uses the exact physical SKU/OMS resolver as submission, but makes no writes.
     const preflight = await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/preflight', {
       method:'POST', credentials:'same-origin',
-      headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({assignments}),
     })
     const preBody=await preflight.json().catch(()=>({})) as {
@@ -896,7 +896,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
     submittedRequest=true
     const response = await workspaceActivity.request('/logistics/orders/' + order.id + '/fulfillment-allocation/manual', {
       method: 'POST', credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...csrfHeaders() },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...currentCsrfHeaders() },
       body: JSON.stringify({
         assignments, decision_note: decisionNote.value,
         expected_workflow_revision:order.workflow_revision,
@@ -940,7 +940,7 @@ async function resetParentAllocation(){
   let refreshing=false
   try{
     const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/reset',{
-      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({confirmed:true,token:order.reallocation_token}),
     })
     const body=await response.json().catch(()=>({})) as {message?:string;errors?:Record<string,string[]>;status?:string}

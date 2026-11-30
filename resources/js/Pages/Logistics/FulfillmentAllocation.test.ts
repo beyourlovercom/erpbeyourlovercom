@@ -1019,6 +1019,11 @@ describe('ERP1 allocation reuses order item amendment', () => {
 
 describe('Allocation freeze V1', () => {
   it('uses the same modal to freeze a pending order and refreshes both counts', async () => {
+    const meta=document.createElement('meta')
+    meta.name='csrf-token'
+    meta.content='stale-before-login'
+    document.head.appendChild(meta)
+    document.cookie='XSRF-TOKEN=latest%3Dtoken; path=/'
     const fetchSpy=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'frozen'})})
     vi.stubGlobal('fetch',fetchSpy)
     const wrapper=mountPage({...props,globalGridPilotEnabled:false,frozenTotal:0})
@@ -1029,7 +1034,11 @@ describe('Allocation freeze V1', () => {
     expect(freeze.closest('.modal-actions')).toBeTruthy()
     freeze.click()
     await flushPromises()
-    expect(fetchSpy).toHaveBeenCalledWith('/logistics/orders/'+systemOrder.id+'/fulfillment-allocation/freeze',expect.objectContaining({method:'POST'}))
+    expect(fetchSpy).toHaveBeenCalledWith('/logistics/orders/'+systemOrder.id+'/fulfillment-allocation/freeze',expect.objectContaining({method:'POST',headers:expect.objectContaining({'X-XSRF-TOKEN':'latest=token'})}))
+    const freezeRequest=fetchSpy.mock.calls.find(([url])=>String(url).endsWith('/freeze'))
+    expect(freezeRequest?.[1]?.headers).not.toHaveProperty('X-CSRF-TOKEN')
+    meta.remove()
+    document.cookie='XSRF-TOKEN=; Max-Age=0; path=/'
     expect(router.reload).toHaveBeenCalledWith(expect.objectContaining({only:expect.arrayContaining(['pendingTotal','frozenTotal'])}))
     expect(document.body.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
   })
