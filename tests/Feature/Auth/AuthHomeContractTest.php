@@ -17,6 +17,7 @@ class AuthHomeContractTest extends TestCase
 
     public function test_guests_receive_the_same_login_component_at_root_and_login(): void
     {
+        $this->withoutVite();
         $this->get('/')->assertOk()->assertSee('"component":"Auth\\/Login"', false);
         $this->get('/login')->assertOk()->assertSee('"component":"Auth\\/Login"', false);
     }
@@ -27,6 +28,24 @@ class AuthHomeContractTest extends TestCase
 
         $this->actingAs($user)->get('/')->assertRedirect('/dashboard');
         $this->actingAs($user)->get('/login')->assertRedirect('/dashboard');
+    }
+
+    public function test_workspace_resume_preserves_explicit_intended_url_and_current_permissions(): void
+    {
+        $user=$this->dashboardUser();
+        $user->update(['password'=>Hash::make('workspace-test-password')]);
+        $permission=Permission::firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']);
+        $user->roles()->firstOrFail()->permissions()->attach($permission);
+        $url='/ui/preferences/workspace.tabs.v3';
+        $this->actingAs($user->fresh())->putJson($url,['value'=>['version'=>3,'userId'=>$user->id,'tabs'=>[['href'=>'/orders','pinned'=>true]],'active'=>'/orders']])->assertOk();
+        $this->get('/')->assertRedirect('/orders');
+        auth()->logout();
+        $this->post('/login',['email'=>$user->email,'password'=>'workspace-test-password'])->assertRedirect('/orders');
+        auth()->logout();
+        $this->withSession(['url.intended'=>url('/dashboard')])->post('/login',['email'=>$user->email,'password'=>'workspace-test-password'])->assertRedirect('/dashboard');
+        auth()->logout();
+        $user->roles()->firstOrFail()->permissions()->detach($permission);
+        $this->post('/login',['email'=>$user->email,'password'=>'workspace-test-password'])->assertRedirect('/dashboard');
     }
 
     public function test_login_is_persistent_without_a_remember_request_parameter(): void

@@ -15,6 +15,12 @@ final class RoleAwareLoginResponse implements LoginResponseContract
         }
 
         $user = $request->user();
+        // Explicit intended URLs always win. Only ordinary login resumes an
+        // authorized durable work entry; transient editors are never restored.
+        if ($user && ! $request->session()->has('url.intended')) {
+            $resume = app(\App\Modules\Shell\Application\WorkspacePreference::class)->resume($user);
+            if ($resume !== null) return redirect()->to($resume);
+        }
         $hasDashboard = $user?->can(AuthorizationKeys::DashboardView->value) ?? false;
 
         if (! $hasDashboard && $user?->can(AuthorizationKeys::InventoryPackagingSubmit->value)) {

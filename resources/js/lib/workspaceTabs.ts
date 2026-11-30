@@ -3,7 +3,7 @@
  * AG Grid pages mounted; only the current Inertia page owns heavy components.
  * One browser tab stores its own workspace state via sessionStorage.
  */
-export type WorkspaceTab = { key: string; href: string; title: string; lastUsed: number; pinned?: boolean }
+export type WorkspaceTab = { key: string; href: string; title: string; lastUsed: number; pinned?: boolean; pinOrder?: number }
 export const WORKSPACE_TAB_LIMIT = 30
 export const WORKSPACE_PIN_LIMIT = 3
 
@@ -68,7 +68,7 @@ export function restoreWorkspaceTabs(raw: string | null): WorkspaceTab[] {
       const lastUsed = typeof tab.lastUsed === 'number' && Number.isFinite(tab.lastUsed) ? tab.lastUsed : 0
       const pinned = tab.pinned === true && pinnedCount < WORKSPACE_PIN_LIMIT
       if (pinned) pinnedCount++
-      tabs.push({ key, href, title: title || '工作页面', lastUsed, ...(pinned ? { pinned: true } : {}) })
+      tabs.push({ key, href, title: title || '工作页面', lastUsed, ...(pinned ? { pinned: true, pinOrder: typeof tab.pinOrder === 'number' && Number.isSafeInteger(tab.pinOrder) && tab.pinOrder > 0 && tab.pinOrder <= 1_000_000_000 ? tab.pinOrder : pinnedCount } : {}) })
       seen.add(key)
     }
     return tabs.slice(-WORKSPACE_TAB_LIMIT)
@@ -110,17 +110,45 @@ export function closeWorkspaceTab(
   return { tabs, nextHref: next?.href ?? '/dashboard' }
 }
 
-/** Explicit user pinning, at most three. Pinning never forces a page to stay in RAM. */
+// Pin age is independent of display order and last access. Old V3 records
+// without an age are migrated in their original pinned display order.
+function pinChronology(tabs: WorkspaceTab[]) {
+  return tabs.filter(tab=>tab.pinned).map((tab,index)=>({tab,rank:tab.pinOrder??index+1}))
+    .sort((a,b)=>a.rank-b.rank).map(item=>item.tab)
+}
 export function toggleWorkspacePin(
   tabs: WorkspaceTab[], key: string,
-): { tabs: WorkspaceTab[]; blocked: boolean } {
+): { tabs: WorkspaceTab[]; blocked: boolean; released?: WorkspaceTab } {
   const selected = tabs.find(tab => tab.key === key)
   if (!selected) return { tabs, blocked: true }
-  if (!selected.pinned && tabs.filter(tab => tab.pinned).length >= WORKSPACE_PIN_LIMIT) {
-    return { tabs, blocked: true }
-  }
+  const ordered = pinChronology(tabs)
+  const released = !selected.pinned && ordered.length >= WORKSPACE_PIN_LIMIT ? ordered[0] : undefined
+  const nextOrder = ordered.filter(tab=>tab.key!==key&&tab.key!==released?.key)
+  if (!selected.pinned) nextOrder.push(selected)
+  const ranks=new Map(nextOrder.map((tab,index)=>[tab.key,index+1]))
+  // Remain in the same workspace: no eviction, navigation or data changes.
   return {
-    tabs: tabs.map(tab => tab.key === key ? { ...tab, pinned: !tab.pinned } : tab),
-    blocked: false,
+    tabs: pinnedFirst(tabs.map(tab=>({...tab,pinned:ranks.has(tab.key),pinOrder:ranks.get(tab.key)}))),
+    blocked:false,released,
   }
+}
+
+/** Reorder inside the pinned or normal group, never changing pin state. */
+export function moveWorkspaceTab(tabs:WorkspaceTab[],source:string,target:string):WorkspaceTab[]{
+  const from=tabs.findIndex(tab=>tab.key===source)
+  const to=tabs.findIndex(tab=>tab.key===target)
+  if(from<0||to<0||from===to||!!tabs[from].pinned!==!!tabs[to].pinned)return tabs
+  const next=tabs.slice()
+  const [moved]=next.splice(from,1)
+  next.splice(to,0,moved)
+  return next
+}
+
+/** Persistent preferences contain navigation keys only, not filters or business data. */
+export const pinnedFirst = (tabs: WorkspaceTab[]): WorkspaceTab[] =>
+  [...tabs.filter(tab=>tab.pinned),...tabs.filter(tab=>!tab.pinned)]
+export function durableWorkspaceValue(tabs:WorkspaceTab[],active:string|null,userId:number) {
+  return {version:3,userId,tabs:pinnedFirst(tabs).map(tab=>({
+    href:tab.key,lastUsed:Math.max(0,Math.trunc(tab.lastUsed)),pinned:tab.pinned===true,...(tab.pinned?{pinOrder:tab.pinOrder??1}:{}),
+  })),active}
 }

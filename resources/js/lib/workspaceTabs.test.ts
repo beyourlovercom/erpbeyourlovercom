@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, safeWorkspaceHref, storageKeyForUser,
-  visitWorkspaceTab, workspaceKey, workspaceTitle, toggleWorkspacePin, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
+  visitWorkspaceTab, pinnedFirst, durableWorkspaceValue, moveWorkspaceTab, workspaceKey, workspaceTitle, toggleWorkspacePin, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
 } from './workspaceTabs'
 
 describe('ERP V4 bounded workspace tabs', () => {
@@ -29,6 +29,17 @@ describe('ERP V4 bounded workspace tabs', () => {
     expect(safeWorkspaceHref('/logistics/china?view=weship&global_grid=1'))
       .toBe('/logistics/china?view=all&global_grid=1&filter_carrier=weship')
     expect(workspaceTitle('国内发货', '/logistics/china?view=weship')).toContain('全部国内订单')
+  })
+
+  it('puts pinned entries first and persists only canonical route keys',()=>{
+    let tabs=visitWorkspaceTab([], '/orders?search=private', '订单', 1).tabs
+    tabs=visitWorkspaceTab(tabs, '/logistics/china?view=pending&search=private', '国内发货', 2).tabs
+    tabs=toggleWorkspacePin(tabs,'/logistics/china?view=pending').tabs
+    expect(pinnedFirst(tabs)[0].key).toBe('/logistics/china?view=pending')
+    const value=durableWorkspaceValue(tabs,'/orders',42)
+    expect(value.userId).toBe(42)
+    expect(value.tabs.map(t=>t.href)).toEqual(['/logistics/china?view=pending','/orders'])
+    expect(JSON.stringify(value)).not.toContain('private')
   })
 
   it('limits history to 30 lightweight entries, evicting only least-used background bookmark', () => {
@@ -65,6 +76,32 @@ describe('ERP V4 bounded workspace tabs', () => {
     expect(closeWorkspaceTab(result.tabs, '/dashboard', '/dashboard').nextHref).toBe('/dashboard')
     expect(closeWorkspaceTab(tabs, '/dashboard', '/orders').nextHref).toBeNull()
   })
+  it('reorders tabs without navigation, pin changes or loss of entries',()=>{
+    let tabs=['/orders','/customers/orders','/kol/orders','/dashboard','/inventory'].reduce((acc,href)=>visitWorkspaceTab(acc,href,href).tabs,[] as ReturnType<typeof restoreWorkspaceTabs>)
+    tabs=toggleWorkspacePin(tabs,'/orders').tabs
+    tabs=toggleWorkspacePin(tabs,'/customers/orders').tabs
+    tabs=moveWorkspaceTab(tabs,'/customers/orders','/orders')
+    tabs=moveWorkspaceTab(tabs,'/inventory','/kol/orders')
+    expect(tabs.map(t=>t.key)).toEqual(['/customers/orders','/orders','/inventory','/kol/orders','/dashboard'])
+    expect(moveWorkspaceTab(tabs,'/orders','/dashboard')).toBe(tabs)
+    expect(restoreWorkspaceTabs(JSON.stringify(tabs)).map(t=>t.key)).toEqual(tabs.map(t=>t.key))
+  })
+
+  it('releases the earliest pin even after reordering, visiting and restoring',()=>{
+    let tabs=['/orders','/customers/orders','/kol/orders','/dashboard','/inventory'].reduce((acc,href)=>visitWorkspaceTab(acc,href,href).tabs,[] as ReturnType<typeof restoreWorkspaceTabs>)
+    for(const key of ['/kol/orders','/orders','/customers/orders'])tabs=toggleWorkspacePin(tabs,key).tabs
+    tabs=moveWorkspaceTab(tabs,'/kol/orders','/customers/orders')
+    tabs=visitWorkspaceTab(tabs,'/kol/orders','recent',Date.now()+100).tabs
+    tabs=restoreWorkspaceTabs(JSON.stringify(tabs))
+    const next=toggleWorkspacePin(tabs,'/dashboard')
+    expect(next.released?.key).toBe('/kol/orders')
+    expect(next.tabs.find(t=>t.key==='/kol/orders')?.pinned).toBe(false)
+    expect(next.tabs.filter(t=>t.pinned)).toHaveLength(3)
+    expect(next.tabs).toHaveLength(5)
+    const again=toggleWorkspacePin(next.tabs,'/inventory')
+    expect(again.released?.key).toBe('/orders')
+  })
+
   it('locks at most 3 pinned tabs, retains them during LRU eviction and restores session pins', () => {
     let tabs = [] as ReturnType<typeof restoreWorkspaceTabs>
     for (let i = 1; i <= 30; i++) tabs = visitWorkspaceTab(tabs, '/orders/' + i, '订单 ' + i, i).tabs
@@ -73,7 +110,7 @@ describe('ERP V4 bounded workspace tabs', () => {
       expect(outcome.blocked).toBe(false)
       tabs = outcome.tabs
     }
-    expect(toggleWorkspacePin(tabs, '/orders/4').blocked).toBe(true)
+    expect(toggleWorkspacePin(tabs, '/orders/4').released?.key).toBe('/orders/1')
     // A pinned bookmark cannot close accidentally even if active.
     expect(closeWorkspaceTab(tabs, '/orders/1', '/orders/1').tabs).toHaveLength(30)
     const after = visitWorkspaceTab(tabs, '/orders/31', '第31单', 100).tabs

@@ -76,9 +76,10 @@ export async function loginThroughUi(page: Page, credentials: SyntheticCredentia
     await page.getByLabel('邮箱').fill(credentials.email);
     await page.locator('input[name="password"]').fill(credentials.password);
     await Promise.all([
-        page.waitForURL((url) => url.pathname === '/dashboard'),
+        page.waitForURL((url) => url.pathname !== '/login' && url.pathname !== '/'),
         page.getByRole('button', { name: '登录系统' }).click(),
     ]);
+    if (new URL(page.url()).pathname !== '/dashboard') await page.goto('/dashboard');
 }
 
 export async function expectGenericLoginFailure(page: Page, credentials: SyntheticCredentials): Promise<void> {
