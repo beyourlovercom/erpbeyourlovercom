@@ -44,15 +44,15 @@ type DerivedOrderRecord = { order_id:number; erp_order_id:string|null; contact_u
 type ExistingAllocation = { status:string; decision_source:'system_recommendation'|'manual'; selected_plan_key:string|null; decision_note:string|null; plan_snapshot:(Plan & { derived_orders?:DerivedOrderRecord[];cost_confirmation?:AllocationCost })|null; submitted_at:string|null }
 type CarrierRoute = { carrier:string|null; carrier_label:string|null; service:string|null; automatic:boolean }
 type AllocationRejection = { source:string; reason:string; by:string|null; at:string|null }
-type Order = { read_only_parent?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
+type Order = { allocation_frozen?:boolean; read_only_parent?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
 type Warehouse = { id:number; slug:string; code:string; name:string; country_code:string|null; can_auto_allocate:boolean }
 type CarrierOption = { value:string; label:string }
 type Paginated<T> = { data:T[]; current_page:number; last_page:number; per_page:number; total:number }
-type TabKey = 'pending'|'rejected'|'recommendation'|'inventory'|'manual'|'gift'|'processed'|'all'
-type AllocationView = 'pending'|'rejected'|'processed'|'all'
-const viewForTab = (tab:TabKey):AllocationView => ['rejected','processed','all'].includes(tab) ? tab as AllocationView : 'pending'
+type TabKey = 'pending'|'frozen'|'rejected'|'recommendation'|'inventory'|'manual'|'gift'|'processed'|'all'
+type AllocationView = 'pending'|'frozen'|'rejected'|'processed'|'all'
+const viewForTab = (tab:TabKey):AllocationView => ['frozen','rejected','processed','all'].includes(tab) ? tab as AllocationView : 'pending'
 
-const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
+const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; frozenTotal?:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
 const serverView = computed<AllocationView>(() => props.allocationView ?? (props.rejectionFilter ? 'rejected' : 'pending'))
 const activeTab = ref<TabKey>(serverView.value)
 watch(serverView, view => {
@@ -65,7 +65,7 @@ function allocationContext(tab:TabKey = activeTab.value) {
   return {
     ...(contactSearch.value ? { filter_contact:contactSearch.value } : {}),
     ...(view === 'rejected' ? { rejected:'1' } : {}),
-    ...(view === 'all' || view === 'processed' ? { allocation_view:view } : {}),
+    ...(view === 'all' || view === 'processed' || view === 'frozen' ? { allocation_view:view } : {}),
   }
 }
 // Only the dismissible banner is acknowledged per browser tab. The visible
@@ -382,7 +382,8 @@ const guidanceById = computed(() => new Map(props.orders.data.map(order =>
 const guidanceFor = (order:Order) => guidanceById.value.get(order.id)!
 const newlyProcessed = computed(() => props.orders.data.filter(order => localSubmitted[order.id] && !(order.fulfillment_allocation?.status === 'submitted' && !order.allocation_rejection)).length)
 const counts = computed(() => ({
-  pending: Math.max(0, props.pendingTotal - newlyProcessed.value),
+  pending: Math.max(0, props.pendingTotal - (activeTab.value==='frozen' ? 0 : newlyProcessed.value)),
+  frozen: props.frozenTotal ?? 0,
   all: props.allTotal ?? props.pendingTotal,
   rejected: props.rejectionCount,
   recommendation: props.orders.data.filter(order => !processed(order) && guidanceFor(order).group === 'recommendation').length,
@@ -393,6 +394,8 @@ const counts = computed(() => ({
 }))
 const filteredOrders = computed(() => props.orders.data.filter(order => {
   if (activeTab.value === 'all') return true
+  if (activeTab.value === 'frozen') return !processed(order) && !!order.allocation_frozen
+  if (order.allocation_frozen) return false
   if (activeTab.value === 'rejected') return !processed(order) && !!order.allocation_rejection
   if (activeTab.value === 'processed') return processed(order)
   if (processed(order)) return false
@@ -403,6 +406,7 @@ const filteredOrders = computed(() => props.orders.data.filter(order => {
 type BulkChoice = {value:string;label:string;reasonRequired?:boolean}
 const bulkOptions = computed<BulkChoice[]>(() => {
   const options:BulkChoice[]=[]
+  if(activeTab.value==='frozen')return options
   if (props.canOperate && activeTab.value!=='processed' && activeTab.value!=='gift') {
     options.push(
       {value:'recommend',label:'批量采用系统推荐'},
@@ -429,7 +433,7 @@ watch(()=>props.orders.data,()=>{
 })
 const selectedBulkOrders = computed(()=>props.orders.data.filter(order=>selectedBulkOrderIds.value.includes(order.id)))
 function eligibleForBatch(order:Order,action:string):boolean {
-  if(order.read_only_parent)return false
+  if(order.read_only_parent||order.allocation_frozen)return false
   if (action==='archive') return props.canArchive===true
   if (processed(order) || !order.items.length || hasGift(order)) return false
   if (action==='recommend') return !!order.allocation_decision.can_use_recommendation
@@ -518,7 +522,7 @@ async function confirmGridBatch(){
         return (order?.erp_order_id??row.order_id)+'：'+row.message
       }).join('；'):(archive?'已归档至运营归档清单。':'所有成功订单均已逐单经过原有分仓门禁。'),
     })
-    router.reload({only:['orders','pendingTotal','allTotal','processedTotal','rejectionCount']})
+    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount']})
   } catch(error){
     publishGlobalFeedback({state:'ERROR',title:archive?'批量归档未确认':'批量分仓未确认',
       message:(error instanceof Error?error.message:'请求失败')+
@@ -761,7 +765,7 @@ function submittedResult(order:Order,source:'manual'|'system_recommendation',sub
   delete draftNotes[order.id]
   localSubmitted[order.id]={source,submittedAt:submittedAt??new Date().toISOString()}
   closePlan()
-  router.reload({only:['orders','pendingTotal','allTotal','processedTotal','rejectionCount'],
+  router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount'],
     onSuccess:()=>{
       if(selectedOrderId.value!==null)return
       const fresh=nextIds.map(id=>filteredOrders.value.find(row=>row.id===id && !processed(row))).find(Boolean)
@@ -824,6 +828,22 @@ function costSubmitLabel(order:Order){
   if(selectedCost.value||selectedCostError.value)return '费用未知 · 继续分仓'
   return matchesRecommendation(order)?'采用推荐并提交分仓':'确认人工分配并提交'
 }
+async function freezeAllocation(){
+  const order=selectedOrder.value
+  if(!order||order.allocation_frozen||processed(order)||!props.canOperate||submitting.value||itemEdit.value||itemSaving.value)return
+  submitting.value=true;submitError.value=''
+  try{
+    const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/freeze',{
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
+      body:JSON.stringify({}),
+    })
+    const body=await response.json().catch(()=>({}))
+    if(!response.ok||body.status!=='frozen')throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
+    closePlan()
+    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount','rejectionNoticeVersion']})
+  }catch(error){submitError.value=error instanceof Error?error.message:'冻结失败，请刷新核对。'}
+  finally{submitting.value=false}
+}
 async function submitRecommended(){
   const order=selectedOrder.value,decision=order?.allocation_decision
   if(!order||!decision?.recommended_plan_key||!decision.can_use_recommendation||!props.canOperate||submitting.value)return
@@ -831,7 +851,7 @@ async function submitRecommended(){
   try{
     const response=await workspaceActivity.request('/logistics/orders/'+order.id+'/fulfillment-allocation/recommended',{
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
-      body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken()}),
+      body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken(),...(order.allocation_frozen ? {confirm_frozen_allocation:true} : {})}),
     })
     const body=await response.json().catch(()=>({})) as {message?:string;submitted_at?:string;errors?:Record<string,string[]>}
     if(!response.ok)throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
@@ -880,6 +900,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
       body: JSON.stringify({
         assignments, decision_note: decisionNote.value,
         expected_workflow_revision:order.workflow_revision,
+        ...(order.allocation_frozen ? {confirm_frozen_allocation:true} : {}),
         stock_exception_acknowledged: stockExceptionAcknowledged,
         cost_confirmation:selectedCostToken(),
       }),
@@ -964,6 +985,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       </header>
       <nav class="tabs">
         <button :class="{active:activeTab==='pending'}" @click="changeTab('pending')">待分仓 <span>{{ counts.pending }}</span></button>
+        <button data-testid="allocation-frozen-tab" :class="{active:activeTab==='frozen'}" @click="changeTab('frozen')">冻结分仓 <span>{{ counts.frozen }}</span></button>
         <button data-testid="allocation-rejected-tab" :class="{active:activeTab==='rejected',warning:counts.rejected>0}" @click="changeTab('rejected')">⚠ 驳回待处理 <span>{{ counts.rejected }}</span></button>
         <button :class="{active:activeTab==='recommendation'}" @click="changeTab('recommendation')">仓库建议 <span>{{ counts.recommendation }}</span></button>
         <button :class="{active:activeTab==='inventory'}" @click="changeTab('inventory')">库存待核实 <span>{{ counts.inventory }}</span></button>
@@ -981,7 +1003,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         :key="'allocation-grid-'+activeTab"
         namespace="grid.logistics.allocation.global.v1" title="待分仓"
         :rows="allocationGridRows" :columns="allocationGridColumns" :required-column-ids="['order_number','workflow_status','warehouse_route']"
-        :enable-selection="canArchive || (canOperate && activeTab!=='processed' && activeTab!=='gift')"
+        :enable-selection="activeTab!=='frozen' && (canArchive || (canOperate && activeTab!=='processed' && activeTab!=='gift'))"
         :selected-order-ids="selectedBulkOrderIds"
         :page="allocationPager" :search="gridSearch ?? ''" search-placeholder="搜索全部订单号 / 收件人..."
         :filter-columns="['contact']" :filter-values="{contact:contactSearch}"
@@ -990,7 +1012,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         @search-change="searchAllocationGrid($event)" @page-change="gridNavigation.page($event)"
         @page-size-change="gridNavigation.pageSize($event)">
         <template #footer-left>
-          <GridBatchFooterControls :selected-count="selectedBulkOrderIds.length" :options="bulkOptions"
+          <GridBatchFooterControls v-if="activeTab!=='frozen'" :selected-count="selectedBulkOrderIds.length" :options="bulkOptions"
             :busy="bulkBusy" @apply="prepareGridBatch" />
         </template>
       </GlobalGrid>
@@ -1116,7 +1138,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <small>来源：{{ selectedOrder.allocation_rejection.source }} · 驳回人：{{ selectedOrder.allocation_rejection.by ?? '—' }} · 时间：{{ selectedOrder.allocation_rejection.at ? new Date(selectedOrder.allocation_rejection.at).toLocaleString('zh-CN') : '—' }}</small>
       </div>
       <label v-if="!processed(selectedOrder)" class="note-field">运营备注（选填）<textarea v-model="decisionNote" rows="2" placeholder="客户特殊要求、临时仓库情况、人工调整原因…" maxlength="500"/><small>{{ decisionNote.length }}/500</small></label><div v-else-if="selectedOrder.fulfillment_allocation?.decision_note" class="record-note"><strong>运营备注</strong><span>{{ selectedOrder.fulfillment_allocation.decision_note }}</span></div>
-      <footer class="modal-actions"><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">重新分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
+      <footer class="modal-actions"><button v-if="props.canOperate&&!processed(selectedOrder)&&!selectedOrder.allocation_frozen" type="button" class="secondary" style="margin-right:auto" data-testid="allocation-freeze" :disabled="submitting||itemSaving||!!itemEdit||replacementLoading>0" @click="freezeAllocation">冻结分仓</button><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">重新分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
     </section></div></Teleport>
     <div v-if="reallocationConfirmOpen && selectedOrder" class="modal-backdrop reallocation-confirm" data-testid="reallocation-confirm">
       <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认重新分仓">

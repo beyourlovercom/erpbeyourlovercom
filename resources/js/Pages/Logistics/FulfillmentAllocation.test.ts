@@ -1016,3 +1016,31 @@ describe('ERP1 allocation reuses order item amendment', () => {
     view.unmount()
   })
 })
+
+describe('Allocation freeze V1', () => {
+  it('uses the same modal to freeze a pending order and refreshes both counts', async () => {
+    const fetchSpy=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'frozen'})})
+    vi.stubGlobal('fetch',fetchSpy)
+    const wrapper=mountPage({...props,globalGridPilotEnabled:false,frozenTotal:0})
+    await wrapper.find('.allocation-table .sticky-action button').trigger('click')
+    await flushPromises()
+    const freeze=document.body.querySelector<HTMLButtonElement>('[data-testid="allocation-freeze"]')!
+    expect(freeze).toBeTruthy()
+    expect(freeze.closest('.modal-actions')).toBeTruthy()
+    freeze.click()
+    await flushPromises()
+    expect(fetchSpy).toHaveBeenCalledWith('/logistics/orders/'+systemOrder.id+'/fulfillment-allocation/freeze',expect.objectContaining({method:'POST'}))
+    expect(router.reload).toHaveBeenCalledWith(expect.objectContaining({only:expect.arrayContaining(['pendingTotal','frozenTotal'])}))
+    expect(document.body.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
+  })
+  it('shows frozen orders only on the frozen tab and hides the freeze control there',async()=>{
+    const order={...systemOrder,allocation_frozen:true}
+    const wrapper=mountPage({...props,globalGridPilotEnabled:false,allocationView:'frozen',frozenTotal:1,pendingTotal:0,orders:{...props.orders,data:[order],total:1}})
+    expect(wrapper.find('[data-testid="allocation-frozen-tab"]').text()).toContain('1')
+    expect(wrapper.findAll('.allocation-table tbody .sticky-action button')).toHaveLength(1)
+    await wrapper.find('.allocation-table .sticky-action button').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
+    expect(document.body.querySelector('.modal-actions .primary')).toBeTruthy()
+  })
+})
