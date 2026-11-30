@@ -170,6 +170,14 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $id = $draft->save($file, $preview['sha256'], null, null, $actor->id)['version_id'];
         $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft', 'effective_from' => '2026-10-04', 'effective_until' => '2027-01-16']);
         $this->assertDatabaseCount('logistics_rate_bands', 1305);
+        // Independently computed from all 1,305 original XLSX XML values, sorted by service/zone/band.
+        $rows = DB::table('logistics_rate_bands as b')->join('logistics_rate_components as c', 'c.id', '=', 'b.component_id')
+            ->where('c.version_id', $id)->orderBy('c.service')->orderBy('c.destination_zone')->orderBy('b.sequence')
+            ->get(['c.service', 'c.destination_zone', 'b.sequence', 'b.max_weight', 'b.fixed_amount']);
+        $canonical = $rows->map(fn ($r) => implode('|', [$r->service, $r->destination_zone, $r->sequence,
+            number_format((float) $r->max_weight, 6, '.', ''), number_format((float) $r->fixed_amount, 2, '.', '')]))->implode("\n");
+        $this->assertSame('1d2bffb818e683b732451ddf8358584766de505ff17eb1ee3da8c8aa815d9bea', hash('sha256', $canonical));
+
         $this->assertDatabaseCount('logistics_rate_zones', 0);
         $this->assertTrue($draft->save($file, $preview['sha256'], null, null, $actor->id)['duplicate']);
         $this->assertSame(0, $draft->preview($file)['counts']['changed']);
