@@ -4,6 +4,7 @@ import { router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
 import { workspaceHotCache, workspaceHotStatus, WORKSPACE_HOT_FRESH_MS } from '../../lib/workspaceHotCache'
 import { workspaceViewState } from '../../lib/workspaceViewState'
+import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
   visitWorkspaceTab, workspaceKey, toggleWorkspacePin, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
@@ -112,6 +113,7 @@ watch(() => props.userId, () => {
   ready.value = false
   tabs.value = []
   dirty.value = false
+  clearPilotPages()
   workspaceHotCache.clear()
   workspaceViewState.clear()
   hotStatus.value = 'idle'
@@ -145,6 +147,12 @@ const open = (tab: WorkspaceTab) => {
   if (!allowLeave()) return
   captureViewState()
   approvedTabNavigation = tab.href
+  const pilot = isPilotPage(page as unknown as Page) && getPilotPage(tab.href, props.userId, page.version)
+  if (pilot) {
+    const visit = {url:pilot.href,component:pilot.component,props:pilot.props,preserveState:true,preserveScroll:true,flash:{},rememberedState:{}}
+    router.push(visit)
+    return
+  }
   const hot = workspaceHotCache.get(tab.href, props.userId, page.version)
   hotSize.value = workspaceHotCache.size
   if (hot) {
@@ -179,6 +187,7 @@ const open = (tab: WorkspaceTab) => {
 const close = (tab: WorkspaceTab) => {
   if (tab.pinned) { notice.value = '请先取消固定，再关闭该标签'; return }
   if (hotStatus.value !== 'idle') return
+  forgetPilotPage(tab.key)
   workspaceHotCache.evict(tab.key)
   workspaceViewState.evict(tab.key)
   try { workspaceViewState.save(props.userId, window.sessionStorage) } catch { /* optional */ }
@@ -198,6 +207,7 @@ const togglePin = (tab: WorkspaceTab) => {
   save()
 }
 const sleepOthers = () => {
+  for(const key of pilotCachedKeys.value) if(key!==activeKey.value) forgetPilotPage(key)
   workspaceHotCache.sleepOthers(activeKey.value)
   hotSize.value = workspaceHotCache.size
   notice.value = '其他页面已休眠；固定入口仍保留'

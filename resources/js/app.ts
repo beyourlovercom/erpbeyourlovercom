@@ -1,6 +1,8 @@
-import { createInertiaApp, router } from '@inertiajs/vue3'
+import { createInertiaApp, router, usePage } from '@inertiajs/vue3'
+import type { Page } from '@inertiajs/core'
+import { isPilotPage } from './lib/workspaceKeepAlivePilot'
 import { createApp, h } from 'vue'
-import type { DefineComponent } from 'vue'
+import type { DefineComponent, VNode } from 'vue'
 import { installAssetRecovery } from './lib/assetRecovery'
 
 import { handleHttpFeedback } from './lib/httpFeedback'
@@ -13,10 +15,20 @@ router.on('httpException', event => handleHttpFeedback(event.detail.response))
 const pages = import.meta.glob<{ default: DefineComponent }>('./Pages/**/*.vue')
 
 createInertiaApp({
-    resolve: (name) => {
+    resolve: async (name, requestedPage) => {
         const load = pages[`./Pages/${name}.vue`]
         if (!load) throw new Error('ERP page component not found: ' + name)
-        return load().then((module) => module.default)
+        const component = (await load()).default
+        if (requestedPage?.props.workspaceKeepAlivePilot === true && ['Orders/Master','Orders/Index'].includes(name)) {
+            const Host = (await import('./Components/AppShell/WorkspaceKeepAlivePilot.vue')).default
+            ;(component as unknown as {layout?: (render: typeof h, child: VNode) => VNode}).layout = (render: typeof h, child: VNode) => {
+                const page = usePage() as unknown as Page
+                if (!isPilotPage(page)) return child
+                const actor=(page.props.auth as {user?:{id?:number}})?.user?.id
+                return render(Host,{child,key:String(actor)+':'+String(page.version)})
+            }
+        }
+        return component
     },
     setup({ el, App, props, plugin }) {
         createApp({ render: () => h(App, props) }).use(plugin).mount(el)

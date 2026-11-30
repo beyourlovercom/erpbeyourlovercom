@@ -1942,3 +1942,77 @@ test('R53-W8I factory assigned tasks and confirmed profit drilldown grids',async
   await expect(page).toHaveURL(/profit_status=confirmed/)
   console.log('R53_W8I_FINANCE_CONFIRMED_DRILLDOWN_PASS')
 })
+
+
+test('T0 workspace true KeepAlive three actual order pages', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_PILOT!=='1','isolated KeepAlive pilot only')
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const lifecycle:string[]=[]
+  page.on('console',msg=>{if(msg.text().startsWith('PILOT_')) lifecycle.push(msg.text())})
+  await page.goto('/orders')
+  const paths=['/orders','/customers/orders','/kol/orders']
+  const host=page.locator('[data-pilot-active]')
+  await expect(host).toHaveAttribute('data-pilot-active','/orders')
+  const tabs=page.locator('nav.erp-workspace-tabs')
+  const grid=page.locator('#main-content [data-testid="erp-global-grid-v1"] .ag-root-wrapper')
+  await expect(tabs).toBeVisible()
+  await expect(grid).toBeVisible({timeout:20000})
+  const register=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect(grid).toBeVisible({timeout:20000})
+    await page.waitForTimeout(600)
+    console.log('PILOT_REGISTER',path,await host.getAttribute('data-pilot-cached'))
+    await grid.evaluate((element,path)=>{
+      const w=window as unknown as {pilotGrids?:Record<string,Element>}
+      w.pilotGrids??={};w.pilotGrids[path]=element
+    },path)
+  }
+  await register(paths[0])
+  for(const path of paths.slice(1)){
+    await page.locator('nav.shell-primary-nav a[href="'+path+'"]').click()
+    await expect(page).toHaveURL(new RegExp(path+'(?:\\?|$)'))
+    await register(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  const metrics=await page.evaluate(async(paths)=>{
+    const nodes=(window as unknown as {pilotGrids:Record<string,Element>}).pilotGrids
+    const titles=['订单总表','客户订单','网红履约订单']
+    const samples:number[]=[]
+    let progressSeen=false
+    const observer=new MutationObserver(()=>{if(document.querySelector('#nprogress'))progressSeen=true})
+    observer.observe(document.documentElement,{childList:true,subtree:true})
+    try{
+      for(let i=0;i<100;i++){
+        const path=paths[i%3], title=titles[i%3]
+        const button=Array.from(document.querySelectorAll<HTMLButtonElement>('.erp-workspace-tab-open')).find(b=>b.textContent?.trim()===title)
+        if(!button)throw Error('Missing tab '+path)
+        const start=performance.now()
+        button.click()
+        await new Promise<void>((resolve,reject)=>{
+          const tick=()=>{
+            if(document.querySelector('#nprogress'))progressSeen=true
+            const host=document.querySelector('[data-pilot-active]')
+            const node=document.querySelector('#main-content [data-testid="erp-global-grid-v1"] .ag-root-wrapper')
+            if(location.pathname===path && host?.getAttribute('data-pilot-active')===path && node===nodes[path] && node.getBoundingClientRect().width>0){
+              samples.push(performance.now()-start);resolve();return
+            }
+            if(performance.now()-start>5000){reject(Error('No retained grid '+path));return}
+            requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+        })
+      }
+    }finally{observer.disconnect()}
+    const sorted=samples.sort((a,b)=>a-b)
+    return {switches:samples.length,progressSeen,paintP50:Math.round(sorted[49]),paintP95:Math.round(sorted[94]),paintMax:Math.round(sorted[99])}
+  },paths)
+  await page.waitForTimeout(650)
+  expect(requests).toEqual([])
+  expect(metrics.switches).toBe(100)
+  expect(metrics.progressSeen).toBe(false)
+  expect(lifecycle.filter(x=>x.startsWith('PILOT_MOUNT'))).toHaveLength(3)
+  expect(lifecycle.filter(x=>x.startsWith('PILOT_UNMOUNT'))).toHaveLength(0)
+  console.log('T0_KEEPALIVE_REAL_GRID_PASS',JSON.stringify({...metrics,documentOrInertiaRequests:requests.length,identicalGridNodes:true,mounts:3,unmounts:0}))
+})

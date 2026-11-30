@@ -5,12 +5,15 @@ import axios from 'axios'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import type { ColDef } from 'ag-grid-community'
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import OrderOmsTransfer from '../../Components/Orders/OrderOmsTransfer.vue'
 import OrderWorkflowGridCell from '../../Components/Orders/OrderWorkflowGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 type MasterOrder = {
@@ -74,6 +77,9 @@ const go = (overrides: Record<string, string | number> = {}) => router.get(
   '/orders', params(overrides), { preserveState: true, preserveScroll: true, replace: true },
 )
 let searchTimeout: ReturnType<typeof setTimeout> | undefined
+const cancelSearch=()=>{if(searchTimeout) clearTimeout(searchTimeout);searchTimeout=undefined}
+onDeactivated(cancelSearch)
+onBeforeUnmount(cancelSearch)
 const submitSearch = () => {
   if (searchTimeout) clearTimeout(searchTimeout)
   go({ page: 1 })
@@ -162,8 +168,8 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
 </script>
 
 <template>
-  <Head title="订单总表 · BYL ERP" />
-  <AuthenticatedLayout title="订单总表" :breadcrumbs="['BYL ERP', '订单', '订单总表']">
+  <Head v-if="!inPilotHost" title="订单总表 · BYL ERP" />
+  <PageLayout title="订单总表" :breadcrumbs="['BYL ERP', '订单', '订单总表']">
     <section class="mvp-page orders-master">
       <div class="master-heading">
         <div><h2>订单总表</h2><span class="master-total">全部可查看记录 {{ props.counts.all.toLocaleString('en-US') }} 单</span></div>
@@ -196,7 +202,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
       </Suspense>
       <p class="master-help">说明：真实订单状态始终只读；“工作状态”下拉统一使用订单权限和审计接口，不能凭显示名称生成发货或签收记录。运营归档保留历史；回收站仅管理员可查看。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

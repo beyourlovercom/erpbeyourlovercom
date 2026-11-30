@@ -28,6 +28,7 @@ class HandleInertiaRequests extends Middleware
         return [
             ...parent::share($request),
             'auth' => ['user' => $user?->only(['id', 'name', 'email'])],
+            'workspaceKeepAlivePilot' => $user !== null && app()->environment(['local', 'testing']) && config('workspace_keepalive.pilot') === true,
             // Only execute shared shell queries when Inertia actually requests these props.
             // Partial reloads of a table/order must not re-query navigation and notifications.
             'shellNavigation' => fn () => $user ? app(ErpShellNavigation::class)->for($user) : [],
