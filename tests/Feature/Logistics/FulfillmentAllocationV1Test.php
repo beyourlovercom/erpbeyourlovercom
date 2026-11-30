@@ -65,6 +65,40 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertDatabaseHas('shipments', ['order_id'=>$order->id,'warehouse_id'=>$de->id]);
     }
 
+    public function test_allocation_freeze_is_an_isolated_queue_and_only_explicit_single_submission_releases_it(): void
+    {
+        [$user, $order] = $this->scenario(1);
+        $viewer = $this->userWith(['logistics.view']);
+        $base = '/logistics/orders/'.$order->id.'/fulfillment-allocation';
+        $originalStatus = $order->order_status;
+        $this->actingAs($viewer)->postJson($base.'/freeze')->assertForbidden();
+        $this->actingAs($user)->postJson($base.'/freeze')->assertOk()->assertJsonPath('status', 'frozen');
+        $this->assertTrue($order->fresh()->allocation_frozen);
+        $this->assertSame($originalStatus, $order->fresh()->order_status);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+        $this->get('/logistics/wait-stock')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('pendingTotal', 0)->where('frozenTotal', 1)->has('orders.data', 0));
+        $this->get('/logistics/wait-stock?allocation_view=frozen')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('allocationView', 'frozen')->where('orders.data.0.id', $order->id));
+        $this->postJson('/logistics/wait-stock/batch-allocation', [
+            'order_ids'=>[$order->id], 'action'=>'warehouse', 'warehouse_code'=>'FACTORY', 'confirmed'=>true,
+        ])->assertOk()->assertJsonPath('results.0.ok', false);
+        $this->assertSame('allocation_frozen', app(\App\Modules\Logistics\Application\AutomaticAllocationService::class)->preview($order->fresh())['reason_code']);
+        $payload = ['assignments'=>[['order_item_id'=>$order->items->first()->id, 'source_code'=>'FACTORY']], 'stock_exception_acknowledged'=>true];
+        $this->postJson($base.'/manual', $payload)->assertConflict();
+        $this->assertTrue($order->fresh()->allocation_frozen);
+        $factory = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
+        $this->postJson('/logistics/orders/'.$order->id.'/draft', ['warehouse_id'=>$factory->id])->assertConflict();
+        $this->assertDatabaseMissing('shipments', ['order_id'=>$order->id]);
+        $this->postJson($base.'/manual', ['assignments'=>[['order_item_id'=>$order->items->first()->id, 'source_code'=>'INVALID']], 'confirm_frozen_allocation'=>true])->assertStatus(422);
+        $this->assertTrue($order->fresh()->allocation_frozen);
+        $this->postJson($base.'/manual', $payload + ['confirm_frozen_allocation'=>true])->assertOk();
+        $this->assertFalse($order->fresh()->allocation_frozen);
+        $this->postJson($base.'/freeze')->assertConflict();
+        $this->get('/logistics/wait-stock?allocation_view=frozen')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('frozenTotal', 0)->has('orders.data', 0));
+    }
+
     public function test_wait_stock_page_is_vita_assisted_allocation_surface_and_excludes_007(): void
     {
         [$user, $order] = $this->scenario(1);

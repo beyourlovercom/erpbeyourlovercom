@@ -29,6 +29,10 @@ final class AutomaticAllocationEligibilityService
         ?array $paymentDecision = null,
         ?bool $entryAllowedForPreview = null,
     ): array {
+        if ($order->allocation_frozen) {
+            return $this->blocked('BLOCKED_OTHER', 'allocation_frozen', '人工冻结分仓，暂不自动分配。');
+        }
+
         $order->loadMissing(['address', 'items', 'shipment.warehouse', 'externalReferences']);
 
         if ($order->externalReferences->contains('provider', 'historical_logistics')) {

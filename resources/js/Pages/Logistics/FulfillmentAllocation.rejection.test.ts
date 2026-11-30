@@ -29,13 +29,14 @@ describe('Wait-stock rejection R2 warning UX', () => {
     vi.clearAllMocks()
   })
 
-  it('shows the backend total in the second tab and an actionable dismissible alert', async () => {
+  it('shows the backend total in the third tab and an actionable dismissible alert', async () => {
     const wrapper = mount(FulfillmentAllocation, { props })
     await nextTick()
     const tabs = wrapper.findAll('.allocation-page .tabs button')
     expect(tabs[0].text()).toContain('待分仓 31')
     expect(tabs.at(-1)?.text()).toContain('全部 31')
-    expect(tabs[1].text()).toContain('驳回待处理 2')
+    expect(tabs[1].text()).toContain('冻结分仓 0')
+    expect(tabs[2].text()).toContain('驳回待处理 2')
     expect(wrapper.get('[data-testid="allocation-rejection-alert"]').text()).toContain('2 个订单被驳回')
     await wrapper.get('[data-testid="allocation-rejected-tab"]').trigger('click')
     expect(router.get).toHaveBeenCalledWith('/logistics/wait-stock',

@@ -39,11 +39,12 @@ final class FulfillmentAllocationSubmissionService
         private readonly AllocationPlanCostConfirmation $costConfirmation,
     ) {}
 
-    public function submitRecommended(Order $order, string $planKey, ?string $note, Authenticatable $actor, ?int $expectedWorkflowRevision = null, ?string $costToken = null): FulfillmentAllocation
+    public function submitRecommended(Order $order, string $planKey, ?string $note, Authenticatable $actor, ?int $expectedWorkflowRevision = null, ?string $costToken = null, bool $confirmFrozenAllocation = false): FulfillmentAllocation
     {
-        return DB::transaction(function () use ($order, $planKey, $note, $actor, $expectedWorkflowRevision, $costToken): FulfillmentAllocation {
+        return DB::transaction(function () use ($order, $planKey, $note, $actor, $expectedWorkflowRevision, $costToken, $confirmFrozenAllocation): FulfillmentAllocation {
             $locked = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             abort_if($locked->isOperationallyArchived(), 409, '运营归档订单不可分仓。');
+            abort_if($locked->allocation_frozen && ! $confirmFrozenAllocation, 409, '冻结分仓订单必须逐单人工确认。');
             $this->assertReallocationRevision($locked, $expectedWorkflowRevision);
             $this->paymentGate->assertAllowed($locked);
             $this->entryPolicy->assertAllowed($locked);
@@ -65,7 +66,7 @@ final class FulfillmentAllocationSubmissionService
     }
 
     /** @param list<array{order_item_id:int,source_code:string,gift_mapping_id?:int|null,carrier?:string|null,service?:string|null}> $assignments */
-    public function submitManual(Order $order, array $assignments, ?string $note, Authenticatable $actor, bool $stockExceptionAcknowledged = false, ?int $expectedWorkflowRevision = null, ?string $costToken = null): FulfillmentAllocation
+    public function submitManual(Order $order, array $assignments, ?string $note, Authenticatable $actor, bool $stockExceptionAcknowledged = false, ?int $expectedWorkflowRevision = null, ?string $costToken = null, bool $confirmFrozenAllocation = false): FulfillmentAllocation
     {
         $started = hrtime(true);
         $previous = $started;
@@ -81,9 +82,10 @@ final class FulfillmentAllocationSubmissionService
             $previous = $now;
         };
 
-        return DB::transaction(function () use ($order, $assignments, $note, $actor, $measure, $expectedWorkflowRevision, $costToken): FulfillmentAllocation {
+        return DB::transaction(function () use ($order, $assignments, $note, $actor, $measure, $expectedWorkflowRevision, $costToken, $confirmFrozenAllocation): FulfillmentAllocation {
             $locked = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             abort_if($locked->isOperationallyArchived(), 409, '运营归档订单不可分仓。');
+            abort_if($locked->allocation_frozen && ! $confirmFrozenAllocation, 409, '冻结分仓订单必须逐单人工确认。');
             $this->assertReallocationRevision($locked, $expectedWorkflowRevision);
             $this->paymentGate->assertAllowed($locked);
             $this->entryPolicy->assertAllowed($locked);
@@ -370,6 +372,11 @@ final class FulfillmentAllocationSubmissionService
             ])->save();
         }
         $plan = is_array($allocation->plan_snapshot) ? $allocation->plan_snapshot : [];
+        // Clear inside the existing transaction before materialization. Any failure rolls back the flag.
+        if ($order->allocation_frozen) {
+            $order->forceFill(['allocation_frozen' => false])->save();
+        }
+
         $resultOrders = $this->derivedOrders->materialize(
             $order->fresh(['address', 'items.product', 'shipment.warehouse', 'fulfillmentChildren.shipment.warehouse']),
             $plan,
