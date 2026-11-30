@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Application\Xlwms;
 
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
+use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -54,20 +55,34 @@ final class XlwmsInventoryCoverage
                 : $query->orderByDesc('id'))->first();
         if ($latest === null) return null;
 
+        if (($latest->summary['us_sm_physical_source_invalidated'] ?? false) === true) return [];
+        $isUsSm = \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()
+            ->whereKey($warehouseId)->where('code', 'US-SM')->exists();
+        if ($isUsSm && config('inventory_sku_gate.enabled', false)
+            && (! $latest->fetched_at || $latest->fetched_at->isFuture()
+                || $latest->fetched_at->diffInSeconds(now()) > max(120, (int) config('xlwms.inventory_sync_schedule_minutes', 30) * 120))) return [];
         if ((bool) ($latest->summary['v2'] ?? false)) {
             $isDePhysical = $latest->wh_code === 'Hannover'
                 && ($latest->summary['de_authoritative_physical_v1'] ?? false) === true;
-            if ($isDePhysical) {
+            $usSmCode = ($latest->summary['us_sm_authoritative_physical_v1'] ?? false) === true
+                ? WarehouseOpenApiConnection::query()->where('warehouse_id', $warehouseId)
+                    ->where('provider', 'xlwms')->value('oms_warehouse_code') : null;
+            $isUsSmPhysical = $isUsSm && $usSmCode !== null && $latest->wh_code === $usSmCode
+                && ($latest->summary['us_sm_authoritative_physical_v1'] ?? false) === true;
+            // A physical proof must never fall back to legacy FIFO proof after scope changes.
+            if (($latest->summary['us_sm_authoritative_physical_v1'] ?? false) === true && ! $isUsSmPhysical) return [];
+            if ($isDePhysical || $isUsSmPhysical) {
+                $prefix = $isDePhysical ? 'de' : 'us_sm';
                 // No legacy whole-warehouse proof or unverified SKU can authorize dispatch.
-                $ids = array_map('intval', (array) ($latest->summary['de_physical_applied_product_ids'] ?? []));
+                $ids = array_map('intval', (array) ($latest->summary[$prefix.'_physical_applied_product_ids'] ?? []));
                 if ($ids === [] || count(array_unique($ids)) !== count($ids)
-                    || count($ids) !== (int) ($latest->summary['de_authoritative_physical_sku_count'] ?? -1)
+                    || count($ids) !== (int) ($latest->summary[$prefix.'_authoritative_physical_sku_count'] ?? -1)
                     || $latest->rows()->count() !== (int) $latest->provider_sku_count
                     || $latest->errors || in_array($latest->status, ['failed', 'not_ready'], true)) return [];
                 $all = $latest->rows()->whereNotNull('oms_total')->get();
                 $excluded = array_fill_keys(array_map(
                     static fn (string $sku): string => mb_strtolower(trim($sku), 'UTF-8'),
-                    (array) config('xlwms.de_excluded_inventory_skus', [])
+                    $isDePhysical ? (array) config('xlwms.de_excluded_inventory_skus', []) : []
                 ), true);
                 $all = $all->reject(fn ($row) => isset($excluded[mb_strtolower(trim((string) $row->provider_sku), 'UTF-8')]));
                 $available = [];

@@ -483,6 +483,47 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         self::assertSame(0, DB::table('xlwms_inventory_lot_reconciliations')->count());
     }
 
+    public function test_us_sm_command_applies_physical_stock_without_rewriting_financial_lots(): void
+    {
+        [$warehouse, , $products] = $this->fixture(['Pillow-blue', 'Pillow-green', 'Pillow-grey']);
+        config()->set('xlwms.lot_reconciliation_v2_enabled', true);
+        config()->set('xlwms.inventory_apply_enabled', true);
+        config()->set('inventory_sku_gate.enabled', true);
+        $lot = WarehouseInventoryLot::query()->create([
+            'warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id,
+            'stock_status' => 'sellable', 'putaway_date' => '2026-01-01', 'quantity' => 30,
+        ]);
+        $source = $this->service($products, ['Pillow-blue', 'Pillow-green', 'Pillow-grey', 'UNKNOWN-ZERO', 'UNKNOWN-POSITIVE'],
+            null, null, 0, ['Pillow-blue' => 4, 'Pillow-green' => 3, 'Pillow-grey' => 7, 'UNKNOWN-ZERO' => 0, 'UNKNOWN-POSITIVE' => 6]);
+        $this->app->instance(XlwmsInventorySyncService::class, $source);
+        $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertSuccessful();
+        $snapshot = XlwmsInventorySnapshot::query()->where('warehouse_id', $warehouse->id)->latest('id')->firstOrFail();
+        self::assertTrue($snapshot->summary['us_sm_authoritative_physical_v1']);
+        self::assertSame('blocked', $snapshot->status);
+        self::assertSame(2, count($snapshot->summary['us_sm_physical_quarantined_skus']));
+        self::assertSame(30, $lot->fresh()->quantity);
+        self::assertSame(0, XlwmsInventoryLotReconciliation::query()->count());
+        foreach ([4, 3, 7] as $i => $qty) {
+            $stock = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
+                ->where('product_id', $products[$i]->id)->firstOrFail();
+            self::assertSame($qty, $stock->quantity_on_hand);
+            self::assertSame($qty, $this->usSmAvailable($warehouse->id, $products[$i]->id));
+        }
+        // A malformed next source closes the proof without changing physical quantities.
+        $invalid = $this->service($products, ['Pillow-blue'], null, null, 5, ['Pillow-blue' => 4]);
+        $this->app->instance(XlwmsInventorySyncService::class, $invalid);
+        $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertFailed();
+        self::assertSame(0, $this->usSmAvailable($warehouse->id, $products[0]->id));
+        self::assertSame(4, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
+            ->where('product_id', $products[0]->id)->value('quantity_on_hand'));
+        // Fresh valid re-fetch reauthorizes stock, without a fictitious FIFO write.
+        $this->app->instance(XlwmsInventorySyncService::class, $source);
+        $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertSuccessful();
+        self::assertSame(4, $this->usSmAvailable($warehouse->id, $products[0]->id));
+        $this->travel(2)->hours();
+        self::assertSame(0, $this->usSmAvailable($warehouse->id, $products[0]->id));
+    }
+
     public function test_v2_reduces_oldest_lot_and_quarantines_missing_dates(): void
     {
         [$warehouse, , $products] = $this->fixture(['SKU-A', 'SKU-B', 'SKU-C', 'SKU-D']);
@@ -504,7 +545,7 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         self::assertSame(4, XlwmsInventoryLotReconciliation::query()->count());
         $available = app(EloquentInventoryAvailabilityReader::class)->forProductIds([$products[0]->id]);
         $unknownAgeProduct = collect($available[$products[0]->id])->firstWhere('warehouse_id', $warehouse->id);
-        self::assertSame(0, $unknownAgeProduct['quantity_available']);
+        self::assertSame(5, $unknownAgeProduct['quantity_available']);
     }
 
     public function test_v2_protected_lot_blocks_every_sku_without_partial_update(): void

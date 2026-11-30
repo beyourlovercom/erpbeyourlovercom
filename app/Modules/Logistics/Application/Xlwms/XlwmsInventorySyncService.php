@@ -41,6 +41,9 @@ final class XlwmsInventorySyncService
     private function syncInternal(bool $apply, string $warehouseCode, array $resumeVerifiedSkus): array
     {
         if (! in_array($warehouseCode, ['US-SM', 'DE', 'US-NY'], true)) throw new RuntimeException('XLWMS_WAREHOUSE_UNSUPPORTED');
+        if ($warehouseCode === 'US-SM' && $apply && app()->environment('production')) {
+            throw new RuntimeException('US_SM_PRODUCTION_REQUIRES_AUTHORITATIVE_PHYSICAL_SYNC');
+        }
         if ($warehouseCode === 'US-NY' && $apply) {
             if (! app()->environment('local', 'testing')
                 || ! (bool) config('xlwms.us_ny_inventory_dev_apply_enabled', false)) {
@@ -433,7 +436,7 @@ final class XlwmsInventorySyncService
             // An unchanged full signed DE read is a NEW observation. Preserve
             // the separate physical apply proof on the same snapshot row, but
             // update freshness for the next actual warehouse dispatch preflight.
-            if (in_array($warehouse->code, ['DE', 'US-NY'], true)) {
+            if (in_array($warehouse->code, ['DE', 'US-NY', 'US-SM'], true)) {
                 $snapshot->forceFill(['fetched_at' => now()])->save();
             }
             return $snapshot->fresh();

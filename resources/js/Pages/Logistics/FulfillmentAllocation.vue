@@ -653,7 +653,7 @@ function giftBlockReason(option:GiftOption){
     case 'oms_sku_not_confirmed': return 'OMS 未验证此 SKU'
     case 'provider_sku_not_synced': return '海外仓未成功同步此 SKU 的库存'
     case 'oms_no_available_stock': return 'OMS 可出库库存为 0'
-    case 'stock_age_or_reservation_gate': return '库龄或预留库存限制'
+    case 'stock_age_or_reservation_gate': return '仓库可用量或预留库存限制'
     default: return option.quantity_available===null ? '库存未知' : '库存不足'
   }
 }

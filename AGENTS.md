@@ -1,3 +1,9 @@
+# OWNER-APPROVED ERP1 OVERSEAS INVENTORY / FULFILLMENT / FINANCIAL AGE SEPARATION (2026-11-30)
+
+For every overseas warehouse, verified physical/provider-available stock is independent of dated FIFO lots, unknown inbound dates, aging accruals and historical consumption reconciliation. Missing or disputed lot age must remain visible as a financial reconciliation issue, never subtract from otherwise verified fulfillment stock or prevent authoritative physical stock synchronization. Keep warehouse/SKU scope, signed complete provider reads, per-SKU identity isolation, freshness, real provider holds, ERP reservations, permissions, warehouse review and duplicate-dispatch safeguards. No synthetic dates, no historical fee/lot rewrite, no automatic release of unverified or duplicate stock. The US-SM live inventory apply path must use the shared authoritative physical service, not legacy FIFO apply; DE retains its independent physical proof and separately reported financial status. Other warehouse adapters retain their verified provider contracts. ERP1 only; no ERP2 release. Require actual service and reservation tests and Owner UAT/production release gates.
+
+---
+
 # OWNER-FROZEN ERP1 MANUAL FULFILLMENT PRODUCT STATUS (2026-11-30)
 
 Product catalogue activation, storefront visibility and SKU matrix hiding are not fulfillment authorization. For explicitly selected existing products, ERP1 must allow allocation, replacement, gift selection, export and shipment regardless of product is_active. Factory uses the selected canonical physical SKU (or verified factory override) and staff determine actual stock/dispatch. Do not reactivate products to make orders eligible. Retain actual SKU identity, warehouse-specific verified mapping for external providers, permissions, duplicate-dispatch safeguards and independent provider/stock checks. Do not fabricate mappings or provider stock. ERP1 only; production release gates remain in force.
