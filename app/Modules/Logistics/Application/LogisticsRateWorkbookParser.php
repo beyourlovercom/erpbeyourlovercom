@@ -174,21 +174,47 @@ final class LogisticsRateWorkbookParser
                 $previous = $max;
             }
             // No warehouse identity or ZIP mapping is asserted by this workbook.
+            $length22Fee = $this->value($s, 'E'.($priority ? 87 : 86));
+            $length30Fee = $this->value($s, 'E'.($priority ? 88 : 87));
+            $volumeFee = $this->value($s, 'E'.($priority ? 89 : 88));
+            if (! is_numeric($length22Fee) || ! is_numeric($length30Fee) || ! is_numeric($volumeFee)) {
+                throw new RuntimeException('USPS 非标准尺寸附加费缺失，禁止生成不完整规则');
+            }
+            $rule = ['basis' => 'conditional_max', 'volume_unit' => 'in3_lb', 'dim_divisor' => 139,
+                'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil', 'dim_rounding_increment' => $priority ? 1 : 16,
+                'dim_max_lb' => 70, 'max_actual_kg' => 31.7514659, 'max_billed' => $priority ? 70 : 1120,
+                'max_girth_cm' => 330.201,
+                'nonstandard_length_fees' => [
+                    ['min_exclusive_in' => 22, 'max_inclusive_in' => 30, 'amount' => (float) $length22Fee],
+                    ['min_exclusive_in' => 30, 'max_inclusive_in' => 130, 'amount' => (float) $length30Fee],
+                ],
+                'nonstandard_volume_threshold_in3' => 3456, 'nonstandard_volume_fee' => (float) $volumeFee,
+                'oversized_length_girth_min_in' => 108, 'oversized_length_girth_max_in' => 130,
+            ];
+            if (! $priority) {
+                $oversized = $this->value($s, $col.'81');
+                if (! is_numeric($oversized) || (float) $oversized <= 0) {
+                    throw new RuntimeException('USPS Ground Advantage 超大包裹费率缺失');
+                }
+                $rule['oversized_amount'] = (float) $oversized;
+            }
             $this->component($out, 'usps.public.'.$service.'.'.$zone, 'USPS-PUBLIC', 'USPS', $service, 'US', (string) $zone,
-                'transport', 'USD', $priority ? 'lb' : 'oz', 'fixed_band', ['basis' => 'conditional_max',
-                    'volume_unit' => 'in3_lb', 'dim_divisor' => 139, 'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil',
-                    'dim_max_lb' => 70, 'max_actual_kg' => 31.7514659, 'max_billed' => $priority ? 70 : 1120],
+                'transport', 'USD', $priority ? 'lb' : 'oz', 'fixed_band', $rule,
                 $s->getTitle(), 'A'.$rows[0].':'.$col.end($rows), $bands);
         }
         $fees = [];
+        $includedFeeRows = $priority ? [87, 88, 89] : [86, 87, 88];
         foreach ($priority ? range(86, 94) : range(84, 92) as $row) {
+            if (in_array($row, $includedFeeRows, true)) {
+                continue;
+            }
             $label = $this->value($s, 'A'.$row);
             $price = $this->value($s, 'E'.$row);
             if ($label !== null && is_numeric($price)) {
                 $fees[] = $label.' USD '.number_format((float) $price, 2, '.', '').' (E'.$row.')';
             }
         }
-        $out['warnings'][] = $s->getTitle().' 附加费原表记录（未计入基础参考价）：'.implode('; ', $fees);
+        $out['warnings'][] = $s->getTitle().' 未自动计入的人工判定附加费：'.implode('; ', $fees);
     }
 
     private function usMatrix(Worksheet $s, array &$out, bool $gofo): void

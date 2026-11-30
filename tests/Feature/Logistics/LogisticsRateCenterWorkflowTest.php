@@ -8,9 +8,12 @@ use App\Modules\Finance\Application\FxReferenceSettingsService;
 use App\Modules\Logistics\Application\FulfillmentPlanCostEstimator;
 use App\Modules\Logistics\Application\LogisticsRateDraftService;
 use App\Modules\Logistics\Application\LogisticsRatePostalEvidenceReader;
+use App\Modules\Logistics\Application\UspsZoneChartSyncService;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
@@ -95,7 +98,7 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $actor = $this->actor(['logistics.view']);
         $id = \Tests\Support\InventoryProductRateFixture::create($actor->id, 'draft', 'lb');
         $rule = ['basis' => 'conditional_max', 'volume_unit' => 'in3_lb', 'dim_divisor' => 139,
-            'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil', 'dim_max_lb' => 70,
+            'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil', 'dim_rounding_increment' => 1, 'dim_max_lb' => 70,
             'minimum' => 1, 'increment' => 1, 'max_actual_kg' => 31.7514659, 'max_billed' => 70,
             'coverage_complete' => false];
         DB::table('logistics_rate_versions')->where('id', $id)->update(['effective_from' => '2026-10-04', 'effective_until' => '2027-01-16']);
@@ -114,6 +117,7 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertEquals(3, $at['components'][0]['billable_weight']);
         $request['packages'][0]['dimensions_cm'] = [30.49, 30.48, 30.48];
         $over = $estimator->quoteDraftTransport($request);
+        $this->assertEquals(14, $over['components'][0]['dimensional_weight']);
         $this->assertEquals(14, $over['components'][0]['billable_weight']);
         $request['packages'][0]['dimensions_cm'] = [55, 55, 55];
         $this->assertEquals(70, $estimator->quoteDraftTransport($request)['components'][0]['billable_weight']);
@@ -126,27 +130,154 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertSame('rule_unsupported', $estimator->quoteDraftTransport($request)['reason']);
     }
 
-    public function test_public_zone_reference_is_explicit_and_never_a_warehouse_quote(): void
+    public function test_usps_zone_chart_sync_and_quotes_resolve_each_warehouse_and_service_exception(): void
     {
         $actor = $this->actor(['logistics.view']);
         $id = \Tests\Support\InventoryProductRateFixture::create($actor->id, 'draft', 'lb');
         $version = DB::table('logistics_rate_versions')->find($id);
         DB::table('logistics_rate_books')->where('id', $version->book_id)->update(['key' => 'usps_public_20261004']);
-        DB::table('logistics_rate_components')->where('version_id', $id)->update([
-            'warehouse_code' => 'USPS-PUBLIC', 'carrier' => 'USPS', 'service' => 'priority', 'destination_zone' => '8', 'currency' => 'USD']);
+        DB::table('logistics_rate_versions')->where('id', $id)->update(['effective_from' => '2026-10-04', 'effective_until' => '2027-01-16']);
+        DB::table('logistics_rate_bands')->whereIn('component_id', DB::table('logistics_rate_components')->where('version_id', $id)->pluck('id'))->delete();
+        DB::table('logistics_rate_components')->where('version_id', $id)->delete();
+
+        foreach ([
+            ['slug' => 'usps-test-la', 'code' => 'USPS-LA-TEST', 'postal_code' => '90703'],
+            ['slug' => 'usps-test-ny', 'code' => 'USPS-NY-TEST', 'postal_code' => '07624'],
+            ['slug' => 'usps-test-nozip', 'code' => 'USPS-NOZIP-TEST', 'postal_code' => null],
+        ] as $warehouse) {
+            Warehouse::query()->create([...$warehouse, 'name' => $warehouse['code'], 'country_code' => 'US', 'is_active' => true]);
+        }
+
+        Http::fake(function (\Illuminate\Http\Client\Request $request) {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+            $prefix = $query['zipCode3Digit'] ?? '';
+            if (($query['shippingDate'] ?? '') === '12/31/2026') {
+                return Http::response(['ZIPCodeError' => '', 'ShippingDateError' => 'Mailing date must be between 10/01/2026 and 12/30/2026.', 'PageError' => ''], 200);
+            }
+            $column = match ($prefix) {
+                '076' => [
+                    ['ZipCodes' => '005---089', 'Zone' => '1*', 'MailService' => ''],
+                    ['ZipCodes' => '090---099', 'Zone' => '7+', 'MailService' => ''],
+                    ['ZipCodes' => '100---212', 'Zone' => '2', 'MailService' => ''],
+                    ['ZipCodes' => '900---999', 'Zone' => $prefix === '076' ? '8' : '9', 'MailService' => ''],
+                ],
+                default => [
+                    ['ZipCodes' => '005---089', 'Zone' => '8', 'MailService' => ''],
+                    ['ZipCodes' => '090---099', 'Zone' => '8+', 'MailService' => ''],
+                    ['ZipCodes' => '100---212', 'Zone' => '8', 'MailService' => ''],
+                    ['ZipCodes' => '900---999', 'Zone' => '8', 'MailService' => ''],
+                ],
+            };
+            return Http::response([
+                'ZIPCodeError' => '', 'ShippingDateError' => '', 'PageError' => '',
+                'EffectiveDate' => 'November 1, 2026',
+                'Column0' => $column, 'Column1' => [], 'Column2' => [], 'Column3' => [['ZipCodes' => '96700', 'Zone' => '8', 'MailService' => '']],
+                'Zip5Digit' => [
+                    ['ZipCodes' => '09000---09999', 'Zone' => $prefix === '076' ? '5' : '7', 'MailService' => 'Priority Mail service'],
+                    ['ZipCodes' => '09000---09999', 'Zone' => $prefix === '076' ? '5' : '7', 'MailService' => 'USPS Ground Advantage (< 16 oz.)'],
+                ],
+            ], 200);
+        });
+
+        foreach (['priority' => ['lb', 10.0], 'ground_advantage' => ['oz', 20.0]] as $service => [$unit, $priceBase]) {
+            for ($zone = 1; $zone <= 9; $zone++) {
+                $rule = [
+                    'basis' => 'conditional_max', 'volume_unit' => 'in3_lb', 'dim_divisor' => 139,
+                    'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil',
+                    'dim_rounding_increment' => $unit === 'lb' ? 1 : 16, 'dim_max_lb' => 70,
+                    'max_actual_kg' => 31.7514659, 'max_billed' => $unit === 'lb' ? 70 : 1120,
+                    'max_girth_cm' => 330.201, 'coverage_complete' => false,
+                    'nonstandard_length_fees' => [
+                        ['min_exclusive_in' => 22, 'max_inclusive_in' => 30, 'amount' => 4.5],
+                        ['min_exclusive_in' => 30, 'max_inclusive_in' => 130, 'amount' => $service === 'priority' ? 21 : 10],
+                    ],
+                    'nonstandard_volume_threshold_in3' => 3456,
+                    'nonstandard_volume_fee' => $service === 'priority' ? 35 : 21,
+                    'oversized_length_girth_min_in' => 108, 'oversized_length_girth_max_in' => 130,
+                ];
+                if ($service === 'ground_advantage') {
+                    $rule['oversized_amount'] = 90 + $zone;
+                }
+                $componentId = DB::table('logistics_rate_components')->insertGetId([
+                    'version_id' => $id, 'component_key' => 'usps-'.$service.'-'.$zone,
+                    'warehouse_code' => 'USPS-PUBLIC', 'carrier' => 'USPS', 'service' => $service,
+                    'destination_country' => 'US', 'destination_zone' => (string) $zone,
+                    'component_type' => 'transport', 'currency' => 'USD', 'weight_unit' => $unit,
+                    'pricing_mode' => 'fixed_band', 'rule_spec' => json_encode($rule, JSON_THROW_ON_ERROR),
+                    'source_sheet' => 'Synthetic USPS', 'source_cells' => 'A1:J2', 'review_status' => 'needs_review',
+                ]);
+                DB::table('logistics_rate_bands')->insert([
+                    'component_id' => $componentId, 'sequence' => 1, 'min_weight' => 0,
+                    'max_weight' => $unit === 'lb' ? 70 : 1120, 'min_inclusive' => false, 'max_inclusive' => true,
+                    'fixed_amount' => $priceBase + $zone, 'source_cells' => 'A1:B2',
+                ]);
+            }
+        }
+
+        $sync = app(UspsZoneChartSyncService::class)->sync($id, '2026-11-30');
+        $this->assertSame('2026-11-01', $sync['effective_date']);
+        $this->assertSame('2026-12-30', $sync['valid_until']);
+        $this->assertGreaterThanOrEqual(2, $sync['warehouse_count']);
+        $this->assertNotEmpty($sync['skipped_warehouses']);
+        $this->assertGreaterThan(0, $sync['zone_count']);
+        $this->assertDatabaseHas('logistics_rate_zones', [
+            'version_id' => $id, 'warehouse_code' => 'USPS-LA-TEST', 'service' => 'priority',
+            'postal_start' => '09000', 'postal_end' => '09999', 'zone_label' => '7', 'review_status' => 'verified',
+        ]);
+
         $estimator = app(FulfillmentPlanCostEstimator::class);
-        $request = [...$this->request($id), 'warehouse_code' => 'USPS-PUBLIC', 'carrier' => 'USPS',
-            'service' => 'priority', 'country' => 'US', 'postal_code' => '', 'reference_zone' => '8'];
-        $quote = $estimator->quoteDraftTransport($request);
-        $this->assertSame('draft_estimate', $quote['status']);
-        $this->assertSame('public_zone_base_reference_only', $quote['reason']);
-        $this->assertSame('8', $quote['zone']);
-        $this->assertNull($quote['total_cny']);
-        $this->assertFalse($quote['eligible_for_ranking']);
-        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'postal_code' => '10001'])['reason']);
-        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'warehouse_code' => 'US-LA'])['reason']);
-        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'reference_zone' => null])['reason']);
-        $this->assertSame('rate_version_not_approved', $estimator->quoteVersioned($request)['reason']);
+        $base = [...$this->request($id, ['weight_kg' => 0.5, 'dimensions_cm' => [10, 10, 10], 'item_count' => 1]),
+            'carrier' => 'USPS', 'country' => 'US', 'postal_code' => '09000', 'as_of' => '2026-11-30'];
+        $laPriority = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST', 'service' => 'priority']);
+        $this->assertSame('draft_estimate', $laPriority['status']);
+        $this->assertSame('7', $laPriority['zone']);
+        $this->assertSame('90703', $laPriority['origin_zip']);
+        $this->assertEquals(17, $laPriority['reference_native_totals']['USD']);
+        $laFiveDigitException = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST',
+            'service' => 'priority', 'postal_code' => '96700']);
+        $this->assertSame('8', $laFiveDigitException['zone']);
+        $this->assertEquals(18, $laFiveDigitException['reference_native_totals']['USD']);
+
+        $laPriorityLarge = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST',
+            'service' => 'priority', 'packages' => [['weight_kg' => 0.5, 'weight_basis' => 'measured_packaged',
+                'dimensions_cm' => [50, 50, 50], 'item_count' => 1, 'eligibility' => 'unknown']]]);
+        $this->assertEquals(58, $laPriorityLarge['components'][0]['dimensional_weight']);
+        $this->assertEquals(58, $laPriorityLarge['components'][0]['billable_weight']);
+        $this->assertEquals(35, $laPriorityLarge['components'][0]['nonstandard_amount']);
+        $this->assertEquals(52, $laPriorityLarge['reference_native_totals']['USD']);
+
+        $laGroundUnder16 = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST',
+            'service' => 'ground_advantage', 'packages' => [['weight_kg' => 0.3, 'weight_basis' => 'measured_packaged',
+                'dimensions_cm' => [10, 10, 10], 'item_count' => 1, 'eligibility' => 'unknown']]]);
+        $this->assertSame('7', $laGroundUnder16['zone']);
+        $this->assertEquals(27, $laGroundUnder16['reference_native_totals']['USD']);
+
+        $laGroundOver16 = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST',
+            'service' => 'ground_advantage', 'packages' => [['weight_kg' => 1, 'weight_basis' => 'measured_packaged',
+                'dimensions_cm' => [10, 10, 10], 'item_count' => 1, 'eligibility' => 'confirmed']]]);
+        $this->assertSame('8', $laGroundOver16['zone']);
+        $this->assertEquals(28, $laGroundOver16['reference_native_totals']['USD']);
+
+        $laGroundOversized = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST',
+            'service' => 'ground_advantage', 'packages' => [['weight_kg' => 1, 'weight_basis' => 'measured_packaged',
+                'dimensions_cm' => [80, 50, 50], 'item_count' => 1, 'eligibility' => 'unknown']]]);
+        $this->assertTrue($laGroundOversized['components'][0]['oversized_price_applied']);
+        $this->assertEquals(0, $laGroundOversized['components'][0]['nonstandard_amount']);
+        $this->assertEquals(98, $laGroundOversized['reference_native_totals']['USD']);
+
+        $this->assertDatabaseHas('logistics_rate_zones', ['version_id' => $id, 'warehouse_code' => 'USPS-NY-TEST', 'postal_start' => '100', 'postal_end' => '212', 'zone_label' => '2']);
+        $nyPriority = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-NY-TEST', 'service' => 'priority', 'postal_code' => '10001']);
+        $this->assertSame('draft_estimate', $nyPriority['status'], json_encode($nyPriority));
+        $this->assertSame('2', $nyPriority['zone']);
+        $this->assertEquals(12, $nyPriority['reference_native_totals']['USD']);
+
+        $missingOrigin = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-NOZIP-TEST', 'service' => 'priority']);
+        $this->assertSame('warehouse_origin_zip_missing', $missingOrigin['reason']);
+        $expiredZone = $estimator->quoteDraftTransport([...$base, 'warehouse_code' => 'USPS-LA-TEST', 'service' => 'priority', 'as_of' => '2027-01-01']);
+        $this->assertSame('usps_zone_chart_outside_validity', $expiredZone['reason']);
+        $this->assertNull($laPriority['total_cny']);
+        $this->assertFalse($laPriority['eligible_for_ranking']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
     }
 
     public function test_actual_usps_notice_123_original_when_available(): void
@@ -182,18 +313,15 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertTrue($draft->save($file, $preview['sha256'], null, null, $actor->id)['duplicate']);
         $this->assertSame(0, $draft->preview($file)['counts']['changed']);
         $this->assertSame(18, DB::table('logistics_rate_components')->where('warehouse_code', 'USPS-PUBLIC')->count());
-        $estimator = app(FulfillmentPlanCostEstimator::class);
-        $request = [...$this->request($id, ['weight_kg' => 5 * 0.45359237, 'item_count' => 1]), 'warehouse_code' => 'USPS-PUBLIC',
-            'carrier' => 'USPS', 'service' => 'priority', 'country' => 'US', 'postal_code' => '',
-            'reference_zone' => '8', 'as_of' => '2026-11-30'];
-        $q = $estimator->quoteDraftTransport($request);
-        $this->assertSame('draft_estimate', $q['status']);
-        $this->assertEquals(30.93, $q['reference_native_totals']['USD']);
-        $this->assertEquals(20.24, $estimator->quoteDraftTransport([...$request, 'service' => 'ground_advantage'])['reference_native_totals']['USD']);
-        $this->assertEquals(12.04, $estimator->quoteDraftTransport([...$request, 'reference_zone' => '1'])['reference_native_totals']['USD']);
-        $this->assertNull($q['total_cny']);
-        $this->assertSame('rate_version_outside_effective_dates', $estimator->quoteDraftTransport([...$request, 'as_of' => '2027-01-17'])['reason']);
-        $this->assertSame('rate_scope_missing', $estimator->quoteDraftTransport([...$request, 'warehouse_code' => 'US-LA', 'reference_zone' => null, 'postal_code' => '10001'])['reason']);
+        $priorityRule = json_decode(DB::table('logistics_rate_components')->where('version_id', $id)->where('service', 'priority')->first()->rule_spec, true);
+        $groundRule = json_decode(DB::table('logistics_rate_components')->where('version_id', $id)->where('service', 'ground_advantage')->first()->rule_spec, true);
+        $this->assertEquals(1, $priorityRule['dim_rounding_increment']);
+        $this->assertEquals(16, $groundRule['dim_rounding_increment']);
+        $this->assertEquals(139, $priorityRule['dim_divisor']);
+        $this->assertEquals(4.5, $priorityRule['nonstandard_length_fees'][0]['amount']);
+        $this->assertEquals(35, $priorityRule['nonstandard_volume_fee']);
+        $this->assertEquals(112.94, $groundRule['oversized_amount']);
+        $this->assertEquals(21, $groundRule['nonstandard_volume_fee']);
         $this->assertDatabaseCount('order_cost_entries', 0);
     }
 

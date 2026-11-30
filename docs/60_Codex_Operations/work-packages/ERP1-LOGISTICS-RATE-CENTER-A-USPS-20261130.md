@@ -19,3 +19,29 @@ Isolated quote/preview/MorePlus bridge/Accounting delta/Order Profit: 48 tests, 
 
 ## 2026-11-30 source recovery and draft importer
 Owner uploaded the exact final XLSX; SHA-256 4674cc49fac54a6193e4f521b11138668a5d66d989aa88edc5a857757fe42645, same hash on China Mac Downloads. 49 worksheets; PM Comm A14:J84 (639 prices) and USPS Ground Advantage Comm A6:J9/A11:J80 (666 prices), 18 service/zone components, total 1,305 bands. Ground Advantage mixed oz/lb normalized to oz with original 15.999 oz threshold, retains raw cells. Public book scope USPS-PUBLIC, NOT a real warehouse or supplier agreement. Known release hash only; verified effective 2026-10-04 through 2027-01-16 inclusive, next proposed price effective 2027-01-17 per USPS Price Change; later source requires separate verification. Excluded flat-rate/cubic/oversize and fee scope explicitly retained as raw source warnings. Existing import preview/save/duplicate/immutable file hash reused, no schema. Explicit manual Zone 1–9 read-only base reference through existing draft quote API, never actual ZIP quote or eligible ranking. Actual owner original import to disposable SQLite on China Mac exact GitHub 58b0f760: 1 test/22 assertions PASS, independent full-band digest check added thereafter. US Mac quote/preview regression 23 tests/295 assertions/2 skips, no failures. Read-only ERP1 warehouse master lookup: MorePlus us-la and US-NY postal_code null; US-SM Pomona 91767, not usable for MorePlus. No source-derived ZIP chart in the workbook. A1 rate band import implemented; warehouse-origin mapping, surcharge semantics, actual-bill differential and Accounting integration remain gated. No production writes, no ERP2.
+
+## A-USPS-1~4 implementation continuation (2026-11-30)
+
+### Verified source files
+- Owner's exact workbook is also downloadable from the official USPS October 2026 price-change resource. The US Mac downloaded the official XLSX to private storage and SHA-256 matched the Owner-provided source: `4674cc49fac54a6193e4f521b11138668a5d66d989aa88edc5a857757fe42645`.
+- Only the two requested commercial standard parcel matrices are imported: PM Comm (639 bands) and USPS Ground Advantage Comm (666 bands), 18 zone/service components and 1,305 total bands.
+- The parser now includes the source-defined DIM divisor 139, 1-inch upward dimension rounding, whole-pound DIM rounding (Priority: 1 lb; GA: 16 oz), 70 lb DIM cap, Priority and GA nonstandard length/volume fees, and GA oversized-zone prices (combined length/girth >108 through 130 inches).
+- Manual/unknown-condition fees remain excluded: package quality/unmanifested, dimension noncompliance, live animal/perishable, nonstandard characteristic, HAZMAT handling/noncompliance. Flat Rate/Cubic products are not represented by these two standard tables.
+
+### Official destination-zone source
+- Current USPS PostCalc Zone Chart page: `https://postcalc.usps.com/DomesticZoneChart`.
+- Manual service reads the official `GetZoneChart` endpoint once per unique active US warehouse origin ZIP3 for the requested shipping date. Observed current effective date: 2026-11-01 for ZIP3 907, 076 and 917. It also probes the official date window; the current API only confirms mailing dates through 2026-12-30 (10/01/2026–12/30/2026).
+- Stores official 3-digit ZIP ranges, the 5-digit general exception sometimes embedded in Column0–3 (e.g. 96700), and 5-digit service exceptions in existing `logistics_rate_zones`; no schema changes and no scheduled/automatic sync.
+- Zone resolution: service-specific 5-digit exception first (Priority; Ground Advantage under 16 oz), then generic 5-digit exception, then base 3-digit range. ZIP+4 destination is normalized to its first five digits. Ambiguous/missing zone blocks rather than guessing.
+- Each stored zone row carries `review_status=verified` and source provenance `GetZoneChart/{originZIP3}/...`. Quote-time validation checks that the saved chart ZIP3 still matches the warehouse's current origin ZIP3 and blocks dates after the official endpoint's confirmed `valid_until` (currently 2026-12-30) rather than extrapolating.
+- Ratebook remains draft: quotes are official published commercial base estimates, not warehouse contract rates; not eligible for allocation ranking, accounting postings, or actual bill settlement until later reviewed/approved.
+
+### Warehouse-origin dependency
+- One-time source-backed profile write completed in ERP1 Production through the existing InventoryService (with audit read-back): MorePlus US-LA 90703; XLWMS US-NY 07624; US-SM 91767; Germany DE 31515. US-NY's API timezone `Etc/GMT+11` conflicted with its New Jersey address, so timezone remains blank. US-AMZ has no verified fixed origin ZIP and is deliberately blocked/skipped until its actual dispatch origin is known. Canada WLWY returned only warehouse name/country, no street address or postal code; no address was guessed.
+- No recurring warehouse profile sync is introduced. Addresses are one-time maintenance only; future changes remain manual.
+- The USPS estimate UI selects an active US warehouse with a saved origin ZIP, service (Priority/Ground Advantage), destination ZIP, measured package weight and dimensions. It explicitly shows the origin ZIP and resolved Zone.
+
+### Verification
+- Isolated SQLite regression: 50 tests, 520 assertions, 2 existing conditional skips, zero failures, including the exact official workbook, ZIP3/ZIP5 exception mapping (including a 5-digit exact entry in Column3), two warehouse origins, Ground Advantage under/over 16 oz, DIM rounding, nonstandard fees, oversized pricing, and official zone-chart validity cutoff.
+- Frontend `npm run typecheck` and `npm run build` pass.
+- No production ratebook import, zone import, warehouse update, release, or ERP2 change is performed by this worktree test run.

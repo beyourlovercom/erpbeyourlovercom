@@ -14,8 +14,8 @@ type Row = Record<string, unknown>
 type Version = {id:number; book_key?:string; display_name:string; supplier_name:string; version_number:number; status:string; effective_from:string|null; effective_until:string|null; original_filename:string; sha256:string; created_at:string; notes?:{sheets?:string[];parsed_sheets?:string[];warnings?:string[]}|null}
 type Pager = {data:Row[];current_page:number;last_page:number;per_page:number;total:number}
 type Preview = {book_key:string;sha256:string;previous_version_id:number|null;sheets:string[];parsed_sheets:string[];warnings:string[];component_count:number;band_count:number;zone_count:number;counts:Record<string,number>;changes:{id:string;kind:string;old:Row|null;new:Row|null}[];change_sample_limit:number;approval_allowed:boolean}
-type Quote = {status:string;reason:string|null;native_totals:Record<string,number>|null;total_cny:number|null;reference_native_totals?:Record<string,number>|null;reference_total_cny?:number|null;components:Row[]}
-const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;canImport:boolean}>()
+type Quote = {status:string;reason:string|null;zone?:string|null;package_zones?:Record<string,string>;origin_zip?:string|null;native_totals:Record<string,number>|null;total_cny:number|null;reference_native_totals?:Record<string,number>|null;reference_total_cny?:number|null;components:Row[]}
+const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean}>()
 const route = '/logistics/rates'
 const file = ref<File|null>(null)
 const preview = ref<Preview|null>(null)
@@ -25,6 +25,7 @@ const trialOpen = ref(false)
 const reviewOpen = ref(false)
 const review = reactive({evidence:'',confirm_contract:false,confirm_rules:false,confirm_restrictions:false})
 const reviewAvailable = computed(()=>props.canImport&&props.selectedVersion?.status==='draft'&&props.selectedVersion.book_key==='tianyun_de'&&!!props.selectedVersion.effective_from&&props.versions.find(v=>v.book_key==='tianyun_de')?.id===props.selectedVersion.id)
+const isUspsPublic = computed(()=>props.selectedVersion?.book_key==='usps_public_20261004')
 
 const busy = ref(false)
 const error = ref('')
@@ -32,7 +33,7 @@ const notice = ref('')
 const trial = ref<Quote|null>(null)
 const form = reactive({warehouse_code:'DE',carrier:'DHL',service:'domestic',country:'DE',postal_code:'',as_of:new Date().toISOString().slice(0,10),handling_policy:'internal',weight_kg:1,weight_basis:'measured_packaged',length:20,width:15,height:10,item_count:1,eligibility:false})
 const statusLabels:Record<string,string> = {draft:'待审核',approved:'已批准',needs_review:'待审核',verified:'已核验',retired:'已停用'}
-const reasonLabels:Record<string,string> = {rate_version_not_approved:'报价尚未批准',rate_version_outside_effective_dates:'不在生效日期范围',rate_scope_missing:'仓库、渠道或目的国缺少对应报价',rate_rule_unreviewed:'计费规则未审核',rate_coverage_unverified:'费用覆盖未核验',eligibility_unconfirmed:'商品/目的地适用性尚未确认',missing_dimensions:'缺少完整尺寸',missing_weight:'缺少重量',postal_zone_missing_or_ambiguous:'邮编分区缺失或冲突',postal_code_invalid:'邮编格式错误',postal_rate_excluded:'该邮编不适用协议报价',weight_band_missing_or_ambiguous:'重量档位缺失或冲突',fx_unavailable:'汇率不可用，原币费用可查看'}
+const reasonLabels:Record<string,string> = {rate_version_not_approved:'报价尚未批准',rate_version_outside_effective_dates:'不在生效日期范围',rate_scope_missing:'仓库、渠道或目的国缺少对应报价',rate_rule_unreviewed:'计费规则未审核',rate_coverage_unverified:'费用覆盖未核验',eligibility_unconfirmed:'商品/目的地适用性尚未确认',missing_dimensions:'缺少完整尺寸',missing_weight:'缺少重量',postal_zone_missing_or_ambiguous:'目的地 ZIP 未找到唯一 USPS 分区',usps_zone_chart_missing:'该仓库尚未同步 USPS 官方分区表',usps_zone_chart_outside_validity:'USPS 官方分区表已超出可用日期，请手动重新同步',warehouse_origin_zip_missing:'该美国仓库缺少有效始发 ZIP',postal_code_invalid:'目的地 ZIP 格式错误',postal_rate_excluded:'该邮编不适用协议报价',weight_band_missing_or_ambiguous:'重量档位缺失或冲突',oversized_rate_missing:'缺少 USPS 超大包裹价格',package_dimensions_outside_rule:'包裹尺寸超出 USPS 规则',package_weight_outside_rule:'包裹重量超出 USPS 规则',fx_unavailable:'汇率不可用，原币费用可查看'}
 const select = (view:'books'|'bands'|'zones', version = props.selectedVersion?.id, page=1, search='', perPage=props.rows?.per_page??50) => {
   router.get(route,{view,version_id:version||undefined,page,search,per_page:perPage},{preserveScroll:true,preserveState:true,replace:true})
 }
@@ -48,7 +49,7 @@ const activeColumns = computed(()=>props.view==='books'?bookColumns:props.view==
 const gridRows = computed(()=>props.view==='books'?bookRows.value:detailRows.value)
 const previewRows = computed<Row[]>(()=> (preview.value?.changes??[]).map(row=>({id:row.id,kind:({added:'新增',changed:'变动',removed:'删除'} as Record<string,string>)[row.kind]??row.kind,old:row.old?JSON.stringify(row.old):'—',new:row.new?JSON.stringify(row.new):'—'})))
 const previewColumns=columns([['kind','变化',90],['id','记录',235],['old','原版本',430],['new','新版本',430]])
-const componentColumns=columns([['component_type','费用',145],['component_key','费用项',210],['weight_unit','单位',85],['actual_weight','实重',110],['dimensional_weight','体积重',110],['billable_weight','计费重',110],['amount','金额',110],['currency','币种',85],['source_sheet','来源',160],['source_cells','单元格',115]])
+const componentColumns=columns([['component_type','费用',145],['component_key','费用项',210],['zone','Zone',75],['weight_unit','单位',85],['actual_weight','实重',100],['dimensional_weight','体积重',100],['billable_weight','计费重',100],['base_amount','基础运费',105],['nonstandard_amount','尺寸附加费',105],['amount','预估金额',105],['currency','币种',85],['source_sheet','来源',160],['source_cells','单元格',115]])
 const quoteRows=computed<Row[]>(()=> (trial.value?.components??[]).map((row,index)=>({...row,id:index+1})))
 function pickFile(event:Event){file.value=(event.target as HTMLInputElement).files?.[0]??null;preview.value=null;error.value='';notice.value=''}
 function err(e:unknown){if(axios.isAxiosError(e)){const d=e.response?.data;return Object.values(d?.errors??{}).flat().join('；')||d?.message||'操作失败，请重试。'}return '操作失败，请重试。'}
@@ -82,6 +83,7 @@ async function approveReview(){
   }catch(e){error.value=err(e)}finally{busy.value=false}
 }
 watch(()=>props.selectedVersion?.id,()=>{trial.value=null;reviewOpen.value=false;Object.assign(review,{evidence:'',confirm_contract:false,confirm_rules:false,confirm_restrictions:false})})
+watch(()=>props.selectedVersion?.book_key,(key)=>{if(key==='usps_public_20261004'){form.warehouse_code=props.uspsWarehouses.find(w=>!!w.postal_code)?.code??'';form.carrier='USPS';form.service='priority';form.country='US';form.handling_policy='internal'}},{immediate:true})
 </script>
 
 <template>
@@ -129,18 +131,22 @@ watch(()=>props.selectedVersion?.id,()=>{trial.value=null;reviewOpen.value=false
       </section>
       <section v-if="trialOpen&&selectedVersion" class="mvp-card">
         <form class="rate-form rate-trial" @submit.prevent="quote">
-          <label>仓库代码<input v-model="form.warehouse_code" required></label><label>物流商<input v-model="form.carrier" required></label><label>渠道<input v-model="form.service" required></label>
-          <label>国家代码<input v-model="form.country" maxlength="2" required></label><label>邮编<input v-model="form.postal_code"></label><label>试算日期<input v-model="form.as_of" type="date" required></label>
+          <label v-if="isUspsPublic">美国发货仓<select v-model="form.warehouse_code" required><option v-for="w in uspsWarehouses" :key="w.code" :value="w.code" :disabled="!w.postal_code">{{w.name}} · {{w.postal_code||'缺少始发 ZIP'}}</option></select></label>
+          <label v-else>仓库代码<input v-model="form.warehouse_code" required></label>
+          <label v-if="!isUspsPublic">物流商<input v-model="form.carrier" required></label><label v-if="!isUspsPublic">渠道<input v-model="form.service" required></label>
+          <label v-if="isUspsPublic">USPS 服务<select v-model="form.service"><option value="priority">Priority Mail</option><option value="ground_advantage">Ground Advantage</option></select></label>
+          <label v-if="!isUspsPublic">国家代码<input v-model="form.country" maxlength="2" required></label><label v-else>国家代码<input value="US" readonly></label>
+          <label>{{isUspsPublic?'收件目的地 ZIP':'邮编'}}<input v-model="form.postal_code" :required="isUspsPublic" :pattern="isUspsPublic?'[0-9]{5}(-[0-9]{4})?':undefined" placeholder="例如 10001"></label><label>试算日期<input v-model="form.as_of" type="date" required></label>
           <label>重量 kg<input v-model.number="form.weight_kg" type="number" min=".001" step=".001" required></label>
           <label>重量来源<select v-model="form.weight_basis"><option value="measured_packaged">包装实重</option><option value="estimated_packaged">预计包装重</option><option value="bare">商品裸重（+20%）</option></select></label>
           <label>长 cm<input v-model.number="form.length" type="number" min=".01" step=".01" required></label><label>宽 cm<input v-model.number="form.width" type="number" min=".01" step=".01" required></label><label>高 cm<input v-model.number="form.height" type="number" min=".01" step=".01" required></label>
-          <label>件数<input v-model.number="form.item_count" type="number" min="1" step="1" required></label>
-          <label>操作费<select v-model="form.handling_policy"><option value="internal">内部保守标准</option><option value="supplier">供应商报价</option></select></label>
-          <label class="rate-check"><input v-model="form.eligibility" type="checkbox"> 已核实商品及目的地适用性（仅试算）</label>
+          <label v-if="!isUspsPublic">件数<input v-model.number="form.item_count" type="number" min="1" step="1" required></label>
+          <label v-if="!isUspsPublic">操作费<select v-model="form.handling_policy"><option value="internal">内部保守标准</option><option value="supplier">供应商报价</option></select></label>
+          <label v-if="!isUspsPublic" class="rate-check"><input v-model="form.eligibility" type="checkbox"> 已核实商品及目的地适用性（仅试算）</label>
           <button class="mvp-button mvp-button-primary" :disabled="busy||!['approved','draft'].includes(selectedVersion.status)">试算</button>
         </form>
-        <p v-if="selectedVersion.status!=='approved'" class="rate-muted">当前为未审核版本，仅可查看基础运输费参考，不含额外操作费、未知附加费及未核实协议，不参与正式分仓比价。</p>
-        <div v-if="trial"><strong>{{trial.status==='draft_estimate'?'未审核基础运费参考（不可排名）':trial.status==='ready'?'预计总费用：¥'+Number(trial.total_cny).toFixed(2):(reasonLabels[trial.reason??'']??trial.reason??'暂不可计算')}}</strong><p v-if="trial.native_totals||trial.reference_native_totals">{{Object.entries(trial.native_totals??trial.reference_native_totals??{}).map(([k,v])=>k+' '+v.toFixed(4)).join(' / ')}}</p>
+        <p v-if="selectedVersion.status!=='approved'" class="rate-muted">当前版本仅用于官方商业基础运费估算，按矩形纸箱计费；不含 Flat Rate/Cubic 价格、仓库协议折扣及需人工确认的危险品、生鲜、尺寸申报不合规、特殊包装特性等费用；不参与正式分仓排名。</p>
+        <div v-if="trial"><strong>{{trial.status==='draft_estimate'?'官方基础运费参考（未审核，不参与排名）':trial.status==='ready'?'预计总费用：¥'+Number(trial.total_cny).toFixed(2):(reasonLabels[trial.reason??'']??trial.reason??'暂不可计算')}}</strong><p v-if="isUspsPublic&&trial.zone">始发 ZIP {{trial.origin_zip}} · Zone {{trial.zone}}</p><p v-if="trial.native_totals||trial.reference_native_totals">{{Object.entries(trial.native_totals??trial.reference_native_totals??{}).map(([k,v])=>k+' '+v.toFixed(4)).join(' / ')}}</p>
           <GlobalGrid v-if="quoteRows.length" namespace="grid.logistics.rate_quote.v1" title="计算明细" :columns="componentColumns" :rows="quoteRows" :required-column-ids="['component_type']" :show-search="false"/>
         </div>
       </section>
