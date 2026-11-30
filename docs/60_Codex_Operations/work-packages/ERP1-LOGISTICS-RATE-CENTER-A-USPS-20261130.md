@@ -86,3 +86,35 @@ Owner uploaded the exact final XLSX; SHA-256 4674cc49fac54a6193e4f521b11138668a5
 - npm run typecheck, npm run build, workspace-tab build guard, PHP lint and git diff --check pass.
 - Packaging MySQL CI previously failed because migrate:rollback --path still selected a newer unrelated migration batch. The packaging workflow now isolates each target migration in its own latest batch before rollback/reapply; this changes only the ephemeral CI test database.
 - No Production USPS ratebook import, zone-chart import, Speeda actual-bill apply, ratebook approval, automatic allocation ranking or ERP2 change has been performed.
+
+
+## 2026-11-30 continuation: formal navigation and logistics 4PX source intake
+
+### Owner-approved navigation
+- Added the existing Rate Center as the ninth Logistics level-2 item: 运费测算 → /logistics/rates (logistics.rates), with the existing logistics.view permission.
+- Updated both menu/APPROVED_MENU.json and config/erp_shell_navigation.php in lockstep; no new page, route, permission key, or navigation framework was introduced.
+- Preserved all existing Logistics child order; the new item follows 物流商.
+
+### Logistics upload access
+- Logistics users with the existing logistics.view + logistics.operate permissions can now open the import flow, preview a workbook and save a new version as a draft.
+- The separate approval control and approval route still require system.permissions.manage in addition to Logistics permissions. Uploading cannot activate a tariff.
+- The public quote / rate-center read permission remains logistics.view.
+
+### 4PX source intake boundary
+- Added a safe source-only path for .xls / .xlsx files whose original filename or worksheet name identifies 4PX but whose worksheet layout is not yet mapped.
+- Such a file is retained privately with its SHA-256 fingerprint, original filename, sheet inventory and uploader; the Rate Center records a 4PX 待解析原始费率文件 draft.
+- The UI explicitly reports that no rate rows were parsed. Source-only drafts contain zero rate components, bands and zones, have no verified effective date, cannot be approved through the current Germany-only approval flow, cannot be quoted, cannot enter allocation ranking and cannot write Order Profit.
+- This deliberately avoids guessing 4PX's column layout, zones, dimensional divisor, weight rounding, surcharges, remote-area rules, currency or effective date. Once Logistics uploads the first real 4PX workbook, inspect the exact original and implement a source-specific parser only for fields the file actually supports.
+- Unknown .xls / .xlsx files are also retained as non-quotable 待识别 source-only drafts rather than silently discarded.
+
+### Verification to complete
+- Run focused menu baseline, App Shell navigation, Logistics Rate Center workflow, 4PX source-only intake, parser and architecture hash tests.
+- Run TypeScript typecheck and production build including the mandatory workspace-tab verifier.
+- Prepare an isolated Local/UAT browser view for Owner inspection. No production menu change or rate upload is applied until this package passes Owner UAT and the separate Production release gate.
+
+
+### CI scope and known baseline drift
+- Extended the existing ERP1 Logistics Rate Center workflow path filters and SQLite job to run the navigation and domestic-logistics closure regressions alongside the Rate Center tests.
+- Focused acceptance passed: 59 tests / 1,204 assertions (2 existing conditional skips), plus the new approved-menu item test (1 test / 5 assertions).
+- TypeScript typecheck, production build, workspace-tab build guard, PHP lint and route registration passed.
+- A separate broad governance-test invocation also exposed pre-existing repository baseline drift outside this change: the global approved-menu runtime snapshot differs in other modules (e.g. existing Marketing/Inventory/Procurement entries and the carrier label), while the architecture frozen directory/file allowlists no longer match current main. The new logistics menu item-specific baseline, App Shell tests, domestic logistics closure and Rate Center tests pass. This task does not silently rewrite unrelated Owner-approved menus or frozen architecture inventories.

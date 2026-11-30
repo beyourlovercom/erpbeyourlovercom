@@ -73,6 +73,24 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         return new UploadedFile($path, 'synthetic-germany.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
     }
 
+    private function fourPxSourceFixture(): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'erp-4px-source-');
+        $book = new Spreadsheet;
+        $sheet = $book->getActiveSheet()->setTitle('4PX运费报价');
+        $sheet->setCellValue('A1', '4PX 物流服务报价');
+        $sheet->setCellValue('A2', '地区');
+        $sheet->setCellValue('B2', '计费重');
+        $sheet->setCellValue('C2', '运费');
+        $sheet->setCellValue('A3', '示例地区');
+        $sheet->setCellValue('B3', '0.5kg');
+        $sheet->setCellValue('C3', 32.5);
+        (new Xlsx($book))->save($path);
+        $book->disconnectWorksheets();
+
+        return new UploadedFile($path, '4PX-2026-11-30-Rate.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+    }
+
     private function saveFixture(User $actor, float $price = 3.82): int
     {
         $file = $this->fixture($price);
@@ -328,17 +346,20 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
     public function test_page_permission_and_draft_import_preview_diff_and_download(): void
     {
         $viewer = $this->actor(['logistics.view']);
+        $logistics = $this->actor(['logistics.view', 'logistics.operate']);
         $admin = $this->actor(['logistics.view', 'logistics.operate', 'system.permissions.manage']);
         $none = $this->actor([]);
         $this->actingAs($none)->get('/logistics/rates')->assertForbidden();
-        $this->actingAs($viewer)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', false));
+        $this->actingAs($viewer)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', false)->where('canApprove', false));
+        $this->actingAs($logistics)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', true)->where('canApprove', false));
+        $this->actingAs($admin)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', true)->where('canApprove', true));
         $this->actingAs($viewer)->postJson('/logistics/rates/preview', [])->assertForbidden();
         $file = $this->fixture();
         try {
-            $preview = $this->actingAs($admin)->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])->assertOk()
+            $preview = $this->actingAs($logistics)->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])->assertOk()
                 ->assertJsonPath('band_count', 14)->assertJsonPath('approval_allowed', false)->json();
             $this->assertDatabaseCount('logistics_rate_versions', 0);
-            $save = $this->actingAs($admin)->post('/logistics/rates/draft', ['file' => $file, 'sha256' => $preview['sha256'], 'effective_from' => '2025-05-05'], ['Accept' => 'application/json'])->assertOk()->json();
+            $save = $this->actingAs($logistics)->post('/logistics/rates/draft', ['file' => $file, 'sha256' => $preview['sha256'], 'effective_from' => '2025-05-05'], ['Accept' => 'application/json'])->assertOk()->json();
             $id = $save['version_id'];
             $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft', 'approved_by' => null]);
             $this->assertDatabaseCount('logistics_rate_bands', 14);
@@ -360,6 +381,42 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
             } finally {
                 unlink($changed->getPathname());
             }
+        } finally {
+            unlink($file->getPathname());
+        }
+    }
+
+    public function test_fourpx_rate_file_can_be_uploaded_by_logistics_as_source_only_draft(): void
+    {
+        $logistics = $this->actor(['logistics.view', 'logistics.operate']);
+        $viewer = $this->actor(['logistics.view']);
+        $file = $this->fourPxSourceFixture();
+
+        try {
+            $preview = $this->actingAs($logistics)->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])
+                ->assertOk()
+                ->assertJsonPath('book_key', 'fourpx_source')
+                ->assertJsonPath('source_only', true)
+                ->assertJsonPath('component_count', 0)
+                ->assertJsonPath('band_count', 0)
+                ->assertJsonPath('zone_count', 0)
+                ->assertJsonPath('approval_allowed', false)
+                ->json();
+
+            $saved = $this->actingAs($logistics)->post('/logistics/rates/draft', [
+                'file' => $file, 'sha256' => $preview['sha256'],
+            ], ['Accept' => 'application/json'])->assertOk()->json();
+            $id = $saved['version_id'];
+
+            $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft', 'effective_from' => null, 'approved_by' => null]);
+            $this->assertDatabaseHas('logistics_rate_books', ['key' => 'fourpx_source', 'supplier_name' => '4PX']);
+            $this->assertDatabaseCount('logistics_rate_components', 0);
+            $this->assertDatabaseCount('logistics_rate_bands', 0);
+            $this->assertDatabaseCount('logistics_rate_zones', 0);
+            $this->assertDatabaseCount('order_cost_entries', 0);
+
+            $this->actingAs($logistics)->postJson('/logistics/rates/'.$id.'/approve-germany-domestic', [])->assertForbidden();
+            $this->actingAs($viewer)->get('/logistics/rates/'.$id.'/original')->assertOk()->assertDownload('4PX-2026-11-30-Rate.xlsx');
         } finally {
             unlink($file->getPathname());
         }

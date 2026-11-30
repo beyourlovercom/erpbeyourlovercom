@@ -79,7 +79,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $levelTwo = collect($items)->where('level', 2)->values();
 
         $this->assertCount(13, $levelOne, self::MISMATCH.': level-1 count');
-        $this->assertCount(70, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
+        $this->assertCount(71, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
         $this->assertSame(['settings-backup'], $levelTwo->where('code', 'settings-backup')->pluck('code')->all(), self::MISMATCH.': backup child approval');
         $this->assertSame(['settings-fx'], $levelTwo->where('code', 'settings-fx')->pluck('code')->all(), self::MISMATCH.': FX child approval');
         $this->assertSame(
@@ -100,6 +100,21 @@ class ApprovedMenuBaselineTest extends TestCase
     }
 
     /** @throws JsonException */
+    public function test_logistics_rate_center_is_approved_as_the_ninth_logistics_child(): void
+    {
+        $items = collect($this->baseline()['items'])->where('parent_code', 'logistics')->sortBy('sort')->values();
+        $this->assertSame([
+            'logistics-wait-stock', 'logistics-china', 'logistics-oversea', 'logistics-tingon',
+            'logistics-awaiting-tracking', 'logistics-in-transit', 'logistics-exceptions',
+            'logistics-carriers', 'logistics-rates',
+        ], $items->pluck('code')->all());
+        $rate = $items->last();
+        $this->assertSame('运费测算', $rate['label_zh']);
+        $this->assertSame('/logistics/rates', $rate['url']);
+        $this->assertSame('logistics.rates', $rate['route']);
+        $this->assertSame('logistics.view', $rate['permission']);
+    }
+
     public function test_orders_master_and_archive_appear_under_orders_without_duplicate_tab_navigation(): void
     {
         $items = collect($this->baseline()['items'])->where('parent_code', 'orders')->sortBy('sort')->values();

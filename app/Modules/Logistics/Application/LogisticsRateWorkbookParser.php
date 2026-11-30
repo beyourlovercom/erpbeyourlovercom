@@ -10,7 +10,7 @@ use RuntimeException;
 /** Parse bounded known source layouts, retaining original workbook and marking every row unreviewed. */
 final class LogisticsRateWorkbookParser
 {
-    public function parse(string $path): array
+    public function parse(string $path, ?string $originalFilename = null): array
     {
         $format = IOFactory::identify($path, ['Xlsx', 'Xls']);
         $reader = IOFactory::createReader($format);
@@ -24,8 +24,10 @@ final class LogisticsRateWorkbookParser
             in_array('USPS尾程', $names, true) && in_array('GOFO尾程', $names, true) => 'speeda_us',
             in_array('DE-DHL （本地）', $names, true) && in_array('库内基础服务费用', $names, true) => 'tianyun_de',
             in_array('SD经济挂号-带电', $names, true) => 'speeda_sd',
+            str_contains(mb_strtolower($originalFilename ?? ''), '4px')
+                || count(array_filter($names, fn ($name) => str_contains(mb_strtolower($name), '4px'))) > 0 => 'fourpx_source',
             $format === 'Xls' && in_array('Sheet1', $names, true) => 'territory_evidence',
-            default => throw new RuntimeException('无法识别报价表结构，未导入'),
+            default => 'unclassified_source',
         };
         $selected = match ($source) {
             'usps_public_20261004' => ['PM Comm', 'USPS Ground Advantage Comm'],
@@ -34,9 +36,14 @@ final class LogisticsRateWorkbookParser
             'speeda_sd' => ['SD标准-特货', 'SDZH欧洲含税-普货', 'SDZH欧洲含税-带电', 'SDZH欧洲含税-化妆品', 'SD标准挂号-带电', 'SD经济挂号-带电', 'SD标准挂号-普货', 'SD经济挂号-普货', 'SD岛屿专线-普货', 'SD-S小包'],
             default => [],
         };
-        $out = ['book_key' => $source, 'sheets' => $names, 'parsed_sheets' => [], 'components' => [], 'zones' => [], 'warnings' => []];
+        $out = ['book_key' => $source, 'sheets' => $names, 'parsed_sheets' => [], 'components' => [], 'zones' => [], 'warnings' => [],
+            'source_only' => in_array($source, ['fourpx_source', 'unclassified_source', 'territory_evidence'], true)];
         if ($selected === []) {
-            $out['warnings'][] = '地区例外资料，仅保留原始文件；不能自动生成运费或当前税务规则。';
+            $out['warnings'][] = match ($source) {
+                'fourpx_source' => '4PX 原始费率文件已识别并可安全收录；当前尚未建立该文件的字段解析映射。本版本只保存原件供核验，不生成费率、不可试算、不可参与分仓或实际成本入账。收到实际文件后按原表结构建立解析规则。',
+                'territory_evidence' => '地区例外资料仅保留原始文件；不能自动生成运费或当前税务规则。',
+                default => '当前工作簿结构尚未匹配已知承运商解析规则；仅保存原件供核验，不生成费率、不可试算、不可参与分仓或实际成本入账。',
+            };
 
             return $out;
         }
