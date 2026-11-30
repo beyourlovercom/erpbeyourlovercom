@@ -1652,6 +1652,50 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_moreplus_lowercase_warehouse_precreate_address_exception_can_be_released(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $warehouses = $this->warehouses();
+        $warehouse = $warehouses['US-LA'];
+        $order = $this->orderAt($warehouse, '007erp-1130-c42152');
+        $this->actingAs($user)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+        $warehouse->update(['code' => 'us-la']);
+        $order->address()->update(['province_state' => 'Colorado', 'city' => 'Boulder', 'postal_code' => '80302']);
+        $batchId = '00000000-0000-4000-8000-000000000126';
+        DB::table('shipout_production_batches')->insert([
+            'id' => $batchId, 'operator_user_id' => $user->id,
+            'status' => 'completed_partial', 'dry_run' => false, 'total' => 1,
+            'created_at' => now()->subMinute(), 'updated_at' => now()->subMinute(),
+        ]);
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => $batchId, 'order_id' => $order->id,
+            'order_no' => $order->erp_order_id, 'status' => 'skipped',
+            'result_code' => 'SHIPOUT_R10_US_ADDRESS_INVALID',
+            'created_at' => now()->subMinute(), 'updated_at' => now()->subMinute(),
+        ]);
+        Http::fake();
+        self::assertSame('exceptions', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+        $this->postJson("/logistics/orders/{$order->id}/resolve-workbench-exception", [
+            'expected_workflow_revision' => $order->fresh()->workflow_revision,
+        ])->assertOk()->assertJsonPath('destination', 'pending');
+        self::assertSame('pending', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $order->id, 'marker' => 'warehouse_retry_released']);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $order->id, 'status' => 'skipped', 'result_code' => 'SHIPOUT_R10_US_ADDRESS_INVALID']);
+        $this->get('/logistics/oversea/us-moreplus?view=pending')
+            ->assertOk()->assertInertia(fn (Assert $page) => $page->where('rows.total', 1)
+            ->where('rows.data.0.shipout_production.attempted', false)
+            ->where('rows.data.0.shipout_production.status', 'pending_dispatch')
+            ->where('rows.data.0.warehouse_dispatch.failure_code', null));
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        // A new skip supersedes the old release marker; it must not be hidden.
+        DB::table('shipout_production_batch_items')->where('order_id', $order->id)->update(['updated_at' => now()->addMinute()]);
+        self::assertSame('exceptions', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+        $this->get('/logistics/oversea/us-moreplus?view=exceptions')
+            ->assertOk()->assertInertia(fn (Assert $page) => $page->where('rows.total', 1)
+            ->where('rows.data.0.shipout_production.status', 'oms_quarantined'));
+        Http::assertNothingSent();
+    }
+
     public function test_moreplus_outbound_roundtrip_return_previews_real_tracking_without_apply(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);

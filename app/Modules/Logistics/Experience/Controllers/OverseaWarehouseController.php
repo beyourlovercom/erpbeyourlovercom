@@ -40,6 +40,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
@@ -171,7 +172,7 @@ final class OverseaWarehouseController
             && Schema::hasTable('shipout_production_batch_items')
             ? DB::table('shipout_production_batch_items')
                 ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
-                ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id'])->unique('order_id')->keyBy('order_id')
+                ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id', 'updated_at'])->unique('order_id')->keyBy('order_id')
             : collect();
         // Latest durable, sanitized signed OMS evidence: no provider HTTP
         // while listing, pagination or counting.
@@ -695,6 +696,16 @@ final class OverseaWarehouseController
         $review = $shipment->overseaReview;
         $effectiveApproved = $review?->status === 'approved'
             && (int) $review->reviewed_warehouse_id === (int) $shipment->warehouse_id;
+
+        // Mirror the queue's release fence in the row projection. Retain
+        // historical batch evidence; only suppress an acknowledged pre-CREATE skip.
+        $release = $order?->operationalMarkers->firstWhere('marker', WarehouseExceptionResolution::RETRY_RELEASED);
+        if ($shipOutAttempt === null && $shipOutReadback === null && ($shipOutBatchItem->status ?? null) === 'skipped'
+            && blank($shipOutBatchItem->provider_order_id ?? null)
+            && $release?->marked_at !== null && isset($shipOutBatchItem->updated_at)
+            && $release->marked_at->gte(Carbon::parse($shipOutBatchItem->updated_at))) {
+            $shipOutBatchItem = null;
+        }
 
         return [
             'line' => $line,
