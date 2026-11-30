@@ -10,7 +10,7 @@ export function clearAccountWorkspaces(){
   for(const s of states.values()){s.pending=undefined;s.loaded=false}
   states.clear()
 }
-const fingerprint=(value:Value)=>JSON.stringify({active:value.active,tabs:value.tabs.map(t=>[t.href,t.pinned])})
+const fingerprint=(value:Value)=>JSON.stringify({active:value.active,tabs:value.tabs.map(t=>[t.href,t.pinned,t.pinOrder??null])})
 
 function state(id:number):State{
   let s=states.get(id)

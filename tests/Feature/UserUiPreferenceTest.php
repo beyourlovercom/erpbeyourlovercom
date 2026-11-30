@@ -58,7 +58,20 @@ final class UserUiPreferenceTest extends TestCase
         )];
         $this->actingAs($a)->putJson($url,['value'=>$value])->assertOk()
             ->assertJsonCount(4,'value.tabs')->assertJsonPath('value.tabs.3.pinned',false)->assertJsonPath('value.active','/orders');
-        $this->actingAs($a)->getJson($url)->assertOk()->assertJsonPath('userId',$a->id)->assertJsonCount(4,'value.tabs');
+        $this->actingAs($a)->getJson($url)->assertOk()->assertJsonPath('userId',$a->id)->assertJsonCount(4,'value.tabs')->assertJsonPath('value.tabs.0.pinOrder',1);
+        // Display order can change without changing the chronological pin order.
+        $value['tabs'] = [
+            ['href'=>'/logistics/china?view=pending','pinned'=>true,'pinOrder'=>3],
+            ['href'=>'/dashboard','pinned'=>true,'pinOrder'=>1],
+            ['href'=>'/orders','pinned'=>true,'pinOrder'=>2],
+            ['href'=>'/inventory','pinned'=>false],
+        ];
+        $this->actingAs($a)->putJson($url,['value'=>$value])->assertOk()
+            ->assertJsonPath('value.tabs.0.href','/logistics/china?view=pending')
+            ->assertJsonPath('value.tabs.0.pinOrder',3)
+            ->assertJsonPath('value.tabs.1.pinOrder',1);
+        $this->actingAs($a)->getJson($url)->assertOk()
+            ->assertJsonPath('value.tabs.0.pinOrder',3)->assertJsonPath('value.tabs.1.pinOrder',1);
         $this->actingAs($b)->getJson($url)->assertOk()->assertJsonPath('value',null);
         $this->actingAs($b)->putJson($url,['value'=>$value])->assertForbidden();
         $role->permissions()->detach($permissions['orders.view']);

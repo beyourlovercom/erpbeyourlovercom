@@ -7,7 +7,7 @@ import { workspaceViewState } from '../../lib/workspaceViewState'
 import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
-  visitWorkspaceTab, workspaceKey, toggleWorkspacePin, pinnedFirst, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
+  visitWorkspaceTab, workspaceKey, toggleWorkspacePin, pinnedFirst, moveWorkspaceTab, type WorkspaceTab, WORKSPACE_TAB_LIMIT,
 } from '../../lib/workspaceTabs'
 
 import { loadAccountWorkspace, queueAccountWorkspace } from '../../lib/workspaceAccountPreferences'
@@ -20,6 +20,40 @@ const tabs = ref<WorkspaceTab[]>([])
 const ready = ref(false)
 const notice = ref('')
 const dirty = ref(false)
+const dragKey = ref<string|null>(null)
+const dragOverKey = ref<string|null>(null)
+const stopDrag = () => { dragKey.value=null;dragOverKey.value=null }
+const beginDrag = (event:DragEvent,tab:WorkspaceTab) => {
+  if (!event.dataTransfer) return
+  dragKey.value=tab.key
+  event.dataTransfer.effectAllowed='move'
+  event.dataTransfer.setData('text/plain',tab.key)
+}
+const acceptsDrag = (tab:WorkspaceTab) => {
+  const source=tabs.value.find(entry=>entry.key===dragKey.value)
+  return !!source&&source.key!==tab.key&&!!source.pinned===!!tab.pinned
+}
+const overTab = (event:DragEvent,tab:WorkspaceTab) => {
+  if(!acceptsDrag(tab)){dragOverKey.value=null;return}
+  event.preventDefault()
+  if(event.dataTransfer)event.dataTransfer.dropEffect='move'
+  dragOverKey.value=tab.key
+}
+const dropTab = (event:DragEvent,tab:WorkspaceTab) => {
+  if(!acceptsDrag(tab)||!dragKey.value){stopDrag();return}
+  event.preventDefault()
+  tabs.value=moveWorkspaceTab(tabs.value,dragKey.value,tab.key)
+  stopDrag()
+  save()
+}
+const moveWithKeyboard = (tab:WorkspaceTab,direction:number) => {
+  const index=tabs.value.findIndex(entry=>entry.key===tab.key)
+  const target=tabs.value[index+direction]
+  if(!target||!!target.pinned!==!!tab.pinned)return
+  tabs.value=moveWorkspaceTab(tabs.value,tab.key,target.key)
+  save()
+}
+
 const strip = ref<HTMLElement | null>(null)
 const activeKey = computed(() => workspaceKey(props.currentUrl))
 const keyForStorage = computed(() => storageKeyForUser(props.userId))
@@ -259,9 +293,9 @@ const close = (tab: WorkspaceTab) => {
 }
 const togglePin = (tab: WorkspaceTab) => {
   const result = toggleWorkspacePin(tabs.value, tab.key)
-  if (result.blocked) { notice.value = '最多只能固定 ' + WORKSPACE_PIN_LIMIT + ' 个标签'; return }
+  if (result.blocked) return
   tabs.value = result.tabs
-  notice.value = tabs.value.find(x => x.key === tab.key)?.pinned ? '标签已固定' : '标签已取消固定'
+  notice.value = result.released ? '已固定新标签，自动取消固定：' + result.released.title : tabs.value.find(x => x.key === tab.key)?.pinned ? '标签已固定' : '标签已取消固定'
   save()
 }
 const sleepOthers = () => {
@@ -340,17 +374,21 @@ onBeforeUnmount(() => {
     <div ref="strip" class="erp-workspace-tab-strip">
       <div
         v-for="tab in tabs" :key="tab.key" class="erp-workspace-tab"
-        :class="{ 'is-active': tab.key === activeKey }"
+        :class="{ 'is-active': tab.key === activeKey, 'is-dragging':dragKey===tab.key, 'is-drop-target':dragOverKey===tab.key }"
+        :data-workspace-key="tab.key"
+        @dragover="overTab($event,tab)" @drop="dropTab($event,tab)" @dragleave="dragOverKey===tab.key && (dragOverKey=null)"
       >
         <button
           type="button" class="erp-workspace-tab-open"
           :title="tab.title" :aria-current="tab.key === activeKey ? 'page' : undefined"
+          draggable="true" @dragstart="beginDrag($event,tab)" @dragend="stopDrag"
+          @keydown.alt.left.prevent="moveWithKeyboard(tab,-1)" @keydown.alt.right.prevent="moveWithKeyboard(tab,1)"
           @click="open(tab)"
         >{{ tab.title }}</button>
         <button
           type="button" class="erp-workspace-tab-pin" :class="{ 'is-pinned': tab.pinned }"
           :aria-label="(tab.pinned ? '取消固定：' : '固定标签：') + tab.title"
-          :title="tab.pinned ? '取消固定' : '固定（最多 3 个）'"
+          :title="tab.pinned ? '取消固定' : '固定（满3个时自动解除最早固定的标签）'"
           @click="togglePin(tab)"
         >{{ tab.pinned ? '●' : '○' }}</button>
         <button
@@ -399,6 +437,8 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   background: var(--byl-canvas, #f7f8fa);
 }
+.erp-workspace-tab.is-dragging { opacity: .55; }
+.erp-workspace-tab.is-drop-target { box-shadow: inset 0 0 0 2px var(--byl-accent, #28847b); }
 .erp-workspace-tab.is-active {
   background: var(--byl-surface, #fff);
   border-color: var(--byl-accent, #28847b);
@@ -413,6 +453,7 @@ onBeforeUnmount(() => {
   min-height: 26px;
 }
 .erp-workspace-tab-open {
+  cursor: grab;
   max-width: 185px;
   padding: 3px 4px 3px 10px;
   overflow: hidden;

@@ -87,6 +87,10 @@ final class WorkspacePreference
             $tabs[] = ['key'=>$href,'href'=>$href,'title'=>$allowed[$href],
                 'lastUsed'=>is_int($tab['lastUsed'] ?? null) ? max(0,min($tab['lastUsed'], 9999999999999)) : 0,
                 'pinned'=>$pinned];
+            if ($pinned) {
+                $rank = $tab['pinOrder'] ?? null;
+                $tabs[array_key_last($tabs)]['pinOrder'] = is_int($rank) && $rank > 0 && $rank <= 1000000000 ? $rank : $pins;
+            }
             if (count($tabs) === 30) break;
         }
         $tabs = [...array_filter($tabs, fn ($tab) => $tab['pinned']), ...array_filter($tabs, fn ($tab) => ! $tab['pinned'])];
