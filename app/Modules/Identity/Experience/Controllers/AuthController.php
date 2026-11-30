@@ -17,6 +17,8 @@ class AuthController extends Controller
 
     public function root(Request $request): Response|RedirectResponse
     {
-        return $request->user() ? redirect()->route('dashboard') : Inertia::render('Auth/Login');
+        if (! $request->user()) return Inertia::render('Auth/Login');
+        $resume = app(\App\Modules\Shell\Application\WorkspacePreference::class)->resume($request->user());
+        return $resume !== null ? redirect()->to($resume) : redirect()->route('dashboard');
     }
 }

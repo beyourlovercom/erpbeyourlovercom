@@ -2187,3 +2187,55 @@ test('T4B complex warehouse and operational pages retain route-specific instance
   console.log('T4B_TRANSIENT_FORM_PRESERVES_WARM_PAGE_PASS')
 
 })
+
+
+test('V3 workspace persists three personal pins across fresh browser sessions',async({browser,page})=>{
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const nav=page.locator('nav.erp-workspace-tabs')
+  const pinned=()=>nav.locator('.erp-workspace-tab:has(.erp-workspace-tab-pin.is-pinned) .erp-workspace-tab-open')
+  const key='/ui/preferences/workspace.tabs.v3'
+  const pin=async(path:string)=>{
+    await page.locator('nav.shell-primary-nav a[href="'+path+'"]').first().click()
+    await expect(page).toHaveURL(new RegExp(path+'$'))
+    const row=nav.locator('.erp-workspace-tab.is-active')
+    await expect(row).toBeVisible()
+    await row.locator('.erp-workspace-tab-pin').click()
+  }
+  for(const path of ['/orders','/customers/orders','/kol/orders'])await pin(path)
+  await expect(pinned()).toHaveCount(3)
+  const names=await pinned().allTextContents()
+  await expect(nav.locator('.erp-workspace-tab').nth(0).locator('.is-pinned')).toHaveCount(1)
+  await expect(nav.locator('.erp-workspace-tab').nth(2).locator('.is-pinned')).toHaveCount(1)
+  await expect(nav.locator('.erp-workspace-tab:has(.is-pinned) .erp-workspace-tab-close[disabled]')).toHaveCount(3)
+  await expect.poll(async()=>{
+    const data=await (await page.request.get(key)).json()
+    return {pins:data.value?.tabs?.filter((t:{pinned:boolean})=>t.pinned).length,active:data.value?.active}
+  }).toEqual({pins:3,active:'/kol/orders'})
+  const fresh=await browser.newContext()
+  try{
+    const p=await fresh.newPage()
+    await p.goto('/login')
+    const creds=syntheticUsers().authorized
+    await p.getByLabel('邮箱').fill(creds.email)
+    await p.locator('input[name="password"]').fill(creds.password)
+    await Promise.all([p.waitForURL(url=>url.pathname==='/kol/orders'),p.getByRole('button',{name:'登录系统'}).click()])
+    const nav2=p.locator('nav.erp-workspace-tabs')
+    await expect(nav2.locator('.erp-workspace-tab-pin.is-pinned')).toHaveCount(3)
+    expect(await nav2.locator('.erp-workspace-tab:has(.is-pinned) .erp-workspace-tab-open').allTextContents()).toEqual(names)
+    await nav2.locator('.erp-workspace-tab.is-active .erp-workspace-tab-pin').click()
+    await expect.poll(async()=>{
+      const data=await (await p.request.get(key)).json()
+      return data.value?.tabs?.filter((t:{pinned:boolean})=>t.pinned).length
+    }).toBe(2)
+    const other=await browser.newContext()
+    try{
+      const q=await other.newPage()
+      await loginThroughUi(q,syntheticUsers().logisticsOperator)
+      await expect(q.locator('nav.erp-workspace-tabs')).toBeVisible()
+      await expect(q.locator('.erp-workspace-tab-pin.is-pinned')).toHaveCount(0)
+      const result=await (await q.request.get(key)).json()
+      expect(result.value?.tabs?.filter((t:{pinned:boolean})=>t.pinned)??[]).toEqual([])
+    }finally{await other.close()}
+  }finally{await fresh.close()}
+  console.log('V3_ACCOUNT_WORKSPACE_BROWSER_PASS',JSON.stringify({pins:3,crossBrowserRestore:true,lastPage:'/kol/orders',unpinPersisted:true,otherAccountIsolated:true}))
+})

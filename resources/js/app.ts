@@ -2,6 +2,7 @@ import { createInertiaApp, router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
 import { isPilotHostPage, pilotLease, pilotVisitStarted, pilotVisitFinished, pilotWriteStarted, pilotWriteFinished, clearPilotPages } from './lib/workspaceKeepAlivePilot'
 import { workspaceKey } from './lib/workspaceTabs'
+import { clearAccountWorkspaces } from './lib/workspaceAccountPreferences'
 import { workspaceHotCache } from './lib/workspaceHotCache'
 import axios from 'axios'
 import { createApp, h } from 'vue'
@@ -12,6 +13,13 @@ import { handleHttpFeedback } from './lib/httpFeedback'
 
 installAssetRecovery()
 const pilotEnabled=()=>usePage().props?.workspaceKeepAlivePilot===true
+let workspaceActor:number|null=null
+router.on('navigate',event=>{
+    const actor=(event.detail.page.props.auth as {user?:{id?:number}})?.user?.id??null
+    if(actor===null||(workspaceActor!==null&&actor!==workspaceActor))clearAccountWorkspaces()
+    workspaceActor=actor
+})
+
 router.on('httpException', event => {
     if (pilotEnabled() && [401,403,419].includes(event.detail.response.status)) {
         clearPilotPages(); workspaceHotCache.clear()

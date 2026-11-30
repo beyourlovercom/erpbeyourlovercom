@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, safeWorkspaceHref, storageKeyForUser,
-  visitWorkspaceTab, workspaceKey, workspaceTitle, toggleWorkspacePin, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
+  visitWorkspaceTab, pinnedFirst, durableWorkspaceValue, workspaceKey, workspaceTitle, toggleWorkspacePin, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
 } from './workspaceTabs'
 
 describe('ERP V4 bounded workspace tabs', () => {
@@ -29,6 +29,17 @@ describe('ERP V4 bounded workspace tabs', () => {
     expect(safeWorkspaceHref('/logistics/china?view=weship&global_grid=1'))
       .toBe('/logistics/china?view=all&global_grid=1&filter_carrier=weship')
     expect(workspaceTitle('国内发货', '/logistics/china?view=weship')).toContain('全部国内订单')
+  })
+
+  it('puts pinned entries first and persists only canonical route keys',()=>{
+    let tabs=visitWorkspaceTab([], '/orders?search=private', '订单', 1).tabs
+    tabs=visitWorkspaceTab(tabs, '/logistics/china?view=pending&search=private', '国内发货', 2).tabs
+    tabs=toggleWorkspacePin(tabs,'/logistics/china?view=pending').tabs
+    expect(pinnedFirst(tabs)[0].key).toBe('/logistics/china?view=pending')
+    const value=durableWorkspaceValue(tabs,'/orders',42)
+    expect(value.userId).toBe(42)
+    expect(value.tabs.map(t=>t.href)).toEqual(['/logistics/china?view=pending','/orders'])
+    expect(JSON.stringify(value)).not.toContain('private')
   })
 
   it('limits history to 30 lightweight entries, evicting only least-used background bookmark', () => {

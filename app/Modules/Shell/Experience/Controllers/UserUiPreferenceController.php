@@ -1,6 +1,7 @@
 <?php
 namespace App\Modules\Shell\Experience\Controllers;
 use App\Modules\Shell\Application\UserUiPreferenceService;
+use App\Modules\Shell\Application\WorkspacePreference;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 final class UserUiPreferenceController
@@ -8,7 +9,12 @@ final class UserUiPreferenceController
     public function __construct(private readonly UserUiPreferenceService $preferences) {}
     public function show(Request $request, string $namespace): JsonResponse
     {
-        return response()->json(['namespace' => $namespace, 'value' => $this->preferences->get($request->user(), $namespace)]);
+        $value = $this->preferences->get($request->user(), $namespace);
+        if ($namespace === WorkspacePreference::NAMESPACE && $value !== null) {
+            $value = app(WorkspacePreference::class)->normalize($request->user(), $value);
+        }
+        return response()->json(['namespace' => $namespace, 'value' => $value]
+            + ($namespace === WorkspacePreference::NAMESPACE ? ['userId'=>$request->user()->id] : []));
     }
     // Large registry layouts contain stable column IDs and primitive presentation
     // values only. Keep the historical 64 KiB limit for arbitrary preferences.
@@ -49,6 +55,12 @@ final class UserUiPreferenceController
                 },
             ],
         ]);
-        return response()->json(['namespace' => $namespace, 'value' => $this->preferences->put($request->user(), $namespace, $validated['value'])]);
+        $value = $validated['value'];
+        if ($namespace === WorkspacePreference::NAMESPACE) {
+            abort_unless(($value['userId'] ?? null) === $request->user()->id, 403);
+            abort_unless(($value['version'] ?? null) === 3 && is_array($value['tabs'] ?? null), 422);
+            $value = app(WorkspacePreference::class)->normalize($request->user(), $value);
+        }
+        return response()->json(['namespace' => $namespace, 'value' => $this->preferences->put($request->user(), $namespace, $value)]);
     }
 }

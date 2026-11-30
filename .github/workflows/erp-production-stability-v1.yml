@@ -39,7 +39,7 @@ jobs:
       - name: Logistics HTTP query-budget regression gate
         run: php artisan test tests/Feature/ProductionStability/LogisticsWaitStockQueryBudgetTest.php
       - name: ERP1 R5.3 registry row authority and layout persistence (SQLite)
-        run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php
+        run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Auth/AuthHomeContractTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php
       - name: Shell permission query-budget regression gate
         run: php artisan test tests/Feature/AppShellNavigationTest.php --filter=shell_navigation_permission_resolution_has_bounded_query_count
 
@@ -90,7 +90,7 @@ jobs:
           DB_USERNAME: root
           DB_PASSWORD: root
           ERP_LOCAL_ADMIN_BYPASS: 'false'
-        run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php
+        run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Auth/AuthHomeContractTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php
       - name: CA02 physical stock and MySQL timezone allocation gate
         env:
           DB_CONNECTION: mysql

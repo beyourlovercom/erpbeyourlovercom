@@ -7,8 +7,10 @@ import { workspaceViewState } from '../../lib/workspaceViewState'
 import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
-  visitWorkspaceTab, workspaceKey, toggleWorkspacePin, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
+  visitWorkspaceTab, workspaceKey, toggleWorkspacePin, pinnedFirst, type WorkspaceTab, WORKSPACE_TAB_LIMIT, WORKSPACE_PIN_LIMIT,
 } from '../../lib/workspaceTabs'
+
+import { loadAccountWorkspace, queueAccountWorkspace } from '../../lib/workspaceAccountPreferences'
 
 const props = defineProps<{ currentUrl: string; currentTitle: string; userId: number }>()
 const page = usePage()
@@ -95,8 +97,12 @@ const restoreViewState = () => {
 
 const save = () => {
   if (!ready.value) return
+  tabs.value = pinnedFirst(tabs.value)
   try { window.sessionStorage.setItem(keyForStorage.value, JSON.stringify(tabs.value)) }
   catch { /* private mode: navigation still works without persistence */ }
+  queueAccountWorkspace(props.userId,tabs.value,activeKey.value,()=>{
+    if(mounted)notice.value='工作区账号同步失败，本次记录仍保存在当前浏览器'
+  })
 }
 const visitCurrent = () => {
   if (!ready.value) return
@@ -114,12 +120,23 @@ const recordCurrent = () => {
   workspaceHotCache.capture(page as unknown as Page, props.userId)
   hotSize.value = workspaceHotCache.size
 }
-const reloadForUser = () => {
+let loadGeneration=0
+const reloadForUser = async () => {
+  const generation=++loadGeneration, actor=props.userId
+  ready.value=false
   try { workspaceViewState.hydrate(props.userId, window.sessionStorage) }
   catch { /* disabled storage must not break ERP navigation */ }
   let saved: string | null = null
   try { saved = window.sessionStorage.getItem(keyForStorage.value) } catch { /* optional */ }
-  tabs.value = restoreWorkspaceTabs(saved)
+  const sessionTabs=restoreWorkspaceTabs(saved)
+  const accountTabs=await loadAccountWorkspace(actor)
+  if(!mounted||generation!==loadGeneration||actor!==props.userId)return
+  // Server is authoritative across browsers. Preserve exact local filter URLs
+  // only for entries that still exist in the account's saved workspace.
+  tabs.value = pinnedFirst(accountTabs===null?sessionTabs:accountTabs.map(tab=>{
+    const local=sessionTabs.find(entry=>entry.key===tab.key)
+    return local?{...tab,href:local.href}:tab
+  }))
   ready.value = true
   visitCurrent()
   recordCurrent()
@@ -347,7 +364,8 @@ onBeforeUnmount(() => {
     <span class="erp-workspace-tab-count" :title="'工作标签 ' + tabs.length + '/' + WORKSPACE_TAB_LIMIT + '；热缓存 ' + hotSize + '/3'">{{ tabs.length }}/{{ WORKSPACE_TAB_LIMIT }}</span>
     <span v-if="hotStatus === 'validating'" class="erp-workspace-validation" role="status">正在校验最新数据…</span>
     <button v-if="hotStatus === 'failed'" class="erp-workspace-retry" type="button" @click="retryValidation">校验失败 · 重试</button>
-    <span class="sr-only" role="status" aria-live="polite">{{ notice }}</span>
+    <span v-if="notice.includes('账号同步失败')" class="erp-workspace-validation" role="status" :title="notice">工作区同步失败</span>
+    <span v-else class="sr-only" role="status" aria-live="polite">{{ notice }}</span>
   </nav>
 </template>
 

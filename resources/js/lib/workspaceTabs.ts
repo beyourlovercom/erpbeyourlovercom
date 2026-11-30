@@ -124,3 +124,12 @@ export function toggleWorkspacePin(
     blocked: false,
   }
 }
+
+/** Persistent preferences contain navigation keys only, not filters or business data. */
+export const pinnedFirst = (tabs: WorkspaceTab[]): WorkspaceTab[] =>
+  [...tabs.filter(tab=>tab.pinned),...tabs.filter(tab=>!tab.pinned)]
+export function durableWorkspaceValue(tabs:WorkspaceTab[],active:string|null,userId:number) {
+  return {version:3,userId,tabs:pinnedFirst(tabs).map(tab=>({
+    href:tab.key,lastUsed:Math.max(0,Math.trunc(tab.lastUsed)),pinned:tab.pinned===true,
+  })),active}
+}
