@@ -36,6 +36,7 @@ class Order extends Model
             'order_kind' => OrderKind::class,
             'order_status' => OrderStatus::class,
             'workflow_revision' => 'integer',
+            'allocation_frozen' => 'boolean',
             'routing_revision' => 'integer',
             'domestic_rejected_at' => 'datetime',
             'deleted_at' => 'datetime',

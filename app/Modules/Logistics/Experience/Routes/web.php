@@ -248,6 +248,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/logistics/wait-stock/batch-allocation/cost-preview', [LogisticsController::class, 'batchAllocationCostPreview'])->middleware([...$allocation, 'throttle:100,1,erp-logistics:logistics.allocation.batch-cost-preview:'])->name('logistics.fulfillment-allocation.batch-cost-preview');
     Route::post('/logistics/wait-stock/batch-allocation', [LogisticsController::class, 'batchAllocate'])
         ->middleware([...$allocation, 'throttle:100,1,erp-logistics:logistics.fulfillment-allocation.batch:'])->name('logistics.fulfillment-allocation.batch');
+    Route::post('/logistics/orders/{order}/fulfillment-allocation/freeze', [LogisticsController::class, 'freezeAllocation'])->middleware($allocation)->whereNumber('order')->name('logistics.fulfillment-allocation.freeze');
     Route::post('/logistics/orders/{order}/fulfillment-allocation/recommended', [LogisticsController::class, 'submitRecommendedAllocation'])->middleware($allocation)->name('logistics.fulfillment-allocation.recommended');
     Route::get('/logistics/wait-stock/allocation-products', [LogisticsController::class, 'allocationProducts'])->middleware($allocation)->name('logistics.allocation-products');
     Route::get('/logistics/orders/{order}/fulfillment-allocation/rate-preview', [LogisticsController::class, 'allocationRatePreview'])->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.allocation.rate-preview:'])->whereNumber('order')->name('logistics.fulfillment-allocation.rate-preview');
