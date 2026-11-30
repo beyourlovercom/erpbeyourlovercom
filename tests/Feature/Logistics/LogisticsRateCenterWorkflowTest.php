@@ -126,6 +126,69 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertSame('rule_unsupported', $estimator->quoteDraftTransport($request)['reason']);
     }
 
+    public function test_public_zone_reference_is_explicit_and_never_a_warehouse_quote(): void
+    {
+        $actor = $this->actor(['logistics.view']);
+        $id = \Tests\Support\InventoryProductRateFixture::create($actor->id, 'draft', 'lb');
+        $version = DB::table('logistics_rate_versions')->find($id);
+        DB::table('logistics_rate_books')->where('id', $version->book_id)->update(['key' => 'usps_public_20261004']);
+        DB::table('logistics_rate_components')->where('version_id', $id)->update([
+            'warehouse_code' => 'USPS-PUBLIC', 'carrier' => 'USPS', 'service' => 'priority', 'destination_zone' => '8', 'currency' => 'USD']);
+        $estimator = app(FulfillmentPlanCostEstimator::class);
+        $request = [...$this->request($id), 'warehouse_code' => 'USPS-PUBLIC', 'carrier' => 'USPS',
+            'service' => 'priority', 'country' => 'US', 'postal_code' => '', 'reference_zone' => '8'];
+        $quote = $estimator->quoteDraftTransport($request);
+        $this->assertSame('draft_estimate', $quote['status']);
+        $this->assertSame('public_zone_base_reference_only', $quote['reason']);
+        $this->assertSame('8', $quote['zone']);
+        $this->assertNull($quote['total_cny']);
+        $this->assertFalse($quote['eligible_for_ranking']);
+        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'postal_code' => '10001'])['reason']);
+        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'warehouse_code' => 'US-LA'])['reason']);
+        $this->assertSame('public_zone_reference_only', $estimator->quoteDraftTransport([...$request, 'reference_zone' => null])['reason']);
+        $this->assertSame('rate_version_not_approved', $estimator->quoteVersioned($request)['reason']);
+    }
+
+    public function test_actual_usps_notice_123_original_when_available(): void
+    {
+        $path = getenv('BYL_USPS_NOTICE123_FILE');
+        if (! $path || ! is_file($path)) {
+            $this->markTestSkipped('Exact Owner-supplied USPS workbook is not committed.');
+        }
+        $this->assertSame('testing', app()->environment());
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        $actor = $this->actor(['logistics.view', 'logistics.operate', 'system.permissions.manage']);
+        $file = new UploadedFile($path, basename($path), null, null, true);
+        $draft = app(LogisticsRateDraftService::class);
+        $preview = $draft->preview($file);
+        $this->assertSame('4674cc49fac54a6193e4f521b11138668a5d66d989aa88edc5a857757fe42645', $preview['sha256']);
+        $this->assertSame([18, 1305, 0], [$preview['component_count'], $preview['band_count'], $preview['zone_count']]);
+        $this->assertSame('2026-10-04', $preview['effective_from']);
+        $this->assertSame('2027-01-16', $preview['effective_until']);
+        $this->assertFalse($preview['approval_allowed']);
+        $id = $draft->save($file, $preview['sha256'], null, null, $actor->id)['version_id'];
+        $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft', 'effective_from' => '2026-10-04', 'effective_until' => '2027-01-16']);
+        $this->assertDatabaseCount('logistics_rate_bands', 1305);
+        $this->assertDatabaseCount('logistics_rate_zones', 0);
+        $this->assertTrue($draft->save($file, $preview['sha256'], null, null, $actor->id)['duplicate']);
+        $this->assertSame(0, $draft->preview($file)['counts']['changed']);
+        $this->assertSame(18, DB::table('logistics_rate_components')->where('warehouse_code', 'USPS-PUBLIC')->count());
+        $estimator = app(FulfillmentPlanCostEstimator::class);
+        $request = [...$this->request($id, ['weight_kg' => 5 * 0.45359237, 'item_count' => 1]), 'warehouse_code' => 'USPS-PUBLIC',
+            'carrier' => 'USPS', 'service' => 'priority', 'country' => 'US', 'postal_code' => '',
+            'reference_zone' => '8', 'as_of' => '2026-11-30'];
+        $q = $estimator->quoteDraftTransport($request);
+        $this->assertSame('draft_estimate', $q['status']);
+        $this->assertEquals(30.93, $q['reference_native_totals']['USD']);
+        $this->assertEquals(20.24, $estimator->quoteDraftTransport([...$request, 'service' => 'ground_advantage'])['reference_native_totals']['USD']);
+        $this->assertEquals(12.04, $estimator->quoteDraftTransport([...$request, 'reference_zone' => '1'])['reference_native_totals']['USD']);
+        $this->assertNull($q['total_cny']);
+        $this->assertSame('rate_version_outside_effective_dates', $estimator->quoteDraftTransport([...$request, 'as_of' => '2027-01-17'])['reason']);
+        $this->assertSame('rate_scope_missing', $estimator->quoteDraftTransport([...$request, 'warehouse_code' => 'US-LA', 'reference_zone' => null, 'postal_code' => '10001'])['reason']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+
     public function test_page_permission_and_draft_import_preview_diff_and_download(): void
     {
         $viewer = $this->actor(['logistics.view']);

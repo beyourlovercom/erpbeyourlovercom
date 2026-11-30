@@ -58,6 +58,16 @@ final class VersionedRateQuoteService
         if (! $version->effective_from || $date < $version->effective_from || ($version->effective_until && $date > $version->effective_until)) {
             return $this->blocked('rate_version_outside_effective_dates');
         }
+        $public = $warehouse === 'USPS-PUBLIC';
+        $explicitZone = $request['reference_zone'] ?? null;
+        if ($public && (! $draft || $weightOnly || $carrier !== 'USPS' || $country !== 'US' || trim($postal) !== ''
+            || ! is_string($explicitZone) || ! preg_match('/^[1-9]$/D', $explicitZone)
+            || DB::table('logistics_rate_books')->where('id', $version->book_id)->value('key') !== 'usps_public_20261004')) {
+            return $this->blocked('public_zone_reference_only');
+        }
+        if (! $public && $explicitZone !== null) {
+            return $this->blocked('public_zone_reference_only');
+        }
         $rows = DB::table('logistics_rate_components')->where('version_id', $id)
             ->where('warehouse_code', $warehouse)->where('carrier', $carrier)->where('service', $service)
             ->where('destination_country', $country)->orderBy('id')->get();
@@ -68,7 +78,10 @@ final class VersionedRateQuoteService
             return $this->blocked('rate_scope_missing');
         }
         $zone = null;
-        if ($rows->contains(fn ($r) => $r->destination_zone !== null)) {
+        if ($public) {
+            $zone = $explicitZone;
+            $rows = $rows->where('destination_zone', $zone)->values();
+        } elseif ($rows->contains(fn ($r) => $r->destination_zone !== null)) {
             $zones = DB::table('logistics_rate_zones')->where('version_id', $id)
                 ->where('warehouse_code', $warehouse)->where('carrier', $carrier)->where('service', $service)
                 ->where('destination_country', $country)->get();
@@ -169,10 +182,10 @@ final class VersionedRateQuoteService
                 'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $draft ? 'draft_actual_weight_transport_only' : 'actual_weight_only'];
         }
         if ($draft) {
-            return ['status' => 'draft_estimate', 'reason' => 'unapproved_transport_reference', 'version_id' => $id, 'as_of' => $date, 'zone' => $zone,
+            return ['status' => 'draft_estimate', 'reason' => $public ? 'public_zone_base_reference_only' : 'unapproved_transport_reference', 'version_id' => $id, 'as_of' => $date, 'zone' => $zone,
                 'components' => $result, 'native_totals' => null, 'total_cny' => null, 'reference_native_totals' => $totals,
                 'reference_total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null, 'fx' => $fx,
-                'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => 'transport_only'];
+                'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $public ? 'public_base_transport_only' : 'transport_only'];
         }
 
         return ['status' => ($fx['available'] ?? false) ? 'ready' : 'fx_unavailable',
