@@ -273,10 +273,17 @@ final class InventoryReservationFoundationTest extends TestCase
             'provider_sku'=>'GLOBAL-SM-UNKNOWN','product_id'=>null,
             'resolution_status'=>'unmatched','oms_total'=>0,'oms_available'=>0,'oms_locked'=>0,
         ]);
+        DB::table('xlwms_inventory_unverified_ages')->insert([
+            'warehouse_id' => $warehouse->id, 'product_id' => $good->id,
+            'unknown_age_quantity' => 9, 'last_snapshot_id' => $snapshot->id,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
         $service=app(InventoryReservationService::class);
         $reserved=$service->reserve($order->id,$warehouse->id,'res-sku-isolated-sm',null,$user);
         self::assertSame('reserved',$reserved['status']);
         self::assertSame(2,(int)$inventory->fresh()->quantity_reserved);
+        self::assertSame(9, (int) DB::table('xlwms_inventory_unverified_ages')
+            ->where('product_id', $good->id)->value('unknown_age_quantity'));
         $service->commit($reserved['id'],$user);
         self::assertSame(9,(int)$inventory->fresh()->quantity_on_hand);
         self::assertSame(0,(int)$inventory->fresh()->quantity_reserved);
@@ -287,6 +294,52 @@ final class InventoryReservationFoundationTest extends TestCase
             self::assertStringContainsString('OMS inventory SKU not confirmed',$e->getMessage());
         }
         self::assertSame(30,(int)WarehouseInventory::where('product_id',$unknown->id)->value('quantity_on_hand'));
+    }
+
+    public function test_us_sm_physical_proof_reserves_unknown_age_stock_but_not_oms_locked_units(): void
+    {
+        config()->set('inventory_sku_gate.enabled', true);
+        config()->set('xlwms.inventory_apply_enabled', true);
+        config()->set('xlwms.lot_reconciliation_v2_enabled', true);
+        $user = $this->userWith(['inventory.operate']);
+        $warehouse = Warehouse::query()->where('code', 'US-SM')->firstOrFail();
+        $product = $this->product('SM-PHYSICAL-PILLOW');
+        \App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection::query()->updateOrCreate(
+            ['warehouse_id' => $warehouse->id, 'provider' => 'xlwms'],
+            ['oms_warehouse_code' => 'Yangfan', 'app_key_encrypted' => 'test', 'app_secret_encrypted' => 'test']);
+        $snapshot = XlwmsInventorySnapshot::query()->create([
+            'warehouse_id' => $warehouse->id, 'wh_code' => 'Yangfan', 'checksum' => str_repeat('b', 64),
+            'status' => 'blocked', 'fetched_at' => now(), 'provider_sku_count' => 1,
+            'mapped_sku_count' => 1, 'unmatched_sku_count' => 0, 'blocked_sku_count' => 1,
+            'summary' => ['v2' => true],
+        ]);
+        $snapshot->rows()->create(['provider_sku' => $product->sku, 'product_id' => $product->id,
+            'resolution_status' => 'matched', 'oms_total' => 4, 'oms_available' => 3, 'oms_locked' => 1]);
+        DB::table('xlwms_inventory_unverified_ages')->insert([
+            'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
+            'unknown_age_quantity' => 4, 'last_snapshot_id' => $snapshot->id,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        app(\App\Modules\Logistics\Application\Xlwms\XlwmsAuthoritativePhysicalStockSyncService::class)
+            ->reconcileSnapshot('US-SM', $snapshot->id, true);
+        $service = app(InventoryReservationService::class);
+        $order = $this->order([[$product, 2]]);
+        $reserved = $service->reserve($order->id, $warehouse->id, 'sm-physical-good', null, $user);
+        self::assertSame('reserved', $reserved['status']);
+        $tooMany = $this->order([[$product, 2]]);
+        try {
+            $service->reserve($tooMany->id, $warehouse->id, 'sm-physical-insufficient', null, $user);
+            self::fail('OMS-locked and ERP-reserved quantities must not be reoffered');
+        } catch (DomainException $e) {
+            self::assertStringContainsString('Insufficient available inventory', $e->getMessage());
+        }
+        $stock = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
+            ->where('product_id', $product->id)->firstOrFail();
+        self::assertSame(2, $stock->quantity_reserved);
+        $service->commit($reserved['id'], $user);
+        self::assertSame(4, $stock->fresh()->quantity_on_hand);
+        self::assertSame(4, (int) DB::table('xlwms_inventory_unverified_ages')
+            ->where('product_id', $product->id)->value('unknown_age_quantity'));
     }
 
     public function test_de_provider_proof_isolates_availability_and_reservation_and_preserves_other_warehouse(): void

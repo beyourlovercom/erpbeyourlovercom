@@ -6,9 +6,7 @@ use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
-use App\Modules\Inventory\Infrastructure\Models\WarehouseInventoryLot;
 use App\Modules\Logistics\Application\Xlwms\XlwmsInventoryCoverage;
-use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventoryUnverifiedAge;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
 use Illuminate\Support\Facades\Schema;
 
@@ -93,23 +91,17 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
             : null;
         // Read-only diagnostics. Never use a blocked OMS snapshot to authorize a shipment.
         $latestUsSmSnapshot = $usSm !== null && Schema::hasTable('xlwms_inventory_snapshots')
-            ? XlwmsInventorySnapshot::query()->where('warehouse_id', $usSm['id'])->orderByDesc('id')->first()
+            ? XlwmsInventorySnapshot::query()->where('warehouse_id', $usSm['id'])->orderByDesc('fetched_at')->orderByDesc('id')->first()
             : null;
         $omsSnapshotUnapplied = $latestUsSmSnapshot !== null
             && (bool) ($latestUsSmSnapshot->summary['v2'] ?? false)
+            && ! (($latestUsSmSnapshot->summary['us_sm_authoritative_physical_v1'] ?? false) === true)
             && ! in_array($latestUsSmSnapshot->status, ['applied', 'partial_applied'], true);
-        $unknown = collect();
-        $dated = collect();
-        if ($usSm !== null && Schema::hasTable('xlwms_inventory_unverified_ages')) {
-            $unknown = XlwmsInventoryUnverifiedAge::query()->where('warehouse_id', $usSm['id'])->whereIn('product_id', $ids)->pluck('unknown_age_quantity', 'product_id');
-            $dated = WarehouseInventoryLot::query()->where('warehouse_id', $usSm['id'])->whereIn('product_id', $ids)->where('stock_status', 'sellable')->whereNotNull('putaway_date')->where('quantity', '>=', 0)->selectRaw('product_id, SUM(quantity) AS quantity')->groupBy('product_id')->pluck('quantity', 'product_id');
-        }
-
         $ownWarehouse = (int) ($ownReservation['warehouse_id'] ?? 0);
         $ownItems = collect($ownReservation['items'] ?? [])->pluck('quantity', 'product_id');
         $result = [];
         foreach ($ids as $productId) {
-            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $unknown, $dated, $providerAvailable, $omsSnapshotUnapplied, $latestUsSmSnapshot, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
+            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $omsSnapshotUnapplied, $latestUsSmSnapshot, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
                 /** @var WarehouseInventory|null $row */
                 $row = $rows->get($productId.':'.$warehouse['id']);
                 $state = (string) $warehouse['inventory_state'];
@@ -161,11 +153,7 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                     $available = min($available, max(0,
                         (int) ($providerAvailable[(int) $productId] ?? 0) - $reserved));
                 }
-                if ($available !== null && $usSm !== null && (int) $warehouse['id'] === (int) $usSm['id'] && $unknown->has($productId)) {
-                    $available = min($available, max((int) $dated->get($productId, 0) - $reserved, 0));
-                    $unverified = (int) $unknown->get($productId, 0);
-                    if ($unverified > 0) $available = min($available, max($onHand - $unverified - $reserved, 0));
-                }
+                // Financial lot age is not a fulfillment availability gate.
 
                 if ($deProviderAvailable !== null && (int) $warehouse['id'] === (int) $de['id']) {
                     $confirmed = array_key_exists((int) $productId, $deProviderAvailable);

@@ -3,6 +3,7 @@
 namespace App\Modules\Inventory\Experience\Console;
 
 use App\Modules\Logistics\Application\Xlwms\XlwmsInventorySyncService;
+use App\Modules\Logistics\Application\Xlwms\XlwmsAuthoritativePhysicalStockSyncService;
 use Illuminate\Console\Command;
 
 final class SyncXlwmsInventoryCommand extends Command
@@ -30,7 +31,14 @@ final class SyncXlwmsInventoryCommand extends Command
                 return self::INVALID;
             }
         }
-        try { $result = $service->sync((bool) $this->option('apply'), $warehouseCode); $this->line(json_encode($result, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT)); if (! $this->option('apply')) {
+        try {
+            // The approved US-SM physical write path must not invoke FIFO/fee apply.
+            if ($warehouseCode === 'US-SM' && $this->option('apply')) {
+                $result = app(XlwmsAuthoritativePhysicalStockSyncService::class)->run('US-SM', true);
+                $this->line(json_encode($result, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT));
+                return $result['stock_updated'] ? self::SUCCESS : self::FAILURE;
+            }
+            $result = $service->sync((bool) $this->option('apply'), $warehouseCode); $this->line(json_encode($result, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT)); if (! $this->option('apply')) {
             // A successfully recorded read-only mismatch snapshot is expected
             // evidence, not a failed API read or failed scheduled collection.
             if (in_array($result['status'], ['blocked', 'not_ready'], true)) {
