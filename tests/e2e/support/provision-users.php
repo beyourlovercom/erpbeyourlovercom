@@ -173,7 +173,7 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     // A non-elevated synthetic logistics operator; super_admin remains
     // deliberately read-only in the existing logistics security policy.
     $operatorRole = Role::query()->create(['key'=>'e2e_logistics_operator','label'=>'E2E Logistics Operator']);
-    foreach (['dashboard.view','logistics.view','logistics.operate'] as $permissionKey) {
+    foreach (['dashboard.view','logistics.view','logistics.operate', ...(getenv('BYL_E2E_PARENT_REALLOCATION') === '1' ? ['orders.view'] : [])] as $permissionKey) {
         $permission = Permission::query()->firstOrCreate(['key'=>$permissionKey],['label'=>$permissionKey]);
         $operatorRole->permissions()->attach($permission);
     }

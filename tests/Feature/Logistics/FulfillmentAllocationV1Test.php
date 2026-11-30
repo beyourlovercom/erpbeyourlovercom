@@ -854,6 +854,56 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertCount(6, $parent->fulfillmentChildren()->get());
     }
 
+    public function test_order_detail_revoke_allocation_returns_pending_and_requires_current_revision(): void
+    {
+        [, $root] = $this->scenario(1);
+        $actor = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        $url = '/customers/orders/'.$root->id;
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
+        $root->refresh();
+        $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
+        $revision = $root->workflow_revision;
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('allocationUi.reallocation_token', $token)->where('allocationUi.status', 'submitted'));
+        $this->actingAs($viewer)->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('allocationUi.reallocation_token', null));
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertForbidden();
+        $this->actingAs($actor)->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk()->assertJsonPath('archived_count', 0);
+        $this->assertNull($root->fresh()->shipment->warehouse_id);
+        $this->assertSame('pending_allocation', $root->fresh()->workflow_status);
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('allocationUi.reallocation_token', null)->where('allocationUi.status', 'pending')->where('allocationUi.can_operate', true));
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertConflict();
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'expected_workflow_revision' => $revision])->assertConflict();
+        $this->postJson($base.'/manual', ['assignments' => $assignments])->assertConflict();
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'expected_workflow_revision' => $root->fresh()->workflow_revision])->assertOk();
+        $this->assertSame('FACTORY', $root->fresh()->shipment->warehouse->code);
+    }
+
+    public function test_revoke_blocks_queued_provider_batch_before_any_archive(): void
+    {
+        [$actor, $root] = $this->scenario(2);
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => [
+            ['order_item_id' => $root->items[0]->id, 'source_code' => 'US-LA'],
+            ['order_item_id' => $root->items[1]->id, 'source_code' => 'FACTORY'],
+        ], 'stock_exception_acknowledged' => true])->assertOk();
+        $root->refresh();
+        $child = $root->originalFulfillmentChildren()->firstOrFail();
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $child->id,
+            'order_no' => $child->erp_order_id, 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
+        $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertConflict();
+        $this->assertCount(2, $root->originalFulfillmentChildren()->get());
+        $this->assertSame('submitted', $root->fresh()->fulfillmentAllocation->status);
+        $this->assertNull($child->fresh()->operational_archived_at);
+    }
+
     public function test_parent_reset_blocks_tracking_and_uncertain_or_completed_dispatch_without_tracking(): void
     {
         [$actor, $parent] = $this->scenario(2);

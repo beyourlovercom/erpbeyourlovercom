@@ -213,6 +213,8 @@ final class LogisticsController
             'warehouse_code' => ['required_if:action,warehouse', 'nullable', 'string', Rule::in($allowedWarehouseCodes)],
             'plan_keys' => ['sometimes', 'array'],
             'plan_keys.*' => ['string', 'max:128'],
+            'workflow_revisions' => ['sometimes', 'array'],
+            'workflow_revisions.*' => ['nullable', 'integer', 'min:0'],
             'confirmed' => ['required', 'accepted'],
             'cost_tokens'=>['sometimes','array'],
             'cost_tokens.*'=>['nullable','string','size:64'],
@@ -250,11 +252,12 @@ final class LogisticsController
                     $locked = Order::query()->with(['items', 'fulfillmentAllocation'])
                         ->lockForUpdate()->findOrFail($order->id);
                     abort_if($locked->fulfillmentAllocation?->status === 'submitted', 409, '该订单已完成分仓，未重复提交。');
+                    $revision = isset($data['workflow_revisions'][(string) $id]) ? (int) $data['workflow_revisions'][(string) $id] : null;
 
                     if ($data['action'] === 'recommend') {
                         $planKey = trim((string) ($data['plan_keys'][(string) $id] ?? ''));
                         abort_if($planKey === '', 422, '本订单无可确认的系统推荐，请人工分仓。');
-                        $this->allocationSubmissions->submitRecommended($locked,$planKey,null,$request->user(),null,$data['cost_tokens'][(string)$id]??null);
+                        $this->allocationSubmissions->submitRecommended($locked,$planKey,null,$request->user(),$revision,$data['cost_tokens'][(string)$id]??null);
                     } else {
                         abort_if($locked->items->isEmpty() || $locked->items->contains(
                             fn ($item): bool => strcasecmp(trim((string) ($item->source_sku ?: $item->sku)), 'gift') === 0
@@ -264,7 +267,7 @@ final class LogisticsController
                             'source_code' => $warehouseCode,
                         ])->values()->all();
                         // A bulk click cannot silently acknowledge missing/short stock.
-                        $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,null,$data['cost_tokens'][(string)$id]??null);
+                        $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,$revision,$data['cost_tokens'][(string)$id]??null);
                     }
                 });
                 $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已完成分仓'];
@@ -517,12 +520,13 @@ final class LogisticsController
             'assignments' => ['required', 'array', 'min:1'],
             'assignments.*.order_item_id' => ['required', 'integer'],
             'assignments.*.warehouse_id' => ['required', 'integer', Rule::exists('warehouses', 'id')->where('is_active', true)],
+            'expected_workflow_revision' => ['nullable', 'integer', 'min:0'],
             'stock_exception_acknowledged' => ['sometimes', 'boolean'],
         ]);
 
         $normalized = $this->normalizeQuickAssignments($order,$data['assignments']);
 
-        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),null,$data['cost_confirmation']??null));
+        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
 
         return back()->with('success', '分仓已提交');
     }

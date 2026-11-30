@@ -15,7 +15,7 @@ use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
-/** Explicit reset of a failed original split allocation using the tracking-number gate. */
+/** Atomic withdrawal of an unshipped allocation; historical fulfillment identities remain read-only. */
 final class ParentFulfillmentReallocationService
 {
     public function __construct(
@@ -48,7 +48,7 @@ final class ParentFulfillmentReallocationService
             $allocation = $root->fulfillmentAllocation()->lockForUpdate()->first();
             abort_unless(hash_equals(self::token($root, $allocation), $token), 409, '分仓方案已变化，请刷新后重新确认。');
             $children = $root->activeFulfillmentChildren()->orderBy('id')->lockForUpdate()->get();
-            abort_if($children->isEmpty(), 409, '没有需要归档的当前子订单，请直接分仓。');
+            abort_if($children->isEmpty() && ($allocation?->status !== 'submitted' && ! $root->shipment()->whereNotNull('warehouse_id')->exists()), 409, '没有需要撤销的当前分仓。');
             abort_if($children->contains(fn (Order $child) => ! in_array($child->fulfillment_role, [null, 'original'], true)), 409,
                 '存在补发履约，请先人工核对，不能整单重新分仓。');
             $family = collect([$root])->concat($children);
@@ -68,14 +68,20 @@ final class ParentFulfillmentReallocationService
                     || $attempts->contains(fn ($attempt) => filled($attempt->tracking_number)), 409,
                     '履约 '.$member->erp_order_id.' 已有物流单号，请人工确认是否已发货，并手工调整母订单。不能自动归档。');
             }
-            abort_if(DB::table('shipout_dispatch_attempts')->whereIn('order_id', $ids)->exists()
-                || DB::table('xlwms_dispatch_attempts')->whereIn('order_id', $ids)->exists(),
-                409, '已有仓库推送记录，不能自动整单重新分仓。请先核实仓库处理结果。');
+            foreach (['shipout_dispatch_attempts', 'xlwms_dispatch_attempts', 'warehouse_dispatch_states',
+                'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items'] as $table) {
+                abort_if(DB::table($table)->whereIn('order_id', $ids)->exists(), 409,
+                    '已有仓库推送或排队记录，禁止直接撤销分仓，请先核实仓库处理结果。');
+            }
+            abort_if(\App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
+                ->whereIn('source_order_id', $ids)->where('origin', 'external')->where('status', '!=', 'cancelled')->exists(),
+                409, '存在未取消的外采任务，请先处理采购单。');
             $parentShipment = $shipments->get($root->id);
-            abort_if($parentShipment && $parentShipment->warehouse_id !== null, 409, '母订单仍有独立发货仓，请先核对。');
+            abort_if($children->isNotEmpty() && $parentShipment && $parentShipment->warehouse_id !== null, 409, '母订单仍有独立发货仓，请先核对。');
             // Release only currently reserved stock. Never reverse committed stock or
             // alter historical procurement/dispatch evidence based on missing tracking.
             $reservations = DB::table('inventory_reservations')->whereIn('order_id', $ids)->orderBy('id')->lockForUpdate()->get();
+            abort_if($reservations->contains(fn ($reservation) => $reservation->status === 'committed'), 409, '存在已扣减库存，请先核实实际出库。');
             // All validation is complete. Release reservations via canonical
             // repository and archive only the old children, never delete them.
             foreach ($reservations->where('status', 'reserved') as $reservation) {
@@ -111,7 +117,7 @@ final class ParentFulfillmentReallocationService
                 $parentShipment->forceFill([
                     'warehouse_id' => null, 'warehouse_selection_source' => null,
                     'carrier' => null, 'service' => null, 'carrier_service_id' => null,
-                    'carrier_selection_source' => null, 'handled_by' => null,
+                    'carrier_selection_source' => null, 'handled_by' => null, 'shipment_status' => 'pending',
                 ])->save();
             }
             foreach ($root->items()->lockForUpdate()->get() as $item) {

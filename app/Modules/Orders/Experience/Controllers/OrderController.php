@@ -683,7 +683,8 @@ final class OrderController
             ? $order->fulfillmentChildren->filter(fn (Order $child): bool => in_array($child->fulfillment_role, [null, 'original'], true))->values()
             : collect();
         $hasCommittedDerivedFulfillment = $originalChildren->isNotEmpty();
-        $allocationCommitted = $order->fulfillmentAllocation !== null || $hasCommittedDerivedFulfillment;
+        $allocationCommitted = $order->fulfillmentAllocation?->status === 'submitted' || $hasCommittedDerivedFulfillment
+            || ($order->shipment?->warehouse_id !== null && $order->workflow_status !== 'pending_allocation');
         $fulfillmentSegments = $originalChildren->isNotEmpty() ? $originalChildren : collect([$order]);
         $logisticsStarted = $fulfillmentSegments->contains(function (Order $segment): bool {
             $shipment = $segment->shipment;
@@ -710,6 +711,10 @@ final class OrderController
             'status' => $allocationCommitted ? 'submitted' : ($order->order_status?->value === 'pending_shipment' ? 'pending' : 'locked'),
             'can_operate' => $entryAllowed && $order->order_status?->value === 'pending_shipment' && ! $allocationCommitted && $allocationAllowed,
             'can_reallocate' => $canReallocate,
+            'reallocation_token' => $allocationAllowed && $allocationCommitted && ! $order->isOperationallyArchived()
+                && $order->archived_at === null && $order->order_status?->value === 'pending_shipment'
+                && ! $logisticsStarted
+                ? \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::token($order, $order->fulfillmentAllocation) : null,
             'can_partial_reallocate' => $canPartialReallocate,
             'logistics_started' => $logisticsStarted,
             'requires_full_flow' => $requiresFullFlow,

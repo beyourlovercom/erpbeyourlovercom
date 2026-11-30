@@ -228,7 +228,7 @@ async function fetchReplacementAvailability(id:number){
 // Selection is intentionally scoped to the visible server page and business tab.
 const selectedBulkOrderIds = ref<number[]>([])
 const bulkBusy = ref(false)
-type BatchReview = {action:string; label:string; ids:number[]; skipped:number[]; quotes?:Record<string,AllocationCost>; costError?:string; costLoading?:boolean}
+type BatchReview = {action:string; label:string; ids:number[]; skipped:number[]; revisions:Record<string,number>; quotes?:Record<string,AllocationCost>; costError?:string; costLoading?:boolean}
 const batchReview = ref<BatchReview|null>(null)
 
 const gridSearchText = ref(props.gridSearch ?? '')
@@ -449,7 +449,7 @@ async function prepareGridBatch(payload:{action:string;reason:string}){
   batchReview.value={
     action:payload.action,
     label:bulkOptions.value.find(option=>option.value===payload.action)?.label??'批量操作',
-    ids,skipped,
+    ids,skipped,revisions:Object.fromEntries(selectedBulkOrders.value.filter(o=>ids.includes(o.id)&&o.workflow_revision!==undefined).map(o=>[String(o.id),o.workflow_revision!])),
   }
   const draft=batchReview.value
   if(payload.action==='archive'||!ids.length||!draft)return
@@ -492,7 +492,7 @@ async function confirmGridBatch(){
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json',...csrfHeaders()},
       body:JSON.stringify(archive?{order_ids:draft.ids}:{order_ids:draft.ids,action,warehouse_code:warehouseCode,
-        plan_keys:planKeys,confirmed:true,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
+        plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
     })
     const result=await response.json().catch(()=>({})) as {
       message?:string; results?:Array<{order_id:number;ok:boolean;message:string}>}
@@ -1122,7 +1122,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认重新分仓">
         <header><h2>⚠️ 确认重新分仓？</h2></header>
         <p class="batch-caution"><strong>警告：此操作将归档所有相关子订单！</strong></p>
-        <p>所有子订单均无物流单号时直接归档，母订单恢复待分仓；任一子订单已有物流单号时，请人工确认发货并手工调整母订单。归档不等于外部仓库撤单，已推送订单请核实仓库是否仍会发货。</p>
+        <p>所有子订单均无物流单号时直接归档，母订单恢复待分仓；任一子订单已有物流单号时，请人工确认发货并手工调整母订单。归档不等于外部仓库撤单。确认旧发货表、仓库或物流商均未处理，或已实际取消后，才能继续。</p>
         <footer><button class="secondary" type="button" @click="reallocationConfirmOpen=false">取消</button><button class="secondary reallocation-danger" type="button" data-testid="reallocation-confirm-submit" :disabled="submitting" @click="resetParentAllocation">确认归档并重新分仓</button></footer>
       </section>
     </div>
