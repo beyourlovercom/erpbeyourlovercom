@@ -142,7 +142,8 @@ final class UsNyCanaryDispatch
         }
         [$order, $connection, $payload] = $this->ready($id, $hash);
         $attempt = DB::transaction(function () use ($id, $actorId, $hash, $order, $payload, $recoveryId) {
-            Order::query()->whereKey($id)->lockForUpdate()->firstOrFail();
+            \App\Modules\Logistics\Application\AllocationDispatchFence::lock($id,
+                \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
             $prior = XlwmsDispatchAttempt::query()->where('order_id', $id)->lockForUpdate()->first();
             if ($recoveryId !== null) {
                 $operatorRecovery = $actorId !== null && $prior && (int) $prior->id === $recoveryId

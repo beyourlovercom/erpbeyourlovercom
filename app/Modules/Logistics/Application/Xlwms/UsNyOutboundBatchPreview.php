@@ -54,6 +54,7 @@ final class UsNyOutboundBatchPreview
             }
             $rows[] = ['order_id' => $id, 'order_no' => (string) ($order?->erp_order_id ?: $id),
                 'ready' => $blockers === [], 'blockers' => $blockers, 'payload_hash' => $hash,
+                'allocation_revision' => $order ? \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order) : null,
                 ...($recovery !== null ? ['recovery_attempt_id' => $recovery] : [])];
         }
 

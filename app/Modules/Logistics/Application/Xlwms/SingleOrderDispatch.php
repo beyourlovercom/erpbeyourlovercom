@@ -31,6 +31,7 @@ final class SingleOrderDispatch
             $data['blockers'][] = 'warehouse_route_mismatch';
         }
         $data['erp_order_status'] = $order->order_status?->value;
+        $data['allocation_revision'] = \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order);
         $attempt = XlwmsDispatchAttempt::query()->where('order_id', $orderId)->first();
         $data['attempt'] = $attempt ? [
             'state' => $attempt->state,
@@ -69,6 +70,8 @@ final class SingleOrderDispatch
         // Unique(order_id) and unique(third_order_no) forbid a second dispatch
         // even when two simultaneous HTTP handlers race.
         $attempt = DB::transaction(function () use ($order, $preview, $actorId): XlwmsDispatchAttempt {
+            \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $order->id,
+                $preview['allocation_revision'], (int) $order->shipment->warehouse_id);
             $existing = XlwmsDispatchAttempt::query()->where('order_id', $order->id)->lockForUpdate()->first();
             if ($existing) {
                 abort_unless(WarehouseDispatchStatus::canRetryLocalBlock($existing)

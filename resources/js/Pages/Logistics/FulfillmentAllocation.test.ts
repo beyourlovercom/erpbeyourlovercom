@@ -872,7 +872,7 @@ describe('parent reallocation confirmation', () => {
     await wrapper.findAll('button').find(button=>button.text()==='查看方案')!.trigger('click')
     document.body.querySelector<HTMLButtonElement>('[data-testid="reallocation-open"]')!.click()
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="reallocation-confirm"]')?.textContent).toContain('警告：此操作将归档所有相关子订单！')
+    expect(document.body.querySelector('[data-testid="reallocation-confirm"]')?.textContent).toContain('警告：此操作将清空当前分仓方案！')
     expect(fetchMock).not.toHaveBeenCalled()
     document.body.querySelector<HTMLButtonElement>('[data-testid="reallocation-confirm"] button')!.click()
     await flushPromises()
@@ -1014,5 +1014,42 @@ describe('ERP1 allocation reuses order item amendment', () => {
     await flushPromises()
     expect(Array.from(document.body.querySelectorAll('.primary-allocation button')).some(b=>b.textContent?.includes('添加产品')||b.textContent==='删除产品')).toBe(false)
     view.unmount()
+  })
+})
+
+describe('Allocation freeze V1', () => {
+  it('uses the same modal to freeze a pending order and refreshes both counts', async () => {
+    const meta=document.createElement('meta')
+    meta.name='csrf-token'
+    meta.content='stale-before-login'
+    document.head.appendChild(meta)
+    document.cookie='XSRF-TOKEN=latest%3Dtoken; path=/'
+    const fetchSpy=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'frozen'})})
+    vi.stubGlobal('fetch',fetchSpy)
+    const wrapper=mountPage({...props,globalGridPilotEnabled:false,frozenTotal:0})
+    await wrapper.find('.allocation-table .sticky-action button').trigger('click')
+    await flushPromises()
+    const freeze=document.body.querySelector<HTMLButtonElement>('[data-testid="allocation-freeze"]')!
+    expect(freeze).toBeTruthy()
+    expect(freeze.closest('.modal-actions')).toBeTruthy()
+    freeze.click()
+    await flushPromises()
+    expect(fetchSpy).toHaveBeenCalledWith('/logistics/orders/'+systemOrder.id+'/fulfillment-allocation/freeze',expect.objectContaining({method:'POST',headers:expect.objectContaining({'X-XSRF-TOKEN':'latest=token'})}))
+    const freezeRequest=fetchSpy.mock.calls.find(([url])=>String(url).endsWith('/freeze'))
+    expect(freezeRequest?.[1]?.headers).not.toHaveProperty('X-CSRF-TOKEN')
+    meta.remove()
+    document.cookie='XSRF-TOKEN=; Max-Age=0; path=/'
+    expect(router.reload).toHaveBeenCalledWith(expect.objectContaining({only:expect.arrayContaining(['pendingTotal','frozenTotal'])}))
+    expect(document.body.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
+  })
+  it('shows frozen orders only on the frozen tab and hides the freeze control there',async()=>{
+    const order={...systemOrder,allocation_frozen:true}
+    const wrapper=mountPage({...props,globalGridPilotEnabled:false,allocationView:'frozen',frozenTotal:1,pendingTotal:0,orders:{...props.orders,data:[order],total:1}})
+    expect(wrapper.find('[data-testid="allocation-frozen-tab"]').text()).toContain('1')
+    expect(wrapper.findAll('.allocation-table tbody .sticky-action button')).toHaveLength(1)
+    await wrapper.find('.allocation-table .sticky-action button').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
+    expect(document.body.querySelector('.modal-actions .primary')).toBeTruthy()
   })
 })

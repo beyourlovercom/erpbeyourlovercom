@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionInventoryAudit;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
@@ -297,6 +298,7 @@ final class ShipOutProductionCanaryPreflight
 
         return [
             'payload' => $payload,
+            'allocation_revision' => AllocationDispatchFence::revision($order),
             'summary' => [
                 'ready' => true,
                 'order_id' => $orderId,

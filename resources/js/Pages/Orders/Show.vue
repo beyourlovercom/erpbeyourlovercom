@@ -31,7 +31,7 @@ type Availability = { warehouse_id: number; warehouse_slug: string; warehouse_na
 type Warehouse = { id: number; slug: string; name: string; code: string; country_code: string | null; can_auto_allocate?: boolean }
 type CarrierServiceOption = { id:number; key:string; value:string; label:string; name_en:string|null; name_zh:string|null }
 type CarrierOption = { value:string; label:string; default_service_id:number|null; default_service_value:string|null; services:CarrierServiceOption[] }
-type AllocationUi = { status: 'pending' | 'submitted' | 'locked'; can_operate: boolean; can_reallocate?: boolean; can_partial_reallocate?: boolean; logistics_started?: boolean; requires_full_flow: boolean; selectable_warehouse_ids: number[]; recommended_warehouse_ids: Record<number, number | null>; selected_warehouse_ids: Record<number, number | null>; recommended_plan_key: string | null; can_use_recommendation: boolean; full_allocation_url: string }
+type AllocationUi = { status: 'pending' | 'submitted' | 'locked'; can_operate: boolean; can_reallocate?: boolean; can_partial_reallocate?: boolean; reallocation_token?: string | null; logistics_started?: boolean; requires_full_flow: boolean; selectable_warehouse_ids: number[]; recommended_warehouse_ids: Record<number, number | null>; selected_warehouse_ids: Record<number, number | null>; recommended_plan_key: string | null; can_use_recommendation: boolean; full_allocation_url: string }
 
 type OrderItem = {
   id: number
@@ -632,12 +632,31 @@ const postAllocation = (stockExceptionAcknowledged: boolean) => {
     onFinish: () => { allocationSubmitting.value = false },
   }
   if (!stockExceptionAcknowledged && allocationMatchesRecommendation.value && allocationUi.recommended_plan_key) {
-    router.post(`/logistics/orders/${props.order.id}/fulfillment-allocation/recommended`, { plan_key: allocationUi.recommended_plan_key, decision_note: null, cost_confirmation:quickCost.value?.confirmation_token??null }, options)
+    router.post(`/logistics/orders/${props.order.id}/fulfillment-allocation/recommended`, { plan_key: allocationUi.recommended_plan_key, decision_note: null, ...(props.order.workflow_revision !== undefined ? {expected_workflow_revision:props.order.workflow_revision} : {}), cost_confirmation:quickCost.value?.confirmation_token??null }, options)
     return
   }
-  router.post(`/logistics/orders/${props.order.id}/fulfillment-allocation/quick`, { assignments: props.order.items.map(item => ({ order_item_id: item.id, warehouse_id: allocationSelected(item.id) })), stock_exception_acknowledged: stockExceptionAcknowledged, cost_confirmation:quickCost.value?.confirmation_token??null }, options)
+  router.post(`/logistics/orders/${props.order.id}/fulfillment-allocation/quick`, { assignments: props.order.items.map(item => ({ order_item_id: item.id, warehouse_id: allocationSelected(item.id) })), stock_exception_acknowledged: stockExceptionAcknowledged, ...(props.order.workflow_revision !== undefined ? {expected_workflow_revision:props.order.workflow_revision} : {}), cost_confirmation:quickCost.value?.confirmation_token??null }, options)
 }
 
+
+const revokeAllocationBusy = ref(false)
+async function revokeAllocation() {
+  const token = props.allocationUi?.reallocation_token
+  if (!token || revokeAllocationBusy.value) return
+  if (!window.confirm('确认撤销分仓？将清空当前分仓方案；如有子单，将永久归档。订单恢复待分仓。请确认旧发货表、仓库或物流商均未处理；ERP 不会取消外部发货。')) return
+  revokeAllocationBusy.value = true
+  try {
+    const { data } = await axios.post('/logistics/orders/'+props.order.id+'/fulfillment-allocation/reset', {confirmed:true,token}, {headers:{Accept:'application/json'}})
+    if (data.status !== 'reset') throw new Error('撤销结果未确认')
+    reallocationOpen.value = false
+    allocationSelections.value = {}
+    publishGlobalFeedback({state:'SUCCESS',title:'已撤销分仓',message:'原分仓已清空，订单恢复待分仓。'})
+    router.reload({onFinish:()=>{revokeAllocationBusy.value=false}})
+  } catch (error) {
+    publishGlobalFeedback({state:'ERROR',title:'撤销未确认',message:axios.isAxiosError(error)?error.response?.data?.message ?? '请刷新后核对，禁止重复提交。':'请刷新后核对，禁止重复提交。'})
+    revokeAllocationBusy.value = false
+  }
+}
 
 const partialReallocationOpen = ref(false)
 const partialReallocationSegment = ref<FulfillmentSegment | null>(null)
@@ -1210,6 +1229,7 @@ onBeforeUnmount(() => {
           </div>
             </div>
             <div class="ord-fulfillment-actions" data-testid="fulfillment-actions">
+              <button v-if="allocationUi?.reallocation_token" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta ord-revoke-allocation" data-testid="revoke-allocation" :disabled="revokeAllocationBusy" @click="revokeAllocation">{{ revokeAllocationBusy ? '撤销中…' : '撤销分仓' }}</button>
               <template v-if="hasFulfillmentTable">
                 <button v-for="segment in pendingFulfillmentSegments" :key="`ship-${segment.order_id}`" type="button" class="erp-btn erp-btn-primary ord-fulfillment-cta" @click="openShipmentEditor(segment)">{{ segment.suffix ? `${segment.suffix} · ` : '' }}{{ canOperateLogistics ? '履约发货' : '查看履约' }}</button>
                 <button v-for="segment in reopenFulfillmentSegments" v-if="canReopenShipment" :key="`reopen-${segment.order_id}`" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="reopenFulfillment(segment.order_id)">{{ segment.suffix ? `${segment.suffix} · ` : '' }}重新发货</button>
@@ -2177,6 +2197,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .ord-fulfillment-cta { white-space: nowrap; }
+.ord-revoke-allocation { color: #b91c1c; border-color: #dc2626; }
 
 .ord-fulfillment-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ord-fulfillment-heading .erp-form-card-title { margin-bottom: 0; }
