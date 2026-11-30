@@ -60,11 +60,7 @@ final class ShipOutProductionOmsReadbackService
         if ($reconciliation === 'PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW') {
             $state = 'cancelled';
             $candidate = (string) ($result['provider_failure_code'] ?? '');
-            $reason = in_array($candidate, [
-                'PROVIDER_DUPLICATE_ORDER',
-                'PROVIDER_EZEESHIP_SHIPPING_ERROR',
-                'PROVIDER_CANCELLED_OTHER',
-            ], true) ? $candidate : 'PROVIDER_CANCELLED_OTHER';
+            $reason = in_array($candidate, ShipOutFailureReason::CANCEL_CODES, true) ? $candidate : 'PROVIDER_CANCELLED_OTHER';
         } elseif ($reconciliation === 'ORDER_VISIBLE_MANUAL_REVIEW_ONLY' && is_int($status)) {
             // Official ShipOut OpenAPI /JSON/order.json OpenOrderListVO.status:
             // 2 Awaiting Fulfillment, 3 Being Fulfilled, 4 Shipped,
@@ -136,7 +132,7 @@ final class ShipOutProductionOmsReadbackService
             : 'OMS_READBACK_UNAVAILABLE_MANUAL_CHECK';
         $affected = DB::table('shipout_production_batch_items')
             ->where('order_id', $orderId)
-            ->where('status', 'oms_visible')
+            ->whereIn('status', $state === 'cancelled' ? ['oms_visible', 'provider_cancelled'] : ['oms_visible'])
             ->update([
                 'status' => $itemStatus,
                 'result_code' => $resultCode,

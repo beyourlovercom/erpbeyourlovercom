@@ -223,6 +223,14 @@ final class ShipOutProductionOmsReadbackTest extends TestCase
         $this->assertDatabaseHas('shipout_dispatch_attempts', [
             'order_id' => $id, 'status' => 'acknowledged',
         ]);
+        $svc->recordResult($id, array_replace($this->providerResult($id, 6), ['provider_failure_code' => 'PROVIDER_ACCOUNT_BALANCE_INSUFFICIENT']));
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $id, 'result_code' => 'PROVIDER_ACCOUNT_BALANCE_INSUFFICIENT']);
+        $latest = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
+        $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $id)->first();
+        $projection = ShipOutProductionDispatchState::warehouseDispatch($attempt, 'pending', null, $latest);
+        $this->assertStringContainsString('余额或信用额度不足', $projection['label']);
+        $this->assertTrue($projection['can_prepare_cancelled_retry']);
+        $this->assertFalse(ShipOutProductionDispatchState::warehouseDispatch($attempt, 'shipped', null, $latest)['can_prepare_cancelled_retry']);
         $svc->recordResult($id, $this->providerResult($id, 3));
         $this->assertDatabaseHas('shipout_production_batch_items', [
             'order_id' => $id, 'status' => 'provider_cancelled',

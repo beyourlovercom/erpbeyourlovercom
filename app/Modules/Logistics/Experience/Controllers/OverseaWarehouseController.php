@@ -702,6 +702,7 @@ final class OverseaWarehouseController
             'erp_order_id' => $order?->erp_order_id,
             ...app(OrderContactProjection::class)->for($order),
             'order_url' => $order ? "/orders/{$order->id}" : null,
+            'fulfillment_parent_id' => $order?->fulfillment_parent_id,
             'recipient_name' => $order?->address?->recipient_name,
             'order_date' => $order?->order_date?->toDateString(),
             'country' => $order?->address?->country,

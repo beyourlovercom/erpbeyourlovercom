@@ -34,7 +34,7 @@ type WarehouseOption = { key:string; id:number; code:string; label:string; carri
 type Item = { sku:string|null; quantity:number; material_full_name?:string|null }
 type CarrierServiceOption = { id:number; key:string; value:string; label:string; name_en:string|null; name_zh:string|null }
 type CarrierOption = { value:string; label:string; default_service_id:number|null; default_service_value:string|null; services:CarrierServiceOption[] }
-type DispatchProjection = {status:string;label:string;detail:string;oms_order_no:string|null;last_checked_at:string|null;failure_code:string|null;can_retry_local_block:boolean}
+type DispatchProjection = {status:string;label:string;detail:string;oms_order_no:string|null;last_checked_at:string|null;failure_code:string|null;can_retry_local_block:boolean;can_prepare_cancelled_retry?:boolean}
 type OmsSnapshot = {
   state:string; oms_order_no:string|null; oms_status_code:string|null
   oms_status_checked_at:string|null; oms_tracking_no:string|null
@@ -61,7 +61,7 @@ type ShipOutStatus = {
   shipped_time_utc?:string|null; read_only:boolean; erp_shipment_unchanged?:boolean
 }
 type Row = {
-  line:number; order_id:number; erp_order_id:string|null; contact_user_name?:string|null; order_url:string|null; order_date?:string|null; recipient_name:string|null; country:string|null
+  line:number; order_id:number; erp_order_id:string|null; contact_user_name?:string|null; order_url:string|null; fulfillment_parent_id?:number|null; order_date?:string|null; recipient_name:string|null; country:string|null
   warehouse_id:number; warehouse_code?:string|null; warehouse_name:string|null; carrier:string|null; service:string|null; carrier_selection_source:string|null; tracking_number:string|null
   progress:string; note:string|null; reviewer_name?:string|null; reviewed_at?:string|null; xlwms?:OmsSnapshot|null; warehouse_dispatch?:DispatchProjection; retry_released?:boolean; review_status:'approved'|'pending'|'stockout'; shipment_status:string; workflow_status_projection?:{code:string;zh:string;en:string;color:string;source:string;mutable:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; order_kind?:string; routing_warehouse?:{code:string;name:string;source:string;revision:number}; source_type?:string; tracking_sync_status?:string|null; tracking_sync_reason?:string|null; tracking_sync_verified_at?:string|null; shipped_at?:string|null; items:Item[]
   web_draft?:WebDraft|null
@@ -222,7 +222,7 @@ type ShipOutBatchPreview = {
   scope?:'selected'|'all'; scan_count?:number; stockout_count?:number; excluded_count?:number
   items?:{order_id:number;order_no:string;ready:boolean;blockers:string[]}[]
 }
-type ShipOutBatchItem = { order_id:number; order_no:string; status:string; result_code:string|null; provider_order_id:string|null }
+type ShipOutBatchItem = { order_id:number; order_no:string; status:string; result_code:string|null; result_message?:string|null; provider_order_id:string|null }
 type ShipOutBatchStatus = { batch_id:string; status:string; dry_run:boolean; total:number; processed:number; items:ShipOutBatchItem[] }
 const shipoutBatchSelection = ref<number[]>([])
 const shipoutBatchPreviewIds = ref<number[]>([])
@@ -398,7 +398,7 @@ const shipoutBatchLabel=(status:string)=>({
   pending_oms:'API 已受理 · OMS 异步核实中',
   oms_visible_provisional:'OMS 可见 · 正在再次核实',
   oms_visible:'OMS 订单可见 · 待实际出库（非发货成功）',
-  provider_cancelled:'OMS 已取消／中止 · 禁止重发',
+  provider_cancelled:'OMS 已取消／中止 · 需人工处理后重推',
   needs_review:'OMS 核实未完成 · 人工处理',
   local_stockout:'缺货 · 未下单，需确认到货',
   skipped:'跳过（未下单）',uncertain:'结果不确定 · 禁止重发',
@@ -410,7 +410,12 @@ const shipoutBatchReason=(code:string|null)=>({
   CA_EXISTING_NO_CREATE:'发现已有仓库单，已阻止重复创建',CA_CREATE_UNCERTAIN:'创建结果不确定，禁止重发',CA_PRECHECK_FAILED:'订单状态、库存、审核或授权发生变化',CA_TRACKING_STAGED:'单号已回填 ERP',CA_ACK_PENDING_READBACK:'等待正式 OMS 签名回读',
   PROVIDER_DUPLICATE_ORDER:'仓库异步判定重复订单，请与 MorePlus 核对原有记录',
   PROVIDER_EZEESHIP_SHIPPING_ERROR:'EzeeShip 运输服务异常，请仓库核对账户和渠道',
-  PROVIDER_CANCELLED_OTHER:'仓库异步取消，请人工查看 OMS 原因',
+  PROVIDER_ACCOUNT_BALANCE_INSUFFICIENT:'MorePlus 账户余额或信用额度不足，请财务充值或恢复额度',
+  PROVIDER_ADDRESS_INVALID:'仓库判定收货地址无效，请核对地址',
+  PROVIDER_STOCK_INSUFFICIENT:'仓库反馈库存不足，请核对实际可用库存',
+  PROVIDER_SHIPPING_ERROR:'仓库运输服务异常，请核对渠道及面单',
+  SHIPOUT_R10_US_ADDRESS_INVALID:'美国收货地址州代码无效，州须为两位代码（如 CO），请核对州、城市及邮编是否填反',
+  PROVIDER_CANCELLED_OTHER:'仓库取消但未返回可识别原因，请查看 OMS 详细原因',
   OMS_VISIBLE_PENDING_REAL_FULFILLMENT:'OMS 有单，但不代表已经出库',
   OMS_VISIBLE_PROVISIONAL_RECHECK:'订单可见，等待二次 OMS 复核',
   SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE:'仓库实际 SKU 无可用库存，请查看缺货明细',
@@ -440,7 +445,7 @@ const shipoutProdCanSend = (row:Row) => !!props.shipoutProductionOperatorAllowed
   && !!shipoutProdPreview[row.order_id]?.payload_hash
   && shipoutProdPreview[row.order_id]?.shipping_mode === '9'
   && !shipoutProdBusy[row.order_id] && !shipoutProdSentOnce[row.order_id]
-async function shipoutProdRequest(row:Row, action:'preflight'|'send'|'status', payload:Record<string,string>={}) {
+async function shipoutProdRequest(row:Row, action:'preflight'|'send'|'status'|'retry-prepare', payload:Record<string,string>={}) {
   const isGet=action==='preflight'
   const csrf=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
   if(!isGet && !csrf) throw Error('CSRF 校验信息缺失')
@@ -468,8 +473,8 @@ async function shipoutProdRequest(row:Row, action:'preflight'|'send'|'status', p
       SHIPOUT_R9_HISTORY_DATE_UNVERIFIED:'海外仓历史订单日期不可靠；禁止自动提交',
       SHIPOUT_R9_HISTORY_CONTENT_UNVERIFIED:'海外仓历史订单缺少 SKU 或收件信息；禁止自动提交',
     }
-    throw Error(errors[result?.error_code] ||
-      (response.status===429?'请求过于频繁（HTTP 429），当前未下单，请稍后重试':response.status===403?'当前账号没有仓库操作权限':'正式 API 当前不可执行，请联系物流主管'))
+    throw Error((errors[result?.error_code] || result?.message ||
+      (response.status===429?'请求过于频繁（HTTP 429），当前未下单，请稍后重试':response.status===403?'当前账号没有仓库操作权限':'正式 API 当前不可执行，请联系物流主管')) + (result?.error_code ? '（'+result.error_code+'）' : '（HTTP '+response.status+'）'))
   }
   return response.json()
 }
@@ -508,7 +513,7 @@ async function shipoutProdSend(row:Row) {
     })
     shipoutProdErrors[row.order_id]=result.status==='acknowledged'
       ? 'API ACK 已受理 · 等待正式 OMS 异步复核。不是下单最终成功，禁止再次推送。'
-      : '供应商未接单：'+(result.result_code||'请人工查询')
+      : '供应商未接单：'+shipoutBatchReason(result.result_code||null)+(result.result_code?'（'+result.result_code+'）':'')
     if(result.status==='acknowledged' && result.provider_order_id) {
       // ACK is only a durable request receipt. Stay on the current view and
       // reload local audit state without claiming a warehouse-created order.
@@ -519,6 +524,19 @@ async function shipoutProdSend(row:Row) {
     shipoutProdErrors[row.order_id]=message
       +(message.includes('结果未知')||message.includes('提交结果不确定')
         ? '。禁止重新发送，请人工核对正式 OMS。' : '')
+  } finally {shipoutProdBusy[row.order_id]=false}
+}
+async function prepareMorePlusRetry(row:Row) {
+  if (!props.shipoutProductionOperatorAllowed || row.fulfillment_parent_id || !row.warehouse_dispatch?.can_prepare_cancelled_retry || shipoutProdBusy[row.order_id]) return
+  if (!window.confirm('确认取消原因已处理，准备重新推单？ERP 将实时查询原 OMS 是否已取消、未出库，保留原记录并退回待分仓。重新分仓审核后须人工提交新履约单，本操作不会下单。')) return
+  shipoutProdBusy[row.order_id]=true
+  try {
+    const result=await shipoutProdRequest(row,'retry-prepare',{confirmed:'1',provider_order_id:row.warehouse_dispatch.oms_order_no||''})
+    if(result.status!=='retry_prepared') throw Error('准备结果未确认，请刷新核对')
+    publishGlobalFeedback({state:'SUCCESS',title:'已准备重新推单',message:'原 OMS 历史已保留。请重新分仓、审核并提交新履约单。'})
+    router.reload({only:['rows','viewCounts']})
+  } catch(e) {
+    publishGlobalFeedback({state:'BLOCKED',title:'重新推单准备失败',message:e instanceof Error?e.message:'请查询原 OMS 后核对。'})
   } finally {shipoutProdBusy[row.order_id]=false}
 }
 async function shipoutProdRefresh(row:Row) {
@@ -1579,6 +1597,10 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       view:props.view,canReview:props.canReview,canOperate:props.canOperate,
       canResolveException:props.canResolveException??props.canOperate,
       exceptionBusy:()=>exceptionBusy.value!==null,
+      canPrepareCancelledRetry:(id:number)=>props.warehouseKey==='us-moreplus' && !!props.shipoutProductionOperatorAllowed
+        && !!visibleRows.value.find(row=>row.order_id===id && !row.fulfillment_parent_id && row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.tracking_number),
+      prepareCancelledRetry:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void prepareMorePlusRetry(row)},
+      cancelledRetryBusy:(id:number)=>!!shipoutProdBusy[id],
       resolveException:(r:GridListRow)=>{const row=visibleRows.value.find(item=>item.order_id===Number(r.id));if(row)void resolveWarehouseException(row)},
       get busy(){return reviewBusy.value},
       native:(r:GridListRow)=>openGridOperation(Number(r.id)),
@@ -1711,7 +1733,7 @@ const compactPages = computed<(number|string)[]>(() => {
         <div v-if="shipoutBatchStatus" class="shipout-batch-results">
           <span v-for="item in shipoutBatchStatus.items" :key="item.order_id">
             {{item.order_no}} · {{shipoutBatchLabel(item.status)}}
-            <small v-if="item.result_code">（{{shipoutBatchReason(item.result_code)}}）</small>
+            <small v-if="item.result_code">（{{item.result_message || shipoutBatchReason(item.result_code)}} · {{item.result_code}}）</small>
           </span>
         </div>
         <small v-if="shipoutBatchError" class="xlwms-error" role="alert">{{shipoutBatchError}}</small>
@@ -1966,8 +1988,10 @@ const compactPages = computed<(number|string)[]>(() => {
                         <small v-else>正式发货未授权；只能查询和预检，不会发送订单。</small>
                       </div>
                       <small v-if="row.shipout_production?.status==='oms_quarantined'" class="xlwms-error" role="alert">
-                        下发异常已隔离，其他合格订单不受影响。本单禁止自动重发；请 Dede 核实原 OMS 后人工处理。
+                        {{row.shipout_production?.label || shipoutBatchReason(row.warehouse_dispatch?.failure_code||null)}}。下发异常已隔离，本单禁止自动重发；请 Dede 核实原 OMS 后人工处理。
                       </small>
+                      <button v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.fulfillment_parent_id && shipoutProductionOperatorAllowed" type="button" class="xlwms-action primary" :disabled="shipoutProdBusy[row.order_id]" @click="prepareMorePlusRetry(row)">准备重新推单</button>
+                      <small v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry" class="xlwms-note">{{row.fulfillment_parent_id?'拆分履约须核对同母单其他子单；请联系分仓人员，不能整单重复发货。':'先解决取消原因，再准备重推、重新分仓及审核；系统保留历史并生成新履约单号。'}}</small>
                       <small v-if="row.shipout_production?.provider_order_id && !['oms_quarantined','oms_confirmed','oms_shipped_pending_tracking','oms_warehouse_awaiting'].includes(row.shipout_production?.status??'') && !shipoutProdStatus[row.order_id]" class="xlwms-note">
                         API ACK：{{row.shipout_production.provider_order_id}} · 尚未证实 OMS 有效接单，禁止再次推送；请查询正式 OMS。
                       </small>
@@ -1984,7 +2008,7 @@ const compactPages = computed<(number|string)[]>(() => {
                         提交结果待人工核对，禁止再次下发；请查询正式 OMS。
                       </small>
                       <small v-if="shipoutProdStatus[row.order_id]?.reconciliation==='PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW'" class="xlwms-error" role="alert">
-                        OMS 已取消／中止 · {{shipoutProdStatus[row.order_id].provider_order_id||'仓库订单 ID 未返回'}}。{{shipoutProdStatus[row.order_id].provider_failure_code==='PROVIDER_DUPLICATE_ORDER'?'仓库判定重复订单':shipoutProdStatus[row.order_id].provider_failure_code==='PROVIDER_EZEESHIP_SHIPPING_ERROR'?'EzeeShip 渠道异常':'请核对仓库取消原因'}}。禁止重发；不能同步 Tracking 或标记已发货。
+                        OMS 已取消／中止 · {{shipoutProdStatus[row.order_id].provider_order_id||'仓库订单 ID 未返回'}}。{{shipoutBatchReason(shipoutProdStatus[row.order_id].provider_failure_code||'PROVIDER_CANCELLED_OTHER')}}。禁止重发原 OMS 单号；禁止自动重发，不能同步 Tracking 或标记已发货。
                       </small>
                       <small v-else-if="shipoutProdStatus[row.order_id]" class="xlwms-note">
                         OMS：{{shipoutProdStatus[row.order_id].reconciliation==='NO_ERP_ATTEMPT_AND_NO_OMS_ORDER'?'ERP 未提交，OMS 无此单':shipoutProdStatus[row.order_id].reconciliation==='OMS_ORDER_WITHOUT_ERP_LEDGER_MANUAL_REVIEW'?'OMS 有单但 ERP 无记录，人工核对':shipoutProdStatus[row.order_id].reconciliation==='ORDER_VISIBLE_MANUAL_REVIEW_ONLY'?(shipoutProdStatus[row.order_id].oms_persisted_state==='provider_shipped'?'ShipOut 已发货 · ERP 待 Tracking 回写':shipoutProdStatus[row.order_id].oms_persisted_state==='warehouse_awaiting'?'仓库待处理':shipoutProdStatus[row.order_id].oms_persisted_state==='confirmed'?'仓库处理中（已核实）':'仓库订单可见 · 核实中'):'待仓库确认'}} · {{shipoutProdStatus[row.order_id].provider_order_id||'暂无仓库订单 ID'}} · {{shipoutProdStatus[row.order_id].oms_persisted_state==='provider_shipped'?'ERP 仍未完成 Tracking 同步':'ERP 未标记发货'}}

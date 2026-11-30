@@ -109,11 +109,7 @@ final class ShipOutProductionDispatchState
             'provider_cancelled', 'needs_review', 'uncertain', 'failed', 'skipped',
         ], true)) || in_array($latestOmsState, ['cancelled', 'unverified'], true);
         $code = (string) (($omsReadback->reason_code ?? null) ?: ($batchItem->result_code ?? ''));
-        $reason = match ($code) {
-            'PROVIDER_DUPLICATE_ORDER' => '海外仓判定重复订单',
-            'PROVIDER_EZEESHIP_SHIPPING_ERROR' => 'EzeeShip 运输服务失败',
-            default => '订单异常，需人工核对',
-        };
+        $reason = ShipOutFailureReason::message($code).($code !== '' ? '（'.$code.'）' : '');
         if ($quarantine) {
             return [
                 'attempted' => $attempted || $batchItem !== null,
@@ -180,6 +176,9 @@ final class ShipOutProductionDispatchState
             'failure_code' => $state['status'] === 'oms_quarantined'
                 ? (string) (($omsReadback->reason_code ?? null) ?: ($batchItem->result_code ?? 'SHIPOUT_BATCH_ITEM_QUARANTINED')) : null,
             'can_retry_local_block' => false,
+            'can_prepare_cancelled_retry' => $shipmentStatus === 'pending' && self::isOmsCreated($attempt)
+                && ($omsReadback->state ?? null) === 'cancelled' && (int) ($omsReadback->provider_status ?? 0) === 6
+                && (string) ($omsReadback->provider_order_id ?? '') === (string) ($attempt->provider_order_id ?? ''),
         ];
     }
 }

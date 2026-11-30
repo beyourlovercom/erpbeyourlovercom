@@ -5,13 +5,17 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Audit\Infrastructure\Models\AuditRecord;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
+use App\Modules\Inventory\Infrastructure\Models\InventoryReservation;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\OrderAuxiliaryStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
+use App\Modules\Procurement\Infrastructure\Models\ProcurementOrder;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
@@ -45,16 +49,16 @@ final class ParentFulfillmentReallocationService
     /** A retired root identity may still be referenced by external ledgers. */
     public static function requiresFreshIdentity(Order $order): bool
     {
-        return \App\Modules\Audit\Infrastructure\Models\AuditRecord::query()
+        return AuditRecord::query()
             ->where('action', 'fulfillment.parent_reallocation_reset')
             ->where('entity_id', (string) $order->id)
             ->where('after->root_requires_new_fulfillment_identity', true)->exists();
     }
 
     /** @return array{archived_count:int,workflow_revision:int} */
-    public function reset(Order $order, string $token, Authenticatable $actor): array
+    public function reset(Order $order, string $token, Authenticatable $actor, bool $cancelledRetry = false): array
     {
-        return DB::transaction(function () use ($order, $token, $actor): array {
+        return DB::transaction(function () use ($order, $token, $actor, $cancelledRetry): array {
             $root = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             KolOrderAccessScope::authorize($actor, $root);
             abort_if($root->fulfillment_parent_id !== null || $root->isOperationallyArchived()
@@ -67,6 +71,14 @@ final class ParentFulfillmentReallocationService
             $ids = $family->pluck('id')->all();
             $shipments = Shipment::query()->whereIn('order_id', $ids)->orderBy('order_id')->lockForUpdate()->get()->keyBy('order_id');
             $parentShipment = $shipments->get($root->id);
+            if ($cancelledRetry) {
+                abort_unless($children->isEmpty() && $parentShipment?->shipment_status === 'pending'
+                    && blank($parentShipment->tracking_number) && $parentShipment->shipped_at === null
+                    && strtoupper((string) $parentShipment->warehouse?->code) === 'US-LA'
+                    && ! $root->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
+                        ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
+                    409, '订单分仓或出库证据已变化，请刷新后核对。');
+            }
             $evidence = [];
             $rootHasHistory = self::requiresFreshIdentity($root) || $root->shipmentAttempts()->exists()
                 || ($parentShipment && ($parentShipment->shipment_status !== 'pending'
@@ -89,11 +101,11 @@ final class ParentFulfillmentReallocationService
             $reshipments = DB::table('xlwms_reshipments')->whereIn('original_order_id', $ids)->lockForUpdate()->get();
             $evidence['xlwms_reshipments'] = $reshipments->map(fn ($row) => ['id' => $row->id, 'original_order_id' => $row->original_order_id])->all();
             $rootHasHistory = $rootHasHistory || $reshipments->contains(fn ($row) => (int) $row->original_order_id === (int) $root->id);
-            $procurement = \App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
+            $procurement = ProcurementOrder::query()
                 ->whereIn('source_order_id', $ids)->where('origin', 'external')->lockForUpdate()->get();
             $evidence['procurement'] = $procurement->map(fn ($row) => $row->only(['id', 'source_order_id', 'status']))->all();
             $rootHasHistory = $rootHasHistory || $procurement->contains(fn ($row) => (int) $row->source_order_id === (int) $root->id && $row->status !== 'cancelled');
-            \App\Modules\Procurement\Infrastructure\Models\ProcurementOrder::query()
+            ProcurementOrder::query()
                 ->whereIn('id', $procurement->where('status', 'pending')->pluck('id'))
                 ->update(['status' => 'cancelled', 'status_updated_at' => now()]);
             $reservations = DB::table('inventory_reservations')->whereIn('order_id', $ids)->orderBy('id')->lockForUpdate()->get();
@@ -105,7 +117,7 @@ final class ParentFulfillmentReallocationService
             foreach ($reservations->where('status', 'reserved') as $reservation) {
                 $released = $this->reservations->release((int) $reservation->id, (int) $actor->getAuthIdentifier(), 'parent_fulfillment_reallocation');
                 $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'inventory.reservation.released',
-                    \App\Modules\Inventory\Infrastructure\Models\InventoryReservation::class, $reservation->id,
+                    InventoryReservation::class, $reservation->id,
                     ['status' => 'reserved'], $released, 'parent_fulfillment_reallocation');
             }
             $before = [
@@ -137,7 +149,7 @@ final class ParentFulfillmentReallocationService
             }
             if ($parentShipment) {
                 if ($rootHasHistory) {
-                    \App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt::query()->create([
+                    ShipmentAttempt::query()->create([
                         ...$parentShipment->only(['warehouse_id', 'warehouse_selection_source', 'carrier', 'service', 'carrier_selection_source', 'tracking_number', 'shipped_at', 'logistics_note', 'handled_by', 'shipment_status']),
                         'order_id' => $root->id, 'shipment_id' => $parentShipment->id,
                         'attempt_number' => ((int) $root->shipmentAttempts()->max('attempt_number')) + 1,
@@ -204,5 +216,4 @@ final class ParentFulfillmentReallocationService
             return ['archived_count' => $children->count(), 'workflow_revision' => $revision];
         });
     }
-
 }

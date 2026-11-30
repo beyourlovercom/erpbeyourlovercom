@@ -218,6 +218,45 @@ final class ShipOutProductionReadOnlyGatewayTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
 
+    public function test_balance_cancellation_reason_is_specific_and_redacted(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/*' => Http::response([
+            'result' => 'OK', 'data' => ['total' => 1, 'records' => [[
+                'orderNO' => 'C99999-007', 'orderId' => 'ORDER-123',
+                'warehouseId' => 'PROD-W-1', 'status' => 6,
+                'cancelReason' => 'Account Balance or Credit insufficient PRIVATE CUSTOMER TEXT',
+            ]]],
+        ], 200)]);
+        $result = $this->gateway()->orderPage('PROD-W-1', 'C99999-007');
+        $this->assertSame('PROVIDER_ACCOUNT_BALANCE_INSUFFICIENT', $result['records'][0]['cancel_category']);
+        $this->assertStringNotContainsString('PRIVATE CUSTOMER', json_encode($result));
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_cancelled_retry_requires_fresh_exact_unshipped_detail(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        $data = ['orderNO' => 'C99999-007', 'orderId' => 'ORDER-123',
+            'warehouseId' => 'PROD-W-1', 'status' => 6,
+            'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]]];
+        Http::fake(['https://open.shipout.com/api/*' => Http::sequence()
+            ->push(['result' => 'OK', 'data' => $data])
+            ->push(['result' => 'OK', 'data' => array_replace($data, ['status' => 4])])
+            ->push(['result' => 'OK', 'data' => array_replace($data, ['orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => 'TEST-TRACKING']]])])]);
+        $this->gateway()->assertCancelledUnshipped('PROD-W-1', 'ORDER-123', 'C99999-007');
+        foreach (['SHIPOUT_RETRY_CANCEL_NOT_VERIFIED', 'SHIPOUT_RETRY_OUTBOUND_EVIDENCE'] as $code) {
+            try {
+                $this->gateway()->assertCancelledUnshipped('PROD-W-1', 'ORDER-123', 'C99999-007');
+                $this->fail('Unsafe retry allowed');
+            } catch (\RuntimeException $e) {
+                $this->assertSame($code, $e->getMessage());
+            }
+        }
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
     public function test_r10_missing_or_cross_warehouse_order_identity_never_egresses(): void
     {
         config()->set('shipout.production_read_enabled', true);
