@@ -89,7 +89,7 @@ final class XlwmsInventorySyncService
             $providerSkus[$sku] = true;
         }
 
-        $inventoryRows = $this->allPages(fn (int $page) => $this->gateway->integratedInventoryPage($connection, ['page' => $page, 'pageSize' => $pageSize, 'whCode' => $whCode, 'stockType' => 0]), fn (array $response, int $page) => $this->parser->inventoryPage($response, $whCode, $page, $pageSize), true);
+        $inventoryRows = $this->allPages(fn (int $page) => $this->gateway->integratedInventoryPage($connection, ['page' => $page, 'pageSize' => $pageSize, 'whCodeList' => $whCode, 'stockType' => 0]), fn (array $response, int $page) => $this->parser->inventoryPage($response, $whCode, $page, $pageSize), true);
         if ($inventoryRows === []) {
             $checksum = hash('sha256', json_encode(['snapshot_schema' => 2, 'wh_code' => $whCode, 'products' => array_keys($providerSkus), 'inventory' => []], JSON_THROW_ON_ERROR));
             return $this->result($this->persistAndMaybeApply($warehouse, $whCode, $checksum, $providerSkus, [], [], [], [], 0, 0, 0, 'not_ready', false, []));

@@ -101,7 +101,7 @@ final class UsNyCanaryDispatch
         $count = 0;
         for ($page = 1; $page <= 1000; $page++) {
             $p = $this->parser->inventoryPage($this->stock->integratedInventoryPage($connection,
-                ['page' => $page, 'pageSize' => 10, 'whCode' => 'US01', 'stockType' => 0]), 'US01', $page, 10);
+                ['page' => $page, 'pageSize' => 10, 'whCodeList' => 'US01', 'stockType' => 0]), 'US01', $page, 10);
             $total ??= $p['total'];
             if ($p['total'] !== $total || count($p['rows']) !== min(10, max(0, $total - ($page - 1) * 10))) {
                 throw new RuntimeException('US_NY_STOCK_INCOMPLETE');

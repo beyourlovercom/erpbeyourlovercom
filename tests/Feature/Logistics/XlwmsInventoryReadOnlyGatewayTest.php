@@ -21,12 +21,14 @@ final class XlwmsInventoryReadOnlyGatewayTest extends TestCase
         $gateway = new XlwmsInventoryReadOnlyGateway();
 
         $gateway->productPage($connection, ['page' => 1, 'pageSize' => 10]);
-        $gateway->integratedInventoryPage($connection, ['page' => 1, 'pageSize' => 10, 'whCode' => 'US-SM']);
+        $gateway->integratedInventoryPage($connection, ['page' => 1, 'pageSize' => 10, 'whCodeList' => 'US-SM', 'stockType' => 0]);
         $gateway->logisticsChannels($connection, 'Hannover');
 
         Http::assertSentCount(3);
         Http::assertSent(fn ($request): bool => str_contains($request->url(), '/product/pagelist?authcode='));
-        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/integratedInventory/pageOpen?authcode='));
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/integratedInventory/pageOpen?authcode=')
+            && ((array) $request['data'])['whCodeList'] === 'US-SM'
+            && !array_key_exists('whCode', (array) $request['data']));
         Http::assertSent(fn ($request): bool => str_contains($request->url(), '/logistics/channel/list?authcode=')
             && ((array) $request['data'])['whCode'] === 'Hannover');
         Http::assertNotSent(fn ($request): bool => str_contains($request->url(), 'outboundOrder'));
