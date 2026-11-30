@@ -130,6 +130,12 @@ final class ShipOutProductionCanaryPreflight
             throw new RuntimeException('SHIPOUT_R10_PRIOR_ATTEMPT_BLOCKED');
         }
 
+        // Validate known local address errors before any external network request.
+        if (! preg_match('/^[A-Z]{2}$/D', (string) ($payload[0]['toAddress']['stateCode'] ?? ''))
+            || ($payload[0]['toAddress']['countryCode'] ?? null) !== 'US') {
+            throw new RuntimeException('SHIPOUT_R10_US_ADDRESS_INVALID');
+        }
+
         $snapshot = $this->inventory->snapshot();
         if (($snapshot['warehouse_id'] ?? null) !== self::WAREHOUSE
             || ($snapshot['client_org_id'] ?? null) !== self::ORG) {
@@ -269,11 +275,6 @@ final class ShipOutProductionCanaryPreflight
         }
         if ($items === []) {
             throw new RuntimeException('SHIPOUT_R10_NO_ITEMS');
-        }
-
-        if (! preg_match('/^[A-Z]{2}$/D', (string) ($payload[0]['toAddress']['stateCode'] ?? ''))
-            || ($payload[0]['toAddress']['countryCode'] ?? null) !== 'US') {
-            throw new RuntimeException('SHIPOUT_R10_US_ADDRESS_INVALID');
         }
 
         $payload[0]['shipmentForms'][0]['productList'] = $items;
