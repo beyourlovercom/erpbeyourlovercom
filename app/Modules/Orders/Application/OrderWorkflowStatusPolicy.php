@@ -64,9 +64,9 @@ final class OrderWorkflowStatusPolicy
                 $allowed = (bool) $definition['mutable']
                     && ! in_array($code, ['cancelled', 'pending_allocation'], true);
             }
-            // Hold commands are available only on the eligible domestic order, not KOL or overseas rows.
+            // Hold commands depend on fulfillment eligibility and logistics authority, not order kind.
             if (DomesticShippingHold::isHeld($code)) {
-                $allowed = ! $blocked && $customer && $operator && DomesticShippingHold::blocker($order, $code, true) === null;
+                $allowed = ! $blocked && $operator && DomesticShippingHold::blocker($order, $code, true) === null;
             } elseif (DomesticShippingHold::isHeld($order->workflow_status)) {
                 $allowed = false;
             }
@@ -97,7 +97,7 @@ final class OrderWorkflowStatusPolicy
             default => null,
         };
         if (DomesticShippingHold::isHeld($order->workflow_status)) {
-            $canResume = ! $blocked && $customer && $operator
+            $canResume = ! $blocked && $operator
                 && DomesticShippingHold::blocker($order, DomesticShippingHold::RESUME, true) === null;
             $options[] = ['code' => DomesticShippingHold::RESUME, 'en' => 'Resume pending shipment', 'zh' => '恢复待发货',
                 'color' => 'green', 'mutable' => $canResume,

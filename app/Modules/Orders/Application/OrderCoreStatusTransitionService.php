@@ -50,7 +50,8 @@ final class OrderCoreStatusTransitionService
             if ((int) $locked->workflow_revision !== $expectedRevision) {
                 throw new HttpException(409, '订单状态已变化，请刷新后重试。');
             }
-            if (! in_array($locked->order_kind, [OrderKind::Customer, OrderKind::FulfillmentDerived], true)) {
+            $isDomesticCommand = in_array($command, DomesticShippingHold::CODES, true) || $command === DomesticShippingHold::RESUME;
+            if (! $isDomesticCommand && ! in_array($locked->order_kind, [OrderKind::Customer, OrderKind::FulfillmentDerived], true)) {
                 throw new HttpException(409, '此操作只适用于客户履约订单。');
             }
 
@@ -62,7 +63,6 @@ final class OrderCoreStatusTransitionService
                     || $shipment?->shipped_at !== null, 409, '已有实际发货记录，请使用专用补发或异常处理流程。');
             }
             $wasDomesticHold = DomesticShippingHold::isHeld($locked->workflow_status);
-            $isDomesticCommand = in_array($command, DomesticShippingHold::CODES, true) || $command === DomesticShippingHold::RESUME;
             if ($wasDomesticHold && ! $isDomesticCommand) {
                 throw new HttpException(409, '请先通过恢复待发货解除冻结，不可直接更改为其他状态。');
             }
