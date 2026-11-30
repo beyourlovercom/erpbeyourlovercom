@@ -19,7 +19,7 @@ final class UserManagementTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_workspace_pilot_lease_is_scoped_to_permissions_and_disabled_in_production(): void
+    public function test_workspace_pilot_lease_is_scoped_to_permissions_and_requires_explicit_production_enablement(): void
     {
         config(['workspace_keepalive.pilot' => true]);
         $user = $this->userWith(['dashboard.view', 'orders.view'], 'workspace_lease_test');
@@ -39,6 +39,12 @@ final class UserManagementTest extends TestCase
             app()->detectEnvironment(fn (): string => 'production');
             $this->get('/dashboard')->assertOk()->assertInertia(fn (Assert $page) => $page
                 ->where('workspaceKeepAlivePilot', false)->where('workspaceKeepAliveLease', null));
+            config(['workspace_keepalive.production_enabled' => true]);
+            $this->get('/dashboard')->assertOk()->assertInertia(fn (Assert $page) => $page
+                ->where('workspaceKeepAlivePilot', true)->where('workspaceKeepAliveExpanded', true)
+                ->where('workspaceKeepAliveLease.scope', fn ($scope) => is_string($scope) && preg_match('/^[a-f0-9]{64}$/', $scope) === 1));
+            $this->get('/orders')->assertForbidden();
+            config(['workspace_keepalive.production_enabled' => false]);
         } finally { app()->detectEnvironment(fn (): string => $prior); }
     }
 
