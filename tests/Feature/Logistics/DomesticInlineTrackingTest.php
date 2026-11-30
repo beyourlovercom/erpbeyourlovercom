@@ -458,6 +458,44 @@ final class DomesticInlineTrackingTest extends TestCase
         self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
     }
 
+    public function test_every_order_kind_can_be_frozen_and_resumed_by_logistics_operators(): void
+    {
+        $liang = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $dede = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        foreach ([$liang, $dede] as $actor) {
+            foreach (\App\Modules\Orders\Application\OrderKind::cases() as $kind) {
+                $order = $this->factoryOrder(true);
+                $order->forceFill(['order_kind' => $kind, 'workflow_status' => 'sending'])->save();
+                $url = '/orders/'.$order->id.'/workflow-status';
+                $policy = app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class);
+                self::assertTrue(collect($policy->for($order->fresh(), $actor)['options'])->firstWhere('code', 'missing_info')['mutable']);
+                $this->actingAs($viewer)->patchJson($url, [
+                    'workflow_status' => 'missing_info', 'expected_workflow_revision' => 0,
+                ])->assertForbidden();
+                $this->actingAs($actor)->patchJson($url, [
+                    'workflow_status' => 'missing_info', 'expected_workflow_revision' => 0,
+                ])->assertOk();
+                self::assertSame('missing_info', $order->fresh()->workflow_status);
+                self::assertTrue(collect($policy->for($order->fresh(), $actor)['options'])->firstWhere('code', 'resume_domestic_hold')['mutable']);
+                $this->get('/logistics/china?view=frozen')->assertInertia(fn ($page) => $page
+                    ->where('rows.total', 1)->where('rows.data.0.order_id', $order->id)
+                    ->where('rows.data.0.workflow_status_projection.code', 'missing_info'));
+                self::assertFalse(app(\App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility::class)->allows($order->fresh()));
+                $this->patchJson($url, ['workflow_status' => 'resume_domestic_hold', 'expected_workflow_revision' => 1])->assertOk();
+                $order->shipment()->update(['tracking_number' => 'HOLD-'.$order->id]);
+                $this->patchJson($url, ['workflow_status' => 'domestic_hold_tracking_stockout', 'expected_workflow_revision' => 2])->assertOk();
+                $this->patchJson($url, ['workflow_status' => 'resume_domestic_hold', 'expected_workflow_revision' => 3])->assertOk();
+                self::assertSame('sending', $order->fresh()->workflow_status);
+                self::assertSame('HOLD-'.$order->id, $order->fresh()->shipment->tracking_number);
+                self::assertSame('pending_shipment', $order->fresh()->order_status->value);
+                self::assertNull($order->fresh()->shipment->shipped_at);
+                self::assertTrue($order->fresh()->operationalMarkers->contains('marker', 'domestic_reviewed'));
+                $this->get('/logistics/china?view=frozen')->assertInertia(fn ($page) => $page->where('rows.total', 0));
+            }
+        }
+    }
+
     private function userWith(array $permissions): User
     {
         $user=User::factory()->create(['is_active'=>true]);

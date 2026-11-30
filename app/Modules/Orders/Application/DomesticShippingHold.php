@@ -38,8 +38,7 @@ final class DomesticShippingHold
         $order->loadMissing(['shipment.warehouse', 'operationalMarkers', 'fulfillmentParent' => fn ($q) => $q->withTrashed(), 'originalFulfillmentChildren', 'procurementOrder', 'externalReferences']);
         $shipment = $order->shipment;
         $parent = $order->fulfillmentParent;
-        if (! in_array($order->order_kind, [OrderKind::Customer, OrderKind::FulfillmentDerived], true)
-            || $order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()
+        if ($order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()
             || $parent?->trashed() || $parent?->archived_at !== null
             || $order->originalFulfillmentChildren->isNotEmpty() || ($readOnlyProjection && $order->relationLoaded('activeFulfillmentChildren')
                 ? $order->activeFulfillmentChildren->isNotEmpty() : $order->activeFulfillmentChildren()->exists())
