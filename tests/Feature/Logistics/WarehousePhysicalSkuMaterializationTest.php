@@ -24,6 +24,8 @@ final class WarehousePhysicalSkuMaterializationTest extends TestCase
     public function test_single_warehouse_gift_materializes_actual_sku_and_source_product_identity(): void
     {
         [$user, $order, $item, $gift, $mapping] = $this->giftScenario();
+        $gift->forceFill(['is_active' => false])->save();
+        self::assertNotEmpty(app(\App\Modules\Logistics\Application\GiftSkuResolutionService::class)->options('gift', 1)['US-SM']);
         app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
             ['order_item_id' => $item->id, 'source_code' => 'US-SM', 'gift_mapping_id' => $mapping->id],
         ], 'selected gift', $user);
@@ -205,21 +207,22 @@ final class WarehousePhysicalSkuMaterializationTest extends TestCase
         self::assertNull($allocation->plan_snapshot['stock_exception_acknowledgement']);
     }
 
-    public function test_manual_replacement_rejects_inactive_product_without_writes(): void
+    public function test_manual_replacement_accepts_inactive_product_without_reactivating_it(): void
     {
-        [$user, $order, $item] = $this->ordinaryScenario();
+        [$user, $order, $item, $product, $warehouse] = $this->ordinaryScenario();
         $target = $this->product('INACTIVE-01', 'Inactive product');
         $target->forceFill(['is_active' => false])->save();
-        try {
-            app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
-                ['order_item_id' => $item->id, 'source_code' => 'US-LA', 'replacement_product_id' => $target->id],
-            ], null, $user);
-            self::fail('Inactive replacement was accepted');
-        } catch (HttpException $exception) {
-            self::assertSame(422, $exception->getStatusCode());
-        }
-        self::assertSame($item->product_id, $item->fresh()->product_id);
-        self::assertNull($order->fresh()->fulfillmentAllocation);
+        $this->inventory($warehouse, $target, 7);
+        config()->set('shipout.production_read_enabled', false);
+        $this->actingAs($user)->getJson('/logistics/wait-stock/allocation-products')->assertOk()
+            ->assertJsonFragment(['id' => $target->id, 'is_active' => false]);
+        $this->getJson('/logistics/wait-stock/allocation-products?product_id='.$target->id)->assertOk();
+        $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
+            ['order_item_id' => $item->id, 'source_code' => 'US-LA', 'replacement_product_id' => $target->id],
+        ], null, $user);
+        self::assertSame('submitted', $allocation->status);
+        self::assertSame($target->id, $item->fresh()->product_id);
+        self::assertFalse($target->fresh()->is_active);
     }
 
     public function test_manual_replacement_materializes_child_and_keeps_split_parent_source(): void

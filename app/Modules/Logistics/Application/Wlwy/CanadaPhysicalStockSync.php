@@ -110,7 +110,7 @@ final class CanadaPhysicalStockSync
         Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
         $mappings = ProductWarehouseSku::query()->where('warehouse_id', $warehouse->id)
             ->where('is_active', true)->whereNotNull('verified_at')
-            ->whereHas('product', fn ($q) => $q->where('is_active', true))->get();
+            ->whereHas('product')->get();
         $groups = collect($rows)->groupBy(fn ($r) => mb_strtolower($r['sku']));
         $plan = [];
         $quarantine = [];

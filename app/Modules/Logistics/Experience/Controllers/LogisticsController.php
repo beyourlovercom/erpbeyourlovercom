@@ -379,18 +379,18 @@ final class LogisticsController
         return back()->with('success', '已采用系统推荐并提交分仓');
     }
 
-    /** Read-only active product catalogue and per-product warehouse inventory. */
+    /** Read-only manual fulfillment product catalogue and per-product warehouse inventory. */
     public function allocationProducts(Request $request, InventoryAvailabilityReader $availability): JsonResponse
     {
         $data = $request->validate(['product_id' => ['nullable', 'integer']]);
-        $query = Product::query()->where('is_active', true)->whereNotNull('sku')->where('sku', '!=', '')->whereRaw('LOWER(TRIM(sku)) != ?', ['gift']);
+        $query = Product::query()->whereNotNull('sku')->where('sku', '!=', '')->whereRaw('LOWER(TRIM(sku)) != ?', ['gift']);
         if (! empty($data['product_id'])) {
             $product = $query->findOrFail($data['product_id']);
 
             return response()->json(['availability' => $availability->forProductIds([(int) $product->id])[$product->id] ?? []]);
         }
 
-        return response()->json(['products' => $query->orderBy('sku')->get(['id', 'sku', 'name', 'material_full_name'])]);
+        return response()->json(['products' => $query->orderBy('sku')->get(['id', 'sku', 'name', 'material_full_name', 'is_active'])]);
     }
 
     /** Read-only exact physical-plan estimate; cost tokens are not allocation authority. */

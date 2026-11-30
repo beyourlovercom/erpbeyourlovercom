@@ -820,7 +820,7 @@ it('keeps allocation advice but adds an editable canonical status column to the 
 
 describe('Actual fulfillment product selection', () => {
   it('shows master names, searches replacement SKUs, refreshes inventory and submits the selected product', async () => {
-    const target = {id:99,sku:'TW05R',name:'TARA - RED',material_full_name:'红色产品'}
+    const target = {id:99,sku:'TW05R',name:'TARA - RED',material_full_name:'红色产品',is_active:false}
     const fetchMock=vi.fn()
       .mockResolvedValueOnce({ok:true,json:async()=>({products:[target]})})
       .mockResolvedValueOnce({ok:true,json:async()=>({availability:[{...itemA.availability[0],quantity_available:15}]})})
@@ -842,6 +842,7 @@ describe('Actual fulfillment product selection', () => {
     await flushPromises()
     const select=row.querySelector('.replacement-options')!
     expect(select.textContent).toContain('红色产品')
+    expect(select.textContent).toContain('已停用，仍可发货')
     expect(document.body.textContent).toContain('订单联络人Vita')
     ;(Array.from(select.querySelectorAll('button')).find(b=>b.textContent?.includes('TW05R'))!).click()
     await flushPromises()

@@ -83,9 +83,10 @@ final class OutboundOrderSkuAliasRegressionTest extends TestCase
         self::assertSame('BY489A-Lubes', $order->items->first()->fresh()->sku);
         self::assertSame('pending', $order->shipment->fresh()->shipment_status);
     }
-    public function test_active_product_alias_exports_canonical_moreplus_file(): void
+    public function test_inactive_product_with_active_alias_exports_canonical_moreplus_file(): void
     {
         $order = $this->order('US-LA');
+        $order->items->first()->product->forceFill(['is_active' => false])->save();
         $sheet = $this->sheet(app(MorePlusOutboundExporter::class)->export([$order->shipment]));
         self::assertStringContainsString('BY489A</t>', $sheet);
         self::assertStringNotContainsString('BY489A-Lubes</t>', $sheet);

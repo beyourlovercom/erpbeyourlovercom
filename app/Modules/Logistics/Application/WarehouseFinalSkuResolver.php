@@ -36,7 +36,7 @@ final class WarehouseFinalSkuResolver
 
     /**
      * FACTORY (including OUTSOURCE received/fulfilled there) uses the selected
-     * active Product OS SKU when no explicit factory override exists. There is
+     * Product OS SKU, regardless of catalogue activation, when no explicit factory override exists. There is
      * no independent warehouse SKU catalog for a future procurement. Never
      * use the caller's old SKU, gift placeholder or another warehouse's alias.
      * Every external warehouse still requires its own verified mapping.
@@ -53,7 +53,7 @@ final class WarehouseFinalSkuResolver
             return null;
         }
 
-        $sku = trim((string) Product::query()->whereKey($productId)->where('is_active', true)->value('sku'));
+        $sku = trim((string) Product::query()->whereKey($productId)->value('sku'));
 
         return $sku !== '' && strcasecmp($sku, 'gift') !== 0 ? $sku : null;
     }
@@ -118,7 +118,6 @@ final class WarehouseFinalSkuResolver
                 $sku = $product?->sku ?: $item->sku;
                 $reason = match (true) {
                     $product === null => '未关联有效 ERP 产品，请在订单中核对产品 SKU。',
-                    strtoupper((string) $warehouse?->code) === 'FACTORY' && ! $product->is_active => 'ERP 产品已停用，请在产品管理中核实并启用后重试。',
                     ! $warehouse || ! $warehouse->is_active => '发货仓不存在或已停用，请核实分仓。',
                     default => '缺少已核实的发货 SKU，请在 SKU 映射中心核对该仓库的 SKU 后重试。',
                 };
