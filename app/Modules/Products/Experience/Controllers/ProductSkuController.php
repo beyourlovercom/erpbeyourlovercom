@@ -62,7 +62,7 @@ final class ProductSkuController
                 $warehouse=$warehouses->get($code);
                 $m=$warehouse ? $p->warehouseSkus->firstWhere('warehouse_id',$warehouse->id) : null;
                 $verified=$m && $m->is_active && $m->verified_at;
-                $fallback=$code==='FACTORY' && $warehouse && !$verified && $p->is_active && $p->sku && strcasecmp($p->sku,'gift')!==0;
+                $fallback=$code==='FACTORY' && $warehouse && !$verified && $p->sku && strcasecmp($p->sku,'gift')!==0;
                 $mappings[$code]=['warehouse_id'=>$warehouse?->id,'sku'=>$verified?$m->sku:($fallback?$p->sku:null),
                     'status'=>$verified?'verified':($fallback?'factory_default':($m?'inactive':'missing'))];
             }

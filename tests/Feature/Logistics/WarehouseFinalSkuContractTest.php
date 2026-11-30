@@ -286,17 +286,44 @@ final class WarehouseFinalSkuContractTest extends TestCase
         app(WarehouseFinalSkuResolver::class)->forShipment($order->shipment, $order->items->firstOrFail());
     }
 
-    public function test_strict_factory_never_accepts_gift_placeholder_or_inactive_product(): void
+    public function test_factory_inactive_product_can_allocate_and_export_without_reactivation(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $product = $this->product('SF036C');
+        $product->forceFill(['is_active' => false])->save();
+        $factory = $this->warehouse('FACTORY');
+        $order = $this->order($product, $factory);
+        $resolver = app(WarehouseFinalSkuResolver::class);
+        self::assertSame('SF036C', $resolver->resolve($product->id, 'FACTORY', 'OLD'));
+        self::assertSame([], $resolver->blockers($order));
+        $exporter = app(DomesticPendingBatchExporter::class);
+        self::assertStringStartsWith('PK', $exporter->export(collect([$order])));
+        self::assertStringStartsWith('PK', $exporter->exportSkuMerged(collect([$order])));
+        self::assertFalse($product->fresh()->is_active);
+    }
+
+    public function test_inactive_product_with_verified_external_mapping_can_dispatch_but_missing_mapping_cannot(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $product = $this->product('STOPPED');
+        $product->forceFill(['is_active' => false])->save();
+        $external = $this->warehouse('US-LA');
+        $resolver = app(WarehouseFinalSkuResolver::class);
+        self::assertNull($resolver->expected($product->id, $external->id));
+        $this->verified($product, $external, 'REAL-STOPPED');
+        self::assertSame('REAL-STOPPED', $resolver->resolve($product->id, 'US-LA', 'STOPPED'));
+        $order = $this->order($product, $external);
+        self::assertSame([], $resolver->blockers($order));
+    }
+
+    public function test_strict_factory_never_accepts_gift_placeholder(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);
         $factory = $this->warehouse('FACTORY');
         $gift = $this->product('gift');
-        $inactive = $this->product('STOPPED');
-        $inactive->forceFill(['is_active' => false])->save();
         $resolver = app(WarehouseFinalSkuResolver::class);
         self::assertNull($resolver->expected($gift->id, $factory->id));
-        self::assertNull($resolver->expected($inactive->id, $factory->id));
         $this->expectException(HttpException::class);
-        $resolver->resolve($inactive->id, 'FACTORY', 'STOPPED');
+        $resolver->resolve($gift->id, 'FACTORY', 'gift');
     }
 }

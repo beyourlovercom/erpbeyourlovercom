@@ -30,7 +30,7 @@ export async function downloadLogisticsExport(event: MouseEvent): Promise<void> 
         publishGlobalFeedback({ state: blocked ? 'BLOCKED' : 'SUCCESS',
             title: blocked ? '部分订单未导出' : '订单表已生成',
             message: (count === null ? '' : '导出 '+count+' 单。')+
-                (blocked ? '另有 '+blocked+' 单被拦截。'+details+(blocked>5?'（仅显示前5单）':'') : '') })
+                (blocked ? '另有 '+blocked+' 单被拦截。\n'+details.replaceAll('；', '\n')+(blocked>5?'（仅显示前5单）':'') : '') })
     } catch (error) {
         publishGlobalFeedback({ state: 'ERROR', title: '订单导出失败',
             message: error instanceof Error ? error.message : '请稍后重试。' })

@@ -51,6 +51,7 @@ final class CanadaPhysicalStockSyncTest extends TestCase
     public function test_complete_signed_stock_quarantine_and_reservation_refresh(): void
     {
         [$ca, $p] = $this->fixture();
+        $p->forceFill(['is_active' => false])->save();
         $rows = [$this->row('CA-PHYSICAL', '1', 10, 8, 'A'), $this->row('CA-PHYSICAL', '1', 5, 5, 'B'),
             $this->row('CA-PHYSICAL', '1', 3, 0, 'A', 'E'),
             $this->row('UNKNOWN-POSITIVE', '2', 99, 99), $this->row('UNKNOWN-ZERO', '3', 0, 0)];

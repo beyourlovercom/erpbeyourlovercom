@@ -25,8 +25,7 @@ final class OutboundOrderSkuResolver
         }
         $result = $this->identity->resolve($sourceSku);
         if (! $result->isResolved() || ! $result->product
-            || (int) $result->product->getKey() !== $productId
-            || ! (bool) $result->product->is_active) {
+            || (int) $result->product->getKey() !== $productId) {
             throw new RuntimeException('OUTBOUND_SKU_PRODUCT_IDENTITY_MISMATCH');
         }
         if ($result->type === SkuResolveResult::ALIAS) {

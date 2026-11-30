@@ -39,8 +39,8 @@ final class WarehousePhysicalSkuResolver
         $replacement = null;
         if ($replacementProductId !== null) {
             abort_unless($allowManualGiftStockException && $gift === null && strcasecmp($sourceSku, 'gift') !== 0, 422, '礼品须使用原有礼品映射');
-            $replacement = Product::query()->where('is_active', true)->find($replacementProductId);
-            abort_unless($replacement && filled($replacement->sku) && strcasecmp(trim($replacement->sku), 'gift') !== 0, 422, '替换商品无效或已停用');
+            $replacement = Product::query()->find($replacementProductId);
+            abort_unless($replacement && filled($replacement->sku) && strcasecmp(trim($replacement->sku), 'gift') !== 0, 422, '替换商品不存在或缺少有效 SKU');
             $targetId = (int) $replacement->id;
             $targetSku = trim($replacement->sku);
         }

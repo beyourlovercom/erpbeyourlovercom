@@ -477,7 +477,8 @@ final class ProductService
 
     private function bootstrapAttributes(array $values): array
     {
-        $attributes = ['source_type' => 'woocommerce', 'product_type' => $values['product_type'], 'sku' => $values['sku'], 'gtin' => $values['gtin'], 'name' => $values['name'], 'sale_price' => $values['sale_price'], 'regular_price' => $values['regular_price'], 'is_active' => $values['is_active']];
+        $attributes = ['source_type' => 'woocommerce', 'product_type' => $values['product_type'], 'sku' => $values['sku'], 'gtin' => $values['gtin'], 'name' => $values['name'], 'sale_price' => $values['sale_price'], 'regular_price' => $values['regular_price']];
+        // An existing ERP product's lifecycle is not controlled by storefront CSV visibility.
         if (($values['_write_legacy_woo_id'] ?? true) === true) {
             $attributes['woocommerce_product_id'] = $values['woocommerce_product_id'];
         }

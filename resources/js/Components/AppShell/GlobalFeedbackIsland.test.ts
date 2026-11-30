@@ -40,6 +40,20 @@ describe('global feedback island', () => {
     expect(layout).not.toMatch(/toast|snackbar/i)
   })
 
+  it('keeps blocked details visible until manually collapsed', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(GlobalFeedbackIsland, {
+      props: { feedback: { state: 'BLOCKED', title: '部分订单未导出', message: '订单 A：产品停用\n订单 B：SKU未核实' } },
+    })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(wrapper.attributes('data-island-state')).toBe('expanded')
+    expect(wrapper.get('.feedback-expanded').text()).toContain('订单 B')
+    await wrapper.get('.feedback-dismiss').trigger('click')
+    expect(wrapper.attributes('data-island-state')).toBe('compact')
+    await wrapper.get('.feedback-compact').trigger('click')
+    expect(wrapper.attributes('data-island-state')).toBe('expanded')
+  })
+
   it('renders the optional next action in expanded feedback', () => {
     const wrapper = mount(GlobalFeedbackIsland, {
       props: { feedback: { state: 'BLOCKED', title: '订单无法创建', message: '请先选择订单商品', next: '选择 SKU / 产品后重新提交' } },

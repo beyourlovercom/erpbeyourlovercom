@@ -36,7 +36,7 @@ final class WarehouseFinalSkuResolver
 
     /**
      * FACTORY (including OUTSOURCE received/fulfilled there) uses the selected
-     * active Product OS SKU when no explicit factory override exists. There is
+     * Product OS SKU, regardless of catalogue activation, when no explicit factory override exists. There is
      * no independent warehouse SKU catalog for a future procurement. Never
      * use the caller's old SKU, gift placeholder or another warehouse's alias.
      * Every external warehouse still requires its own verified mapping.
@@ -53,7 +53,7 @@ final class WarehouseFinalSkuResolver
             return null;
         }
 
-        $sku = trim((string) Product::query()->whereKey($productId)->where('is_active', true)->value('sku'));
+        $sku = trim((string) Product::query()->whereKey($productId)->value('sku'));
 
         return $sku !== '' && strcasecmp($sku, 'gift') !== 0 ? $sku : null;
     }
@@ -91,7 +91,8 @@ final class WarehouseFinalSkuResolver
                 if ($exception->getStatusCode() !== 422) {
                     throw $exception;
                 }
-                $blockers[] = $item->sku.'：'.$exception->getMessage();
+                $message = $exception->getMessage();
+                $blockers[] = str_starts_with($message, '产品 ') ? $message : $item->sku.'：'.$message;
             }
         }
 
@@ -110,8 +111,18 @@ final class WarehouseFinalSkuResolver
             $warehouseId = (int) $shipment->warehouse_id;
             $productId = (int) $item->product_id;
             $mapped = $this->expected($productId, $warehouseId);
-            abort_unless($mapped !== null && strcasecmp($mapped, 'gift') !== 0, 422,
-                "商品 #{$productId} 在实际发货仓 #{$warehouseId} 缺少已校验的最终 SKU，禁止发货");
+            if ($mapped === null || strcasecmp($mapped, 'gift') === 0) {
+                $warehouse = Warehouse::query()->find($warehouseId);
+                $product = Product::query()->find($productId);
+                $warehouseName = strtoupper((string) $warehouse?->code) === 'FACTORY' ? '中国工厂' : ($warehouse?->name ?: '当前发货仓');
+                $sku = $product?->sku ?: $item->sku;
+                $reason = match (true) {
+                    $product === null => '未关联有效 ERP 产品，请在订单中核对产品 SKU。',
+                    ! $warehouse || ! $warehouse->is_active => '发货仓不存在或已停用，请核实分仓。',
+                    default => '缺少已核实的发货 SKU，请在 SKU 映射中心核对该仓库的 SKU 后重试。',
+                };
+                abort(422, "产品 {$sku}（{$warehouseName}）：{$reason}");
+            }
 
             // A stored alias from a previous allocation is never authoritative
             // over the verified mapping of the actual current warehouse.

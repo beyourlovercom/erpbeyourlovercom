@@ -191,7 +191,7 @@ final class XlwmsInventorySyncService
         $matches = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()
             ->where('warehouse_id', $warehouse->id)->where('is_active', true)
             ->whereNotNull('verified_at')->whereRaw('LOWER(sku) = ?', [mb_strtolower($sku)])
-            ->whereHas('product', fn ($query) => $query->where('is_active', true))
+            ->whereHas('product')
             ->get()->filter(fn ($mapping) => strcasecmp(trim((string) $mapping->sku), $sku) === 0);
         return $matches->count() === 1
             ? ['status' => 'resolved', 'product_id' => (int) $matches->first()->product_id]

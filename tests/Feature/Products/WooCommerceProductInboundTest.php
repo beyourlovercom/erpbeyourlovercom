@@ -118,6 +118,20 @@ final class WooCommerceProductInboundTest extends TestCase
         $this->assertDatabaseCount('product_media', 1);
     }
 
+    public function test_storefront_visibility_does_not_overwrite_erp_lifecycle(): void
+    {
+        $active = Product::create(['sku' => 'PRIVATE-SKU', 'name' => 'Active', 'is_active' => true]);
+        $inactive = Product::create(['sku' => 'STOPPED-SKU', 'name' => 'Stopped', 'is_active' => false]);
+        foreach ([[9011, 'PRIVATE-SKU', 'private'], [9012, 'STOPPED-SKU', 'publish'], [9013, 'NEW-PRIVATE', 'private']] as [$id, $sku, $status]) {
+            $this->fakeSingle($this->payload($id, $sku, [], ['status' => $status]));
+            app(WooCommerceProductInboundService::class)->sync(null, false, $id);
+        }
+        $this->assertTrue($active->fresh()->is_active);
+        $this->assertFalse($inactive->fresh()->is_active);
+        $this->assertDatabaseHas('products', ['sku' => 'NEW-PRIVATE', 'is_active' => true]);
+        $this->assertDatabaseHas('product_provider_snapshots', ['product_id' => $active->id, 'provider_status' => 'private']);
+    }
+
     public function test_wordpress_brand_meta_takes_priority_over_taxonomy_and_never_overwrites_battery(): void
     {
         $product = Product::create([

@@ -272,6 +272,18 @@ final class ProductImportTest extends TestCase
         $this->assertDatabaseHas('products', ['sku' => 'CAN-2', 'is_active' => 0]);
     }
 
+    public function test_csv_does_not_override_existing_erp_product_lifecycle(): void
+    {
+        $active = Product::create(['woocommerce_product_id' => 8011, 'sku' => 'KEEP-A', 'name' => 'Active', 'is_active' => true]);
+        $inactive = Product::create(['woocommerce_product_id' => 8012, 'sku' => 'KEEP-B', 'name' => 'Inactive', 'is_active' => false]);
+        $this->writeCsv([[8011, 'simple', 'KEEP-A', '', 'Updated A', '', 10, 11, 0], [8012, 'simple', 'KEEP-B', '', 'Updated B', '', 10, 11, 1]]);
+        $service = app(ProductService::class);
+        $service->confirm($service->preview($this->csvPath)['candidates']);
+        $this->assertTrue($active->fresh()->is_active);
+        $this->assertFalse($inactive->fresh()->is_active);
+        $this->assertSame('Updated A', $active->fresh()->name);
+    }
+
     public function test_confirm_preserves_existing_erp_fields_and_fills_null_weight_only(): void
     {
         Product::create(['woocommerce_product_id' => 8001, 'sku' => 'KEEP-1', 'name' => 'Old', 'product_type' => 'simple', 'weight_kg' => null, 'shipping_weight_kg' => 9, 'length_cm' => 8, 'notes' => 'ERP']);
