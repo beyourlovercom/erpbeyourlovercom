@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type { TemplateRow } from '../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import SkuCombobox from '../../Components/Products/SkuCombobox.vue'
 
 type Evidence = {
@@ -209,8 +212,8 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
 </script>
 
 <template>
-  <Head title="重量证据" />
-  <AuthenticatedLayout title="重量证据" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="重量证据" />
+  <PageLayout title="重量证据" :breadcrumbs="breadcrumbs">
     <template #header>
       <h1 class="text-xl font-semibold">重量证据工作区</h1>
     </template>
@@ -500,5 +503,5 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
         </div>
       </div>
     </div>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

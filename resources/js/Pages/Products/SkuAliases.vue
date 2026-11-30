@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.v
 import type { TemplateRow } from '../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import SkuCombobox from '../../Components/Products/SkuCombobox.vue'
 
 type Alias = {
@@ -166,8 +169,8 @@ const changePage=(page:number)=>router.get('/products/sku-aliases',{...props.ali
 </script>
 
 <template>
-  <Head title="SKU 别名 & 待解析 · BYL ERP" />
-  <AuthenticatedLayout title="SKU 别名 & 待解析" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="SKU 别名 & 待解析 · BYL ERP" />
+  <PageLayout title="SKU 别名 & 待解析" :breadcrumbs="breadcrumbs">
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div>
@@ -371,5 +374,5 @@ const changePage=(page:number)=>router.get('/products/sku-aliases',{...props.ali
         </nav>
       </template>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

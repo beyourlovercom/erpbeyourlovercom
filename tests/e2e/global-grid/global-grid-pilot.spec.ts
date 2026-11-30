@@ -2100,3 +2100,90 @@ test('T4 expanded workspace admits audited ERP lists and preserves cross-module 
   expect(requests).toEqual([])
   console.log('T4_CROSS_MODULE_KEEPALIVE_PASS',JSON.stringify({routes:results.length,warmRoutes:warm.length,switches:21,requests:requests.length}))
 })
+
+
+test('T4B complex warehouse and operational pages retain route-specific instances', async ({page})=>{
+  test.skip(process.env.ERP_WORKSPACE_KEEPALIVE_EXPANDED!=='1','expanded isolated pilot only')
+  test.setTimeout(200000)
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  const paths=['/logistics/china',...['review','stockout','pending','frozen','outsource','today-4px','today-weship','exceptions','today','all'].map(v=>'/logistics/china?view='+v),'/logistics/oversea',...['us-ny','us-moreplus','us-3sm','de-tianyun','ca'].map(v=>'/logistics/oversea/'+v),'/logistics/wait-stock','/purchase/external','/sync/warehouses','/sync/orders','/marketing/emails','/orders/archive','/products','/products/sku-aliases','/products/weight-evidence','/accounting/order-costs','/logistics/carriers','/logistics/rates','/logistics/tingon','/kol/affiliatewp','/marketing/traffic','/guides','/guides/videos','/guides/manuals','/settings/users']
+  const host=page.locator('[data-pilot-active]')
+  const results:{path:string;pass:boolean;status:number|null;detail?:string}[]=[]
+  for(const path of paths){
+    let status:number|null=null
+    try{
+      const response=await page.goto(path,{waitUntil:'domcontentloaded'})
+      status=response?.status()??null
+      await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:5000})
+      await expect(page.locator('#main-content')).toHaveCount(1)
+      await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+      results.push({path,pass:true,status})
+    }catch(error){results.push({path,pass:false,status,detail:String(error).slice(0,260)})}
+  }
+  console.log('T4B_ROUTE_RESULTS',JSON.stringify(results))
+  expect(results.filter(r=>!r.pass)).toEqual([])
+  // Load each via actual Inertia navigation rather than a browser document GET.
+  // Use existing sidebar and domestic view links; no business mutation.
+  await page.goto('/logistics/china?view=pending')
+  await expect(host).toHaveAttribute('data-pilot-active','/logistics/china?view=pending')
+  const warm=['/logistics/china?view=pending','/logistics/china?view=review','/logistics/oversea','/logistics/wait-stock','/sync/warehouses']
+  const labels:Record<string,string>={}
+  const record=async(path:string)=>{
+    await expect(host).toHaveAttribute('data-pilot-active',path,{timeout:15000})
+    await page.waitForTimeout(500)
+    labels[path]=await page.locator('.erp-workspace-tab-open[aria-current="page"]').innerText()
+    await page.locator('#main-content').evaluate((el,path)=>{
+      const w=window as unknown as {pilotNodes?:Record<string,Element|null>}
+      w.pilotNodes??={};w.pilotNodes[path]=el.firstElementChild
+    },path)
+  }
+  await record(warm[0])
+  // DOM UI link if present; use the real Inertia router for paths without sidebar entries.
+  for(const path of warm.slice(1)){
+    if(path==='/logistics/china?view=review'){
+      await page.locator('nav[aria-label="国内发货业务视图"] button').filter({hasText:'待审核'}).first().click()
+    }else{
+      if(path==='/sync/warehouses'){
+        await page.locator('nav.shell-primary-nav a[href="/sync"]').first().click()
+        await expect(host).toHaveAttribute('data-pilot-active','/sync')
+      }
+      const link=page.locator('nav.shell-primary-nav a[href="'+path+'"]').first()
+      await expect(link).toBeAttached({timeout:5000})
+      await link.click()
+    }
+    await record(path)
+  }
+  const requests:string[]=[]
+  page.on('request',r=>{if(r.resourceType()==='document'||r.headers()['x-inertia'])requests.push(r.method()+' '+new URL(r.url()).pathname)})
+  for(let i=0;i<20;i++){
+    const path=warm[i%warm.length]
+    await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+    await expect(host).toHaveAttribute('data-pilot-active',path)
+    await expect.poll(()=>page.locator('#main-content').evaluate((el,path)=>el.firstElementChild===(window as unknown as {pilotNodes:Record<string,Element>}).pilotNodes[path],path)).toBe(true)
+  }
+  expect(requests).toEqual([])
+  console.log('T4B_COMPLEX_KEEPALIVE_PASS',JSON.stringify({routes:results.length,switches:20,requests:requests.length}))
+  // A normal, non-retained editor must not discard the warm workspace.
+  const path=warm[0]
+  await page.locator('.erp-workspace-tab-open').filter({hasText:labels[path]}).first().click()
+  await expect(host).toHaveAttribute('data-pilot-active',path)
+  // Navigate to the existing customer-order creation screen via UI.
+  await page.locator('nav.shell-primary-nav a[href="/orders"]').first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/orders')
+  await page.locator('nav.shell-primary-nav a[href="/customers/orders"]').first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders')
+  const orderGrid=page.locator('#main-content')
+  await orderGrid.evaluate(el=>{(window as unknown as {customerNode:Element|null}).customerNode=el.firstElementChild})
+  const create=page.locator('a[href="/customers/orders/create"]').first()
+  await create.click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders/create')
+  await expect(page.locator('.authenticated-shell')).toHaveCount(1)
+  const beforeReturn=requests.length
+  await page.locator('.erp-workspace-tab-open').filter({hasText:'客户订单'}).filter({hasNotText:'新增'}).first().click()
+  await expect(host).toHaveAttribute('data-pilot-active','/customers/orders')
+  await expect.poll(()=>orderGrid.evaluate(el=>el.firstElementChild===(window as unknown as {customerNode:Element|null}).customerNode)).toBe(true)
+  expect(requests.length).toBe(beforeReturn)
+  console.log('T4B_TRANSIENT_FORM_PRESERVES_WARM_PAGE_PASS')
+
+})

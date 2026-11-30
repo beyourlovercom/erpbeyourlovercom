@@ -6,6 +6,9 @@ import { orderCountryLabel } from '../../lib/countryStandard'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, onMounted, reactive, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import FinanceFactsDrawer from './FinanceFactsDrawer.vue'
 import OrderWorkflowStatusPill from '../../Components/Orders/OrderWorkflowStatusPill.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
@@ -275,8 +278,8 @@ const financePager=computed(()=>({...props.pagination,per_page:50}))
 </script>
 
 <template>
-    <Head title="订单利润 · BYL ERP" />
-    <AuthenticatedLayout title="订单利润" :breadcrumbs="['BYL ERP', '算账', '订单利润']">
+    <Head v-if="!inPilotHost" title="订单利润 · BYL ERP" />
+    <PageLayout title="订单利润" :breadcrumbs="['BYL ERP', '算账', '订单利润']">
         <section class="mvp-page">
             <div class="mvp-page-heading">
                 <div>
@@ -459,7 +462,7 @@ const financePager=computed(()=>({...props.pagination,per_page:50}))
                 />
             </nav>
         </section>
-    </AuthenticatedLayout>
+    </PageLayout>
 </template>
 
 <style scoped>

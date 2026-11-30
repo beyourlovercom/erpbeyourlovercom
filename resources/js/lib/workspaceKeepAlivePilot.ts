@@ -44,6 +44,36 @@ export const pilotCatalogue:Record<string,{component:string;title:string}>={
   "/sync/exports":{component:"Sync/Exports",title:"导出记录"},
   "/settings/changelog":{component:"Guides/Releases/Index",title:"版本记录"},
 }
+// Domestic workspaces have independent view keys; warehouse paths remain exact.
+for(const view of ['review','stockout','pending','frozen','outsource','today-4px','today-weship','exceptions','today','all']){
+  pilotCatalogue['/logistics/china?view='+view]={component:'Logistics/Domestic/Index',title:'国内发货'}
+}
+for(const warehouse of ['us-ny','us-moreplus','us-3sm','de-tianyun','ca']){
+  pilotCatalogue['/logistics/oversea/'+warehouse]={component:'Logistics/Oversea/Show',title:'海外仓发货'}
+}
+Object.assign(pilotCatalogue,{
+  '/logistics/china':{component:'Logistics/Domestic/Index',title:'国内发货'},
+  '/logistics/oversea':{component:'Logistics/Oversea/Show',title:'海外仓发货'},
+  '/logistics/wait-stock':{component:'Logistics/FulfillmentAllocation',title:'待分仓'},
+  '/purchase/external':{component:'Logistics/Domestic/Index',title:'外采单'},
+  '/sync/warehouses':{component:'Sync/Warehouses',title:'同步仓库'},
+  '/sync/orders':{component:'Sync/Orders',title:'同步订单'},
+  '/marketing/emails':{component:'Marketing/EmailCenter/Index',title:'邮件中心'},
+  '/orders/archive':{component:'Orders/Archive',title:'归档清单'},
+  '/products':{component:'Products/Dashboard',title:'产品管理'},
+  '/products/sku-aliases':{component:'Products/SkuAliases',title:'SKU 别名'},
+  '/products/weight-evidence':{component:'Products/WeightEvidence',title:'重量证据'},
+  '/accounting/order-costs':{component:'Finance/OrderAnalysis',title:'订单利润'},
+  '/logistics/carriers':{component:'Logistics/Carriers/Index',title:'物流商'},
+  '/logistics/rates':{component:'Logistics/RateCenter/Index',title:'物流报价'},
+  '/logistics/tingon':{component:'Logistics/TingonFulfillment',title:'Tingon发货'},
+  '/kol/affiliatewp':{component:'Kol/AffiliateWp/Index',title:'AffiliateWP'},
+  '/marketing/traffic':{component:'Traffic/BossDashboard',title:'流量总览'},
+  '/guides':{component:'Guides/Index',title:'全部教程'},
+  '/guides/videos':{component:'Guides/Index',title:'视频教程'},
+  '/guides/manuals':{component:'Guides/Index',title:'操作手册'},
+  '/settings/users':{component:'Identity/Users/Index',title:'用户'},
+})
 export const pilotRoutes=Object.keys(pilotCatalogue)
 export const pilotTitle=Object.fromEntries(Object.entries(pilotCatalogue).map(([route,v])=>[route,v.title]))
 export const pilotContentKey: InjectionKey<boolean> = Symbol('workspace-pilot-content')
@@ -64,6 +94,79 @@ export function isPilotPage(page: Page): boolean {
   return page.props.workspaceKeepAlivePilot===true && !!key &&
     (corePilotRoutes.includes(key)||page.props.workspaceKeepAliveExpanded===true) &&
     pilotCatalogue[key]?.component===page.component
+}
+// Authenticated forms/detail screens use the shared host, but are never cached.
+const transientComponents=new Set([
+  'Backup/Index',
+  'Customers/Companies/Create',
+  'Customers/Companies/Edit',
+  'Customers/Companies/Show',
+  'Customers/Import',
+  'Customers/Library/Create',
+  'Customers/Library/Edit',
+  'Customers/Library/Show',
+  'Customers/Support/Show',
+  'Customers/Support/TicketForm',
+  'Finance/OrderProfitShow',
+  'Guides/Edit',
+  'Guides/Releases/Edit',
+  'Guides/Releases/Show',
+  'Guides/Show',
+  'Identity/Account/Password',
+  'Identity/Account/Profile',
+  'Identity/RolesPermissions/Index',
+  'Identity/Users/Create',
+  'Identity/Users/Edit',
+  'Inventory/Packaging/Form',
+  'Inventory/Packaging/Show',
+  'Inventory/Sync',
+  'Inventory/WarehouseCreate',
+  'Inventory/WarehouseShow',
+  'Kol/AffiliateWp/BindingActivation',
+  'Kol/AffiliateWp/Reconciliation',
+  'Kol/AffiliateWp/TencentImport',
+  'Kol/ApprovalCenter',
+  'Kol/Content',
+  'Kol/Create',
+  'Kol/Edit',
+  'Kol/ImportActivation',
+  'Kol/ImportPreview',
+  'Kol/OrderLinkPreview',
+  'Kol/OwnerMapping',
+  'Kol/PlaceholderPage',
+  'Kol/Show',
+  'Logistics/Carriers/Show',
+  'Logistics/HistoricalImport',
+  'Marketing/Planned',
+  'Notifications/Index',
+  'Notifications/Show',
+  'Orders/Create',
+  'Orders/KolLogistics',
+  'Orders/Show',
+  'Orders/Trash',
+  'Procurement/Orders/Create',
+  'Procurement/Orders/Show',
+  'Products/Barcode69Import',
+  'Products/Create',
+  'Products/Edit',
+  'Products/FactoryParameters',
+  'Products/Import',
+  'Products/MaterialNamesImport',
+  'Products/MonthlyCostImport',
+  'Products/Packaging',
+  'Products/Show',
+  'Settings/Fx',
+  'Settings/Index',
+  'Settings/Statuses',
+  'Shell/ModuleOverview',
+  'Shell/Placeholder',
+  'Sync/RunShow',
+  'Sync/WooCommerceInbound',
+  'Sync/WpApi',
+])
+export function isPilotHostPage(page:Page):boolean {
+  return isPilotPage(page)||(page.props.workspaceKeepAlivePilot===true&&page.props.workspaceKeepAliveExpanded===true&&
+    !!(page.props.auth as {user?:{id?:number}})?.user?.id&&transientComponents.has(page.component))
 }
 export const PILOT_MAX_AGE_MS=60_000
 export const PILOT_MAX_INSTANCES=8

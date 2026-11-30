@@ -1,6 +1,6 @@
 import { createInertiaApp, router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
-import { isPilotPage, pilotLease, pilotVisitStarted, pilotVisitFinished, pilotWriteStarted, pilotWriteFinished, clearPilotPages } from './lib/workspaceKeepAlivePilot'
+import { isPilotHostPage, pilotLease, pilotVisitStarted, pilotVisitFinished, pilotWriteStarted, pilotWriteFinished, clearPilotPages } from './lib/workspaceKeepAlivePilot'
 import { workspaceKey } from './lib/workspaceTabs'
 import { workspaceHotCache } from './lib/workspaceHotCache'
 import axios from 'axios'
@@ -51,11 +51,11 @@ createInertiaApp({
         const load = pages[`./Pages/${name}.vue`]
         if (!load) throw new Error('ERP page component not found: ' + name)
         const component = (await load()).default
-        if (requestedPage && isPilotPage(requestedPage)) {
+        if (requestedPage && isPilotHostPage(requestedPage)) {
             const Host = (await import('./Components/AppShell/WorkspaceKeepAlivePilot.vue')).default
             ;(component as unknown as {layout?: (render: typeof h, child: VNode) => VNode}).layout = (render: typeof h, child: VNode) => {
                 const page = usePage() as unknown as Page
-                if (!isPilotPage(page)) return child
+                if (!isPilotHostPage(page)) return child
                 const actor=(page.props.auth as {user?:{id?:number}})?.user?.id
                 return render(Host,{child,key:String(actor)+':'+String(page.version)+':'+(pilotLease(page)?.scope??'invalid')})
             }

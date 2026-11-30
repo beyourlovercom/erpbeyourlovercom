@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
@@ -8,6 +8,11 @@ import SyncProgressGridCell from './SyncProgressGridCell.vue'
 import SyncProgressServerFilter from './SyncProgressServerFilter.vue'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
+import { useWorkspaceActivity } from '../../lib/workspaceActivity'
+const workspaceActivity = useWorkspaceActivity()
 
 type Progress = { code: 'unsynced' | 'failed' | 'synced' | 'notified'; label: string; reason: string | null }
 type Order = {
@@ -73,6 +78,8 @@ const compactMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 
 const syncViewport = () => { compactMobile.value = window.innerWidth <= 740 }
 onMounted(() => window.addEventListener('resize', syncViewport))
 onBeforeUnmount(() => window.removeEventListener('resize', syncViewport))
+onActivated(()=>{syncViewport();window.addEventListener('resize',syncViewport)})
+onDeactivated(()=>window.removeEventListener('resize',syncViewport))
 const gridSearch = ref(props.filters.search ?? '')
 const gridSort = ref({
   colId: props.filters.sort && ['date', 'order_number', 'source'].includes(props.filters.sort) ? props.filters.sort : 'date',
@@ -166,7 +173,7 @@ const syncWebsite = (order: Order) => {
 const reconcile = (id: number) => router.post('/sync/orchestration/reconcile', { order_ids: [id] })
 const notifyReason = (order: Order) => window.alert(order.progress.reason || '请打开订单详情核对官网物流状态')
 const copyPayload = async (id: number) => {
-  const response = await fetch(`/sync/orders/${id}/payload`, { headers: { Accept: 'application/json' } })
+  const response = await workspaceActivity.request(`/sync/orders/${id}/payload`, { headers: { Accept: 'application/json' } })
   if (!response.ok) { window.alert('读取同步详情失败'); return }
   await navigator.clipboard.writeText(JSON.stringify(await response.json(), null, 2))
 }
@@ -199,7 +206,7 @@ const checkWooBacklog = async () => {
   if (!props.wooOrderSync?.can_import_today || checkingWoo.value) return
   checkingWoo.value = true
   try {
-    const response = await fetch('/sync/woocommerce/reconcile-today', {
+    const response = await workspaceActivity.request('/sync/woocommerce/reconcile-today', {
       credentials: 'same-origin', headers: { Accept: 'application/json' },
     })
     const data = await response.json()
@@ -312,8 +319,8 @@ const hasActiveFilters = computed(() => Boolean(
 </script>
 
 <template>
-  <Head title="订单同步总表 · BYL ERP" />
-  <AuthenticatedLayout title="订单同步总表" :breadcrumbs="['BYL ERP', '同步', '订单同步总表']">
+  <Head v-if="!inPilotHost" title="订单同步总表 · BYL ERP" />
+  <PageLayout title="订单同步总表" :breadcrumbs="['BYL ERP', '同步', '订单同步总表']">
     <section class="mvp-page simple-sync">
       <div class="mvp-page-heading">
         <div>
@@ -509,7 +516,7 @@ const hasActiveFilters = computed(() => Boolean(
       </details>
       <p class="sync-bottom-help">同步进度基于官网物流回读或可信凭证；ERP 人工标记不等于已同步。已通知仅表示官网接受了客户通知请求，不保证邮件到达收件箱。</p>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

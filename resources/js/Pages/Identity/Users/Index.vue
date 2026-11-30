@@ -4,6 +4,9 @@ import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplate
 import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type UserRow = {
   id: number
@@ -44,8 +47,8 @@ const toggleRow=(row:TemplateRow)=>{const u=props.users.find(u=>u.id===row.id);i
 const destroyRow=(row:TemplateRow)=>{const u=props.users.find(u=>u.id===row.id);if(u)destroy(u)}
 </script>
 <template>
-  <Head title="用户 · BYL ERP" />
-  <AuthenticatedLayout title="用户" :breadcrumbs="['BYL ERP', '设置', '用户']">
+  <Head v-if="!inPilotHost" title="用户 · BYL ERP" />
+  <PageLayout title="用户" :breadcrumbs="['BYL ERP', '设置', '用户']">
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">系统设置</p><h2>用户</h2><p>管理 ERP 用户账户、状态与角色权限模板。</p></div>
@@ -77,5 +80,5 @@ const destroyRow=(row:TemplateRow)=>{const u=props.users.find(u=>u.id===row.id);
         </table>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>

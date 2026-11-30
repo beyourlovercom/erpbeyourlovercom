@@ -1,4 +1,5 @@
 import { mount, flushPromises } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Warehouses from './Warehouses.vue'
 
@@ -43,6 +44,28 @@ describe('Warehouse sync operator UI', () => {
     expect(wrapper.get('[data-testid="warehouse-sync-button-US-SM"]').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('尚未同步')
     wrapper.unmount()
+  })
+
+  it('pauses status polling in an inactive kept-alive page and resumes without starting a sync', async () => {
+    vi.useFakeTimers()
+    const fetchMock=vi.mocked(fetch)
+    fetchMock.mockResolvedValue(response({run_id:77,status:'running',mode:'read_only',erp_stock_updated:false}) as Response)
+    const visible=ref(true)
+    const Other=defineComponent({name:'OtherPage',setup:()=>()=>h('div','other')})
+    const Host=defineComponent({setup:()=>()=>h(KeepAlive,null,()=>visible.value
+      ?h(Warehouses,{warehouses:[{...warehouse,active_run_id:77}]})
+      :h(Other))})
+    const wrapper=mount(Host)
+    try {
+      await nextTick();await Promise.resolve();await Promise.resolve()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      visible.value=false;await nextTick()
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      visible.value=true;await nextTick();await vi.advanceTimersByTimeAsync(10)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls.every(([url,init])=>url==='/sync/warehouses/4/sync/77'&&init?.method==='GET')).toBe(true)
+    }finally{wrapper.unmount();vi.useRealTimers()}
   })
 
   it('distinguishes an actual ERP apply from a successful OMS read', () => {

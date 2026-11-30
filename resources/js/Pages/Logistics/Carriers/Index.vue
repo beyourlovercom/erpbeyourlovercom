@@ -5,6 +5,9 @@ import GlobalGridTemplates from '../../../Components/DataGrid/GlobalGridTemplate
 import type { TemplateRow } from '../../../Components/DataGrid/GridTemplateCell'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 import StatusBar from '../../../Components/Logistics/StatusBar.vue'
 
 type CurrencyCost = { currency: string; total: number; average: number | null; shipments: number }
@@ -31,8 +34,8 @@ const carrierColumns=[
 </script>
 
 <template>
-  <Head title="物流商 · BYL ERP" />
-  <AuthenticatedLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '物流商']">
+  <Head v-if="!inPilotHost" title="物流商 · BYL ERP" />
+  <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '物流商']">
     <section class="mvp-page carrier-page">
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading">
@@ -63,7 +66,7 @@ const carrierColumns=[
         </table>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

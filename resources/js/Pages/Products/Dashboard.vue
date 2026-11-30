@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3'
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
+const PageLayout = pilotPageLayout(AuthenticatedLayout)
+const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Metrics = {
   erpActive: number
@@ -62,15 +65,19 @@ const jumpToSection = (id: SectionId) => {
   activeSection.value = id
   target.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-onMounted(() => {
+const activateSections=()=>{
   updateActiveSection()
   window.addEventListener('scroll', updateActiveSection, { passive: true })
   window.addEventListener('resize', updateActiveSection)
-})
-onBeforeUnmount(() => {
+}
+const deactivateSections=()=>{
   window.removeEventListener('scroll', updateActiveSection)
   window.removeEventListener('resize', updateActiveSection)
-})
+}
+onMounted(activateSections)
+onActivated(activateSections)
+onDeactivated(deactivateSections)
+onBeforeUnmount(deactivateSections)
 
 const applySearch = () => {
   const value = search.value.trim()
@@ -80,8 +87,8 @@ const applySearch = () => {
 </script>
 
 <template>
-  <Head title="产品管理 · BYL ERP" />
-  <AuthenticatedLayout title="产品管理" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="产品管理 · BYL ERP" />
+  <PageLayout title="产品管理" :breadcrumbs="breadcrumbs">
     <section class="mvp-page product-home">
       <div class="product-home-layout">
         <aside class="product-home-nav-rail" aria-label="产品模块快捷定位">
@@ -218,7 +225,7 @@ const applySearch = () => {
         </div>
       </div>
     </section>
-  </AuthenticatedLayout>
+  </PageLayout>
 </template>
 
 <style scoped>

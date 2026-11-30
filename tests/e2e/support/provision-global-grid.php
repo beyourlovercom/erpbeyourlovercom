@@ -592,3 +592,7 @@ if (str_contains((string) getenv('BYL_E2E_GREP'), 'R53-W8I')) {
         app(\App\Modules\Finance\Application\OrderAnalysisService::class)->save($order,['amount_paid'=>'100.00','refund_amount'=>'0.00','currency'=>'USD',...$costs],$owner);
     });
 }
+
+if (str_contains((string) getenv('BYL_E2E_GREP'), 'T4B complex warehouse')) {
+    \App\Modules\BusinessProjects\Infrastructure\Models\BusinessProject::create(['project_key'=>'yby-irrigation','name'=>'Synthetic E2E traffic project','status'=>'active']);
+}
