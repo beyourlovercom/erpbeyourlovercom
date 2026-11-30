@@ -197,7 +197,7 @@ final class VersionedRateQuoteService
         $rule = json_decode($row->rule_spec, true);
         $known = ['basis', 'dim_divisor', 'volume_unit', 'volume_threshold', 'minimum', 'increment', 'max_actual_kg', 'max_billed',
             'max_dimensions_cm', 'min_dimensions_cm', 'max_girth_cm', 'excluded_zip_prefixes', 'fuel_percent', 'seasonal_fee', 'seasonal_mmdd',
-            'coverage_complete', 'handling_included', 'rounding_tiers'];
+            'coverage_complete', 'handling_included', 'rounding_tiers', 'dim_inches_rounding', 'dim_max_lb'];
         if (! is_array($rule) || array_diff(array_keys($rule), $known)) {
             return ['reason' => 'rule_unsupported'];
         }
@@ -253,6 +253,13 @@ final class VersionedRateQuoteService
         if (! in_array($basis, ['actual', 'max', 'conditional_max'], true)) {
             return ['reason' => 'rule_unsupported'];
         }
+        // Opt-in per source version; never alter an existing supplier's DIM convention.
+        $inchRounding = $rule['dim_inches_rounding'] ?? null;
+        $dimMaxLb = $rule['dim_max_lb'] ?? null;
+        if (($inchRounding !== null && ($inchRounding !== 'ceil' || ($rule['volume_unit'] ?? null) !== 'in3_lb' || $basis === 'actual'))
+            || ($dimMaxLb !== null && (! $this->positive($dimMaxLb) || ($rule['volume_unit'] ?? null) !== 'in3_lb' || $basis === 'actual'))) {
+            return ['reason' => 'rule_unsupported'];
+        }
         $raw = $actual;
         if ($basis !== 'actual' && ! $weightOnly) {
             if (! $this->positive($rule['dim_divisor'] ?? null)) {
@@ -263,8 +270,14 @@ final class VersionedRateQuoteService
                 $volumeNative = $volume;
                 $dim = ($volumeNative / (float) $rule['dim_divisor']) * $factor;
             } elseif ($volumeUnit === 'in3_lb') {
-                $volumeNative = $volume / (2.54 ** 3);
-                $dim = ($volumeNative / (float) $rule['dim_divisor']) * 0.45359237 * $factor;
+                $volumeNative = $inchRounding === 'ceil'
+                    ? array_product(array_map(static fn (float $cm): float => ceil(round($cm / 2.54, 10)), $dims))
+                    : $volume / (2.54 ** 3);
+                $dimLb = $volumeNative / (float) $rule['dim_divisor'];
+                if ($dimMaxLb !== null) {
+                    $dimLb = min($dimLb, (float) $dimMaxLb);
+                }
+                $dim = $dimLb * 0.45359237 * $factor;
             } else {
                 return ['reason' => 'rule_unsupported'];
             }

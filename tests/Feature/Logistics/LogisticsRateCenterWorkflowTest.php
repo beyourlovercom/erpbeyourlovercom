@@ -89,6 +89,43 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
             'as_of' => '2026-10-01', 'handling_policy' => 'supplier', 'packages' => [['weight_kg' => 1, 'weight_basis' => 'measured_packaged', 'dimensions_cm' => [20, 15, 10], 'item_count' => 2, 'eligibility' => 'confirmed', ...$package]]];
     }
 
+    public function test_usps_rectangular_dim_reference_uses_opt_in_whole_inch_rounding_and_dim_cap(): void
+    {
+        // Synthetic prices and postal scope; this is not a verified USPS rate import.
+        $actor = $this->actor(['logistics.view']);
+        $id = \Tests\Support\InventoryProductRateFixture::create($actor->id, 'draft', 'lb');
+        $rule = ['basis' => 'conditional_max', 'volume_unit' => 'in3_lb', 'dim_divisor' => 139,
+            'volume_threshold' => 1728, 'dim_inches_rounding' => 'ceil', 'dim_max_lb' => 70,
+            'minimum' => 1, 'increment' => 1, 'max_actual_kg' => 31.7514659, 'max_billed' => 70,
+            'coverage_complete' => false];
+        DB::table('logistics_rate_versions')->where('id', $id)->update(['effective_from' => '2026-10-04', 'effective_until' => '2027-01-16']);
+        DB::table('logistics_rate_components')->where('version_id', $id)->update([
+            'warehouse_code' => 'US-LA', 'carrier' => 'USPS', 'service' => 'priority',
+            'currency' => 'USD', 'rule_spec' => json_encode($rule, JSON_THROW_ON_ERROR)]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7.5], ['USD' => false], null);
+        $estimator = app(FulfillmentPlanCostEstimator::class);
+        $request = [...$this->request($id, ['weight_kg' => 1, 'dimensions_cm' => [30.48, 30.48, 30.48], 'item_count' => 1]),
+            'warehouse_code' => 'US-LA', 'carrier' => 'USPS', 'service' => 'priority', 'country' => 'US',
+            'postal_code' => '10001', 'as_of' => '2026-11-30'];
+        $at = $estimator->quoteDraftTransport($request);
+        $this->assertSame('draft_estimate', $at['status']);
+        $this->assertFalse($at['eligible_for_ranking']);
+        $this->assertNull($at['total_cny']);
+        $this->assertEquals(3, $at['components'][0]['billable_weight']);
+        $request['packages'][0]['dimensions_cm'] = [30.49, 30.48, 30.48];
+        $over = $estimator->quoteDraftTransport($request);
+        $this->assertEquals(14, $over['components'][0]['billable_weight']);
+        $request['packages'][0]['dimensions_cm'] = [55, 55, 55];
+        $this->assertEquals(70, $estimator->quoteDraftTransport($request)['components'][0]['billable_weight']);
+        $request['packages'][0]['weight_kg'] = 32;
+        $this->assertSame('package_weight_outside_rule', $estimator->quoteDraftTransport($request)['reason']);
+        $request['packages'][0]['weight_kg'] = 1;
+        $this->assertSame('rate_version_outside_effective_dates', $estimator->quoteDraftTransport([...$request, 'as_of' => '2027-01-17'])['reason']);
+        $this->assertSame('rate_version_not_approved', $estimator->quoteVersioned($request)['reason']);
+        DB::table('logistics_rate_components')->where('version_id', $id)->update(['rule_spec' => json_encode([...$rule, 'dim_inches_rounding' => 'guess'])]);
+        $this->assertSame('rule_unsupported', $estimator->quoteDraftTransport($request)['reason']);
+    }
+
     public function test_page_permission_and_draft_import_preview_diff_and_download(): void
     {
         $viewer = $this->actor(['logistics.view']);

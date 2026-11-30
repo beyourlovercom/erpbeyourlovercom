@@ -148,6 +148,37 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertDatabaseCount('fulfillment_allocations', 0);
     }
 
+    public function test_priority_draft_is_selected_exactly_and_remains_partial_snapshot_not_actual_cost(): void
+    {
+        $u = $this->actor(['logistics.view', 'logistics.operate']);
+        $o = $this->order($u);
+        $v = $this->version($u, 'synthetic-usps-reference');
+        $this->rateComponent($v, 'US-LA', 'US', 'USPS', 'priority', 'transport', 11);
+        $this->rateComponent($v, 'US-LA', 'US', 'USPS', 'ground_advantage', 'transport', 5);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7.5], ['USD' => false], null);
+        $items = $o->items()->get()->map(fn ($i) => ['order_item_id' => $i->id,
+            'resolved_product_id' => $i->product_id, 'resolved_fulfillment_sku' => $i->sku,
+            'quantity' => $i->quantity])->all();
+        $plan = ['segments' => [['source_code' => 'US-LA', 'carrier' => 'USPS', 'service' => 'Priority Mail', 'items' => $items]]];
+        $service = app(\App\Modules\Logistics\Application\AllocationPlanCostConfirmation::class);
+        $quote = $service->quote($o, $plan, $u);
+        $this->assertSame('priority', $quote['groups'][0]['rate']['service']);
+        $this->assertSame('partial_reference', $quote['groups'][0]['status']);
+        $this->assertEquals(13, $quote['groups'][0]['native_totals']['USD']); // transport plus existing extra-item rule
+        $this->assertNull($quote['total_cny']);
+        $this->assertTrue($quote['estimate_only']);
+        $snapshot = $service->confirm($o, $plan, $u, $quote['confirmation_token']);
+        $this->assertSame('priority', $snapshot['groups'][0]['rate']['service']);
+        $this->assertSame('confirmed', $snapshot['confirmation_status']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+        $plan['segments'][0]['service'] = 'Ground Advantage';
+        $other = $service->quote($o, $plan, $u);
+        $this->assertSame('ground_advantage', $other['groups'][0]['rate']['service']);
+        $this->assertEquals(7, $other['groups'][0]['native_totals']['USD']);
+        $plan['segments'][0]['service'] = 'unknown';
+        $this->assertNull($service->quote($o, $plan, $u)['groups'][0]['rate']);
+    }
+
     public function test_split_cost_confirmation_is_actor_and_plan_bound_and_unknown_cost_is_not_zero(): void
     {
         $u = $this->actor(['logistics.view', 'logistics.operate']);
