@@ -79,6 +79,35 @@ final class AutomaticAllocationV1Test extends TestCase
         $this->assertSame(2, $inventory->quantity_reserved);
     }
 
+    public function test_cost_review_automatic_unknown_stages_system_proposal_once_and_admin_can_release(): void
+    {
+        [, $order, $product, $warehouse] = $this->scenario('DE','DE');
+        $this->authoritative($warehouse,$product,'DE',5);
+        $this->configure(true,false);
+        config(['allocation_cost_review.integration_ready'=>true]);
+        $admin=User::factory()->create(['is_active'=>true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
+        $service=app(AutomaticAllocationService::class);
+        $result=$service->allocate($order);
+        $this->assertSame('COST_REVIEW_PENDING',$result['state'],json_encode($result,JSON_UNESCAPED_UNICODE));
+        $this->assertTrue($result['mutated']);
+        $allocation=$order->fresh()->fulfillmentAllocation;
+        $this->assertSame('automatic',$allocation->decision_source);
+        $this->assertNull($allocation->submitted_by);
+        $this->assertSame('system_estimated',$allocation->plan_snapshot['cost_confirmation']['confirmation_status']);
+        $this->assertNull($allocation->plan_snapshot['cost_confirmation']['confirmed_by']);
+        $this->assertDatabaseCount('shipments',0);
+        $this->assertDatabaseCount('inventory_reservations',0);
+        $this->assertSame('COST_REVIEW_PENDING',$service->preview($order->fresh())['state']);
+        $this->assertFalse($service->allocate($order->fresh())['mutated']);
+        $this->assertDatabaseCount('fulfillment_allocations',1);
+        $this->assertDatabaseHas('audit_records',['action'=>'order.allocation_cost_review_submitted','actor_id'=>null]);
+        $this->postJson('/logistics/allocation-cost-review/'.$order->id.'/decide',['decision'=>'approve','note'=>'已人工核实费用','fingerprint'=>$allocation->plan_snapshot['cost_review']['fingerprint']])->assertOk()->assertJsonPath('status','submitted');
+        $this->assertSame('DE',$order->fresh()->shipment->warehouse->code);
+        $this->assertSame('pending_review',$order->fresh()->workflow_status);
+    }
+
     public function test_historical_order_is_permanently_excluded(): void
     {
         [, $order, $product, $warehouse] = $this->scenario('DE', 'DE');
@@ -105,6 +134,12 @@ final class AutomaticAllocationV1Test extends TestCase
 
         $other = Warehouse::query()->where('id', '!=', $warehouse->id)->where('is_active', true)->orderBy('id')->firstOrFail();
         $this->authoritative($other, $product, 'US', 6);
+        // Main now requires actual provider stock evidence for MorePlus
+        // reservations. Populate synthetic evidence instead of disabling gate.
+        if (strtoupper((string)$other->code)==='US-LA') {
+            WarehouseInventory::query()->where('warehouse_id',$other->id)->where('product_id',$product->id)
+                ->update(['provider_available_quantity'=>6,'provider_stock_synced_at'=>now()]);
+        }
         $this->actingAs($user)->post('/logistics/orders/'.$order->id.'/draft', [
             'warehouse_id' => $other->id,
             'carrier' => 'UPS',

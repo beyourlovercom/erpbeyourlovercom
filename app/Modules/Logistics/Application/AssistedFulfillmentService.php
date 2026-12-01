@@ -26,6 +26,7 @@ final class AssistedFulfillmentService
     {
         return DB::transaction(function () use ($order, $actor): Model {
             $lockedOrder = $order::query()->with(['address', 'items', 'shipment'])->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
+            abort_if(app(AllocationCostReviewSettings::class)->current(true)['enabled'], 409, '费用审核已开启，请使用待分仓完整方案。');
             $this->paymentGate->assertAllowed($lockedOrder);
             $items = $lockedOrder->items->map(fn ($item): array => ['product_id' => $item->product_id, 'quantity' => (int) $item->quantity])->values()->all();
             $productIds = collect($items)->pluck('product_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
@@ -74,6 +75,10 @@ final class AssistedFulfillmentService
     {
         return DB::transaction(function () use ($order, $attributes, $actor): Model {
             $this->paymentGate->assertAllowed($order);
+            $order = $order::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
+            $requested = isset($attributes['warehouse_id']) ? (int) $attributes['warehouse_id'] : null;
+            abort_if($requested && $requested !== (int) $order->shipment?->warehouse_id
+                && app(AllocationCostReviewSettings::class)->current(true)['enabled'], 409, '费用审核已开启，请使用待分仓完整方案。');
             $active = $this->reservations->activeForOrder((int) $order->getKey());
             $requestedWarehouseId = isset($attributes['warehouse_id']) ? (int) $attributes['warehouse_id'] : null;
 

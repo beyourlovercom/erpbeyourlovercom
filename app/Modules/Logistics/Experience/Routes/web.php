@@ -36,6 +36,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     $allocation = [RequireFulfillmentAllocation::class];
     Route::get('/logistics', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('shell.logistics');
     Route::get('/logistics/pending', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('logistics.pending');
+    Route::get('/logistics/allocation-cost-review', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'index'])->name('logistics.allocation-cost-review');
+    Route::get('/logistics/allocation-cost-review/{order}/rate-preview', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'ratePreview'])->whereNumber('order')->name('logistics.allocation-cost-review.rate-preview');
+    Route::get('/logistics/allocation-cost-review/{order}/context', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'context'])->whereNumber('order')->name('logistics.allocation-cost-review.context');
+    Route::get('/logistics/allocation-cost-review/{order}/alternatives', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'alternatives'])->whereNumber('order')->name('logistics.allocation-cost-review.alternatives');
+    Route::post('/logistics/allocation-cost-review/{order}/decide', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'decide'])->whereNumber('order')->name('logistics.allocation-cost-review.decide');
+    Route::patch('/logistics/allocation-cost-review/settings', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'update'])->name('logistics.allocation-cost-review.settings');
     Route::get('/logistics/wait-stock', [LogisticsController::class, 'waitStock'])->middleware('can:logistics.view')->name('logistics.wait-stock');
     Route::get('/logistics/china/orders/{order}/barcode-69', ChinaSmallPacketBarcode69Controller::class)->middleware('can:logistics.view')->whereNumber('order')->name('logistics.china.barcode-69');
     Route::get('/logistics/tingon', [TingonFulfillmentController::class, 'index'])->middleware('can:logistics.view')->name('logistics.tingon');

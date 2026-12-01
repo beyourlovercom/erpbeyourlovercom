@@ -32,6 +32,7 @@ final class AllocationDispatchFence
             || $order->workflow_status === 'pending_allocation' || $order->allocation_frozen
             || (! $historicalDraft && $order->order_status?->value !== 'pending_shipment')
             || self::revision($order) !== $revision, 409, '分仓已变化，请刷新后重新发货。');
+        AllocationCostReviewHold::assertReleased($order);
         self::assertAutomaticAllowed($order);
         $shipment = $order->shipment()->lockForUpdate()->first();
         abort_if(! $shipment || ! $shipment->warehouse_id

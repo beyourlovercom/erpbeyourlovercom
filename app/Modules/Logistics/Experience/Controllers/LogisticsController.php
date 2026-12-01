@@ -191,6 +191,10 @@ final class LogisticsController
             'rejectionCount' => $rejectionCount,
             'rejectionNoticeVersion' => $rejectionSnapshot['notice_version'],
             'rejectionFilter' => $rejectionFilter,
+            'costReviewAdmin' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->canManage($request->user()),
+            'costReviewEnabled' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current()['enabled'],
+            'costReviewPending' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->canManage($request->user())
+                ? \App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation::query()->where('status', \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING)->count() : 0,
             'canOperate' => $this->allocationAccess->allows($request->user()),
             'canArchive' => (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canEditWorkflowStatus' => OrderLogisticsAuthority::allows($request->user()),
@@ -277,7 +281,8 @@ final class LogisticsController
                         $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,$revision,$data['cost_tokens'][(string)$id]??null);
                     }
                 });
-                $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已完成分仓'];
+                $pendingReview = $order->fulfillmentAllocation()->where('status', \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING)->exists();
+                $results[] = ['order_id' => $id, 'ok' => true, 'status' => $pendingReview ? 'cost_review_pending' : 'submitted', 'message' => $pendingReview ? '等待管理员费用审核' : '已完成分仓'];
             } catch (ValidationException $exception) {
                 $message = collect($exception->errors())->flatten()->first() ?: '订单条件未通过，请单独确认。';
                 $results[] = ['order_id' => $id, 'ok' => false, 'message' => (string) $message];
@@ -376,7 +381,7 @@ final class LogisticsController
             return response()->json(['status' => $allocation->status, 'decision_source' => $allocation->decision_source, 'submitted_at' => $allocation->submitted_at?->toIso8601String()]);
         }
 
-        return back()->with('success', '已采用系统推荐并提交分仓');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '已采用系统推荐并提交分仓');
     }
 
     /** Read-only manual fulfillment product catalogue and per-product warehouse inventory. */
@@ -412,6 +417,51 @@ final class LogisticsController
         $plan=$input['mode']==='recommended'?$this->allocationSubmissions->previewRecommendedPlan($order,$input['plan_key']):
             $this->allocationSubmissions->previewManualPlan($order,$input['mode']==='quick'?$this->normalizeQuickAssignments($order,$input['assignments']):$input['assignments'],$request->user());
         return response()->json($cost->quote($order,$plan,$request->user()));
+    }
+
+    /** Reuse the waiting-allocation projection, with immutable submitted choices. */
+    public function costReviewContext(Order $order, \App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation $allocation): array
+    {
+        app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->assertAdministrator(auth()->user());
+        abort_unless($allocation->order_id === $order->id && $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING, 409);
+        $order->load(['address','items.product','items.sourceProduct','owner','financials','shipment.warehouse',
+            'shipment.overseaReview','operationalMarkers','fulfillmentParent.operationalMarkers',
+            'originalFulfillmentChildren.operationalMarkers','originalFulfillmentChildren.shipment.warehouse',
+            'originalFulfillmentChildren.shipment.overseaReview','fulfillmentChildren','fulfillmentAllocation',
+            'externalReferences:id,order_id,provider','domesticRejecter:id,name','overseaWarehouseReview.reviewer:id,name']);
+        $order->setRelation('fulfillmentAllocation', $allocation);
+        $choices = collect($allocation->plan_snapshot['segments'] ?? [])->flatMap(fn ($segment) =>
+            collect($segment['items'] ?? [])->map(fn ($item) => [
+                'order_item_id'=>(int)($item['order_item_id'] ?? 0),
+                'source_code'=>$segment['source_code'] ?? null,
+                'warehouse_name'=>$segment['warehouse_name'] ?? null,
+                'carrier'=>$segment['carrier'] ?? null,'service'=>$segment['service'] ?? null,
+                'product_id'=>$item['resolved_product_id'] ?? $item['product_id'] ?? null,
+                'sku'=>$item['resolved_fulfillment_sku'] ?? $item['sku'] ?? null,
+                'product_summary'=>$item['resolved_product_summary'] ?? $item['product_summary'] ?? null,
+                'gift_mapping_id'=>$item['gift_mapping_id'] ?? null,
+                'quantity'=>(int)($item['quantity'] ?? 0),
+            ]));
+        $ids=$order->items->flatMap(fn ($item)=>[$item->product_id,$item->source_product_id])
+            ->merge($choices->pluck('product_id'))->filter()->unique()->values()->all();
+        $context=array_replace($this->recommendations->prepare($ids),$this->fulfillmentPlans->prepare($ids));
+        $context['gift_resolution']=$this->giftSkuResolutions->prepare();
+        app(OrderContactProjection::class)->prime(collect([$order]));
+        $data=$this->data($order,$context,[],[],[]);
+        $data['can_edit_items']=false;
+        $data['reallocation_token']=null;
+        $data['can_edit_workflow_status']=false;
+        $data['items']=array_map(function ($item) use ($choices,$context) {
+            $choice=$choices->firstWhere('order_item_id',$item['id']);
+            if ($choice) {
+                $choice['availability']=$context['availability'][$choice['product_id']] ?? [];
+            }
+            $item['review_selection']=$choice;
+            return $item;
+        },$data['items']);
+        $allowedCodes=array_map('strtoupper',(array)config('warehouse_master.fulfillment_codes',[]));
+        return ['order'=>$data,'warehouses'=>collect($context['warehouses'] ?? [])->filter(fn ($w)=>in_array(strtoupper((string)($w['code'] ?? '')),$allowedCodes,true))->values()->all(),
+            'carrierOptions'=>$this->carrierServices->options()];
     }
 
     /** No changes to order, inventory or accounting state. */
@@ -537,7 +587,7 @@ final class LogisticsController
             return response()->json(['status' => $allocation->status, 'decision_source' => $allocation->decision_source, 'submitted_at' => $allocation->submitted_at?->toIso8601String()]);
         }
 
-        return back()->with('success', '人工分仓方案已提交');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '人工分仓方案已提交');
     }
 
     public function submitQuickAllocation(Request $request, Order $order): RedirectResponse
@@ -553,9 +603,9 @@ final class LogisticsController
 
         $normalized = $this->normalizeQuickAssignments($order,$data['assignments']);
 
-        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
+        $allocation = $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
 
-        return back()->with('success', '分仓已提交');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '分仓已提交');
     }
 
     private function normalizeQuickAssignments(Order $order,array $assignments): array
@@ -956,9 +1006,10 @@ final class LogisticsController
             (bool) ($data['stock_exception_acknowledged'] ?? false),
         ));
 
+        $reviewPending = $updated->fulfillmentAllocation?->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING;
         if ($request->expectsJson()) {
             return response()->json([
-                'status' => 'reallocated',
+                'status' => $reviewPending ? 'cost_review_pending' : 'reallocated',
                 'order_id' => (int) $updated->getKey(),
                 'suffix' => $updated->fulfillment_suffix,
                 'warehouse_id' => $updated->shipment?->warehouse_id,
@@ -966,7 +1017,7 @@ final class LogisticsController
             ]);
         }
 
-        return back()->with('success', '履约 '.$updated->fulfillment_suffix.' 已调整分仓');
+        return back()->with('success', $reviewPending ? '子单分仓变更已提交管理员费用审核，原仓暂不发货。' : '履约 '.$updated->fulfillment_suffix.' 已调整分仓');
     }
 
     public function createReplacementFulfillment(Request $request, Order $order): RedirectResponse|JsonResponse

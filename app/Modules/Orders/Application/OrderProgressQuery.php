@@ -17,7 +17,7 @@ final class OrderProgressQuery
         // Manual "sending" is a work label, never a business approval.
         // Unreviewed factory orders must remain reviewable even after staff
         // changed that label. Exception/stockout holds still take precedence.
-        return $this->withoutManualException($orders)
+        return $this->withoutManualException(\App\Modules\Logistics\Application\AllocationCostReviewHold::exclude($orders))
             ->whereDoesntHave('originalFulfillmentChildren')
             ->where('order_status', 'pending_shipment')
             ->where(fn (Builder $q) => $q->whereNull('workflow_status')->orWhere('workflow_status', '!=', 'out_of_stock'))
@@ -49,7 +49,7 @@ final class OrderProgressQuery
 
         // A manually selected "sending" status cannot bypass real factory
         // allocation, procurement release, stockout or shipment status.
-        return $this->withoutManualException($orders)
+        return $this->withoutManualException(\App\Modules\Logistics\Application\AllocationCostReviewHold::exclude($orders))
             ->whereDoesntHave('originalFulfillmentChildren')
             ->where('order_status', 'pending_shipment')
             ->where(fn (Builder $q) => $q->whereNull('workflow_status')->orWhere('workflow_status', '!=', 'out_of_stock'))
@@ -117,7 +117,7 @@ final class OrderProgressQuery
     /** Shared operational Sending queue, for customer order listing and segments. */
     public function readyForShipment(Builder $orders): Builder
     {
-        return $orders->whereDoesntHave('originalFulfillmentChildren')
+        return \App\Modules\Logistics\Application\AllocationCostReviewHold::exclude($orders)->whereDoesntHave('originalFulfillmentChildren')
             ->where('order_status', 'pending_shipment')
             ->whereDoesntHave('shipment', fn ($s) => $s->whereIn('shipment_status', ['shipped', 'completed'])->orWhereNotNull('shipped_at'))
             ->where(function (Builder $q): void {
@@ -336,7 +336,7 @@ final class OrderProgressQuery
 
     public function overseasReview(Builder $shipments): Builder
     {
-        return $shipments->whereHas('order', fn (Builder $order) => $this->withoutOverseasManualHold($order))
+        return $shipments->whereHas('order', fn (Builder $order) => $this->withoutOverseasManualHold(\App\Modules\Logistics\Application\AllocationCostReviewHold::exclude($order)))
             ->where('shipment_status', 'pending')->whereNull('shipped_at')->whereNotNull('warehouse_id')
             ->whereDoesntHave('overseaReview', fn ($r) => $r->whereIn('status', ['approved', 'stockout'])
                 ->whereColumn('reviewed_warehouse_id', 'shipments.warehouse_id'));
@@ -359,7 +359,7 @@ final class OrderProgressQuery
     public function overseasReady(Builder $shipments): Builder
     {
         return $shipments->where('shipment_status', 'pending')->whereNull('shipped_at')
-            ->whereHas('order', fn (Builder $o) => $this->withoutOverseasManualHold($o)
+            ->whereHas('order', fn (Builder $o) => $this->withoutOverseasManualHold(\App\Modules\Logistics\Application\AllocationCostReviewHold::exclude($o))
                 ->where('order_status', 'pending_shipment'))
             ->whereHas('overseaReview', fn ($r) => $r->where('status', 'approved')
                 ->whereColumn('reviewed_warehouse_id', 'shipments.warehouse_id'));

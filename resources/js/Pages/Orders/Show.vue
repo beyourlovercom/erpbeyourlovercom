@@ -54,6 +54,8 @@ type FulfillmentSegment = {
   origin_fulfillment_id: number | null
   origin_erp_order_id: string | null
   can_reallocate?: boolean
+  cost_review_status?:string|null
+  cost_review_note?:string|null
   items: { id: number; sku: string | null; product_summary: string | null; quantity: number }[]
   shipment: {
     shipment_status: string
@@ -715,7 +717,7 @@ const confirmPartialStockException = () => {
 const postPartialReallocation = (stockExceptionAcknowledged: boolean) => {
   const segment = partialReallocationSegment.value
   const warehouseId = partialReallocationWarehouseId.value
-  if (!segment || !warehouseId || warehouseId === segment.shipment.warehouse_id || partialReallocationSaving.value) return
+  if (!segment || !warehouseId || (warehouseId === segment.shipment.warehouse_id && segment.cost_review_status!=='cost_review_child_returned') || partialReallocationSaving.value) return
   partialReallocationSaving.value = true
   router.post(`/logistics/orders/${segment.order_id}/reallocate-pending-fulfillment`, {
     warehouse_id: warehouseId,
@@ -1286,7 +1288,7 @@ onBeforeUnmount(() => {
                       </div>
                     </td>
                     <td>{{ segment.shipment.warehouse_name ?? '未选择' }}</td>
-                    <td><span class="ord-segment-status" :class="`status-${segment.shipment.shipment_status}`">{{ segment.shipment.status_label }}</span></td>
+                    <td><span class="ord-segment-status" :class="`status-${segment.shipment.shipment_status}`">{{ segment.cost_review_status==='cost_review_pending'?'费用待审核':segment.cost_review_status==='cost_review_child_returned'?'费用审核驳回 · 暂停发货':segment.shipment.status_label }}</span><small v-if="segment.cost_review_status==='cost_review_child_returned'">{{ segment.cost_review_note }}</small></td>
                     <td>
                       <div class="ord-carrier-service">
                         <strong>{{ carrierDisplay(segment.shipment.carrier) }}</strong>
@@ -1813,7 +1815,7 @@ onBeforeUnmount(() => {
         <p v-if="partialReallocationError" class="ord-allocation-error" role="alert">{{ partialReallocationError }}</p>
         <footer class="ord-replacement-actions">
           <button type="button" class="erp-btn erp-btn-secondary" :disabled="partialReallocationSaving" @click="closePartialReallocation">取消</button>
-          <button type="button" class="erp-btn erp-btn-primary" :disabled="partialReallocationSaving || !partialReallocationWarehouseId || partialReallocationWarehouseId === partialReallocationSegment?.shipment.warehouse_id" @click="submitPartialReallocation">{{ partialReallocationSaving ? '调整中…' : '确认调整分仓' }}</button>
+          <button type="button" class="erp-btn erp-btn-primary" :disabled="partialReallocationSaving || !partialReallocationWarehouseId || (partialReallocationWarehouseId === partialReallocationSegment?.shipment.warehouse_id && partialReallocationSegment?.cost_review_status!=='cost_review_child_returned')" @click="submitPartialReallocation">{{ partialReallocationSaving ? '调整中…' : '确认调整分仓' }}</button>
         </footer>
       </section>
     </div>

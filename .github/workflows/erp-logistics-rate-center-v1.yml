@@ -6,6 +6,11 @@ on:
       - 'database/migrations/**logistics_rate_center**'
       - 'tests/Feature/Logistics/LogisticsRateCenter*Test.php'
       - 'tests/Feature/Logistics/AllocationRatePreviewTest.php'
+      - 'tests/Unit/Logistics/AllocationCostReviewPolicyTest.php'
+      - 'app/Modules/Logistics/Application/AllocationCostReview*.php'
+      - 'resources/js/Pages/Logistics/AllocationCostReview*'
+      - 'tests/Feature/Logistics/AutomaticAllocationV1Test.php'
+      - 'tests/Feature/Logistics/PendingFulfillmentReallocationTest.php'
       - 'app/Modules/Logistics/Application/AllocationRatePreviewService.php'
       - 'app/Modules/Logistics/Application/AllocationPlanCostConfirmation.php'
       - 'app/Modules/Logistics/Application/FulfillmentAllocationSubmissionService.php'
@@ -38,7 +43,7 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite
@@ -76,7 +81,7 @@ jobs:
           extensions: mbstring, pdo_mysql
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
@@ -96,6 +101,6 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx vitest run resources/js/Components/Logistics/AllocationRatePreview.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.test.ts resources/js/Pages/Orders/Show.test.ts
+      - run: npx vitest run resources/js/Pages/Logistics/AllocationCostReview.test.ts resources/js/Components/Logistics/AllocationRatePreview.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.test.ts resources/js/Pages/Orders/Show.test.ts
       - run: npm run typecheck
       - run: npm run build
