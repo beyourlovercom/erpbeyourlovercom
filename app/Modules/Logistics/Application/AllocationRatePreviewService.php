@@ -187,6 +187,7 @@ final class AllocationRatePreviewService
                     'amount_cny' => ($draft || $partial) ? ($quote['reference_total_cny'] ?? null) : ($quote['total_cny'] ?? null),
                     'native_totals' => ($draft || $partial) ? ($quote['reference_native_totals'] ?? null) : ($quote['native_totals'] ?? null),
                     'components' => $quote['components'] ?? [], 'zone' => $quote['zone'] ?? null,
+                    'coverage' => $quote['coverage'] ?? null,
                     'package_zones' => $quote['package_zones'] ?? [], 'origin_zip' => $quote['origin_zip'] ?? null, 'fx' => $quote['fx'] ?? null,
                     'extra_item_usd' => ($publicUsps || $ready || ($partial && $v->status === 'approved')) ? null : $row['extra_item_usd']];
                 $rows[] = $row;

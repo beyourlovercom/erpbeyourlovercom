@@ -577,6 +577,63 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         }
     }
 
+    public function test_real_1123_draft_zone_bindings_and_source_specific_fees_when_available(): void
+    {
+        $path = getenv('BYL_SPEEDA_SD_FILE');
+        if (! $path || ! is_file($path)) {
+            $this->markTestSkipped('Private 1123 supplier workbook is not committed to Git.');
+        }
+        $this->assertSame('testing', app()->environment());
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        $this->assertSame('e7edd7f11d32773a9761122c5a08bebac8128cbf22075cc641d475e4e96caef6', hash_file('sha256', $path));
+        $actor = $this->actor(['logistics.view', 'logistics.operate', 'system.permissions.manage']);
+        $file = new UploadedFile($path, '司沃康报价20261123新增SD标准-特货.xlsx', null, null, true);
+        $service = app(LogisticsRateDraftService::class);
+        $preview = $service->preview($file);
+        $id = $service->save($file, $preview['sha256'], $preview['previous_version_id'], '2026-11-23', $actor->id)['version_id'];
+        $estimator = app(FulfillmentPlanCostEstimator::class);
+        $base = [...$this->request($id, ['weight_kg' => 0.5, 'dimensions_cm' => [20, 15, 10], 'item_count' => 1]),
+            'warehouse_code' => 'FACTORY', 'carrier' => 'SPEEDA', 'as_of' => '2026-12-01'];
+
+        foreach ([
+            ['AU', '0800', 'sd_standard_battery', '澳大利亚-4区'],
+            ['AU', '0800', 'sd_economy_battery', '澳大利亚-3区'],
+            ['AU', '0200', 'sd_standard_general', '澳大利亚-2区'],
+            ['PH', '1000', 'sd_standard_battery', '马尼拉大都会'],
+            ['PH', '1083', 'sd_standard_general', '其他区域'],
+            ['MY', '01000', 'sd_standard_battery', '西马'],
+            ['MY', '87000', 'sd_standard_general', '东马'],
+        ] as [$country, $postal, $channel, $zone]) {
+            $q = $estimator->quoteDraftTransport([...$base, 'country' => $country, 'postal_code' => $postal, 'service' => $channel]);
+            $this->assertSame('draft_estimate', $q['status'], json_encode($q, JSON_UNESCAPED_UNICODE));
+            $this->assertSame($zone, $q['zone']);
+            $this->assertFalse($q['eligible_for_ranking']);
+            $this->assertNull($q['total_cny']);
+            $line = $q['components'][0];
+            $this->assertEqualsWithDelta(0.5, $line['billable_weight'], 0.000001);
+            $band = DB::table('logistics_rate_bands')->find($line['band_id']);
+            $this->assertEqualsWithDelta((float) $band->fixed_amount + 0.5 * (float) $band->per_weight_amount, $q['reference_native_totals']['CNY'], 0.000001);
+        }
+        $this->assertSame('postal_rate_excluded', $estimator->quoteDraftTransport([...$base, 'country' => 'AU', 'postal_code' => '9800', 'service' => 'sd_standard_battery'])['reason']);
+        $this->assertSame('postal_code_invalid', $estimator->quoteDraftTransport([...$base, 'country' => 'AU', 'postal_code' => '200', 'service' => 'sd_standard_battery'])['reason']);
+        $this->assertSame('postal_rate_excluded', $estimator->quoteDraftTransport([...$base, 'country' => 'KR', 'postal_code' => '00000', 'service' => 'sd_standard_battery'])['reason']);
+        $remote = $estimator->quoteDraftTransport([...$base, 'country' => 'KR', 'postal_code' => '22300', 'service' => 'sd_standard_battery']);
+        $this->assertSame('draft_estimate', $remote['status'], json_encode($remote, JSON_UNESCAPED_UNICODE));
+        $this->assertEquals(30, $remote['components'][0]['nonstandard_amount']);
+        $us = [...$base, 'country' => 'US', 'postal_code' => '10001', 'service' => 'sd_standard_special'];
+        $us['packages'][0]['dimensions_cm'] = [40, 25, 20];
+        $sized = $estimator->quoteDraftTransport($us);
+        $this->assertSame('draft_estimate', $sized['status']);
+        $this->assertEqualsWithDelta(2.5, $sized['components'][0]['billable_weight'], 0.000001);
+        $this->assertEquals(20, $sized['components'][0]['nonstandard_amount']);
+        $us['packages'][0]['dimensions_cm'] = [50, 25, 20];
+        $this->assertSame('package_dimensions_outside_rule', $estimator->quoteDraftTransport($us)['reason']);
+        $this->assertSame('supplier_catalog_restriction', $estimator->quoteDraftTransport([...$base, 'country' => 'US', 'postal_code' => '10001', 'service' => 'sd_economy_battery'])['reason']);
+        $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+
     public function test_real_supplier_files_are_preserved_as_drafts_when_local_sources_are_available(): void
     {
         $dir = getenv('BYL_RATE_SOURCE_DIR');
@@ -633,7 +690,7 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertDatabaseHas('logistics_rate_zones', ['service' => 'evidence.us_island', 'postal_start' => '00602', 'review_status' => 'needs_review']);
         $this->assertSame('rate_version_not_approved', app(FulfillmentPlanCostEstimator::class)->quoteVersioned([...$this->request((int) $us->version_id), 'warehouse_code' => 'FACTORY', 'carrier' => 'SPEEDA', 'service' => 'sd_standard_special', 'country' => 'US', 'postal_code' => '10001'])['reason']);
         $estimator = app(FulfillmentPlanCostEstimator::class);
-        $request = [...$this->request((int) $us->version_id, ['weight_kg' => 0.08, 'dimensions_cm' => [15, 10, 1], 'item_count' => 1]),
+        $request = [...$this->request((int) $us->version_id, ['weight_kg' => 0.08, 'dimensions_cm' => [16, 11, 2], 'item_count' => 1]),
             'warehouse_code' => 'FACTORY', 'carrier' => 'SPEEDA', 'service' => 'sd_standard_special', 'country' => 'US', 'postal_code' => '10001', 'as_of' => '2026-11-23'];
         $trial = $estimator->quoteDraftTransport($request);
         $this->assertSame('draft_estimate', $trial['status']);
