@@ -191,6 +191,10 @@ final class LogisticsController
             'rejectionCount' => $rejectionCount,
             'rejectionNoticeVersion' => $rejectionSnapshot['notice_version'],
             'rejectionFilter' => $rejectionFilter,
+            'costReviewAdmin' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->canManage($request->user()),
+            'costReviewEnabled' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current()['enabled'],
+            'costReviewPending' => app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->canManage($request->user())
+                ? \App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation::query()->where('status', \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING)->count() : 0,
             'canOperate' => $this->allocationAccess->allows($request->user()),
             'canArchive' => (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canEditWorkflowStatus' => OrderLogisticsAuthority::allows($request->user()),
@@ -277,7 +281,8 @@ final class LogisticsController
                         $this->allocationSubmissions->submitManual($locked,$assignments,null,$request->user(),false,$revision,$data['cost_tokens'][(string)$id]??null);
                     }
                 });
-                $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已完成分仓'];
+                $pendingReview = $order->fulfillmentAllocation()->where('status', \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING)->exists();
+                $results[] = ['order_id' => $id, 'ok' => true, 'status' => $pendingReview ? 'cost_review_pending' : 'submitted', 'message' => $pendingReview ? '等待管理员费用审核' : '已完成分仓'];
             } catch (ValidationException $exception) {
                 $message = collect($exception->errors())->flatten()->first() ?: '订单条件未通过，请单独确认。';
                 $results[] = ['order_id' => $id, 'ok' => false, 'message' => (string) $message];
@@ -376,7 +381,7 @@ final class LogisticsController
             return response()->json(['status' => $allocation->status, 'decision_source' => $allocation->decision_source, 'submitted_at' => $allocation->submitted_at?->toIso8601String()]);
         }
 
-        return back()->with('success', '已采用系统推荐并提交分仓');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '已采用系统推荐并提交分仓');
     }
 
     /** Read-only manual fulfillment product catalogue and per-product warehouse inventory. */
@@ -537,7 +542,7 @@ final class LogisticsController
             return response()->json(['status' => $allocation->status, 'decision_source' => $allocation->decision_source, 'submitted_at' => $allocation->submitted_at?->toIso8601String()]);
         }
 
-        return back()->with('success', '人工分仓方案已提交');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '人工分仓方案已提交');
     }
 
     public function submitQuickAllocation(Request $request, Order $order): RedirectResponse
@@ -553,9 +558,9 @@ final class LogisticsController
 
         $normalized = $this->normalizeQuickAssignments($order,$data['assignments']);
 
-        $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
+        $allocation = $this->submitAllocationForInertia($request, fn () => $this->allocationSubmissions->submitManual($order, $normalized, null, $request->user(), (bool) ($data['stock_exception_acknowledged'] ?? false),isset($data['expected_workflow_revision']) ? (int) $data['expected_workflow_revision'] : null,$data['cost_confirmation']??null));
 
-        return back()->with('success', '分仓已提交');
+        return back()->with('success', $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING ? '分仓方案已提交，等待管理员费用审核' : '分仓已提交');
     }
 
     private function normalizeQuickAssignments(Order $order,array $assignments): array

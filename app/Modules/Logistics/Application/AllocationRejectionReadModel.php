@@ -17,7 +17,8 @@ final class AllocationRejectionReadModel
             $query->where(function (Builder $domestic): void {
                 $domestic->whereNotNull('domestic_reject_reason')
                     ->where('domestic_reject_reason', '!=', '');
-            })->orWhereHas('overseaWarehouseReview', fn (Builder $review) => $review->where('status', 'rejected'));
+            })->orWhereHas('overseaWarehouseReview', fn (Builder $review) => $review->where('status', 'rejected'))
+                ->orWhereHas('fulfillmentAllocation', fn (Builder $allocation) => $allocation->where('status', AllocationCostReviewSettings::REJECTED));
         });
     }
 
@@ -63,6 +64,11 @@ final class AllocationRejectionReadModel
     /** @return array{source:string,reason:string,by:string|null,at:string|null}|null */
     public function forOrder(Order $order): ?array
     {
+        if ($order->fulfillmentAllocation?->status === AllocationCostReviewSettings::REJECTED) {
+            $review = $order->fulfillmentAllocation->plan_snapshot['cost_review'] ?? [];
+            return ['source' => '管理员分仓费用审核', 'reason' => (string) ($review['note'] ?? '审核驳回，请重新分仓'),
+                'by' => isset($review['reviewed_by']) ? (string) $review['reviewed_by'] : null, 'at' => $review['reviewed_at'] ?? null];
+        }
         if (filled($order->domestic_reject_reason)) {
             return [
                 'source' => '国内商务',

@@ -17,6 +17,7 @@ final class LogisticsStatusSummary
                 app(PendingAllocationEntryPolicy::class)
                     ->constrain(Order::query()->eligibleForOperations())
             )
+            ->whereDoesntHave('fulfillmentAllocation', fn ($a) => $a->where('status', AllocationCostReviewSettings::PENDING))
             ->where(fn (Builder $q) => $q
                 ->whereDoesntHave('externalReferences', fn ($refs) => $refs->where('provider', 'historical_logistics'))
                 ->orWhere('workflow_status', 'pending_allocation'));

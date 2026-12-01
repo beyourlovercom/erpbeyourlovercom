@@ -362,7 +362,7 @@ final class FulfillmentDerivedOrderService
             $attributes['service'] = filled($segment['service'] ?? null) ? trim((string) $segment['service']) : null;
             $attributes['carrier_selection_source'] = (string) ($segment['carrier_selection_source'] ?? 'automatic');
         }
-        $this->shipments->saveDraft($order, $attributes, $actor);
+        $this->shipments->saveDraft($order, $attributes, $actor, canonicalAllocation: true);
     }
 
     private function assertParentShipmentMayBeReplaced(Order $parent): void

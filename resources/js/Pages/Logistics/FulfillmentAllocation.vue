@@ -53,7 +53,7 @@ type TabKey = 'pending'|'frozen'|'rejected'|'recommendation'|'inventory'|'manual
 type AllocationView = 'pending'|'frozen'|'rejected'|'processed'|'all'
 const viewForTab = (tab:TabKey):AllocationView => ['frozen','rejected','processed','all'].includes(tab) ? tab as AllocationView : 'pending'
 
-const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; frozenTotal?:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
+const props = defineProps<{costReviewAdmin?:boolean; costReviewEnabled?:boolean; costReviewPending?:number; orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; frozenTotal?:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
 const serverView = computed<AllocationView>(() => props.allocationView ?? (props.rejectionFilter ? 'rejected' : 'pending'))
 const activeTab = ref<TabKey>(serverView.value)
 watch(serverView, view => {
@@ -500,7 +500,7 @@ async function confirmGridBatch(){
         plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
     })
     const result=await response.json().catch(()=>({})) as {
-      message?:string; results?:Array<{order_id:number;ok:boolean;message:string}>}
+      message?:string; results?:Array<{order_id:number;ok:boolean;message:string;status?:string}>}
     if(!response.ok){
       if(response.status===419)throw new Error('登录令牌过期，请刷新页面并确认订单后重试。')
       throw new Error(result.message??'提交未确认，请刷新检查订单状态。')
@@ -508,8 +508,9 @@ async function confirmGridBatch(){
     const rows=result.results??[]
     const success=rows.filter(row=>row.ok)
     const failed=rows.filter(row=>!row.ok)
+    const awaitingReview=success.filter(row=>row.status==='cost_review_pending').length
     if (!archive) {
-      for(const row of success){
+      for(const row of success.filter(row=>row.status!=='cost_review_pending')){
         localSubmitted[row.order_id]={source:action==='recommend'?'system_recommendation':'manual',
           submittedAt:new Date().toISOString()}
       }
@@ -517,13 +518,13 @@ async function confirmGridBatch(){
     selectedBulkOrderIds.value=failed.map(row=>row.order_id)
     publishGlobalFeedback({
       state:failed.length?'BLOCKED':'SUCCESS',
-      title:(archive?'批量归档':'批量分仓')+'：成功 '+success.length+' 条，失败 '+failed.length+' 条',
+      title:(archive?'批量归档':'批量分仓')+'：成功 '+success.length+' 条，失败 '+failed.length+' 条'+(awaitingReview?'，待费用审核 '+awaitingReview+' 条':''),
       message:failed.length?failed.slice(0,8).map(row=>{
         const order=props.orders.data.find(order=>order.id===row.order_id)
         return (order?.erp_order_id??row.order_id)+'：'+row.message
       }).join('；'):(archive?'已归档至运营归档清单。':'所有成功订单均已逐单经过原有分仓门禁。'),
     })
-    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount']})
+    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount','costReviewPending']})
   } catch(error){
     publishGlobalFeedback({state:'ERROR',title:archive?'批量归档未确认':'批量分仓未确认',
       message:(error instanceof Error?error.message:'请求失败')+
@@ -749,7 +750,7 @@ async function readBackAllocation(orderId:number):Promise<SubmissionStatus|null>
   }catch{ return null }
 }
 function matchingManualAllocation(status:SubmissionStatus,assignments:AllocationAssignment[]){
-  if(status.status!=='submitted'||status.decision_source!=='manual')return false
+  if(!['submitted','cost_review_pending'].includes(status.status)||status.decision_source!=='manual')return false
   const actual=status.assignments??[]
   return actual.length===assignments.length && assignments.every(expected=>{
     const row=actual.find(a=>a.order_item_id===expected.order_item_id)
@@ -757,6 +758,11 @@ function matchingManualAllocation(status:SubmissionStatus,assignments:Allocation
       && Number(row.gift_mapping_id||0)===Number(expected.gift_mapping_id||0)
       && Number(row.replacement_product_id||0)===Number(expected.replacement_product_id||0)
   })
+}
+function queuedForCostReview(){
+  closePlan()
+  publishGlobalFeedback({state:'SUCCESS',title:'已提交分仓方案',message:'等待管理员费用审核，尚未实际分仓。'})
+  router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount','costReviewPending']})
 }
 function submittedResult(order:Order,source:'manual'|'system_recommendation',submittedAt?:string|null){
   const currentIndex=filteredOrders.value.findIndex(row=>row.id===order.id)
@@ -853,11 +859,13 @@ async function submitRecommended(){
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken(),...(order.allocation_frozen ? {confirm_frozen_allocation:true} : {})}),
     })
-    const body=await response.json().catch(()=>({})) as {message?:string;submitted_at?:string;errors?:Record<string,string[]>}
+    const body=await response.json().catch(()=>({})) as {status?:string;message?:string;submitted_at?:string;errors?:Record<string,string[]>}
     if(!response.ok)throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
+    if(body.status==='cost_review_pending'){queuedForCostReview();return}
     submittedResult(order,'system_recommendation',body.submitted_at)
   }catch(error){
     const status=await readBackAllocation(order.id)
+    if(status?.status==='cost_review_pending' && status.selected_plan_key===decision.recommended_plan_key){queuedForCostReview();return}
     if(status?.status==='submitted' && status.decision_source==='system_recommendation'
       && status.selected_plan_key===decision.recommended_plan_key){
       submittedResult(order,'system_recommendation',status.submitted_at)
@@ -905,7 +913,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
         cost_confirmation:selectedCostToken(),
       }),
     })
-    const body = await response.json().catch(() => ({})) as { message?: string; submitted_at?: string; errors?: Record<string,string[]> }
+    const body = await response.json().catch(() => ({})) as { status?:string; message?: string; submitted_at?: string; errors?: Record<string,string[]> }
     if (!response.ok) {
       if (body.errors?.stock_exception_acknowledged) {
         stockServerWarning.value = body.errors.stock_exception_acknowledged[0] ?? ''
@@ -913,12 +921,14 @@ async function submitManual(stockExceptionAcknowledged = false) {
       }
       throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
     }
+    if(body.status==='cost_review_pending'){queuedForCostReview();return}
     submittedResult(order, 'manual', body.submitted_at)
   } catch (error) {
     const detail=error instanceof Error ? error.message : '提交失败，请重试'
     if(!submittedRequest){submitError.value=detail;return}
     // A 500 or broken connection can arrive AFTER a successful commit. Never resend blindly.
     const status=await readBackAllocation(order.id)
+    if(status?.status==='cost_review_pending' && matchingManualAllocation(status,assignments)){queuedForCostReview();return}
     if(status && matchingManualAllocation(status,assignments)){
       submittedResult(order,'manual',status.submitted_at)
     }else{
@@ -979,12 +989,14 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       <header class="page-heading">
         <div class="title-row"><h1>待分仓</h1><span class="version">V1.2.1</span></div>
         <div class="header-actions">
+          <Link v-if="costReviewAdmin" class="secondary" href="/logistics/allocation-cost-review">审核设置</Link>
           <Link v-if="canViewHistoricalImportTool" class="secondary" href="/logistics/historical-import" data-testid="approved-historical-logistics-entry">历史物流控制台</Link>
           <button v-if="globalGridPilotAvailable" type="button" class="secondary" data-testid="allocation-global-grid-toggle" @click="gridNavigation.toggle()">{{ globalGridPilotEnabled?'返回原版表格':'切换新版表格' }}</button>
         </div>
       </header>
       <nav class="tabs">
         <button :class="{active:activeTab==='pending'}" @click="changeTab('pending')">待分仓 <span>{{ counts.pending }}</span></button>
+        <Link v-if="costReviewAdmin && costReviewEnabled" class="secondary" href="/logistics/allocation-cost-review">分仓审核 ({{ costReviewPending??0 }})</Link>
         <button data-testid="allocation-frozen-tab" :class="{active:activeTab==='frozen'}" @click="changeTab('frozen')">冻结分仓 <span>{{ counts.frozen }}</span></button>
         <button data-testid="allocation-rejected-tab" :class="{active:activeTab==='rejected',warning:counts.rejected>0}" @click="changeTab('rejected')">⚠ 驳回待处理 <span>{{ counts.rejected }}</span></button>
         <button :class="{active:activeTab==='recommendation'}" @click="changeTab('recommendation')">仓库建议 <span>{{ counts.recommendation }}</span></button>

@@ -37,6 +37,11 @@ final class AutomaticAllocationService
                 ->firstOrFail();
             abort_if($lockedOrder->isOperationallyArchived(), 409, '运营归档订单不可自动分配。');
 
+            if (app(AllocationCostReviewSettings::class)->current(true)['enabled']) {
+                return ['state' => 'MANUAL_REVIEW_REQUIRED', 'status' => 'manual_review',
+                    'reason_code' => 'allocation_cost_review_enabled', 'reason_label' => '费用审核已开启，请在待分仓提交完整方案。',
+                    'mode' => 'apply', 'mutated' => false, 'can_apply' => false];
+            }
             $eligibility = $this->eligibility->evaluate($lockedOrder);
             if (($eligibility['state'] ?? null) === 'ALREADY_RESERVED'
                 && ($eligibility['status'] ?? null) === 'allocated') {

@@ -34,9 +34,9 @@ final class ShipmentService
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor): Model
+    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $canonicalAllocation = false): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $canonicalAllocation): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -57,6 +57,9 @@ final class ShipmentService
                 ? $this->canonicalTrackingNumber($attributes['tracking_number'])
                 : $shipment->tracking_number;
             $selectedWarehouseId = $warehouseProvided ? $attributes['warehouse_id'] : $shipment->warehouse_id;
+            if (! $canonicalAllocation) {
+                $this->assertNoUnreviewedRootWarehouseChange($lockedOrder, $originalWarehouseId, $selectedWarehouseId);
+            }
             $this->assertRouteMatchesRealWarehouse($lockedOrder, $selectedWarehouseId);
             $automaticRoute = $this->automaticRoute($lockedOrder, $selectedWarehouseId);
             $explicitCarrier = array_key_exists('carrier', $attributes) && trim((string) $attributes['carrier']) !== '';
@@ -155,6 +158,9 @@ final class ShipmentService
             $originalWarehouseId = (int) $shipment->warehouse_id;
             $trackingNumber = $this->canonicalTrackingNumber($attributes['tracking_number'] ?? null);
             $selectedWarehouseId = $attributes['warehouse_id'] ?? $shipment->warehouse_id;
+            if (! $alreadyShipped) {
+                $this->assertNoUnreviewedRootWarehouseChange($lockedOrder, $originalWarehouseId, $selectedWarehouseId);
+            }
             if (! $alreadyShipped && $shipment->warehouse_selection_source === 'manual_route_only'
                 && ! $selectedWarehouseId) {
                 abort(409, '所属分仓仅用于定位队列，真实发货前必须完成实际仓库分配及审核。');
@@ -764,8 +770,18 @@ final class ShipmentService
         }
     }
 
+    private function assertNoUnreviewedRootWarehouseChange(Model $order, int $priorWarehouseId, mixed $selectedWarehouseId): void
+    {
+        if ($order->fulfillment_parent_id !== null || ! $selectedWarehouseId || (int) $selectedWarehouseId === $priorWarehouseId) {
+            return;
+        }
+        abort_if(app(AllocationCostReviewSettings::class)->current(true)['enabled'], 409,
+            '费用审核已开启，母订单新增或变更实际仓库须通过完整分仓方案。');
+    }
+
     private function assertNoPendingReview(Model $order): void
     {
+        abort_if(\App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation::query()->whereIn('order_id', array_filter([$order->id, $order->fulfillment_parent_id]))->where('status', AllocationCostReviewSettings::PENDING)->exists(), 409, '分仓费用待管理员审核，暂不可执行履约。');
         abort_unless($order->logisticsReview()->where('status', 'pending')->doesntExist(), 409, '订单正在复核，暂不可执行履约操作');
     }
 
