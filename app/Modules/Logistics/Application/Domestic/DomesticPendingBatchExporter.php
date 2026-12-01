@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application\Domestic;
 
+use App\Modules\Finance\Application\AccountingFxSnapshotBridgeService;
+use App\Modules\Finance\Application\DecimalMoney;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
@@ -19,6 +21,7 @@ final class DomesticPendingBatchExporter
     public function __construct(
         private readonly WarehouseOrderReference $references,
         private readonly DomesticReviewAmountResolver $amounts,
+        private readonly AccountingFxSnapshotBridgeService $fx,
         private readonly CarrierServiceCatalog $carriers,
         private readonly DomesticDispatchEligibility $eligibility,
         private readonly WarehouseFinalSkuResolver $finalSkus,
@@ -56,6 +59,30 @@ final class DomesticPendingBatchExporter
         return $this->build($orders, true, $requireAll);
     }
 
+    private function usdAmount(Order $order): string
+    {
+        $amount = $this->amounts->resolve($order);
+        if ($amount['amount'] === null) {
+            return '';
+        }
+        if ($amount['currency'] === 'USD' || bccomp($amount['amount'], '0', 2) === 0) {
+            return $amount['amount'].' USD';
+        }
+
+        // The review amount comes from the parent for split shipments.
+        $origin = $order->fulfillment_parent_id !== null ? ($order->fulfillmentParent ?? $order) : $order;
+        $snapshot = $this->fx->preview($origin, 'USD', cachedOnly: true);
+        if (! ($snapshot['available'] ?? false)
+            || ($snapshot['transaction_currency'] ?? null) !== $amount['currency']) {
+            throw new DomainException(($order->erp_order_id ?: '#'.$order->getKey())
+                .'：缺少有效 ERP '.$amount['currency'].' → USD 汇率，请检查订单汇率及 ERP 汇率设置。');
+        }
+
+        return DecimalMoney::round(DecimalMoney::multiply(
+            $amount['amount'], $snapshot['transaction_to_usd_rate'],
+        )).' USD';
+    }
+
     /** @param Collection<int,Order> $orders */
     private function build(Collection $orders, bool $skuMerged, bool $requireAll): string
     {
@@ -67,6 +94,13 @@ final class DomesticPendingBatchExporter
         $eligible = $partition['ready'];
         if (($requireAll && $partition['blocked'] !== []) || $eligible->isEmpty()) {
             throw new DomainException('存在不可导出的国内待发货订单。'.implode('；', array_slice($partition['blocked'], 0, 10)));
+        }
+
+        // Resolve all amounts before creating a workbook; never emit a mislabeled currency.
+        $usdAmounts = [];
+        foreach ($eligible as $order) {
+            $order->loadMissing(['financials', 'fulfillmentParent.financials']);
+            $usdAmounts[$order->getKey()] = $this->usdAmount($order);
         }
 
         $maxItems = max(1, (int) $eligible->max(fn (Order $order) => $order->items->count()));
@@ -135,8 +169,7 @@ final class DomesticPendingBatchExporter
                     $values[] = '';
                 }
             }
-            $amount = $this->amounts->resolve($order);
-            $values[] = $amount['amount'] === null ? '' : $amount['amount'].' '.$amount['currency'];
+            $values[] = $usdAmounts[$order->getKey()];
             $values[] = (string) $shipment->logistics_note;
             foreach ($values as $column => $value) {
                 $sheet->setCellValueExplicit([$column + 1, $row], $value, DataType::TYPE_STRING);
