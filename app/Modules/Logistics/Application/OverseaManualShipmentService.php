@@ -16,7 +16,7 @@ final class OverseaManualShipmentService
     ) {}
 
     /** Explicit staff confirmation is ERP-local, including MorePlus; no OMS writes. */
-    public function confirmNonOms(Order $order, string $trackingNumber, Authenticatable $actor): array
+    public function confirmNonOms(Order $order, string $trackingNumber, Authenticatable $actor, ?string $takeoverReference = null, ?int $expectedRevision = null): array
     {
         $trackingNumber = trim($trackingNumber);
         abort_unless(preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/+\-]*\z/D', $trackingNumber) === 1
@@ -24,13 +24,13 @@ final class OverseaManualShipmentService
         $order->refresh()->load(['shipment.warehouse', 'shipment.overseaReview', 'externalReferences']);
         $shipment = $order->shipment;
         $code = OverseaWarehouseReviewService::canonicalWarehouseCode($shipment?->warehouse?->code);
-        abort_unless(in_array($code, ['US-NY', 'DE', 'CA', 'US-LA'], true), 409,
+        abort_unless(in_array($code, ['US-NY', 'DE', 'CA', 'US-LA', ...($takeoverReference !== null ? ['US-SM'] : [])], true), 409,
             '该仓库不适用此确认发货入口。');
         abort_unless($order->order_status?->value === 'pending_shipment'
             && ! $order->isOperationallyArchived() && ! $order->trashed() && $order->archived_at === null
             && $shipment?->shipment_status === 'pending' && $shipment->shipped_at === null, 409,
             '订单不在允许确认发货的待发货状态。');
-        abort_if($order->activeFulfillmentChildren()->exists()
+        abort_if($order->originalFulfillmentChildren()->exists()
             || $order->externalReferences->contains('provider', 'historical_logistics'), 409,
             '已拆分或历史物流订单不能直接确认发货。');
         abort_unless($shipment->overseaReview?->status === 'approved'
@@ -45,14 +45,33 @@ final class OverseaManualShipmentService
             ->where('tracking_number', $trackingNumber)->where('order_id', '!=', $order->id)->exists(),
             409, 'Tracking 已关联其他订单。');
 
-        $shipped = DB::transaction(function () use ($order, $shipment, $carrier, $service, $trackingNumber, $actor): Order {
+        $shipped = DB::transaction(function () use ($order, $shipment, $carrier, $service, $trackingNumber, $actor, $takeoverReference, $expectedRevision): Order {
+            if ($takeoverReference !== null) {
+                $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+                $current = $locked->shipment()->lockForUpdate()->firstOrFail();
+                abort_unless((int) $locked->workflow_revision === $expectedRevision
+                    && $locked->order_status?->value === 'pending_shipment'
+                    && $locked->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->exists()
+                    && $current->shipment_status === 'pending' && $current->shipped_at === null
+                    && (int) $current->warehouse_id === (int) $shipment->warehouse_id
+                    && (string) $current->carrier === $carrier && (string) $current->service === $service
+                    && (blank($current->tracking_number) || $current->tracking_number === $trackingNumber)
+                    && ! $locked->originalFulfillmentChildren()->exists(), 409, '人工接管或履约状态已变化，请刷新核实。');
+                abort_if($locked->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
+                    ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
+                    409, '存在历史出库证据，请先核实，不能重复确认。');
+                abort_if(Shipment::query()->where('tracking_number', $trackingNumber)->where('order_id', '!=', $locked->id)->exists(),
+                    409, 'Tracking 已关联其他订单。');
+                $order = $locked;
+                $shipment = $current;
+            }
             $updated = $this->shipments->markShipped($order, [
                 'warehouse_id' => $shipment->warehouse_id,
                 'carrier' => $carrier,
                 'service' => $service,
                 'tracking_number' => $trackingNumber,
                 'shipped_at' => now()->utc()->toIso8601String(),
-                'logistics_note' => $shipment->logistics_note,
+                'logistics_note' => $takeoverReference === null ? $shipment->logistics_note : trim((string) $shipment->logistics_note.' | 人工接管出库凭证：'.$takeoverReference),
             ], $actor);
             OverseaWarehouseReview::query()->where('order_id', $order->id)
                 ->where('status', 'approved')->where('reviewed_warehouse_id', $shipment->warehouse_id)

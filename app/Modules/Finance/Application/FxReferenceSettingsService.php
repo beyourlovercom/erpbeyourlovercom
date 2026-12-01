@@ -34,7 +34,7 @@ final class FxReferenceSettingsService
      *
      * @param list<array{currency: string, revenue: int|float|string}> $amounts
      */
-    public function convertToCny(array $amounts): array
+    public function convertToCny(array $amounts, bool $cachedOnly = false): array
     {
         $nonzero = array_values(array_filter(
             $amounts,
@@ -85,7 +85,7 @@ final class FxReferenceSettingsService
             $ecb = $this->ecb->convertToCny(array_map(
                 fn (string $currency): array => ['currency' => $currency, 'revenue' => 1.0],
                 array_keys($autoCurrencies),
-            ));
+            ), $cachedOnly);
             if (! ($ecb['available'] ?? false)) {
                 return ['available' => false, 'reason' => $ecb['reason'] ?? 'fx_unavailable'];
             }

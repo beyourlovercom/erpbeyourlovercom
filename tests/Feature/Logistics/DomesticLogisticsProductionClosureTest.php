@@ -482,6 +482,102 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         self::assertSame('pending', $second->fresh()->shipment->shipment_status);
     }
 
+    public function test_pending_exports_convert_recorded_fx_to_usd_without_writing_finance_or_fetching_rates(): void
+    {
+        \Illuminate\Support\Facades\Http::fake();
+        \Illuminate\Support\Facades\Cache::put('ecb_fx_snapshot', [
+            'rates' => ['CNY' => 8.4, 'USD' => 1.2, 'GBP' => 0.8, 'CAD' => 1.6, 'AUD' => 2.0],
+            'reference_date' => '2026-11-30', 'fetched_at' => now()->subHours(13)->toIso8601String(),
+        ]);
+        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)
+            ->save(['USD' => 7.0, 'EUR' => 8.4], ['USD' => false, 'EUR' => false], null);
+        $cases = [
+            ['USD', '100.00', null, '100.00 USD'],
+            ['EUR', '100.00', '1.15000000', '115.00 USD'],
+            ['EUR', '100.00', null, '120.00 USD'],
+            ['GBP', '100.00', null, '150.00 USD'],
+            ['CAD', '100.00', null, '75.00 USD'],
+            ['AUD', '100.00', null, '60.00 USD'],
+            ['CNY', '70.00', null, '10.00 USD'],
+            ['USD', '0.00', null, '0.00 USD'],
+        ];
+        $orders = collect();
+        foreach ($cases as $i => [$currency, $total, $rate, $expected]) {
+            $order = $this->domesticOrder('007-FX-'.$i, '4PX', true, '111', 1);
+            $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => $currency]);
+            $order->financials()->create([
+                'currency' => $currency, 'provider_order_total' => $total, 'paid_at' => now(),
+                'fx_rate' => $rate, 'fx_rate_date' => $rate ? '2026-11-25' : null,
+                'fx_rate_source' => $rate ? 'settings_fx_posting:fixture' : null,
+            ]);
+            $orders->push($order->fresh());
+        }
+        $before = $orders->map(fn ($order) => $order->financials()->first()->getRawOriginal())->all();
+        foreach (['export', 'exportSkuMerged'] as $method) {
+            $bytes = app(DomesticPendingBatchExporter::class)->$method($orders);
+            $path = tempnam(sys_get_temp_dir(), 'domestic-fx-');
+            file_put_contents($path, $bytes);
+            try {
+                $book = IOFactory::load($path);
+                $sheet = $book->getActiveSheet();
+                self::assertSame('金额', $sheet->getCell('P1')->getValue());
+                foreach ($cases as $i => $case) {
+                    self::assertSame($case[3], $sheet->getCell('P'.($i + 2))->getValue());
+                }
+                $book->disconnectWorksheets();
+            } finally {
+                @unlink($path);
+            }
+        }
+        self::assertSame($before, $orders->map(fn ($order) => $order->financials()->first()->getRawOriginal())->all());
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
+    public function test_pending_export_split_uses_parent_currency_and_snapshot(): void
+    {
+        \Illuminate\Support\Facades\Http::fake();
+        $parent = $this->domesticOrder('007-FX-PARENT', '4PX', true, '111', 1);
+        $parent->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
+        $parent->financials()->create([
+            'currency' => 'EUR', 'provider_order_total' => '99.95',
+            'fx_rate' => '1.12345678', 'fx_rate_date' => '2026-11-25', 'fx_rate_source' => 'settings_fx_posting:fixture',
+        ]);
+        $child = $this->domesticOrder('007-FX-CHILD', '4PX', true, '111', 1);
+        $child->forceFill(['fulfillment_parent_id' => $parent->id, 'fulfillment_suffix' => 'A',
+            'fulfillment_role' => 'original', 'order_kind' => OrderKind::FulfillmentDerived])->save();
+        $bytes = app(DomesticPendingBatchExporter::class)->export(collect([$child->fresh()]));
+        $path = tempnam(sys_get_temp_dir(), 'domestic-fx-split-');
+        file_put_contents($path, $bytes);
+        try {
+            $book = IOFactory::load($path);
+            self::assertSame('112.29 USD', $book->getActiveSheet()->getCell('P2')->getValue());
+            $book->disconnectWorksheets();
+        } finally {
+            @unlink($path);
+        }
+        self::assertNull($child->fresh()->financials);
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
+    public function test_pending_exports_reject_missing_recorded_fx_with_order_specific_error(): void
+    {
+        \Illuminate\Support\Facades\Http::fake();
+        \Illuminate\Support\Facades\Cache::forget('ecb_fx_snapshot');
+        $order = $this->domesticOrder('007-FX-MISSING', '4PX', true, '111', 1);
+        $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
+        $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        foreach (['export', 'exportSkuMerged'] as $method) {
+            try {
+                app(DomesticPendingBatchExporter::class)->$method(collect([$order->fresh()]));
+                self::fail('Missing rate must not be exported as USD');
+            } catch (\DomainException $e) {
+                self::assertStringContainsString('007-FX-MISSING', $e->getMessage());
+                self::assertStringContainsString('EUR → USD', $e->getMessage());
+            }
+        }
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
     public function test_pending_batch_export_and_mixed_carrier_tracking_upload_are_carrier_safe(): void
     {
         $speeda = $this->domesticOrder('007-0923-c50101', '4PX', reviewed: true, phone: '111', quantity: 1);

@@ -6,7 +6,6 @@ use App\Modules\Inventory\Application\WarehouseLastReadStockService;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -35,11 +34,10 @@ final class ShipOutMorePlusVerifiedTrackingCompletion
             || ! preg_match('/\A(?:92|93|94)[0-9]{20}\z/D', (string) $shipment->tracking_number)) {
             return ['status' => 'awaiting_outbound_proof', 'website_sync' => null];
         }
-        $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->first([
-            'status', 'order_no', 'provider_order_id', 'provider_warehouse_id',
+        $attempt = ShipOutAttemptLedger::active()->where('order_id', $order->id)->first([
+            'id', 'status', 'order_no', 'provider_order_id', 'provider_warehouse_id',
         ]);
-        $last = DB::table('shipout_oms_readbacks')->where('order_id', $order->id)
-            ->orderByDesc('id')->first(['state', 'provider_order_id']);
+        $last = $attempt ? ShipOutAttemptLedger::readbacks((int) $order->id, $attempt)->latest('id')->first(['state', 'provider_order_id']) : null;
         if (! $attempt || $attempt->status !== 'acknowledged'
             || (string) $attempt->provider_warehouse_id !== ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID
             || ! $last || $last->state !== 'provider_shipped'
@@ -55,9 +53,12 @@ final class ShipOutMorePlusVerifiedTrackingCompletion
                 (string) $attempt->order_no,
                 (string) $shipment->tracking_number,
             );
+            if (! ShipOutAttemptLedger::active((int) $order->id)->where('id', $attempt->id)->exists()) {
+                return ['status' => 'awaiting_outbound_proof', 'website_sync' => null];
+            }
             $result = $this->manual->confirm(
                 $order, (string) $shipment->tracking_number,
-                $proof['outbound_reference'], $actor, $proof['shipped_time_utc'],
+                $proof['outbound_reference'], $actor, $proof['shipped_time_utc'], (int) $attempt->id,
             );
 
             // Outbound evidence is an exact signed OMS Shipped GET. Track only

@@ -7,6 +7,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
@@ -202,7 +203,7 @@ final class CanadaOutboundBatch
                 $payload = $this->payload($o);
                 $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
                 $claims[] = ['order_id' => $id, 'shipment_id' => $o->shipment->id, 'order_no' => $o->erp_order_id, 'reference' => $payload['ref_no'], 'payload_hash' => $hash,
-                    'allocation_revision' => \App\Modules\Logistics\Application\AllocationDispatchFence::revision($o)];
+                    'allocation_revision' => AllocationDispatchFence::revision($o)];
                 $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => true, 'blockers' => []];
             } catch (\Throwable) {
                 $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => false, 'blockers' => ['库存、审核、SKU、地址或授权未通过']];
@@ -240,7 +241,7 @@ final class CanadaOutboundBatch
                 $dry = $preview['dry_run'];
                 DB::table('wlwy_ca_batches')->insert(['id' => $id, 'operator_user_id' => $actor, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
                 foreach ($claims as $row) {
-                    \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $row['order_id'], $row['allocation_revision']);
+                    AllocationDispatchFence::lock((int) $row['order_id'], $row['allocation_revision']);
                     unset($row['allocation_revision']);
                     if (! $dry && DB::table('wlwy_ca_batch_items')->where('dry_run', false)
                         ->where(fn ($q) => $q->where('order_id', $row['order_id'])->orWhere('reference', $row['reference']))
@@ -357,6 +358,7 @@ final class CanadaOutboundBatch
                     }
                     $reply = DB::transaction(function () use ($order, $item, $connection) {
                         $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+                        AllocationDispatchFence::assertAutomaticAllowed($locked);
                         $q = Shipment::query()->whereKey($item->shipment_id);
                         app(OrderProgressQuery::class)->overseasReady($q);
                         if (! $q->exists()) {

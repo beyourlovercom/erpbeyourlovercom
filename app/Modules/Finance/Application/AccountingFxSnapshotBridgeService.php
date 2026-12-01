@@ -14,7 +14,7 @@ final class AccountingFxSnapshotBridgeService
     public function __construct(private readonly FxReferenceSettingsService $settings) {}
 
     /** @return array<string,mixed> */
-    public function preview(Model $order, string $sourceCurrency): array
+    public function preview(Model $order, string $sourceCurrency, bool $cachedOnly = false): array
     {
         $sourceCurrency = strtoupper(trim($sourceCurrency));
         $transactionCurrency = strtoupper((string) (($order->financials()->first()?->currency) ?? $order->currency ?? 'USD'));
@@ -39,7 +39,7 @@ final class AccountingFxSnapshotBridgeService
         }
         $needed = array_values(array_unique($needed));
 
-        $current = $this->currentRatesToCny($needed);
+        $current = $this->currentRatesToCny($needed, $cachedOnly);
         if (! $current['available']) {
             return $current + ['source_currency' => $sourceCurrency, 'transaction_currency' => $transactionCurrency];
         }
@@ -173,7 +173,7 @@ final class AccountingFxSnapshotBridgeService
     }
 
     /** @param list<string> $currencies @return array<string,mixed> */
-    private function currentRatesToCny(array $currencies): array
+    private function currentRatesToCny(array $currencies, bool $cachedOnly = false): array
     {
         if ($currencies === []) {
             return ['available' => true, 'rates' => [], 'reference_date' => null, 'stale' => false];
@@ -182,7 +182,7 @@ final class AccountingFxSnapshotBridgeService
         $resolved = $this->settings->convertToCny(array_map(
             static fn (string $currency): array => ['currency' => $currency, 'revenue' => 1],
             $currencies,
-        ));
+        ), $cachedOnly);
         if (! ($resolved['available'] ?? false)) {
             return ['available' => false, 'reason' => $resolved['reason'] ?? 'fx_unavailable'];
         }

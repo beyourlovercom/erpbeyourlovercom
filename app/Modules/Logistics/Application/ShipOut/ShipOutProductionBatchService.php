@@ -297,14 +297,17 @@ final class ShipOutProductionBatchService
         $recovered = false;
         if ($temporary->isNotEmpty()) {
             $ids = $temporary->pluck('order_id');
-            $attempts = DB::table('shipout_dispatch_attempts')->whereIn('order_id', $ids)
+            $attempts = ShipOutAttemptLedger::active()->whereIn('order_id', $ids)
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
                 ->get()->keyBy('order_id');
-            $latest = DB::table('shipout_oms_readbacks as r')->whereIn('r.order_id', $ids)
-                ->whereRaw('r.id = (SELECT MAX(prior.id) FROM shipout_oms_readbacks AS prior WHERE prior.order_id = r.order_id)')
-                ->get()->keyBy('order_id');
+            $latest = DB::table('shipout_oms_readbacks as r')
+                ->join('shipout_dispatch_attempts as a', 'a.order_id', '=', 'r.order_id')->where('a.active_slot', 1)
+                ->whereIn('r.order_id', $ids)
+                ->where(fn ($q) => ShipOutAttemptLedger::matchReadback($q, 'r', 'a'))
+                ->orderByDesc('r.id')->get(['r.*'])->unique('order_id')->keyBy('order_id');
             foreach ($temporary as $item) {
-                if (ShipOutProductionDispatchState::from($attempts->get($item->order_id), $item, $latest->get($item->order_id))['is_oms_created']) {
+                if (($attempts->get($item->order_id)?->provider_order_id ?? null) === $item->provider_order_id
+                    && ShipOutProductionDispatchState::from($attempts->get($item->order_id), $item, $latest->get($item->order_id))['is_oms_created']) {
                     $recovered = true;
                     $item->status = 'oms_visible';
                     $item->result_code = 'OMS_VISIBLE_PENDING_REAL_FULFILLMENT';

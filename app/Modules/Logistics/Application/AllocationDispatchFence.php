@@ -8,6 +8,14 @@ use Illuminate\Support\Facades\DB;
 /** Serialize durable dispatch claims against allocation withdrawal. */
 final class AllocationDispatchFence
 {
+    public const MANUAL_TAKEOVER = 'warehouse_manual_takeover';
+
+    public static function assertAutomaticAllowed(Order $order): void
+    {
+        abort_if($order->operationalMarkers()->where('marker', self::MANUAL_TAKEOVER)->exists(),
+            409, '该订单已人工接管，禁止 API 自动提交。请核实实际履约。');
+    }
+
     public static function revision(Order $order): array
     {
         return [(int) $order->workflow_revision, (int) $order->routing_revision];
@@ -25,6 +33,7 @@ final class AllocationDispatchFence
             || (! $historicalDraft && $order->order_status?->value !== 'pending_shipment')
             || self::revision($order) !== $revision, 409, '分仓已变化，请刷新后重新发货。');
         AllocationCostReviewHold::assertReleased($order);
+        self::assertAutomaticAllowed($order);
         $shipment = $order->shipment()->lockForUpdate()->first();
         abort_if(! $shipment || ! $shipment->warehouse_id
             || ($warehouseId !== null && (int) $shipment->warehouse_id !== $warehouseId)

@@ -63,6 +63,26 @@ final class ShipOutProductionCanaryPreflight
         return $this->buildScoped($orderId, $shipDate, false);
     }
 
+    /** Fresh exact-reference preflight, only for the explicitly prepared retry lane. */
+    public function buildRetry(int $orderId, string $shipDate, array $prepared): array
+    {
+        if (! ShipOutRetryDispatchService::enabledFor($orderId)) {
+            throw new RuntimeException('SHIPOUT_RETRY_EXECUTION_DISABLED');
+        }
+        if ((int) ($prepared['order_id'] ?? 0) !== $orderId
+            || ($prepared['provider_order_no'] ?? '') !== ShipOutRetryPreparation::reference($orderId, (int) ($prepared['prior_attempt_id'] ?? 0))) {
+            throw new RuntimeException('SHIPOUT_RETRY_ATTEMPT_STALE');
+        }
+        $record = DB::table('shipout_retry_preparations')->where('order_id', $orderId)
+            ->where('prior_attempt_id', $prepared['prior_attempt_id'])->where('provider_order_no', $prepared['provider_order_no'])->first();
+        if (! $record || ! ShipOutAttemptLedger::active($orderId)->where('id', $record->prior_attempt_id)
+            ->where('status', 'acknowledged')->where('provider_order_id', $record->prior_provider_order_id)->exists()) {
+            throw new RuntimeException('SHIPOUT_RETRY_ATTEMPT_STALE');
+        }
+
+        return $this->buildScoped($orderId, $shipDate, false, $record);
+    }
+
     /**
      * For a privileged internal one-shot dispatcher only. The raw payload
      * contains customer address; never expose it via a web controller or log.
@@ -75,7 +95,7 @@ final class ShipOutProductionCanaryPreflight
     }
 
     /** @return array{payload:array<int,array<string,mixed>>,summary:array<string,mixed>} */
-    private function buildScoped(int $orderId, string $shipDate, bool $canary): array
+    private function buildScoped(int $orderId, string $shipDate, bool $canary, ?object $retry = null): array
     {
         if (! app()->environment('production')
             || ! (bool) config('shipout.production_read_enabled', false)) {
@@ -115,6 +135,14 @@ final class ShipOutProductionCanaryPreflight
         $payload = $this->factory->fromApprovedOrder(
             $order, self::WAREHOUSE, $shipDate, '9', null, ['9']
         );
+        if ($retry !== null) {
+            if (! app(ShipOutRetryPreparation::class)->eligible($order)
+                || (int) $retry->workflow_revision !== (int) $order->workflow_revision
+                || (int) $retry->routing_revision !== (int) $order->routing_revision) {
+                throw new RuntimeException('SHIPOUT_RETRY_ATTEMPT_STALE');
+            }
+            $payload[0]['orderNo'] = $retry->provider_order_no;
+        }
         $ref = (string) $payload[0]['orderNo'];
         $allowRef = trim((string) config('shipout.production_canary_order_no', ''));
         if ($canary && ($allowRef === '' || ! hash_equals($allowRef, $ref))) {
@@ -122,8 +150,8 @@ final class ShipOutProductionCanaryPreflight
         }
 
         try {
-            $attemptExists = DB::table('shipout_dispatch_attempts')
-                ->where('order_id', $orderId)->orWhere('order_no', $ref)->exists();
+            $attemptExists = DB::table('shipout_dispatch_attempts')->where('order_no', $ref)
+                ->when($retry === null, fn ($q) => $q->orWhere('order_id', $orderId))->exists();
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_R10_ATTEMPT_LEDGER_UNAVAILABLE');
         }
