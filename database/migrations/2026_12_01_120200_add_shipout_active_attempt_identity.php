@@ -26,7 +26,7 @@ return new class extends Migration
     public function down(): void
     {
         // Never flatten or delete a real retry ledger to make a rollback pass.
-        if (DB::table('shipout_dispatch_attempts')->groupBy('order_id')->havingRaw('COUNT(*) > 1')->exists()) {
+        if (DB::table('shipout_dispatch_attempts')->select('order_id')->groupBy('order_id')->havingRaw('COUNT(*) > 1')->exists()) {
             throw new RuntimeException('SHIPOUT_MULTI_ATTEMPT_ROLLBACK_REQUIRES_FORWARD_FIX');
         }
         Schema::table('shipout_dispatch_attempts', function (Blueprint $table): void {

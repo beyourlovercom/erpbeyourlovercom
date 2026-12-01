@@ -7,6 +7,8 @@ use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchSer
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryPreparation;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\JsonResponse;
@@ -152,6 +154,7 @@ final class ShipOutProductionV1Controller
             $locked->operationalMarkers()->firstOrCreate(['marker' => 'warehouse_manual_takeover'], [
                 'marked_by' => $request->user()->getAuthIdentifier(), 'marked_at' => now(),
             ]);
+
             return response()->json(['status' => 'manual_takeover', 'order_id' => (int) $locked->id,
                 'provider_post' => false, 'message' => '原订单及分仓保留；请在仓库后台人工处理，核实真实出库后录入物流单号。']);
         });
@@ -159,7 +162,7 @@ final class ShipOutProductionV1Controller
 
     /** R2 reference reservation only. No second provider POST is exposed. */
     public function prepareRetryReference(Order $order, Request $request,
-        \App\Modules\Logistics\Application\ShipOut\ShipOutRetryPreparation $preparation,
+        ShipOutRetryPreparation $preparation,
         ShipOutProductionV1OperatorAccess $operatorAccess): JsonResponse
     {
         $this->guardWarehouse($order);
@@ -174,7 +177,7 @@ final class ShipOutProductionV1Controller
         }
     }
 
-    public function retryPreview(Order $order, Request $request, \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService $retry): JsonResponse
+    public function retryPreview(Order $order, Request $request, ShipOutRetryDispatchService $retry): JsonResponse
     {
         $this->guardWarehouse($order);
         $data = $request->validate(['provider_order_id' => ['required', 'string', 'max:128'],
@@ -187,7 +190,7 @@ final class ShipOutProductionV1Controller
         }
     }
 
-    public function retrySend(Order $order, Request $request, \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService $retry): JsonResponse
+    public function retrySend(Order $order, Request $request, ShipOutRetryDispatchService $retry): JsonResponse
     {
         $this->guardWarehouse($order);
         $data = $request->validate(['provider_order_id' => ['required', 'string', 'max:128'],

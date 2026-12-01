@@ -3,7 +3,9 @@
 namespace App\Modules\Logistics\Application\ShipOut;
 
 use App\Modules\Logistics\Application\AllocationDispatchFence;
+use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
+use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +76,7 @@ final class ShipOutRetryPreparation
                 'routing_revision' => $routing, 'verified_at' => $now, 'updated_at' => $now,
                 'created_at' => DB::table('shipout_retry_preparations')->where('prior_attempt_id', $attempt->id)->value('created_at') ?? $now,
             ]);
+
             return ['status' => 'retry_reference_prepared', 'order_id' => (int) $locked->id,
                 'provider_order_no' => $ref, 'prior_attempt_id' => (int) $attempt->id,
                 'provider_post' => false, 'execution_enabled' => false];
@@ -83,12 +86,13 @@ final class ShipOutRetryPreparation
     public function eligible(Order $order): bool
     {
         $s = $order->shipment;
+
         return $order->order_status?->value === 'pending_shipment'
             && ! $order->isOperationallyArchived() && ! $order->trashed() && $order->archived_at === null
             && ! $order->allocation_frozen && ! $order->originalFulfillmentChildren()->exists()
-            && ! \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::requiresFreshIdentity($order)
-            && ! in_array((string) $order->workflow_status, [...\App\Modules\Orders\Application\OrderManualHoldStatus::CODES, 'pending_allocation', 'out_of_stock'], true)
-            && ! $order->operationalMarkers()->whereIn('marker', \App\Modules\Orders\Application\OrderManualHoldStatus::HOLD_MARKERS)->exists()
+            && ! ParentFulfillmentReallocationService::requiresFreshIdentity($order)
+            && ! in_array((string) $order->workflow_status, [...OrderManualHoldStatus::CODES, 'pending_allocation', 'out_of_stock'], true)
+            && ! $order->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists()
             && $order->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->exists()
             && strtoupper((string) $s?->warehouse?->code) === 'US-LA'
             && $s->shipment_status === 'pending' && blank($s->tracking_number) && $s->shipped_at === null

@@ -5,6 +5,10 @@ namespace Tests\Feature\Logistics;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
+use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
+use App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryPreflight;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryReconcileService;
@@ -12,17 +16,20 @@ use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackServic
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
 use App\Modules\Logistics\Experience\Jobs\ProcessShipOutProductionBatch;
 use App\Modules\Logistics\Experience\Jobs\VerifyShipOutProductionBatchItem;
+use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionCanaryOutboundTransport;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\SkuMatchKey;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductSkuAlias;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -1263,7 +1270,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
     private function retryFixture(): array
     {
         $order = $this->order();
-        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
+        $carrier = Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
         $service = $carrier->services()->firstOrCreate(['service_key' => 'priority'], ['service_value' => 'Priority', 'name_en' => 'Priority', 'is_active' => true, 'sort_order' => 1]);
         $carrier->update(['default_service_id' => $service->id]);
         $this->allowSyntheticHttpPost();
@@ -1276,6 +1283,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         ]);
         config()->set(['shipout.production_retry_enabled' => true, 'shipout.production_retry_contract_verified' => true,
             'shipout.production_retry_canary_order_id' => $order->id]);
+
         return [$order, $prior];
     }
 
@@ -1302,12 +1310,16 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
                     'orderNO' => $ref, 'orderId' => $remote[$ref][0], 'status' => $remote[$ref][1],
                     'warehouseId' => self::WAREHOUSE, 'cancelReason' => 'EzeeShip error',
                 ]] : [];
+
                 return Http::response(['result' => 'OK', 'data' => ['total' => count($rows), 'records' => $rows]]);
             }
             if (str_ends_with($path, '/order/query')) {
                 foreach ($remote as $ref => [$id, $status]) {
-                    if ($id !== ($query['orderId'] ?? '')) continue;
+                    if ($id !== ($query['orderId'] ?? '')) {
+                        continue;
+                    }
                     $tracking = '9434650105794040132223';
+
                     return Http::response(['result' => 'OK', 'data' => [
                         'orderId' => $id, 'orderNO' => $ref, 'status' => $status, 'warehouseId' => self::WAREHOUSE,
                         'orderShipments' => [$status === 4 ? ['outboundStatus' => 4, 'outboundNO' => 'SYNTHETIC-OUTBOUND',
@@ -1319,11 +1331,15 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             if ($r->method() === 'POST') {
                 $this->postInvocations++;
                 $ref = $r->data()[0]['orderNo'];
-                if ($mode === 'timeout') throw new ConnectionException('SYNTHETIC_NETWORK_TIMEOUT');
+                if ($mode === 'timeout') {
+                    throw new ConnectionException('SYNTHETIC_NETWORK_TIMEOUT');
+                }
                 $id = 'RETRY-OMS-'.$this->postInvocations;
                 $remote[$ref] = [$id, 6];
+
                 return Http::response([['result' => 'OK', 'data' => ['sid' => 1, 'orderNO' => $ref, 'orderId' => $id]]]);
             }
+
             return Http::response(['result' => 'ERR'], 404);
         });
     }
@@ -1370,7 +1386,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             DB::table('shipout_dispatch_attempts')->insert(['order_id' => $order->id, 'order_no' => 'ILLEGAL-CONCURRENT-REF',
                 'provider_warehouse_id' => self::WAREHOUSE, 'payload_hash' => str_repeat('c', 64), 'status' => 'in_flight']);
             self::fail('database must reject a second active slot');
-        } catch (\Illuminate\Database\QueryException) {
+        } catch (QueryException) {
             $this->assertSame(1, DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->where('active_slot', 1)->count());
         }
 
@@ -1380,7 +1396,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         $payload['expected_workflow_revision'] = $order->fresh()->workflow_revision;
         $p = $this->postJson($prefix.'retry-preview', $payload)->assertOk()->json();
         $this->assertSame((int) $second->id, $p['prior_attempt_id']);
-        \Illuminate\Support\Facades\RateLimiter::clear('shipout:production:outbound:pace:global');
+        RateLimiter::clear('shipout:production:outbound:pace:global');
         $this->postJson($prefix.'retry-send', $payload + ['prior_attempt_id' => $p['prior_attempt_id'],
             'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']])->assertOk();
         $third = DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->where('active_slot', 1)->first();
@@ -1391,10 +1407,10 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             'attempt_status' => 'acknowledged', 'provider_order_id' => 'ORIGINAL-OMS', 'provider_status' => 6,
             'reconciliation' => 'PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW', 'provider_failure_code' => 'PROVIDER_DUPLICATE_ORDER']);
         $this->assertFalse($late['active_attempt']);
-        $this->assertSame((int) $third->id, (int) \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::latestReadback($order->id)->dispatch_attempt_id);
-        $this->assertSame('issued', app(\App\Modules\Logistics\Application\OverseaWarehouseQueueQuery::class)->destination($order->id));
-        $this->assertTrue(app(\App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage::class)->stage($order->id));
-        $this->assertSame('shipped', app(\App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion::class)->tryComplete($order->fresh(), null)['status']);
+        $this->assertSame((int) $third->id, (int) ShipOutAttemptLedger::latestReadback($order->id)->dispatch_attempt_id);
+        $this->assertSame('issued', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+        $this->assertTrue(app(ShipOutPeriodicTrackingStage::class)->stage($order->id));
+        $this->assertSame('shipped', app(ShipOutMorePlusVerifiedTrackingCompletion::class)->tryComplete($order->fresh(), null)['status']);
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'tracking_number' => '9434650105794040132223', 'shipment_status' => 'shipped']);
         $this->assertDatabaseCount('shipout_dispatch_attempts', 3);
         $this->assertSame(1, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());

@@ -102,7 +102,7 @@ final class ShipOutTrackingApplyService
         }
         // ShipOut returns a naive wall clock without a timezone suffix.
         // Refuse the ERP write unless a vendor-verified IANA timezone is set.
-        $timezone = trim((string) config('shipout.sandbox_shipped_time_timezone',''));
+        $timezone = trim((string) config('shipout.sandbox_shipped_time_timezone', ''));
         if ($timezone === '' || ! in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
             throw new RuntimeException('SHIPOUT_SHIPPED_TIME_TIMEZONE_UNVERIFIED');
         }

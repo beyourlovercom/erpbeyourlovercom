@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Experience\Jobs;
 
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
 use Illuminate\Bus\Queueable;
@@ -48,12 +49,13 @@ final class VerifyShipOutProductionBatchItem implements ShouldQueue
             ->when(filled($row->provider_order_id), fn ($q) => $q->where('provider_order_id', $row->provider_order_id),
                 fn ($q) => $q->where('order_no', $row->order_no))->first();
         if ($retired) {
-            $last = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::readbacks($this->orderId, $retired)->latest('id')->first();
+            $last = ShipOutAttemptLedger::readbacks($this->orderId, $retired)->latest('id')->first();
             DB::table('shipout_production_batch_items')->where('id', $row->id)
                 ->whereIn('status', ['pending_oms', 'oms_visible_provisional'])
                 ->update(['status' => 'provider_cancelled', 'result_code' => in_array($last?->reason_code, ShipOutFailureReason::CANCEL_CODES, true)
                     ? $last->reason_code : 'PROVIDER_CANCELLED_OTHER', 'updated_at' => now()]);
             $this->completeBatchIfReconciled();
+
             return;
         }
 
@@ -61,7 +63,7 @@ final class VerifyShipOutProductionBatchItem implements ShouldQueue
         $newStatus = 'pending_oms';
         $code = 'OMS_READBACK_PENDING';
         try {
-            $attempt = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::active($this->orderId)
+            $attempt = ShipOutAttemptLedger::active($this->orderId)
                 ->when(filled($row->provider_order_id), fn ($q) => $q->where('provider_order_id', $row->provider_order_id),
                     fn ($q) => $q->where('order_no', $row->order_no))
                 ->first();

@@ -53,6 +53,7 @@ final class WarehouseExceptionResolution
     public function takeOver(Order $order, Authenticatable $actor, int $revision): array
     {
         abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403);
+
         return DB::transaction(function () use ($order, $actor, $revision) {
             $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             abort_unless((int) $locked->workflow_revision === $revision
@@ -70,6 +71,7 @@ final class WarehouseExceptionResolution
                     Order::class, (int) $locked->id, [], ['warehouse_id' => $shipment->warehouse_id, 'automatic_create' => false],
                     'operator_took_ownership_remote_outcome_requires_reconciliation');
             }
+
             return ['status' => 'manual_takeover', 'order_id' => (int) $locked->id, 'provider_post' => false,
                 'message' => '已停止新的 API 自动提交，原订单和分仓保留。先核实所有历史 OMS 与在途请求，再决定人工下单；接管不代表仓库已取消。'];
         });

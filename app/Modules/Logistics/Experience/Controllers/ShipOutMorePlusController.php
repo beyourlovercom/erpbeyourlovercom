@@ -4,11 +4,11 @@ namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipOut\ShipOutOutboundPayloadFactory;
-use App\Modules\Logistics\Application\ShipOut\ShipOutSandboxLabelStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProviderSkuStockVerifier;
 use App\Modules\Logistics\Application\ShipOut\ShipOutSandboxDispatchService;
-use App\Modules\Logistics\Application\ShipOut\ShipOutTrackingDecision;
+use App\Modules\Logistics\Application\ShipOut\ShipOutSandboxLabelStage;
 use App\Modules\Logistics\Application\ShipOut\ShipOutTrackingApplyService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutTrackingDecision;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutReadOnlyGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use DomainException;
@@ -27,42 +27,43 @@ final class ShipOutMorePlusController
         Order $order, Request $request, ShipOutSandboxLabelStage $labels,
     ): JsonResponse {
         $this->guardWarehouse($order);
-        $params=$request->validate([
-            'label' => ['required','file','mimes:pdf','max:512'],
-            'tracking_number' => ['required','string','max:128'],
-            'carrier_id' => ['required','integer','in:1,2,3,4'],
+        $params = $request->validate([
+            'label' => ['required', 'file', 'mimes:pdf', 'max:512'],
+            'tracking_number' => ['required', 'string', 'max:128'],
+            'carrier_id' => ['required', 'integer', 'in:1,2,3,4'],
         ]);
         try {
             // Check the order is actually ready/approved for an allowed mode.
-            $warehouse=trim((string)config('shipout.sandbox_warehouse_id',''));
-            if ($warehouse==='' || !config('shipout.sandbox_read_enabled')
-                || !config('shipout.sandbox_dispatch_enabled')) {
+            $warehouse = trim((string) config('shipout.sandbox_warehouse_id', ''));
+            if ($warehouse === '' || ! config('shipout.sandbox_read_enabled')
+                || ! config('shipout.sandbox_dispatch_enabled')) {
                 throw new RuntimeException('SHIPOUT_SANDBOX_DISPATCH_DISABLED');
             }
-            $orderNo=app(WarehouseOrderReference::class)->warehouse($order);
-            if ($orderNo!==trim((string)config('shipout.sandbox_order_allowlist',''))) {
+            $orderNo = app(WarehouseOrderReference::class)->warehouse($order);
+            if ($orderNo !== trim((string) config('shipout.sandbox_order_allowlist', ''))) {
                 throw new RuntimeException('SHIPOUT_ORDER_NOT_APPROVED_IN_SANDBOX_ALLOWLIST');
             }
             // Stage can be created only for approved orders, not after a prior POST.
-            if ($this->attempt($order)!==null) {
+            if ($this->attempt($order) !== null) {
                 throw new RuntimeException('SHIPOUT_DUPLICATE_ATTEMPT_BLOCKED');
             }
-            $order->loadMissing('shipment.warehouse','shipment.overseaReview');
-            if ($order->order_status?->value!=='pending_shipment'
+            $order->loadMissing('shipment.warehouse', 'shipment.overseaReview');
+            if ($order->order_status?->value !== 'pending_shipment'
                 || strcasecmp(trim((string) ($order->shipment?->warehouse?->code ?? '')), 'US-LA') !== 0
-                || $order->shipment?->overseaReview?->status!=='approved'
-                || (int)$order->shipment?->overseaReview?->reviewed_warehouse_id!==(int)$order->shipment?->warehouse_id
-                || $order->shipment?->shipment_status!=='pending') {
+                || $order->shipment?->overseaReview?->status !== 'approved'
+                || (int) $order->shipment?->overseaReview?->reviewed_warehouse_id !== (int) $order->shipment?->warehouse_id
+                || $order->shipment?->shipment_status !== 'pending') {
                 throw new RuntimeException('SHIPOUT_ERP_APPROVAL_OR_WAREHOUSE_BLOCKED');
             }
             // stage() returns the only copy of token. Do not log or echo PDF.
-            $result=$labels->stage((int)$order->id,(int)$request->user()->id,
-                $params['label'],trim($params['tracking_number']),
-                (int)$params['carrier_id']);
+            $result = $labels->stage((int) $order->id, (int) $request->user()->id,
+                $params['label'], trim($params['tracking_number']),
+                (int) $params['carrier_id']);
         } catch (RuntimeException|DomainException $e) {
             return $this->failure($e->getMessage());
         }
-        return response()->json($result)->header('Cache-Control','no-store, private');
+
+        return response()->json($result)->header('Cache-Control', 'no-store, private');
     }
 
     public function preflight(
@@ -73,16 +74,16 @@ final class ShipOutMorePlusController
         ShipOutProviderSkuStockVerifier $stock,
     ): JsonResponse {
         $this->guardWarehouse($order);
-        $params=$request->validate([
-            'mode' => ['sometimes','in:6,9,10'],
-            'label_token' => ['sometimes','string','regex:/^[a-f0-9]{64}$/'],
+        $params = $request->validate([
+            'mode' => ['sometimes', 'in:6,9,10'],
+            'label_token' => ['sometimes', 'string', 'regex:/^[a-f0-9]{64}$/'],
         ]);
-        $mode=(string)($params['mode'] ?? '9');
+        $mode = (string) ($params['mode'] ?? '9');
         // Credentials for an encrypted staged label must not appear in GET
         // URLs or server access logs; mode 6 is POST-only.
-        abort_if($mode==='6' && ! $request->isMethod('POST'),405,
+        abort_if($mode === '6' && ! $request->isMethod('POST'), 405,
             '上传面单预检必须使用受保护的 POST 请求');
-        abort_if($request->isMethod('GET') && isset($params['label_token']),405,
+        abort_if($request->isMethod('GET') && isset($params['label_token']), 405,
             '面单预检凭证不得出现在 URL 中');
         $date = now('America/New_York')->addDay()->format('Y-m-d');
         $attempt = $this->attempt($order);
@@ -107,16 +108,16 @@ final class ShipOutMorePlusController
         $items = [];
         $orderNo = null;
         try {
-            $label=$mode==='6'
-                ? $labels->resolve((int)$order->id, (int)$request->user()->id,
-                    (string)($params['label_token'] ?? ''))
+            $label = $mode === '6'
+                ? $labels->resolve((int) $order->id, (int) $request->user()->id,
+                    (string) ($params['label_token'] ?? ''))
                 : null;
-            if ($mode!=='6' && isset($params['label_token'])) {
+            if ($mode !== '6' && isset($params['label_token'])) {
                 throw new RuntimeException('SHIPOUT_LABEL_TOKEN_INVALID');
             }
             $payload = $factory->fromApprovedOrder($order, $whId, $date, $mode, $label);
-            if ($blockers===[]) {
-                $payload=$stock->verify($order,$payload,$whId);
+            if ($blockers === []) {
+                $payload = $stock->verify($order, $payload, $whId);
             }
             $orderNo = (string) $payload[0]['orderNo'];
             $items = $payload[0]['shipmentForms'][0]['productList'];
@@ -127,6 +128,7 @@ final class ShipOutMorePlusController
         } catch (RuntimeException|DomainException $e) {
             $blockers[] = $e->getMessage();
         }
+
         return response()->json([
             'order_id' => (int) $order->id,
             'ship_date' => $date,
@@ -149,7 +151,7 @@ final class ShipOutMorePlusController
         $data = $request->validate([
             'ship_date' => ['required', 'date_format:Y-m-d'],
             'shipping_mode' => ['required', 'in:6,9,10'],
-            'label_token' => ['nullable','string','regex:/^[a-f0-9]{64}$/'],
+            'label_token' => ['nullable', 'string', 'regex:/^[a-f0-9]{64}$/'],
             'payload_hash' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/'],
             'confirmation' => ['required', 'string', 'max:90'],
         ]);
@@ -162,11 +164,12 @@ final class ShipOutMorePlusController
                 $data['payload_hash'],
                 $data['shipping_mode'],
                 $data['label_token'] ?? null,
-                (int)$request->user()->id,
+                (int) $request->user()->id,
             );
         } catch (RuntimeException|DomainException $e) {
             return $this->failure($e->getMessage());
         }
+
         return response()->json([
             'order_id' => (int) $order->id,
             'status' => $result['status'],
@@ -218,6 +221,7 @@ final class ShipOutMorePlusController
                 $detail['cancelReasonCode'] = $record['cancelReasonCode'];
             }
             $evaluation = $tracking->evaluate($detail);
+
             return response()->json([
                 'order_no' => $orderNo,
                 'provider_order_id' => $record['orderId'],
@@ -257,6 +261,7 @@ final class ShipOutMorePlusController
         } catch (RuntimeException|DomainException $e) {
             return $this->failure($e->getMessage());
         }
+
         return response()->json([
             'order_id' => (int) $order->id,
             'status' => $result['status'],
@@ -313,6 +318,7 @@ final class ShipOutMorePlusController
             'SHIPOUT_STOCK_CATALOG_INCOMPLETE',
         ];
         $code = in_array($reason, $known, true) ? $reason : 'SHIPOUT_PRECHECK_BLOCKED';
+
         return response()->json([
             'error_code' => $code,
             'message' => self::messageFor($code),
@@ -384,6 +390,7 @@ final class ShipOutMorePlusController
         }
         $row = DB::table('shipout_dispatch_attempts')->where('active_slot', 1)
             ->where('order_id', $order->id)->first(['order_id', 'status']);
+
         return $row ? (array) $row : null;
     }
 }

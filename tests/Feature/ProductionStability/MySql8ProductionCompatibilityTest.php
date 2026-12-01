@@ -13,6 +13,7 @@ use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService;
 use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
@@ -52,6 +53,81 @@ final class MySql8ProductionCompatibilityTest extends TestCase
         $this->assertStringStartsWith('8.', $version, 'Production compatibility gate requires MySQL 8.x.');
 
         Artisan::call('migrate:fresh', ['--force' => true]);
+    }
+
+    public function test_shipout_retry_upgrade_preserves_legacy_evidence_and_enforces_single_active_attempt(): void
+    {
+        $active = require database_path('migrations/2026_12_01_120200_add_shipout_active_attempt_identity.php');
+        $binding = require database_path('migrations/2026_12_01_120100_bind_shipout_readback_to_attempt.php');
+        $active->down();
+        $binding->down();
+        $now = now()->startOfSecond();
+        $orderId = 990001;
+        $old = DB::table('shipout_dispatch_attempts')->insertGetId([
+            'order_id' => $orderId, 'order_no' => 'R6-OLD', 'provider_warehouse_id' => '1265864414750314497',
+            'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged',
+            'provider_order_id' => 'R6-OMS-OLD', 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        $legacy = DB::table('shipout_oms_readbacks')->insertGetId([
+            'order_id' => $orderId, 'provider_order_id' => 'R6-OMS-OLD',
+            'provider_status' => 6, 'state' => 'cancelled', 'reason_code' => 'PROVIDER_CANCELLED_OTHER',
+            'checked_at' => $now, 'created_at' => $now,
+        ]);
+        $ambiguous = DB::table('shipout_oms_readbacks')->insertGetId([
+            'order_id' => $orderId, 'provider_order_id' => 'R6-UNKNOWN', 'state' => 'unverified',
+            'checked_at' => $now, 'created_at' => $now,
+        ]);
+        $before = (array) DB::table('shipout_dispatch_attempts')->find($old);
+        $binding->up();
+        $active->up();
+        $after = (array) DB::table('shipout_dispatch_attempts')->find($old);
+        $this->assertSame($before, array_intersect_key($after, $before));
+        $this->assertSame(1, (int) $after['active_slot']);
+        $this->assertSame($old, (int) DB::table('shipout_oms_readbacks')->find($legacy)->dispatch_attempt_id);
+        $this->assertNull(DB::table('shipout_oms_readbacks')->find($ambiguous)->dispatch_attempt_id);
+
+        $new = DB::transaction(function () use ($old, $orderId, $now) {
+            DB::table('shipout_dispatch_attempts')->where('id', $old)->lockForUpdate()->first();
+            DB::table('shipout_dispatch_attempts')->where('id', $old)->update(['active_slot' => null, 'superseded_at' => $now]);
+
+            return DB::table('shipout_dispatch_attempts')->insertGetId([
+                'order_id' => $orderId, 'order_no' => 'BYL-R-'.$orderId.'-'.$old,
+                'provider_warehouse_id' => '1265864414750314497', 'payload_hash' => str_repeat('b', 64),
+                'status' => 'acknowledged', 'provider_order_id' => 'R6-OMS-NEW', 'retry_of_attempt_id' => $old,
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+        });
+        $this->assertSame($new, (int) ShipOutAttemptLedger::active($orderId)->value('id'));
+        foreach ([
+            ['order_id' => $orderId, 'order_no' => 'R6-DUPLICATE-ACTIVE', 'active_slot' => 1, 'retry_of_attempt_id' => null],
+            ['order_id' => $orderId, 'order_no' => 'R6-DUPLICATE-SUCCESSOR', 'active_slot' => null, 'retry_of_attempt_id' => $old],
+        ] as $collision) {
+            try {
+                DB::table('shipout_dispatch_attempts')->insert($collision + [
+                    'provider_warehouse_id' => '1265864414750314497', 'payload_hash' => str_repeat('c', 64), 'status' => 'in_flight',
+                ]);
+                $this->fail('MySQL must reject duplicate attempt identity');
+            } catch (QueryException $e) {
+                $this->assertSame(1062, (int) ($e->errorInfo[1] ?? 0));
+            }
+        }
+        DB::table('shipout_oms_readbacks')->insert([
+            'order_id' => $orderId, 'dispatch_attempt_id' => $new, 'provider_order_id' => 'R6-OMS-NEW',
+            'provider_status' => 4, 'state' => 'provider_shipped', 'checked_at' => $now, 'created_at' => $now,
+        ]);
+        DB::table('shipout_oms_readbacks')->insert([
+            'order_id' => $orderId, 'dispatch_attempt_id' => $old, 'provider_order_id' => 'R6-OMS-OLD',
+            'provider_status' => 6, 'state' => 'cancelled', 'checked_at' => $now, 'created_at' => $now,
+        ]);
+        $this->assertSame('provider_shipped', ShipOutAttemptLedger::latestReadback($orderId)->state);
+        try {
+            $active->down();
+            $this->fail('Rollback must not destroy multi-attempt history');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SHIPOUT_MULTI_ATTEMPT_ROLLBACK_REQUIRES_FORWARD_FIX', $e->getMessage());
+        }
+        $this->assertSame(2, DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)->count());
+        $this->assertSame(4, DB::table('shipout_oms_readbacks')->where('order_id', $orderId)->count());
     }
 
     public function test_allocation_withdrawal_and_dispatch_share_mysql_row_lock(): void

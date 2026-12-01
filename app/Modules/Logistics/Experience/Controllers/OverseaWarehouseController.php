@@ -14,9 +14,11 @@ use App\Modules\Logistics\Application\OverseaTrackingReturnService;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\SelectedExportOrderIds;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService;
 use App\Modules\Logistics\Application\WarehouseDispatchStatus;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
@@ -173,7 +175,7 @@ final class OverseaWarehouseController
         $shipOutBatchItems = in_array($warehouseKey, ['us-moreplus', 'all'], true)
             && Schema::hasTable('shipout_production_batch_items')
             ? DB::table('shipout_production_batch_items')
-                ->where(fn ($q) => \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::excludeSupersededBatch($q, 'shipout_production_batch_items'))
+                ->where(fn ($q) => ShipOutAttemptLedger::excludeSupersededBatch($q, 'shipout_production_batch_items'))
                 ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
                 ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id', 'updated_at'])->unique('order_id')->keyBy('order_id')
             : collect();
@@ -184,7 +186,7 @@ final class OverseaWarehouseController
             ? DB::table('shipout_oms_readbacks as r')
                 ->join('shipout_dispatch_attempts as a', 'a.order_id', '=', 'r.order_id')
                 ->where('a.active_slot', 1)
-                ->where(fn ($q) => \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::matchReadback($q, 'r', 'a'))
+                ->where(fn ($q) => ShipOutAttemptLedger::matchReadback($q, 'r', 'a'))
                 ->whereIn('r.order_id', $shipments->getCollection()->pluck('order_id')->all())
                 ->orderByDesc('r.id')->get(['r.order_id', 'r.provider_order_id', 'r.provider_status', 'r.state', 'r.reason_code', 'r.checked_at'])
                 ->unique('order_id')->keyBy('order_id')
@@ -787,7 +789,7 @@ final class OverseaWarehouseController
                 && blank($shipment->tracking_number) && ($shipOutReadback->state ?? null) === 'cancelled'
                 && (int) ($shipOutReadback->provider_status ?? 0) === 6
                 && filled($shipOutAttempt->provider_order_id ?? null)
-                && \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService::enabledFor((int) $order?->id),
+                && ShipOutRetryDispatchService::enabledFor((int) $order?->id),
             'shipout_production' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
                 ? ShipOutProductionDispatchState::from($shipOutAttempt, $shipOutBatchItem, $shipOutReadback) : null,
             'source_type' => ($order?->fulfillment_parent_id ? $order->fulfillmentParent?->source_type : $order?->source_type) instanceof \BackedEnum

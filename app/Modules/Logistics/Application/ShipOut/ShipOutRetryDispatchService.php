@@ -8,6 +8,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionCanaryOutboundTransport;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use Carbon\Carbon;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -59,6 +60,7 @@ final class ShipOutRetryDispatchService
         $this->assertEnabled((int) $order->id, $actor);
         $prepared = $this->preparation->prepare($order, $providerId, $actor, $revision);
         $preflight = $this->preflight->buildRetry((int) $order->id, $shipDate, $prepared);
+
         return $preflight['summary'] + [
             'prior_attempt_id' => $prepared['prior_attempt_id'],
             'prior_provider_order_id' => $providerId,
@@ -109,7 +111,7 @@ final class ShipOutRetryDispatchService
                 || (int) $prep->operator_id !== (int) $actor->getAuthIdentifier()
                 || (int) $prep->workflow_revision !== (int) $locked->workflow_revision
                 || (int) $prep->routing_revision !== (int) $locked->routing_revision
-                || \Carbon\Carbon::parse($prep->verified_at)->lt(now()->subMinutes(2))) {
+                || Carbon::parse($prep->verified_at)->lt(now()->subMinutes(2))) {
                 throw new RuntimeException('SHIPOUT_RETRY_ATTEMPT_STALE');
             }
             $this->preparation->assertNoDuplicate($id);
@@ -134,6 +136,7 @@ final class ShipOutRetryDispatchService
                     'takeover_at' => (string) $takeover?->marked_at], ['attempt_id' => $new, 'provider_order_no' => $ref],
                 'operator_confirmed_retry_same_business_order');
             $locked->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->delete();
+
             return (int) $new;
         });
 
@@ -157,9 +160,11 @@ final class ShipOutRetryDispatchService
                 ShipOutAttemptLedger::active($id)->where('id', $attemptId)->whereIn('status', ['in_flight', 'sent_once'])
                     ->update(['status' => 'uncertain', 'result_code' => $error->getMessage() === 'SHIPOUT_RETRY_PROVIDER_ID_COLLISION'
                         ? 'SHIPOUT_RETRY_PROVIDER_ID_COLLISION' : 'MANUAL_PROVIDER_RECONCILIATION_REQUIRED', 'updated_at' => now()]);
-            } catch (\Throwable) {}
+            } catch (\Throwable) {
+            }
             throw new RuntimeException('SHIPOUT_R10_SUBMISSION_OUTCOME_UNKNOWN');
         }
+
         return $result + ['order_id' => $id, 'dispatch_attempt_id' => $attemptId, 'provider_order_no' => $ref,
             'erp_shipment_unchanged' => true, 'woo_unchanged' => true];
     }
