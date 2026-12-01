@@ -284,16 +284,52 @@ final class OrderMasterTest extends TestCase
             ->assertRedirect('/orders?search=EXAMPLE&view=normal');
     }
 
-    public function test_import_entry_respects_existing_order_creation_permissions(): void
+    public function test_import_entry_requires_explicit_import_or_full_order_module_grant(): void
     {
-        $viewer = $this->userWith(['orders.view']);
-        $this->actingAs($viewer)->get('/orders')->assertOk()->assertInertia(
-            fn ($page) => $page->where('canImportOmsOrders', false)->where('canConfirmOmsOrders', false)
-        );
-        $creator = $this->userWith(['orders.view', 'orders.create']);
-        $this->actingAs($creator)->get('/orders')->assertOk()->assertInertia(
-            fn ($page) => $page->where('canImportOmsOrders', true)->where('canConfirmOmsOrders', true)
-        );
+        foreach ([['orders.view'], ['orders.view', 'orders.create']] as $keys) {
+            $this->actingAs($this->userWith($keys))->get('/orders')->assertOk()->assertInertia(
+                fn ($page) => $page->where('canImportOmsOrders', false)->where('canConfirmOmsOrders', false)
+            );
+            $this->get('/orders/oms/import/template')->assertForbidden();
+        }
+        foreach ([['orders.view', 'orders.create', 'orders.import'], ['module.orders']] as $keys) {
+            $this->actingAs($this->userWith($keys))->get('/orders')->assertOk()->assertInertia(
+                fn ($page) => $page->where('canImportOmsOrders', true)->where('canConfirmOmsOrders', true)
+            );
+            $this->get('/orders/oms/import/template')->assertOk();
+        }
+    }
+
+    public function test_migrated_operations_role_has_import_entry_without_personal_canary_or_system_admin(): void
+    {
+        $role = Role::create(['key' => \App\Modules\Identity\Application\RolePreset::Operations->roleKey(), 'label' => '运营']);
+        foreach (['orders.view', 'orders.create', 'products.view', 'logistics.view', 'inventory.view', 'marketing.view', 'customers.view'] as $key) {
+            $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $user = User::factory()->create(['is_active' => true, 'permission_mode' => 'role']);
+        $user->roles()->attach($role);
+        (require database_path('migrations/2026_12_01_010000_grant_order_import_permission_to_business_roles.php'))->up();
+        (require database_path('migrations/2026_12_01_020000_grant_erp1_business_module_permissions.php'))->up();
+        $prior = app()->environment();
+        try {
+            app()->detectEnvironment(fn (): string => 'production');
+            config(['oms_grid.production_enabled' => true, 'oms_grid.production_import_enabled' => true, 'oms_grid.production_user_ids' => '999999999']);
+            $this->actingAs($user)->get('/orders')->assertOk()->assertInertia(
+                fn ($page) => $page->where('canImportOmsOrders', true)->where('canConfirmOmsOrders', true)->where('canSeeTrash', false)
+            );
+            $this->get('/orders/oms/import/template')->assertOk();
+            $this->get('/settings/roles-permissions')->assertForbidden();
+            $this->get('/orders/trash')->assertForbidden();
+            foreach (['products.operate','inventory.operate','logistics.operate','marketing.operate','logistics.rates.import'] as $key) {
+                $this->assertTrue($user->fresh()->can($key), $key);
+            }
+            config(['oms_grid.production_import_enabled' => false, 'oms_grid.production_import_preview_enabled' => false]);
+            $this->get('/orders')->assertOk()->assertInertia(
+                fn ($page) => $page->where('canImportOmsOrders', false)->where('canConfirmOmsOrders', false)
+            );
+        } finally {
+            app()->detectEnvironment(fn (): string => $prior);
+        }
     }
 
     public function test_order_field_registry_projects_only_selected_authorized_fields_for_current_rows(): void

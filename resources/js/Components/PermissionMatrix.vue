@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-type PermissionEntry = { key: string; label: string }
+type PermissionEntry = { key: string; label: string; inherits?: string[] }
 type PermissionGroup = { label: string; permissions: PermissionEntry[] }
 
 const props = defineProps<{
@@ -20,12 +20,21 @@ watch(() => props.modelValue, (val) => {
   selected.value = new Set(val)
 })
 
+const inherited = computed(() => new Set(Object.values(props.catalog)
+  .flatMap(group => group.permissions)
+  .filter(p => selected.value.has(p.key))
+  .flatMap(p => p.inherits ?? [])))
+
+function isInherited(key: string): boolean {
+  return inherited.value.has(key)
+}
+
 function isChecked(key: string): boolean {
-  return selected.value.has(key)
+  return selected.value.has(key) || isInherited(key)
 }
 
 function toggle(key: string): void {
-  if (props.disabled) return
+  if (props.disabled || isInherited(key)) return
   const next = new Set(selected.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
@@ -52,9 +61,9 @@ function clearAll(): void {
 const groups = computed(() => Object.entries(props.catalog).map(([, group]) => group))
 const totalCount = computed(() => groups.value.reduce((n, group) => n + group.permissions.length, 0))
 const selectedCount = computed(() => groups.value.reduce((n, group) =>
-  n + group.permissions.filter((permission) => selected.value.has(permission.key)).length, 0))
+  n + group.permissions.filter((permission) => isChecked(permission.key)).length, 0))
 const groupCount = (group: PermissionGroup) =>
-  group.permissions.filter((permission) => selected.value.has(permission.key)).length
+  group.permissions.filter((permission) => isChecked(permission.key)).length
 </script>
 
 <template>
@@ -88,13 +97,13 @@ const groupCount = (group: PermissionGroup) =>
           class="permission-item"
           :class="{ 'permission-item-disabled': disabled, 'permission-item-checked': isChecked(perm.key) }"
         >
-          <span class="permission-item-cn">{{ perm.label }}</span>
+          <span class="permission-item-cn">{{ perm.label }} <small v-if="isInherited(perm.key)">（{{ selected.has(perm.key) ? '模块继承 + 独立授权' : '模块继承' }}）</small></span>
           <code class="permission-item-key">{{ perm.key }}</code>
           <input
             class="permission-item-check"
             type="checkbox"
             :checked="isChecked(perm.key)"
-            :disabled="disabled"
+            :disabled="disabled || isInherited(perm.key)"
             @change="toggle(perm.key)"
           />
         </label>

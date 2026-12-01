@@ -59,7 +59,7 @@ final class ProductMaterialVersionController
                     'verified_by'=>$request->user()->getAuthIdentifier(),'verified_at'=>now()])->save();
             }
             $chosen->forceFill(['binding_source'=>'manual_verified','verified_by'=>$request->user()->getAuthIdentifier(),'verified_at'=>now()])->save();
-            $product->forceFill(['selected_material_code_key'=>$chosen->code_key,'material_full_name'=>$chosen->material_name])->save();
+            $product->forceFill(['selected_material_code_key'=>$chosen->code_key,'material_full_name'=>$product->material_name_manual_override ? $product->material_full_name : $chosen->material_name])->save();
             // Do not change quantities or reservations; stale approved aggregate must not remain sellable.
             if($stockChanged) WarehouseInventory::query()->where('warehouse_id',$factory->id)->where('product_id',$productId)->update(['factory_native_status'=>'held']);
             $this->audit->record(AuditActor::user($request->user(),AuditSource::Web),'product.material_version_selected',Product::class,$productId,$before,
@@ -74,7 +74,7 @@ final class ProductMaterialVersionController
     {
         $data=$request->validate([
             'material_code'=>['nullable','string','max:128'],
-            'material_name'=>['required','string','max:10000'],
+            'material_name'=>['present','nullable','string','max:10000'],
             'binding_evidence'=>['nullable','string'],
             'factory_stock_approved'=>['sometimes','boolean'],
         ]);
@@ -84,11 +84,12 @@ final class ProductMaterialVersionController
         if ($code==='') {
             abort_if(array_key_exists('factory_stock_approved',$data),422,'仅保存名称时不能修改库存范围');
             return DB::transaction(function() use($request,$productId,$data,$note): JsonResponse {
-                $product=Product::query()->businessCatalog()->where('is_active',true)->lockForUpdate()->findOrFail($productId);
+                $product=Product::query()->businessCatalog()->lockForUpdate()->findOrFail($productId);
                 abort_if(!$product->sku || strcasecmp($product->sku,'gift')===0,422,'占位商品不能维护实际物料名称');
-                abort_if($product->selected_material_code_key && $product->material_full_name!==$data['material_name'],422,'已确认唯一物料版本，名称以选中原表为准');
                 $before=$product->material_full_name;
-                $product->forceFill(['material_full_name'=>$data['material_name']])->save();
+                $product->forceFill(['material_full_name'=>$data['material_name'], 'material_name_manual_override'=>true])->save();
+                $product->refresh();
+                abort_unless($product->material_full_name === $data['material_name'], 409, '库存表名称未实际保存，请重试');
                 $this->audit->record(AuditActor::user($request->user(),AuditSource::Web),
                     'product.material_display_name_updated',Product::class,$productId,
                     ['material_full_name'=>$before],['material_full_name'=>$product->material_full_name,'note'=>$note],
@@ -96,6 +97,7 @@ final class ProductMaterialVersionController
                 return response()->json(['message'=>'库存表名称已保存；库存及映射未改变']);
             });
         }
+        abort_if(trim((string)$data['material_name']) === '',422,'原表物料名称不能为空');
         $data['material_code']=$code;
         $data['binding_evidence']=$note;
         return $this->applyVerified($request,$productId,$data,true);
@@ -143,7 +145,7 @@ final class ProductMaterialVersionController
             $version->fill(['material_name'=>$data['material_name'],'product_id'=>$productId,'binding_source'=>'manual_verified',
                 'binding_evidence'=>$matrixEditor && $data['binding_evidence']===''?$version->binding_evidence:trim($data['binding_evidence']),'factory_stock_approved'=>(bool)$data['factory_stock_approved'],
                 'verified_by'=>$request->user()->getAuthIdentifier(),'verified_at'=>now()])->save();
-            if ($product->materialVersions()->count()===1 && (!$matrixEditor || trim((string)$product->material_full_name)==='')) {
+            if (!$product->material_name_manual_override && $product->materialVersions()->count()===1 && (!$matrixEditor || trim((string)$product->material_full_name)==='')) {
                 $product->forceFill(['material_full_name'=>$version->material_name])->save();
             }
             $this->audit->record(AuditActor::user($request->user(),AuditSource::Web),

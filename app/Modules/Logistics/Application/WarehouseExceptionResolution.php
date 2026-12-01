@@ -62,7 +62,7 @@ final class WarehouseExceptionResolution
 
             return ['destination' => app(OrderProgressResolver::class)->resolve($updated), 'message' => '母单人工异常已解除；子单独立异常仍须处理。'];
         }
-        $code = (string) $order->shipment?->warehouse?->code;
+        $code = strtoupper(trim((string) $order->shipment?->warehouse?->code));
         $oversea = OverseaWarehouseReviewService::canonicalWarehouseCode($code) !== null;
         if (! $oversea && $code !== 'FACTORY') {
             if (WebsiteSyncException::exists($id) || WebsiteSyncException::projectedFailure($order)) {
@@ -146,7 +146,7 @@ final class WarehouseExceptionResolution
             abort_if($o->originalFulfillmentChildren()->exists(), 409, '拆单母单不可解除履约异常。');
             abort_unless((int) $o->workflow_revision === $revision, 409, '订单状态已变化，请刷新重试。');
             $s = $o->shipment()->lockForUpdate()->firstOrFail();
-            abort_unless($s->warehouse?->code === $code, 409, '订单仓库已变化，请刷新重试。');
+            abort_unless(strtoupper(trim((string) $s->warehouse?->code)) === $code, 409, '订单仓库已变化，请刷新重试。');
             $before = ['workflow_status' => $o->workflow_status, 'shipment_status' => $s->shipment_status];
             $prior = XlwmsDispatchAttempt::where('order_id', $id)->lockForUpdate()->first();
             $release = $s->shipment_status === 'pending' && blank($s->tracking_number) && $s->shipped_at === null

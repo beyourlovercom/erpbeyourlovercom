@@ -43,6 +43,14 @@ final class GlobalEmailCenterTest extends TestCase
         $this->app->instance(AffiliateWpGateway::class, $mock);
     }
 
+    public function test_marketing_module_can_read_email_center_but_not_manage_providers(): void
+    {
+        $this->gateway([]);
+        $this->actingAs($this->actor(['module.marketing']))->get('/marketing/emails')->assertOk()->assertInertia(fn (Assert $p) => $p->where('canManageWoo', false)->where('wooWriteEnabled', false)->where('affiliate', null));
+        $this->postJson('/marketing/emails/woo', [])->assertForbidden();
+        $this->patch('/marketing/emails/affiliate/settings', [])->assertForbidden();
+    }
+
     public function test_global_admin_sees_native_and_extension_definitions_but_not_affiliate_without_permission(): void
     {
         $this->gateway([['provider' => 'woocommerce', 'source_id' => 'extension_email', 'label' => 'Extension email', 'runtime_enabled' => true, 'is_manual' => false, 'recipient' => 'Customer', 'content_type' => 'text/html', 'editor_label' => 'WooCommerce', 'fields' => [['key' => 'subject', 'label' => 'Subject', 'type' => 'text', 'value' => 'Order {order_number}'], ['key' => 'api_token', 'value' => 'DO_NOT_PROJECT']], 'unsupported_fields' => [['key' => 'api_token', 'label' => 'Private field', 'type' => 'password', 'value' => 'DO_NOT_PROJECT']]]]);

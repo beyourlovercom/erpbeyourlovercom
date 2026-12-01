@@ -325,6 +325,20 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertDatabaseCount('order_cost_entries', 0);
     }
 
+    public function test_logistics_module_allows_draft_import_but_not_rate_approval(): void
+    {
+        $actor = $this->actor(['module.logistics']);
+        $this->actingAs($actor)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->where('canImport', true)->where('canApprove', false));
+        $file = $this->fixture();
+        try {
+            $preview = $this->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])->assertOk()->json();
+            $id = $this->post('/logistics/rates/draft', ['file' => $file, 'sha256' => $preview['sha256'], 'effective_from' => '2025-05-05'], ['Accept' => 'application/json'])->assertOk()->json('version_id');
+            $this->postJson('/logistics/rates/'.$id.'/approve-germany-domestic', [])->assertForbidden();
+        } finally {
+            unlink($file->getPathname());
+        }
+    }
+
     public function test_page_permission_and_draft_import_preview_diff_and_download(): void
     {
         $viewer = $this->actor(['logistics.view']);

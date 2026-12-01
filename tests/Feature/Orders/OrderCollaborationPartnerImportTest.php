@@ -57,7 +57,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
 
     public function test_admin_can_add_partner_dynamically_but_employee_cannot(): void
     {
-        $employee = $this->userWith(['orders.view', 'orders.create']);
+        $employee = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $admin = $this->userWith(['orders.view', 'system.permissions.manage']);
         $this->actingAs($employee)->getJson('/orders/collaboration/partners')->assertOk()
             ->assertJsonPath('can_manage', false)->assertJsonCount(2, 'partners');
@@ -82,8 +82,8 @@ final class OrderCollaborationPartnerImportTest extends TestCase
 
     public function test_prefix_management_preserves_history_and_invalidates_stale_import_preview(): void
     {
-        $admin = $this->userWith(['orders.view', 'orders.create', 'system.permissions.manage']);
-        $employee = $this->userWith(['orders.view', 'orders.create']);
+        $admin = $this->userWith(['orders.view', 'orders.create', 'orders.import', 'system.permissions.manage']);
+        $employee = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
         $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
         $this->assertSame('CY', $partner->identity_prefix);
@@ -114,7 +114,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
 
     public function test_import_requires_active_partner_and_token_binds_same_partner_without_partial_writes(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
         $chunyi = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
         $jenny = OrderCollaborationPartner::query()->where('code', 'AMAZON_JENNY')->firstOrFail();
@@ -152,7 +152,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
 
     public function test_collaboration_identity_preserves_zero_and_rejects_collision_before_creation(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
         $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
         $identities = app(\App\Modules\Orders\Application\OrderIdentityService::class);

@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RolesPermissionsIndex from './Index.vue'
 
 const put = vi.fn()
+const patch = vi.hoisted(() => vi.fn())
 let forms: Record<string, { permissions: string[]; processing: boolean; errors: Record<string, string>; put: typeof put }>
 
 vi.mock('@inertiajs/vue3', () => ({
   Head: { template: '<head><slot /></head>' },
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
-  router: { put: vi.fn() },
+  router: { put: vi.fn(), patch },
   usePage: () => ({
     url: '/settings/roles-permissions',
     props: {
@@ -50,25 +51,34 @@ const presets = [
 ]
 
 describe('RolesPermissions/Index', () => {
+  it('grants a module from the default matrix', async () => {
+    const wrapper = mount(RolesPermissionsIndex, { props: { presets, permissionCatalog: catalog, moduleCatalog: { 'module.orders': { label: '订单', permissions: ['orders.view', 'orders.import'] } } } })
+    expect(wrapper.find('[data-testid="permission-matrix"]').exists()).toBe(false)
+    await wrapper.find('input[aria-label="订单 · 运营完整授权"]').setValue(true)
+    expect(patch).toHaveBeenCalledWith('/settings/roles-permissions/operations/modules', { module: 'module.orders', enabled: true }, expect.any(Object))
+  })
+
   it('renders all eight preset tabs with Chinese labels', () => {
     const wrapper = mount(RolesPermissionsIndex, {
-      props: { presets, permissionCatalog: catalog },
+      props: { presets, permissionCatalog: catalog, moduleCatalog: { 'module.orders': { label: '订单', permissions: ['orders.view', 'orders.import'] } } },
     })
     const labels = ['物流', '业务员', '网红专员', '网红经理', '财务', '运营', '写手', '管理员']
     labels.forEach((label) => expect(wrapper.text()).toContain(label))
   })
 
-  it('shows permission matrix for active preset', () => {
+  it('shows permission matrix for active preset', async () => {
     const wrapper = mount(RolesPermissionsIndex, {
-      props: { presets, permissionCatalog: catalog },
+      props: { presets, permissionCatalog: catalog, moduleCatalog: { 'module.orders': { label: '订单', permissions: ['orders.view', 'orders.import'] } } },
     })
+    await wrapper.findAll('.page-header-actions button')[1].trigger('click')
     expect(wrapper.find('[data-testid="permission-matrix"]').exists()).toBe(true)
   })
 
   it('switches active preset on tab click', async () => {
     const wrapper = mount(RolesPermissionsIndex, {
-      props: { presets, permissionCatalog: catalog },
+      props: { presets, permissionCatalog: catalog, moduleCatalog: { 'module.orders': { label: '订单', permissions: ['orders.view', 'orders.import'] } } },
     })
+    await wrapper.findAll('.page-header-actions button')[1].trigger('click')
     const buttons = wrapper.findAll('.roles-tab-bar button')
     await buttons[1].trigger('click')
     expect(wrapper.text()).toContain('业务员 权限设置')
@@ -76,9 +86,10 @@ describe('RolesPermissions/Index', () => {
 
   it('calls put on save button click', async () => {
     const wrapper = mount(RolesPermissionsIndex, {
-      props: { presets, permissionCatalog: catalog },
+      props: { presets, permissionCatalog: catalog, moduleCatalog: { 'module.orders': { label: '订单', permissions: ['orders.view', 'orders.import'] } } },
     })
-    await wrapper.find('.mvp-form-actions button').trigger('click')
+    await wrapper.findAll('.page-header-actions button')[1].trigger('click')
+    await wrapper.findAll('.page-header-actions button')[2].trigger('click')
     expect(put).toHaveBeenCalled()
   })
 })

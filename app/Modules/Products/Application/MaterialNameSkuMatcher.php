@@ -86,7 +86,7 @@ final class MaterialNameSkuMatcher
             }
             foreach(array_keys($affected) as $id) {
                 $p=Product::query()->lockForUpdate()->find($id);
-                if (!$p || filled($p->material_full_name)) continue;
+                if (!$p || $p->material_name_manual_override || filled($p->material_full_name)) continue;
                 $versions=$p->materialVersions()->get();
                 if ($versions->count()===1) $p->forceFill(['material_full_name'=>$versions->first()->material_name])->save();
             }

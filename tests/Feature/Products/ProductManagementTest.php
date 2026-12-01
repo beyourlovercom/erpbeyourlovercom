@@ -223,6 +223,17 @@ final class ProductManagementTest extends TestCase
         $this->actingAs($user)->get("/products/{$product->id}/edit")->assertOk();
     }
 
+    public function test_manual_edit_overrides_selected_material_name_and_can_clear_it(): void
+    {
+        $product = Product::create(['source_type'=>'manual','sku'=>'VA617A-TEST','name'=>'Product','material_full_name'=>'Old','is_active'=>false]);
+        $product->forceFill(['selected_material_code_key'=>'FIXED-CODE'])->save();
+        $operator = $this->userWith(['products.view','products.operate']);
+        $this->actingAs($operator)->patch('/products/'.$product->id,['material_full_name'=>'黄色+粉色'])->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertDatabaseHas('products',['id'=>$product->id,'material_full_name'=>'黄色+粉色','selected_material_code_key'=>'FIXED-CODE','material_name_manual_override'=>true,'is_active'=>false]);
+        $this->patch('/products/'.$product->id,['material_full_name'=>null])->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertDatabaseHas('products',['id'=>$product->id,'material_full_name'=>null,'material_name_manual_override'=>true]);
+    }
+
     public function test_edit_updates_product_fields(): void
     {
         $product = Product::create(['woocommerce_product_id' => 1002, 'sku' => 'UPD-SKU', 'name' => 'Original', 'product_type' => 'simple', 'source_type' => 'woocommerce']);

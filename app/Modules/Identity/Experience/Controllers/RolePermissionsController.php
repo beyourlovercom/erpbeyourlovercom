@@ -4,6 +4,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\Exceptions\IdentityGuardException;
 use App\Modules\Identity\Application\PermissionCatalog;
+use App\Modules\Identity\Application\ModulePermissionCatalog;
 use App\Modules\Identity\Application\RolePermissionsService;
 use App\Modules\Identity\Application\RolePreset;
 use Illuminate\Http\RedirectResponse;
@@ -22,6 +23,7 @@ final class RolePermissionsController
         return Inertia::render('Identity/RolesPermissions/Index', [
             'presets' => $this->rolePermissions->allPresets(),
             'permissionCatalog' => PermissionCatalog::groups(),
+            'moduleCatalog' => ModulePermissionCatalog::modules(),
         ]);
     }
 
@@ -33,18 +35,16 @@ final class RolePermissionsController
         }
 
         $data = $request->validate([
-            'permissions' => ['required', 'array'],
+            'permissions' => ['present', 'array'],
+            'expected_permissions' => ['sometimes', 'array'],
+            'expected_permissions.*' => ['string'],
             'permissions.*' => ['string'],
         ]);
 
         $keys = $data['permissions'];
 
-        if (! PermissionCatalog::validate($keys)) {
-            throw ValidationException::withMessages(['permissions' => '包含无效的权限键。']);
-        }
-
         try {
-            $this->rolePermissions->updatePreset($presetEnum, $keys, $request->user());
+            $this->rolePermissions->updatePreset($presetEnum, $keys, $request->user(), $data['expected_permissions'] ?? null);
         } catch (IdentityGuardException $exception) {
             throw ValidationException::withMessages(['permissions' => $exception->getMessage()]);
         } catch (\InvalidArgumentException $exception) {
@@ -52,5 +52,22 @@ final class RolePermissionsController
         }
 
         return redirect()->route('settings.roles-permissions')->with('success', '角色权限已更新');
+    }
+
+    public function updateModule(Request $request, string $preset): RedirectResponse
+    {
+        $role = RolePreset::tryFrom($preset);
+        abort_unless($role !== null, 404);
+        $data = $request->validate([
+            'module' => ['required', 'string', Rule::in(array_keys(ModulePermissionCatalog::modules()))],
+            'enabled' => ['required', 'boolean'],
+        ]);
+        try {
+            $this->rolePermissions->updateModule($role, $data['module'], (bool) $data['enabled'], $request->user());
+        } catch (IdentityGuardException|\InvalidArgumentException $exception) {
+            throw ValidationException::withMessages(['module' => $exception->getMessage()]);
+        }
+
+        return redirect()->route('settings.roles-permissions')->with('success', '模块授权已更新');
     }
 }
