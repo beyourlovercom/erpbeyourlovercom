@@ -13,7 +13,7 @@ const props=defineProps<{params:Params}>()
 const id=computed(()=>Number(props.params.data.id))
 const row=computed(()=>props.params.source(id.value))
 const eligible=computed(()=>props.params.canReview&&(props.params.view==='exceptions'||row.value?.review_status==='pending')
-  &&row.value.shipment_status==='pending'&&!row.value.tracking_number)
+  &&row.value?.shipment_status==='pending'&&!row.value.tracking_number)
 async function update(event:Event){
   const select=event.target as HTMLSelectElement
   const next=Number(select.value)
