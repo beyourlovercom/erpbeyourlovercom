@@ -30,6 +30,24 @@ const props = {
 describe('Orders Saved Views', () => {
   beforeEach(() => { get.mockClear(); post.mockClear(); del.mockClear() })
 
+  it('marks selected collaboration orders explicitly and refreshes the notification count', async () => {
+    const request=vi.spyOn(axios,'patch').mockResolvedValue({data:{message:'已标记 1 笔订单为已通知。'}})
+    reload.mockClear()
+    const row={id:77,erp_order_id:'CY00077-007',shipment_notification_status:'未通知'}
+    const wrapper=mount(Index,{props:{...props,orderScope:'collaboration',customerGlobalGridEnabled:true,canManageShipmentNotifications:true,collaborationUnnotifiedCount:1,filters:{view:'unnotified'},orders:{...props.orders,data:[row],total:1} as any}})
+    await flushPromises()
+    expect(wrapper.text()).toContain('未通知 1')
+    wrapper.getComponent({name:'MockGlobalGrid'}).vm.$emit('selection-change',[row])
+    await wrapper.vm.$nextTick()
+    expect(request).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="batch-shipment-notified"]').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith('/orders/collaboration/shipment-notifications',{order_ids:[77],notified:true},expect.any(Object))
+    expect(reload).toHaveBeenCalledWith(expect.objectContaining({only:['orders','collaborationUnnotifiedCount','orderFields']}))
+    wrapper.unmount()
+    request.mockRestore()
+  })
+
   it('uses the unified recovery endpoint from the global exception list', async () => {
     const request = vi.spyOn(axios, 'post').mockResolvedValue({data:{message:'异常已解除'}})
     const wrapper = mount(Index, {props:{...props, canResolveException:true, filters:{view:'exception'}, orders:{...props.orders,data:[{id:99,erp_order_id:'TEST-99',workflow_revision:3}],total:1} as any}})

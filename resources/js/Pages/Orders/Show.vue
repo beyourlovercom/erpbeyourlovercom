@@ -4,6 +4,7 @@ import CountrySelect from '../../Components/CountrySelect.vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
+import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { orderAuditAction, orderAuditActor, orderAuditTime } from '../../lib/orderAuditDisplay'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 
@@ -106,6 +107,8 @@ type Order = {
   external_order_number?: string | null
   source_order_status?: string | null
   source_order_status_modified_at?: string | null
+  shipment_notification_status?: string
+  shipment_notified_at?: string | null
   source_type: string
   source_label: string
   order_kind: string | null
@@ -162,6 +165,8 @@ const props = withDefaults(defineProps<{
   audit: { id?: number; action: string; actor_id: number | null; actor_name?: string | null; created_at: string | null; reason?: string }[]
   orderNotes?: { id: number; author_name: string; body: string; created_at: string | null }[]
   canAppendOrderNote?: boolean
+  isCollaborationOrder?: boolean
+  canManageShipmentNotifications?: boolean
   canMarkOperational?: boolean
   isDomesticFactory?: boolean
   canMarkDomesticStockout?: boolean
@@ -191,6 +196,20 @@ const props = withDefaults(defineProps<{
 }>(), { canAppendOrderNote: false, canMarkOperational: false, isDomesticFactory:false, canMarkDomesticStockout:false, canEditOrder: false, canSyncChildAddresses: false, canEditWorkflowStatus: false, canManageAuxiliary: false, canArchiveOrder: false, operationallyArchived: false, directlyArchived: false, canManageProductPackaging: false, canViewPackagingEvidence: false, canCreateProcurement: false, canCreateReplacement: false, canForceTrackingSync: false, canOperateLogistics: false, canReopenFulfillment: false, canViewProfit: false })
 
 
+const notificationBusy = ref(false)
+async function setShipmentNotification(notified:boolean) {
+  if (!props.canManageShipmentNotifications || notificationBusy.value) return
+  notificationBusy.value=true
+  try {
+    const response=await axios.patch('/orders/collaboration/shipment-notifications',{order_ids:[props.order.id],notified},{headers:currentCsrfHeaders()})
+    publishGlobalFeedback({state:'SUCCESS',title:'发货通知',message:response.data.message})
+    router.reload({only:['order','audit'],onFinish:()=>{notificationBusy.value=false}})
+  } catch(error) {
+    notificationBusy.value=false
+    const data=axios.isAxiosError(error)?error.response?.data:null
+    publishGlobalFeedback({state:'BLOCKED',title:'发货通知未更新',message:String(data?.errors?.order_ids?.[0]??data?.message??'请核对订单及操作权限后重试。')})
+  }
+}
 const inlineCarrierOptions = ref<CarrierOption[]>([])
 const shipmentCarrierOptions = computed(() => [...(props.carrierOptions ?? []), ...inlineCarrierOptions.value])
 const carrierOption = (name:string) => shipmentCarrierOptions.value.find(row => row.value === name)
@@ -1201,6 +1220,9 @@ onBeforeUnmount(() => {
             <span class="ord-identity-badge">{{ displayedOrderKind }}</span>
             <span class="ord-identity-badge ord-badge-muted">{{ displayedSourceLabel }}</span>
             <span class="ord-identity-badge ord-badge-status">{{ order.order_status_label }}</span>
+            <span v-if="isCollaborationOrder" class="ord-identity-badge">发货通知：{{ order.shipment_notification_status }}</span>
+            <button v-if="canManageShipmentNotifications && order.shipment_notification_status === '未通知'" type="button" class="erp-btn erp-btn-secondary" :disabled="notificationBusy" @click="setShipmentNotification(true)">标记已通知</button>
+            <button v-if="canManageShipmentNotifications && order.shipment_notification_status === '已通知'" type="button" class="erp-btn erp-btn-secondary" :disabled="notificationBusy" @click="setShipmentNotification(false)">撤销已通知</button>
             <span class="ord-identity-owner">负责人：{{ order.owner?.name ?? '—' }}</span>
           </div>
 

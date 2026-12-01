@@ -55,6 +55,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::delete('/orders/{order}/auxiliary-status/{code}', [OrderController::class, 'removeAuxiliaryStatus'])
         ->middleware(['can:orders.view', 'can:orders.edit'])->whereNumber('order')->where('code', '[a-z_]+')->name('orders.auxiliary-status.remove');
     Route::get('/orders/collaboration', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
+    Route::patch('/orders/collaboration/shipment-notifications', [OrderController::class, 'setShipmentNotifications'])->middleware(['can:orders.view', 'can:orders.edit', 'throttle:100,1'])->name('orders.collaboration.shipment-notifications');
     Route::get('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.partners');
     Route::post('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'store'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.store');
     Route::patch('/orders/collaboration/partners/{partner}', [OrderCollaborationPartnerController::class, 'update'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.update');

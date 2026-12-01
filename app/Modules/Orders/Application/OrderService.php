@@ -392,6 +392,62 @@ final class OrderService
         });
     }
 
+    public static function canManageShipmentNotifications(Authenticatable $actor): bool
+    {
+        return $actor->can('orders.view') && $actor->can('orders.edit') && ! KolOrderAccessScope::isKolOnly($actor);
+    }
+
+    public function collaborationUnnotifiedCount(Authenticatable $actor, ?string $partner): int
+    {
+        return $this->filteredQuery(KolOrderAccessScope::scopeFilters($actor, [
+            'collaboration_scope' => true, 'collaboration_partner_filter' => $partner, 'view' => 'unnotified',
+        ]))->count();
+    }
+
+    public function isVisibleCollaborationOrder(Authenticatable $actor, int $id): bool
+    {
+        return $this->filteredQuery(KolOrderAccessScope::scopeFilters($actor, [
+            'collaboration_scope' => true, 'oms_selected_ids' => [$id],
+        ]))->exists();
+    }
+
+    public function setShipmentNotifications(Authenticatable $actor, array $ids, bool $notified): int
+    {
+        abort_unless(self::canManageShipmentNotifications($actor), 403, '没有合作订单发货通知操作权限。');
+        return DB::transaction(function () use ($actor, $ids, $notified): int {
+            $orders = $this->filteredQuery(KolOrderAccessScope::scopeFilters($actor, [
+                'collaboration_scope' => true, 'oms_selected_ids' => $ids,
+            ]))->reorder('id')->lockForUpdate()->get();
+            if ($orders->count() !== count($ids)) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['order_ids' => '部分订单已归档或不在可操作的合作订单范围，请重新勾选。']);
+            }
+            // Lock and validate every current shipment before changing any order.
+            foreach ($orders as $order) {
+                $shipment = $order->shipment()->lockForUpdate()->first();
+                if ($order->order_status === OrderStatus::Cancelled ||
+                    ($notified && blank($shipment?->tracking_number))) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'order_ids' => '订单 '.$order->erp_order_id.' 已取消或没有有效物流单号，未修改任何订单。'
+                    ]);
+                }
+            }
+            $changed = 0;
+            foreach ($orders as $order) {
+                if (($order->shipment_notified_at !== null) === $notified) continue;
+                $before = $order->only(['shipment_notified_at', 'shipment_notified_by']);
+                $order->forceFill([
+                    'shipment_notified_at' => $notified ? now() : null,
+                    'shipment_notified_by' => $notified ? (int) $actor->getAuthIdentifier() : null,
+                ])->save();
+                $this->record($actor, $notified ? 'order.shipment_notified' : 'order.shipment_notification_revoked', $order,
+                    $before, $order->only(['shipment_notified_at', 'shipment_notified_by']),
+                    null, AuditSource::Web);
+                $changed++;
+            }
+            return $changed;
+        });
+    }
+
     public function list(array $filters = [], int $perPage = 50): LengthAwarePaginator
     {
         return $this->filteredQuery($filters)
@@ -677,7 +733,16 @@ final class OrderService
             }
         }
 
-        $this->applyBusinessView($query, (string) ($filters['view'] ?? 'all'));
+        $view = (string) ($filters['view'] ?? 'all');
+        if ($view === 'unnotified' && ($filters['collaboration_scope'] ?? false)) {
+            $query->whereNull('shipment_notified_at')
+                ->where('order_status', '!=', OrderStatus::Cancelled->value)
+                ->whereHas('shipment', fn (Builder $shipment) => $shipment
+                    ->whereNotNull('tracking_number')
+                    ->whereRaw("TRIM(REPLACE(REPLACE(REPLACE(tracking_number, CHAR(9), ''), CHAR(10), ''), CHAR(13), '')) <> ''"));
+        } else {
+            $this->applyBusinessView($query, $view);
+        }
 
         $sortColumns = [
             'order_number' => 'erp_order_id',
