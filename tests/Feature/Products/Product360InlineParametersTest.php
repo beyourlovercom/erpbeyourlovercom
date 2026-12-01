@@ -46,6 +46,16 @@ final class Product360InlineParametersTest extends TestCase
         ], $overrides);
     }
 
+    public function test_operator_can_override_selected_material_display_name(): void
+    {
+        $product = $this->product();
+        $product->forceFill(['selected_material_code_key'=>'FIXED-CODE','material_full_name'=>'Original'])->save();
+        $operator = $this->userWith(['products.view','products.operate']);
+        $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
+            $this->payload(['material_full_name'=>'人工修改名称']))->assertRedirect();
+        $this->assertDatabaseHas('products',['id'=>$product->id,'selected_material_code_key'=>'FIXED-CODE','material_full_name'=>'人工修改名称','material_name_manual_override'=>true]);
+    }
+
     public function test_operator_can_edit_master_dimensions_and_barcode_without_changing_identity(): void
     {
         $product = $this->product();

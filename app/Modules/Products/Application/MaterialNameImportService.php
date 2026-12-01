@@ -114,7 +114,7 @@ final class MaterialNameImportService
     private function match(array $rows): array
     {
         $identity = [];
-        foreach (Product::query()->get(['id', 'sku', 'material_full_name']) as $product) {
+        foreach (Product::query()->get(['id', 'sku', 'material_full_name', 'material_name_manual_override']) as $product) {
             $key = SkuMatchKey::compute((string) ($product->sku ?? ''));
             if ($key !== null) {
                 $identity[$key][(int) $product->id] = $product;
@@ -173,7 +173,7 @@ final class MaterialNameImportService
             $row['product_sku'] = (string) $product->sku;
             $row['current_name'] = $product->material_full_name;
             $row['status'] = $product->material_full_name === $row['material_full_name']
-                ? 'unchanged' : ($product->material_full_name === null || $product->material_full_name === ''
+                ? 'unchanged' : (!$product->material_name_manual_override && ($product->material_full_name === null || $product->material_full_name === '')
                     ? 'ready' : 'conflict_existing');
         }
         unset($row);

@@ -25,6 +25,7 @@ class Product extends Model
         'has_battery',
         'has_liquid',
         'material_full_name',
+        'material_name_manual_override',
         'label_sku',
         'label_description',
         'gtin',
@@ -130,6 +131,7 @@ class Product extends Model
     }
 
     protected $casts = [
+        'material_name_manual_override' => 'boolean',
         'woocommerce_product_id' => 'integer',
         'is_active' => 'boolean',
         'has_battery' => 'boolean',

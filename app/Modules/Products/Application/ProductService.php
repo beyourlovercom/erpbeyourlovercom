@@ -591,6 +591,7 @@ final class ProductService
             'has_liquid' => array_key_exists('has_liquid', $attributes) ? (bool) $attributes['has_liquid']
                 : ProductLiquidSkuPolicy::defaultsToLiquid((string) ($attributes['sku'] ?? '')),
             'material_full_name' => $nullable('material_full_name'),
+            'material_name_manual_override' => $nullable('material_full_name') !== null,
             'name' => $attributes['name'],
             'unit' => $nullable('unit'),
             'is_active' => isset($attributes['is_active']) ? (bool) $attributes['is_active'] : true,
@@ -663,7 +664,9 @@ final class ProductService
 
         DB::transaction(function () use ($product, $attributes, $newLabelSku, $pick, $pickFloat,
             $currentWeightKg, $currentShippingWeightKg, $oldSku, $newSku, $promotedOwnAlias): void {
-            $currentMaterial=DB::table('products')->where('id',$product->getKey())->lockForUpdate()->first(['selected_material_code_key','material_full_name']);
+            $currentMaterial=DB::table('products')->where('id',$product->getKey())->lockForUpdate()->first(['material_name_manual_override','material_full_name']);
+            $requestedMaterialName = $pick('material_full_name', $currentMaterial->material_full_name);
+            $manualNameChanged = array_key_exists('material_full_name', $attributes) && $requestedMaterialName !== $currentMaterial->material_full_name;
             $this->products->update($product, [
                 'product_type' => $attributes['product_type'] ?? $product->getAttribute('product_type'),
                 'sku' => array_key_exists('sku', $attributes) ? ($attributes['sku'] ?: null) : $product->getAttribute('sku'),
@@ -677,7 +680,8 @@ final class ProductService
                     ? (bool) $attributes['brand_local_override'] : (bool) $product->getAttribute('brand_local_override'),
                 'has_battery' => array_key_exists('has_battery', $attributes) ? (bool) $attributes['has_battery'] : $product->getAttribute('has_battery'),
                 'has_liquid' => array_key_exists('has_liquid', $attributes) ? (bool) $attributes['has_liquid'] : $product->getAttribute('has_liquid'),
-                'material_full_name' => $currentMaterial?->selected_material_code_key ? $currentMaterial->material_full_name : $pick('material_full_name', $product->getAttribute('material_full_name')),
+                'material_full_name' => $requestedMaterialName,
+                'material_name_manual_override' => $manualNameChanged || (bool) $currentMaterial->material_name_manual_override,
                 'unit' => $pick('unit', $product->getAttribute('unit')),
                 'is_active' => array_key_exists('is_active', $attributes) ? (bool) $attributes['is_active'] : $product->getAttribute('is_active'),
                 // Weight fields written only by evidence adopt/clear below; generic update always keeps current DB value.
@@ -697,6 +701,13 @@ final class ProductService
                 'cost_note' => $pick('cost_note', $product->getAttribute('cost_note')),
                 'notes' => $pick('notes', $product->getAttribute('notes')),
             ]);
+
+            if ($manualNameChanged) {
+                $savedMaterial = DB::table('products')->where('id', $product->getKey())->first(['material_full_name','material_name_manual_override']);
+                if ($savedMaterial->material_full_name !== $requestedMaterialName || !$savedMaterial->material_name_manual_override) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['material_full_name'=>'库存表名称未实际保存，请重试']);
+                }
+            }
 
             // Preserve historical SKU resolution when a product adopts its own alias.
             // The promoted alias record is retained for traceability; no other product can claim it.
