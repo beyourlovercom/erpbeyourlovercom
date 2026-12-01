@@ -814,6 +814,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
 
     public function test_manual_takeover_preserves_identity_and_blocks_dispatch_claim_across_warehouses(): void
     {
+        config(['shipout.production_retry_enabled' => false, 'shipout.production_retry_contract_verified' => false,
+            'shipout.production_retry_canary_order_id' => 0, 'shipout.production_read_enabled' => false,
+            'shipout.production_dispatch_enabled' => false, 'shipout.production_v1_read_enabled' => false,
+            'shipout.production_v1_dispatch_enabled' => false]);
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
         $viewer = $this->userWith(['logistics.view', 'orders.view']);
         $w = $this->warehouses();
@@ -845,6 +849,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
 
     public function test_taken_over_order_can_confirm_real_shipment_on_same_identity_for_all_warehouses(): void
     {
+        config(['shipout.production_retry_enabled' => false, 'shipout.production_retry_contract_verified' => false,
+            'shipout.production_retry_canary_order_id' => 0, 'shipout.production_read_enabled' => false,
+            'shipout.production_dispatch_enabled' => false, 'shipout.production_v1_read_enabled' => false,
+            'shipout.production_v1_dispatch_enabled' => false]);
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
         $viewer = $this->userWith(['logistics.view', 'orders.view']);
         $w = $this->warehouses();
