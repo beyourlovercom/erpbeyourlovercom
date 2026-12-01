@@ -1119,7 +1119,7 @@ const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|nul
   }
 }
 const changeWarehouse = async (row:Row, warehouseId:number) => {
-  if(!props.canReview||props.view!=='review'||row.review_status!=='pending'||row.shipment_status!=='pending'||row.tracking_number||inlineSaveBusy[row.order_id]||warehouseId===row.warehouse_id)return
+  if(!props.canReview||!['review','exceptions'].includes(props.view)||(props.view==='review'&&row.review_status!=='pending')||row.shipment_status!=='pending'||row.tracking_number||inlineSaveBusy[row.order_id]||warehouseId===row.warehouse_id)return
   if(!props.warehouseOptions.some(option=>option.id===warehouseId))return
   const saved=await saveDraft(row,{warehouse_id:warehouseId,expected_warehouse_id:row.warehouse_id})
   if(!saved){
@@ -1127,11 +1127,12 @@ const changeWarehouse = async (row:Row, warehouseId:number) => {
     return
   }
   publishGlobalFeedback({state:'SUCCESS',title:'发货仓库已更新',message:`订单 ${row.erp_order_id??row.order_id} → ${row.warehouse_name}，仍待审核`})
-  if(props.warehouseKey!=='all' && props.warehouse?.id!==row.warehouse_id){
+  if(props.view==='exceptions'||(props.warehouseKey!=='all' && props.warehouse?.id!==row.warehouse_id)){
     visibleRows.value=visibleRows.value.filter(item=>item.order_id!==row.order_id)
     reviewSelection.value=reviewSelection.value.filter(id=>id!==row.order_id)
     visibleTotal.value=Math.max(0,visibleTotal.value-1)
-    liveViewCounts.review=Math.max(0,(liveViewCounts.review??0)-1)
+    liveViewCounts[props.view]=Math.max(0,(liveViewCounts[props.view]??0)-1)
+    if(props.view==='exceptions'&&props.warehouseKey==='all')liveViewCounts.review=(liveViewCounts.review??0)+1
   }
   return saved
 }
@@ -1630,10 +1631,10 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'reviewed_at',field:'reviewed_at',headerName:'审核时间（北京时间）',width:162}),
   gridColumn({colId:'shipment',field:'shipment_status',headerName:'发货状态',width:114}),
   gridColumn({colId:'warehouse',field:'warehouse_name',headerName:'仓库',
-    width:props.view==='review'?156:82,minWidth:props.view==='review'?126:76,
+    width:['review','exceptions'].includes(props.view)?156:82,minWidth:['review','exceptions'].includes(props.view)?126:76,
     tooltipField:'warehouse_name',cellStyle:{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},
-    ...(props.view==='review'?{cellRenderer:OverseaReviewWarehouseCell,cellRendererParams:{
-      options:props.warehouseOptions,canReview:props.canReview,
+    ...(['review','exceptions'].includes(props.view)?{cellRenderer:OverseaReviewWarehouseCell,cellRendererParams:{
+      options:props.warehouseOptions,canReview:props.canReview,view:props.view,
       source:(id:number)=>visibleRows.value.find(row=>row.order_id===id),
       busy:(id:number)=>!!inlineSaveBusy[id],
       save:async(id:number,warehouseId:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)return changeWarehouse(row,warehouseId)},
@@ -2182,7 +2183,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'route'"><OrderWarehouseRouteSelect v-if="row.routing_warehouse"
                   :order-id="row.order_id" :projection="row.routing_warehouse"
                   :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /></template>
-                <template v-else-if="column.key === 'warehouse'"><select :value="row.warehouse_id" :disabled="!canReview || view !== 'review' || row.review_status !== 'pending' || row.shipment_status !== 'pending' || !!row.tracking_number || inlineSaveBusy[row.order_id]" class="cell-select warehouse" @change="changeWarehouseFromEvent(row, $event)"><option v-for="option in warehouseOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></template>
+                <template v-else-if="column.key === 'warehouse'"><select :value="row.warehouse_id" :disabled="!canReview || !['review','exceptions'].includes(view) || (view === 'review' && row.review_status !== 'pending') || row.shipment_status !== 'pending' || !!row.tracking_number || inlineSaveBusy[row.order_id]" class="cell-select warehouse" @change="changeWarehouseFromEvent(row, $event)"><option v-for="option in warehouseOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></template>
                 <template v-else-if="column.key === 'carrier'"><select v-model="draft(row).carrier" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="cell-select carrier" @change="saveCarrier(row)"><option v-for="carrier in carrierOptions" :key="carrier.value" :value="carrier.value">{{ carrier.label }}</option></select></template>
                 <template v-else-if="column.key === 'service'"><select v-model="draft(row).service" :disabled="!canOperate || row.shipment_status === 'shipped' || !draft(row).carrier || inlineSaveBusy[row.order_id]" class="cell-select service" @change="saveService(row)"><option value="">请选择服务类型</option><option v-for="service in serviceOptionsFor(draft(row).carrier)" :key="service.id" :value="service.value">{{ service.label }}</option></select></template>
                 <template v-else-if="column.key === 'tracking'">
