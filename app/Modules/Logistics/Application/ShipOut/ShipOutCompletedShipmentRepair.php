@@ -30,7 +30,7 @@ final class ShipOutCompletedShipmentRepair
     public function repair(int $id, bool $apply = false): array
     {
         $order = Order::query()->eligibleForOperations()->with(['shipment.warehouse', 'shipment.overseaReview'])->findOrFail($id);
-        $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $id)->first();
+        $attempt = ShipOutAttemptLedger::active()->where('order_id', $id)->first();
         $shipment = $order->shipment;
         $this->assertEligible($order, $attempt);
         $proof = $this->reader->verifiedShippedEvidence(
@@ -44,7 +44,7 @@ final class ShipOutCompletedShipmentRepair
             $locked = Order::query()->eligibleForOperations()->whereKey($id)->lockForUpdate()->firstOrFail();
             $current = $locked->shipment()->lockForUpdate()->firstOrFail();
             $locked->setRelation('shipment', $current);
-            $latestAttempt = DB::table('shipout_dispatch_attempts')->where('order_id', $id)->lockForUpdate()->first();
+            $latestAttempt = ShipOutAttemptLedger::active()->where('order_id', $id)->lockForUpdate()->first();
             $this->assertEligible($locked, $latestAttempt);
             if ($current->id !== $shipment->id || $current->tracking_number !== $shipment->tracking_number
                 || $current->warehouse_id !== $shipment->warehouse_id || $latestAttempt->id !== $attempt->id
@@ -103,7 +103,7 @@ final class ShipOutCompletedShipmentRepair
             || ! preg_match('/\A(?:92|93|94)[0-9]{20}\z/D', (string) $s->tracking_number)
             || DB::table('shipments')->where('tracking_number', $s->tracking_number)->where('order_id', '!=', $order->id)->exists()
             || DB::table('shipout_production_batch_items')->where('order_id', $order->id)->where('result_code', 'PROVIDER_DUPLICATE_ORDER')->exists()
-            || DB::table('shipout_oms_readbacks')->where('order_id', $order->id)->latest('id')->value('state') === 'cancelled') {
+            || ShipOutAttemptLedger::readbacks((int) $order->id, $attempt)->latest('id')->value('state') === 'cancelled') {
             throw new RuntimeException('MOREPLUS_HISTORY_NOT_ELIGIBLE');
         }
     }

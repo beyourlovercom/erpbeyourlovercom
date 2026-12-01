@@ -64,6 +64,10 @@ return [
     'production_v1_dispatch_enabled' => filter_var(env('SHIPOUT_PRODUCTION_V1_DISPATCH_ENABLED', false), FILTER_VALIDATE_BOOL),
     // Batch pushes are independent of the existing single-order V1 approval.
     // Both must be explicitly enabled after Dev UAT; no production release here.
+    // R2 retry lane: explicit provider contract + exact Owner-approved canary.
+    'production_retry_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RETRY_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'production_retry_contract_verified' => filter_var(env('SHIPOUT_PRODUCTION_RETRY_CONTRACT_VERIFIED', false), FILTER_VALIDATE_BOOL),
+    'production_retry_canary_order_id' => (int) env('SHIPOUT_PRODUCTION_RETRY_CANARY_ORDER_ID', 0),
     'production_v1_batch_enabled' => env('SHIPOUT_PRODUCTION_V1_BATCH_ENABLED', false),
     'production_v1_batch_owner_approved' => env('SHIPOUT_PRODUCTION_V1_BATCH_OWNER_APPROVED', false),
     // R6 safe launch: fail-closed, exactly one specifically approved ERP order.

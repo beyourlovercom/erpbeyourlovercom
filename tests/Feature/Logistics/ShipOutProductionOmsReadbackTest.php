@@ -43,6 +43,40 @@ final class ShipOutProductionOmsReadbackTest extends TestCase
         ];
     }
 
+    public function test_r2_readbacks_bind_attempt_and_do_not_quarantine_another_provider_reference(): void
+    {
+        $id = 8890;
+        $attempt = $this->attempt($id);
+        $now = now();
+        DB::table('shipout_oms_readbacks')->insert([
+            'order_id' => $id, 'dispatch_attempt_id' => null, 'provider_order_id' => 'OLDER-OMS',
+            'provider_status' => 6, 'state' => 'cancelled', 'reason_code' => 'PROVIDER_CANCELLED_OTHER',
+            'checked_at' => $now, 'created_at' => $now,
+        ]);
+        foreach (['OMS-TEST-'.$id, 'OLDER-OMS'] as $i => $provider) {
+            $batch = '00000000-0000-4000-8000-00000000889'.$i;
+            DB::table('shipout_production_batches')->insert([
+                'id' => $batch, 'operator_user_id' => 1, 'status' => 'completed', 'dry_run' => false,
+                'total' => 1, 'finished_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+            DB::table('shipout_production_batch_items')->insert([
+                'batch_id' => $batch, 'order_id' => $id, 'order_no' => 'R12-TEST-'.$id.'-'.$i,
+                'status' => 'oms_visible', 'provider_order_id' => $provider, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
+        $record = app(ShipOutProductionOmsReadbackService::class);
+        $record->recordResult($id, $this->providerResult($id, 2));
+        $this->assertDatabaseHas('shipout_oms_readbacks', ['order_id' => $id, 'dispatch_attempt_id' => $attempt->id,
+            'provider_order_id' => 'OMS-TEST-'.$id, 'state' => 'warehouse_awaiting']);
+        $record->recordResult($id, $this->providerResult($id, 6));
+        $this->assertDatabaseHas('shipout_oms_readbacks', ['order_id' => $id, 'dispatch_attempt_id' => $attempt->id,
+            'provider_order_id' => 'OMS-TEST-'.$id, 'state' => 'cancelled']);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $id, 'provider_order_id' => 'OMS-TEST-'.$id, 'status' => 'provider_cancelled']);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $id, 'provider_order_id' => 'OLDER-OMS', 'status' => 'oms_visible']);
+        $this->assertDatabaseHas('shipout_production_batches', ['id' => '00000000-0000-4000-8000-000000008891', 'status' => 'completed']);
+        $this->assertDatabaseHas('shipout_oms_readbacks', ['order_id' => $id, 'provider_order_id' => 'OLDER-OMS', 'state' => 'cancelled']);
+    }
+
     public function test_ack_first_get_second_get_and_later_cancel_are_immutable_and_correctly_classified(): void
     {
         Http::preventStrayRequests();

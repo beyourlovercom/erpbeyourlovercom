@@ -55,7 +55,7 @@ final class ShipOutTrackingApplyService
         }
 
         $orderNo = $this->references->warehouse($order);
-        $attempt = DB::table('shipout_dispatch_attempts')
+        $attempt = ShipOutAttemptLedger::active()
             ->where('order_id', $erpOrderId)->first();
         if (! $attempt
             || ! in_array($attempt->status, ['acknowledged', 'uncertain'], true)
@@ -102,7 +102,7 @@ final class ShipOutTrackingApplyService
         }
         // ShipOut returns a naive wall clock without a timezone suffix.
         // Refuse the ERP write unless a vendor-verified IANA timezone is set.
-        $timezone = trim((string) config('shipout.sandbox_shipped_time_timezone',''));
+        $timezone = trim((string) config('shipout.sandbox_shipped_time_timezone', ''));
         if ($timezone === '' || ! in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
             throw new RuntimeException('SHIPOUT_SHIPPED_TIME_TIMEZONE_UNVERIFIED');
         }
@@ -123,7 +123,7 @@ final class ShipOutTrackingApplyService
             abort_if($locked->isOperationallyArchived(), 409, '归档订单不能写入海外仓发货状态。');
             $shipment = $locked->shipment;
             $review = $shipment?->overseaReview;
-            $attempt = DB::table('shipout_dispatch_attempts')
+            $attempt = ShipOutAttemptLedger::active()
                 ->where('order_id', $erpOrderId)->lockForUpdate()->first();
             if (! $attempt || $attempt->status === 'shipped_applied'
                 || $attempt->provider_warehouse_id !== $warehouseId
