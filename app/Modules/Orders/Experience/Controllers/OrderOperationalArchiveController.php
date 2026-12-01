@@ -95,7 +95,7 @@ final class OrderOperationalArchiveController
                 'fulfillment_parent_id' => $order->fulfillment_parent_id,
                 'owner' => $order->owner?->name,
             ])->toArray(),
-            'canRestore' => (bool) $request->user()?->can('system.permissions.manage'),
+            'canRestore' => (bool) ($request->user()?->can('orders.restore') || $request->user()?->can('system.permissions.manage')),
             'canChangeStatus' => (bool) $request->user()?->can('orders.edit'),
             'filters' => ['search' => $search, 'per_page' => (string) ($filters['per_page'] ?? '50')],
         ]);
@@ -162,7 +162,7 @@ final class OrderOperationalArchiveController
 
     public function restore(Request $request, int $order): RedirectResponse
     {
-        abort_unless($request->user()?->can('system.permissions.manage'), 403);
+        abort_unless($request->user()?->can('orders.restore') || $request->user()?->can('system.permissions.manage'), 403);
         DB::transaction(function () use ($request, $order): void {
             $locked = Order::query()->with('fulfillmentParent')->whereKey($order)->lockForUpdate()->firstOrFail();
             KolOrderAccessScope::authorize($request->user(), $locked);

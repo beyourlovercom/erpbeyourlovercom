@@ -8,6 +8,16 @@ const catalog = {
 }
 
 describe('PermissionMatrix', () => {
+  it('shows module-inherited rights without persisting redundant standalone grants', async () => {
+    const wrapper = mount(PermissionMatrix, { props: { modelValue: ['module.orders'], catalog: { 模块: { label: '模块', permissions: [{ key: 'module.orders', label: '订单完整授权', inherits: ['orders.import'] }] }, 订单: { label: '订单', permissions: [{ key: 'orders.import', label: '导入订单' }] } } } })
+    const boxes = wrapper.findAll('input[type="checkbox"]')
+    expect((boxes[1].element as HTMLInputElement).checked).toBe(true)
+    expect((boxes[1].element as HTMLInputElement).disabled).toBe(true)
+    await boxes[0].trigger('change')
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual([])
+    expect((boxes[1].element as HTMLInputElement).checked).toBe(false)
+  })
+
   it('renders Chinese group labels', () => {
     const wrapper = mount(PermissionMatrix, {
       props: { modelValue: [], catalog, disabled: false },

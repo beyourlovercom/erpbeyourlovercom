@@ -88,7 +88,10 @@ final class PermissionMatrixTest extends TestCase
 
             $this->assertTrue($user->hasPermission('products.view'), $preset->value.' must view products');
             $this->assertTrue($user->hasPermission('inventory.view'), $preset->value.' must view inventory');
-            if ($preset !== RolePreset::Administrator) {
+            if (in_array($preset, [RolePreset::Administrator, RolePreset::Operations], true)) {
+                $this->assertTrue($user->hasPermission('products.operate'));
+                $this->assertTrue($user->hasPermission('inventory.operate'));
+            } else {
                 $this->assertFalse($user->hasPermission('products.operate'), $preset->value.' must not edit products');
                 $this->assertFalse($user->hasPermission('inventory.operate'), $preset->value.' must not operate inventory');
                 $this->assertFalse($user->hasPermission('inventory.warehouses.manage'), $preset->value.' must not manage warehouses');
@@ -317,6 +320,63 @@ final class PermissionMatrixTest extends TestCase
             $this->assertNotContains('logistics.view', $preset->permissions(), $preset->value);
             $this->assertNotContains('logistics.operate', $preset->permissions(), $preset->value);
         }
+    }
+
+    public function test_module_catalog_covers_registered_rights_and_does_not_inherit_admin(): void
+    {
+        $catalog = \App\Modules\Identity\Application\ModulePermissionCatalog::class;
+        $modules = $catalog::modules();
+        $all = [...array_keys($modules), ...$catalog::independentKeys()];
+        foreach ($modules as $module) {
+            $all = [...$all, ...$module['permissions']];
+        }
+        $this->assertEqualsCanonicalizing(RolePreset::allPermissionKeys(), array_unique($all));
+        $this->assertEqualsCanonicalizing(RolePreset::allPermissionKeys(), PermissionCatalog::allKeys());
+        $this->assertNotContains('system.permissions.manage', $catalog::expand(array_keys($modules)));
+        $this->assertNotContains('kol.views.manage', $catalog::expand(['module.kol']));
+    }
+
+    public function test_module_grant_and_revoke_are_audited_and_preserve_custom_and_legacy_rights(): void
+    {
+        $admin = $this->adminUser();
+        $staff = $this->userWithPreset(RolePreset::Writer);
+        $custom = $this->userWithPreset(RolePreset::Writer);
+        $legacy = Permission::firstOrCreate(['key' => 'legacy.extra'], ['label' => 'Legacy']);
+        $staff->roles()->firstOrFail()->permissions()->attach($legacy);
+        $this->actingAs($admin)->post('/settings/users/'.$custom->id.'/permissions', ['mode' => 'custom', 'permissions' => ['guides.view']])->assertRedirect();
+        $url = '/settings/roles-permissions/writer/modules';
+        $this->actingAs($staff)->patchJson($url, ['module' => 'module.orders', 'enabled' => true])->assertForbidden();
+        $this->actingAs($admin)->patchJson($url, ['module' => 'module.settings', 'enabled' => true])->assertUnprocessable();
+        $this->patch($url, ['module' => 'module.orders', 'enabled' => true])->assertRedirect();
+        $this->assertTrue($staff->fresh()->hasPermission('orders.import'));
+        $this->assertFalse($staff->fresh()->hasPermission('system.permissions.manage'));
+        $this->assertFalse($custom->fresh()->hasPermission('orders.import'));
+        $this->assertTrue($staff->fresh()->hasPermission('legacy.extra'));
+        $this->actingAs($admin)->putJson('/settings/roles-permissions/writer', ['permissions' => ['guides.view'], 'expected_permissions' => ['guides.view']])->assertUnprocessable();
+        $this->patch($url, ['module' => 'module.orders', 'enabled' => false])->assertRedirect();
+        $this->assertFalse($staff->fresh()->hasPermission('orders.import'));
+        $this->assertTrue($staff->fresh()->hasPermission('guides.view'));
+        $this->assertTrue($staff->fresh()->hasPermission('legacy.extra'));
+        $this->assertDatabaseHas('audit_records', ['action' => 'role_template.permissions_updated']);
+    }
+
+    public function test_module_migration_is_additive_and_idempotent(): void
+    {
+        $ops = $this->userWithPreset(RolePreset::Operations);
+        $role = $ops->roles()->firstOrFail();
+        $legacy = Permission::firstOrCreate(['key' => 'legacy.extra'], ['label' => 'Legacy']);
+        $role->permissions()->sync([$legacy->id]);
+        $staff = $this->userWithPreset(RolePreset::Writer);
+        $custom = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $custom->roles()->attach($role);
+        $custom->customPermissions()->attach($legacy);
+        $migration = require database_path('migrations/2026_12_01_020000_grant_erp1_business_module_permissions.php');
+        $migration->up();
+        $migration->up();
+        $this->assertEqualsCanonicalizing(['legacy.extra', ...\App\Modules\Identity\Application\ModulePermissionCatalog::operationsGrants()], $role->permissions()->pluck('key')->all());
+        $this->assertTrue($ops->fresh()->hasPermission('orders.import'));
+        $this->assertFalse($custom->fresh()->hasPermission('orders.import'));
+        $this->assertFalse($staff->fresh()->hasPermission('orders.import'));
     }
 
     private function adminUser(): User

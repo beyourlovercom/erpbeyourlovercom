@@ -284,6 +284,17 @@ final class OrderOperationalArchiveTest extends TestCase
         $this->assertNotNull($child->fresh()->operational_archived_at);
     }
 
+    public function test_order_module_can_restore_operational_archive_but_not_purge_trash(): void
+    {
+        $actor = $this->userWith(['module.orders']);
+        $order = $this->makeOrder($actor, 'module-restore');
+        $this->actingAs($actor)->post('/orders/'.$order->id.'/archive')->assertRedirect('/orders/archive');
+        $this->post('/orders/archive/'.$order->id.'/restore')->assertRedirect();
+        $this->assertNull($order->fresh()->operational_archived_at);
+        $this->get('/orders/trash')->assertForbidden();
+        $this->delete('/orders/trash/'.$order->id)->assertForbidden();
+    }
+
     private function userWith(array $permissionKeys): User
     {
         $user = User::factory()->create(['is_active' => true]);

@@ -34,6 +34,7 @@ Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(funct
 
     Route::get('/settings/roles-permissions', [RolePermissionsController::class, 'index'])->name('settings.roles-permissions');
     Route::put('/settings/roles-permissions/{preset}', [RolePermissionsController::class, 'update'])->name('settings.roles-permissions.update');
+    Route::patch('/settings/roles-permissions/{preset}/modules', [RolePermissionsController::class, 'updateModule'])->name('settings.roles-permissions.modules.update');
 
     // Temporary GET-only compatibility redirects. Legacy mutation routes do not exist.
     Route::get('/user', fn () => redirect('/settings/users'));

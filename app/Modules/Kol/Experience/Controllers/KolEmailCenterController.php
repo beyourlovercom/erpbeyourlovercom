@@ -15,10 +15,11 @@ final class KolEmailCenterController
 {
     public function index(Request $request, WelcomeMailCenter $center, WooEmailInventory $inventory)
     {
-        $affiliateAllowed = $request->user()->can('kol.view') && $request->user()->can('kol.affiliates.manage');
+        $admin = $request->user()->can('system.permissions.manage');
+        $affiliateAllowed = $admin && $request->user()->can('kol.view') && $request->user()->can('kol.affiliates.manage');
         $woo = $inventory->read();
         if (! $affiliateAllowed) {
-            return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'affiliate' => null, 'wooWriteEnabled' => (bool) config('kol.woo_email_management.enabled', false)]);
+            return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'affiliate' => null, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false)]);
         }
         $search = trim((string) $request->input('search', ''));
         $size = (int) $request->input('per_page', 50);
@@ -42,7 +43,7 @@ final class KolEmailCenterController
             return $task;
         });
 
-        return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'wooWriteEnabled' => (bool) config('kol.woo_email_management.enabled', false), 'affiliate' => [
+        return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false), 'affiliate' => [
             'settings' => $center->settings(), 'tasks' => $tasks, 'search' => $search, 'active' => WelcomeMailCenter::active(), 'variables' => [...WelcomeTemplate::REQUIRED, 'name'],
         ]]);
     }

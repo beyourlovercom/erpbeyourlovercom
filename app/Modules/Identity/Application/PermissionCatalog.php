@@ -19,8 +19,10 @@ final class PermissionCatalog
                 'permissions' => [
                     ['key' => 'orders.view', 'label' => '查看订单'],
                     ['key' => 'orders.create', 'label' => '创建订单'],
+                    ['key' => 'orders.import', 'label' => '批量导入订单'],
                     ['key' => 'orders.edit', 'label' => '编辑订单'],
                     ['key' => 'orders.archive', 'label' => '归档订单'],
+                    ['key' => 'orders.restore', 'label' => '恢复运营归档（不含回收站）'],
                 ],
             ],
             '客户' => [
@@ -37,6 +39,7 @@ final class PermissionCatalog
                 'permissions' => [
                     ['key' => 'logistics.view', 'label' => '查看物流'],
                     ['key' => 'logistics.operate', 'label' => '操作物流'],
+                    ['key' => 'logistics.rates.import', 'label' => '导入运费报价草稿'],
                     ['key' => 'domestic.review', 'label' => '国内商务审核（通过/缺货/驳回）'],
                 ],
             ],
@@ -76,6 +79,7 @@ final class PermissionCatalog
                 'label' => '产品',
                 'permissions' => [
                     ['key' => 'products.view', 'label' => '查看产品'],
+                    ['key' => 'products.operate', 'label' => '编辑产品'],
                     ['key' => 'products.parameters.submit', 'label' => '填写获指派产品参数'],
                 ],
             ],
@@ -105,6 +109,7 @@ final class PermissionCatalog
                 'permissions' => [
                     ['key' => 'marketing.view', 'label' => '查看营销'],
                     ['key' => 'marketing.operate', 'label' => '操作营销'],
+                    ['key' => 'marketing.emails.view', 'label' => '查看邮件中心'],
                 ],
             ],
             '系统' => [
@@ -120,6 +125,13 @@ final class PermissionCatalog
                     ['key' => 'backup.restore', 'label' => '执行恢复'],
                     ['key' => 'backup.manage', 'label' => '管理备份策略'],
                 ],
+            ],
+            '模块完整授权' => [
+                'label' => '模块完整授权',
+                'permissions' => array_map(
+                    fn (string $key, array $module): array => ['key' => $key, 'label' => $module['label'].'完整授权', 'inherits' => $module['permissions']],
+                    array_keys(ModulePermissionCatalog::modules()), array_values(ModulePermissionCatalog::modules()),
+                ),
             ],
             '兼容' => [
                 'label' => '兼容',
