@@ -1129,6 +1129,24 @@ final class FulfillmentAllocationV1Test extends TestCase
             ->component('Logistics/AllocationCostReview')->where('reviews.total',1)->where('reviews.data.0.order_id',$order->id)
             ->where('reviews.data.0.order_number', $order->erp_order_id));
         $this->assertNotSame($order->external_order_number, $order->erp_order_id);
+        // Registry uses the actual order key, not the allocation record key.
+        config(['order_field_registry.pilot'=>true]);
+        $admin->roles()->first()->permissions()->firstOrCreate(['key'=>'orders.view'], ['label'=>'订单查看']);
+        $admin->unsetRelation('roles');
+        $this->actingAs($admin->fresh());
+        $this->get('/logistics/allocation-cost-review?'.http_build_query(['order_fields'=>'of__orders__erp_order_id,of__order_addresses__country,of__order_items__quantity']))->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->component('Logistics/AllocationCostReview')
+                ->where('reviews.data.0.order_number',$order->erp_order_id)
+                ->where('reviews.data.0.original_number',$order->external_order_number)
+                ->where('reviews.data.0.country','US')
+                ->where('reviews.data.0.quantity','1 / 1')
+                ->has('reviews.data.0.sku')
+                ->has('reviews.data.0.material_full_name')
+                ->has('orderFields.catalog')
+                ->where('orderFields.values.'.$order->id.'.of__orders__erp_order_id',$order->erp_order_id)
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__country','US'));
+        $this->actingAs($operator)->get('/logistics/allocation-cost-review?order_fields=of__orders__erp_order_id')->assertForbidden();
+        $this->actingAs($admin->fresh());
         foreach ([$order->erp_order_id, $order->external_order_number] as $term) {
             $this->get('/logistics/allocation-cost-review?'.http_build_query(['search' => $term]))
                 ->assertOk()->assertInertia(fn (Assert $page) => $page->component('Logistics/AllocationCostReview')

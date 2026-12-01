@@ -4,6 +4,11 @@ namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
+use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\DomesticReviewAmountResolver;
+use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
+use App\Modules\Products\Application\ProductOrderItemMetadata;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -24,9 +29,21 @@ final class AllocationCostReviewController
             $base->whereHas('order',fn($q)=>$q->where(fn($q)=>$q->where('erp_order_id','like',$term)
                 ->orWhere('external_order_number','like',$term)));
         }
-        $pending = $base->with(['order:id,erp_order_id,external_order_number,fulfillment_parent_id','submitter:id,name'])
+        $pending = $base->with(['order','submitter:id,name'])
             ->oldest('submitted_at')->orderBy('id')->paginate($perPage)->withQueryString();
+        $orders = $pending->getCollection()->pluck('order')->filter()->values();
+        $canViewOrders = $request->user()->can('orders.view');
+        $metadata = app(ProductOrderItemMetadata::class);
+        $contacts = app(OrderContactProjection::class);
+        $fallback = [];
+        if ($canViewOrders) {
+            // Only the current administrator-scoped page, never arbitrary client IDs.
+            (new \Illuminate\Database\Eloquent\Collection($orders->all()))->loadMissing(['address','items.product','financials','shipment.warehouse','fulfillmentParent.financials']);
+            $contacts->prime($orders);
+            $fallback = $metadata->fallbackProductsForOrders($orders);
+        }
         return Inertia::render('Logistics/AllocationCostReview', [
+            'orderFields' => fn () => app(OrderFieldRegistry::class)->forPage($request, $orders, 'grid.logistics.allocation-cost-review.v1'),
             'configuration' => $settings->current(),
             'search'=>$search,'pendingTotal'=>$pendingTotal,
             'returnedChildren' => FulfillmentAllocation::query()->where('status',AllocationCostReviewSettings::CHILD_RETURNED)->count(),
@@ -34,6 +51,7 @@ final class AllocationCostReviewController
             'reviews' => $pending->through(fn (FulfillmentAllocation $row): array => [
                 'id' => $row->id, 'order_id' => $row->order_id,
                 'order_number' => $row->order?->erp_order_id,
+                ...($canViewOrders && $row->order ? $this->orderListFields($row->order, $metadata, $fallback, $contacts) : []),
                 'decision_source'=>$row->decision_source,
                 'parent_order_id'=>$row->order?->fulfillment_parent_id,
                 'submitter' => $row->submitter?->name ?? ($row->decision_source==='automatic'?'系统自动分仓':null),
@@ -42,6 +60,26 @@ final class AllocationCostReviewController
                 'cost' => $row->plan_snapshot['cost_confirmation'] ?? null,
             ]),
         ]);
+    }
+
+    /** Existing order list semantics; read-only and separate from immutable review evidence. */
+    private function orderListFields(\App\Modules\Orders\Infrastructure\Models\Order $order, ProductOrderItemMetadata $metadata, array $fallback, OrderContactProjection $contacts): array
+    {
+        $amount = app(DomesticReviewAmountResolver::class)->resolve($order);
+        return [
+            'original_number' => $order->external_order_number,
+            'order_date' => $order->order_date?->toDateString(),
+            'order_kind' => $order->order_kind?->value,
+            'source_type' => $order->source_type?->value,
+            'sku' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->implode(' / '),
+            'material_full_name' => $order->items->map(fn ($item) => WarehouseSkuPresentation::compactMaterialName($metadata->productForItem($item, $fallback)?->material_full_name))->filter()->implode('；'),
+            'quantity' => $order->items->pluck('quantity')->implode(' / '),
+            'amount' => $amount['amount'],
+            'amount_currency' => $amount['currency'],
+            'country' => $order->address?->country,
+            'recipient' => $order->address?->recipient_name,
+            'contact' => $contacts->for($order)['contact_user_name'] ?? null,
+        ];
     }
 
     public function context(Request $request, \App\Modules\Orders\Infrastructure\Models\Order $order, AllocationCostReviewSettings $settings, LogisticsController $logistics): JsonResponse
