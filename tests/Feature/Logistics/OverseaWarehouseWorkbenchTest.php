@@ -2842,8 +2842,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             'order_id' => $germany->id, 'shipment_status' => 'shipped', 'tracking_number' => 'CF123456789DE',
         ]);
         $this->assertDatabaseHas('shipments', ['order_id' => $moreplus->id, 'shipment_status' => 'shipped']);
-        $this->assertDatabaseHas('audit_records', ['entity_id' => $germany->id, 'action' => 'shipment.marked_shipped']);
-        $this->assertDatabaseHas('audit_records', ['entity_id' => $moreplus->id, 'action' => 'shipment.marked_shipped']);
+        $shipment = $germany->shipment()->firstOrFail();
+        $this->assertDatabaseHas('audit_records', ['entity_type' => get_class($shipment), 'entity_id' => $shipment->getKey(), 'action' => 'shipment.marked_shipped']);
+        $shipment = $moreplus->shipment()->firstOrFail();
+        $this->assertDatabaseHas('audit_records', ['entity_type' => get_class($shipment), 'entity_id' => $shipment->getKey(), 'action' => 'shipment.marked_shipped']);
         $this->actingAs($operator)->postJson($url.'/apply', [
             'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
         ])->assertStatus(409);
