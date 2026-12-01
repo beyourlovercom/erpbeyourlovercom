@@ -17,6 +17,7 @@ use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
 use App\Modules\Logistics\Application\Xlwms\SingleOrderPreview;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
+use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
@@ -843,6 +844,38 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             } catch (HttpException $e) {
                 self::assertSame(409, $e->getStatusCode());
             }
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_cross_branch_cost_hold_and_takeover_are_independent_for_all_warehouses(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $w = $this->warehouses();
+        Http::fake();
+        foreach (['DE', 'US-NY', 'US-SM', 'US-LA', 'CA'] as $i => $code) {
+            $o = $this->orderAt($w[$code], 'JOINT-'.$code);
+            $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+            $carrier = Carrier::query()->firstOrCreate(['name' => 'JointCarrier'], ['name_en' => 'JointCarrier', 'is_active' => true]);
+            $carrier->services()->firstOrCreate(['service_value' => 'JointService'], ['service_key' => 'joint-service', 'is_active' => true, 'sort_order' => 1]);
+            $o->shipment()->update(['carrier' => 'JointCarrier', 'service' => 'JointService']);
+            $o->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $actor->id, 'marked_at' => now()]);
+            $hold = FulfillmentAllocation::query()->create(['order_id' => $o->id, 'status' => 'cost_review_pending', 'decision_source' => 'manual', 'plan_snapshot' => []]);
+            $url = '/logistics/oversea/orders/'.$o->id.'/manual-takeover-ship';
+            $body = ['tracking_number' => 'JOINT-TRACK-'.$i, 'outbound_reference' => 'JOINT-OUT-'.$i, 'confirmed' => true, 'expected_workflow_revision' => $o->fresh()->workflow_revision];
+            $this->postJson($url, $body)->assertConflict();
+            $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
+            $hold->update(['status' => 'submitted']);
+            try {
+                DB::transaction(fn () => AllocationDispatchFence::lock($o->id, AllocationDispatchFence::revision($o->fresh())));
+                self::fail('takeover must still block automatic claim after cost approval');
+            } catch (HttpException $e) {
+                self::assertSame(409, $e->getStatusCode());
+                self::assertStringContainsString('人工接管', $e->getMessage());
+            }
+            $this->postJson($url, $body)->assertOk()->assertJsonPath('order_id', $o->id);
+            $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'shipment_status' => 'shipped', 'tracking_number' => $body['tracking_number']]);
+            $this->postJson($url, $body)->assertConflict();
         }
         Http::assertNothingSent();
     }

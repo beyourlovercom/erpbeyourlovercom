@@ -15,6 +15,9 @@ final class DomesticDispatchEligibility
     public function blockers(Order $order): array
     {
         $order->loadMissing(['shipment.warehouse', 'operationalMarkers', 'procurementOrder']);
+        if (\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($order)) {
+            return ['分仓费用待管理员审核，暂不可导出发货'];
+        }
         $shipment = $order->shipment;
         if ($order->originalFulfillmentChildren()->exists()) {
             return ['拆单母订单禁止直接导出发货'];

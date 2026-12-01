@@ -51,6 +51,67 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertStringStartsWith('partial:', $allocation->selected_plan_key);
     }
 
+    public function test_cost_review_child_change_is_held_reject_preserves_sibling_and_approval_applies_once(): void
+    {
+        $user=$this->userWith(['orders.view','orders.edit','logistics.operate']);
+        [$parent,$a,$b,$target]=$this->splitScenario();
+        $admin=User::factory()->create(['is_active'=>true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
+        config(['allocation_cost_review.integration_ready'=>true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
+        $old=$b->shipment()->value('warehouse_id');
+        $aBefore=\App\Modules\Inventory\Infrastructure\UsNyStockClock::utc(fn()=> $a->shipment()->firstOrFail()->getAttributes());
+        $url='/logistics/orders/'.$b->id.'/reallocate-pending-fulfillment';
+        $payload=['warehouse_id'=>$target->id,'stock_exception_acknowledged'=>true,'note'=>'调整 B 仓库'];
+        $this->actingAs($user)->postJson($url,$payload)->assertOk()->assertJsonPath('status','cost_review_pending');
+        $this->assertSame($old,$b->shipment()->value('warehouse_id'));
+        $row=$b->fresh()->fulfillmentAllocation;
+        $this->assertContains('partial_reallocation',$row->plan_snapshot['cost_review']['reasons']);
+        $this->assertTrue(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($b));
+        $this->assertFalse(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($a));
+        $this->assertContains('分仓费用待管理员审核，暂不可导出发货',app(\App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility::class)->blockers($b));
+        $files=app(\App\Modules\Logistics\Application\OverseaFiles\OverseaOutboundFileService::class);
+        foreach(['us-ny','us-moreplus','us-3sm','de-tianyun','ca'] as $warehouse) {
+            try {
+                $files->export($warehouse,[$b->shipment()->firstOrFail()]);
+                $this->fail('Held child exported: '.$warehouse);
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                $this->assertSame(409,$e->getStatusCode());
+                $this->assertStringContainsString('费用审核未放行',$e->getMessage());
+            }
+        }
+        try {
+            DB::transaction(fn()=> \App\Modules\Logistics\Application\AllocationDispatchFence::lock($b->id,\App\Modules\Logistics\Application\AllocationDispatchFence::revision($b)));
+            $this->fail('Held child claimed for dispatch.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(409,$e->getStatusCode());
+            $this->assertStringContainsString('费用审核未放行',$e->getMessage());
+        }
+
+        $decide='/logistics/allocation-cost-review/'.$b->id.'/decide';
+        $fingerprint=$row->plan_snapshot['cost_review']['fingerprint'];
+        $this->postJson($decide,['decision'=>'approve','note'=>'无权','fingerprint'=>$fingerprint])->assertForbidden();
+        $this->actingAs($admin)->getJson('/logistics/allocation-cost-review/'.$b->id.'/alternatives?fingerprint='.$fingerprint)->assertOk();
+        $this->getJson('/logistics/allocation-cost-review/'.$b->id.'/context?fingerprint='.$fingerprint)->assertOk()
+            ->assertJsonPath('order.id',$b->id)->assertJsonPath('order.items.0.review_selection.source_code',$target->code)
+            ->assertJsonPath('order.can_edit_items',false);
+        $this->assertSame($old,$b->shipment()->value('warehouse_id'));
+
+        $this->postJson($decide,['decision'=>'reject','note'=>'需进一步降低费用','fingerprint'=>$fingerprint])->assertOk()->assertJsonPath('status','cost_review_child_returned');
+        $this->assertTrue(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($b));
+        $this->assertSame($old,$b->shipment()->value('warehouse_id'));
+        $this->actingAs($user)->postJson($url,$payload)->assertOk()->assertJsonPath('status','cost_review_pending');
+        $newFingerprint=$b->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+        $this->assertNotSame($fingerprint,$newFingerprint);
+        $this->actingAs($admin)->postJson($decide,['decision'=>'approve','note'=>'确认新的实际仓','fingerprint'=>$fingerprint])->assertStatus(409);
+        $this->postJson($decide,['decision'=>'approve','note'=>'确认新的实际仓','fingerprint'=>$newFingerprint])->assertOk()->assertJsonPath('status','submitted');
+        $this->assertFalse(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($b));
+        $this->assertSame($target->id,$b->shipment()->value('warehouse_id'));
+        $this->assertSame($aBefore,\App\Modules\Inventory\Infrastructure\UsNyStockClock::utc(fn()=> $a->shipment()->firstOrFail()->getAttributes()));
+        $this->assertSame('US-NY',$parent->fresh()->fulfillmentAllocation->plan_snapshot['segments'][1]['source_code']);
+        $this->postJson($decide,['decision'=>'approve','note'=>'重复','fingerprint'=>$newFingerprint])->assertStatus(409);
+    }
+
     public function test_reallocation_to_factory_clears_overseas_carrier_and_service(): void
     {
         $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);

@@ -23,6 +23,7 @@ final class OverseaOutboundFileService
     {
         $order = $shipment->order;
         abort_unless($order, 422, '找不到订单。');
+        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($order);
         abort_if($order->originalFulfillmentChildren()->exists(), 409, '拆单母订单禁止直接导出。');
         abort_if($order->fulfillment_parent_id !== null
             && ($order->order_status?->value !== 'pending_shipment'
@@ -49,6 +50,8 @@ final class OverseaOutboundFileService
      * provider reference; do not duplicate the original commercial order. */
     public function exportReshipDraft(Shipment $shipment, string $thirdOrderNo): array
     {
+        abort_unless($shipment->order, 422, '找不到订单。');
+        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($shipment->order);
         return [
             'filename' => sprintf('007-us-3sm-reship-%s.xlsx', substr($thirdOrderNo,-12)),
             'bytes' => $this->wms->exportReshipDraft($shipment,$thirdOrderNo),
@@ -60,6 +63,8 @@ final class OverseaOutboundFileService
     {
         $shipments = collect($shipments);
         foreach ($shipments as $shipment) {
+            abort_unless($shipment->order, 422, '找不到订单。');
+            \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($shipment->order);
             abort_if($shipment->order?->originalFulfillmentChildren()->exists()
                 || $shipment->order?->order_status?->value !== 'pending_shipment'
                 || $shipment->shipment_status !== 'pending' || $shipment->shipped_at !== null,

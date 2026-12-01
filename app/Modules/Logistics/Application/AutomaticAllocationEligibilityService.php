@@ -29,6 +29,9 @@ final class AutomaticAllocationEligibilityService
         ?array $paymentDecision = null,
         ?bool $entryAllowedForPreview = null,
     ): array {
+        if ($order->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING) {
+            return $this->blocked('COST_REVIEW_PENDING', 'administrator_cost_review_required', '等待管理员分仓费用审核。');
+        }
         if ($order->allocation_frozen) {
             return $this->blocked('BLOCKED_OTHER', 'allocation_frozen', '人工冻结分仓，暂不自动分配。');
         }

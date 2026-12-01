@@ -16,7 +16,7 @@ import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, onMounted, reactive, ref, watch } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
@@ -34,7 +34,8 @@ import { allocationGuidance } from '../../lib/allocationGuidance'
 
 type Availability = { warehouse_id:number; warehouse_slug:string; warehouse_name:string; inventory_state:string; can_auto_allocate:boolean; quantity_on_hand:number|null; quantity_reserved:number|null; quantity_available:number|null }
 type GiftOption = { mapping_id:number; warehouse_id:number; warehouse_code:string; warehouse_name:string; fulfillment_product_id:number; fulfillment_sku:string; fulfillment_name:string; quantity_available:number|null; erp_quantity_available?:number|null; stock_gate_reason?:string|null; can_fulfill:boolean; priority:number }
-type Item = { id:number; product_id:number|null; product_url:string|null; sku:string|null; source_sku:string|null; resolved_fulfillment_sku:string|null; product_summary:string|null; product_name?:string|null; material_full_name?:string|null; source_product_id?:number|null; source_availability?:Availability[]; previous_replacement_product_id?:number|null; unit_price?:string; quantity:number; availability:Availability[]; is_gift:boolean; gift_options_by_warehouse:Record<string,GiftOption[]> }
+type ReviewSelection = {source_code:string|null;warehouse_name:string|null;carrier:string|null;service:string|null;product_id:number|null;sku:string|null;product_summary:string|null;quantity:number;gift_mapping_id:number|null;availability:Availability[]}
+type Item = { review_selection?:ReviewSelection|null; id:number; product_id:number|null; product_url:string|null; sku:string|null; source_sku:string|null; resolved_fulfillment_sku:string|null; product_summary:string|null; product_name?:string|null; material_full_name?:string|null; source_product_id?:number|null; source_availability?:Availability[]; previous_replacement_product_id?:number|null; unit_price?:string; quantity:number; availability:Availability[]; is_gift:boolean; gift_options_by_warehouse:Record<string,GiftOption[]> }
 type PlanItem = { product_id:number|null; quantity:number; sku?:string|null; source_sku?:string|null; resolved_fulfillment_sku?:string|null; product_summary?:string|null }
 type Segment = { source_type:'factory'|'warehouse'; source_code:string; warehouse_id:number|null; warehouse_name:string; carrier?:string|null; service?:string|null; carrier_selection_source?:string|null; items:PlanItem[] }
 type PlanCost = { status:string; amount:number|null; currency:string|null; reason_code?:string|null; reason?:string|null }
@@ -53,7 +54,9 @@ type TabKey = 'pending'|'frozen'|'rejected'|'recommendation'|'inventory'|'manual
 type AllocationView = 'pending'|'frozen'|'rejected'|'processed'|'all'
 const viewForTab = (tab:TabKey):AllocationView => ['frozen','rejected','processed','all'].includes(tab) ? tab as AllocationView : 'pending'
 
-const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; frozenTotal?:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
+const props = defineProps<{reviewMode?:boolean; reviewBusy?:boolean; reviewRateUrl?:string; costReviewAdmin?:boolean; costReviewEnabled?:boolean; costReviewPending?:number; orderFields?:OrderFieldRegistryProjection|null; orders:Paginated<Order>; warehouses:Warehouse[]; carrierOptions:CarrierOption[]; pendingTotal:number; frozenTotal?:number; allTotal?:number; processedTotal?:number; allocationView?:AllocationView; gridContact?:string; rejectionCount:number; rejectionNoticeVersion:string; rejectionFilter:boolean; canOperate:boolean; canArchive?:boolean; canViewHistoricalImportTool?:boolean; globalGridPilotAvailable?:boolean; globalGridPilotEnabled?:boolean; gridSearch?:string; canEditWorkflowStatus?:boolean; workflowStatusOptions?:{code:string;en:string;zh:string;color:string;mutable:boolean}[]; warehouseRouteOptions?:{code:string;name:string}[]; canEditWarehouseRoute?:boolean }>()
+const emit=defineEmits<{(e:'review-close'):void}>()
+const ReviewModalHost=defineComponent({inheritAttrs:false,setup(_props,{slots}){return ()=>slots.default?.()}})
 const serverView = computed<AllocationView>(() => props.allocationView ?? (props.rejectionFilter ? 'rejected' : 'pending'))
 const activeTab = ref<TabKey>(serverView.value)
 watch(serverView, view => {
@@ -77,8 +80,8 @@ function loadRejectionNotice() {
   try { rejectionNoticeDismissed.value = sessionStorage.getItem(rejectionNoticeKey.value) === 'dismissed' }
   catch { rejectionNoticeDismissed.value = false }
 }
-onMounted(loadRejectionNotice)
-watch(rejectionNoticeKey, loadRejectionNotice)
+onMounted(()=>{if(props.reviewMode){const order=props.orders.data[0];if(order)openPlan(order)}else loadRejectionNotice()})
+watch(rejectionNoticeKey,()=>{if(!props.reviewMode)loadRejectionNotice()})
 function dismissRejectionNotice() {
   rejectionNoticeDismissed.value = true
   try { sessionStorage.setItem(rejectionNoticeKey.value, 'dismissed') } catch { /* no storage permission */ }
@@ -105,7 +108,7 @@ const itemSaving=ref(false)
 const itemError=ref('')
 const draftNotes=reactive<Record<number,string>>({})
 function canEditItems(order:Order){
-  return props.canOperate && order.can_edit_items===true && !!order.items_revision && !processed(order)
+  return !props.reviewMode && props.canOperate && order.can_edit_items===true && !!order.items_revision && !processed(order)
 }
 function addEditItem(){
   itemEdit.value?.rows.push({id:null,product_id:null,sku:'',product_summary:'',quantity:1,unit_price:'0.00'})
@@ -182,6 +185,7 @@ function chosenReplacement(order:Order,item:Item) {
   return replacementProducts.value.find(p=>p.id===id)
 }
 function effectiveItem(order:Order,item:Item):Item {
+  if(props.reviewMode){const chosen=item.review_selection;return chosen?{...item,product_id:chosen.product_id,sku:chosen.sku,quantity:chosen.quantity,product_summary:chosen.product_summary,availability:chosen.availability??[]}:item}
   const p=chosenReplacement(order,item)
   if(p)return {...item,product_id:p.id,sku:p.sku,product_summary:p.name,availability:replacementAvailability[p.id]??[]}
   if(replacementSelections[order.id]?.[item.id])return {...item,availability:[]}
@@ -375,7 +379,7 @@ const selectedStockWarnings = computed(() => {
 // An overseas rejection revokes the *effective* completion state even when
 // historical fulfillment_allocations.status still says submitted. Keep a
 // successful local reallocation processed until the refreshed server page lands.
-const processed = (order:Order) => Boolean(order.read_only_parent || (order.assigned_history && !order.allocation_rejection) || localSubmitted[order.id]
+const processed = (order:Order) => !props.reviewMode && Boolean(order.read_only_parent || (order.assigned_history && !order.allocation_rejection) || localSubmitted[order.id]
   || (order.fulfillment_allocation?.status === 'submitted' && !order.allocation_rejection))
 const hasGift = (order:Order) => order.items.some(item => item.is_gift)
 const guidanceById = computed(() => new Map(props.orders.data.map(order =>
@@ -500,7 +504,7 @@ async function confirmGridBatch(){
         plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
     })
     const result=await response.json().catch(()=>({})) as {
-      message?:string; results?:Array<{order_id:number;ok:boolean;message:string}>}
+      message?:string; results?:Array<{order_id:number;ok:boolean;message:string;status?:string}>}
     if(!response.ok){
       if(response.status===419)throw new Error('登录令牌过期，请刷新页面并确认订单后重试。')
       throw new Error(result.message??'提交未确认，请刷新检查订单状态。')
@@ -508,8 +512,9 @@ async function confirmGridBatch(){
     const rows=result.results??[]
     const success=rows.filter(row=>row.ok)
     const failed=rows.filter(row=>!row.ok)
+    const awaitingReview=success.filter(row=>row.status==='cost_review_pending').length
     if (!archive) {
-      for(const row of success){
+      for(const row of success.filter(row=>row.status!=='cost_review_pending')){
         localSubmitted[row.order_id]={source:action==='recommend'?'system_recommendation':'manual',
           submittedAt:new Date().toISOString()}
       }
@@ -517,13 +522,13 @@ async function confirmGridBatch(){
     selectedBulkOrderIds.value=failed.map(row=>row.order_id)
     publishGlobalFeedback({
       state:failed.length?'BLOCKED':'SUCCESS',
-      title:(archive?'批量归档':'批量分仓')+'：成功 '+success.length+' 条，失败 '+failed.length+' 条',
+      title:(archive?'批量归档':'批量分仓')+'：成功 '+success.length+' 条，失败 '+failed.length+' 条'+(awaitingReview?'，待费用审核 '+awaitingReview+' 条':''),
       message:failed.length?failed.slice(0,8).map(row=>{
         const order=props.orders.data.find(order=>order.id===row.order_id)
         return (order?.erp_order_id??row.order_id)+'：'+row.message
       }).join('；'):(archive?'已归档至运营归档清单。':'所有成功订单均已逐单经过原有分仓门禁。'),
     })
-    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount']})
+    router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount','costReviewPending']})
   } catch(error){
     publishGlobalFeedback({state:'ERROR',title:archive?'批量归档未确认':'批量分仓未确认',
       message:(error instanceof Error?error.message:'请求失败')+
@@ -579,6 +584,16 @@ function openPlan(order:Order){
   closeReplacement()
   replacementSelections[order.id] ||= {}
   selectedOrderId.value=order.id; decisionNote.value=draftNotes[order.id]??order.fulfillment_allocation?.decision_note??''; submitError.value=''; ensureManual(order)
+  if(props.reviewMode){
+    for(const item of order.items){
+      const choice=item.review_selection
+      const source=choice?.source_code??''
+      manualAssignments[order.id][item.id]=source
+      manualGiftMappings[order.id][item.id]=choice?.gift_mapping_id?String(choice.gift_mapping_id):''
+      if(source)manualCarriers[order.id][source]=choice?.carrier??''
+    }
+    return
+  }
   if(processed(order))return
   for(const item of order.items){
     if(item.previous_replacement_product_id && !(item.id in replacementSelections[order.id])){
@@ -589,7 +604,7 @@ function openPlan(order:Order){
     }
   }
 }
-function closePlan(){ if(itemSaving.value)return; cancelItemEdit(); closeReplacement(); selectedOrderId.value=null; submitError.value=''; stockConfirmOpen.value=false; reallocationConfirmOpen.value=false }
+function closePlan(){ if(props.reviewMode){if(!props.reviewBusy)emit('review-close');return} if(itemSaving.value)return; cancelItemEdit(); closeReplacement(); selectedOrderId.value=null; submitError.value=''; stockConfirmOpen.value=false; reallocationConfirmOpen.value=false }
 const adjacentOrders = computed(() => filteredOrders.value)
 const adjacentIndex = computed(() => adjacentOrders.value.findIndex(order => order.id===selectedOrderId.value))
 function adjacentOrder(direction:-1|1){
@@ -676,12 +691,12 @@ function positiveStockRows(order:Order,item:Item){
   const actual=effectiveItem(order,item)
   const displayOrder=['US-LA','US-NY','US-SM','CA','DE','FACTORY','US-AMZ','TINGON','OUTSOURCE']
   return [...warehouseOptionsFor(order)].sort((a,b)=>displayOrder.indexOf(canonicalWarehouseCode(a.code))-displayOrder.indexOf(canonicalWarehouseCode(b.code))).flatMap(w=>{
-    const gift=item.is_gift ? availableGiftOptions(item,w.code).find(o=>Number(o.quantity_available)>0) : undefined
-    const quantity=item.is_gift ? gift?.quantity_available : availabilityFor(actual,w)?.quantity_available
+    const gift=item.is_gift && !props.reviewMode ? availableGiftOptions(item,w.code).find(o=>Number(o.quantity_available)>0) : undefined
+    const quantity=item.is_gift && !props.reviewMode ? gift?.quantity_available : availabilityFor(actual,w)?.quantity_available
     if(quantity==null || quantity<=0)return []
     return [{code:w.code,name:compactStockNames[canonicalWarehouseCode(w.code)]??w.name,quantity,
-      status:item.is_gift?'stock-ok':availabilityClass(actual,w),
-      detail:item.is_gift?'礼品 '+gift?.fulfillment_sku+'：有货 '+quantity:availabilityLabel(actual,w)}]
+      status:item.is_gift&&!props.reviewMode?'stock-ok':availabilityClass(actual,w),
+      detail:item.is_gift&&!props.reviewMode?'礼品 '+gift?.fulfillment_sku+'：有货 '+quantity:availabilityLabel(actual,w)}]
   })
 }
 function carrierForItem(order:Order,item:Item){ const source=manualAssignments[order.id]?.[item.id]??''; return ['FACTORY','OUTSOURCE'].includes(source) ? '' : (source ? (manualCarriers[order.id]?.[source] ?? defaultCarrier(order,source)) : '') }
@@ -694,7 +709,7 @@ function onWarehouseChanged(order:Order,item:Item){
   if(selected && !giftOptions(item,source).some(o=>String(o.mapping_id)===selected)) manualGiftMappings[order.id][item.id]=''
 }
 function onCarrierChanged(order:Order,item:Item,event:Event){ const source=manualAssignments[order.id]?.[item.id]??''; if(!source)return; manualCarriers[order.id][source]=(event.target as HTMLSelectElement).value }
-function resolvedSkuLabel(order:Order,item:Item){ const replacement=chosenReplacement(order,item); if(replacement)return replacement.sku; if(item.previous_replacement_product_id&&!item.is_gift)return item.source_sku??item.sku??'无 SKU'; return item.is_gift ? (chosenGift(item,order)?.fulfillment_sku ?? 'gift · 待解析') : (item.resolved_fulfillment_sku ?? item.sku ?? item.product_summary ?? '无 SKU') }
+function resolvedSkuLabel(order:Order,item:Item){ if(props.reviewMode)return item.review_selection?.sku??'未核实'; const replacement=chosenReplacement(order,item); if(replacement)return replacement.sku; if(item.previous_replacement_product_id&&!item.is_gift)return item.source_sku??item.sku??'无 SKU'; return item.is_gift ? (chosenGift(item,order)?.fulfillment_sku ?? 'gift · 待解析') : (item.resolved_fulfillment_sku ?? item.sku ?? item.product_summary ?? '无 SKU') }
 function selectedSources(order:Order){ const result:string[]=[]; for(const item of order.items){ const source=manualAssignments[order.id]?.[item.id]??''; if(source && !result.includes(source)) result.push(source) } return result }
 function fulfillmentGroups(order:Order){
   const sources=selectedSources(order)
@@ -749,7 +764,7 @@ async function readBackAllocation(orderId:number):Promise<SubmissionStatus|null>
   }catch{ return null }
 }
 function matchingManualAllocation(status:SubmissionStatus,assignments:AllocationAssignment[]){
-  if(status.status!=='submitted'||status.decision_source!=='manual')return false
+  if(!['submitted','cost_review_pending'].includes(status.status)||status.decision_source!=='manual')return false
   const actual=status.assignments??[]
   return actual.length===assignments.length && assignments.every(expected=>{
     const row=actual.find(a=>a.order_item_id===expected.order_item_id)
@@ -757,6 +772,11 @@ function matchingManualAllocation(status:SubmissionStatus,assignments:Allocation
       && Number(row.gift_mapping_id||0)===Number(expected.gift_mapping_id||0)
       && Number(row.replacement_product_id||0)===Number(expected.replacement_product_id||0)
   })
+}
+function queuedForCostReview(){
+  closePlan()
+  publishGlobalFeedback({state:'SUCCESS',title:'已提交分仓方案',message:'等待管理员费用审核，尚未实际分仓。'})
+  router.reload({only:['orders','pendingTotal','frozenTotal','allTotal','processedTotal','rejectionCount','costReviewPending']})
 }
 function submittedResult(order:Order,source:'manual'|'system_recommendation',submittedAt?:string|null){
   const currentIndex=filteredOrders.value.findIndex(row=>row.id===order.id)
@@ -804,7 +824,7 @@ const selectedCostError=ref('')
 const selectedCostRefresh=ref(0)
 const selectedCostInput=computed(()=>{
   const order=selectedOrder.value
-  if(!workspaceActivity.active.value||!order||processed(order)||!props.canOperate||itemEdit.value||itemSaving.value||replacementLoading.value||splitConstraintError(order))return null
+  if(props.reviewMode||!workspaceActivity.active.value||!order||processed(order)||!props.canOperate||itemEdit.value||itemSaving.value||replacementLoading.value||splitConstraintError(order))return null
   const payload=matchesRecommendation(order)?{mode:'recommended',plan_key:order.allocation_decision.recommended_plan_key}:{mode:'manual',assignments:manualCostAssignments(order)}
   return {id:order.id,revision:order.workflow_revision,itemsRevision:order.items_revision,payload,items:order.items.map(i=>[i.id,i.product_id,i.quantity])}
 })
@@ -853,11 +873,13 @@ async function submitRecommended(){
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({plan_key:decision.recommended_plan_key,decision_note:decisionNote.value,expected_workflow_revision:order.workflow_revision,cost_confirmation:selectedCostToken(),...(order.allocation_frozen ? {confirm_frozen_allocation:true} : {})}),
     })
-    const body=await response.json().catch(()=>({})) as {message?:string;submitted_at?:string;errors?:Record<string,string[]>}
+    const body=await response.json().catch(()=>({})) as {status?:string;message?:string;submitted_at?:string;errors?:Record<string,string[]>}
     if(!response.ok)throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
+    if(body.status==='cost_review_pending'){queuedForCostReview();return}
     submittedResult(order,'system_recommendation',body.submitted_at)
   }catch(error){
     const status=await readBackAllocation(order.id)
+    if(status?.status==='cost_review_pending' && status.selected_plan_key===decision.recommended_plan_key){queuedForCostReview();return}
     if(status?.status==='submitted' && status.decision_source==='system_recommendation'
       && status.selected_plan_key===decision.recommended_plan_key){
       submittedResult(order,'system_recommendation',status.submitted_at)
@@ -905,7 +927,7 @@ async function submitManual(stockExceptionAcknowledged = false) {
         cost_confirmation:selectedCostToken(),
       }),
     })
-    const body = await response.json().catch(() => ({})) as { message?: string; submitted_at?: string; errors?: Record<string,string[]> }
+    const body = await response.json().catch(() => ({})) as { status?:string; message?: string; submitted_at?: string; errors?: Record<string,string[]> }
     if (!response.ok) {
       if (body.errors?.stock_exception_acknowledged) {
         stockServerWarning.value = body.errors.stock_exception_acknowledged[0] ?? ''
@@ -913,12 +935,14 @@ async function submitManual(stockExceptionAcknowledged = false) {
       }
       throw new Error(submissionMessage(body,response.status,response.headers.get('X-Request-ID')))
     }
+    if(body.status==='cost_review_pending'){queuedForCostReview();return}
     submittedResult(order, 'manual', body.submitted_at)
   } catch (error) {
     const detail=error instanceof Error ? error.message : '提交失败，请重试'
     if(!submittedRequest){submitError.value=detail;return}
     // A 500 or broken connection can arrive AFTER a successful commit. Never resend blindly.
     const status=await readBackAllocation(order.id)
+    if(status?.status==='cost_review_pending' && matchingManualAllocation(status,assignments)){queuedForCostReview();return}
     if(status && matchingManualAllocation(status,assignments)){
       submittedResult(order,'manual',status.submitted_at)
     }else{
@@ -973,18 +997,20 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
 </script>
 
 <template>
-  <Head v-if="!inPilotHost" title="待分仓 · BYL ERP" />
-  <PageLayout title="待分仓" :breadcrumbs="['BYL ERP','物流','待分仓']">
-    <section class="allocation-page">
+  <Head v-if="!reviewMode&&!inPilotHost" title="待分仓 · BYL ERP" />
+  <component :is="reviewMode?ReviewModalHost:PageLayout" title="待分仓" :breadcrumbs="['BYL ERP','物流','待分仓']">
+    <section v-if="!reviewMode" class="allocation-page">
       <header class="page-heading">
         <div class="title-row"><h1>待分仓</h1><span class="version">V1.2.1</span></div>
         <div class="header-actions">
+          <Link v-if="costReviewAdmin" class="secondary" href="/logistics/allocation-cost-review">审核设置</Link>
           <Link v-if="canViewHistoricalImportTool" class="secondary" href="/logistics/historical-import" data-testid="approved-historical-logistics-entry">历史物流控制台</Link>
           <button v-if="globalGridPilotAvailable" type="button" class="secondary" data-testid="allocation-global-grid-toggle" @click="gridNavigation.toggle()">{{ globalGridPilotEnabled?'返回原版表格':'切换新版表格' }}</button>
         </div>
       </header>
       <nav class="tabs">
         <button :class="{active:activeTab==='pending'}" @click="changeTab('pending')">待分仓 <span>{{ counts.pending }}</span></button>
+        <Link v-if="costReviewAdmin && costReviewEnabled" class="secondary" href="/logistics/allocation-cost-review">分仓审核 ({{ costReviewPending??0 }})</Link>
         <button data-testid="allocation-frozen-tab" :class="{active:activeTab==='frozen'}" @click="changeTab('frozen')">冻结分仓 <span>{{ counts.frozen }}</span></button>
         <button data-testid="allocation-rejected-tab" :class="{active:activeTab==='rejected',warning:counts.rejected>0}" @click="changeTab('rejected')">⚠ 驳回待处理 <span>{{ counts.rejected }}</span></button>
         <button :class="{active:activeTab==='recommendation'}" @click="changeTab('recommendation')">仓库建议 <span>{{ counts.recommendation }}</span></button>
@@ -1080,11 +1106,11 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       </div>
     </Teleport>
 
-    <Teleport to="body"><div v-if="selectedOrder" class="modal-backdrop" @click.self="closePlan"><section class="plan-modal" role="dialog" aria-modal="true">
-      <header class="modal-header"><div><p class="eyebrow">FULFILLMENT PLAN</p><h2>履约方案详情</h2></div><div class="modal-navigation"><button type="button" class="secondary" aria-label="上一单" :disabled="!adjacentOrder(-1)||submitting||!!itemEdit||replacementLoading>0" @click="switchPlan(-1)">↑ 上一单</button><button type="button" class="secondary" aria-label="下一单" :disabled="!adjacentOrder(1)||submitting||!!itemEdit||replacementLoading>0" @click="switchPlan(1)">↓ 下一单</button><button class="icon-button" :disabled="submitting||itemSaving" @click="closePlan">×</button></div></header>
+    <Teleport to="body"><div v-if="selectedOrder" class="modal-backdrop" @click.self="closePlan"><section class="plan-modal" role="dialog" aria-modal="true" :data-testid="reviewMode?'cost-review-dialog':undefined" :aria-label="reviewMode?'分仓费用审核详情':undefined">
+      <header class="modal-header"><div><p class="eyebrow">FULFILLMENT PLAN</p><h2>{{ reviewMode?'履约方案详情 · 分仓费用审核':'履约方案详情' }}</h2></div><div class="modal-navigation"><button type="button" class="secondary" aria-label="上一单" v-if="!reviewMode" :disabled="!adjacentOrder(-1)||submitting||!!itemEdit||replacementLoading>0" @click="switchPlan(-1)">↑ 上一单</button><button type="button" class="secondary" aria-label="下一单" v-if="!reviewMode" :disabled="!adjacentOrder(1)||submitting||!!itemEdit||replacementLoading>0" @click="switchPlan(1)">↓ 下一单</button><button class="icon-button" :disabled="submitting||itemSaving||reviewBusy" @click="closePlan">×</button></div></header>
 
       <section v-if="!processed(selectedOrder)" class="primary-allocation">
-        <div class="section-title"><div><h3>SKU 履约分配</h3><p>可先更换实际发货产品；先确认发货仓，再确认物流商。系统不能判断的项目由 Vita 人工补齐。</p></div><div class="modal-navigation"><button v-if="canEditItems(selectedOrder)&&!itemEdit" class="secondary" type="button" :disabled="submitting||replacementLoading>0" @click="startItemEdit(selectedOrder)">＋ 添加产品</button><span class="limit-chip">最多 {{ selectedOrder.allocation_decision.policy.max_sources }} 个履约来源</span></div></div>
+        <div class="section-title"><div><h3>SKU 履约分配</h3><p>{{ reviewMode?'以下为运营提交的方案；库存与各仓运费为当前参考，驳回后由运营重新分仓。':'可先更换实际发货产品；先确认发货仓，再确认物流商。系统不能判断的项目由 Vita 人工补齐。' }}</p></div><div class="modal-navigation"><button v-if="canEditItems(selectedOrder)&&!itemEdit" class="secondary" type="button" :disabled="submitting||replacementLoading>0" @click="startItemEdit(selectedOrder)">＋ 添加产品</button><span class="limit-chip">最多 {{ selectedOrder.allocation_decision.policy.max_sources }} 个履约来源</span></div></div>
         <div v-if="itemEdit" class="allocation-item-editor" data-testid="allocation-item-editor">
           <strong>修改 ERP 实际发货商品</strong>
           <p v-if="selectedOrder.source_type==='woocommerce'">Woo 原付款金额不变；新增赠品默认 0 元。</p>
@@ -1102,18 +1128,18 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <div v-else class="manual-table-wrap"><table><thead><tr><th>SKU / 产品</th><th>数量</th><th>库存参考</th><th>系统推荐 / 人工备选</th><th>选择发货仓</th><th>选择物流商</th><th>实际履约 SKU</th></tr></thead><tbody>
           <tr v-for="item in selectedOrder.items" :key="item.id">
             <td><strong>{{ (item.previous_replacement_product_id?item.source_sku:item.sku)??item.product_summary }}</strong><span v-if="item.is_gift" class="gift-tag">礼品</span><template v-else><small class="product-name">{{ item.product_name || item.product_summary }}</small><small v-if="item.material_full_name && item.material_full_name!==item.product_name" class="product-name">{{ item.material_full_name }}</small></template><button v-if="canEditItems(selectedOrder)" type="button" class="allocation-delete-item" :disabled="selectedOrder.items.length<=1||submitting||replacementLoading>0" @click="startItemEdit(selectedOrder,item.id)">删除产品</button></td>
-            <td>{{ item.quantity }}</td>
+            <td>{{ reviewMode?(item.review_selection?.quantity??item.quantity):item.quantity }}</td>
             <td><div v-if="positiveStockRows(selectedOrder,item).length" class="stock-list" :style="{gridTemplateRows:'repeat('+Math.ceil(positiveStockRows(selectedOrder,item).length/2)+',auto)'}"><span v-for="stock in positiveStockRows(selectedOrder,item)" :key="stock.code" :class="stock.status" :title="stock.detail"><b>{{ stock.name }}</b><strong>{{ stock.quantity }}</strong></span></div><small v-else class="product-name">暂无已知有货仓库</small></td>
-            <td><div v-if="replacementSelections[selectedOrder.id]?.[item.id]||item.previous_replacement_product_id" class="warehouse-advice manual"><strong>已选择替换商品</strong><small>按替换商品库存人工分仓</small></div><div v-else class="warehouse-advice" :class="warehouseAdvice(selectedOrder,item).kind"><strong>{{ warehouseAdvice(selectedOrder,item).label }}</strong><small>{{ warehouseAdvice(selectedOrder,item).detail }}</small></div></td>
-            <td><select v-model="manualAssignments[selectedOrder.id][item.id]" @change="onWarehouseChanged(selectedOrder,item)"><option value="">请选择</option><option v-for="warehouse in selectedWarehouseOptions" :key="warehouse.code" :value="canonicalWarehouseCode(warehouse.code)">{{ warehouse.name }}</option></select><small v-if="canonicalWarehouseCode(manualAssignments[selectedOrder.id][item.id])==='US-LA'" class="mapping-missing">提交前核验 MorePlus 实际 SKU；ERP 库存仅供参考</small></td>
-            <td><div class="carrier-cell"><span v-if="['FACTORY','OUTSOURCE'].includes(manualAssignments[selectedOrder.id][item.id])" class="manual-route">{{ manualAssignments[selectedOrder.id][item.id]==='OUTSOURCE' ? '待采购到货 · Vita 放行后选物流商' : '待发货阶段人工确认' }}</span><select v-else :value="carrierForItem(selectedOrder,item)" :disabled="!manualAssignments[selectedOrder.id][item.id]" @change="onCarrierChanged(selectedOrder,item,$event)"><option value="">请选择物流商</option><option v-for="carrier in props.carrierOptions" :key="carrier.value" :value="carrier.value">{{ carrier.label }}</option></select><small v-if="manualAssignments[selectedOrder.id][item.id] && carrierForItem(selectedOrder,item)" :class="carrierIsDefault(selectedOrder,item)?'auto-route':'manual-route'">{{ carrierIsDefault(selectedOrder,item)?'系统默认':'人工覆盖' }}</small></div></td>
-            <td><template v-if="item.is_gift"><select v-model="manualGiftMappings[selectedOrder.id][item.id]" :disabled="!manualAssignments[selectedOrder.id][item.id]"><option value="">请选择实际礼品</option><option v-for="option in giftOptions(item,manualAssignments[selectedOrder.id][item.id])" :key="option.mapping_id" :value="String(option.mapping_id)">{{ option.fulfillment_sku }} · {{ option.fulfillment_name }} · {{option.can_fulfill ? '可出库 '+option.quantity_available : '人工可选 · '+giftBlockReason(option)}}</option></select><small v-if="chosenGift(item,selectedOrder)" class="resolved-note">{{ chosenGift(item,selectedOrder)?.fulfillment_sku }} · {{ sourceLabel(manualAssignments[selectedOrder.id][item.id]) }}</small><small v-if="chosenGift(item,selectedOrder) && !chosenGift(item,selectedOrder)?.can_fulfill" class="mapping-missing">人工库存例外：{{giftBlockReason(chosenGift(item,selectedOrder)!)}}；仅确认分仓，不代表已发货</small><small v-else-if="manualAssignments[selectedOrder.id][item.id]&&giftEmptyLabel(item,manualAssignments[selectedOrder.id][item.id])" class="mapping-missing">{{giftEmptyLabel(item,manualAssignments[selectedOrder.id][item.id])}}</small></template><div v-else class="replacement-picker" @focusout="(event)=>{if(!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node))closeReplacement()}">
+            <td><div v-if="reviewMode&&item.review_selection?.product_id!==item.product_id" class="warehouse-advice manual"><strong>实际 SKU 与购买 SKU 不同</strong><small>库存按提交的实际 SKU 参考，原商品推荐不直接适用。</small></div><div v-else-if="replacementSelections[selectedOrder.id]?.[item.id]||item.previous_replacement_product_id" class="warehouse-advice manual"><strong>已选择替换商品</strong><small>按替换商品库存人工分仓</small></div><div v-else class="warehouse-advice" :class="warehouseAdvice(selectedOrder,item).kind"><strong>{{ warehouseAdvice(selectedOrder,item).label }}</strong><small>{{ warehouseAdvice(selectedOrder,item).detail }}</small></div></td>
+            <td><template v-if="reviewMode"><select disabled aria-label="已提交发货仓"><option>{{ item.review_selection?.warehouse_name??'未核实' }}</option></select><small class="product-name">{{ item.review_selection?.source_code }}</small></template><select v-else v-model="manualAssignments[selectedOrder.id][item.id]" @change="onWarehouseChanged(selectedOrder,item)"><option value="">请选择</option><option v-for="warehouse in selectedWarehouseOptions" :key="warehouse.code" :value="canonicalWarehouseCode(warehouse.code)">{{ warehouse.name }}</option></select><small v-if="canonicalWarehouseCode(manualAssignments[selectedOrder.id][item.id])==='US-LA'" class="mapping-missing">提交前核验 MorePlus 实际 SKU；ERP 库存仅供参考</small></td>
+            <td><div v-if="reviewMode" class="carrier-cell"><select disabled aria-label="已提交物流商"><option>{{ item.review_selection?.carrier??'待确认' }}</option></select><small class="product-name">{{ item.review_selection?.service??'' }}</small></div><div v-else class="carrier-cell"><span v-if="['FACTORY','OUTSOURCE'].includes(manualAssignments[selectedOrder.id][item.id])" class="manual-route">{{ manualAssignments[selectedOrder.id][item.id]==='OUTSOURCE' ? '待采购到货 · Vita 放行后选物流商' : '待发货阶段人工确认' }}</span><select v-else :value="carrierForItem(selectedOrder,item)" :disabled="!manualAssignments[selectedOrder.id][item.id]" @change="onCarrierChanged(selectedOrder,item,$event)"><option value="">请选择物流商</option><option v-for="carrier in props.carrierOptions" :key="carrier.value" :value="carrier.value">{{ carrier.label }}</option></select><small v-if="manualAssignments[selectedOrder.id][item.id] && carrierForItem(selectedOrder,item)" :class="carrierIsDefault(selectedOrder,item)?'auto-route':'manual-route'">{{ carrierIsDefault(selectedOrder,item)?'系统默认':'人工覆盖' }}</small></div></td>
+            <td><template v-if="reviewMode"><select disabled aria-label="已提交实际履约 SKU"><option>{{ item.review_selection?.sku??'未核实' }}</option></select><small class="product-name">{{ item.review_selection?.product_summary }}</small></template><template v-else-if="item.is_gift"><select v-model="manualGiftMappings[selectedOrder.id][item.id]" :disabled="!manualAssignments[selectedOrder.id][item.id]"><option value="">请选择实际礼品</option><option v-for="option in giftOptions(item,manualAssignments[selectedOrder.id][item.id])" :key="option.mapping_id" :value="String(option.mapping_id)">{{ option.fulfillment_sku }} · {{ option.fulfillment_name }} · {{option.can_fulfill ? '可出库 '+option.quantity_available : '人工可选 · '+giftBlockReason(option)}}</option></select><small v-if="chosenGift(item,selectedOrder)" class="resolved-note">{{ chosenGift(item,selectedOrder)?.fulfillment_sku }} · {{ sourceLabel(manualAssignments[selectedOrder.id][item.id]) }}</small><small v-if="chosenGift(item,selectedOrder) && !chosenGift(item,selectedOrder)?.can_fulfill" class="mapping-missing">人工库存例外：{{giftBlockReason(chosenGift(item,selectedOrder)!)}}；仅确认分仓，不代表已发货</small><small v-else-if="manualAssignments[selectedOrder.id][item.id]&&giftEmptyLabel(item,manualAssignments[selectedOrder.id][item.id])" class="mapping-missing">{{giftEmptyLabel(item,manualAssignments[selectedOrder.id][item.id])}}</small></template><div v-else class="replacement-picker" @focusout="(event)=>{if(!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node))closeReplacement()}">
               <div class="replacement-control"><input role="combobox" aria-label="搜索或选择实际发货商品" aria-autocomplete="list" :aria-expanded="replacementOpen===item.id" :value="replacementOpen===item.id?(replacementSearch[item.id]??''):replacementLabel(selectedOrder,item)" placeholder="搜索 SKU / 中英文名" :disabled="!props.canOperate||submitting" @focus="openReplacement(item)" @click="openReplacement(item)" @input="replacementSearch[item.id]=($event.target as HTMLInputElement).value; replacementOpen=item.id" @keydown.esc.prevent="closeReplacement()" /><button type="button" class="replacement-arrow" aria-label="展开商品列表" :disabled="!props.canOperate||submitting" @click="replacementOpen===item.id?closeReplacement():openReplacement(item)">⌄</button></div>
               <div v-if="replacementOpen===item.id" class="replacement-options" role="listbox"><button type="button" role="option" :aria-selected="!chosenReplacement(selectedOrder,item)" @mousedown.prevent @click="selectReplacement(selectedOrder,item,'')">保持原商品</button><small v-if="replacementCatalogLoading">正在读取商品…</small><small v-else-if="!filteredReplacementProducts(item,selectedOrder).length">没有匹配商品</small><button v-for="product in filteredReplacementProducts(item,selectedOrder)" :key="product.id" type="button" role="option" :aria-selected="chosenReplacement(selectedOrder,item)?.id===product.id" @mousedown.prevent @click="selectReplacement(selectedOrder,item,String(product.id))"><strong>{{ product.sku }}</strong><span>{{ product.name }}<template v-if="product.is_active === false">（已停用，仍可发货）</template></span><small v-if="product.material_full_name && product.material_full_name!==product.name">{{ product.material_full_name }}</small></button></div>
               <small v-if="replacementLoading" class="resolved-note">正在更新替换商品库存…</small><small v-if="replacementSelections[selectedOrder.id]?.[item.id]&&!chosenReplacement(selectedOrder,item)&&replacementCatalogLoaded" class="mapping-missing">此前选择的商品不存在，请重新选择。</small><small v-if="chosenReplacement(selectedOrder,item)" class="resolved-note">实际发货：{{ chosenReplacement(selectedOrder,item)?.sku }} · {{ chosenReplacement(selectedOrder,item)?.name }}</small></div></td>
           </tr>
         </tbody></table></div>
-        <div v-if="fulfillmentGroups(selectedOrder).length" class="group-preview"><div class="group-heading"><strong>当前将生成 {{ fulfillmentGroups(selectedOrder).length }} 个履约订单</strong><span>系统按发货仓自动归组，不需要 Vita 手工创建 A/B。</span></div><div class="group-grid"><article v-for="group in fulfillmentGroups(selectedOrder)" :key="group.source" class="group-card"><header><div><small>{{ group.suffix?`履约组 ${group.suffix}`:'单仓履约' }}</small><strong>{{ group.erpOrderId }}</strong></div><div class="group-route"><b>{{ group.warehouse }}</b><span>{{ carrierLabel(group.carrier) }}</span></div></header><div class="group-items"><span v-for="item in group.items" :key="item.id">{{ resolvedSkuLabel(selectedOrder,item) }} × {{ item.quantity }}</span></div></article></div></div>
+        <div v-if="fulfillmentGroups(selectedOrder).length" class="group-preview"><div class="group-heading"><strong>{{ reviewMode?'提交时履约分组':'当前将生成' }} {{ fulfillmentGroups(selectedOrder).length }} 个履约订单</strong><span>{{ reviewMode?'以提交快照为准，不表示已实际发货。':'系统按发货仓自动归组，不需要 Vita 手工创建 A/B。' }}</span></div><div class="group-grid"><article v-for="group in fulfillmentGroups(selectedOrder)" :key="group.source" class="group-card"><header><div><small>{{ group.suffix?`履约组 ${group.suffix}`:'单仓履约' }}</small><strong>{{ group.erpOrderId }}</strong></div><div class="group-route"><b>{{ group.warehouse }}</b><span>{{ carrierLabel(group.carrier) }}</span></div></header><div class="group-items"><span v-for="item in group.items" :key="item.id">{{ resolvedSkuLabel(selectedOrder,item) }} × {{ item.quantity }}</span></div></article></div></div>
         <p class="constraint">分仓规则：每个订单商品仍只归属一个履约来源，不拆数量；一个订单可以按实际仓库需要生成 A/B/C… 多个履约单，海外仓与中国工厂可组合。</p>
       </section>
 
@@ -1122,8 +1148,9 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       <SelectedAllocationCost v-if="processed(selectedOrder)&&selectedOrder.fulfillment_allocation?.plan_snapshot?.cost_confirmation" :quote="selectedOrder.fulfillment_allocation.plan_snapshot.cost_confirmation" readonly />
       <section v-if="!processed(selectedOrder)" class="allocation-cost-card" data-testid="allocation-cost-card">
         <header class="allocation-cost-header"><strong>运费估算与确认</strong><button type="button" class="cost-refresh" :disabled="selectedCostLoading||itemSaving||!!itemEdit" @click="selectedCostRefresh++">重新计算</button></header>
-        <SelectedAllocationCost v-if="!processed(selectedOrder)&&props.canOperate" :quote="selectedCost" :loading="selectedCostLoading" :error="selectedCostError" embedded />
-        <AllocationRatePreview v-if="!processed(selectedOrder)" :key="selectedOrder.id" embedded :refresh-key="selectedCostRefresh" :order-id="selectedOrder.id" :revision="String(selectedOrder.country??'')+'|'+String(selectedOrder.germany_warehouse_eligible??false)+'|'+String(selectedOrder.workflow_revision??'')+'|'+String(selectedOrder.items_revision??'')+'|'+selectedOrder.items.map(i=>i.id+':'+i.product_id+':'+i.quantity).join(',')" :warehouses="selectedWarehouseOptions" :disabled="selectedOrder.items.some(i=>i.is_gift||!!i.previous_replacement_product_id||!!replacementSelections[selectedOrder!.id]?.[i.id])" />
+        <SelectedAllocationCost v-if="reviewMode&&selectedOrder.fulfillment_allocation?.plan_snapshot?.cost_confirmation" :quote="selectedOrder.fulfillment_allocation.plan_snapshot.cost_confirmation" readonly embedded />
+        <SelectedAllocationCost v-else-if="!processed(selectedOrder)&&props.canOperate" :quote="selectedCost" :loading="selectedCostLoading" :error="selectedCostError" embedded />
+        <AllocationRatePreview v-if="!processed(selectedOrder)" :key="selectedOrder.id" embedded :endpoint="reviewMode?reviewRateUrl:undefined" :refresh-key="selectedCostRefresh" :order-id="selectedOrder.id" :revision="String(selectedOrder.country??'')+'|'+String(selectedOrder.germany_warehouse_eligible??false)+'|'+String(selectedOrder.workflow_revision??'')+'|'+String(selectedOrder.items_revision??'')+'|'+selectedOrder.items.map(i=>i.id+':'+i.product_id+':'+i.quantity).join(',')" :warehouses="selectedWarehouseOptions" :disabled="selectedOrder.items.some(i=>i.is_gift||!!i.previous_replacement_product_id||!!replacementSelections[selectedOrder!.id]?.[i.id]||(reviewMode&&i.review_selection?.product_id!==i.product_id))" />
       </section>
       <div class="top-grid">
         <section class="info-card"><header><strong>订单信息</strong><span :class="selectedOrder.allocation_decision.status==='manual_review'?'mini-warn':'mini-good'">{{ selectedOrder.allocation_decision.status_label }}</span></header><dl><dt>订单号</dt><dd>{{ selectedOrder.erp_order_id }}</dd><dt>收件人</dt><dd>{{ selectedOrder.recipient_name ?? '—' }}</dd><dt>联系电话</dt><dd>{{ selectedOrder.phone ?? '—' }}</dd><dt>订单商品</dt><dd><span class="order-item-chip" v-for="item in selectedOrder.items" :key="item.id">{{ item.sku??item.product_summary }} × {{ item.quantity }}</span></dd><dt>收货地址</dt><dd>{{ addressLine(selectedOrder) || '—' }}</dd><dt>订单联络人</dt><dd>{{ selectedOrder.contact_user_name || '未分配' }}</dd></dl></section>
@@ -1131,14 +1158,15 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <OfflineWarehouseMap :key="selectedOrder.id" :address="mapAddress" :warehouses="mapWarehouses" :items="mapItems" />
       </div>
 
-      <section class="system-explanation"><header><strong>系统推荐结果说明</strong><span>辅助信息，不替代 Vita 的最终判断</span></header><div class="explanation-grid"><div><h4>{{ selectedOrder.allocation_decision.status==='system_recommendation'?'推荐依据':'当前可确认的信息' }}</h4><ul><li v-if="selectedOrder.us_fulfillment_zone?.status==='matched'">收货地址识别为 {{ zoneShort(selectedOrder) }}，仓库优先级：{{ zonePriorityLabel(selectedOrder.us_fulfillment_zone) }}</li><li v-if="selectedOrder.allocation_decision.recommended_plan">系统候选方案：{{ selectedOrder.allocation_decision.recommended_plan.label }}</li><li v-if="selectedOrder.allocation_decision.estimated_cost!=null">估算成本：{{ money(selectedOrder.allocation_decision.estimated_cost,selectedOrder.allocation_decision.currency) }}</li><li>仓库确定后，固定路线物流商会自动带出；特殊情况可人工覆盖。</li></ul></div><div><h4>不能自动推荐 / 需要人工确认时</h4><ul><li v-for="reason in selectedOrder.allocation_decision.manual_reasons" :key="reason">{{ reason }}</li><li v-if="!selectedOrder.allocation_decision.manual_reasons.length">当前无额外阻断原因；提交前仍由 Vita 确认。</li></ul></div></div></section>
+      <section class="system-explanation"><header><strong>系统推荐结果说明</strong><span>{{ reviewMode?'实时参考，不代表已提交方案':'辅助信息，不替代 Vita 的最终判断' }}</span></header><div class="explanation-grid"><div><h4>{{ selectedOrder.allocation_decision.status==='system_recommendation'?'推荐依据':'当前可确认的信息' }}</h4><ul><li v-if="selectedOrder.us_fulfillment_zone?.status==='matched'">收货地址识别为 {{ zoneShort(selectedOrder) }}，仓库优先级：{{ zonePriorityLabel(selectedOrder.us_fulfillment_zone) }}</li><li v-if="selectedOrder.allocation_decision.recommended_plan">系统候选方案：{{ selectedOrder.allocation_decision.recommended_plan.label }}</li><li v-if="selectedOrder.allocation_decision.estimated_cost!=null">估算成本：{{ money(selectedOrder.allocation_decision.estimated_cost,selectedOrder.allocation_decision.currency) }}</li><li>仓库确定后，固定路线物流商会自动带出；特殊情况可人工覆盖。</li></ul></div><div><h4>不能自动推荐 / 需要人工确认时</h4><ul><li v-for="reason in selectedOrder.allocation_decision.manual_reasons" :key="reason">{{ reason }}</li><li v-if="!selectedOrder.allocation_decision.manual_reasons.length">当前无额外阻断原因；提交前仍由 Vita 确认。</li></ul></div></div></section>
 
       <div v-if="selectedOrder.allocation_rejection" class="rejection-plan-alert" role="status">
         <strong>⚠ 已驳回：{{ selectedOrder.allocation_rejection.reason }}</strong>
         <small>来源：{{ selectedOrder.allocation_rejection.source }} · 驳回人：{{ selectedOrder.allocation_rejection.by ?? '—' }} · 时间：{{ selectedOrder.allocation_rejection.at ? new Date(selectedOrder.allocation_rejection.at).toLocaleString('zh-CN') : '—' }}</small>
       </div>
-      <label v-if="!processed(selectedOrder)" class="note-field">运营备注（选填）<textarea v-model="decisionNote" rows="2" placeholder="客户特殊要求、临时仓库情况、人工调整原因…" maxlength="500"/><small>{{ decisionNote.length }}/500</small></label><div v-else-if="selectedOrder.fulfillment_allocation?.decision_note" class="record-note"><strong>运营备注</strong><span>{{ selectedOrder.fulfillment_allocation.decision_note }}</span></div>
-      <footer class="modal-actions"><button v-if="props.canOperate&&!processed(selectedOrder)&&!selectedOrder.allocation_frozen" type="button" class="secondary" style="margin-right:auto" data-testid="allocation-freeze" :disabled="submitting||itemSaving||!!itemEdit||replacementLoading>0" @click="freezeAllocation">冻结分仓</button><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">撤销分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
+      <label v-if="!processed(selectedOrder)&&!reviewMode" class="note-field">运营备注（选填）<textarea v-model="decisionNote" rows="2" placeholder="客户特殊要求、临时仓库情况、人工调整原因…" maxlength="500"/><small>{{ decisionNote.length }}/500</small></label><div v-else-if="selectedOrder.fulfillment_allocation?.decision_note" class="record-note"><strong>运营备注</strong><span>{{ selectedOrder.fulfillment_allocation.decision_note }}</span></div>
+      <template v-if="reviewMode"><slot name="review-actions"/><footer class="modal-actions"><slot name="review-footer"/></footer></template>
+      <footer v-else class="modal-actions"><button v-if="props.canOperate&&!processed(selectedOrder)&&!selectedOrder.allocation_frozen" type="button" class="secondary" style="margin-right:auto" data-testid="allocation-freeze" :disabled="submitting||itemSaving||!!itemEdit||replacementLoading>0" @click="freezeAllocation">冻结分仓</button><p v-if="submitError" class="submit-error" role="alert" aria-live="assertive">{{ submitError }}</p><button v-if="props.canOperate&&selectedOrder.reallocation_token" type="button" class="secondary reallocation-danger" data-testid="reallocation-open" :disabled="submitting" @click="reallocationConfirmOpen=true">撤销分仓</button><button class="secondary" :disabled="submitting" @click="closePlan">关闭</button><button v-if="!processed(selectedOrder)&&props.canOperate" class="primary green" :disabled="submitting||replacementLoading>0||selectedCostLoading||!!itemEdit||itemSaving" @click="submitPrimary">{{ submitting?'提交中…':costSubmitLabel(selectedOrder) }}</button><span v-else-if="processed(selectedOrder)" class="submitted-note">该订单分仓决策已提交</span></footer>
     </section></div></Teleport>
     <div v-if="reallocationConfirmOpen && selectedOrder" class="modal-backdrop reallocation-confirm" data-testid="reallocation-confirm">
       <section class="batch-confirm" role="alertdialog" aria-modal="true" aria-label="确认撤销分仓">
@@ -1155,7 +1183,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       :server-warning="stockServerWarning"
       @cancel="stockConfirmOpen = false"
       @confirm="confirmStockException" />
-  </PageLayout>
+  </component>
 </template>
 
 <style scoped>
