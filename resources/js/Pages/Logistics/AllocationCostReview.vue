@@ -3,6 +3,7 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import FulfillmentAllocation from './FulfillmentAllocation.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
@@ -26,10 +27,15 @@ const opened=ref<Row|null>(null)
 const note=ref('')
 const actual=ref('')
 const deciding=ref(false)
+type AllocationProps=InstanceType<typeof FulfillmentAllocation>['$props']
+type ReviewContext={order:AllocationProps['orders']['data'][number];warehouses:AllocationProps['warehouses'];carrierOptions:AllocationProps['carrierOptions']}
+const context=ref<ReviewContext|null>(null)
+const contextError=ref('')
 const comparison=ref<Comparison|null>(null)
 const comparing=ref(false)
 const compareError=ref('')
 let compareSequence=0
+let contextSequence=0
 const labels:Record<string,string>={above_threshold:'预计运费超标',multiple_warehouses:'多仓分仓',incomplete_cost:'运费无法完整估算',usd_fx_unavailable:'美元汇率缺失',partial_reallocation:'子单变更分仓'}
 const reasons=(row:Row)=>row.review?.reasons.map(r=>labels[r]||r).join(' / ')||'需核实'
 const usd=(n:number|null|undefined)=>n==null?'未知':'$'+n.toFixed(2)
@@ -58,12 +64,23 @@ function navigate(page=1,perPage=props.reviews.per_page,search=props.search??'')
 function openReview(id:number){
   const row=props.reviews.data.find(r=>r.id===id)
   if(!row)return
-  opened.value=row;note.value='';actual.value='';feedback.value='';comparison.value=null
+  opened.value=row;note.value='';actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
+  void loadContext(row)
   void compare(row)
 }
 function closeReview(){
   if(deciding.value)return
-  opened.value=null;compareSequence++;comparing.value=false
+  opened.value=null;compareSequence++;contextSequence++;comparing.value=false
+}
+async function loadContext(row:Row){
+  if(!row.review?.fingerprint)return
+  const sequence=++contextSequence
+  try{
+    const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/context?fingerprint='+encodeURIComponent(row.review.fingerprint),{credentials:'same-origin',headers:{Accept:'application/json'}})
+    const result=await response.json()
+    if(!response.ok)throw new Error(result.message||'履约方案读取失败')
+    if(sequence===contextSequence&&opened.value?.id===row.id)context.value=result
+  }catch(e){if(sequence===contextSequence&&opened.value?.id===row.id)contextError.value=e instanceof Error?e.message:'履约方案读取失败'}
 }
 async function compare(row:Row){
   if(!row.review?.fingerprint)return
@@ -79,7 +96,7 @@ async function compare(row:Row){
 }
 async function decide(decision:'approve'|'reject'){
   const row=opened.value
-  if(deciding.value||!row?.review?.fingerprint)return
+  if(deciding.value||!row?.review?.fingerprint||!context.value)return
   if(!note.value.trim()){feedback.value='请填写审核原因';return}
   deciding.value=true;feedback.value=''
   try{
@@ -91,7 +108,7 @@ async function decide(decision:'approve'|'reject'){
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
-    opened.value=null;compareSequence++
+    opened.value=null;compareSequence++;contextSequence++
     router.reload({only:['reviews','pendingTotal','returnedChildren']})
   }catch(e){feedback.value=e instanceof Error?e.message:'审核失败'}
   finally{deciding.value=false}
@@ -137,13 +154,21 @@ async function save(){
       <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
       <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际账单。</p>
     </section>
-    <Teleport to="body">
-      <div v-if="opened" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" @click.self="closeReview">
-        <section role="dialog" aria-modal="true" aria-label="分仓费用审核详情" data-testid="cost-review-dialog" class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg bg-white p-5 text-gray-800 shadow-xl">
-          <header class="mb-3 flex items-center justify-between">
-            <div><h2 class="font-semibold">审核 {{ opened.order_number }}</h2><p class="text-sm text-gray-600">{{ reasons(opened) }}</p></div>
-            <button type="button" class="erp-btn erp-btn-secondary" @click="closeReview">关闭</button>
-          </header>
+    <Teleport v-if="opened&&!context" to="body">
+      <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" @click.self="closeReview">
+        <section role="dialog" class="rounded bg-white p-5 text-gray-800">
+          <p v-if="contextError" role="alert">{{ contextError }}</p><p v-else role="status">正在读取完整履约方案…</p>
+          <button class="erp-btn erp-btn-secondary" type="button" @click="closeReview">关闭</button>
+        </section>
+      </div>
+    </Teleport>
+    <FulfillmentAllocation v-if="opened&&context" :key="opened.id" review-mode :review-busy="deciding" :review-rate-url="'/logistics/allocation-cost-review/'+opened.order_id+'/rate-preview?fingerprint='+encodeURIComponent(opened.review?.fingerprint??'')"
+      :orders="{data:[context.order],current_page:1,last_page:1,per_page:1,total:1}"
+      :warehouses="context.warehouses" :carrier-options="context.carrierOptions" :pending-total="1"
+      :rejection-count="0" rejection-notice-version="" :rejection-filter="false" :can-operate="false" @review-close="closeReview">
+      <template #review-actions>
+        <section class="mx-4 my-2 rounded border p-3">
+          <h3 class="mb-2 font-semibold">分仓费用审核 · {{ reasons(opened) }}（门槛 {{ usd(opened.review?.threshold_usd) }}）</h3>
           <div class="grid gap-3 md:grid-cols-2">
             <div class="rounded border p-3">
               <p class="text-sm text-gray-600">提交时预计费用</p><strong class="text-xl">{{ usd(opened.review?.estimated_total_usd) }}</strong>
@@ -164,12 +189,14 @@ async function save(){
           <label class="mt-3 block text-sm">审核原因（必填）<textarea v-model="note" data-testid="cost-review-note" maxlength="1000" class="mt-1 block w-full rounded border p-2" rows="2"/></label>
           <label class="mt-2 block text-sm">已核实费用 USD（可选）<input v-model="actual" type="number" min="0" step="0.01" class="ml-2 rounded border p-1"></label>
           <p v-if="feedback" role="alert" class="mt-2 text-sm text-red-700">{{ feedback }}</p>
-          <footer class="mt-3 flex justify-end gap-2">
+
+        </section>
+      </template>
+      <template #review-footer>
+            <button type="button" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="closeReview">关闭</button>
             <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">驳回重新分仓</button>
             <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding" @click="decide('approve')">通过审核</button>
-          </footer>
-        </section>
-      </div>
-    </Teleport>
+      </template>
+    </FulfillmentAllocation>
   </AuthenticatedLayout>
 </template>

@@ -92,6 +92,11 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $fingerprint=$row->plan_snapshot['cost_review']['fingerprint'];
         $this->postJson($decide,['decision'=>'approve','note'=>'无权','fingerprint'=>$fingerprint])->assertForbidden();
         $this->actingAs($admin)->getJson('/logistics/allocation-cost-review/'.$b->id.'/alternatives?fingerprint='.$fingerprint)->assertOk();
+        $this->getJson('/logistics/allocation-cost-review/'.$b->id.'/context?fingerprint='.$fingerprint)->assertOk()
+            ->assertJsonPath('order.id',$b->id)->assertJsonPath('order.items.0.review_selection.source_code',$target->code)
+            ->assertJsonPath('order.can_edit_items',false);
+        $this->assertSame($old,$b->shipment()->value('warehouse_id'));
+
         $this->postJson($decide,['decision'=>'reject','note'=>'需进一步降低费用','fingerprint'=>$fingerprint])->assertOk()->assertJsonPath('status','cost_review_child_returned');
         $this->assertTrue(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($b));
         $this->assertSame($old,$b->shipment()->value('warehouse_id'));

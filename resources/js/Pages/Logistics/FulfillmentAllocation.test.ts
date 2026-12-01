@@ -1054,3 +1054,25 @@ describe('Allocation freeze V1', () => {
     expect(document.body.querySelector('.modal-actions .primary')).toBeTruthy()
   })
 })
+
+
+it('reuses the full allocation dialog for review with immutable submitted choices', async () => {
+  const reviewed={...systemOrder, fulfillment_allocation:{status:'cost_review_pending',decision_source:'manual' as const,selected_plan_key:'submitted',decision_note:'运营备注原文',plan_snapshot:factoryPlan,submitted_at:'2026-12-01T00:00:00Z'},
+    items:[{...itemA,review_selection:{source_code:'FACTORY',warehouse_name:'中国工厂',carrier:'4PX',service:'SD经济挂号-带电',sku:'MF414A-ACTUAL',product_id:11,product_summary:'实际发货商品',quantity:1,gift_mapping_id:null,availability:itemA.availability}},
+      {...itemB,review_selection:{source_code:'FACTORY',warehouse_name:'中国工厂',carrier:'4PX',service:'SD经济挂号-带电',sku:'SV205-ACTUAL',product_id:12,product_summary:'实际发货商品 B',quantity:1,gift_mapping_id:null,availability:itemB.availability}}]}
+  const wrapper=mount(FulfillmentAllocation,{props:{...props,orders:{...props.orders,data:[reviewed]},canOperate:false,reviewMode:true,rejectionCount:0,rejectionNoticeVersion:'',rejectionFilter:false},slots:{'review-actions':'<button data-testid="review-only">通过审核</button>'},attachTo:document.body})
+  await flushPromises()
+  const dialog=document.body.querySelector('[data-testid="cost-review-dialog"]')!
+  expect(dialog).not.toBeNull()
+  expect(dialog.textContent).toContain('SKU 履约分配')
+  expect(dialog.textContent).toContain('MF414A-ACTUAL')
+  expect(dialog.textContent).toContain('SD经济挂号-带电')
+  expect(dialog.textContent).toContain('123 West Test Ave')
+  expect(dialog.textContent).toContain('系统推荐结果说明')
+  expect(dialog.querySelector('[data-testid="allocation-rate-preview"]')).not.toBeNull()
+  expect(dialog.querySelector('[data-testid="review-only"]')).not.toBeNull()
+  expect(dialog.querySelector('[data-testid="allocation-freeze"]')).toBeNull()
+  expect(dialog.querySelectorAll('select').length).toBe(6)
+  expect([...dialog.querySelectorAll('select')].every(el=>el.disabled)).toBe(true)
+  expect(wrapper.find('.allocation-page').exists()).toBe(false)
+})
