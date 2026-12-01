@@ -64,6 +64,114 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertStringStartsWith('partial:', $allocation->selected_plan_key);
     }
 
+    public function test_staff_unsubmitted_transfer_preserves_identity_across_six_warehouse_sources_and_targets(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        Http::preventStrayRequests();
+        Http::fake();
+        $codes = ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA', 'FACTORY'];
+        foreach ($codes as $index => $sourceCode) {
+            [$parent, $a, $b] = $this->splitScenario();
+            $source = Warehouse::query()->firstOrCreate(['code' => $sourceCode], ['slug' => strtolower($sourceCode), 'name' => $sourceCode, 'is_active' => true]);
+            $targetCode = $codes[($index + 1) % count($codes)];
+            $target = Warehouse::query()->firstOrCreate(['code' => $targetCode], ['slug' => strtolower($targetCode), 'name' => $targetCode, 'is_active' => true]);
+            $b->shipment()->update(['warehouse_id' => $source->id]);
+            $b->forceFill(['routing_warehouse_code' => $sourceCode, 'workflow_status' => 'sending'])->save();
+            $allocation = $parent->fulfillmentAllocation;
+            $snapshot = $allocation->plan_snapshot;
+            $snapshot['segments'][1]['source_code'] = $sourceCode;
+            $snapshot['segments'][1]['warehouse_id'] = $source->id;
+            $snapshot['derived_orders'][1]['warehouse_id'] = $source->id;
+            $snapshot['derived_orders'][1]['warehouse_code'] = $sourceCode;
+            $allocation->update(['plan_snapshot' => $snapshot]);
+            if ($sourceCode === 'US-LA') {
+                $bid = $this->historicalSkippedBatch($b, $operator);
+            }
+            $before = $a->shipment()->firstOrFail()->getAttributes();
+            $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+                'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实未建单，员工调整发货仓'];
+            $url = '/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment';
+            $this->actingAs($viewer)->postJson($url, $payload)->assertForbidden();
+            $this->actingAs($operator)->postJson($url, $payload)->assertOk()
+                ->assertJsonPath('status', 'reallocated')->assertJsonPath('order_id', $b->id)
+                ->assertJsonPath('warehouse_id', $target->id)->assertJsonPath('provider_post', false);
+            $this->assertSame($parent->id, $b->fresh()->fulfillment_parent_id);
+            $this->assertSame('B', $b->fresh()->fulfillment_suffix);
+            $this->assertSame('pending_review', $b->fresh()->workflow_status);
+            $this->assertSame($targetCode, $b->fresh()->routing_warehouse_code);
+            $this->assertSame($before, $a->shipment()->firstOrFail()->getAttributes());
+            $this->assertSame($targetCode, $parent->fresh()->fulfillmentAllocation->plan_snapshot['segments'][1]['source_code']);
+            if ($sourceCode === 'US-LA') {
+                $this->assertDatabaseHas('shipout_production_batch_items', ['batch_id' => $bid, 'status' => 'skipped']);
+            }
+        }
+        $this->assertDatabaseCount('xlwms_dispatch_attempts', 0);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_staff_transfer_cannot_use_historical_unknown_attempt_or_bypass_cost_review(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $b, $target] = $this->splitScenario();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $url = '/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment';
+        $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+            'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实后申请改仓'];
+        $original = $b->shipment()->value('warehouse_id');
+        Http::fake();
+        $this->actingAs($operator)->postJson($url, $payload)->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $this->assertSame($original, $b->shipment()->value('warehouse_id'));
+        $this->assertTrue(AllocationCostReviewHold::blocks($b));
+        $record = $b->fresh()->fulfillmentAllocation;
+        $fingerprint = $record->plan_snapshot['cost_review']['fingerprint'];
+        $this->assertTrue($record->plan_snapshot['cost_review']['unsubmitted_staff_transfer']);
+        DB::table('xlwms_dispatch_attempts')->insert(['order_id' => $b->id, 'warehouse_id' => $original,
+            'third_order_no' => 'UNKNOWN-'.$b->id, 'state' => 'uncertain_manual_reconcile',
+            'request_fingerprint' => str_repeat('f', 64), 'created_at' => now(), 'updated_at' => now()]);
+        $this->actingAs($admin)->postJson('/logistics/allocation-cost-review/'.$b->id.'/decide', [
+            'decision' => 'approve', 'note' => '审批', 'fingerprint' => $fingerprint,
+        ])->assertConflict();
+        $this->assertSame($original, $b->shipment()->value('warehouse_id'));
+        $this->assertTrue(AllocationCostReviewHold::blocks($b));
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['order_id' => $b->id, 'state' => 'uncertain_manual_reconcile']);
+        // Cost quote may fetch a reference FX rate; no provider write is allowed.
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
+    }
+
+    public function test_staff_transfer_cost_approval_applies_original_child_once(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $b, $target] = $this->splitScenario();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        Http::fake();
+        $old = $b->shipment()->value('warehouse_id');
+        $before = UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes());
+        $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+            'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实未建单后改仓'];
+        $this->actingAs($operator)->postJson('/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment', $payload)
+            ->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $this->assertSame($old, $b->shipment()->value('warehouse_id'));
+        $fingerprint = $b->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+        $decide = '/logistics/allocation-cost-review/'.$b->id.'/decide';
+        $this->actingAs($admin)->postJson($decide, ['decision' => 'approve', 'note' => '同意原单改仓', 'fingerprint' => $fingerprint])
+            ->assertOk()->assertJsonPath('status', 'submitted');
+        $this->assertSame($target->id, $b->shipment()->value('warehouse_id'));
+        $this->assertSame($parent->id, $b->fresh()->fulfillment_parent_id);
+        $this->assertSame('B', $b->fresh()->fulfillment_suffix);
+        $this->assertSame($before, UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes()));
+        $this->assertFalse(AllocationCostReviewHold::blocks($b));
+        $this->postJson($decide, ['decision' => 'approve', 'note' => '重复', 'fingerprint' => $fingerprint])->assertConflict();
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
+    }
+
     public function test_cost_review_child_change_is_held_reject_preserves_sibling_and_approval_applies_once(): void
     {
         $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
@@ -503,15 +611,15 @@ final class PendingFulfillmentReallocationTest extends TestCase
 
     private function splitScenario(): array
     {
-        $productA = Product::query()->create(['sku' => 'PARTIAL-A', 'name' => 'Partial A', 'product_type' => 'simple']);
-        $productB = Product::query()->create(['sku' => 'PARTIAL-B', 'name' => 'Partial B', 'product_type' => 'simple']);
+        $productA = Product::query()->firstOrCreate(['sku' => 'PARTIAL-A'], ['name' => 'Partial A', 'product_type' => 'simple']);
+        $productB = Product::query()->firstOrCreate(['sku' => 'PARTIAL-B'], ['name' => 'Partial B', 'product_type' => 'simple']);
         $la = Warehouse::query()->updateOrCreate(['code' => 'US-LA'], ['slug' => 'partial-la', 'name' => '美西 MorePlus 仓', 'country_code' => 'US', 'is_active' => true]);
         $factory = Warehouse::query()->updateOrCreate(['code' => 'FACTORY'], ['slug' => 'partial-factory', 'name' => '国内工厂', 'country_code' => 'CN', 'is_active' => true]);
         $ny = Warehouse::query()->updateOrCreate(['code' => 'US-NY'], ['slug' => 'partial-ny', 'name' => '美东纽约仓', 'country_code' => 'US', 'is_active' => true]);
 
         $parent = Order::query()->create([
             'internal_order_number' => 'PARTIAL-ROOT-'.uniqid(),
-            'erp_order_id' => '007-0919-cPARTIAL'.random_int(100, 999),
+            'erp_order_id' => '007-0919-cPARTIAL'.uniqid(),
             'source_type' => 'manual', 'order_kind' => 'customer', 'external_order_number' => 'PARTIAL-BIZ-'.uniqid(),
             'order_date' => '2026-09-19', 'order_status' => 'pending_shipment', 'currency' => 'USD',
         ]);

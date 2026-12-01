@@ -258,6 +258,18 @@ final class OverseaWarehouseQueueQuery
         $query->selectRaw('1')->from('xlwms_dispatch_attempts as sm_exception')
             ->whereColumn('sm_exception.order_id', 'shipments.order_id')
             ->whereColumn('sm_exception.warehouse_id', 'shipments.warehouse_id')
+            ->whereNot(function ($released): void {
+                $released->where('sm_exception.state', 'batch_blocked')
+                    ->whereNotNull('sm_exception.failure_code')
+                    ->whereIn('sm_exception.failure_code', ['blocked', 'create_disabled', 'preflight_blocked', 'canary_order_not_authorized'])
+                    ->whereNull('sm_exception.oms_order_no')->whereNull('sm_exception.oms_status_code')
+                    ->whereNull('sm_exception.oms_tracking_no')->whereNull('sm_exception.oms_status_checked_at')
+                    ->whereNull('sm_exception.oms_status_failure_code')->whereNull('sm_exception.duplicate_match_field')
+                    ->whereExists(fn ($m) => $m->selectRaw('1')->from('order_operational_markers as released')
+                        ->whereColumn('released.order_id', 'sm_exception.order_id')
+                        ->where('released.marker', WarehouseExceptionResolution::RETRY_RELEASED)
+                        ->whereColumn('released.marked_at', '>=', 'sm_exception.updated_at'));
+            })
             ->where(function ($exception): void {
                 $exception->whereIn('sm_exception.oms_status_code', ['4', '5'])
                     ->orWhereIn('sm_exception.state', ['oms_draft_unverified', 'batch_draft_unverified'])

@@ -44,6 +44,7 @@ const labels: Record<string, string> = {
   OMS_SNAPSHOT_STOCK_INSUFFICIENT: '仓库可用库存不足，请确认到货或申请改仓',
   US_NY_OMS_SKU_NOT_FRESH: '美东 SKU 库存尚未完成最新核验，请刷新对应商品库存',
   US_NY_STOCK_RESERVED_OR_INSUFFICIENT: '美东可用库存不足或已经被预留，请核对库存',
+  CA_PRECHECK_FAILED: '加拿大仓预检未完成，具体原因未识别，请核对订单及仓库记录',
   CA_ORDER_NOT_AUTHORIZED: '加拿大仓订单未获正式推送授权，请核对权限',
   CA_ORDER_NOT_READY: '加拿大仓订单状态、审核、地址或仓库不符合发货条件，请核对订单',
   CA_STOCK_OR_HOLD_NOT_VERIFIED: '加拿大仓库存或预留未核实，请核对实际库存及分仓',

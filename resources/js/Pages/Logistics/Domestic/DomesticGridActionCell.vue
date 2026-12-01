@@ -24,6 +24,8 @@ type Params = {
   confirmTakeoverShip?:(id:number)=>void
   canManualTakeover?:(id:number)=>boolean
   manualTakeover?:(id:number)=>void
+  canTransferUnsubmitted?:(id:number)=>boolean
+  transferUnsubmitted?:(id:number)=>void
   canTransferCancelledMorePlus?:(id:number)=>boolean
   transferCancelledMorePlus?:(id:number)=>void
   canPrepareCancelledRetry?:(id:number)=>boolean
@@ -126,6 +128,7 @@ onBeforeUnmount(removeListeners)
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
+        <button v-if="params.canTransferUnsubmitted?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferUnsubmitted?.(row.id)">原单改仓</button>
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.resolveException(row)">解除异常</button>
         <button v-if="params.canManualTakeover?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.manualTakeover?.(row.id)">人工接管</button>
         <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>

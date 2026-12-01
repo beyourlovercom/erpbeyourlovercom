@@ -912,6 +912,32 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_us_sm_proven_local_precreate_exception_can_be_restored_by_employee(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $w = $this->warehouses();
+        $o = $this->orderAt($w['US-SM'], 'SM-LOCAL-RECOVERY');
+        $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+        $a = XlwmsDispatchAttempt::query()->create([
+            'order_id' => $o->id, 'warehouse_id' => $w['US-SM']->id,
+            'third_order_no' => 'BYL-ERP-'.$o->id, 'state' => 'batch_blocked',
+            'request_fingerprint' => str_repeat('f', 64), 'failure_code' => 'preflight_blocked',
+        ]);
+        $q = app(OverseaWarehouseQueueQuery::class);
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $url = '/logistics/orders/'.$o->id.'/resolve-workbench-exception';
+        $body = ['expected_workflow_revision' => $o->fresh()->workflow_revision];
+        Http::fake();
+        $this->postJson($url, $body)->assertOk()->assertJsonPath('destination', 'pending');
+        $this->assertSame('pending', $q->destination($o->id));
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['id' => $a->id, 'state' => 'batch_blocked', 'failure_code' => 'preflight_blocked']);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'warehouse_retry_released']);
+        $a->forceFill(['oms_order_no' => 'REAL-OMS-DO-NOT-RESET', 'oms_status_code' => '4'])->save();
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $this->assertFalse(\App\Modules\Logistics\Application\WarehouseDispatchStatus::canRetryLocalBlock($a));
+        Http::assertNothingSent();
+    }
+
     public function test_resolve_exception_requires_operator_and_refuses_uncertain_create(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);

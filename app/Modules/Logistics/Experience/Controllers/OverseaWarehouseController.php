@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\LogisticsReviewAccess;
@@ -345,6 +346,9 @@ final class OverseaWarehouseController
             // count subqueries for counts the browser did not request.
             'viewCounts' => fn () => $this->viewCounts($warehouseMap, $selectedWarehouse),
             'canResolveException' => $this->executionAccess->allows($request->user()),
+            'manualTransferWarehouses' => fn () => Warehouse::query()->where('is_active', true)
+                ->whereIn(DB::raw('UPPER(code)'), [...array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 'FACTORY'])
+                ->orderBy('name')->get(['id', 'code', 'name']),
             'canReview' => $this->reviewAccess->allows($request->user()),
             'canArchive' => $view !== 'exceptions' && (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canOperate' => ($warehouseKey !== 'all' || $view === 'pending')
@@ -793,6 +797,12 @@ final class OverseaWarehouseController
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
             'routing_revision' => (int) ($order?->routing_revision ?? 0),
+            'can_request_unsubmitted_transfer' => $order?->fulfillment_parent_id !== null
+                && $order?->fulfillment_role === 'original' && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && $shipment->shipped_at === null
+                && ! $manualTakeover && ! $shipOutAttempt && ! $xlwms && ! $webDraft
+                && ! $order?->allocation_frozen
+                && ! in_array($order?->fulfillmentAllocation?->status, [AllocationCostReviewSettings::PENDING], true),
             // Visibility only: the transfer service repeats all family, stock, OMS and review gates.
             'can_request_cancelled_moreplus_ny_transfer' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
                 && $order?->fulfillment_parent_id !== null && $order?->fulfillment_role === 'original'

@@ -184,6 +184,9 @@ final class WarehouseExceptionResolution
                         && ! DB::table('xlwms_de_dispatch_batch_items')->where('order_id', $id)->whereIn('status', ['queued', 'processing'])->exists(),
                     'US-NY' => $prior && UsNyOutboundBatch::recoveryEligible($prior, $o) && ! UsNyOutboundBatch::guarded($id),
                     'US-LA' => $this->morePlusPreCreateOnly($id),
+                    'US-SM' => $prior && WarehouseDispatchStatus::canRetryLocalBlock($prior)
+                        && (int) $prior->warehouse_id === (int) $s->warehouse_id
+                        && $prior->third_order_no === 'BYL-ERP-'.$id,
                     'CA' => CanadaOutboundBatch::releasePreCreateFailure($o, (int) $actor->getAuthIdentifier()),
                     default => false,
                 };

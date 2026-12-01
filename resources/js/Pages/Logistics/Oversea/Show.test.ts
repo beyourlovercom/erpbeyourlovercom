@@ -1858,3 +1858,29 @@ it('offers a verified MorePlus transfer without directly dispatching, only to au
     expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({expected_workflow_revision:'4',expected_routing_revision:'2',confirmed:'1'})
   }finally{page.unmount();denied.unmount();confirm.mockRestore();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
 })
+
+it('staff can select an original unsubmitted fulfillment target with explicit confirmation and reason',async()=>{
+  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="TRANSFER-ALL-TEST">')
+  const mock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({status:'cost_review_pending',message:'已提交费用审核',provider_post:false})})
+  vi.stubGlobal('fetch',mock)
+  const row={...usSmPendingRows.data[0],can_request_unsubmitted_transfer:true,workflow_revision:4,routing_revision:2}
+  const props={view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},manualTransferWarehouses:[{id:99,code:'FACTORY',name:'中国工厂'}]}
+  const page=mountPage({...props,canOperate:true,canResolveException:true})
+  const denied=mountPage({...props,canOperate:false,canResolveException:false})
+  try{
+    expect(denied.findAll('button').some(b=>b.text()==='原单改仓')).toBe(false)
+    await page.findAll('button').find(b=>b.text()==='原单改仓')!.trigger('click')
+    const dialog=page.get('[aria-label="原履约改仓"]')
+    await dialog.get('select[aria-label="目标仓库"]').setValue('99')
+    await dialog.get('input[aria-label="改仓原因"]').setValue('核实原仓未建单')
+    const submit=dialog.findAll('button').find(b=>b.text()==='提交改仓')!
+    expect(submit.attributes('disabled')).toBeDefined()
+    await dialog.get('input[type="checkbox"]').setValue(true)
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    await flushPromises()
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[0][0]).toBe('/logistics/orders/99/transfer-unsubmitted-fulfillment')
+    expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({warehouse_id:'99',note:'核实原仓未建单',confirmed:'1',expected_workflow_revision:'4',expected_routing_revision:'2'})
+  }finally{page.unmount();denied.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+})

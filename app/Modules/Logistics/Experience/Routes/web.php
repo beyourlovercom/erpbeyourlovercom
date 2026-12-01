@@ -298,6 +298,26 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
         return response()->json($resolution->takeOver($order, $request->user(), (int) $data['expected_workflow_revision']));
     })->middleware($execution)->whereNumber('order')->name('logistics.manual-takeover');
+    Route::post('/logistics/orders/{order}/transfer-unsubmitted-fulfillment', function (Request $request, Order $order, PendingFulfillmentReallocationService $service) {
+        $data = $request->validate([
+            'warehouse_id' => ['required', 'integer', 'min:1'],
+            'expected_workflow_revision' => ['required', 'integer', 'min:0'],
+            'expected_routing_revision' => ['required', 'integer', 'min:0'],
+            'confirmed' => ['required', 'accepted'],
+            'note' => ['required', 'string', 'max:1000'],
+        ]);
+        $updated = $service->reallocateUnsubmittedChild($order, (int) $data['warehouse_id'], $request->user(),
+            (int) $data['expected_routing_revision'], (int) $data['expected_workflow_revision'], $data['note']);
+        $pending = $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING;
+        $message = $pending ? '改仓方案已提交费用审核，批准前保留原仓。' : '原子单已改仓，请完成目标仓审核。';
+        if (! $request->expectsJson()) {
+            return back()->with('success', $message);
+        }
+
+        return response()->json(['status' => $pending ? 'cost_review_pending' : 'reallocated',
+            'order_id' => (int) $updated->id, 'warehouse_id' => $updated->shipment?->warehouse_id,
+            'provider_post' => false, 'message' => $message]);
+    })->middleware([...$execution, 'throttle:100,1,erp-logistics:logistics.transfer-unsubmitted:'])->whereNumber('order')->name('logistics.transfer-unsubmitted-fulfillment');
     Route::post('/logistics/orders/{order}/transfer-cancelled-moreplus-to-ny', function (Request $request, Order $order, PendingFulfillmentReallocationService $service) {
         $data = $request->validate([
             'expected_workflow_revision' => ['required', 'integer', 'min:0'],

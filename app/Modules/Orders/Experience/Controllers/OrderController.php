@@ -715,6 +715,7 @@ final class OrderController
                 && \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::hasAllocation($order, $order->fulfillmentAllocation, $hasCommittedDerivedFulfillment)
                 ? \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::token($order, $order->fulfillmentAllocation) : null,
             'can_partial_reallocate' => $canPartialReallocate,
+            'can_staff_transfer' => app(\App\Modules\Logistics\Application\LogisticsExecutionAccess::class)->allows($request->user()),
             'logistics_started' => $logisticsStarted,
             'requires_full_flow' => $requiresFullFlow,
             'selectable_warehouse_ids' => $selectableWarehouseIds,
@@ -1143,6 +1144,12 @@ final class OrderController
                 'origin_erp_order_id' => $segment->fulfillmentOrigin?->erp_order_id,
                 'cost_review_status'=>$segment->fulfillmentAllocation?->status,
                 'cost_review_note'=>$segment->fulfillmentAllocation?->plan_snapshot['cost_review']['note'] ?? null,
+                'routing_revision' => (int) $segment->routing_revision,
+                'workflow_revision' => (int) $segment->workflow_revision,
+                'can_request_unsubmitted_transfer' => $isSplit && $segment->fulfillment_role === 'original'
+                    && $segment->shipment?->warehouse_id !== null && ! $segment->allocation_frozen
+                    && ! $this->segmentLogisticsStarted($segment)
+                    && $segment->fulfillmentAllocation?->status !== \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING,
                 'can_reallocate' => $segment->fulfillmentAllocation?->status !== \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING && $isSplit
                     && (string) ($segment->fulfillment_role ?? '') !== 'replacement'
                     && ! $this->segmentLogisticsStarted($segment)
