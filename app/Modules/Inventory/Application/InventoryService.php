@@ -403,7 +403,8 @@ final class InventoryService
 
     private function normalizeWarehouse(array $attributes): array
     {
-        foreach (['slug','code'] as $key) if (isset($attributes[$key])) $attributes[$key] = strtolower(trim((string) $attributes[$key]));
+        if (isset($attributes['slug'])) $attributes['slug'] = strtolower(trim((string) $attributes['slug']));
+        if (isset($attributes['code'])) $attributes['code'] = strtoupper(trim((string) $attributes['code']));
         if (isset($attributes['country_code']) && $attributes['country_code'] !== '') $attributes['country_code'] = strtoupper(trim((string) $attributes['country_code']));
         if (array_key_exists('fulfillment_available_on', $attributes) && $attributes['fulfillment_available_on'] === '') $attributes['fulfillment_available_on'] = null;
         $keys = ['replenishment_lead_time_days','replenishment_safety_stock_days','replenishment_target_cover_days'];

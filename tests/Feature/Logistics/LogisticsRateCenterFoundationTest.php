@@ -74,6 +74,21 @@ final class LogisticsRateCenterFoundationTest extends TestCase
         $this->assertSame(0, DB::table('logistics_rate_versions')->where('status', 'approved')->count());
     }
 
+    public function test_moreplus_code_migration_preserves_usps_draft_zone_evidence(): void
+    {
+        $ids = $this->fixture();
+        DB::table('logistics_rate_books')->where('id', $ids['book'])->update(['key' => 'usps_public_20261004']);
+        DB::table('logistics_rate_zones')->where('id', $ids['zone'])->update(['warehouse_code' => 'us-la']);
+        $before = (array) DB::table('logistics_rate_zones')->find($ids['zone']);
+        $versionBefore = (array) DB::table('logistics_rate_versions')->find($ids['version']);
+        $migration = require database_path('migrations/2026_12_01_160000_canonicalize_moreplus_warehouse_code.php');
+        $migration->up();
+        $migration->up();
+        $before['warehouse_code'] = 'US-LA';
+        self::assertSame($before, (array) DB::table('logistics_rate_zones')->find($ids['zone']));
+        self::assertSame($versionBefore, (array) DB::table('logistics_rate_versions')->find($ids['version']));
+    }
+
     public function test_duplicate_file_fingerprint_is_rejected(): void
     {
         $this->fixture();

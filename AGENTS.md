@@ -1,3 +1,9 @@
+# OWNER-APPROVED ERP1 WAREHOUSE CODE STANDARD P0 (2026-12-01)
+
+ERP1 only: warehouse master code is canonical uppercase (US-LA, US-NY, US-SM, US-AMZ, DE, CA, FACTORY, TINGON, 007); URL slug remains lowercase and warehouse ID is immutable. Normalize warehouse code on write before uniqueness validation; do not lowercase code together with slug. Display the Chinese warehouse name, never substitute a known warehouse code. Preserve external provider IDs and raw historical evidence. Any identity correction must retain order/shipment/stock/review/provider references, pass warehouse, inventory, logistics and rate regressions, and require verified backup, CI, Owner UAT and production release gates. No external dispatch during migration.
+
+---
+
 # OWNER-FROZEN ERP1 BUSINESS ORDER IDENTITY / MANUAL EXCEPTION TAKEOVER P0 (2026-12-01)
 
 Rule ID: ERP1_EXCEPTION_MANUAL_TAKEOVER_P0_V1. ERP manages business orders; an API is only a fulfillment tool. API failure must never change the business order identity or lifecycle. ERP1 only. This supersedes the prior requirement to reset allocation and create a new child identity solely to retry an API failure. Preserve original order ID/number, allocation, line items, inventory and accounting linkage, every historical OMS ID and immutable attempt. A/B/C child orders remain reserved for genuine split, reallocation or replacement business events, not API retries. Independent explicit business withdrawal/archive policies remain valid but must never be invoked as a workaround for failed provider dispatch.

@@ -107,6 +107,31 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         self::assertNotContains('US-LA', collect($routing->options())->pluck('code')->all());
     }
 
+    public function test_canonical_code_migration_preserves_historical_shipment_and_prevents_repeat_on_manual_save(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $warehouse = $warehouses['US-LA'];
+        $warehouse->forceFill(['code' => 'us-la'])->save();
+        $order->shipment()->create([
+            'warehouse_id' => $warehouse->id, 'shipment_status' => 'shipped',
+            'tracking_number' => 'VERIFIED-HISTORICAL', 'shipped_at' => now(),
+        ]);
+        $beforeOrder = $order->fresh()->getAttributes();
+        $beforeShipment = $order->fresh()->shipment->getAttributes();
+        $migration = require database_path('migrations/2026_12_01_160000_canonicalize_moreplus_warehouse_code.php');
+        $migration->up();
+        $migration->up();
+        self::assertSame('US-LA', $warehouse->fresh()->code);
+        self::assertSame('us-la', $warehouse->fresh()->slug);
+        self::assertSame($beforeOrder, $order->fresh()->getAttributes());
+        self::assertSame($beforeShipment, $order->fresh()->shipment->getAttributes());
+        self::assertSame('美西 MorePlus 仓', app(OrderWarehouseRouting::class)->project($order->fresh())['name']);
+        app(\App\Modules\Inventory\Application\InventoryService::class)->updateWarehouse(
+            $warehouse->fresh(), ['code' => 'us-la'], $actor
+        );
+        self::assertSame('US-LA', $warehouse->fresh()->code);
+    }
+
     public function test_staff_route_and_pending_physical_warehouse_change_together(): void
     {
         [$order, $actor, $warehouse] = $this->fixture();
