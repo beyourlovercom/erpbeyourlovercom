@@ -6,13 +6,13 @@ type Params={
   data:{id:number}; options:Option[]
   source:(id:number)=>Source|undefined
   busy:(id:number)=>boolean
-  canReview:boolean
+  canReview:boolean; view:string
   save:(id:number,warehouseId:number)=>Promise<unknown>
 }
 const props=defineProps<{params:Params}>()
 const id=computed(()=>Number(props.params.data.id))
 const row=computed(()=>props.params.source(id.value))
-const eligible=computed(()=>props.params.canReview&&row.value?.review_status==='pending'
+const eligible=computed(()=>props.params.canReview&&(props.params.view==='exceptions'||row.value?.review_status==='pending')
   &&row.value.shipment_status==='pending'&&!row.value.tracking_number)
 async function update(event:Event){
   const select=event.target as HTMLSelectElement
