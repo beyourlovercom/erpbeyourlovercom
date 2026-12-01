@@ -137,6 +137,16 @@ final class ShipOutProductionReadOnlyGateway
                 || filled($shipment['shippedTime'] ?? null) || filled($shipment['trackingNumber'] ?? null)) {
                 throw new RuntimeException('SHIPOUT_RETRY_OUTBOUND_EVIDENCE');
             }
+            $packages = $shipment['packageList'] ?? [];
+            if (! is_array($packages)) {
+                throw new RuntimeException('SHIPOUT_RETRY_OUTBOUND_EVIDENCE');
+            }
+            foreach ($packages as $package) {
+                if (! is_array($package) || filled($package['trackingNumber'] ?? null)
+                    || filled($package['shippedTime'] ?? null)) {
+                    throw new RuntimeException('SHIPOUT_RETRY_OUTBOUND_EVIDENCE');
+                }
+            }
         }
     }
 

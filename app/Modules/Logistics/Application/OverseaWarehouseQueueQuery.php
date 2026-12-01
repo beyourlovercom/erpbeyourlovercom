@@ -34,6 +34,9 @@ final class OverseaWarehouseQueueQuery
     public function applyView($query, string $view): void
     {
         $query->whereDoesntHave('order.originalFulfillmentChildren');
+        if (in_array($view, ['review', 'stockout', 'pending', 'issued'], true)) {
+            $query->whereDoesntHave('order.operationalMarkers', fn ($m) => $m->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER));
+        }
         if ($view === 'review') {
             $this->progressQueries->overseasReview($query);
             $query->whereNot(fn ($q) => $this->providerIssued($q))
@@ -93,6 +96,8 @@ final class OverseaWarehouseQueueQuery
                 // Provider failures are factual, including when staff chose
                 // Sending or a stockout hold. Never hide a failed OMS attempt.
                 $exceptions->where(fn ($q) => $this->providerException($q))
+                    ->orWhere(fn ($q) => $q->where('shipment_status', 'pending')
+                        ->whereHas('order.operationalMarkers', fn ($m) => $m->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)))
                     ->orWhere(fn ($q) => WebsiteSyncException::forShipment($q))
                     ->orWhere(function ($conflict): void {
                         $conflict->where('shipment_status', 'pending');

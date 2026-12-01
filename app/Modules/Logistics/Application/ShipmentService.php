@@ -8,12 +8,18 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotConsumptionCapture;
 use App\Modules\Inventory\Application\ProductPackagingStandardReader;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
+use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
+use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
+use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Infrastructure\Models\LogisticsReview;
 use App\Modules\Logistics\Infrastructure\Models\LogisticsReviewHistory;
 use App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt;
 use App\Modules\Logistics\Infrastructure\Models\ShipmentItemPackagingSnapshot;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Application\OrderStatus;
+use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Sync\Application\ManualSyncService;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
@@ -41,9 +47,9 @@ final class ShipmentService
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
             abort_if($lockedOrder->allocation_frozen, 409, '冻结分仓订单必须先逐单确认分仓。');
-            abort_if(\App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch::guarded((int) $lockedOrder->id), 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
-            abort_if(\App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch::guarded((int)$lockedOrder->id),409,'美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
-            abort_if(\App\Modules\Orders\Application\DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再保存履约草稿。');
+            abort_if(CanadaOutboundBatch::guarded((int) $lockedOrder->id), 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
+            abort_if(UsNyOutboundBatch::guarded((int) $lockedOrder->id), 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
+            abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再保存履约草稿。');
             $this->assertNoPendingReview($lockedOrder);
             $this->paymentGate->assertAllowed($lockedOrder);
             abort_unless($lockedOrder->order_status?->value === 'pending_shipment', 409, '只有待发货订单可以保存履约草稿');
@@ -93,11 +99,11 @@ final class ShipmentService
             $shipment->save();
             $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id, $allowUnreservedAllocation);
             if ($warehouseProvided && config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
-                app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
+                app(UsNyAllocationReservation::class)
                     ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor, 'US-NY', $allowUnreservedAllocation);
             }
             if ($warehouseProvided && config('wlwy.ca_inventory_apply_enabled')) {
-                app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
+                app(UsNyAllocationReservation::class)
                     ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor, 'CA', $allowUnreservedAllocation);
             }
             $this->syncPackagingSnapshots($lockedOrder, $shipment);
@@ -128,14 +134,14 @@ final class ShipmentService
             409, '所属分仓与实际发货仓不一致。请先完成真实分仓和仓库审核；不得从原仓发货。');
     }
 
-    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor): Model
+    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor, ?int $verifiedShipOutAttemptId = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $verifiedShipOutAttemptId): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
             abort_if($lockedOrder->allocation_frozen, 409, '冻结分仓订单必须先逐单确认分仓。');
-            abort_if(\App\Modules\Orders\Application\DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再确认发货。');
+            abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再确认发货。');
             // Split children own dispatch progress. A stale root allocation or shortage
             // label cannot suspend an independent segment; explicit exception holds remain.
             $parentBlockingStatuses = [...OrderManualHoldStatus::CODES, 'out_of_stock'];
@@ -150,6 +156,15 @@ final class ShipmentService
             $this->assertNoPendingReview($lockedOrder);
             $this->paymentGate->assertAllowed($lockedOrder);
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
+            abort_if($verifiedShipOutAttemptId !== null && strtoupper((string) $shipment->warehouse?->code) !== 'US-LA',
+                409, 'OMS 核验对应的实际发货仓已变化，请重新核实。');
+            if (strtoupper((string) $shipment->warehouse?->code) === 'US-LA') {
+                $active = ShipOutAttemptLedger::active((int) $lockedOrder->id)->first();
+                abort_if($verifiedShipOutAttemptId !== null && (int) ($active->id ?? 0) !== $verifiedShipOutAttemptId,
+                    409, 'OMS 核验对应的履约尝试已变化，请重新核实。');
+                abort_if($active && $active->retry_of_attempt_id !== null && in_array($active->status, ['in_flight', 'sent_once'], true),
+                    409, '人工重推请求正在提交，请先核实结果再确认出库。');
+            }
             $alreadyShipped = $lockedOrder->order_status?->value === 'shipped' && $shipment->shipment_status === 'shipped';
             $before = $this->snapshot($shipment);
             $originalWarehouseId = (int) $shipment->warehouse_id;
@@ -205,12 +220,12 @@ final class ShipmentService
                 $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id);
                 $this->syncPackagingSnapshots($lockedOrder, $shipment);
             }
-            if (!$alreadyShipped && config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
-                app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
+            if (! $alreadyShipped && config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
+                app(UsNyAllocationReservation::class)
                     ->commit($lockedOrder, (int) $shipment->warehouse_id, $actor);
             }
-            if (!$alreadyShipped && config('wlwy.ca_inventory_apply_enabled')) {
-                app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
+            if (! $alreadyShipped && config('wlwy.ca_inventory_apply_enabled')) {
+                app(UsNyAllocationReservation::class)
                     ->commit($lockedOrder, (int) $shipment->warehouse_id, $actor, 'CA');
             }
             if ($lockedOrder->order_status?->value !== 'shipped') {
@@ -248,10 +263,11 @@ final class ShipmentService
             if ($mapped === null) {
                 if ($manualAllocation && (config('warehouse_final_sku.require_verified_mapping') || ($moved && filled($item->final_sku)))) {
                     $code = (string) Warehouse::query()->whereKey($selectedWarehouseId)->value('code');
-                    $canonical = (string) \App\Modules\Products\Infrastructure\Models\Product::query()->whereKey($item->product_id)->value('sku');
+                    $canonical = (string) Product::query()->whereKey($item->product_id)->value('sku');
                     $sku = $this->finalSkus->resolveForAllocation((int) $item->product_id, $code, $canonical, true);
                     abort_if(trim($sku) === '' || strcasecmp($sku, 'gift') === 0, 422, '请选择真实 ERP 商品 SKU');
                     $item->forceFill(['sku' => $sku, 'resolved_fulfillment_sku' => $sku, 'final_sku' => null])->save();
+
                     continue;
                 }
                 abort_if((bool) config('warehouse_final_sku.require_verified_mapping')
@@ -266,6 +282,7 @@ final class ShipmentService
                         'final_sku' => null,
                     ])->save();
                 }
+
                 continue;
             }
 

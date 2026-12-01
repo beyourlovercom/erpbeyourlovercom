@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutReadOnlyGateway;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutSandboxOutboundTransport;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -30,8 +31,7 @@ final class ShipOutSandboxDispatchService
         int $orderId, string $shipDate, ?string $expectedPayloadHash = null,
         string $shippingMode = '9', ?string $labelToken = null,
         ?int $actorId = null
-    ): array
-    {
+    ): array {
         if (app()->environment('production')) {
             throw new RuntimeException('SHIPOUT_SANDBOX_FORBIDDEN_IN_PRODUCTION');
         }
@@ -40,19 +40,21 @@ final class ShipOutSandboxDispatchService
             throw new RuntimeException('SHIPOUT_SANDBOX_DISPATCH_DISABLED');
         }
         $whId = trim((string) config('shipout.sandbox_warehouse_id', ''));
-        if ($whId === '') throw new RuntimeException('SHIPOUT_SANDBOX_WAREHOUSE_NOT_CONFIGURED');
+        if ($whId === '') {
+            throw new RuntimeException('SHIPOUT_SANDBOX_WAREHOUSE_NOT_CONFIGURED');
+        }
 
         $order = Order::query()->with(['shipment.warehouse', 'shipment.overseaReview', 'address', 'items'])
             ->findOrFail($orderId);
         abort_if($order->isOperationallyArchived(), 409, '归档订单不能提交海外仓。');
-        $label=$shippingMode==='6'
-            ? $this->labels->resolve($orderId, (int)$actorId, (string)$labelToken)
+        $label = $shippingMode === '6'
+            ? $this->labels->resolve($orderId, (int) $actorId, (string) $labelToken)
             : null;
-        if ($shippingMode!=='6' && $labelToken!==null) {
+        if ($shippingMode !== '6' && $labelToken !== null) {
             throw new RuntimeException('SHIPOUT_LABEL_TOKEN_INVALID');
         }
         $payload = $this->factory->fromApprovedOrder($order, $whId, $shipDate, $shippingMode, $label);
-        $payload = $this->stock->verify($order,$payload,$whId);
+        $payload = $this->stock->verify($order, $payload, $whId);
         $orderNo = (string) $payload[0]['orderNo'];
         if ($orderNo !== trim((string) config('shipout.sandbox_order_allowlist', ''))) {
             throw new RuntimeException('SHIPOUT_ORDER_NOT_APPROVED_IN_SANDBOX_ALLOWLIST');
@@ -70,25 +72,28 @@ final class ShipOutSandboxDispatchService
         }
         try {
             $inserted = DB::transaction(function () use ($order, $orderNo, $whId, $hash) {
-                \App\Modules\Logistics\Application\AllocationDispatchFence::lock((int) $order->id,
-                    \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
+                AllocationDispatchFence::lock((int) $order->id,
+                    AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
+
                 return DB::table('shipout_dispatch_attempts')->insertOrIgnore([
-                'order_id' => $order->id,
-                'order_no' => $orderNo,
-                'provider_warehouse_id' => $whId,
-                'payload_hash' => $hash,
-                'status' => 'uncertain',
-                'created_at' => now(), 'updated_at' => now(),
+                    'order_id' => $order->id,
+                    'order_no' => $orderNo,
+                    'provider_warehouse_id' => $whId,
+                    'payload_hash' => $hash,
+                    'status' => 'uncertain',
+                    'created_at' => now(), 'updated_at' => now(),
                 ]);
             });
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_ATTEMPT_LEDGER_UNAVAILABLE');
         }
-        if ($inserted !== 1) throw new RuntimeException('SHIPOUT_DUPLICATE_ATTEMPT_BLOCKED');
+        if ($inserted !== 1) {
+            throw new RuntimeException('SHIPOUT_DUPLICATE_ATTEMPT_BLOCKED');
+        }
         if ($shippingMode === '6') {
             // This is now committed to exactly one attempt: invalidate label
             // token before POST, even if provider times out or returns ERR.
-            $this->labels->consume($orderId, (int)$actorId, (string)$labelToken);
+            $this->labels->consume($orderId, (int) $actorId, (string) $labelToken);
         }
 
         try {
@@ -97,13 +102,14 @@ final class ShipOutSandboxDispatchService
             // Sentinel remains uncertain on all failures, even bad HTTP.
             throw new RuntimeException('SHIPOUT_SUBMISSION_OUTCOME_UNKNOWN');
         }
-        DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)
+        ShipOutAttemptLedger::active((int) $order->id)->where('order_no', $orderNo)
             ->update([
                 'status' => $result['status'],
                 'provider_order_id' => $result['provider_order_id'],
                 'result_code' => $result['result_code'],
                 'updated_at' => now(),
             ]);
+
         return $result;
     }
 }

@@ -14,9 +14,11 @@ use App\Modules\Logistics\Application\OverseaTrackingReturnService;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\SelectedExportOrderIds;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService;
 use App\Modules\Logistics\Application\WarehouseDispatchStatus;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
@@ -163,16 +165,17 @@ final class OverseaWarehouseController
         // Production V1 projection: local signed attempt ledger only; no
         // ShipOut HTTP request on list render or tab counts.
         $shipOutAttempts = in_array($warehouseKey, ['us-moreplus', 'all'], true)
-            ? DB::table('shipout_dispatch_attempts')
+            ? DB::table('shipout_dispatch_attempts')->where('active_slot', 1)
                 ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
-                ->get(['order_id', 'status', 'provider_order_id', 'provider_warehouse_id'])
+                ->get(['id', 'order_id', 'status', 'provider_order_id', 'provider_warehouse_id'])
                 ->keyBy('order_id')
             : collect();
         // Read-only, paginated batch audit projection; never calls ShipOut on list render.
         $shipOutBatchItems = in_array($warehouseKey, ['us-moreplus', 'all'], true)
             && Schema::hasTable('shipout_production_batch_items')
             ? DB::table('shipout_production_batch_items')
+                ->where(fn ($q) => ShipOutAttemptLedger::excludeSupersededBatch($q, 'shipout_production_batch_items'))
                 ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
                 ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id', 'updated_at'])->unique('order_id')->keyBy('order_id')
             : collect();
@@ -180,9 +183,12 @@ final class OverseaWarehouseController
         // while listing, pagination or counting.
         $shipOutReadbacks = in_array($warehouseKey, ['us-moreplus', 'all'], true)
             && Schema::hasTable('shipout_oms_readbacks')
-            ? DB::table('shipout_oms_readbacks')
-                ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
-                ->orderByDesc('id')->get(['order_id', 'provider_order_id', 'provider_status', 'state', 'reason_code', 'checked_at'])
+            ? DB::table('shipout_oms_readbacks as r')
+                ->join('shipout_dispatch_attempts as a', 'a.order_id', '=', 'r.order_id')
+                ->where('a.active_slot', 1)
+                ->where(fn ($q) => ShipOutAttemptLedger::matchReadback($q, 'r', 'a'))
+                ->whereIn('r.order_id', $shipments->getCollection()->pluck('order_id')->all())
+                ->orderByDesc('r.id')->get(['r.order_id', 'r.provider_order_id', 'r.provider_status', 'r.state', 'r.reason_code', 'r.checked_at'])
                 ->unique('order_id')->keyBy('order_id')
             : collect();
         $caAttempts = in_array($warehouseKey, ['ca', 'all'], true)
@@ -340,7 +346,7 @@ final class OverseaWarehouseController
             'viewCounts' => fn () => $this->viewCounts($warehouseMap, $selectedWarehouse),
             'canResolveException' => $this->executionAccess->allows($request->user()),
             'canReview' => $this->reviewAccess->allows($request->user()),
-            'canArchive' => (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
+            'canArchive' => $view !== 'exceptions' && (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canOperate' => ($warehouseKey !== 'all' || $view === 'pending')
                 && $this->executionAccess->allows($request->user()),
             'canTrackingSync' => app(LogisticsTrackingPushAccess::class)->allows($request->user()),
@@ -736,6 +742,15 @@ final class OverseaWarehouseController
             $shipOutBatchItem = null;
         }
 
+        $manualTakeover = $order?->operationalMarkers->contains('marker', 'warehouse_manual_takeover') ?? false;
+        $dispatch = strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
+            ? ShipOutProductionDispatchState::warehouseDispatch($shipOutAttempt, (string) $shipment->shipment_status, $shipOutBatchItem, $shipOutReadback)
+            : WarehouseDispatchStatus::from((string) $shipment->shipment_status, $xlwms, $shipment->warehouse?->code);
+        if ($manualTakeover && $shipment->shipment_status === 'pending') {
+            $dispatch['label'] = '已人工接管 · '.$dispatch['label'];
+            $dispatch['can_prepare_cancelled_retry'] = false;
+        }
+
         return [
             'line' => $line,
             'order_id' => $order?->id,
@@ -768,9 +783,13 @@ final class OverseaWarehouseController
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
             'order_kind' => $order?->order_kind?->value,
-            'warehouse_dispatch' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
-                ? ShipOutProductionDispatchState::warehouseDispatch($shipOutAttempt, (string) $shipment->shipment_status, $shipOutBatchItem, $shipOutReadback)
-                : WarehouseDispatchStatus::from((string) $shipment->shipment_status, $xlwms, $shipment->warehouse?->code),
+            'warehouse_dispatch' => $dispatch,
+            'manual_takeover' => $manualTakeover,
+            'shipout_retry_enabled' => $manualTakeover && $effectiveApproved && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && ($shipOutReadback->state ?? null) === 'cancelled'
+                && (int) ($shipOutReadback->provider_status ?? 0) === 6
+                && filled($shipOutAttempt->provider_order_id ?? null)
+                && ShipOutRetryDispatchService::enabledFor((int) $order?->id),
             'shipout_production' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
                 ? ShipOutProductionDispatchState::from($shipOutAttempt, $shipOutBatchItem, $shipOutReadback) : null,
             'source_type' => ($order?->fulfillment_parent_id ? $order->fulfillmentParent?->source_type : $order?->source_type) instanceof \BackedEnum
