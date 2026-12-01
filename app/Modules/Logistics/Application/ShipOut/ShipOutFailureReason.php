@@ -39,7 +39,7 @@ final class ShipOutFailureReason
             'SHIPOUT_R10_US_ADDRESS_INVALID' => '美国地址州代码无效；请输入有效州名或两位代码（如 Colorado / CO），请核对州、城市及邮编是否填反',
             'SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE' => '仓库没有精确匹配的可用 SKU；请核对 SKU 和库存',
             'SHIPOUT_R10_INSUFFICIENT_AVAILABLE_STOCK' => '仓库可用库存不足；请核对库存',
-            'SHIPOUT_R10_PRIOR_ATTEMPT_BLOCKED', 'SHIPOUT_R10_PROVIDER_ORDER_EXISTS' => '已有仓库提交记录；请核对 OMS，取消未出库的订单可重新分仓后提交新履约',
+            'SHIPOUT_R10_PRIOR_ATTEMPT_BLOCKED', 'SHIPOUT_R10_PROVIDER_ORDER_EXISTS' => '已有仓库提交记录；请核对 OMS，已取消且未出库的订单可人工接管；保留原订单',
             'SHIPOUT_RETRY_IDENTITY_UNBOUND' => '原 OMS 身份无法确认；请核对单号',
             'SHIPOUT_RETRY_CANCEL_NOT_VERIFIED' => '正式 OMS 未确认原单已取消且未出库；禁止准备重推',
             'SHIPOUT_RETRY_OUTBOUND_EVIDENCE' => '原 OMS 仍有物流或出库证据；请人工核对，不能重推',

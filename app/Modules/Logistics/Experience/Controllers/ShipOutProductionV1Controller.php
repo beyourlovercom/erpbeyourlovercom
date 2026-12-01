@@ -157,6 +157,23 @@ final class ShipOutProductionV1Controller
         });
     }
 
+    /** R2 reference reservation only. No second provider POST is exposed. */
+    public function prepareRetryReference(Order $order, Request $request,
+        \App\Modules\Logistics\Application\ShipOut\ShipOutRetryPreparation $preparation,
+        ShipOutProductionV1OperatorAccess $operatorAccess): JsonResponse
+    {
+        $this->guardWarehouse($order);
+        abort_unless($operatorAccess->allows($request->user()), 403);
+        abort_unless($this->readEnabled(), 423, '正式仓库查询未启用。');
+        $data = $request->validate(['confirmed' => ['required', 'accepted'],
+            'provider_order_id' => ['required', 'string', 'max:128'], 'expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+        try {
+            return response()->json($preparation->prepare($order, $data['provider_order_id'], $request->user(), (int) $data['expected_workflow_revision']));
+        } catch (RuntimeException $error) {
+            return $this->blocked($error->getMessage());
+        }
+    }
+
     public function status(Order $order, ShipOutProductionOmsReadbackService $reconcile): JsonResponse
     {
         $this->guardWarehouse($order);

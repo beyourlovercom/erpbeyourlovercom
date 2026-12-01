@@ -1260,6 +1260,73 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
 
+    public function test_r2_refuses_retry_reference_if_candidate_already_exists(): void
+    {
+        $order = $this->order();
+        $this->allowSyntheticHttpPost();
+        $this->enableProductionV1();
+        $order->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => auth()->id(), 'marked_at' => now()]);
+        $attemptId = DB::table('shipout_dispatch_attempts')->insertGetId([
+            'order_id' => $order->id, 'order_no' => self::REF, 'provider_warehouse_id' => self::WAREHOUSE,
+            'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged', 'provider_order_id' => 'ORDER-123',
+            'result_code' => 'ASYNC_ACCEPTED_QUERY_REQUIRED', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $detail = ['orderId' => 'ORDER-123', 'orderNO' => self::REF, 'warehouseId' => self::WAREHOUSE,
+            'status' => 6, 'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]]];
+        Http::fake(['https://open.shipout.com/api/*' => Http::sequence()
+            ->push(['result' => 'OK', 'data' => $detail])
+            ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [$detail]]])
+            ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [[
+                'orderId' => 'EXISTING-RETRY', 'orderNO' => 'BYL-R-'.$order->id.'-'.$attemptId,
+                'warehouseId' => self::WAREHOUSE, 'status' => 3,
+            ]]]])]);
+        $url = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/retry-reference";
+        $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123',
+            'expected_workflow_revision' => $order->fresh()->workflow_revision])->assertConflict();
+        $this->assertDatabaseCount('shipout_retry_preparations', 0);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_r2_prepares_distinct_provider_reference_without_changing_order_or_sending(): void
+    {
+        $order = $this->order();
+        $this->allowSyntheticHttpPost();
+        $this->enableProductionV1();
+        $actor = auth()->user();
+        $order->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $actor->id, 'marked_at' => now()]);
+        $attemptId = DB::table('shipout_dispatch_attempts')->insertGetId([
+            'order_id' => $order->id, 'order_no' => self::REF, 'provider_warehouse_id' => self::WAREHOUSE,
+            'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged', 'provider_order_id' => 'ORDER-123',
+            'result_code' => 'ASYNC_ACCEPTED_QUERY_REQUIRED', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $ref = 'BYL-R-'.$order->id.'-'.$attemptId;
+        $detail = ['orderId' => 'ORDER-123', 'orderNO' => self::REF, 'warehouseId' => self::WAREHOUSE,
+            'status' => 6, 'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]]];
+        $row = array_replace($detail, ['cancelReason' => 'EzeeShip error']);
+        Http::fake(['https://open.shipout.com/api/*' => Http::sequence()
+            ->push(['result' => 'OK', 'data' => $detail])
+            ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [$row]]])
+            ->push(['result' => 'OK', 'data' => ['total' => 0, 'records' => []]])]);
+        $before = $order->fresh()->getAttributes();
+        $shipmentBefore = $order->fresh()->shipment->getAttributes();
+        $url = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/retry-reference";
+        $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123',
+            'expected_workflow_revision' => $order->fresh()->workflow_revision])
+            ->assertOk()->assertJsonPath('status', 'retry_reference_prepared')
+            ->assertJsonPath('provider_order_no', $ref)->assertJsonPath('provider_post', false)
+            ->assertJsonPath('execution_enabled', false);
+        $this->assertSame($before, $order->fresh()->getAttributes());
+        $this->assertSame($shipmentBefore, $order->fresh()->shipment->getAttributes());
+        $this->assertDatabaseHas('shipout_retry_preparations', ['order_id' => $order->id, 'prior_attempt_id' => $attemptId,
+            'prior_provider_order_id' => 'ORDER-123', 'provider_order_no' => $ref]);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attemptId, 'provider_order_id' => 'ORDER-123']);
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
     public function test_v1_production_send_route_denies_non_operator(): void
     {
         $order = $this->order();

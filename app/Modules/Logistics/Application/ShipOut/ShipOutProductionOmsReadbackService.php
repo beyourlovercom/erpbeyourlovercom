@@ -38,7 +38,7 @@ final class ShipOutProductionOmsReadbackService
         }
         $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)
             ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
-            ->first(['provider_order_id']);
+            ->first(['id', 'provider_order_id']);
         if (! $attempt) {
             throw new RuntimeException('SHIPOUT_R12_ORIGINAL_ATTEMPT_REQUIRED');
         }
@@ -47,7 +47,7 @@ final class ShipOutProductionOmsReadbackService
             && ! hash_equals((string) $attempt->provider_order_id, $providerId)) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
         }
-        $previous = DB::table('shipout_oms_readbacks')->where('order_id', $orderId)
+        $previous = $this->attemptReadbacks($orderId, $attempt)
             ->orderByDesc('id')->first(['provider_order_id', 'state', 'reason_code', 'checked_at']);
         if ($previous && $previous->provider_order_id && $providerId !== (string) $previous->provider_order_id) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
@@ -98,6 +98,7 @@ final class ShipOutProductionOmsReadbackService
 
         DB::table('shipout_oms_readbacks')->insert([
             'order_id' => $orderId,
+            'dispatch_attempt_id' => $attempt->id,
             'provider_order_id' => $providerId ?: null,
             'provider_status' => is_int($status) ? $status : null,
             'state' => $state,
@@ -108,7 +109,7 @@ final class ShipOutProductionOmsReadbackService
         // A late cancellation can arrive AFTER the two-read batch completed.
         // Keep historical batch results aligned with the actual exception
         // queue, without modifying the immutable POST or shipment/Tracking.
-        $this->quarantineCompletedBatchIfLaterException($orderId, $state, $reason);
+        $this->quarantineCompletedBatchIfLaterException($orderId, (string) $attempt->provider_order_id, $state, $reason);
         if ($reason === null && in_array($state, ['confirmed', 'warehouse_awaiting', 'provider_shipped'], true)) {
             $this->recoverTemporaryReadback($orderId, $providerId);
         }
@@ -120,9 +121,9 @@ final class ShipOutProductionOmsReadbackService
     }
 
     private function quarantineCompletedBatchIfLaterException(
-        int $orderId, string $state, ?string $reason
+        int $orderId, string $providerId, string $state, ?string $reason
     ): void {
-        if (! in_array($state, ['cancelled', 'unverified'], true)) {
+        if ($providerId === '' || ! in_array($state, ['cancelled', 'unverified'], true)) {
             return;
         }
 
@@ -131,7 +132,7 @@ final class ShipOutProductionOmsReadbackService
             ? ($reason ?: 'PROVIDER_CANCELLED_OTHER')
             : 'OMS_READBACK_UNAVAILABLE_MANUAL_CHECK';
         $affected = DB::table('shipout_production_batch_items')
-            ->where('order_id', $orderId)
+            ->where('order_id', $orderId)->where('provider_order_id', $providerId)
             ->whereIn('status', $state === 'cancelled' ? ['oms_visible', 'provider_cancelled'] : ['oms_visible'])
             ->update([
                 'status' => $itemStatus,
@@ -142,7 +143,7 @@ final class ShipOutProductionOmsReadbackService
         if ($affected > 0) {
             DB::table('shipout_production_batches')
                 ->whereIn('id', DB::table('shipout_production_batch_items')
-                    ->where('order_id', $orderId)
+                    ->where('order_id', $orderId)->where('provider_order_id', $providerId)
                     ->where('status', $itemStatus)->select('batch_id'))
                 ->where('status', 'completed')
                 ->update(['status' => 'completed_partial', 'updated_at' => now()]);
@@ -158,7 +159,7 @@ final class ShipOutProductionOmsReadbackService
             $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
                 ->where('status', 'acknowledged')->where('provider_order_id', $providerId)->lockForUpdate()->first();
-            $latest = DB::table('shipout_oms_readbacks')->where('order_id', $orderId)->latest('id')->first();
+            $latest = $attempt ? $this->attemptReadbacks($orderId, $attempt)->latest('id')->first() : null;
             if (! $attempt || ! $latest || $latest->provider_order_id !== $providerId
                 || ! in_array($latest->state, ['confirmed', 'warehouse_awaiting', 'provider_shipped'], true)
                 || $latest->reason_code !== null) {
@@ -182,17 +183,28 @@ final class ShipOutProductionOmsReadbackService
         });
     }
 
+    private function attemptReadbacks(int $orderId, object $attempt): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('shipout_oms_readbacks')->where('order_id', $orderId)
+            ->where(function ($scope) use ($attempt): void {
+                $scope->where('dispatch_attempt_id', $attempt->id)
+                    ->orWhere(function ($legacy) use ($attempt): void {
+                        $legacy->whereNull('dispatch_attempt_id')->where('provider_order_id', $attempt->provider_order_id);
+                    });
+            });
+    }
+
     private function recordUnavailable(int $orderId): void
     {
         try {
             $attempt = DB::table('shipout_dispatch_attempts')
                 ->where('order_id', $orderId)
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
-                ->first(['provider_order_id']);
+                ->first(['id', 'provider_order_id']);
             if (! $attempt) {
                 return;
             }
-            $prior = DB::table('shipout_oms_readbacks')->where('order_id', $orderId)
+            $prior = $this->attemptReadbacks($orderId, $attempt)
                 ->orderByDesc('id')->first(['state', 'reason_code']);
             $cancelled = (string) ($prior->state ?? '') === 'cancelled';
             $state = $cancelled ? 'cancelled' : 'unverified';
@@ -201,6 +213,7 @@ final class ShipOutProductionOmsReadbackService
                 : 'OMS_READBACK_UNAVAILABLE_MANUAL_CHECK';
             DB::table('shipout_oms_readbacks')->insert([
                 'order_id' => $orderId,
+                'dispatch_attempt_id' => $attempt->id,
                 'provider_order_id' => $attempt->provider_order_id ?: null,
                 'provider_status' => null,
                 'state' => $state,
@@ -208,7 +221,7 @@ final class ShipOutProductionOmsReadbackService
                 'checked_at' => now(),
                 'created_at' => now(),
             ]);
-            $this->quarantineCompletedBatchIfLaterException($orderId, $state, $reason);
+            $this->quarantineCompletedBatchIfLaterException($orderId, (string) $attempt->provider_order_id, $state, $reason);
         } catch (\Throwable) {
             // Never replace the original provider exception or leak credentials.
         }
