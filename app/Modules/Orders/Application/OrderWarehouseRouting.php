@@ -9,6 +9,9 @@ use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
+use App\Modules\Logistics\Application\AssistedFulfillmentService;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
+use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
@@ -286,11 +289,60 @@ final class OrderWarehouseRouting
         });
     }
 
+    /** Review-workbench physical change: reuse the reservation-aware fulfillment draft.
+     * Caller holds the order lock and resets the review in the same transaction.
+     */
+    public function reassignForReview(Order $order, Warehouse $warehouse, Authenticatable $actor): Order
+    {
+        abort_unless(DB::transactionLevel() > 0, 500, '改仓必须处于事务内');
+        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($order);
+        abort_if(app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+            409, '费用审核已开启，请先撤销原分仓并提交完整新方案，不能绕过费用审核直接改仓。');
+        $this->assertSafeToReassign($order, $order->shipment, true);
+        AllocationDispatchFence::assertAutomaticAllowed($order);
+        abort_if($order->externalReferences()->where('provider', 'historical_logistics')->exists(), 409,
+            '历史物流订单请先核实原履约。');
+        foreach (['xlwms_dispatch_attempts', 'warehouse_dispatch_states', 'xlwms_web_draft_attempts',
+            'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items',
+            'wlwy_ca_batch_items'] as $table) {
+            abort_if(DB::table($table)->where('order_id', $order->id)->exists(), 409,
+                '原仓存在推送或排队历史，请先核实原仓履约，再通过正式撤销分仓流程改仓。');
+        }
+        $code = OverseaWarehouseReviewService::canonicalWarehouseCode($warehouse->code);
+        abort_unless($code !== null, 422, '请选择有效海外仓');
+        $before = $order->routing_warehouse_code;
+        $fromWarehouseId = $order->shipment?->warehouse_id;
+        $this->syncSubmittedAllocation($order, $warehouse, $code, $actor);
+        $order->routing_warehouse_code = $code;
+        $order->routing_revision = (int) $order->routing_revision + 1;
+        $order->save();
+        $updated = app(AssistedFulfillmentService::class)->saveDraft($order, [
+            'warehouse_id' => (int) $warehouse->id,
+            'carrier' => OverseaWarehouseReviewService::carrierForWarehouseCode($code),
+            'service' => null,
+            'carrier_selection_source' => 'automatic',
+        ], $actor);
+        DB::table('order_warehouse_route_histories')->insert([
+            'order_id' => $order->id, 'actor_id' => $actor->getAuthIdentifier(),
+            'from_code' => $before, 'to_code' => $code,
+            'revision' => $order->routing_revision, 'created_at' => now(),
+        ]);
+        $this->audit->record(
+            AuditActor::user($actor, AuditSource::Web), 'order.warehouse_route_changed',
+            Order::class, $order->id,
+            ['code' => $before, 'warehouse_id' => $fromWarehouseId],
+            ['code' => $code, 'warehouse_id' => (int) $warehouse->id, 'revision' => $order->routing_revision],
+            'oversea_review_physical_reallocation',
+        );
+
+        return $updated;
+    }
+
     /**
      * Never rewrite an in-flight physical dispatch. A split child, warehouse
      * reservation or already-submitted OMS order requires its dedicated flow.
      */
-    private function assertSafeToReassign(Order $order, $shipment): void
+    private function assertSafeToReassign(Order $order, $shipment, bool $allowReserved = false): void
     {
         abort_unless($order->order_status?->value === 'pending_shipment', 409,
             '只有待发货订单可以直接调整实际发货仓。');
@@ -308,7 +360,7 @@ final class OrderWarehouseRouting
         abort_if($order->procurementOrder()->where('origin', 'external')
             ->whereNull('released_at')->exists(), 409,
             '外采订单尚未确认到货，不能直接改为普通仓库发货。');
-        abort_if(app(InventoryReservationRepository::class)->activeForOrder((int) $order->id), 409,
+        abort_if(! $allowReserved && app(InventoryReservationRepository::class)->activeForOrder((int) $order->id), 409,
             '订单有已锁定库存，请通过正式分仓流程调整并重新校验库存。');
     }
 

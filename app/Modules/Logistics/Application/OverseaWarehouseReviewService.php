@@ -13,6 +13,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\NotificationCenter\Application\NotificationPublisher;
 use App\Modules\Orders\Application\OrderWorkflowStatusService;
+use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -73,19 +74,24 @@ final class OverseaWarehouseReviewService
             abort_unless($shipment && $shipment->warehouse_id, 409, '订单尚未分配海外仓');
             $review = $this->reviewForMutation($locked);
 
+            if (array_key_exists('warehouse_id', $data)) {
+                abort_if(isset($data['expected_warehouse_id']) && (int) $data['expected_warehouse_id'] !== (int) $shipment->warehouse_id,
+                    409, '发货仓库已被其他员工修改，请核实最新记录。');
+            }
             if (array_key_exists('warehouse_id', $data) && (int) $data['warehouse_id'] !== (int) $shipment->warehouse_id) {
+                abort_unless(self::canonicalWarehouseCode($shipment->warehouse?->code) !== null, 422, '原仓库不是海外仓');
+                abort_unless(in_array(app(OverseaWarehouseQueueQuery::class)->destination((int) $locked->id), ['review', 'exceptions'], true),
+                    409, '仅待审核或未发货的异常订单可在此直接改仓。');
                 $warehouse = Warehouse::query()->whereKey((int) $data['warehouse_id'])
                     ->where('is_active', true)->firstOrFail();
                 $warehouseCode = self::canonicalWarehouseCode($warehouse->code);
                 abort_unless($warehouseCode !== null, 422, '该订单不是海外仓订单');
-                $carrier = self::CARRIER_BY_CODE[$warehouseCode] ?? null;
-                $locked = $this->fulfillment->saveDraft($locked, [
-                    'warehouse_id' => $warehouse->id,
-                    'carrier' => $carrier,
-                    'service' => null,
-                    'carrier_selection_source' => 'automatic',
-                ], $actor);
-                $review->forceFill(['status' => 'pending', 'reviewed_warehouse_id' => null, 'reviewed_by' => null, 'reviewed_at' => null])->save();
+                $locked = app(OrderWarehouseRouting::class)->reassignForReview($locked, $warehouse, $actor);
+                $review->forceFill(['status' => 'pending', 'progress' => 'pending_review',
+                    'reviewed_warehouse_id' => null, 'reviewed_by' => null, 'reviewed_at' => null])->save();
+                if ($locked->workflow_status !== 'pending_review') {
+                    $locked = $this->workflow->set($locked, 'pending_review', (int) $locked->workflow_revision, $actor);
+                }
             }
 
             if (array_key_exists('carrier', $data) || array_key_exists('service', $data) || array_key_exists('tracking_number', $data)) {

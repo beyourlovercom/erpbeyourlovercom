@@ -287,10 +287,10 @@ final class PendingFulfillmentReallocationTest extends TestCase
         ProductWarehouseSku::query()->create([
             'product_id' => $product, 'warehouse_id' => $ny->id, 'sku' => 'PARTIAL-A', 'is_active' => true, 'verified_at' => now(),
         ]);
-        WarehouseInventory::query()->create([
+        UsNyStockClock::utc(fn () => WarehouseInventory::query()->create([
             'warehouse_id' => $ny->id, 'product_id' => $product, 'quantity_on_hand' => 10, 'quantity_available' => 10,
             'quantity_reserved' => 0, 'provider_available_quantity' => 10, 'provider_stock_synced_at' => now(),
-        ]);
+        ]));
         $wh = '1265864414750314497';
         foreach ([$parent, $a] as $o) {
             DB::table('shipout_dispatch_attempts')->insert([
