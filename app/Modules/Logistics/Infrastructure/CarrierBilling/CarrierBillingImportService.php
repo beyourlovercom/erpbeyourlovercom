@@ -6,6 +6,8 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\CarrierBilling\CarrierBillingFileReader;
+use App\Modules\Logistics\Application\AllocationRatePreviewService;
+use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\CarrierBillingImportBatch;
 use App\Modules\Logistics\Infrastructure\Models\CarrierBillingImportRow;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
@@ -44,7 +46,7 @@ final class CarrierBillingImportService
             ];
         }
         $rows = $this->reader->read($path);
-        $planned = $this->planRows($rows, $checksum);
+        $planned = $this->planRows($rows, $checksum, $provider);
         $manifest = array_map(fn (array $g): array => $this->manifestGroup($g), $planned['groups']);
         usort($manifest, fn (array $a, array $b): int => strcmp((string) $a['tracking_number'], (string) $b['tracking_number']));
         $planChecksum = hash('sha256', json_encode([
@@ -136,6 +138,7 @@ final class CarrierBillingImportService
                             'source_row_numbers' => $group['source_row_numbers'],
                             'row_hashes' => $group['row_hashes'],
                             'charge_descriptions' => $group['charge_descriptions'],
+                            ...($preview['provider'] === 'speeda_sd' ? ['sd_cost_comparison' => $group['sd_cost_comparison'] ?? null] : []),
                         ],
                     ]);
                     $billingByTracking[$group['tracking_number']] = $billing;
@@ -186,21 +189,21 @@ final class CarrierBillingImportService
     }
 
     /** @param list<array{source_row_number:int,raw:array<string,?string>,values:array<string,?string>}> $sourceRows @return array<string,mixed> */
-    private function planRows(array $sourceRows, string $checksum): array
+    private function planRows(array $sourceRows, string $checksum, string $provider): array
     {
         $normalized = [];
         foreach ($sourceRows as $source) $normalized[] = $this->normalizeRow($source, $checksum);
         $shipmentMap = $this->shipmentMap();
         $grouped = [];
         foreach ($normalized as $index => $row) {
-            if ($row['preflight_reason'] !== null || $row['tracking_number'] === null) continue;
+            if ($row['tracking_number'] === null || ($provider !== 'speeda_sd' && $row['preflight_reason'] !== null)) continue;
             $grouped[$row['tracking_number']][] = $index;
         }
 
         $groups = [];
         foreach ($grouped as $tracking => $indexes) {
             $rows = array_map(fn (int $i): array => $normalized[$i], $indexes);
-            $group = $this->classifyGroup($tracking, $rows, $shipmentMap[$tracking] ?? []);
+            $group = $this->classifyGroup($tracking, $rows, $shipmentMap[$tracking] ?? [], $provider);
             $groups[] = $group;
             foreach ($indexes as $index) {
                 $normalized[$index]['decision'] = $group['decision'];
@@ -224,7 +227,7 @@ final class CarrierBillingImportService
     private function shipmentMap(): array
     {
         $map = [];
-        foreach (Shipment::query()->whereNotNull('tracking_number')->get(['id', 'tracking_number']) as $shipment) {
+        foreach (Shipment::query()->whereNotNull('tracking_number')->get(['id', 'tracking_number', 'order_id', 'warehouse_id', 'carrier', 'service']) as $shipment) {
             $tracking = $this->tracking((string) $shipment->tracking_number);
             if ($tracking !== '') $map[$tracking][] = $shipment;
         }
@@ -232,7 +235,7 @@ final class CarrierBillingImportService
     }
 
     /** @param list<array<string,mixed>> $rows @param list<Shipment> $shipments @return array<string,mixed> */
-    private function classifyGroup(string $tracking, array $rows, array $shipments): array
+    private function classifyGroup(string $tracking, array $rows, array $shipments, string $provider): array
     {
         $base = [
             'tracking_number' => $tracking, 'source_row_numbers' => array_column($rows, 'source_row_number'),
@@ -245,6 +248,18 @@ final class CarrierBillingImportService
         if (count($shipments) !== 1) return $base + ['decision' => 'review', 'reason_code' => 'shipment_tracking_ambiguous'];
         $shipment = $shipments[0];
         $base['shipment_id'] = (int) $shipment->id;
+        $sdKey = null;
+        if ($provider === 'speeda_sd') {
+            // Domestic SD import must not accidentally consume overseas or unrelated
+            // carriers' bills. If any line is invalid, the whole tracking group is review-only.
+            if (collect($rows)->contains(fn ($row) => $row['preflight_reason'] !== null)) {
+                return $base + ['decision' => 'review', 'reason_code' => 'sd_bill_group_incomplete'];
+            }
+            $sdKey = AllocationRatePreviewService::sdQuoteService($shipment->carrier, $shipment->service);
+            if ($shipment->warehouse?->code !== 'FACTORY' || $sdKey === null) {
+                return $base + ['decision' => 'review', 'reason_code' => 'sd_bill_shipment_scope_mismatch'];
+            }
+        }
 
         foreach (['currency', 'chargeable_weight_kg', 'billing_document_number', 'provider_reference', 'billed_at', 'delivery_status', 'carrier'] as $field) {
             $values = array_values(array_unique(array_filter(array_column($rows, $field), fn ($v): bool => $v !== null && $v !== '')));
@@ -255,6 +270,15 @@ final class CarrierBillingImportService
         foreach ($rows as $row) $total = bcadd($total, (string) $row['actual_cost'], 4);
         $base['actual_cost'] = $total;
         $base['charge_descriptions'] = array_values(array_unique(array_filter(array_column($rows, 'charge_description'))));
+        if ($provider === 'speeda_sd') {
+            if ($base['carrier'] !== null && ! in_array(strtoupper(trim($base['carrier'])), ['4PX', 'SPEEDA', '速达'], true)) {
+                return $base + ['decision' => 'review', 'reason_code' => 'sd_bill_carrier_mismatch'];
+            }
+            if ($base['currency'] !== 'CNY' || ! $base['billing_document_number'] || ! $base['billed_at']) {
+                return $base + ['decision' => 'review', 'reason_code' => 'sd_bill_document_or_currency_unverified'];
+            }
+            $base['sd_cost_comparison'] = $this->sdSnapshotComparison($shipment, $sdKey, $base);
+        }
 
         $existing = ShipmentCarrierBilling::query()->where('shipment_id', $shipment->id)->first();
         if ($existing !== null) {
@@ -263,6 +287,39 @@ final class CarrierBillingImportService
             return $base + ['decision' => 'review', 'reason_code' => 'existing_billing_conflict'];
         }
         return $base + ['decision' => 'ready', 'reason_code' => null];
+    }
+
+    /** Read-only native-currency comparison; never recalculate or overwrite a past quote. */
+    private function sdSnapshotComparison(Shipment $shipment, string $service, array $bill): array
+    {
+        $unavailable = ['status' => 'snapshot_unavailable', 'eligible_for_calibration' => false];
+        if (Shipment::query()->where('order_id', $shipment->order_id)->count() !== 1) {
+            return [...$unavailable, 'status' => 'shipment_scope_ambiguous'];
+        }
+        $allocations = FulfillmentAllocation::query()->where('order_id', $shipment->order_id)->where('status', 'submitted')->get();
+        if ($allocations->count() !== 1) {
+            return $unavailable;
+        }
+        $snapshot = $allocations[0]->plan_snapshot['cost_confirmation'] ?? null;
+        $groups = $snapshot['groups'] ?? [];
+        if (($snapshot['confirmation_status'] ?? null) !== 'confirmed' || count($groups) !== 1) {
+            return $unavailable;
+        }
+        $group = $groups[0];
+        $rate = $group['rate'] ?? [];
+        $native = $group['native_totals'] ?? [];
+        if (($group['warehouse_code'] ?? null) !== 'FACTORY'
+            || AllocationRatePreviewService::sdQuoteService($group['carrier'] ?? null, $group['service'] ?? null) !== $service
+            || ($rate['book_key'] ?? null) !== 'speeda_sd' || ($rate['service'] ?? null) !== $service
+            || ! is_numeric($native['CNY'] ?? null) || count($native) !== 1) {
+            return [...$unavailable, 'status' => 'snapshot_scope_mismatch'];
+        }
+        // No carrier invoice fee-scope certificate is available yet. A raw
+        // difference may include duties, adjustments or other unquoted fees.
+        return ['status' => 'fee_scope_unverified', 'eligible_for_calibration' => false,
+            'allocation_id' => (int) $allocations[0]->id, 'version_id' => $rate['version_id'] ?? null,
+            'currency' => 'CNY', 'snapshot_amount' => (float) $native['CNY'], 'bill_amount' => (float) $bill['actual_cost'],
+            'unclassified_difference' => (float) bcsub((string) $bill['actual_cost'], (string) $native['CNY'], 4)];
     }
 
     /** @param array<string,mixed> $source */
@@ -313,6 +370,7 @@ final class CarrierBillingImportService
             'billing_document_number' => $group['billing_document_number'], 'provider_reference' => $group['provider_reference'],
             'billed_at' => $group['billed_at'], 'delivery_status' => $group['delivery_status'], 'carrier' => $group['carrier'],
             'source_row_numbers' => $group['source_row_numbers'], 'row_hashes' => $group['row_hashes'],
+            ...(isset($group['sd_cost_comparison']) ? ['sd_cost_comparison' => $group['sd_cost_comparison']] : []),
         ];
     }
 

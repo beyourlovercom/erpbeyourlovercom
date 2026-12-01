@@ -109,7 +109,17 @@ final class AllocationPlanCostConfirmation
     private function selectedRate(string $warehouse, array $segment, array $result): ?array
     {
         if ($warehouse === 'FACTORY') {
-            return $result['factory_default_reference'] ?? null;
+            if (blank($segment['carrier'] ?? null) && blank($segment['service'] ?? null)) {
+                // Factory routing is intentionally deferred to domestic logistics.
+                // This is a default reference, not confirmation of the actual carrier.
+                return $result['factory_default_reference'] ?? null;
+            }
+            $key = AllocationRatePreviewService::sdQuoteService($segment['carrier'] ?? null, $segment['service'] ?? null);
+            if ($key === null) {
+                return null;
+            }
+
+            return collect($result['rows'] ?? [])->first(fn ($row) => $row['warehouse_code'] === 'FACTORY' && $row['carrier'] === 'SPEEDA' && $row['service'] === $key);
         }
         $carrier = strtoupper(trim((string) ($segment['carrier'] ?? '')));
         $service = strtolower(trim((string) ($segment['service'] ?? '')));

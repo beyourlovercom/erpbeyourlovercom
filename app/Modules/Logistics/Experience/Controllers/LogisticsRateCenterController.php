@@ -111,7 +111,10 @@ final class LogisticsRateCenterController
             'mode' => 'nullable|in:approved,draft_transport', 'reference_zone' => 'nullable|string|regex:/^[1-9]$/D', 'as_of' => 'required|date_format:Y-m-d', 'handling_policy' => 'required|in:supplier,internal', 'packages' => 'required|array|min:1|max:100',
             'packages.*.weight_kg' => 'required|numeric|gt:0|max:1000', 'packages.*.weight_basis' => 'required|in:measured_packaged,estimated_packaged,bare',
             'packages.*.dimensions_cm' => 'required|array|size:3', 'packages.*.dimensions_cm.*' => 'required|numeric|gt:0|max:10000',
-            'packages.*.item_count' => 'required|integer|min:1|max:10000', 'packages.*.eligibility' => 'required|in:confirmed,unknown,denied']);
+            'packages.*.item_count' => 'required|integer|min:1|max:10000', 'packages.*.eligibility' => 'required|in:confirmed,unknown,denied',
+            'packages.*.declared_value' => 'nullable|numeric|gt:0|max:1000000', 'packages.*.declared_currency' => 'nullable|in:EUR,USD,SGD',
+            'packages.*.vat_mode' => 'nullable|in:ioss_confirmed,supplier_prepay',
+            'packages.*.verified_supplier_vat_percent' => 'nullable|numeric|gt:0|max:98']);
         $input['version_id'] = (int) $input['version_id'];
         $input['postal_code'] = $input['postal_code'] ?? '';
         foreach ($input['packages'] as &$package) {

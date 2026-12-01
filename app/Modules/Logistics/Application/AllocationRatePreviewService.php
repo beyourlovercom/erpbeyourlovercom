@@ -35,6 +35,28 @@ final class AllocationRatePreviewService
         return $this->previewProducts($order, $items, $confirmedScope);
     }
 
+    /** ERP dispatch carrier 4PX and the archived SD quote source are distinct identities. */
+    public static function sdQuoteService(?string $carrier, ?string $service): ?string
+    {
+        if (strtoupper(trim((string) $carrier)) !== '4PX') {
+            return null;
+        }
+
+        return match (trim((string) $service)) {
+            'SD标准-特货' => 'sd_standard_special',
+            'SD标准挂号-带电' => 'sd_standard_battery',
+            'SD标准挂号-普货' => 'sd_standard_general',
+            'SD经济挂号-带电' => 'sd_economy_battery',
+            'SD经济挂号-普货' => 'sd_economy_general',
+            'SDZH欧洲含税-普货' => 'sd_europe_tax_general',
+            'SDZH欧洲含税-带电' => 'sd_europe_tax_battery',
+            'SDZH欧洲含税-化妆品' => 'sd_europe_tax_cosmetic',
+            'SD岛屿专线-普货' => 'sd_island_general',
+            'SD-S小包' => 'sd_small',
+            default => null,
+        };
+    }
+
     /** Only server-resolved physical product IDs and quantities may enter this method. */
     public function previewProducts(Order $order, array $items, ?string $confirmedScope = null, ?string $onlyWarehouse = null, bool $selectedPlan = false): array
     {
@@ -187,6 +209,7 @@ final class AllocationRatePreviewService
                     'amount_cny' => ($draft || $partial) ? ($quote['reference_total_cny'] ?? null) : ($quote['total_cny'] ?? null),
                     'native_totals' => ($draft || $partial) ? ($quote['reference_native_totals'] ?? null) : ($quote['native_totals'] ?? null),
                     'components' => $quote['components'] ?? [], 'zone' => $quote['zone'] ?? null,
+                    'coverage' => $quote['coverage'] ?? null,
                     'package_zones' => $quote['package_zones'] ?? [], 'origin_zip' => $quote['origin_zip'] ?? null, 'fx' => $quote['fx'] ?? null,
                     'extra_item_usd' => ($publicUsps || $ready || ($partial && $v->status === 'approved')) ? null : $row['extra_item_usd']];
                 $rows[] = $row;
@@ -195,8 +218,9 @@ final class AllocationRatePreviewService
 
         $factoryRoute = $this->routing->factoryRoute($country);
         $factoryRef = null;
-        if (($factoryRoute['carrier'] ?? null) === '4PX' && ($factoryRoute['service'] ?? null) === 'SD经济挂号-带电') {
-            $factoryRef = collect($rows)->first(fn ($row) => $row['warehouse_code'] === 'FACTORY' && $row['carrier'] === 'SPEEDA' && $row['service'] === 'sd_economy_battery');
+        $factoryService = self::sdQuoteService($factoryRoute['carrier'] ?? null, $factoryRoute['service'] ?? null);
+        if ($factoryService !== null) {
+            $factoryRef = collect($rows)->first(fn ($row) => $row['warehouse_code'] === 'FACTORY' && $row['carrier'] === 'SPEEDA' && $row['service'] === $factoryService);
         }
 
         $warehouseRows = $this->lowestWarehouseReferences($rows, $products, $factoryRoute);

@@ -105,6 +105,66 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertSame('rate_scope_missing', collect($result['rows'])->firstWhere('warehouse_code', 'US-NY')['reason']);
     }
 
+    public function test_1123_draft_comparison_and_zone_scope_remain_reference_only(): void
+    {
+        $u = $this->actor(['logistics.view']);
+        $order = $this->order($u);
+        $v = $this->version($u, 'speeda_sd');
+        // Synthetic rows exercise the archived source identity guard, not supplier prices.
+        $sourceId = DB::table('logistics_rate_versions')->where('id', $v)->value('source_file_id');
+        DB::table('logistics_rate_source_files')->where('id', $sourceId)->update([
+            'sha256' => 'e7edd7f11d32773a9761122c5a08bebac8128cbf22075cc641d475e4e96caef6',
+        ]);
+        $this->rateComponent($v, 'FACTORY', 'US', 'SPEEDA', 'sd_standard_special', 'transport', 10, 20);
+        $this->rateComponent($v, 'FACTORY', 'US', 'SPEEDA', 'sd_economy_battery', 'transport', 1, 1);
+        $this->rateComponent($v, 'US-NY', 'US', 'USPS', 'ground_advantage', 'transport', 5);
+        DB::table('logistics_rate_components')->where('version_id', $v)->where('service', 'sd_economy_battery')->update([
+            'rule_spec' => json_encode(['basis' => 'max', 'catalog_restriction_source_cell' => 'A108']),
+        ]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7.5], ['USD' => false], null);
+        $r = $this->actingAs($u)->getJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/rate-preview')
+            ->assertOk()->assertJsonPath('eligible_for_ranking', false)->json();
+        $rows = collect($r['rows']);
+        $factory = $rows->firstWhere('service', 'sd_standard_special');
+        $this->assertSame('draft_reference', $factory['status']);
+        $this->assertEquals(45, $factory['amount_cny']);
+        $this->assertEquals(10, $factory['components'][0]['fixed_tariff_amount']);
+        $this->assertEquals(35, $factory['components'][0]['weight_tariff_amount']);
+        $this->assertEquals(37.5, $rows->firstWhere('warehouse_code', 'US-NY')['amount_cny']);
+        $this->assertSame('supplier_catalog_restriction', $rows->firstWhere('service', 'sd_economy_battery')['reason']);
+
+        foreach (['/3区', '/4区'] as $zone) {
+            $this->rateComponent($v, 'FACTORY', 'AU', 'SPEEDA', 'sd_standard_battery', 'transport', $zone === '/4区' ? 4 : 3, 10, false, $zone);
+        }
+        DB::table('logistics_rate_components')->where('version_id', $v)->where('destination_country', 'AU')->update([
+            'rule_spec' => json_encode(['basis' => 'review_required']),
+        ]);
+        DB::table('logistics_rate_zones')->insert([
+            'version_id' => $v, 'zone_key' => 'test.au.0800', 'warehouse_code' => 'FACTORY',
+            'carrier' => 'SPEEDA', 'service' => 'evidence.au_zone_a', 'destination_country' => 'AU',
+            'postal_match_type' => 'exact', 'postal_start' => '0800', 'zone_label' => '澳大利亚-4区',
+            'review_status' => 'needs_review', 'source_sheet' => '邮编分区', 'source_cells' => 'L1:M1',
+        ]);
+        $engine = app(\App\Modules\Logistics\Application\VersionedRateQuoteService::class);
+        $request = ['version_id' => $v, 'warehouse_code' => 'FACTORY', 'carrier' => 'SPEEDA',
+            'service' => 'sd_standard_battery', 'country' => 'AU', 'postal_code' => '0800',
+            'as_of' => now('Asia/Shanghai')->toDateString(), 'packages' => [[
+                'weight_kg' => 0.5, 'weight_basis' => 'measured_packaged', 'dimensions_cm' => [20, 15, 10],
+                'item_count' => 1, 'eligibility' => 'confirmed',
+            ]]];
+        $quote = $engine->quoteDraftTransport($request);
+        $this->assertSame('draft_estimate', $quote['status']);
+        $this->assertSame('澳大利亚-4区', $quote['zone']);
+        $this->assertEquals(9, $quote['reference_native_totals']['CNY']);
+        $this->assertFalse($quote['eligible_for_ranking']);
+        $this->assertNull($quote['total_cny']);
+        $this->assertSame('postal_zone_missing_or_ambiguous', $engine->quoteDraftTransport([...$request, 'postal_code' => '9999'])['reason']);
+        DB::table('logistics_rate_source_files')->where('id', $sourceId)->update(['sha256' => hash('sha256', 'changed source')]);
+        $this->assertSame('postal_code_invalid', $engine->quoteDraftTransport($request)['reason']);
+        $this->assertDatabaseCount('fulfillment_allocations', 0);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+
     public function test_approved_rate_requires_exact_version_confirmation_and_missing_measurements_block(): void
     {
         $u = $this->actor(['logistics.view']);

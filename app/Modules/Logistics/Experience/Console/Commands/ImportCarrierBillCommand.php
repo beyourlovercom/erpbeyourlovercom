@@ -95,6 +95,8 @@ final class ImportCarrierBillCommand extends Command
             'mode' => $data['mode'] ?? 'dry_run', 'provider' => $data['provider'], 'original_filename' => $data['original_filename'],
             'source_checksum' => $data['source_checksum'], 'parser_version' => $data['parser_version'], 'plan_checksum' => $data['plan_checksum'],
             'total_rows' => $data['total_rows'], 'ready_count' => $data['ready_count'], 'review_count' => $data['review_count'], 'skip_count' => $data['skip_count'],
+            ...($data['provider'] === 'speeda_sd' ? ['sd_comparison_status_counts' => collect($data['groups'] ?? [])
+                ->map(fn ($group) => $group['sd_cost_comparison']['status'] ?? 'not_comparable')->countBy()->all()] : []),
         ];
     }
 }
