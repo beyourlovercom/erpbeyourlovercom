@@ -42,12 +42,12 @@ final class PendingFulfillmentReallocationService
      * retry, never creates a replacement ERP order and never calls CREATE.
      * Caller must separately authorize the new warehouse review/dispatch.
      */
-    public function reallocateCancelledMorePlusToNy(Order $fulfillment, Authenticatable $actor, int $routingRevision, int $workflowRevision, string $note): Order
+    public function reallocateCancelledMorePlusToNy(Order $fulfillment, Authenticatable $actor, int $routingRevision, int $workflowRevision, string $note, ?string $approvedReviewFingerprint = null): Order
     {
         abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403, '无履约操作权限');
         abort_unless(trim($note) !== '', 422, '需要记录跨仓处理原因');
 
-        return DB::transaction(function () use ($fulfillment, $actor, $routingRevision, $workflowRevision, $note): Order {
+        return DB::transaction(function () use ($fulfillment, $actor, $routingRevision, $workflowRevision, $note, $approvedReviewFingerprint): Order {
             $parentId = (int) $fulfillment->fulfillment_parent_id;
             $parent = Order::query()->eligibleForOperations()->whereKey($parentId)->lockForUpdate()->firstOrFail();
             $child = Order::query()->eligibleForOperations()->whereKey($fulfillment->id)->lockForUpdate()->firstOrFail();
@@ -104,7 +104,12 @@ final class PendingFulfillmentReallocationService
             }
             abort_if(app(UsNyAllocationReservation::class)->dispatchBlockers($child) !== [], 409, '美东库存不可用');
             $m = $child->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->first();
-            $updated = $this->reallocateInternal($child, (int) $ny->id, $actor, $note, false, true);
+            $updated = $this->reallocateInternal($child, (int) $ny->id, $actor, $note, false, true, $approvedReviewFingerprint);
+            if ($updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING) {
+                // Only a cost-review request has been staged. Keep the old warehouse,
+                // its attempt ledger and any takeover fence until administrator approval.
+                return $updated;
+            }
             $reservation = app(InventoryReservationRepository::class)->activeForOrder((int) $child->id);
             abort_unless($reservation && (int) $reservation['warehouse_id'] === (int) $ny->id, 409, '美东库存预留未成功');
             // Retire ONLY the reconciled provider identities; retain all history.
@@ -135,7 +140,6 @@ final class PendingFulfillmentReallocationService
             $this->assertPending($child);
 
             $configuration = app(AllocationCostReviewSettings::class)->current(true);
-            abort_if($verifiedCancellation && $configuration['enabled'], 409, '专项改仓须遵守管理员费用审核，当前不可直接执行。');
             $reviewAllocation = $child->fulfillmentAllocation()->lockForUpdate()->first();
             $returned = $reviewAllocation?->status === AllocationCostReviewSettings::CHILD_RETURNED;
             abort_if($reviewAllocation?->status === AllocationCostReviewSettings::PENDING && $approvedReviewFingerprint === null, 409, '该子单已进入管理员费用审核，请勿重复提交。');
@@ -143,6 +147,7 @@ final class PendingFulfillmentReallocationService
                 app(AllocationCostReviewSettings::class)->assertAdministrator($actor);
                 abort_unless($configuration['enabled'] && $reviewAllocation?->status === AllocationCostReviewSettings::PENDING
                     && $reviewAllocation->decision_source === 'child_reallocation'
+                    && (bool) ($reviewAllocation->plan_snapshot['cost_review']['verified_cancelled_moreplus_transfer'] ?? false) === $verifiedCancellation
                     && hash_equals((string) ($reviewAllocation->plan_snapshot['cost_review']['fingerprint'] ?? ''), $approvedReviewFingerprint),
                     409, '子单审核已变化，请刷新。');
             }
@@ -209,6 +214,11 @@ final class PendingFulfillmentReallocationService
                         'target_warehouse_id' => (int) $warehouse->id, 'stock_warnings' => $stockWarnings,
                         'stock_exception_acknowledged' => $stockExceptionAcknowledged, 'operator_note' => $note,
                         'submitted_by' => $actor->getAuthIdentifier(), 'prior_warehouse_id' => $before['warehouse_id']];
+                    if ($verifiedCancellation) {
+                        $plan['cost_review']['verified_cancelled_moreplus_transfer'] = true;
+                        $plan['cost_review']['routing_revision'] = (int) $child->routing_revision;
+                        $plan['cost_review']['workflow_revision'] = (int) $child->workflow_revision;
+                    }
                     $record = FulfillmentAllocation::query()->updateOrCreate(['order_id' => $child->id], [
                         'status' => AllocationCostReviewSettings::PENDING, 'decision_source' => 'child_reallocation',
                         'selected_plan_key' => $plan['plan_key'], 'plan_snapshot' => $plan, 'manual_assignments' => null,
@@ -367,8 +377,14 @@ final class PendingFulfillmentReallocationService
         $plan = $allocation->plan_snapshot;
         $before = $plan['cost_review'];
         if ($decision === 'approve') {
-            $this->reallocate($child, (int) $before['target_warehouse_id'], $actor, $before['operator_note'] ?? null,
-                (bool) ($before['stock_exception_acknowledged'] ?? false), $before['fingerprint']);
+            if ($before['verified_cancelled_moreplus_transfer'] ?? false) {
+                abort_unless((int) $before['target_warehouse_id'] === (int) Warehouse::query()->where('code', 'US-NY')->value('id'), 409, '专项审核目标仓已变化。');
+                $this->reallocateCancelledMorePlusToNy($child, $actor, (int) $before['routing_revision'],
+                    (int) $before['workflow_revision'], (string) $before['operator_note'], $before['fingerprint']);
+            } else {
+                $this->reallocate($child, (int) $before['target_warehouse_id'], $actor, $before['operator_note'] ?? null,
+                    (bool) ($before['stock_exception_acknowledged'] ?? false), $before['fingerprint']);
+            }
         }
         $plan['cost_review'] = [...$before, 'state' => $decision === 'approve' ? 'approved' : 'rejected',
             'reviewed_by' => $actor->getAuthIdentifier(), 'reviewed_at' => now('Asia/Shanghai')->toIso8601String(),
@@ -388,6 +404,11 @@ final class PendingFulfillmentReallocationService
         $review = $allocation->plan_snapshot['cost_review'];
         abort_unless(hash_equals((string) $review['order_fingerprint'], $this->reviewFingerprint($child)), 409, '子单已变化，请驳回后重新提交。');
         $this->assertPending($child);
+        if ($review['verified_cancelled_moreplus_transfer'] ?? false) {
+            return ['selected_estimated_usd' => $review['estimated_total_usd'] ?? null, 'alternatives' => [],
+                'unverified_count' => 0, 'unexamined_count' => 0, 'estimate_only' => true,
+                'message' => '本次专项仅授权转美东，管理员批准时重新核实原仓取消和运费。'];
+        }
         $this->assertNoDispatchEvidence($child);
         $fx = app(FxReferenceSettingsService::class)->convertToCny([['currency' => 'USD', 'revenue' => 1]]);
         $rate = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;

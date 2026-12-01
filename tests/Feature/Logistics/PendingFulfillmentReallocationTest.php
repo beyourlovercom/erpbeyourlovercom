@@ -10,6 +10,7 @@ use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use App\Modules\Logistics\Application\AllocationCostReviewHold;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
+use App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService;
 use App\Modules\Logistics\Application\OverseaFiles\OverseaOutboundFileService;
 use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
@@ -306,16 +307,18 @@ final class PendingFulfillmentReallocationTest extends TestCase
         return [$parent->fresh(), $a->fresh(), $ny, $wh];
     }
 
-    private function fakeCancelledOnlyChildOms(Order $parent, Order $a, string $wh, bool $childCancelled = true): void
+    private function fakeCancelledOnlyChildOms(Order $parent, Order $a, string $wh, bool $childCancelled = true, int $rounds = 1): void
     {
         $this->app->instance('env', 'production');
         $sequence = Http::sequence();
-        foreach ([$parent, $a] as $o) {
-            $detail = ['orderId' => 'OMS-'.$o->id, 'orderNO' => 'R-NY-'.$o->id, 'warehouseId' => $wh,
-                'status' => $o->id === $a->id && ! $childCancelled ? 3 : 6,
-                'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]], 'cancelReason' => 'EzeeShip error'];
-            $sequence->push(['result' => 'OK', 'data' => $detail])
-                ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [$detail]]]);
+        for ($round = 0; $round < $rounds; $round++) {
+            foreach ([$parent, $a] as $o) {
+                $detail = ['orderId' => 'OMS-'.$o->id, 'orderNO' => 'R-NY-'.$o->id, 'warehouseId' => $wh,
+                    'status' => $o->id === $a->id && ! $childCancelled ? 3 : 6,
+                    'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]], 'cancelReason' => 'EzeeShip error'];
+                $sequence->push(['result' => 'OK', 'data' => $detail])
+                    ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [$detail]]]);
+            }
         }
         Http::preventStrayRequests();
         Http::fake(['https://open.shipout.com/api/*' => $sequence]);
@@ -354,6 +357,41 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertDatabaseCount('shipout_retry_preparations', 0);
         Http::assertSentCount(4);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_cancelled_moreplus_handoff_respects_enabled_cost_review_and_rechecks_on_approval(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        $admin = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $oldWarehouse = $a->shipment->warehouse_id;
+        $old = $this->app['env'];
+        try {
+            $this->fakeCancelledOnlyChildOms($parent, $a, $wh, true, 2);
+            $staged = app(PendingFulfillmentReallocationService::class)->reallocateCancelledMorePlusToNy($a, $user,
+                (int) $a->routing_revision, (int) $a->workflow_revision, 'Authorized test handoff');
+            $this->assertSame('cost_review_pending', $staged->fulfillmentAllocation->status);
+            $this->assertSame($oldWarehouse, $a->fresh()->shipment->warehouse_id);
+            $this->assertDatabaseCount('inventory_reservations', 0);
+            $this->assertSame(2, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+            $this->assertTrue(AllocationCostReviewHold::blocks($a));
+            $fingerprint = $staged->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+            $result = app(FulfillmentAllocationSubmissionService::class)
+                ->decideCostReview($a, $admin, 'approve', 'Authorized test approval', $fingerprint, null);
+            $this->assertSame('submitted', $result->status);
+            $this->assertSame('approved', $result->plan_snapshot['cost_review']['state']);
+            $this->assertSame($ny->id, $a->fresh()->shipment->warehouse_id);
+            $this->assertSame('pending_review', $a->fresh()->workflow_status);
+            $this->assertSame(0, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+            $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
+            $this->assertFalse(AllocationCostReviewHold::blocks($a));
+            Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        } finally {
+            $this->app->instance('env', $old);
+        }
     }
 
     public function test_cancelled_moreplus_handoff_rejects_unverified_child_and_preserves_all_history(): void
