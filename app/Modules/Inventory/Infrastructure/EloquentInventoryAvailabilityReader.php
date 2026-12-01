@@ -115,6 +115,7 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                 }
                 $available = $knownForProduct ? max($onHand - $reserved, 0) : null;
                 $erpAvailable = $available;
+                $stockGateReason = null;
                 $isMorePlus = strtoupper((string) $warehouse['code']) === 'US-LA';
                 // MorePlus' signed provider stock is the authority for this
                 // SKU; a different SKU's failed sync must not poison it.

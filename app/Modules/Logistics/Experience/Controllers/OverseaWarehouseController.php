@@ -591,13 +591,14 @@ final class OverseaWarehouseController
             $id = (int) $orderId;
             try {
                 $order = Order::query()->findOrFail($id);
-                match ($data['action']) {
+                $outcome = match ($data['action']) {
                     'approve' => $this->reviews->approve($order, $request->user()),
                     'stockout' => $this->reviews->stockout($order, $request->user()),
                     'restock' => $this->reviews->restock($order, $request->user()),
                     'reject' => $this->reviews->reject($order, trim($data['reason']), $request->user()),
                 };
-                $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已处理'];
+                $warnings = $data['action'] === 'approve' && is_array($outcome) ? $outcome : [];
+                $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已处理', 'stock_warnings' => $warnings];
             } catch (HttpExceptionInterface $e) {
                 $results[] = ['order_id' => $id, 'ok' => false, 'message' => $e->getStatusCode() === 403 ? '无操作权限' : ($e->getMessage() ?: '状态已变化')];
             } catch (ModelNotFoundException $e) {
@@ -633,9 +634,9 @@ final class OverseaWarehouseController
     public function approve(Request $request, Order $order): RedirectResponse
     {
         $data = $request->validate(['note' => ['sometimes', 'nullable', 'string', 'max:1000']]);
-        $this->reviews->approve($order, $request->user(), isset($data['note']) ? trim((string) $data['note']) : null);
+        $warnings = $this->reviews->approve($order, $request->user(), isset($data['note']) ? trim((string) $data['note']) : null);
 
-        return back()->with('success', '订单已通过审核，进入待发货');
+        return back()->with('success', '订单已通过审核，进入待发货'.($warnings === [] ? '' : '；库存提示（不影响人工审核）：'.implode('；', $warnings).'。实际 API 发货仍须校验。'));
     }
 
     public function reopenReview(Request $request, Order $order): RedirectResponse
