@@ -630,6 +630,45 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $us['packages'][0]['dimensions_cm'] = [50, 25, 20];
         $this->assertSame('package_dimensions_outside_rule', $estimator->quoteDraftTransport($us)['reason']);
         $this->assertSame('supplier_catalog_restriction', $estimator->quoteDraftTransport([...$base, 'country' => 'US', 'postal_code' => '10001', 'service' => 'sd_economy_battery'])['reason']);
+        $eu = [...$base, 'country' => 'DE', 'postal_code' => '10115', 'service' => 'sd_europe_tax_battery'];
+        $eu['packages'][0]['declared_value'] = 50;
+        $eu['packages'][0]['declared_currency'] = 'EUR';
+        $eu['packages'][0]['vat_mode'] = 'supplier_prepay';
+        $eu['packages'][0]['verified_supplier_vat_percent'] = 19;
+        $q = $estimator->quoteDraftTransport($eu);
+        $this->assertSame('draft_estimate', $q['status'], json_encode($q, JSON_UNESCAPED_UNICODE));
+        $this->assertSame('duty_included_vat_excluded_unrounded', $q['coverage']);
+        $this->assertEquals(68, $q['reference_native_totals']['CNY']); // H5: 27 + .5*82
+        $this->assertEquals(10.5, $q['tax_references'][0]['carrier_vat_reference']);
+        $this->assertNull($q['total_cny']);
+        $this->assertFalse($q['eligible_for_ranking']);
+        $eu['packages'][0]['vat_mode'] = 'ioss_confirmed';
+        $this->assertEquals(0, $estimator->quoteDraftTransport($eu)['tax_references'][0]['carrier_vat_reference']);
+        $eu['packages'][0]['declared_value'] = 150;
+        $this->assertSame('declared_value_outside_rule', $estimator->quoteDraftTransport($eu)['reason']);
+        $eu['packages'][0]['declared_value'] = 50;
+        $this->assertSame('postal_rate_excluded', $estimator->quoteDraftTransport([...$eu, 'country' => 'ES', 'postal_code' => '07001'])['reason']);
+        $this->assertSame('postal_rate_excluded', $estimator->quoteDraftTransport([...$eu, 'country' => 'PT', 'postal_code' => '9000'])['reason']);
+        $ro = $estimator->quoteDraftTransport([...$eu, 'country' => 'RO', 'postal_code' => '010001']);
+        $this->assertSame('draft_estimate', $ro['status']);
+        $this->assertEquals(42, $ro['components'][0]['nonstandard_amount']);
+        $small = [...$base, 'country' => 'SG', 'postal_code' => '238801', 'service' => 'sd_small'];
+        $small['packages'][0]['weight_kg'] = 0.5001;
+        $small['packages'][0]['declared_value'] = 50;
+        $small['packages'][0]['declared_currency'] = 'SGD';
+        $q = $estimator->quoteDraftTransport($small);
+        $this->assertSame('draft_estimate', $q['status'], json_encode($q, JSON_UNESCAPED_UNICODE));
+        $this->assertSame('actual_weight_scenario_only', $q['coverage']);
+        $this->assertEquals(0.501, $q['components'][0]['billable_weight']);
+        $this->assertEqualsWithDelta(25.6 + 0.501 * 46, $q['reference_native_totals']['CNY'], 0.000001);
+        $this->assertSame('ddu_recipient_pays', $q['tax_references'][0]['scope']);
+        $this->assertNull($q['tax_references'][0]['carrier_vat_reference']);
+        $small['packages'][0]['weight_kg'] = 2;
+        $this->assertSame('package_weight_outside_rule', $estimator->quoteDraftTransport($small)['reason']);
+        $small['packages'][0]['weight_kg'] = 1;
+        $small['packages'][0]['dimensions_cm'] = [60, 20, 11];
+        $this->assertSame('package_dimensions_outside_rule', $estimator->quoteDraftTransport($small)['reason']);
+
         $this->assertDatabaseHas('logistics_rate_versions', ['id' => $id, 'status' => 'draft']);
         $this->assertDatabaseCount('order_cost_entries', 0);
     }

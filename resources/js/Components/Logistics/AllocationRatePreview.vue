@@ -2,7 +2,7 @@
 import { ref, watch, onBeforeUnmount, computed } from 'vue'
 
 type Component = {component_type:string;amount:number;currency:string;source_sheet?:string|null;source_cells?:string|null;billable_weight?:number;weight_unit?:string;fixed_tariff_amount?:number|null;weight_tariff_amount?:number|null;nonstandard_amount?:number}
-type RateRow = {warehouse_code:string;carrier:string|null;service:string|null;version_number?:number;version_id?:number;version_status?:string;status:string;reason:string|null;amount_cny:number|null;native_totals:Record<string,number>|null;extra_item_usd:number|null;components?:Component[];zone?:string|null}
+type RateRow = {warehouse_code:string;carrier:string|null;service:string|null;version_number?:number;version_id?:number;version_status?:string;status:string;reason:string|null;amount_cny:number|null;native_totals:Record<string,number>|null;extra_item_usd:number|null;components?:Component[];zone?:string|null;coverage?:string|null}
 type Result = {status:string;reason:string|null;country:string;as_of:string;measurement:{weight_kg:number;dimensions_cm:number[]|null;item_count:number;basis:string}|null;rows:RateRow[];warehouse_rows?:RateRow[];factory_default_reference?:RateRow|null}
 const props=defineProps<{orderId:number;revision:string;disabled?:boolean;embedded?:boolean;refreshKey?:number;warehouses:{code:string;name:string}[]}>()
 const data=ref<Result|null>(null)
@@ -60,7 +60,7 @@ onBeforeUnmount(()=>{sequence++;controller?.abort()})
           <b>{{names[row.service??'']??row.service}}</b>
           <span>{{row.native_totals?amount(row):(reasons[row.reason??'']??'待核验')}}</span>
           <small v-if="row.zone">分区 {{row.zone}}</small>
-          <small v-if="row.native_totals">{{native(row)}} · {{row.status==='weight_only_reference'?'仅实重参考':'待核实完整费用与渠道适用性'}}</small>
+          <small v-if="row.native_totals">{{native(row)}} · {{row.coverage==='actual_weight_scenario_only'?'仅实重情景，体积重待核验':row.coverage==='duty_included_vat_excluded_unrounded'?'含关税不含 VAT，进位待核验':row.status==='weight_only_reference'?'仅实重参考':'待核实完整费用与渠道适用性'}}</small>
           <small v-for="(c,i) in row.components??[]" :key="i"><template v-if="c.fixed_tariff_amount!=null&&c.weight_tariff_amount!=null">固定费 {{c.currency}} {{Number(c.fixed_tariff_amount).toFixed(2)}} + 重量运费 {{Number(c.weight_tariff_amount).toFixed(2)}}<template v-if="c.nonstandard_amount"> + 附加费 {{Number(c.nonstandard_amount).toFixed(2)}}</template> · </template>{{c.source_sheet}} {{c.source_cells}}</small>
         </div>
       </details>

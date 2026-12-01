@@ -163,6 +163,57 @@ final class VersionedRateQuoteService
                 if (! is_array($rule)) {
                     continue;
                 }
+                // SDZH B63-B64: fuel included, max actual / DIM 8000.
+                // The workbook does not specify rounding, so this remains an
+                // unrounded transport reference. VAT is explicitly not included.
+                if (str_starts_with($service, 'sd_europe_tax_') && ($rule['basis'] ?? null) === 'review_required') {
+                    $rule = ['basis' => 'max', 'dim_divisor' => 8000, 'volume_unit' => 'cm3_kg', 'handling_included' => true,
+                        'sd_reference_max_length_inclusive_cm' => 55, 'sd_reference_max_sum_inclusive_cm' => 90];
+                    if (in_array($country, ['DE', 'FR', 'IT', 'ES'], true)) {
+                        $rule['sd_reference_max_dimensions_inclusive_cm'] = [55, 40, 35];
+                        $rule['sd_reference_min_face_cm'] = [15, 10];
+                        $rule['sd_reference_max_sum_inclusive_cm'] = 130;
+                    }
+                    if ($country === 'RO' && $date >= '2025-12-30') {
+                        $rule['sd_reference_fixed_surcharge'] = 42;
+                    }
+                    $prefixes = match ($country) {
+                        'ES' => ['07', '35', '38', '51', '52'],
+                        'PT' => ['9'],
+                        default => [],
+                    };
+                    if ($prefixes) {
+                        $rule['excluded_zip_prefixes'] = $prefixes;
+                    }
+                }
+                // SD-S A260-A261: 1g increments and rectangular package limits.
+                // The source does NOT specify a DIM divisor or weight basis.
+                // This is an actual-weight-only scenario, never a full quote.
+                if ($service === 'sd_small' && ($rule['basis'] ?? null) === 'review_required') {
+                    $rule = ['basis' => 'actual', 'increment' => 0.001, 'handling_included' => true,
+                        'sd_reference_max_dimensions_inclusive_cm' => [60, 50, 40], 'sd_reference_max_sum_inclusive_cm' => 90,
+                        'sd_reference_min_face_cm' => [14, 9], 'sd_reference_max_actual_exclusive_kg' => 2,
+                        'sd_reference_max_billed_exclusive_kg' => 2];
+                    if (in_array($country, ['IN', 'AE', 'SA', 'MA', 'OM', 'BH', 'QA', 'KW'], true)) {
+                        $rule['catalog_restriction_source_cell'] = 'A266';
+                    }
+                }
+                if ($service === 'sd_standard_special') {
+                    $prefixes = match ($country) {
+                        'GB' => ['BFPO', 'GY', 'IM', 'JE'], 'FR' => ['96', '97', '98', '00'],
+                        'ES' => ['35', '38'], 'PT' => ['9'], default => [],
+                    };
+                    if ($prefixes) {
+                        $rule['excluded_zip_prefixes'] = $prefixes;
+                    }
+                    // Exact postal exclusions must not be converted to prefixes.
+                    if ($country === 'DE' && in_array(trim($postal), ['78266', '27498'], true)) {
+                        return $this->blocked('postal_rate_excluded');
+                    }
+                }
+                if ($country === 'FR' && in_array($service, ['sd_standard_battery', 'sd_standard_general', 'sd_economy_battery', 'sd_economy_general', 'sd_island_general'], true)) {
+                    $rule['excluded_zip_prefixes'] = ['97', '98', '00'];
+                }
                 if ($country === 'KR' && in_array($service, ['sd_standard_battery', 'sd_standard_general'], true)
                     && $this->sd1123PostalEvidence($id, 'evidence.kr_remote', $country, trim($postal))->isNotEmpty()) {
                     // A264 / A371: 30 CNY per parcel, not per kilogram.
@@ -204,6 +255,9 @@ final class VersionedRateQuoteService
         }
         $result = [];
         $packageZones = [];
+        $taxReferences = [];
+        $sdEu = $sd1123 && str_starts_with($service, 'sd_europe_tax_');
+        $sdSmall = $sd1123 && $service === 'sd_small';
         $rateBands = DB::table('logistics_rate_bands')->whereIn('component_id', $rows->pluck('id'))->orderBy('sequence')->get()->groupBy('component_id');
         foreach ($packages as $index => $package) {
             if (! is_array($package) || (! $public && ($package['eligibility'] ?? null) !== 'confirmed')) {
@@ -227,6 +281,13 @@ final class VersionedRateQuoteService
                 return $this->blocked('invalid_measurement');
             }
             $dims = $weightOnly ? [] : array_values(array_map('floatval', $dims));
+            if ($sdEu || $sdSmall) {
+                $tax = $this->sd1123TaxReference($package, $country, $sdEu);
+                if (isset($tax['reason'])) {
+                    return $this->blocked($tax['reason']);
+                }
+                $taxReferences[] = ['package_index' => $index, ...$tax];
+            }
             $packageRows = $rows;
             $packageZone = $zone;
             if ($public) {
@@ -273,10 +334,12 @@ final class VersionedRateQuoteService
                 'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $draft ? 'draft_actual_weight_transport_only' : 'actual_weight_only'];
         }
         if ($draft) {
-            return ['status' => 'draft_estimate', 'reason' => $public ? 'public_zone_base_reference_only' : 'unapproved_transport_reference', 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
+            return ['status' => 'draft_estimate', 'reason' => $public ? 'public_zone_base_reference_only' : ($sdSmall ? 'sd_small_weight_basis_unverified' : ($sdEu ? 'sd_europe_rounding_vat_unverified' : 'unapproved_transport_reference')), 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
                 'components' => $result, 'native_totals' => null, 'total_cny' => null, 'reference_native_totals' => $totals,
                 'reference_total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null, 'fx' => $fx,
-                'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $public ? 'public_base_transport_only' : 'transport_only'];
+                'estimate_only' => true, 'eligible_for_ranking' => false,
+                'coverage' => $public ? 'public_base_transport_only' : ($sdSmall ? 'actual_weight_scenario_only' : ($sdEu ? 'duty_included_vat_excluded_unrounded' : 'transport_only')),
+                'tax_references' => $taxReferences];
         }
 
         return ['status' => ($fx['available'] ?? false) ? 'ready' : 'fx_unavailable',
@@ -284,6 +347,56 @@ final class VersionedRateQuoteService
             'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null, 'components' => $result,
             'native_totals' => $totals, 'total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null,
             'fx' => $fx, 'estimate_only' => true];
+    }
+
+    /**
+     * Supplier quote scenario, not a tax determination. VAT is kept separate
+     * from transport and never substituted for an actual invoice or sales VAT.
+     */
+    private function sd1123TaxReference(array $package, string $country, bool $eu): array
+    {
+        $value = $package['declared_value'] ?? null;
+        $currency = $package['declared_currency'] ?? null;
+        $tax = ['scope' => $eu ? 'duty_included_vat_excluded' : 'ddu_recipient_pays',
+            'declared_value' => null, 'declared_currency' => null, 'carrier_vat_reference' => null,
+            'status' => 'declaration_unverified'];
+        if ($value === null && $currency === null) {
+            return $tax;
+        }
+        if (! $this->positive($value) || ! is_string($currency) || ! in_array($currency, ['USD', 'EUR', 'SGD'], true)) {
+            return ['reason' => 'declared_value_invalid'];
+        }
+        // Compare only in the source's explicit threshold currencies, not
+        // approximate exchange-rate equivalents.
+        $limit = $eu ? match ($currency) {'EUR' => 150, 'USD' => 155, default => null}
+            : ($country === 'SG' ? ($currency === 'SGD' ? 400 : null) : ($currency === 'USD' ? 100 : null));
+        if ($limit === null) {
+            return ['reason' => 'declared_currency_unverified'];
+        }
+        if ((float) $value >= $limit) {
+            return ['reason' => 'declared_value_outside_rule'];
+        }
+        $tax['declared_value'] = (float) $value;
+        $tax['declared_currency'] = $currency;
+        $tax['status'] = $eu ? 'vat_rate_or_ioss_unverified' : 'recipient_tax_not_estimated';
+        if (! $eu) {
+            return $tax;
+        }
+        $mode = $package['vat_mode'] ?? null;
+        if ($mode === 'ioss_confirmed') {
+            $tax['carrier_vat_reference'] = 0.0;
+            $tax['status'] = 'ioss_carrier_collection_zero_sales_vat_separate';
+        } elseif ($mode === 'supplier_prepay') {
+            $rate = $package['verified_supplier_vat_percent'] ?? null;
+            if (! is_numeric($rate) || ! is_finite((float) $rate) || (float) $rate <= 0 || (float) $rate > 98) {
+                return $tax;
+            }
+            $tax['carrier_vat_reference'] = round((float) $value * ((float) $rate + 2) / 100, 4);
+            $tax['supplier_vat_percent'] = (float) $rate;
+            $tax['status'] = 'manual_supplier_rate_scenario_only';
+        }
+
+        return $tax;
     }
 
     /** Exact matches only; retain leading zeroes and never infer a missing postcode. */
@@ -427,7 +540,9 @@ final class VersionedRateQuoteService
             'oversized_amount', 'oversized_length_girth_min_in', 'oversized_length_girth_max_in', 'nonstandard_length_fees',
             'nonstandard_volume_threshold_in3', 'nonstandard_volume_fee', 'sd_reference_fixed_surcharge',
             'sd_reference_min_dimensions_exclusive_cm', 'sd_reference_max_length_exclusive_cm',
-            'sd_reference_max_sum_exclusive_cm', 'sd_reference_girth_fee_threshold_cm', 'sd_reference_girth_fee'];
+            'sd_reference_max_sum_exclusive_cm', 'sd_reference_girth_fee_threshold_cm', 'sd_reference_girth_fee',
+            'sd_reference_max_dimensions_inclusive_cm', 'sd_reference_min_face_cm', 'sd_reference_max_length_inclusive_cm',
+            'sd_reference_max_sum_inclusive_cm', 'sd_reference_max_actual_exclusive_kg', 'sd_reference_max_billed_exclusive_kg'];
         if (! is_array($rule) || array_diff(array_keys($rule), $known)) {
             return ['reason' => 'rule_unsupported'];
         }
@@ -439,6 +554,25 @@ final class VersionedRateQuoteService
             return ['reason' => 'rule_unsupported'];
         }
         rsort($dims, SORT_NUMERIC);
+        if (isset($rule['sd_reference_max_actual_exclusive_kg']) && $gross >= $rule['sd_reference_max_actual_exclusive_kg']) {
+            return ['reason' => 'package_weight_outside_rule'];
+        }
+        if (! $weightOnly) {
+            foreach ($rule['sd_reference_max_dimensions_inclusive_cm'] ?? [] as $i => $limit) {
+                if ($dims[$i] > $limit) {
+                    return ['reason' => 'package_dimensions_outside_rule'];
+                }
+            }
+            foreach ($rule['sd_reference_min_face_cm'] ?? [] as $i => $limit) {
+                if ($dims[$i] < $limit) {
+                    return ['reason' => 'package_dimensions_outside_rule'];
+                }
+            }
+            if ((isset($rule['sd_reference_max_length_inclusive_cm']) && $dims[0] > $rule['sd_reference_max_length_inclusive_cm'])
+                || (isset($rule['sd_reference_max_sum_inclusive_cm']) && array_sum($dims) > $rule['sd_reference_max_sum_inclusive_cm'])) {
+                return ['reason' => 'package_dimensions_outside_rule'];
+            }
+        }
         if (! $weightOnly && isset($rule['sd_reference_min_dimensions_exclusive_cm'])) {
             foreach ($rule['sd_reference_min_dimensions_exclusive_cm'] as $i => $limit) {
                 if ($dims[$i] <= $limit) {
@@ -586,6 +720,9 @@ final class VersionedRateQuoteService
             $billed = ceil(round($billed / $step, 10)) * $step;
         }
         $billed = round($billed, 9);
+        if (isset($rule['sd_reference_max_billed_exclusive_kg']) && $billed >= $rule['sd_reference_max_billed_exclusive_kg']) {
+            return ['reason' => 'package_weight_outside_rule'];
+        }
         if (isset($rule['max_billed']) && (! $this->positive($rule['max_billed']) || $billed > (float) $rule['max_billed'])) {
             return ['reason' => 'package_weight_outside_rule'];
         }

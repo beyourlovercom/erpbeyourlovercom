@@ -47,6 +47,47 @@ final class CarrierBillingImportTest extends TestCase
         $this->assertDatabaseCount('carrier_billing_import_batches', 1);
     }
 
+    public function test_domestic_sd_bill_requires_exact_scope_and_preserves_partial_snapshot(): void
+    {
+        $warehouse = \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
+        $shipment = $this->shipment('SD-OK');
+        $shipment->update(['warehouse_id' => $warehouse->id, 'carrier' => '4PX', 'service' => 'SD标准挂号-带电']);
+        $snapshot = ['cost_confirmation' => ['confirmation_status' => 'confirmed', 'groups' => [[
+            'warehouse_code' => 'FACTORY', 'carrier' => '4PX', 'service' => 'SD标准挂号-带电',
+            'rate' => ['book_key' => 'speeda_sd', 'service' => 'sd_standard_battery', 'version_id' => 3],
+            'native_totals' => ['CNY' => 60],
+        ]]]];
+        $allocation = $shipment->order->fulfillmentAllocation()->create(['status' => 'submitted', 'decision_source' => 'manual', 'plan_snapshot' => $snapshot]);
+        $wrong = $this->shipment('SD-WRONG');
+        $wrong->update(['carrier' => 'USPS', 'service' => 'Priority Mail']);
+        $bad = $this->shipment('SD-BAD');
+        $bad->update(['warehouse_id' => $warehouse->id, 'carrier' => '4PX', 'service' => 'SD标准挂号-带电']);
+        $file = $this->csv([
+            ['SD-OK', '80', 'CNY', '0.500', 'SD-BILL', 'REF', '2026-12-01', 'total'],
+            ['SD-WRONG', '30', 'CNY', '0.500', 'SD-BILL', 'REF', '2026-12-01', 'total'],
+            ['SD-BAD', '20', 'CNY', '0.500', 'SD-BILL', 'REF', '2026-12-01', 'transport'],
+            ['SD-BAD', 'invalid', 'CNY', '0.500', 'SD-BILL', 'REF', '2026-12-01', 'other'],
+        ]);
+        $service = app(CarrierBillingImportService::class);
+        $preview = $service->preview($file, 'speeda_sd');
+        $this->assertSame(1, $preview['ready_count']);
+        $this->assertSame(3, $preview['review_count']);
+        $groups = collect($preview['groups'])->keyBy('tracking_number');
+        $this->assertSame('sd_bill_shipment_scope_mismatch', $groups['SD-WRONG']['reason_code']);
+        $this->assertSame('sd_bill_group_incomplete', $groups['SD-BAD']['reason_code']);
+        $comparison = $groups['SD-OK']['sd_cost_comparison'];
+        $this->assertSame('fee_scope_unverified', $comparison['status']);
+        $this->assertFalse($comparison['eligible_for_calibration']);
+        $this->assertEquals(20, $comparison['unclassified_difference']);
+        $this->assertDatabaseCount('shipment_carrier_billing', 0);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+        $this->assertSame($snapshot, $allocation->fresh()->plan_snapshot);
+        $this->assertSame(1, $service->apply($file, 'speeda_sd')['billing_created']);
+        $this->assertDatabaseHas('shipment_carrier_billing', ['shipment_id' => $shipment->id, 'actual_cost' => 80, 'currency' => 'CNY', 'data_source' => 'carrier_bill_import:speeda_sd']);
+        $this->assertSame($snapshot, $allocation->fresh()->plan_snapshot);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+
     public function test_unmatched_ambiguous_conflicting_and_existing_different_billing_are_review_not_writes(): void
     {
         $this->shipment('DUP');

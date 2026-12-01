@@ -6,6 +6,9 @@ on:
       - 'database/migrations/**logistics_rate_center**'
       - 'tests/Feature/Logistics/LogisticsRateCenter*Test.php'
       - 'tests/Feature/Logistics/AllocationRatePreviewTest.php'
+      - 'tests/Feature/Logistics/CarrierBillingImportTest.php'
+      - 'app/Modules/Logistics/Infrastructure/CarrierBilling/CarrierBillingImportService.php'
+      - 'app/Modules/Logistics/Experience/Console/Commands/ImportCarrierBillCommand.php'
       - 'app/Modules/Logistics/Application/AllocationRatePreviewService.php'
       - 'app/Modules/Logistics/Application/AllocationPlanCostConfirmation.php'
       - 'app/Modules/Logistics/Application/FulfillmentAllocationSubmissionService.php'
@@ -35,10 +38,10 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: mbstring, pdo_sqlite, sqlite3
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/CarrierBillingImportTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite
@@ -73,10 +76,10 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: mbstring, pdo_mysql
+          extensions: mbstring, bcmath, pdo_mysql
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/CarrierBillingImportTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
