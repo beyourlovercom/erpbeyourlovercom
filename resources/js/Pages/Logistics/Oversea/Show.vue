@@ -169,7 +169,7 @@ const bulkShipBusy = ref(false)
 const bulkShipMessage = ref('')
 const bulkShipAcknowledged = ref(false)
 const bulkShipPendingIds = ref<number[]>([])
-const bulkShipPreviewScope = computed(()=>props.canOperate && props.view==='pending')
+const bulkShipPreviewScope = computed(()=>props.canOperate && ['pending','issued'].includes(props.view))
 const bulkShipSelectedCount = computed(() => props.canArchive && props.view!=='stockout'
   ? archiveSelection.value.length : bulkShipSelection.value.length)
 
@@ -1045,9 +1045,9 @@ const clearGridFilters = () => {
 type InlineDraftSaved = {
   order_id:number;shipment_status:string;tracking_number:string|null
   carrier:string|null;service:string|null;note:string|null
-  auto_shipped:boolean;website_sync:string|null;tracking_moved:boolean;message:string
+  auto_shipped:boolean;website_sync:string|null;tracking_moved:boolean;message:string;completion_error?:string|null
 }
-const saveDraft = async (row:Row,payload:Record<string,string|number|null>) => {
+const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|null>) => {
   if(inlineSaveBusy[row.order_id]) return
   inlineSaveBusy[row.order_id]=true
   rowErrors[row.order_id]=''
@@ -1069,6 +1069,10 @@ const saveDraft = async (row:Row,payload:Record<string,string|number|null>) => {
     d.service=data.service??''
     d.tracking_number=data.tracking_number??''
     inlineSaveFeedback[row.order_id]=data.message
+    if(data.completion_error){
+      rowErrors[row.order_id]=data.message
+      publishGlobalFeedback({state:'ERROR',title:'Tracking 已保存，发货确认未完成',message:data.message})
+    }
     if(data.auto_shipped){
       publishGlobalFeedback({state:'SUCCESS',title:'已确认真实出库',
         message:'订单 '+(row.erp_order_id??row.order_id)+' 已进入已发货；官网由同步模块处理'})
@@ -1096,7 +1100,11 @@ const changeWarehouseFromEvent = (row:Row, event:Event) => changeWarehouse(row, 
 const saveNote = (row:Row) => saveDraft(row,{note:draft(row).note.trim()||null})
 const saveCarrier = (row:Row) => { const d=draft(row); d.service=defaultServiceFor(d.carrier, row.country); saveDraft(row, { carrier:d.carrier, service:d.service || null }) }
 const saveService = (row:Row) => saveDraft(row, { carrier:draft(row).carrier, service:draft(row).service || null })
-const saveTracking = (row:Row) => saveDraft(row, { tracking_number:draft(row).tracking_number.trim() || null })
+const saveTracking = (row:Row) => {
+  const tracking=draft(row).tracking_number.trim()
+  if(tracking===String(row.tracking_number??'').trim())return
+  return saveDraft(row,{tracking_number:tracking||null,confirm_shipped:['pending','issued'].includes(props.view)})
+}
 const manualShipUsSm = (row:Row) => {
   // Manual ERP shipment and AfterShip writeback do not call or depend on OMS.
   const tracking = draft(row).tracking_number.trim()
@@ -1173,7 +1181,7 @@ const reviewBulkOptions = computed(()=> {
   )
   // Same audited operational archive endpoint and permission as domestic grids.
   if(props.canArchive && props.view!=='stockout')result.push({value:'archive',label:'批量归档'})
-  if(bulkShipPreviewScope.value)result.push({value:'bulk_ship',label:'批量确认发货'})
+  if(bulkShipPreviewScope.value)result.push({value:'bulk_ship',label:'批量已发货'})
   return result
 })
 const batchShipPost = async (path:string, data:Record<string,unknown>) => {
@@ -1185,7 +1193,7 @@ const batchShipPost = async (path:string, data:Record<string,unknown>) => {
   })
   const result=await response.json().catch(()=>({})) as Record<string,any>
   if(!response.ok)throw Error(response.status===419?'登录会话已过期，请刷新后核对':
-    response.status===409?'预检已过期或重复提交，请先核对真实发货结果':String(result.message??'批量确认发货失败'))
+    String(result.message??(response.status===409?'预检或订单状态冲突，请核对后重新选择':'批量确认发货失败')))
   return result
 }
 const previewBulkShip = async () => {
@@ -1436,7 +1444,7 @@ const pendingSource = (id:number) => {
   const carrier=props.carrierOptions.find(option=>option.value===row.carrier)
   return {...row,carrier_ready:!!carrier?.services.some(service=>service.value===row.service)}
 }
-const pendingCanShip = (row:Row) => props.canOperate && props.view==='pending'
+const pendingCanShip = (row:Row) => props.canOperate && ['pending','issued'].includes(props.view)
   && row.review_status==='approved' && row.shipment_status==='pending'
 const pendingFeedback = (id:number) => rowErrors[id]||inlineSaveFeedback[id]||''
 const pendingCarrierSave = (id:number,carrier:string,service:string) => {
@@ -1448,7 +1456,7 @@ const pendingCarrierSave = (id:number,carrier:string,service:string) => {
 }
 const pendingTrackingSave = (id:number,tracking:string) => {
   const row=visibleRows.value.find(item=>item.order_id===id)
-  if(row&&pendingCanShip(row))void saveDraft(row,{tracking_number:tracking.trim()||null})
+  if(row&&pendingCanShip(row))void saveDraft(row,{tracking_number:tracking.trim()||null,confirm_shipped:true})
 }
 const pendingWarehouseCode = (id:number) => String(visibleRows.value.find(row=>row.order_id===id)?.warehouse_code??'').toUpperCase()
 const confirmGridPendingShip = (id:number,tracking:string,outboundReference?:string) => {
@@ -1462,13 +1470,7 @@ const confirmGridPendingShip = (id:number,tracking:string,outboundReference?:str
   rowErrors[id]=''
   if(warehouse==='US-SM'){
     manualShipUsSm(row)
-  }else if(warehouse==='US-LA'){
-    if(!outboundReference?.trim()){
-      rowErrors[id]='MorePlus 必须先核实真实出库单号及 OMS 原单';return
-    }
-    draft(row).outbound_ref=outboundReference.trim()
-    manualShipMorePlus(row)
-  }else if(['US-NY','DE','CA'].includes(warehouse)){
+  }else if(['US-LA','US-NY','DE','CA'].includes(warehouse)){
     router.post('/logistics/oversea/orders/'+id+'/manual-ship',{tracking_number:tracking.trim()}, {
       preserveScroll:true,preserveState:true,
       onError:(errors)=>{rowErrors[id]=Object.values(errors).join('；')||'发货确认失败，请核对真实出库状态'},
@@ -1486,7 +1488,7 @@ const saveGridTracking = async (event:NewValueParams<GridListRow>) => {
   if(!row || !props.canOperate || row.review_status!=='approved' || row.shipment_status!=='pending'
       || inlineSaveBusy[row.order_id]){revert();return}
   if(next===previous){revert();return}
-  const saved=await saveDraft(row,{tracking_number:next||null})
+  const saved=await saveDraft(row,{tracking_number:next||null,confirm_shipped:['pending','issued'].includes(props.view)})
   if(!saved){
     revert()
     publishGlobalFeedback({state:'ERROR',title:'Tracking 保存失败',message:rowErrors[row.order_id]||'请核对订单后重试'})
@@ -1494,7 +1496,7 @@ const saveGridTracking = async (event:NewValueParams<GridListRow>) => {
   }
   if(event.data) event.data.tracking_number=saved.tracking_number??''
   if(event.node) event.api?.refreshCells({rowNodes:[event.node],columns:['tracking'],force:true})
-  publishGlobalFeedback({state:'SUCCESS',title:'Tracking 已保存',message:`订单 ${row.erp_order_id??row.order_id} 的物流单号已写入 ERP`})
+  if(!saved.completion_error && !saved.auto_shipped)publishGlobalFeedback({state:'SUCCESS',title:'Tracking 已保存',message:`订单 ${row.erp_order_id??row.order_id} 的物流单号已写入 ERP`})
 }
 const overseaGridRows = computed<GridListRow[]>(()=>visibleRows.value.map(row=>({
   id:row.order_id,line:row.line,order_number:row.erp_order_id??'—',contact_user_name:row.contact_user_name??'未分配',order_url:row.order_url,order_date:row.order_date??'—',
@@ -1576,16 +1578,16 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'sync',field:'tracking_sync_status',headerName:'官网同步',width:126}),
   gridColumn({colId:'shipped_at',field:'shipped_at',headerName:'发货时间',width:188,sortable:true}),
   gridColumn({colId:'actions',field:'id',headerName:'操作',
-    width:props.view==='pending'?260:194,minWidth:props.view==='pending'?258:190,maxWidth:props.view==='pending'?275:203,
+    width:['pending','issued'].includes(props.view)?260:194,minWidth:['pending','issued'].includes(props.view)?258:190,maxWidth:['pending','issued'].includes(props.view)?275:203,
     pinned:'right',
-    cellRenderer:props.view==='pending'?DomesticGridPendingCell:DomesticGridActionCell,
+    cellRenderer:['pending','issued'].includes(props.view)?DomesticGridPendingCell:DomesticGridActionCell,
     cellRendererParams:{
-      ...(props.view==='pending'?{
+      ...(['pending','issued'].includes(props.view)?{
         source:pendingSource,carrierOptions:props.carrierOptions,
         carrierBusy:(id:number)=>!!inlineSaveBusy[id],trackingBusy:(id:number)=>!!inlineSaveBusy[id],
         feedback:pendingFeedback,saveCarrier:pendingCarrierSave,saveTracking:pendingTrackingSave,
         confirmShip:confirmGridPendingShip,
-        requiresOutboundReference:(id:number)=>pendingWarehouseCode(id)==='US-LA',
+        requiresOutboundReference:()=>false,
         reopenPending:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id)
           if(row&&props.canReview&&row.review_status==='approved'&&row.shipment_status==='pending')reopenReview(row)},
         canTrackingSync:props.canTrackingSync,
@@ -1839,7 +1841,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <p>已选 {{ bulkShipPreview.total }} 单 ·
                 <strong>可确认 {{ bulkShipPreview.eligible_count }} 单</strong> ·
                 阻断 {{ bulkShipPreview.blocked_count }} 单</p>
-              <p>{{ bulkShipPreview.warning }} 系统不会自动重复发货或直接修改官网状态。</p>
+              <p>{{ bulkShipPreview.warning }} 本操作只确认 ERP 发货，不重新向仓库推单。官网由同步模块处理。</p>
               <div class="oversea-bulk-ship-rows">
                 <div v-for="item in bulkShipPreview.results" :key="item.order_id" class="oversea-bulk-ship-row">
                   <strong>{{ item.order_no }}</strong><span>{{ item.warehouse||'未知仓库' }}</span>
@@ -1848,7 +1850,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 </div>
               </div>
               <label class="oversea-bulk-ship-ack"><input v-model="bulkShipAcknowledged" type="checkbox" />
-                我已核实所有可确认订单由对应仓库真实出库，Tracking 属实。仅更新 ERP，官网同步按原任务执行。
+                我确认所选订单已真实发货，Tracking 属实。由 ERP 自动同步官网。
               </label>
               <div class="oversea-archive-dialog-actions">
                 <button type="button" :disabled="bulkShipBusy" @click="closeBulkShip">取消</button>
@@ -2076,6 +2078,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'tracking'">
                 <div class="tracking-entry">
                   <input v-model="draft(row).tracking_number" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="tracking-input" placeholder="填写真实 Tracking" @blur="saveTracking(row)" />
+                  <button v-if="canOperate && warehouseKey==='us-moreplus' && ['pending','issued'].includes(view) && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="manual-ship-button" :disabled="!String(row.tracking_number??'').trim() || inlineSaveBusy[row.order_id]" @mousedown.prevent @click="confirmGridPendingShip(row.order_id,String(row.tracking_number??''))">确认发货</button>
                   <button v-if="canOperate && warehouseKey === 'us-3sm' && view === 'pending' && row.review_status === 'approved' && row.shipment_status === 'pending'" type="button" class="manual-ship-button" @mousedown.prevent @click="manualShipUsSm(row)">确认发货</button>
                 </div>
                 <small v-if="inlineSaveFeedback[row.order_id]" class="xlwms-note">{{inlineSaveFeedback[row.order_id]}}</small>

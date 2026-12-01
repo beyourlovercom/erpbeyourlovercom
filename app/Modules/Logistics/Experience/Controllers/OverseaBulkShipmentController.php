@@ -20,7 +20,7 @@ use Throwable;
  * manual confirmation contract. Preview never writes orders; apply is one-use,
  * per-order isolated and always calls the existing shipping domain service.
  *
- * MorePlus / US-LA intentionally stays on the verified OMS/outbound proof path.
+ * MorePlus staff confirmation is local only; automatic OMS verification is independent.
  */
 final class OverseaBulkShipmentController extends Controller
 {
@@ -56,7 +56,7 @@ final class OverseaBulkShipmentController extends Controller
 
                 return $row;
             }, $results),
-            'warning' => '仅对仓库已真实出库且 Tracking 已保存的订单确认；MorePlus 必须使用 OMS/真实出库单专属流程。',
+            'warning' => '请核实所选订单确已发货且 Tracking 属实；人工确认不依赖 OMS 状态，不重新推送仓库。',
         ]);
     }
 
@@ -164,9 +164,7 @@ final class OverseaBulkShipmentController extends Controller
 
         if (! $order || ! $shipment) {
             $message = '订单或物流单不存在';
-        } elseif ($warehouse === 'US-LA') {
-            $message = 'MorePlus 必须使用 OMS/真实出库单专属流程，禁止普通批量发货';
-        } elseif (! in_array($warehouse, ['US-NY', 'DE', 'CA', 'US-SM'], true)) {
+        } elseif (! in_array($warehouse, ['US-NY', 'DE', 'CA', 'US-SM', 'US-LA'], true)) {
             $message = '该仓库不支持普通批量确认发货';
         } elseif ($order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()
             || $order->order_status?->value !== 'pending_shipment'

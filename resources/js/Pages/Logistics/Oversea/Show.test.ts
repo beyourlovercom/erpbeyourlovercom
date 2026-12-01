@@ -205,7 +205,7 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     tracking.onCellValueChanged(event)
     await flushPromises()
     expect(patch).toHaveBeenCalledWith('/logistics/oversea/orders/99/draft',
-      {tracking_number:'CF123456789DE'},expect.any(Object))
+      {tracking_number:'CF123456789DE',confirm_shipped:true},expect.any(Object))
     expect(event.data.tracking_number).toBe('CF123456789DE')
     expect(refresh).toHaveBeenCalled()
     patch.mockRestore()
@@ -282,12 +282,10 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await flushPromises()
     const mpActions=(third.findComponent({name:'MockGlobalGrid'}).props('columns') as
       {colId:string;cellRendererParams?:Record<string,any>}[]).find(c=>c.colId==='actions')!.cellRendererParams!
-    expect(mpActions.requiresOutboundReference(99)).toBe(true)
+    expect(mpActions.requiresOutboundReference(99)).toBe(false)
     mpActions.confirmShip(99,'CF123456789DE')
-    expect(routerPost).not.toHaveBeenCalled()
-    mpActions.confirmShip(99,'CF123456789DE','MP-UAT-123')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/orders/99/manual-ship',
-      {tracking_number:'CF123456789DE',outbound_reference:'MP-UAT-123',confirmation:'CONFIRM_MOREPLUS_MANUAL_SHIPPED_99'},expect.any(Object))
+    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/orders/99/manual-ship',
+      {tracking_number:'CF123456789DE'},expect.any(Object))
   })
   it('wires direct per-row approval to the exact overseas HTTP review route and blocks view-only actors', async () => {
     routerPost.mockClear()
@@ -362,15 +360,25 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await pending.vm.$nextTick()
     const options=pending.find('select[aria-label="批量操作"]')
     expect(options.text()).toContain('批量归档')
-    expect(options.text()).toContain('批量确认发货')
+    expect(options.text()).toContain('批量已发货')
     expect(pending.findAll('[data-testid="grid-batch-footer"]')).toHaveLength(1)
     const unauthorized=mountPage({globalGridEnabled:true,view:'pending',rows:usSmPendingRows,
       canOperate:false,canReview:false,canArchive:true})
     // Non-operator users may not even receive this operational grid.
-    expect(unauthorized.text()).not.toContain('批量确认发货')
+    expect(unauthorized.text()).not.toContain('批量已发货')
     const all=mountPage({globalGridEnabled:true,view:'all',rows:usSmPendingRows,canOperate:true,canArchive:true})
     // The full historical view is read-only for this bulk shipment action.
-    expect(all.text()).not.toContain('批量确认发货')
+    expect(all.text()).not.toContain('批量已发货')
+  })
+
+  it('shows batch shipped for authorized issued orders in the same footer', async()=>{
+    const issued=mountPage({globalGridEnabled:true,warehouseKey:'us-moreplus',view:'issued',
+      rows:usSmPendingRows,canReview:false,canOperate:true,canArchive:true})
+    await flushPromises()
+    issued.findComponent({name:'MockGlobalGrid'}).vm.$emit('selection-change',[{id:99}])
+    await issued.vm.$nextTick()
+    expect(issued.find('select[aria-label="批量操作"]').text()).toContain('批量已发货')
+    expect(issued.findAll('[data-testid="grid-batch-footer"]')).toHaveLength(1)
   })
 
   it('shows explicit preflight and confirmation before batch shipment, never sends real order in unit test',async()=>{

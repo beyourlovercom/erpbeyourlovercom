@@ -168,8 +168,8 @@ final class ShipOutProductionDispatchState
                 : ($state['status'] === 'oms_ack_pending' ? 'API ACK 非最终业务成功；请通过正式 OMS 只读核实'
                     : ($state['status'] === 'oms_shipped_pending_tracking'
                         ? (($omsReadback->reason_code ?? '') === 'TERMINAL_TRACKING_REVIEW'
-                            ? 'OMS 已出库但有效 Tracking 或包裹证据缺失；已停止自动查询，请物流人员核对'
-                            : '官方 OMS status=4 Shipped；须读取仓库真实 Tracking、出库时间和包裹后才可写入 ERP，并交同步模块处理官网')
+                            ? 'OMS 已出库但有效 Tracking 或包裹证据缺失；系统将继续查询，请物流人员核对'
+                            : '官方 OMS status=4 Shipped；系统核验真实 Tracking、出库时间和包裹后自动写入 ERP 并同步官网')
                         : ''))),
             'oms_order_no' => $state['provider_order_id'],
             'last_checked_at' => $omsReadback->checked_at ?? null,

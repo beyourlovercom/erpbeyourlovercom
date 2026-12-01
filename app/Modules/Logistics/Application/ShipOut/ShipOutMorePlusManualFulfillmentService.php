@@ -24,7 +24,7 @@ final class ShipOutMorePlusManualFulfillmentService
         private readonly ShipmentWebsiteSyncHandoff $syncHandoff,
     ) {}
 
-    public function confirm(Order $order, string $tracking, string $outboundReference, Authenticatable $actor, ?string $verifiedShippedAtUtc = null): array
+    public function confirm(Order $order, string $tracking, string $outboundReference, ?Authenticatable $actor, ?string $verifiedShippedAtUtc = null): array
     {
         $order->load(['shipment.warehouse', 'shipment.overseaReview']);
         $shipment = $order->shipment;
@@ -79,7 +79,7 @@ final class ShipOutMorePlusManualFulfillmentService
             'logistics_note' => trim(
                 (trim((string) $shipment->logistics_note) !== ''
                     ? trim((string) $shipment->logistics_note).' | ' : '')
-                .'MorePlus 人工出库单：'.trim($outboundReference)
+                .($actor ? 'MorePlus 人工出库单：' : 'MorePlus 系统核验出库单：').trim($outboundReference)
                 .'；既有 ShipOut 提交流水保留，禁止自动重发'
             ),
         ], $actor);
@@ -88,7 +88,7 @@ final class ShipOutMorePlusManualFulfillmentService
 
         // Reuse the shared, audited 30-minute Sync OS handoff used by
         // overseas tracking imports and 3SM manual confirmation.
-        $websiteSync = $this->syncHandoff->afterShipmentSaved($updated);
+        $websiteSync = $this->syncHandoff->afterShipmentSaved($updated, oversea: true, actor: $actor);
 
         return [
             'order_id' => (int) $order->id,

@@ -6,6 +6,10 @@ return [
     'manual_mode' => env('TRACKING_SYNC_V2_MANUAL_MODE', 'off'),
     // Explicit ERP order IDs, comma separated. Mandatory in canary mode.
     'manual_canary_order_ids' => env('TRACKING_SYNC_V2_MANUAL_CANARY_ORDER_IDS', ''),
+    // ERP1 overseas-only cutover; never enables domestic/global immediate dispatch.
+    // Exclusive status outbox cutover: never drain pre-release legacy intents.
+    'oversea_status_min_outbox_id' => env('TRACKING_SYNC_V2_OVERSEA_STATUS_MIN_OUTBOX_ID'),
+    'oversea_immediate_enabled' => env('TRACKING_SYNC_V2_OVERSEA_IMMEDIATE_ENABLED', false),
     'immediate_enabled' => env('TRACKING_SYNC_V2_IMMEDIATE_ENABLED', false),
     // Independent fail-closed cutover gate. Default OFF even if the boolean flips.
     // Canary accepts only exact ERP order IDs. General requires separate Production approval.
