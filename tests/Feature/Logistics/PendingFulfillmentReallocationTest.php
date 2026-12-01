@@ -18,8 +18,10 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -324,11 +326,60 @@ final class PendingFulfillmentReallocationTest extends TestCase
         Http::fake(['https://open.shipout.com/api/*' => $sequence]);
     }
 
+    private function historicalSkippedBatch(Order $order, User $user, string $batchStatus = 'completed_partial', ?string $providerId = null): string
+    {
+        $batchId = (string) Str::uuid();
+        DB::table('shipout_production_batches')->insert([
+            'id' => $batchId, 'operator_user_id' => $user->id, 'status' => $batchStatus,
+            'dry_run' => false, 'total' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => $batchId, 'order_id' => $order->id, 'order_no' => $order->erp_order_id,
+            'status' => 'skipped', 'result_code' => 'SHIPOUT_R10_US_ADDRESS_INVALID',
+            'provider_order_id' => $providerId, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return $batchId;
+    }
+
+    public function test_old_skip_with_unresolved_batch_or_provider_id_does_not_authorize_transfer(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $bid = $this->historicalSkippedBatch($parent, $user, 'running');
+        $original = $a->shipment()->firstOrFail()->getAttributes();
+        Http::preventStrayRequests();
+        Http::fake();
+        $service = app(PendingFulfillmentReallocationService::class);
+        foreach (['running', 'provider_id', 'orphan_batch'] as $condition) {
+            if ($condition === 'provider_id') {
+                DB::table('shipout_production_batches')->where('id', $bid)->update(['status' => 'completed_partial']);
+                DB::table('shipout_production_batch_items')->where('batch_id', $bid)->update(['provider_order_id' => 'UNRESOLVED-OMS']);
+            } elseif ($condition === 'orphan_batch') {
+                DB::table('shipout_production_batches')->where('id', $bid)->delete();
+                DB::table('shipout_production_batch_items')->where('batch_id', $bid)->update(['provider_order_id' => null]);
+            }
+            try {
+                $service->reallocateCancelledMorePlusToNy($a, $user, (int) $a->routing_revision, (int) $a->workflow_revision, 'Test verified transfer');
+                $this->fail('Unresolved batch cannot authorize transfer');
+            } catch (HttpException $e) {
+                $this->assertSame(409, $e->getStatusCode());
+                $this->assertStringContainsString('原仓仍有未核实的批次', $e->getMessage());
+            }
+        }
+        $this->assertSame($original, $a->shipment()->firstOrFail()->getAttributes());
+        $this->assertDatabaseCount('inventory_reservations', 0);
+        $this->assertSame(2, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+        Http::assertNothingSent();
+    }
+
     public function test_cancelled_moreplus_only_child_moves_to_ny_without_replacing_order_or_erasing_oms(): void
     {
         $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
         [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
         $a->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $user->id, 'marked_at' => now()]);
+        $bid = $this->historicalSkippedBatch($parent, $user);
+        $batchBefore = (array) DB::table('shipout_production_batch_items')->where('batch_id', $bid)->first();
         $before = DB::table('shipout_dispatch_attempts')->orderBy('id')->get();
         $old = $this->app['env'];
         try {
@@ -348,6 +399,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame($ny->id, $parent->fresh()->fulfillmentAllocation->plan_snapshot['derived_orders'][0]['warehouse_id']);
         $this->assertSame(1, $parent->activeFulfillmentChildren()->count());
         $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        $this->assertSame($batchBefore, (array) DB::table('shipout_production_batch_items')->where('batch_id', $bid)->first());
         foreach ($before as $attempt) {
             $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attempt->id, 'provider_order_id' => $attempt->provider_order_id,
                 'payload_hash' => $attempt->payload_hash, 'status' => 'acknowledged', 'active_slot' => null]);
@@ -355,6 +407,39 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
         $this->assertFalse($a->operationalMarkers()->where('marker', 'warehouse_manual_takeover')->exists());
         $this->assertDatabaseCount('shipout_retry_preparations', 0);
+        Http::assertSentCount(4);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_staff_can_request_verified_cancelled_transfer_from_exception_workbench(): void
+    {
+        $user = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $this->historicalSkippedBatch($parent, $user);
+        $url = '/logistics/orders/'.$a->id.'/transfer-cancelled-moreplus-to-ny';
+        $data = ['expected_workflow_revision' => (int) $a->workflow_revision,
+            'expected_routing_revision' => (int) $a->routing_revision, 'confirmed' => true];
+        Http::fake();
+        $this->actingAs($viewer)->postJson($url, $data)->assertForbidden();
+        $this->actingAs($user)->postJson($url, array_replace($data, ['confirmed' => false]))->assertUnprocessable();
+        $this->actingAs($user)->postJson($url, array_replace($data, ['expected_routing_revision' => (int) $a->routing_revision + 1]))->assertConflict();
+        Http::assertNothingSent();
+        $old = $this->app['env'];
+        // Reset the HTTP fake before registering the deterministic signed GET sequence.
+        Http::swap(new Factory);
+        try {
+            $this->fakeCancelledOnlyChildOms($parent, $a, $wh);
+            $token = Str::random(40);
+            $this->actingAs($user)->withSession(['_token' => $token])->withHeader('X-CSRF-TOKEN', $token)
+                ->postJson($url, $data)->assertOk()
+                ->assertJsonPath('status', 'reallocated')->assertJsonPath('order_id', $a->id)
+                ->assertJsonPath('warehouse_id', $ny->id)->assertJsonPath('provider_post', false);
+        } finally {
+            $this->app->instance('env', $old);
+        }
+        $this->assertSame('A', $a->fresh()->fulfillment_suffix);
+        $this->assertSame($parent->id, $a->fresh()->fulfillment_parent_id);
         Http::assertSentCount(4);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }

@@ -81,8 +81,17 @@ final class PendingFulfillmentReallocationService
             foreach (['xlwms_dispatch_attempts', 'warehouse_dispatch_states', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items', 'xlwms_web_draft_attempts', 'shipout_retry_preparations'] as $table) {
                 abort_if(DB::table($table)->whereIn('order_id', $family)->exists(), 409, '存在其他仓库或重推记录，需核实');
             }
-            abort_if(DB::table('shipout_production_batch_items')->whereIn('order_id', $family)
-                ->whereNotIn('status', ['provider_cancelled'])->exists(), 409, '原仓批次尚未全部取消');
+            // A completed local pre-CREATE skip has no warehouse order to cancel.
+            // Keep that history; only ignore it for this independently verified handoff.
+            abort_if(DB::table('shipout_production_batch_items as item')->whereIn('item.order_id', $family)
+                ->whereNot(function ($safe): void {
+                    $safe->where('item.status', 'provider_cancelled')
+                        ->orWhere(fn ($skip) => $skip->where('item.status', 'skipped')
+                            ->whereNull('item.provider_order_id')
+                            ->whereExists(fn ($batch) => $batch->selectRaw('1')->from('shipout_production_batches as b')
+                                ->whereColumn('b.id', 'item.batch_id')->where('b.dry_run', false)
+                                ->whereIn('b.status', ['completed', 'completed_partial'])));
+                })->exists(), 409, '原仓仍有未核实的批次，请先核对仓库结果。');
             $attempts = DB::table('shipout_dispatch_attempts')->whereIn('order_id', $family)->orderBy('id')->lockForUpdate()->get();
             abort_unless($attempts->count() === 2 && $attempts->pluck('order_id')->unique()->count() === 2, 409, '原仓历史记录不是预期的母子两笔');
             $gateway = app(ShipOutProductionReadOnlyGateway::class);

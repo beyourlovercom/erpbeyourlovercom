@@ -29,6 +29,7 @@ const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGr
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../../Composables/useAccountGridPreferences'
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
 import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
+import { warehousePreflightMessage } from '../../../lib/warehousePreflightMessage'
 import { resolveWarehousePortal } from '../../../lib/warehousePortal'
 
 type WarehouseOption = { key:string; id:number; code:string; label:string; carrier:string|null; url:string }
@@ -64,7 +65,7 @@ type ShipOutStatus = {
 type Row = {
   line:number; order_id:number; erp_order_id:string|null; contact_user_name?:string|null; order_url:string|null; fulfillment_parent_id?:number|null; order_date?:string|null; recipient_name:string|null; country:string|null
   warehouse_id:number; warehouse_code?:string|null; warehouse_name:string|null; carrier:string|null; service:string|null; carrier_selection_source:string|null; tracking_number:string|null
-  progress:string; note:string|null; reviewer_name?:string|null; reviewed_at?:string|null; xlwms?:OmsSnapshot|null; warehouse_dispatch?:DispatchProjection; retry_released?:boolean; manual_takeover?:boolean; shipout_retry_enabled?:boolean; review_status:'approved'|'pending'|'stockout'; shipment_status:string; workflow_status_projection?:{code:string;zh:string;en:string;color:string;source:string;mutable:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; order_kind?:string; routing_warehouse?:{code:string;name:string;source:string;revision:number}; source_type?:string; tracking_sync_status?:string|null; tracking_sync_reason?:string|null; tracking_sync_verified_at?:string|null; shipped_at?:string|null; items:Item[]
+  progress:string; note:string|null; reviewer_name?:string|null; reviewed_at?:string|null; xlwms?:OmsSnapshot|null; warehouse_dispatch?:DispatchProjection; retry_released?:boolean; manual_takeover?:boolean; shipout_retry_enabled?:boolean; routing_revision?:number; can_request_cancelled_moreplus_ny_transfer?:boolean; review_status:'approved'|'pending'|'stockout'; shipment_status:string; workflow_status_projection?:{code:string;zh:string;en:string;color:string;source:string;mutable:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; order_kind?:string; routing_warehouse?:{code:string;name:string;source:string;revision:number}; source_type?:string; tracking_sync_status?:string|null; tracking_sync_reason?:string|null; tracking_sync_verified_at?:string|null; shipped_at?:string|null; items:Item[]
   web_draft?:WebDraft|null
   shipout_production?:ShipOutDispatchState|null
 }
@@ -1436,6 +1437,27 @@ async function submitTakeoverShip() {
   }finally{exceptionBusy.value=null}
 }
 
+function canTransferCancelledMorePlus(row:Row) {
+  return props.view==='exceptions' && !!(props.canResolveException??props.canOperate)
+    && !!row.can_request_cancelled_moreplus_ny_transfer && row.shipment_status==='pending' && !row.tracking_number
+}
+async function transferCancelledMorePlus(row:Row) {
+  if(!canTransferCancelledMorePlus(row)||exceptionBusy.value!==null)return
+  if(!window.confirm('核验原仓订单取消且未出库后，申请将原订单转至美东？保留原订单和历史记录，费用审核规则不变，不会直接推仓。'))return
+  exceptionBusy.value=row.order_id
+  try {
+    const response=await shipoutBatchApi('/logistics/orders/'+row.order_id+'/transfer-cancelled-moreplus-to-ny',{
+      expected_workflow_revision:String(row.workflow_revision??0),
+      expected_routing_revision:String(row.routing_revision??0),confirmed:'1',
+    })
+    if(!['cost_review_pending','reallocated'].includes(response.status))throw Error('未确认改仓申请结果，请刷新核对。')
+    publishGlobalFeedback({state:'SUCCESS',title:response.status==='cost_review_pending'?'已提交费用审核':'已转美东',message:String(response.message)})
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    publishGlobalFeedback({state:'BLOCKED',title:'改仓申请未完成',message:error instanceof Error?error.message:'请核对原仓和订单状态。'})
+  }finally{exceptionBusy.value=null}
+}
+
 async function takeOverWarehouseException(row:Row) {
   if(!(props.canResolveException??props.canOperate)||exceptionBusy.value!==null||row.manual_takeover)return
   if(!window.confirm('确认人工接管？原订单和分仓保留。接管不代表仓库取消成功；请先核实所有历史 OMS 及在途请求，避免重复下单。'))return
@@ -1701,6 +1723,8 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       canConfirmTakeoverShip:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'),
       confirmTakeoverShip:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)openTakeoverShip(row)},
       canManualTakeover:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number),
+      canTransferCancelledMorePlus:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && canTransferCancelledMorePlus(row)),
+      transferCancelledMorePlus:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void transferCancelledMorePlus(row)},
       manualTakeover:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void takeOverWarehouseException(row)},
       resolveException:(r:GridListRow)=>{const row=visibleRows.value.find(item=>item.order_id===Number(r.id));if(row)void resolveWarehouseException(row)},
       get busy(){return reviewBusy.value},
@@ -1819,7 +1843,7 @@ const compactPages = computed<(number|string)[]>(() => {
         <div v-if="(isDeTianyunBatch || isNyBatch || isCaBatch) && shipoutBatchPreview?.items?.length" class="shipout-batch-results" data-testid="de-batch-preflight-results">
           <span v-for="item in shipoutBatchPreview.items" :key="item.order_id">
             {{item.order_no}} · {{item.ready?((isNyBatch||isCaBatch)?'预检通过':deTianyunIsSimulation?'可模拟':deTianyunBatchLiveEnabled?'可推送':'预检通过'):'阻断'}}
-            <small v-if="item.blockers.length">（{{item.blockers.join('、')}}）</small>
+            <small v-if="item.blockers.length">（{{item.blockers.map(warehousePreflightMessage).join('；')}}）</small>
           </span>
         </div>
         <button v-if="shipoutBatchPreview && shipoutBatchPreview.count>0 && !shipoutBatchPreview.overflow"
@@ -2209,7 +2233,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <td><span v-if="row.source_type==='woocommerce'" class="tracking-sync-status" :title="[row.tracking_sync_reason, row.tracking_sync_verified_at ? '最近官网验证：' + new Date(row.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12:false }) : '尚无官网验证记录'].filter(Boolean).join('；')" :class="row.tracking_sync_status??'pending'">{{ trackingLabel(row.tracking_sync_status) }}</span><span v-else>—</span><small v-if="row.tracking_sync_reason" class="tracking-sync-failure">{{ row.tracking_sync_reason }}</small></td>
               <td v-if="canTrackingSync"><button v-if="eligibleForTracking(row)" class="file-button"
                 type="button" :disabled="trackingBusy" @click="pushTracking([row.order_id], true)">{{ (['failed','retry_wait'].includes(row.tracking_sync_status ?? '') || !!row.tracking_sync_reason) ? '重新同步' : '同步官网物流' }}</button><span v-else>—</span></td>
-              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="openTakeoverShip(row)">点击发货</button><button v-if="canRetryShipOut(row)" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="retryShipOut(row)">API 重推</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
+              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button v-if="canTransferCancelledMorePlus(row)" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="transferCancelledMorePlus(row)">核验转美东</button><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="openTakeoverShip(row)">点击发货</button><button v-if="canRetryShipOut(row)" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="retryShipOut(row)">API 重推</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
               <td class="settings-spacer" aria-hidden="true"></td>
             </tr>
             <tr v-if="!nativeOperationRows.length"><td :colspan="grid.visibleColumns.length + (['us-3sm','us-moreplus'].includes(warehouseKey) ? 3 : 2) + 1 + (canTrackingSync?2:0) + (view==='exceptions' && (canResolveException??canOperate)?1:0)" class="empty-cell">当前视图暂无订单</td></tr>

@@ -1,0 +1,63 @@
+/** Stable diagnostics + employee-facing next action. No authorization decisions here. */
+const labels: Record<string, string> = {
+  US_NY_BATCH_ALREADY_CLAIMED: '已有本单推送任务或结果待核实，请查看本批次进度；结果未确认前不要再次下单',
+  US_NY_EXISTING_PROVIDER_ATTEMPT: '有历史仓库提交记录，请核实原单；预检失败可恢复，仓库取消可人工接管或申请改仓',
+  DE_EXISTING_PROVIDER_ATTEMPT: '有历史仓库提交记录，请核实原单；若仅预检失败，使用解除异常后重新选择推送',
+  DE_PREFLIGHT_RECOVERY_NOT_SAFE: '预检恢复条件已变化，请刷新并核实原仓库结果',
+  US_NY_ORDER_WRONG_WAREHOUSE: '当前订单不属于美东仓，请核对实际分仓',
+  DE_ORDER_NOT_FOUND_OR_WRONG_WAREHOUSE: '订单不存在或不属于德国仓，请刷新并核对分仓',
+  DE_ORDER_ROUTE_CHANGED: '所属分仓已变化，请刷新并核对实际仓库',
+  DE_ORDER_WORKFLOW_BLOCKED: '订单当前处于其他业务状态，请先核对审核、库存或人工冻结状态',
+  US_NY_ORDER_NOT_REVIEWED_FOR_DISPATCH: '当前订单未完成美东发货审核，请先完成审核',
+  DE_PRODUCTION_ORDER_NOT_APPROVED: '当前订单尚未获得正式推送权限，请核对仓库授权',
+  split_parent_not_dispatchable: '这是拆分母订单，请操作实际 A/B/C 履约子单',
+  wrong_warehouse: '实际发货仓库不一致，请核对分仓',
+  order_not_pending_shipment: '订单已不在待发货状态，请刷新核实进度',
+  shipment_not_pending: '履约已不在待发货状态，请查询原单',
+  warehouse_review_not_approved: '当前仓库尚未审核通过，请完成该仓库审核',
+  tracking_already_assigned: '已有物流单号，请核实实际出库并处理官网同步',
+  api_credentials_missing: '仓库 API 认证配置缺失，请联系管理员核对连接',
+  oms_warehouse_not_bound: '仓库 OMS 尚未绑定，请联系管理员核对仓库配置',
+  DE_OMS_WAREHOUSE_MISMATCH: '德国仓 OMS 身份不一致，请核对仓库绑定',
+  US_NY_OMS_WAREHOUSE_MISMATCH: '美东仓 OMS 身份不一致，请核对仓库绑定',
+  recipient_missing: '缺少收件人，请补齐订单地址',
+  address_missing: '缺少详细地址，请补齐订单地址',
+  city_missing: '缺少城市，请补齐订单地址',
+  postal_code_missing: '缺少邮编，请补齐订单地址',
+  country_iso2_missing: '国家代码无法识别，请核对国家',
+  province_missing: '缺少州或省，请补齐订单地址',
+  province_code_not_confirmed: '州或省无法识别，请核对州、城市和邮编',
+  native_logistics_channel_missing: '没有可用的仓库物流渠道，请选择已配置的运输服务',
+  US_NY_OMS_CHANNEL_NOT_VERIFIED: '美东运输渠道尚未验证，请核对 USPS 服务',
+  DE_OMS_CHANNEL_NOT_VERIFIED: '德国运输渠道尚未验证，请核对 DHL 服务',
+  US_SM_NO_SHIPPING_CHANNEL_REQUIRED: '世迈仓要求无需物流服务渠道，请核对运输设置',
+  logistics_channel_inactive: '物流渠道已停用，请选择有效渠道',
+  final_sku_not_verified: '当前仓库 SKU 尚未校验，请核对实际发货商品及映射',
+  invalid_item: 'SKU 或商品数量无效，请检查商品明细',
+  no_valid_order_items: '没有有效发货商品，请检查订单明细',
+  inventory_unverified: '库存尚未核实，请查询该 SKU 实际可用库存',
+  insufficient_warehouse_stock: '仓库库存不足，请确认到货或申请改仓',
+  OMS_PRODUCT_IDENTITY_NOT_VERIFIED: '商品在仓库的身份未验证，请核对 SKU 映射',
+  OMS_SNAPSHOT_NOT_RECONCILED: '仓库库存快照尚未核验，请先刷新库存',
+  OMS_SNAPSHOT_NOT_FRESH: '仓库库存数据过期，请先刷新库存',
+  OMS_SNAPSHOT_STOCK_INVALID: '仓库库存数据无效，请重新查询',
+  OMS_SNAPSHOT_STOCK_INSUFFICIENT: '仓库可用库存不足，请确认到货或申请改仓',
+  US_NY_OMS_SKU_NOT_FRESH: '美东 SKU 库存尚未完成最新核验，请刷新对应商品库存',
+  US_NY_STOCK_RESERVED_OR_INSUFFICIENT: '美东可用库存不足或已经被预留，请核对库存',
+  CA_ORDER_NOT_AUTHORIZED: '加拿大仓订单未获正式推送授权，请核对权限',
+  CA_ORDER_NOT_READY: '加拿大仓订单状态、审核、地址或仓库不符合发货条件，请核对订单',
+  CA_STOCK_OR_HOLD_NOT_VERIFIED: '加拿大仓库存或预留未核实，请核对实际库存及分仓',
+  CA_CUSTOMER_NOT_CONFIGURED: '加拿大仓客户代码未配置，请联系管理员',
+  CA_ADDRESS_INCOMPLETE: '加拿大仓地址不完整，请补齐收件人、电话、州省、城市、邮编及街道',
+  CA_FINAL_SKU_INVALID: '加拿大仓最终 SKU 无效，请核对映射',
+  CA_ITEMS_INVALID: '加拿大仓商品明细无效，请核对 SKU 数量',
+  CA_ADDRESS_FIELD_TOO_LONG: '加拿大仓地址字段超过长度限制，请核对地址',
+}
+export function warehousePreflightMessage(code: string): string {
+  const [key] = code.split(':')
+  const label = labels[key]
+  if (label) return label + '（' + code + '）'
+  // Chinese server explanations are already actionable, retain them.
+  if (/[\u3400-\u9fff]/.test(code)) return code
+  return '未识别具体预检原因，请核对订单及仓库记录，并提供诊断码给管理员（' + code + '）'
+}

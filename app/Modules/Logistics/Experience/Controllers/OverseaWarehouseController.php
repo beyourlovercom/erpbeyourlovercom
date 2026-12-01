@@ -792,6 +792,16 @@ final class OverseaWarehouseController
             'workflow_status_projection' => $order ? $this->workflowStatusProjection->for($order) : null,
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
+            'routing_revision' => (int) ($order?->routing_revision ?? 0),
+            // Visibility only: the transfer service repeats all family, stock, OMS and review gates.
+            'can_request_cancelled_moreplus_ny_transfer' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
+                && $order?->fulfillment_parent_id !== null && $order?->fulfillment_role === 'original'
+                && $order?->fulfillment_suffix === 'A' && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && $shipment->shipped_at === null
+                && ($shipOutReadback->state ?? null) === 'cancelled'
+                && (int) ($shipOutReadback->provider_status ?? 0) === 6
+                && ($shipOutReadback->reason_code ?? null) !== 'PROVIDER_DUPLICATE_ORDER'
+                && filled($shipOutAttempt->provider_order_id ?? null),
             'order_kind' => $order?->order_kind?->value,
             'warehouse_dispatch' => $dispatch,
             'manual_takeover' => $manualTakeover,

@@ -1839,3 +1839,22 @@ it('resolves only the selected exception and refreshes actual queues',async()=>{
     expect(routerReload).toHaveBeenCalledWith({only:['rows','viewCounts']})
   } finally {page.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
 })
+
+
+it('offers a verified MorePlus transfer without directly dispatching, only to authorized staff',async()=>{
+  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="TRANSFER-TEST">')
+  const mock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({status:'cost_review_pending',message:'已提交管理员费用审核',provider_post:false})})
+  vi.stubGlobal('fetch',mock)
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const row={...usSmPendingRows.data[0],warehouse_id:1,warehouse_code:'US-LA',can_request_cancelled_moreplus_ny_transfer:true,workflow_revision:4,routing_revision:2}
+  const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},canOperate:true,canResolveException:true})
+  const denied=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},canOperate:false,canResolveException:false})
+  try{
+    expect(denied.findAll('button').some(b=>b.text()==='核验转美东')).toBe(false)
+    await page.findAll('button').find(b=>b.text()==='核验转美东')!.trigger('click')
+    await flushPromises()
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[0][0]).toBe('/logistics/orders/99/transfer-cancelled-moreplus-to-ny')
+    expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({expected_workflow_revision:'4',expected_routing_revision:'2',confirmed:'1'})
+  }finally{page.unmount();denied.unmount();confirm.mockRestore();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+})
