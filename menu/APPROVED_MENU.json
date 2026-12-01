@@ -541,7 +541,7 @@
       "slug": "emails",
       "url": "/marketing/emails",
       "route": "marketing.emails",
-      "permission": "system.permissions.manage",
+      "permission": "marketing.emails.view",
       "emoji": null,
       "function_zh": "统一管理 WooCommerce 原生邮件与 Affiliate Email，保留原触发系统；候选阶段只读官网配置，逐步开放受控写入。",
       "status": "in_progress",

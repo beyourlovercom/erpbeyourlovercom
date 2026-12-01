@@ -24,13 +24,13 @@ final class OrderOmsProductionGateTest extends TestCase
         // Simulating Production environment inside PHPUnit activates CSRF middleware;
         // bypass only CSRF in this feature test to reach the real authorization gates.
         $this->withoutMiddleware(PreventRequestForgery::class);
-        $this->withHeader('Accept', 'application/json');
+        $this->withoutVite()->withHeader('Accept', 'application/json');
     }
 
-    private function user(): User
+    private function user(bool $import = true): User
     {
-        $role = Role::create(['key' => 'oms-prod-canary', 'label' => 'OMS Production Canary']);
-        foreach (['orders.view', 'orders.create'] as $key) {
+        $role = Role::create(['key' => 'oms-prod-role-'.uniqid(), 'label' => 'OMS Production Role']);
+        foreach ($import ? ['orders.view', 'orders.create', 'orders.import'] : ['orders.view', 'orders.create'] as $key) {
             $role->permissions()->firstOrCreate(['key' => $key], ['label' => $key]);
         }
         $user = User::factory()->create(['is_active' => true]);
@@ -71,11 +71,10 @@ final class OrderOmsProductionGateTest extends TestCase
         });
     }
 
-    public function test_allowlist_is_mandatory_before_readonly_grid_canary_opens(): void
+    public function test_grid_and_import_use_registered_permissions_not_legacy_allowlist(): void
     {
         $user = $this->user();
-        $outsider = User::factory()->create(['is_active' => true]);
-        $outsider->roles()->attach($user->roles()->first()->id);
+        $outsider = $this->user(false);
         $this->asProduction(function () use ($user, $outsider): void {
             config()->set('oms_grid.production_enabled', true);
             config()->set('oms_grid.production_user_ids', ' ,invalid,-1,  ');
@@ -97,8 +96,7 @@ final class OrderOmsProductionGateTest extends TestCase
     public function test_production_preview_only_accepts_valid_multisku_file_but_commit_stays_404(): void
     {
         $user = $this->user();
-        $outsider = User::factory()->create(['is_active' => true]);
-        $outsider->roles()->attach($user->roles()->first()->id);
+        $outsider = $this->user(false);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         Product::query()->create(['sku' => 'A1', 'name' => 'Accessory']);
         $one = array_fill_keys(OrderOmsBatchImport::FIELDS, '');
@@ -126,15 +124,15 @@ final class OrderOmsProductionGateTest extends TestCase
 
         $this->asProduction(function () use ($user, $outsider, $file): void {
             config()->set('oms_grid.production_enabled', true);
-            config()->set('oms_grid.production_user_ids', (string) $user->id);
+            config()->set('oms_grid.production_user_ids', '999999');
             config()->set('oms_grid.production_import_preview_enabled', true);
             config()->set('oms_grid.production_import_enabled', false);
             $this->actingAs($user)->get('/orders?oms_grid=1', ['Accept' => 'text/html'])
                 ->assertInertia(fn (Assert $page) => $page
                     ->where('canImportOmsOrders', true)
                     ->where('canConfirmOmsOrders', false));
-            $this->actingAs($outsider)->get('/orders/oms/import/template')->assertNotFound();
-            $this->actingAs($outsider)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])->assertNotFound();
+            $this->actingAs($outsider)->get('/orders/oms/import/template')->assertForbidden();
+            $this->actingAs($outsider)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])->assertForbidden();
             $this->actingAs($user)->get('/orders/oms/import/template')->assertOk();
             $preview = $this->actingAs($user)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])
                 ->assertOk()->json();
@@ -177,11 +175,10 @@ final class OrderOmsProductionGateTest extends TestCase
         });
     }
 
-    public function test_p3b_enabled_creates_once_for_allowlisted_admin_and_denies_other_users(): void
+    public function test_p3b_enabled_creates_once_for_authorized_actor_and_denies_other_users(): void
     {
         $admin = $this->user();
-        $outsider = User::factory()->create(['is_active' => true]);
-        $outsider->roles()->attach($admin->roles()->first()->id);
+        $outsider = $this->user(false);
         $this->assertSame(1, (int) $admin->id);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main', 'is_active' => true]);
         Product::query()->create(['sku' => 'A1', 'name' => 'Accessory', 'is_active' => true]);
@@ -226,11 +223,11 @@ final class OrderOmsProductionGateTest extends TestCase
                 ->assertInertia(fn (Assert $page) => $page
                     ->where('canImportOmsOrders', false)
                     ->where('canConfirmOmsOrders', false));
-            $this->actingAs($outsider)->get('/orders/oms/import/template')->assertNotFound();
-            $this->actingAs($outsider)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])->assertNotFound();
+            $this->actingAs($outsider)->get('/orders/oms/import/template')->assertForbidden();
+            $this->actingAs($outsider)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])->assertForbidden();
             $this->actingAs($outsider)->post('/orders/oms/import/confirm', ['import_type' => 'website',
                 'file' => $file, 'token' => 'not-issued-to-outsider', 'confirm' => '1',
-            ])->assertNotFound();
+            ])->assertForbidden();
             $this->assertDatabaseCount('orders', 0);
 
             $preview = $this->actingAs($admin)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $file])

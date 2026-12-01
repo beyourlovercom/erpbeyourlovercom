@@ -36,8 +36,8 @@ final class OrderOmsTransferController
 
     public function template(Request $request): Response
     {
-        $this->pilot($request, 'preview');
         KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
+        $this->pilot($request, 'preview');
 
         return response($this->import->template(), 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -48,8 +48,8 @@ final class OrderOmsTransferController
 
     public function preview(Request $request): JsonResponse
     {
-        $this->pilot($request, 'preview');
         KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
+        $this->pilot($request, 'preview');
         try {
             $payload = $request->validate([
                 'file' => ['required', 'file', 'extensions:xlsx', 'max:5120'],
@@ -68,8 +68,8 @@ final class OrderOmsTransferController
 
     public function confirm(Request $request): JsonResponse
     {
-        $this->pilot($request, 'commit');
         KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
+        $this->pilot($request, 'commit');
         try {
             $payload = $request->validate([
                 'file' => ['required', 'file', 'extensions:xlsx', 'max:5120'],

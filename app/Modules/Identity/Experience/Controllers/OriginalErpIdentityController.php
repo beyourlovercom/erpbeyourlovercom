@@ -2,6 +2,7 @@
 
 namespace App\Modules\Identity\Experience\Controllers;
 
+use App\Modules\Identity\Application\ModulePermissionCatalog;
 use App\Modules\Identity\Experience\Middleware\ApplyLocalAdminBypass;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Shell\Application\ErpShellNavigation;
@@ -37,7 +38,7 @@ final class OriginalErpIdentityController
             'user' => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email],
             'permissionMode' => $mode,
             'roleKeys' => $roles->pluck('key')->unique()->sort()->values()->all(),
-            'effectivePermissionKeys' => collect($effectiveKeys)->unique()->sort()->values()->all(),
+            'effectivePermissionKeys' => collect(ModulePermissionCatalog::expand($effectiveKeys))->unique()->sort()->values()->all(),
             'navigation' => $navigation->for($user),
         ])->header('Cache-Control', 'private, no-store, max-age=0')
             ->header('Pragma', 'no-cache')

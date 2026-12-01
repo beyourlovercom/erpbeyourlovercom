@@ -2,6 +2,7 @@
 
 namespace App\Modules\Identity\Infrastructure\Models;
 
+use App\Modules\Identity\Application\ModulePermissionCatalog;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -73,7 +74,7 @@ class User extends Authenticatable
 
         return $this->permissionStateCache = [
             'super_admin' => $superAdmin,
-            'permissions' => array_fill_keys($keys, true),
+            'permissions' => array_fill_keys(ModulePermissionCatalog::expand($keys), true),
         ];
     }
 

@@ -68,7 +68,8 @@ final class LogisticsRateCenterController
             'versions' => $versions, 'selectedVersion' => $version, 'view' => $view, 'search' => $search, 'rows' => $rows,
             'uspsWarehouses' => DB::table('warehouses')->where('country_code', 'US')->where('is_active', true)
                 ->orderBy('priority')->orderBy('code')->get(['code', 'name', 'postal_code']),
-            'canImport' => (bool) ($request->user()?->can('logistics.operate') && $request->user()?->can('system.permissions.manage')),
+            'canImport' => (bool) ($request->user()?->can('logistics.operate') && ($request->user()?->can('logistics.rates.import') || $request->user()?->can('system.permissions.manage'))),
+            'canApprove' => (bool) ($request->user()?->can('logistics.operate') && $request->user()?->can('system.permissions.manage')),
         ]);
     }
 

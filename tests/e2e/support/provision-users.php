@@ -170,6 +170,24 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     ]);
     $authorized->roles()->attach($role);
 
+    // Only the module-RBAC suite provisions a migrated operations actor.
+    if (getenv('BYL_E2E_SUITE') === 'module-rbac') {
+        $operationsRole = Role::query()->create(['key' => \App\Modules\Identity\Application\RolePreset::Operations->roleKey(), 'label' => 'E2E Operations']);
+        foreach (['dashboard.view', 'orders.view', 'orders.create', 'customers.view', 'products.view', 'logistics.view', 'inventory.view', 'marketing.view'] as $key) {
+            $operationsRole->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $operations = User::query()->create([
+            'name' => 'E2E Operations',
+            'email' => "operations-{$runId}@byl-e2e.invalid",
+            'password' => Hash::make($activePassword),
+            'is_active' => true,
+            'permission_mode' => 'role',
+        ]);
+        $operations->roles()->attach($operationsRole);
+        (require database_path('migrations/2026_12_01_010000_grant_order_import_permission_to_business_roles.php'))->up();
+        (require database_path('migrations/2026_12_01_020000_grant_erp1_business_module_permissions.php'))->up();
+    }
+
     // A non-elevated synthetic logistics operator; super_admin remains
     // deliberately read-only in the existing logistics security policy.
     $operatorRole = Role::query()->create(['key'=>'e2e_logistics_operator','label'=>'E2E Logistics Operator']);

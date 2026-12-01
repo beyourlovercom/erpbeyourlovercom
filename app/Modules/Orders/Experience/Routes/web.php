@@ -33,14 +33,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/orders/archive/batch', [OrderOperationalArchiveController::class, 'batch'])
         ->middleware(['can:orders.view', 'can:orders.archive', 'throttle:15,1'])->name('orders.archive.batch');
     Route::post('/orders/{order}/archive', [OrderOperationalArchiveController::class, 'archive'])->middleware(['can:orders.view', 'can:orders.archive'])->whereNumber('order')->name('orders.archive');
-    Route::post('/orders/archive/{order}/restore', [OrderOperationalArchiveController::class, 'restore'])->middleware(['can:orders.view', 'can:system.permissions.manage'])->whereNumber('order')->name('orders.archive.restore');
+    Route::post('/orders/archive/{order}/restore', [OrderOperationalArchiveController::class, 'restore'])->middleware(['can:orders.view', 'any.permission:orders.restore,system.permissions.manage'])->whereNumber('order')->name('orders.archive.restore');
     Route::post('/orders/trash/{order}/restore', [OrderTrashController::class, 'restore'])->middleware('can:system.permissions.manage')->whereNumber('order')->name('orders.trash.restore');
     Route::delete('/orders/trash/{order}', [OrderTrashController::class, 'purge'])->middleware('can:system.permissions.manage')->whereNumber('order')->name('orders.trash.purge');
     Route::delete('/orders/{order}/trash', [OrderTrashController::class, 'destroy'])->middleware(['can:orders.view', 'can:orders.edit'])->whereNumber('order')->name('orders.trash.destroy');
     Route::get('/orders/oms/export', [OrderOmsTransferController::class, 'export'])->middleware('can:orders.view')->name('orders.oms.export');
-    Route::get('/orders/oms/import/template', [OrderOmsTransferController::class, 'template'])->middleware(['can:orders.view', 'can:orders.create'])->name('orders.oms.import.template');
-    Route::post('/orders/oms/import/preview', [OrderOmsTransferController::class, 'preview'])->middleware(['can:orders.view', 'can:orders.create'])->name('orders.oms.import.preview');
-    Route::post('/orders/oms/import/confirm', [OrderOmsTransferController::class, 'confirm'])->middleware(['can:orders.view', 'can:orders.create'])->name('orders.oms.import.confirm');
+    Route::get('/orders/oms/import/template', [OrderOmsTransferController::class, 'template'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.template');
+    Route::post('/orders/oms/import/preview', [OrderOmsTransferController::class, 'preview'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.preview');
+    Route::post('/orders/oms/import/confirm', [OrderOmsTransferController::class, 'confirm'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.confirm');
     Route::get('/orders', [OrderMasterController::class, 'index'])->middleware('can:orders.view')->name('orders.index');
     Route::get('/orders/export', [OrderController::class, 'export'])->middleware('can:orders.view')->name('orders.export.all')->defaults('order_kind', 'all');
     Route::post('/orders/views', [OrderSavedViewController::class, 'store'])->middleware('can:orders.view')->name('orders.views.store');

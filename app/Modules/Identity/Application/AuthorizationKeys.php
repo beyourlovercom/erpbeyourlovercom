@@ -45,6 +45,7 @@ enum AuthorizationKeys: string
     case AccountingView = 'accounting.view';
     case OrdersView = 'orders.view';
     case OrdersCreate = 'orders.create';
+    case OrdersImport = 'orders.import';
     case OrdersEdit = 'orders.edit';
     case OrdersArchive = 'orders.archive';
     case LogisticsOperate = 'logistics.operate';
@@ -59,4 +60,19 @@ enum AuthorizationKeys: string
     case BackupDelete = 'backup.delete';
     case BackupRestore = 'backup.restore';
     case BackupManage = 'backup.manage';
+    case OrdersRestore = 'orders.restore';
+    case LogisticsRatesImport = 'logistics.rates.import';
+    case MarketingEmailsView = 'marketing.emails.view';
+    case ModuleDashboard = 'module.dashboard';
+    case ModuleOrders = 'module.orders';
+    case ModuleLogistics = 'module.logistics';
+    case ModuleSync = 'module.sync';
+    case ModuleCustomers = 'module.customers';
+    case ModuleMarketing = 'module.marketing';
+    case ModuleKol = 'module.kol';
+    case ModuleInventory = 'module.inventory';
+    case ModuleProcurement = 'module.procurement';
+    case ModuleProducts = 'module.products';
+    case ModuleGuides = 'module.guides';
+    case ModuleAccounting = 'module.accounting';
 }
