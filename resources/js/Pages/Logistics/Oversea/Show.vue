@@ -1365,6 +1365,21 @@ const confirmArchive = async () => {
   }finally{bulkBusy.value=false}
 }
 const exceptionBusy=ref<number|null>(null)
+async function takeOverWarehouseException(row:Row) {
+  if(!(props.canResolveException??props.canOperate)||exceptionBusy.value!==null||row.manual_takeover)return
+  if(!window.confirm('确认人工接管？原订单和分仓保留。接管不代表仓库取消成功；请先核实所有历史 OMS 及在途请求，避免重复下单。'))return
+  exceptionBusy.value=row.order_id
+  try {
+    const response=await shipoutBatchApi('/logistics/orders/'+row.order_id+'/manual-takeover',{
+      expected_workflow_revision:String(row.workflow_revision??0),
+    })
+    publishGlobalFeedback({state:'SUCCESS',title:'已人工接管',message:String(response.message??'原订单保留，请核实仓库实际履约。')})
+    router.reload({only:['rows','viewCounts']})
+  } catch(error) {
+    publishGlobalFeedback({state:'BLOCKED',title:'人工接管失败',message:error instanceof Error?error.message:'请刷新核对。'})
+  } finally {exceptionBusy.value=null}
+}
+
 async function resolveWarehouseException(row:Row) {
   if(!(props.canResolveException??props.canOperate)||exceptionBusy.value!==null)return
   if(row.manual_takeover && row.shipment_status==='pending'){
@@ -1607,6 +1622,8 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
         && !!visibleRows.value.find(row=>row.order_id===id && row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.tracking_number),
       prepareCancelledRetry:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void prepareMorePlusRetry(row)},
       cancelledRetryBusy:(id:number)=>!!shipoutProdBusy[id],
+      canManualTakeover:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number),
+      manualTakeover:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void takeOverWarehouseException(row)},
       resolveException:(r:GridListRow)=>{const row=visibleRows.value.find(item=>item.order_id===Number(r.id));if(row)void resolveWarehouseException(row)},
       get busy(){return reviewBusy.value},
       native:(r:GridListRow)=>openGridOperation(Number(r.id)),
@@ -2102,7 +2119,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <td><span v-if="row.source_type==='woocommerce'" class="tracking-sync-status" :title="[row.tracking_sync_reason, row.tracking_sync_verified_at ? '最近官网验证：' + new Date(row.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12:false }) : '尚无官网验证记录'].filter(Boolean).join('；')" :class="row.tracking_sync_status??'pending'">{{ trackingLabel(row.tracking_sync_status) }}</span><span v-else>—</span><small v-if="row.tracking_sync_reason" class="tracking-sync-failure">{{ row.tracking_sync_reason }}</small></td>
               <td v-if="canTrackingSync"><button v-if="eligibleForTracking(row)" class="file-button"
                 type="button" :disabled="trackingBusy" @click="pushTracking([row.order_id], true)">{{ (['failed','retry_wait'].includes(row.tracking_sync_status ?? '') || !!row.tracking_sync_reason) ? '重新同步' : '同步官网物流' }}</button><span v-else>—</span></td>
-              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button></td>
+              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
               <td class="settings-spacer" aria-hidden="true"></td>
             </tr>
             <tr v-if="!nativeOperationRows.length"><td :colspan="grid.visibleColumns.length + (['us-3sm','us-moreplus'].includes(warehouseKey) ? 3 : 2) + 1 + (canTrackingSync?2:0) + (view==='exceptions' && (canResolveException??canOperate)?1:0)" class="empty-cell">当前视图暂无订单</td></tr>

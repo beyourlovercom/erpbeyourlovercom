@@ -269,6 +269,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/logistics/orders/{order}/reopen', [LogisticsController::class, 'reopen'])->middleware($allocation)->name('logistics.reopen');
     Route::post('/logistics/orders/{order}/update-tracking', [LogisticsController::class, 'updateTracking'])->middleware($execution)->name('logistics.update-tracking');
     Route::post('/logistics/orders/{order}/mark-exception', [LogisticsController::class, 'markException'])->middleware($execution)->name('logistics.mark-exception');
+    Route::post('/logistics/orders/{order}/manual-takeover', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
+        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+        return response()->json($resolution->takeOver($order, $request->user(), (int) $data['expected_workflow_revision']));
+    })->middleware($execution)->whereNumber('order')->name('logistics.manual-takeover');
     Route::post('/logistics/orders/{order}/resolve-workbench-exception', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
         $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
 

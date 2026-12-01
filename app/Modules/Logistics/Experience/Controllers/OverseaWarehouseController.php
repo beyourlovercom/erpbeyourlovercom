@@ -739,7 +739,7 @@ final class OverseaWarehouseController
         $dispatch = strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
             ? ShipOutProductionDispatchState::warehouseDispatch($shipOutAttempt, (string) $shipment->shipment_status, $shipOutBatchItem, $shipOutReadback)
             : WarehouseDispatchStatus::from((string) $shipment->shipment_status, $xlwms, $shipment->warehouse?->code);
-        if ($manualTakeover && $shipment->shipment_status === 'pending' && strtoupper((string) $shipment->warehouse?->code) === 'US-LA') {
+        if ($manualTakeover && $shipment->shipment_status === 'pending') {
             $dispatch['label'] = '已人工接管 · '.$dispatch['label'];
             $dispatch['can_prepare_cancelled_retry'] = false;
         }

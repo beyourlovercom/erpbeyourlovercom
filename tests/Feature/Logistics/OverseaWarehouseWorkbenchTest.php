@@ -775,6 +775,37 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_manual_takeover_preserves_identity_and_blocks_dispatch_claim_across_warehouses(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $viewer = $this->userWith(['logistics.view', 'orders.view']);
+        $w = $this->warehouses();
+        Http::fake();
+        foreach (['DE', 'US-NY', 'US-SM', 'US-LA', 'CA'] as $code) {
+            $o = $this->orderAt($w[$code], 'TAKEOVER-'.$code);
+            $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+            $o->fresh()->forceFill(['workflow_status' => 'exception'])->save();
+            $before = $o->fresh()->getAttributes();
+            $shipment = $o->fresh()->shipment->getAttributes();
+            $url = '/logistics/orders/'.$o->id.'/manual-takeover';
+            $body = ['expected_workflow_revision' => $o->fresh()->workflow_revision];
+            $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
+            $this->actingAs($actor)->postJson($url, $body)->assertOk()->assertJsonPath('provider_post', false);
+            $this->assertSame($before, $o->fresh()->getAttributes());
+            $this->assertSame($shipment, $o->fresh()->shipment->getAttributes());
+            $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'warehouse_manual_takeover']);
+            $this->assertSame('exceptions', app(OverseaWarehouseQueueQuery::class)->destination($o->id));
+            try {
+                DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($o->id,
+                    \App\Modules\Logistics\Application\AllocationDispatchFence::revision($o->fresh())));
+                self::fail('manual takeover must block dispatch claim');
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                self::assertSame(409, $e->getStatusCode());
+            }
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_resolve_exception_requires_operator_and_refuses_uncertain_create(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);

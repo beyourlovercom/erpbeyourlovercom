@@ -18,6 +18,8 @@ type Params = {
   resolveException?:(row:Row)=>void
   canResolveException?:boolean
   exceptionBusy?:()=>boolean
+  canManualTakeover?:(id:number)=>boolean
+  manualTakeover?:(id:number)=>void
   canPrepareCancelledRetry?:(id:number)=>boolean
   prepareCancelledRetry?:(id:number)=>void
   cancelledRetryBusy?:(id:number)=>boolean
@@ -112,6 +114,7 @@ onBeforeUnmount(removeListeners)
       </template>
       <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.resolveException(row)">解除异常</button>
+        <button v-if="params.canManualTakeover?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.manualTakeover?.(row.id)">人工接管</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='frozen'">
