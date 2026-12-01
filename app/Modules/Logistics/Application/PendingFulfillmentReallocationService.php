@@ -67,9 +67,6 @@ final class PendingFulfillmentReallocationService
             $allowedCodes = array_map('strtoupper', (array) config('warehouse_master.fulfillment_codes', []));
             $warehouse = Warehouse::query()->whereKey($warehouseId)->where('is_active', true)->first();
             abort_unless($warehouse && in_array(strtoupper((string) $warehouse->code), $allowedCodes, true), 422, '目标仓库不可用于履约分仓');
-            if ($configuration['enabled']) {
-                abort_unless(app(WarehouseRoutingPolicy::class)->destinationAllowed($parent->address?->country,(string) $warehouse->code),422,'目标仓库不支持该目的地。');
-            }
 
             $before = [
                 'warehouse_id' => $child->shipment?->warehouse_id,
@@ -80,13 +77,12 @@ final class PendingFulfillmentReallocationService
             $sameWarehouse = (int) ($child->shipment?->warehouse_id ?? 0) === (int) $warehouse->getKey();
             abort_if($sameWarehouse && ! $returned && $approvedReviewFingerprint === null,422,'请选择不同的目标仓库');
 
-            $stockWarnings = $this->stockGate->assertAcknowledged(
+            $stockWarnings = $this->stockGate->warnings(
                 $child,
                 $child->items->map(fn ($item): array => [
                     'order_item_id' => (int) $item->id,
                     'source_code' => (string) $warehouse->code,
                 ])->all(),
-                $stockExceptionAcknowledged,
             );
             $canonicalCode = strtoupper(trim((string) $warehouse->code));
             $route = $canonicalCode === 'FACTORY'
@@ -150,13 +146,13 @@ final class PendingFulfillmentReallocationService
                 'service' => $service !== '' ? $service : null,
                 'carrier_selection_source' => $carrier !== '' ? 'automatic' : null,
                 'logistics_note' => trim((string) $note) !== '' ? trim((string) $note) : $child->shipment?->logistics_note,
-            ], $actor, canonicalAllocation: $approvedReviewFingerprint !== null);
+            ], $actor, allowUnreservedAllocation: true, canonicalAllocation: $approvedReviewFingerprint !== null);
 
             foreach ($child->items as $item) {
                 $mapped = $this->finalSkus->expected((int) $item->product_id, (int) $warehouse->getKey());
-                $finalSku = $mapped ?? $this->finalSkus->resolve(
+                $finalSku = $mapped ?? $this->finalSkus->resolveForAllocation(
                     (int) $item->product_id, $canonicalCode,
-                    (string) ($item->source_sku ?: $item->sku),
+                    (string) ($item->sku), true,
                 );
                 abort_if($finalSku === '', 422, '新仓库没有有效最终 SKU');
                 $item->forceFill([
@@ -240,12 +236,12 @@ final class PendingFulfillmentReallocationService
         ],JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 
-    private function reviewPlan(Order $child, Warehouse $warehouse, ?string $carrier, ?string $service): array
+    private function reviewPlan(Order $child, Warehouse $warehouse, ?string $carrier, ?string $service, bool $manual = true): array
     {
         $code = strtoupper((string) $warehouse->code);
-        $items = $child->items->map(function ($item) use ($warehouse,$code): array {
+        $items = $child->items->map(function ($item) use ($warehouse,$code,$manual): array {
             $sku=$this->finalSkus->expected((int) $item->product_id,(int) $warehouse->id)
-                ?? $this->finalSkus->resolve((int) $item->product_id,$code,(string) ($item->source_sku ?: $item->sku));
+                ?? $this->finalSkus->resolveForAllocation((int) $item->product_id,$code,(string) ($item->sku),$manual);
             abort_if($sku === '',422,'新仓库没有有效最终 SKU。');
             return ['order_item_id'=>(int) $item->id,'resolved_product_id'=>(int) $item->product_id,
                 'resolved_fulfillment_sku'=>$sku,'quantity'=>(int) $item->quantity];
@@ -299,7 +295,12 @@ final class PendingFulfillmentReallocationService
             $assignments=$child->items->map(fn($item)=>['order_item_id'=>$item->id,'source_code'=>$code])->all();
             if ($this->stockGate->warnings($child,$assignments)!==[]) { $unverified++; continue; }
             $route=$code==='FACTORY'?[]:$this->carrierRouting->warehouseRoute($country,$code);
-            $plan=$this->reviewPlan($child,$warehouse,$route['carrier']??null,$route['service']??null);
+            try {
+                $plan=$this->reviewPlan($child,$warehouse,$route['carrier']??null,$route['service']??null,false);
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+                $unverified++;
+                continue;
+            }
             if ($plan['segments'][0]['items'] !== $allocation->plan_snapshot['segments'][0]['items']) { $unverified++; continue; }
             $amount=$policy->assess(true,(float)$review['threshold_usd'],$quote->quote($child,$plan,$actor),$rate)['estimated_total_usd'];
             if ($amount===null) { $unverified++; continue; }

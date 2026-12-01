@@ -308,7 +308,8 @@ final class AutomaticAllocationV1Test extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => $qoh, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => $qoh, 'quantity_reserved' => 0,
+                'provider_available_quantity' => $qoh, 'provider_stock_synced_at' => now()],
         );
     }
 

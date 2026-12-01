@@ -75,6 +75,34 @@ final class WarehouseFinalSkuResolver
         return trim($fallbackSku);
     }
 
+    /** Allocation may persist a selected ERP product without claiming provider identity. */
+    public function resolveForAllocation(int $productId, string $warehouseCode, string $fallbackSku, bool $manual): string
+    {
+        if (! $manual || ! config('warehouse_final_sku.require_verified_mapping')) {
+            return $this->resolve($productId, $warehouseCode, $fallbackSku);
+        }
+
+        $warehouse = Warehouse::query()->whereRaw('UPPER(code) = ?', [strtoupper(trim($warehouseCode))])->where('is_active', true)->firstOrFail();
+        $mapped = $this->expected($productId, (int) $warehouse->id);
+        if ($mapped !== null) {
+            return $mapped;
+        }
+        // Never reuse an alias belonging to the old warehouse or a gift placeholder.
+        $sku = trim((string) Product::query()->whereKey($productId)->value('sku'));
+        abort_if($sku === '' || strcasecmp($sku, 'gift') === 0, 422, '请选择真实 ERP 商品 SKU');
+
+        return $sku;
+    }
+
+    public function allocationFinalSku(int $productId, int $warehouseId, string $resolvedSku, bool $manual): ?string
+    {
+        if ($manual && config('warehouse_final_sku.require_verified_mapping')) {
+            return $this->expected($productId, $warehouseId);
+        }
+
+        return $resolvedSku;
+    }
+
     /** @return list<string> */
     public function blockers(Order $order): array
     {

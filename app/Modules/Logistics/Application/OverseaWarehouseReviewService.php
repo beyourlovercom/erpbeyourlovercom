@@ -14,6 +14,7 @@ use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\NotificationCenter\Application\NotificationPublisher;
 use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
@@ -101,7 +102,7 @@ final class OverseaWarehouseReviewService
                     $tracking = trim((string) ($data['tracking_number'] ?? ''));
                     $shipmentDraft['tracking_number'] = $tracking === '' ? null : $tracking;
                 }
-                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor);
+                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor, true);
             }
 
             if (array_key_exists('progress', $data) || array_key_exists('note', $data)) {
@@ -115,9 +116,9 @@ final class OverseaWarehouseReviewService
         });
     }
 
-    public function approve(Order $order, Authenticatable $actor, ?string $note = null): void
+    public function approve(Order $order, Authenticatable $actor, ?string $note = null): array
     {
-        DB::transaction(function () use ($order, $actor, $note): void {
+        return DB::transaction(function () use ($order, $actor, $note): array {
             $locked = Order::query()->with('shipment.warehouse')->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             abort_unless($locked->order_status?->value === 'pending_shipment', 409, '只有待发货订单可以审核');
             abort_if($locked->archived_at !== null || $locked->isOperationallyArchived() || $locked->trashed(), 409, '归档订单不可审核。');
@@ -137,11 +138,12 @@ final class OverseaWarehouseReviewService
                     'carrier' => $carrier,
                     'service' => null,
                     'carrier_selection_source' => 'automatic',
-                ], $actor);
+                ], $actor, true);
             }
             $this->finalSkuMaterializer->heal($locked, $actor);
+            // Human approval is a business decision, not proof of physical stock.
+            // Provider dispatch preflight retains its independent strict gates.
             $shortages = $this->stockShortages($locked);
-            abort_if($shortages !== [], 409, implode('；', $shortages));
             $before = ['status' => $review->status, 'reviewed_warehouse_id' => $review->reviewed_warehouse_id,
                 'reviewed_by' => $review->reviewed_by, 'reviewed_at' => $review->reviewed_at?->toDateTimeString()];
             $review->forceFill([
@@ -159,9 +161,12 @@ final class OverseaWarehouseReviewService
                 AuditActor::user($actor, AuditSource::Web), 'oversea.review_approve',
                 OverseaWarehouseReview::class, $review->getKey(), $before,
                 ['status' => 'approved', 'reviewed_warehouse_id' => $locked->shipment->warehouse_id,
-                    'reviewed_by' => $review->reviewed_by, 'reviewed_at' => $review->reviewed_at?->toDateTimeString()],
+                    'reviewed_by' => $review->reviewed_by, 'reviewed_at' => $review->reviewed_at?->toDateTimeString(),
+                    'stock_warnings' => $shortages, 'stock_certified' => false],
                 'oversea_warehouse_review',
             );
+
+            return $shortages;
         });
     }
 
@@ -185,8 +190,17 @@ final class OverseaWarehouseReviewService
             }
             if ($available === null || (int) $available < $required) {
                 $actual = $available === null ? '未知' : (string) $available;
-                $messages[] = ($order->shipment?->warehouse?->name ?? '海外仓').' SKU '.$sku
+                $message = ($order->shipment?->warehouse?->name ?? '海外仓').' SKU '.$sku
                     .' 库存不足或未确认：需要 '.$required.' 件，当前可用 '.$actual.' 件';
+                $canonicalSku = Product::query()->whereKey((int) $productId)->value('sku');
+                if ($canonicalSku && strcasecmp((string) $canonicalSku, (string) $sku) !== 0) {
+                    $other = Product::query()
+                        ->where('sku', $sku)->where('id', '!=', (int) $productId)->first(['id', 'sku']);
+                    if ($other) {
+                        $message .= '; 订单关联 '.$canonicalSku.' (#'.$productId.'), SKU '.$sku.' 另属商品 #'.$other->id.'，请核对实际发货商品，不能混用库存';
+                    }
+                }
+                $messages[] = $message;
             }
         }
 
@@ -286,8 +300,8 @@ final class OverseaWarehouseReviewService
                 $approved = $review->status === 'approved' && (int) $review->reviewed_warehouse_id === $currentWarehouse;
                 if ($approved) {
                     $shortages = $this->stockShortages($locked);
-                    abort_if($shortages !== [], 409, implode('；', $shortages));
                 } else {
+                    $shortages = [];
                     $review->forceFill(['status' => 'pending', 'progress' => 'pending_review',
                         'submitted_warehouse_id' => $currentWarehouse, 'reviewed_warehouse_id' => null,
                         'reviewed_by' => null, 'reviewed_at' => null])->save();
@@ -296,7 +310,8 @@ final class OverseaWarehouseReviewService
                 $this->audit->record(
                     AuditActor::user($actor, AuditSource::Web), 'oversea.review_restock_legacy',
                     OverseaWarehouseReview::class, $review->getKey(), $before,
-                    ['status' => $review->status, 'reviewed_warehouse_id' => $review->reviewed_warehouse_id],
+                    ['status' => $review->status, 'reviewed_warehouse_id' => $review->reviewed_warehouse_id,
+                        'stock_warnings' => $shortages, 'stock_certified' => false],
                     'legacy_manual_stockout_recovery',
                 );
 

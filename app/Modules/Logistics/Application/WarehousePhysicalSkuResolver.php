@@ -45,7 +45,7 @@ final class WarehousePhysicalSkuResolver
             $targetSku = trim($replacement->sku);
         }
 
-        $targetSku = $this->finalSkus->resolve($targetId, $warehouseCode, $targetSku);
+        $targetSku = $this->finalSkus->resolveForAllocation($targetId, $warehouseCode, $targetSku, $allowManualGiftStockException);
 
         if (strtoupper($warehouseCode) === 'US-LA' && config('shipout.production_read_enabled', false)) {
             try {
@@ -78,7 +78,9 @@ final class WarehousePhysicalSkuResolver
             return [$productId, $selectedSku];
         }
         $options = [];
-        $mapping = $this->finalSkus->resolve($productId, 'US-LA', '');
+        $mapping = $manualAllocation && config('warehouse_final_sku.require_verified_mapping')
+            ? ($this->finalSkus->mapped($productId, (int) \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->where('code', 'US-LA')->value('id')) ?? '')
+            : $this->finalSkus->resolve($productId, 'US-LA', '');
         foreach ($snapshot['stock_rows'] ?? [] as $row) {
             if (! is_array($row) || ! ($row['in_product_catalog'] ?? false)
                 || (string) ($row['product_status'] ?? '') !== '1') {

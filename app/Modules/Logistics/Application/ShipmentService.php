@@ -34,9 +34,9 @@ final class ShipmentService
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $canonicalAllocation = false): Model
+    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $canonicalAllocation): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -94,14 +94,14 @@ final class ShipmentService
             ]);
             $changed = $shipment->isDirty();
             $shipment->save();
-            $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id);
+            $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id, $allowUnreservedAllocation);
             if ($warehouseProvided && config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
                 app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
-                    ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor);
+                    ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor, 'US-NY', $allowUnreservedAllocation);
             }
             if ($warehouseProvided && config('wlwy.ca_inventory_apply_enabled')) {
                 app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)
-                    ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor, 'CA');
+                    ->sync($lockedOrder, (int) $shipment->warehouse_id, $actor, 'CA', $allowUnreservedAllocation);
             }
             $this->syncPackagingSnapshots($lockedOrder, $shipment);
 
@@ -242,7 +242,7 @@ final class ShipmentService
      * A previously allocated shipment cannot carry its old physical SKU into
      * a different warehouse when the new mapping is missing or unverified.
      */
-    private function syncFinalSkusForWarehouse(Model $order, int $previousWarehouseId, int $selectedWarehouseId): void
+    private function syncFinalSkusForWarehouse(Model $order, int $previousWarehouseId, int $selectedWarehouseId, bool $manualAllocation = false): void
     {
         if ($selectedWarehouseId < 1) {
             return;
@@ -252,6 +252,14 @@ final class ShipmentService
         foreach ($order->items()->lockForUpdate()->get() as $item) {
             $mapped = $this->finalSkus->expected((int) $item->product_id, $selectedWarehouseId);
             if ($mapped === null) {
+                if ($manualAllocation && (config('warehouse_final_sku.require_verified_mapping') || ($moved && filled($item->final_sku)))) {
+                    $code = (string) Warehouse::query()->whereKey($selectedWarehouseId)->value('code');
+                    $canonical = (string) \App\Modules\Products\Infrastructure\Models\Product::query()->whereKey($item->product_id)->value('sku');
+                    $sku = $this->finalSkus->resolveForAllocation((int) $item->product_id, $code, $canonical, true);
+                    abort_if(trim($sku) === '' || strcasecmp($sku, 'gift') === 0, 422, '请选择真实 ERP 商品 SKU');
+                    $item->forceFill(['sku' => $sku, 'resolved_fulfillment_sku' => $sku, 'final_sku' => null])->save();
+                    continue;
+                }
                 abort_if((bool) config('warehouse_final_sku.require_verified_mapping')
                     || ($moved && filled($item->final_sku)), 422,
                     '目标仓库没有经过确认的商品 SKU 映射，不能沿用原仓 SKU');

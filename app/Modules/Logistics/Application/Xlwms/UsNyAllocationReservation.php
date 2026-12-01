@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
+use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
@@ -13,13 +14,14 @@ use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 
 /** Called inside the shipment/allocation transaction after final SKU materialization. */
 final class UsNyAllocationReservation
 {
     public function __construct(private readonly InventoryReservationRepository $reservations, private readonly AuditRecorder $audit) {}
 
-    public function sync(Model $order, int $warehouseId, ?Authenticatable $actor, string $warehouseCode = 'US-NY'): void
+    public function sync(Model $order, int $warehouseId, ?Authenticatable $actor, string $warehouseCode = 'US-NY', bool $allowUnreservedAllocation = false): void
     {
         $ny = (int) Warehouse::query()->where('code', $warehouseCode)->value('id');
         if (! $ny) {
@@ -45,8 +47,17 @@ final class UsNyAllocationReservation
             return;
         }
         try {
-            $result = $this->reservations->reserve((int) $order->id, $ny, ($warehouseCode === 'CA' ? 'ca-alloc-' : 'ny-alloc-').$order->id.'-'.Str::uuid(), null, $actorId);
+            $result = DB::transaction(fn () => $this->reservations->reserve((int) $order->id, $ny, ($warehouseCode === 'CA' ? 'ca-alloc-' : 'ny-alloc-').$order->id.'-'.Str::uuid(), null, $actorId));
             $this->record($actor, 'inventory.reservation.reserved', $result, $warehouseCode);
+        } catch (InventoryStockUnavailable $error) {
+            if (! $allowUnreservedAllocation || ! $actor) {
+                abort(409, $error->getMessage());
+            }
+            $this->audit->record(AuditActor::user($actor, AuditSource::Web),
+                'inventory.reservation.deferred_for_manual_allocation', get_class($order), $order->id,
+                after: ['warehouse_code' => $warehouseCode, 'product_id' => $error->productId,
+                    'reason_code' => $error->reason, 'reservation_created' => false],
+                reason: 'manual_allocation_stock_advisory');
         } catch (DomainException $error) {
             abort(409, $error->getMessage());
         }

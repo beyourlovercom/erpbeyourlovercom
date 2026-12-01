@@ -104,6 +104,8 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         // Overseas physical dispatch must remain blocked before Dede's explicit approval.
         $this->actingAs($user)->post('/logistics/orders/'.$order->id.'/ship', $shippingPayload)->assertStatus(409);
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending']);
+        // A tracking draft is not eligible for an initial warehouse approval. Clear it explicitly.
+        $this->actingAs($user)->post('/logistics/orders/'.$order->id.'/draft', ['warehouse_id' => $warehouse->id, 'tracking_number' => null])->assertRedirect();
         $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
         $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $order->id, 'status' => 'approved', 'reviewed_warehouse_id' => $warehouse->id]);
         $this->actingAs($user)->post('/logistics/orders/'.$order->id.'/ship', $shippingPayload)->assertRedirect();
@@ -196,7 +198,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
                 ->where('order.shipment.warehouse_id', $warehouse->id)
                 ->where('order.shipment.warehouse_name', $warehouse->name)
                 ->where("allocationUi.selected_warehouse_ids.{$item->id}", $warehouse->id)
-                ->where('allocationUi.can_operate', true)
+                ->where('allocationUi.can_operate', false)
                 ->where("inventoryAvailability.{$product->id}", fn ($rows) => collect($rows)->contains(
                     fn ($row) => $row['warehouse_id'] === $warehouse->id && $row['quantity_available'] === 4
                 ))
@@ -451,7 +453,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
 
         $url = '/logistics/orders/'.$order->id.'/adopt-recommendation';
@@ -483,7 +485,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
 
         $this->actingAs($user)->post('/logistics/orders/'.$order->id.'/adopt-recommendation')->assertRedirect();
@@ -497,7 +499,8 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ])->assertRedirect();
 
         $inventory = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
-        $this->assertSame(3, $inventory->quantity_on_hand);
+        // MorePlus physical inventory is owned by the signed provider mirror.
+        $this->assertSame(5, $inventory->quantity_on_hand);
         $this->assertSame(0, $inventory->quantity_reserved);
         $this->assertDatabaseHas('inventory_reservations', ['order_id' => $order->id, 'status' => 'committed']);
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_selection_source' => 'recommended', 'shipment_status' => 'shipped']);
@@ -513,7 +516,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
         $other = Warehouse::query()->where('id', '!=', $warehouse->id)->where('is_active', true)->firstOrFail();
 
@@ -540,7 +543,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
         $other = Warehouse::query()->where('id', '!=', $warehouse->id)->where('is_active', true)->firstOrFail();
         $this->makeReservable($other, $product, 6);
@@ -569,7 +572,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
 
         $response = $this->actingAs($user)
@@ -597,7 +600,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => 5, 'quantity_reserved' => 0],
+            ['quantity_on_hand' => 5, 'quantity_reserved' => 0, 'provider_available_quantity' => 5, 'provider_stock_synced_at' => now()],
         );
 
         $response = $this->actingAs($user)
@@ -607,7 +610,7 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         $this->assertFalse($response->isRedirect(), 'JSON path must not redirect (no Inertia navigation)');
     }
 
-    public function test_manual_override_rolls_back_when_target_warehouse_cannot_reserve(): void
+    public function test_manual_override_saves_without_fabricating_unavailable_reservation(): void
     {
         [$user, $order, $product, $warehouse] = $this->scenario();
         $warehouse->serviceRegions()->create(['country_code' => 'US', 'priority' => 1]);
@@ -619,12 +622,12 @@ final class ManualFulfillmentIntegrationTest extends TestCase
             'warehouse_id' => $other->id,
             'carrier' => 'UPS',
             'service' => 'Ground',
-        ])->assertStatus(409);
+        ])->assertRedirect();
 
         $this->assertDatabaseHas('inventory_reservations', [
             'order_id' => $order->id,
             'warehouse_id' => $warehouse->id,
-            'status' => 'reserved',
+            'status' => 'released',
         ]);
         $this->assertDatabaseMissing('inventory_reservations', [
             'order_id' => $order->id,
@@ -633,10 +636,10 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         $this->assertDatabaseHas('shipments', [
             'order_id' => $order->id,
-            'warehouse_id' => $warehouse->id,
-            'warehouse_selection_source' => 'recommended',
+            'warehouse_id' => $other->id,
+            'warehouse_selection_source' => 'manual',
         ]);
-        $this->assertSame(2, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('quantity_reserved'));
+        $this->assertSame(0, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('quantity_reserved'));
     }
 
     private function makeReservable(Warehouse $warehouse, Product $product, int $quantityOnHand, int $quantityReserved = 0): void
@@ -650,7 +653,8 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
         WarehouseInventory::query()->updateOrCreate(
             ['warehouse_id' => $warehouse->id, 'product_id' => $product->id],
-            ['quantity_on_hand' => $quantityOnHand, 'quantity_reserved' => $quantityReserved],
+            ['quantity_on_hand' => $quantityOnHand, 'quantity_reserved' => $quantityReserved,
+                'provider_available_quantity' => $quantityOnHand, 'provider_stock_synced_at' => now()],
         );
     }
 

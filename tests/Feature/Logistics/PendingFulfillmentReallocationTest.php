@@ -22,14 +22,9 @@ final class PendingFulfillmentReallocationTest extends TestCase
         [$parent, $a, $b, $target] = $this->splitScenario();
         $aBefore = $a->shipment()->firstOrFail()->only(['warehouse_id', 'shipment_status', 'tracking_number', 'shipped_at']);
         $url = '/logistics/orders/'.$b->id.'/reallocate-pending-fulfillment';
-        $this->actingAs($user)->postJson($url, ['warehouse_id' => $target->id])
-            ->assertStatus(422);
-        $this->assertNotSame($target->id, $b->shipment()->value('warehouse_id'));
-
         $this->actingAs($user)->postJson($url, [
             'warehouse_id' => $target->id,
             'note' => 'A already shipped; move only B.',
-            'stock_exception_acknowledged' => true,
         ])->assertOk()
             ->assertJsonPath('status', 'reallocated')
             ->assertJsonPath('suffix', 'B')
@@ -201,13 +196,6 @@ final class PendingFulfillmentReallocationTest extends TestCase
             $this->actingAs($user)->patchJson('/orders/'.$a->id.'/warehouse-route', [
                 'warehouse_code' => $target['code'],
                 'expected_routing_revision' => (int) $a->routing_revision,
-            ])->assertStatus(422)->assertJsonValidationErrors('stock_exception_acknowledged');
-            $this->assertNull($a->shipment()->value('warehouse_id'));
-
-            $this->actingAs($user)->patchJson('/orders/'.$a->id.'/warehouse-route', [
-                'warehouse_code' => $target['code'],
-                'expected_routing_revision' => (int) $a->routing_revision,
-                'stock_exception_acknowledged' => true,
             ])->assertOk()->assertJsonPath('routing_warehouse.code', $target['code']);
 
             $this->assertDatabaseHas('orders', [

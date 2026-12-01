@@ -137,7 +137,7 @@ final class FulfillmentAllocationSubmissionService
         $order->load(['address', 'items.product', 'fulfillmentAllocation']);
         $assignments = $order->items->map(fn ($item) => ['order_item_id'=>(int) $item->id,'source_code'=>$warehouseCode])->all();
         [$plan] = $this->buildManualPlan($order, $assignments, $actor, static fn (string $stage) => null, strictPhysical: true);
-        abort_if(! empty($plan['stock_exception_acknowledgement']) || ! empty($plan['gift_stock_exception_acknowledgement']), 409, '自动分仓库存未核实，请人工处理。');
+        abort_if(! empty($plan['stock_exception_acknowledgement']) || ! empty($plan['gift_stock_exception_acknowledgement']) || ! empty($plan['sku_mapping_warnings']), 409, '自动分仓库存未核实，请人工处理。');
         $snapshot = $this->costConfirmation->quote($order, $plan, $actor);
         unset($snapshot['confirmation_token']);
         $snapshot['confirmation_status'] = 'system_estimated';
@@ -266,6 +266,19 @@ final class FulfillmentAllocationSubmissionService
             ];
         })->values()->all();
 
+        $skuMappingWarnings = [];
+        if (config('warehouse_final_sku.require_verified_mapping')) {
+            foreach ($resolvedAssignments as $row) {
+                $code = $row['source_code'] === 'OUTSOURCE' ? 'FACTORY' : $row['source_code'];
+                $warehouseId = (int) Warehouse::query()->whereRaw('UPPER(code) = ?', [$code])->value('id');
+                $productId = (int) $row['resolution']['resolved_product_id'];
+                if (app(WarehouseFinalSkuResolver::class)->expected($productId, $warehouseId) === null) {
+                    $skuMappingWarnings[] = ['warehouse_code' => $code, 'product_id' => $productId,
+                        'sku' => $row['resolution']['resolved_fulfillment_sku'], 'reason' => 'warehouse_sku_mapping_unverified'];
+                }
+            }
+        }
+
         $sources = $resolvedAssignments->pluck('source_code')->unique()->values();
         abort_if($sources->count() > self::MAX_SEGMENTS, 422, '单订单最多允许 26 个履约来源');
         $carrierConflict = $resolvedAssignments->groupBy('source_code')->contains(
@@ -329,6 +342,7 @@ final class FulfillmentAllocationSubmissionService
             'cost' => ['status' => 'not_evaluated', 'amount' => null, 'currency' => null, 'source' => null],
             'label' => count($segments) > 1 ? '人工拆分发货' : ($segments[0]['source_type'] === 'factory' ? '人工整单中国工厂发货' : '人工整单海外仓发货'),
             'human_review_required' => true,
+            'sku_mapping_warnings' => $skuMappingWarnings,
             'stock_exception_acknowledgement' => $stockWarnings === [] ? null : [
                 'acknowledged' => true,
                 'actor_id' => $actor?->getAuthIdentifier(),
@@ -465,6 +479,7 @@ final class FulfillmentAllocationSubmissionService
             $order->fresh(['address', 'items.product', 'shipment.warehouse', 'fulfillmentChildren.shipment.warehouse']),
             $plan,
             $actor,
+            $allocation->decision_source === 'manual',
         );
         $plan['derived_orders'] = $resultOrders;
         // Create procurement tasks against the actual outbound order, not the
@@ -686,7 +701,7 @@ final class FulfillmentAllocationSubmissionService
                     abort_unless(($presented['can_use_recommendation'] ?? false) && $presented['recommended_plan_key'] === $allocation->selected_plan_key, 409, '推荐方案已变化，请驳回并重新分仓。');
                     $freshPlan = $this->resolveRecommendedPlan($locked, $presented['recommended_plan']);
                 }
-                abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
+                abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
                 $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
                 $oldCost = $plan['cost_confirmation'] ?? [];
                 foreach (['groups','total_cny','unknown_group_count','partial_group_count','factory_default_reference'] as $field) {

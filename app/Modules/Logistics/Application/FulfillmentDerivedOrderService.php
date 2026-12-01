@@ -29,7 +29,7 @@ final class FulfillmentDerivedOrderService
     ) {}
 
     /** @param array<string,mixed> $plan @return list<array<string,mixed>> */
-    public function materialize(Order $parent, array $plan, Authenticatable $actor): array
+    public function materialize(Order $parent, array $plan, Authenticatable $actor, bool $manualAllocation = false): array
     {
         $segments = collect($plan['segments'] ?? [])->values();
         abort_if($segments->isEmpty() || $segments->count() > self::MAX_SEGMENTS, 422, '履约方案必须包含 1–26 个发货段');
@@ -39,8 +39,8 @@ final class FulfillmentDerivedOrderService
             $segment = $segments->first();
             $this->assertParentShipmentMayBeReplaced($parent);
             $this->clearPendingChildren($parent);
-            $this->materializeSingleOrderItems($parent, $segment);
-            $this->assignShipment($parent, $segment, $actor);
+            $this->materializeSingleOrderItems($parent, $segment, $manualAllocation);
+            $this->assignShipment($parent, $segment, $actor, $manualAllocation);
             $this->resetForAllocationReview($parent, $actor);
 
             return [$this->summary($parent->fresh(['items', 'shipment.warehouse']), $segment, false)];
@@ -70,7 +70,7 @@ final class FulfillmentDerivedOrderService
         foreach ($segments as $index => $segment) {
             $suffix = FulfillmentOriginalIdentity::suffix($index, $generation);
             abort_if(strlen((string) $parent->erp_order_id.$suffix) > 64, 422, '原订单号过长，不能追加新履约编号');
-            $children->push($this->upsertChild($parent, $suffix, $segment, $actor));
+            $children->push($this->upsertChild($parent, $suffix, $segment, $actor, $manualAllocation));
         }
 
         // Parent is a financial/source record in split fulfillment; preserve source
@@ -83,10 +83,14 @@ final class FulfillmentDerivedOrderService
                     'source_product_id' => $planned['source_product_id'] ?? $item->fulfillmentSourceProductId(),
                     'source_product_summary' => $item->source_product_summary ?? $item->product_summary ?? '',
                     'resolved_fulfillment_sku' => $planned['resolved_fulfillment_sku'] ?? $item->sku,
-                    'final_sku' => $this->finalSkus->resolve(
+                    'final_sku' => $this->finalSkus->allocationFinalSku(
                         (int) ($planned['resolved_product_id'] ?? $item->product_id),
-                        $segment['source_code'] === 'OUTSOURCE' ? 'FACTORY' : (string) $segment['source_code'],
-                        (string) ($planned['resolved_fulfillment_sku'] ?? $item->sku),
+                        (int) $segment['warehouse_id'],
+                        $this->finalSkus->resolveForAllocation(
+                            (int) ($planned['resolved_product_id'] ?? $item->product_id),
+                            $segment['source_code'] === 'OUTSOURCE' ? 'FACTORY' : (string) $segment['source_code'],
+                            (string) ($planned['resolved_fulfillment_sku'] ?? $item->sku), $manualAllocation,
+                        ), $manualAllocation,
                     ),
                 ])->save();
             }
@@ -124,7 +128,7 @@ final class FulfillmentDerivedOrderService
         }
     }
 
-    private function upsertChild(Order $parent, string $suffix, array $segment, Authenticatable $actor): Order
+    private function upsertChild(Order $parent, string $suffix, array $segment, Authenticatable $actor, bool $manualAllocation): Order
     {
         $child = Order::query()->firstOrNew([
             'fulfillment_parent_id' => $parent->getKey(),
@@ -167,10 +171,11 @@ final class FulfillmentDerivedOrderService
             $resolvedProductId = isset($segmentItem['resolved_product_id']) && $segmentItem['resolved_product_id'] !== null
                 ? (int) $segmentItem['resolved_product_id']
                 : $source->product_id;
-            $resolvedSku = $this->finalSkus->resolve(
+            $resolvedSku = $this->finalSkus->resolveForAllocation(
                 $resolvedProductId,
                 ($segment['source_code'] ?? '') === 'OUTSOURCE' ? 'FACTORY' : (string) ($segment['source_code'] ?? ''),
                 $resolvedSku !== '' ? $resolvedSku : (string) ($source->final_sku ?: $source->sku),
+                $manualAllocation,
             );
             $resolvedSummary = trim((string) ($segmentItem['resolved_product_summary'] ?? ''));
             $child->items()->create([
@@ -183,20 +188,20 @@ final class FulfillmentDerivedOrderService
                 'sku' => $resolvedSku !== '' ? $resolvedSku : $source->sku,
                 'source_sku' => $source->source_sku ?: $source->sku,
                 'resolved_fulfillment_sku' => $resolvedSku !== '' ? $resolvedSku : ($source->resolved_fulfillment_sku ?: $source->sku),
-                'final_sku' => $resolvedSku,
+                'final_sku' => $this->finalSkus->allocationFinalSku($resolvedProductId, (int) $segment['warehouse_id'], $resolvedSku, $manualAllocation),
                 'quantity' => $source->quantity,
                 'unit_price' => $source->unit_price,
                 'line_revenue' => $source->line_revenue,
             ]);
         }
 
-        $this->assignShipment($child->fresh(['items', 'shipment']), $segment, $actor);
+        $this->assignShipment($child->fresh(['items', 'shipment']), $segment, $actor, $manualAllocation);
         $this->resetForAllocationReview($child, $actor);
         return $child->fresh(['items', 'shipment.warehouse']);
     }
 
     /** A one-warehouse order is itself the outbound order, not just an allocation preview. */
-    private function materializeSingleOrderItems(Order $order, array $segment): void
+    private function materializeSingleOrderItems(Order $order, array $segment, bool $manualAllocation): void
     {
         $items = collect($segment['items'] ?? []);
         abort_unless($items->count() === $order->items->count(), 422, '单仓履约明细与原订单行数不一致');
@@ -209,10 +214,10 @@ final class FulfillmentDerivedOrderService
             $sourceProductId = $planned['source_product_id'] ?? $item->fulfillmentSourceProductId();
             $resolvedSku = trim((string) ($planned['resolved_fulfillment_sku'] ?? ''));
             $resolvedProductId = (int) ($planned['resolved_product_id'] ?? $sourceProductId);
-            $resolvedSku = $this->finalSkus->resolve(
+            $resolvedSku = $this->finalSkus->resolveForAllocation(
                 $resolvedProductId,
                 ($segment['source_code'] ?? '') === 'OUTSOURCE' ? 'FACTORY' : (string) ($segment['source_code'] ?? ''),
-                $resolvedSku,
+                $resolvedSku, $manualAllocation,
             );
             abort_unless($resolvedSku !== '' && $resolvedProductId > 0, 422, '分仓未得到真实履约 SKU 或商品身份');
             $item->forceFill([
@@ -223,7 +228,7 @@ final class FulfillmentDerivedOrderService
                 'product_id' => $resolvedProductId,
                 'product_summary' => $planned['resolved_product_summary'] ?: ($item->source_product_summary ?: $item->product_summary),
                 'resolved_fulfillment_sku' => $resolvedSku,
-                'final_sku' => $resolvedSku,
+                'final_sku' => $this->finalSkus->allocationFinalSku($resolvedProductId, (int) $segment['warehouse_id'], $resolvedSku, $manualAllocation),
             ])->save();
         }
     }
@@ -310,7 +315,7 @@ final class FulfillmentDerivedOrderService
         );
     }
 
-    private function assignShipment(Order $order, array $segment, Authenticatable $actor): void
+    private function assignShipment(Order $order, array $segment, Authenticatable $actor, bool $manualAllocation): void
     {
         $warehouseId = (int) ($segment['warehouse_id'] ?? 0);
         abort_if($warehouseId <= 0, 422, '履约方案缺少有效仓库');
@@ -362,7 +367,7 @@ final class FulfillmentDerivedOrderService
             $attributes['service'] = filled($segment['service'] ?? null) ? trim((string) $segment['service']) : null;
             $attributes['carrier_selection_source'] = (string) ($segment['carrier_selection_source'] ?? 'automatic');
         }
-        $this->shipments->saveDraft($order, $attributes, $actor, canonicalAllocation: true);
+        $this->shipments->saveDraft($order, $attributes, $actor, allowUnreservedAllocation: $manualAllocation, canonicalAllocation: true);
     }
 
     private function assertParentShipmentMayBeReplaced(Order $parent): void
