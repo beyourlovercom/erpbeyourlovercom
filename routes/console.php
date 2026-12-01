@@ -1,5 +1,8 @@
 <?php
 
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
@@ -146,8 +149,8 @@ Artisan::command('xlwms:sync-us-ny-physical {--apply} {--dry-run}', function (Us
         // durable reason in the existing audit ledger, not raw provider payloads.
         try {
             $warehouseId = Warehouse::query()->where('code', 'US-NY')->value('id');
-            app(\App\Modules\Audit\Application\Contracts\AuditRecorder::class)->record(
-                \App\Modules\Audit\Application\AuditActor::system(\App\Modules\Audit\Application\AuditSource::InternalSystem),
+            app(AuditRecorder::class)->record(
+                AuditActor::system(AuditSource::InternalSystem),
                 'inventory.us_ny_physical_sync_failed', Warehouse::class, $warehouseId,
                 after: ['warehouse_code' => 'US-NY', 'reason_code' => $reason,
                     'exception_class' => get_class($error), 'apply' => (bool) $this->option('apply')],

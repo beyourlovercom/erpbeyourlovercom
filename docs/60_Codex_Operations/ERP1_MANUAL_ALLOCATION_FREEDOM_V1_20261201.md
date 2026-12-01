@@ -12,3 +12,7 @@ Gate: draft PR only. R1 live source recovery/root-cause confirmation and R5 brow
 - Corrected obsolete test fixtures and assertions for signed MorePlus stock authority, initial warehouse-review tracking restrictions, existing allocation access, and manual allocation without fictitious reservations. Full targeted set of nine suites: 123 tests, 1309 assertions passed (includes command failure audit).
 - Disposable Dev Chrome UI: real authenticated synthetic logistics operator selected NY for gift plus inactive regular product, selected unverified gift mapping, submitted through UI, received HTTP 200, then DB readback verified pending shipment, real chosen SKUs, null final SKU proof, unchanged physical stock, zero reservations and null freshness. Disposable cleanup passed. No production order was used, and no Owner manual UAT is claimed.
 - Original PR head b24b5f60: 7/7 GitHub checks passed. Re-run checks against the new head. Keep draft pending Owner review and production release approval.
+
+## Owner PASS and CI follow-up (2026-12-01 14:17 China time)
+- Owner reported PASS. Production read-only: US-NY snapshot #85 at 14:13:08 China time; 14/14 existing stock rows have fresh proof. The earlier historical failure cause remains unrecorded. No production changes.
+- CI on a67fbb0e: 8/10 passed; both failing jobs reported the same Pint style violation in routes/console.php. Applied Pint, no behavioral change. Re-ran 123 tests / 1309 assertions, all passed. New head requires CI before release.
