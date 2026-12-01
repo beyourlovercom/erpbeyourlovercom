@@ -11,6 +11,7 @@ final class ShipOutAttemptLedger
     public static function active(?int $orderId = null): Builder
     {
         $q = DB::table('shipout_dispatch_attempts')->where('active_slot', 1);
+
         return $orderId === null ? $q : $q->where('order_id', $orderId);
     }
 
@@ -50,7 +51,7 @@ final class ShipOutAttemptLedger
                         $oms->whereNull($alias.'.provider_order_id')
                             ->orWhereColumn('retired.provider_order_id', $alias.'.provider_order_id');
                     })->orWhere(fn ($oms) => $oms->whereNotNull($alias.'.provider_order_id')
-                        ->whereColumn('retired.provider_order_id', $alias.'.provider_order_id'));
+                    ->whereColumn('retired.provider_order_id', $alias.'.provider_order_id'));
             }));
     }
 
@@ -58,6 +59,7 @@ final class ShipOutAttemptLedger
     public static function latestReadback(int $orderId): ?object
     {
         $attempt = self::active($orderId)->first();
+
         return $attempt ? self::readbacks($orderId, $attempt)->latest('id')->first() : null;
     }
 }

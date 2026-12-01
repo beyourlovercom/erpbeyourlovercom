@@ -1,13 +1,13 @@
 <?php
 
-use App\Modules\Logistics\Experience\Controllers\OverseaBulkShipmentController;
 use App\Modules\Logistics\Application\OverseaManualShipmentService;
-use App\Modules\Orders\Infrastructure\Models\Order;
-use Illuminate\Http\Request;
+use App\Modules\Logistics\Experience\Controllers\OverseaBulkShipmentController;
 use App\Modules\Logistics\Experience\Controllers\OverseaManualShipmentController;
 use App\Modules\Logistics\Experience\Controllers\OverseaNonOmsManualShipmentController;
 use App\Modules\Logistics\Experience\Controllers\ShipOutMorePlusManualFulfillmentController;
 use App\Modules\Logistics\Experience\Middleware\RequireLogisticsExecution;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->group(function (): void {
@@ -25,6 +25,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
             'expected_workflow_revision' => ['required', 'integer', 'min:0'],
         ]);
         $result = $service->confirmNonOms($order, $data['tracking_number'], $request->user(), $data['outbound_reference'], (int) $data['expected_workflow_revision']);
+
         return response()->json(['status' => 'shipped', 'order_id' => (int) $result['order']->id,
             'provider_post' => false, 'website_sync' => data_get($result, 'sync.status')]);
     })->middleware(['can:logistics.operate', RequireLogisticsExecution::class, 'throttle:100,1,erp-logistics:logistics.oversea.takeover-ship:'])

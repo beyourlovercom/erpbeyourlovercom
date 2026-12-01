@@ -7,6 +7,7 @@ use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
+use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
 use App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage;
@@ -447,10 +448,10 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
             $q->selectRaw('1')->from('shipout_oms_readbacks as r')
                 ->whereColumn('r.order_id', 'a.order_id')
                 ->where('r.state', 'cancelled');
-            \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::matchReadback($q, 'r', 'a');
+            ShipOutAttemptLedger::matchReadback($q, 'r', 'a');
             $q->where('r.id', '=', function ($latest): void {
                 $latest->selectRaw('MAX(r2.id)')->from('shipout_oms_readbacks as r2')->whereColumn('r2.order_id', 'a.order_id');
-                \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::matchReadback($latest, 'r2', 'a');
+                ShipOutAttemptLedger::matchReadback($latest, 'r2', 'a');
             });
         })
         // Only the current attempt determines its polling priority.
@@ -490,7 +491,7 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
                     if ($completion['status'] === 'shipped') {
                         $result['shipped']++;
                     } else {
-                        $last = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::latestReadback($id);
+                        $last = ShipOutAttemptLedger::latestReadback($id);
                         if ($last && $last->state === 'provider_shipped') {
                             DB::table('shipout_oms_readbacks')->insert([
                                 'order_id' => $id, 'dispatch_attempt_id' => $last->dispatch_attempt_id, 'provider_order_id' => $last->provider_order_id,

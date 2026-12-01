@@ -36,8 +36,8 @@ final class ShipOutProductionCanaryReconcileService
             $query = DB::table('shipout_dispatch_attempts')->where('order_id', $erpOrderId);
             $expectedAttemptId === null ? $query->where('active_slot', 1) : $query->where('id', $expectedAttemptId);
             $attempt = $query->first([
-                    'id', 'retry_of_attempt_id', 'order_no', 'provider_warehouse_id', 'status', 'provider_order_id',
-                ]);
+                'id', 'retry_of_attempt_id', 'order_no', 'provider_warehouse_id', 'status', 'provider_order_id',
+            ]);
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_R10_ATTEMPT_LEDGER_UNAVAILABLE');
         }
@@ -108,7 +108,7 @@ final class ShipOutProductionCanaryReconcileService
             'order_id' => $erpOrderId,
             'order_no' => $reference,
             'dispatch_attempt_id' => (int) $attempt->id,
-                'attempt_status' => (string) $attempt->status,
+            'attempt_status' => (string) $attempt->status,
             'provider_order_id' => (string) $provider['orderId'],
             'provider_status' => $provider['status'] ?? null,
             'reconciliation' => $cancelled

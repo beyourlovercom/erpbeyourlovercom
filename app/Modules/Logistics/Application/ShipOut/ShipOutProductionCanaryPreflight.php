@@ -79,6 +79,7 @@ final class ShipOutProductionCanaryPreflight
             ->where('status', 'acknowledged')->where('provider_order_id', $record->prior_provider_order_id)->exists()) {
             throw new RuntimeException('SHIPOUT_RETRY_ATTEMPT_STALE');
         }
+
         return $this->buildScoped($orderId, $shipDate, false, $record);
     }
 

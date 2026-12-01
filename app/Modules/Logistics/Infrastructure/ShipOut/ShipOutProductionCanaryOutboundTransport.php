@@ -4,6 +4,7 @@ namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryGate;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1Gate;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -96,7 +97,7 @@ final class ShipOutProductionCanaryOutboundTransport
         try {
             $claimed = DB::table('shipout_dispatch_attempts')
                 ->where('order_id', $orderId)->where('active_slot', 1)
-                ->when(! ($v1 && \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService::enabledFor($orderId)), fn ($q) => $q->whereNull('retry_of_attempt_id'))
+                ->when(! ($v1 && ShipOutRetryDispatchService::enabledFor($orderId)), fn ($q) => $q->whereNull('retry_of_attempt_id'))
                 ->where('order_no', $ref)
                 ->where('provider_warehouse_id', '1265864414750314497')
                 ->where('payload_hash', $hash)

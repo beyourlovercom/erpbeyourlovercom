@@ -9,6 +9,7 @@ use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\OverseaFiles\ProviderXlsxWriter;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionBatchService;
@@ -34,6 +35,7 @@ use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -831,10 +833,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'warehouse_manual_takeover']);
             $this->assertSame('exceptions', app(OverseaWarehouseQueueQuery::class)->destination($o->id));
             try {
-                DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($o->id,
-                    \App\Modules\Logistics\Application\AllocationDispatchFence::revision($o->fresh())));
+                DB::transaction(fn () => AllocationDispatchFence::lock($o->id,
+                    AllocationDispatchFence::revision($o->fresh())));
                 self::fail('manual takeover must block dispatch claim');
-            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            } catch (HttpException $e) {
                 self::assertSame(409, $e->getStatusCode());
             }
         }
@@ -891,7 +893,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
                 'confirmed' => true, 'expected_workflow_revision' => $o->fresh()->workflow_revision];
             $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
             $this->actingAs($actor)->postJson($url, array_replace($body, ['confirmed' => false]))->assertUnprocessable();
-            $this->postJson($url, array_replace($body, ['expected_workflow_revision' => $body['expected_workflow_revision']+1]))->assertConflict();
+            $this->postJson($url, array_replace($body, ['expected_workflow_revision' => $body['expected_workflow_revision'] + 1]))->assertConflict();
             $this->postJson($url, $body)->assertOk()->assertJsonPath('status', 'shipped')->assertJsonPath('order_id', $o->id)->assertJsonPath('provider_post', false);
             $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'shipment_status' => 'shipped', 'tracking_number' => $body['tracking_number']]);
             $this->assertStringContainsString($body['outbound_reference'], $o->fresh()->shipment->logistics_note);
