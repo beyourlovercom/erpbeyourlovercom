@@ -21,7 +21,7 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
         $preview = app(WarehouseBillImportService::class)->preview($this->xlsx(), $warehouse, 'speeda-us-ny');
 
-        $this->assertSame('speeda-us-ny-bill-v1', $preview['parser_version']);
+        $this->assertSame('speeda-us-ny-bill-v2', $preview['parser_version']);
         $this->assertSame('16.2000', $preview['invoice_total']);
         $this->assertSame('10.0000', $preview['shipping_total']);
         $this->assertSame('3.7000', $preview['parcel_outbound_total']);
@@ -37,6 +37,16 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $this->assertSame('OBS0122602180RV', $shipping['outbound_order_number']);
         $this->assertSame(2, $handling['quantity']);
         $this->assertSame('2026-03-01', $storage['charged_on']);
+    }
+
+    public function test_current_storage_fee_sheet_is_supported_without_losing_source_provenance(): void
+    {
+        $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
+        $path = $this->xlsx(storageName: '仓租费用(Storage Fee)');
+        $preview = app(WarehouseBillImportService::class)->preview($path, $warehouse, 'speeda-us-ny');
+        $this->assertSame('16.2000', $preview['invoice_total']);
+        $this->assertSame('2.5000', $preview['storage_total']);
+        $this->assertSame('仓租费用(Storage Fee)', collect($preview['rows'])->firstWhere('category', 'storage')['source_sheet']);
     }
 
     public function test_outbound_date_falls_back_to_canonical_transaction_number_when_source_time_is_blank(): void
@@ -98,7 +108,7 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         app(WarehouseBillImportService::class)->preview($this->xlsx(), $wrong, 'speeda-us-ny');
     }
 
-    private function xlsx(string $reference='C33822', string $tracking='9235990407314800998017', string $outboundDate='2026-02-18 07:42:43'): string
+    private function xlsx(string $reference='C33822', string $tracking='9235990407314800998017', string $outboundDate='2026-02-18 07:42:43', string $storageName='仓租费用(Bill Modify)'): string
     {
         $summary = [
             1 => ['账单编号(Bill No)：','BL#TEST','仓库(Warehouse):','美东-NJ-01 (US01)'],
@@ -124,7 +134,7 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $path = tempnam(sys_get_temp_dir(), 'speeda-usny-').'.xlsx';
         $zip = new ZipArchive();
         self::assertTrue($zip->open($path, ZipArchive::CREATE|ZipArchive::OVERWRITE) === true);
-        $names = ['账户汇总账单(Summary)','出库费用明细(outbound fee)','仓租费用(Bill Modify)'];
+        $names = ['账户汇总账单(Summary)','出库费用明细(outbound fee)',$storageName];
         $sheets=''; $rels='';
         foreach ($names as $i=>$name) {
             $id=$i+1;
