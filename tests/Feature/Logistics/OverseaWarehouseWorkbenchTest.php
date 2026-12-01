@@ -1118,7 +1118,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->assertJsonPath('auto_shipped', false);
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $w['CA']->id]);
         $this->assertDatabaseHas('orders', ['id' => $order->id, 'routing_warehouse_code' => 'CA']);
-        $this->get('/logistics/oversea/all?view=review')->assertOk()->assertInertia(fn (Assert $page) => $page
+        $this->get('/logistics/oversea?view=review')->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('rows.total', 1)->where('rows.data.0.warehouse_id', $w['CA']->id));
         $this->patchJson($url, ['warehouse_id' => $w['US-NY']->id, 'expected_warehouse_id' => $w['US-LA']->id])
             ->assertStatus(409);
