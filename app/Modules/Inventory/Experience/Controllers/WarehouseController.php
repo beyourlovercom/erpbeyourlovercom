@@ -54,6 +54,7 @@ final class WarehouseController
     public function create(): Response { return Inertia::render('Inventory/WarehouseCreate'); }
     public function store(Request $request): RedirectResponse
     {
+        if (is_string($request->input('code'))) $request->merge(['code' => strtoupper(trim($request->input('code')))]);
         $data=$request->validate($this->warehouseRules());
         $w=$this->inventory->createWarehouse($data,$request->user());
         return redirect()->route('inventory.warehouse.show',$this->inventory->warehousePublicSlug($w))->with('success','仓库已创建');
@@ -139,6 +140,7 @@ final class WarehouseController
     public function update(Request $request,string $warehouse): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        if (is_string($request->input('code'))) $request->merge(['code' => strtoupper(trim($request->input('code')))]);
         $rules=$this->warehouseRules($w->id); unset($rules['slug']);
         $this->inventory->updateWarehouse($w,$request->validate($rules),$request->user());
         return back()->with('success','仓库信息已保存');
