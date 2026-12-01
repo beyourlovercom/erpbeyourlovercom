@@ -4,9 +4,32 @@ namespace Tests\Unit\Logistics;
 
 use App\Modules\Logistics\Application\AllocationCostReviewPolicy;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 final class AllocationCostReviewPolicyTest extends TestCase
 {
+    public function test_production_readiness_requires_explicit_production_flag(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $read = static function (string $environment, string $ready) use ($root): array {
+            $process = new Process(
+                [PHP_BINARY, '-r', 'require "vendor/autoload.php"; echo json_encode(require "config/allocation_cost_review.php", JSON_THROW_ON_ERROR);'],
+                $root,
+                ['APP_ENV' => $environment, 'ALLOCATION_COST_REVIEW_PRODUCTION_READY' => $ready,
+                    'ALLOCATION_COST_REVIEW_ISOLATED_UAT' => 'false']
+            );
+            $process->mustRun();
+
+            return json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        };
+        self::assertFalse($read('production', 'false')['integration_ready']);
+        $production = $read('production', 'true');
+        self::assertTrue($production['production_ready']);
+        self::assertTrue($production['integration_ready']);
+        self::assertFalse($production['isolated_uat']);
+        self::assertFalse($read('testing', 'true')['integration_ready']);
+    }
+
     private function snapshot(array $groups, ?float $total, int $unknown = 0, int $partial = 0): array
     {
         return ['schema' => 'allocation_cost_confirmation_v1', 'groups' => $groups,
