@@ -13,7 +13,7 @@ import type {GridListRow} from '../../../Components/DataGrid/useGlobalGridListAd
 type Field={key:string;label:string;type:string;value:string;description?:string;placeholder?:string;editable?:boolean;options?:{label:string;value:string}[]}
 type WooRow=GridListRow & {id:string;label:string;status_label:string;provider:string;recipient:string;content_type:string;editor_label:string;source_id:string;revision:string;settings_writable?:boolean;fields:Field[];unsupported_fields:{key:string;label:string;type:string}[]}
 type Affiliate={settings:{enabled:boolean;delay_minutes:number;subject:string;body:string};active:boolean;variables:string[];search:string;tasks:{data:GridListRow[];current_page:number;last_page:number;per_page:number;total:number}}
-const props=defineProps<{woo:{status:string;items:WooRow[]};affiliate:Affiliate|null;wooWriteEnabled:boolean}>()
+const props=defineProps<{woo:{status:string;items:WooRow[]};affiliate:Affiliate|null;wooWriteEnabled:boolean;canManageWoo?:boolean}>()
 const initial=new URLSearchParams(usePage().url.split('?')[1]??'').get('tab')
 const tab=ref(initial==='affiliate'&&props.affiliate?'affiliate':initial==='records'&&props.affiliate?'records':'all')
 const selected=ref<WooRow|null>(null)
@@ -61,7 +61,7 @@ const refresh=()=>router.reload({only:['woo']})
 <Head v-if="!inPilotHost" title="邮件中心 · BYL ERP"/>
 <PageLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'邮件中心']">
 <section class="mvp-page">
- <div class="mvp-page-heading"><div class="mvp-actions"><h2>邮件中心</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),{id:'appearance',name:'邮件外观'}]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
+ <div class="mvp-page-heading"><div class="mvp-actions"><h2>邮件中心</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),...(canManageWoo!==false?[{id:'appearance',name:'邮件外观'}]:[])]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
  <AffiliatePanel v-if="affiliate&&(manageAffiliate||tab==='records')" :key="tab==='records'?'records':'settings'" v-bind="affiliate" :initial-tab="tab==='records'?'records':'settings'"/>
  <div v-else-if="selected||tab==='appearance'" class="mvp-card field-panel">
   <div class="mvp-actions"><h3>{{selected?.label??'邮件外观'}}</h3><button v-if="selected" class="mvp-button" @click="selected=null">返回列表</button><button v-else class="mvp-button" :disabled="busy" @click="openAppearance">重新读取</button></div>
@@ -76,7 +76,7 @@ const refresh=()=>router.reload({only:['woo']})
    <button v-if="field.editable&&wooWriteEnabled" class="mvp-button" :disabled="busy||valueFor(field)===field.value" @click="saveField(field)">保存</button>
   </div>
   <p v-if="selected?.unsupported_fields.length">尚未验证的扩展字段：{{selected.unsupported_fields.map(f=>f.label).join('、')}}</p>
-  <div v-if="selected" class="mvp-actions"><button class="mvp-button" :disabled="busy||!selected.settings_writable" @click="renderPreview">原生预览</button><input v-model="recipient" placeholder="专用测试邮箱" type="email"/><button class="mvp-button" :disabled="busy||!wooWriteEnabled||!selected.settings_writable||!recipient" @click="sendTest">发送测试邮件</button></div>
+  <div v-if="selected&&canManageWoo!==false" class="mvp-actions"><button class="mvp-button" :disabled="busy||!selected.settings_writable" @click="renderPreview">原生预览</button><input v-model="recipient" placeholder="专用测试邮箱" type="email"/><button class="mvp-button" :disabled="busy||!wooWriteEnabled||!selected.settings_writable||!recipient" @click="sendTest">发送测试邮件</button></div>
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="previewHtml"><strong>{{previewSubject}}</strong><div class="mvp-actions"><button class="mvp-button" @click="desktop=true">桌面</button><button class="mvp-button" @click="desktop=false">手机</button></div><iframe :srcdoc="previewHtml" sandbox="" referrerpolicy="no-referrer" title="WooCommerce 原生模拟预览" :style="{width:desktop?'100%':'375px',maxWidth:'100%',height:'650px',border:'1px solid #cbd5e1'}"/></div>
   <small>仅保存明确修改的字段；原生预览使用模拟数据。第三方模板与未验证字段保持只读。{{selected?'模板实际归属：'+selected.editor_label:''}}</small>

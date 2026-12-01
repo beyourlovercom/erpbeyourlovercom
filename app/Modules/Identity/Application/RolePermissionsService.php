@@ -41,20 +41,35 @@ final class RolePermissionsService
     /**
      * @param list<string> $permissionKeys
      */
-    public function updatePreset(RolePreset $preset, array $permissionKeys, Authenticatable $actor): void
+    public function updatePreset(RolePreset $preset, array $permissionKeys, Authenticatable $actor, ?array $expected = null): void
     {
-        if (! PermissionCatalog::validate($permissionKeys)) {
-            throw new \InvalidArgumentException('Invalid permission key(s).');
-        }
-
-        DB::transaction(function () use ($preset, $permissionKeys, $actor): void {
+        DB::transaction(function () use ($preset, $permissionKeys, $actor, $expected): void {
             $roleClass = self::ROLE_CLASS;
             $permissionClass = self::PERMISSION_CLASS;
 
             $role = $roleClass::query()->firstOrCreate(['key' => $preset->roleKey()], ['label' => $preset->label()]);
+            $created = $role->wasRecentlyCreated;
             $role->forceFill(['label' => $preset->label()])->save();
 
+            $role = $roleClass::query()->whereKey($role->id)->lockForUpdate()->firstOrFail();
             $beforeKeys = $role->permissions()->pluck('key')->sort()->values()->all();
+            $baseline = $created ? $preset->permissions() : $beforeKeys;
+            if ($expected !== null) {
+                $actual = $baseline;
+                sort($actual);
+                sort($expected);
+                if ($actual !== $expected) {
+                    throw new \InvalidArgumentException('角色权限已被其他操作更新，请刷新后重试。');
+                }
+            }
+
+            $legacy = array_values(array_filter($beforeKeys, fn (string $key): bool => ! PermissionCatalog::isValid($key)));
+            foreach ($permissionKeys as $key) {
+                if (! PermissionCatalog::isValid($key) && ! in_array($key, $legacy, true)) {
+                    throw new \InvalidArgumentException('包含无效的权限键。');
+                }
+            }
+            $permissionKeys = array_values(array_unique([...$permissionKeys, ...$legacy]));
 
             $ids = collect($permissionKeys)
                 ->map(fn (string $key): int => $permissionClass::query()->firstOrCreate(['key' => $key], ['label' => $key])->id)
@@ -74,6 +89,24 @@ final class RolePermissionsService
                 after: ['role' => $preset->value, 'permissions' => $afterKeys],
                 reason: 'role_template_permissions_updated',
             );
+        });
+    }
+
+    /** Toggle just one module grant without replacing unrelated or legacy permissions. */
+    public function updateModule(RolePreset $preset, string $module, bool $enabled, Authenticatable $actor): void
+    {
+        if (! array_key_exists($module, ModulePermissionCatalog::modules())) {
+            throw new \InvalidArgumentException('无效的业务模块。');
+        }
+
+        DB::transaction(function () use ($preset, $module, $enabled, $actor): void {
+            $roleClass = self::ROLE_CLASS;
+            $role = $roleClass::query()->where('key', $preset->roleKey())->lockForUpdate()->first();
+            $before = $role ? $role->permissions()->pluck('key')->all() : $preset->permissions();
+            $after = $enabled
+                ? array_values(array_unique([...$before, $module]))
+                : array_values(array_filter($before, fn (string $key): bool => $key !== $module));
+            $this->updatePreset($preset, $after, $actor, $before);
         });
     }
 

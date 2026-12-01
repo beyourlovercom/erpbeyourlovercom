@@ -1,9 +1,9 @@
 <?php
 
 return [
-    // Production OFF by default; enables only the explicitly enumerated accounts.
+    // Production OFF by default. Role permissions authorize access after release.
     'production_enabled' => (bool) env('ERP_OMS_GRID_PRODUCTION_ENABLED', false),
-    'production_user_ids' => env('ERP_OMS_GRID_CANARY_USER_IDS', ''),
+    // Historical ERP_OMS_GRID_CANARY_USER_IDS is deliberately no longer an authorization input.
     // Separate, stronger release gates; switching on the read-only grid does
     // not expose export or bulk customer-order creation.
     'production_export_enabled' => (bool) env('ERP_OMS_GRID_PRODUCTION_EXPORT_ENABLED', false),

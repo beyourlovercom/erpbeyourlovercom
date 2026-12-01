@@ -15,7 +15,7 @@ type Version = {id:number; book_key?:string; display_name:string; supplier_name:
 type Pager = {data:Row[];current_page:number;last_page:number;per_page:number;total:number}
 type Preview = {book_key:string;sha256:string;previous_version_id:number|null;sheets:string[];parsed_sheets:string[];warnings:string[];component_count:number;band_count:number;zone_count:number;counts:Record<string,number>;changes:{id:string;kind:string;old:Row|null;new:Row|null}[];change_sample_limit:number;approval_allowed:boolean}
 type Quote = {status:string;reason:string|null;zone?:string|null;package_zones?:Record<string,string>;origin_zip?:string|null;native_totals:Record<string,number>|null;total_cny:number|null;reference_native_totals?:Record<string,number>|null;reference_total_cny?:number|null;components:Row[]}
-const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean}>()
+const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean;canApprove?:boolean}>()
 const route = '/logistics/rates'
 const file = ref<File|null>(null)
 const preview = ref<Preview|null>(null)
@@ -24,7 +24,7 @@ const importOpen = ref(false)
 const trialOpen = ref(false)
 const reviewOpen = ref(false)
 const review = reactive({evidence:'',confirm_contract:false,confirm_rules:false,confirm_restrictions:false})
-const reviewAvailable = computed(()=>props.canImport&&props.selectedVersion?.status==='draft'&&props.selectedVersion.book_key==='tianyun_de'&&!!props.selectedVersion.effective_from&&props.versions.find(v=>v.book_key==='tianyun_de')?.id===props.selectedVersion.id)
+const reviewAvailable = computed(()=>props.canApprove===true&&props.selectedVersion?.status==='draft'&&props.selectedVersion.book_key==='tianyun_de'&&!!props.selectedVersion.effective_from&&props.versions.find(v=>v.book_key==='tianyun_de')?.id===props.selectedVersion.id)
 const isUspsPublic = computed(()=>props.selectedVersion?.book_key==='usps_public_20261004')
 
 const busy = ref(false)
