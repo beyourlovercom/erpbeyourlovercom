@@ -131,3 +131,18 @@ it('offers explicit cancelled MorePlus retry preparation, never auto-dispatches'
   const other=mount(Cell,{props:{params:{...params,canPrepareCancelledRetry:()=>false}}})
   expect(other.findAll('button').map(b=>b.text())).toEqual(['解除异常','原操作'])
 })
+
+it('R2 exposes only explicitly enabled manual API retry and keeps shipment confirmation distinct',async()=>{
+  const retryShipOut=vi.fn(),confirmTakeoverShip=vi.fn()
+  const params={...base,view:'exceptions',canOperate:true,canResolveException:true,
+    canConfirmTakeoverShip:()=>true,confirmTakeoverShip,canRetryShipOut:()=>true,retryShipOut,exceptionBusy:()=>false}
+  const wrapper=mount(Cell,{props:{params}})
+  expect(wrapper.findAll('button').map(b=>b.text())).toEqual(['确认发货','API 重推','原操作'])
+  await wrapper.findAll('button')[1].trigger('click')
+  expect(retryShipOut).toHaveBeenCalledWith(42)
+  expect(confirmTakeoverShip).not.toHaveBeenCalled()
+  const disabled=mount(Cell,{props:{params:{...params,canRetryShipOut:()=>false}}})
+  expect(disabled.findAll('button').map(b=>b.text())).toEqual(['确认发货','原操作'])
+  const busy=mount(Cell,{props:{params:{...params,exceptionBusy:()=>true}}})
+  expect(busy.findAll('button')[1].attributes('disabled')).toBeDefined()
+})

@@ -132,7 +132,7 @@ final class ShipOutProductionCanaryDispatchService
             // becomes unavailable while marking it uncertain; never retry.
             try {
                 DB::table('shipout_dispatch_attempts')
-                    ->where('order_id', $erpOrderId)
+                    ->where('order_id', $erpOrderId)->where('order_no', $summary['order_no'])->where('active_slot', 1)
                     ->whereIn('status', ['in_flight', 'sent_once'])
                     ->update([
                         'status' => 'uncertain',
@@ -147,7 +147,7 @@ final class ShipOutProductionCanaryDispatchService
 
         try {
             $updated = DB::table('shipout_dispatch_attempts')
-                ->where('order_id', $erpOrderId)->where('status', 'sent_once')
+                ->where('order_id', $erpOrderId)->where('order_no', $summary['order_no'])->where('active_slot', 1)->where('status', 'sent_once')
                 ->update([
                     'status' => $result['status'],
                     'provider_order_id' => $result['provider_order_id'],

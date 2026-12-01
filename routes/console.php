@@ -436,6 +436,7 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
     $ids = DB::table('shipout_dispatch_attempts as a')
         ->join('shipments as s', 's.order_id', '=', 'a.order_id')
         ->where('a.provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
+        ->where('a.active_slot', 1)
         ->join('warehouses as w', 'w.id', '=', 's.warehouse_id')
         ->whereRaw('UPPER(w.code) = ?', ['US-LA'])
         ->where('s.shipment_status', 'pending')->whereNull('s.shipped_at')
@@ -445,12 +446,15 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
         ->whereNotExists(function ($q): void {
             $q->selectRaw('1')->from('shipout_oms_readbacks as r')
                 ->whereColumn('r.order_id', 'a.order_id')
-                ->whereRaw('r.id = (SELECT MAX(r2.id) FROM shipout_oms_readbacks r2 WHERE r2.order_id = a.order_id)')
                 ->where('r.state', 'cancelled');
+            \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::matchReadback($q, 'r', 'a');
+            $q->where('r.id', '=', function ($latest): void {
+                $latest->selectRaw('MAX(r2.id)')->from('shipout_oms_readbacks as r2')->whereColumn('r2.order_id', 'a.order_id');
+                \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::matchReadback($latest, 'r2', 'a');
+            });
         })
-        // shipout_dispatch_attempts.order_id is UNIQUE: DISTINCT is not
-        // needed and MySQL 8 rejects DISTINCT ordered by unselected a.id.
-        ->orderByRaw('(SELECT MAX(r3.id) FROM shipout_oms_readbacks r3 WHERE r3.order_id = a.order_id) ASC')->orderBy('a.id')->limit($limit)
+        // Only the current attempt determines its polling priority.
+        ->orderByRaw('(SELECT MAX(r3.id) FROM shipout_oms_readbacks r3 WHERE r3.order_id = a.order_id AND (r3.dispatch_attempt_id = a.id OR (r3.dispatch_attempt_id IS NULL AND r3.provider_order_id = a.provider_order_id))) ASC')->orderBy('a.id')->limit($limit)
         ->pluck('a.order_id')->map(fn ($id) => (int) $id)->all();
 
     if (! $this->option('apply')) {
@@ -465,7 +469,7 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
         try {
             $read = $observer->inspectAndRecord($id);
             $result['checked']++;
-            if (in_array($read['oms_persisted_state'] ?? null, ['warehouse_awaiting', 'visible', 'confirmed', 'provider_shipped'], true)) {
+            if (($read['active_attempt'] ?? false) && in_array($read['oms_persisted_state'] ?? null, ['warehouse_awaiting', 'visible', 'confirmed', 'provider_shipped'], true)) {
                 $staged = false;
                 try {
                     if (DB::table('shipments')->where('order_id', $id)
@@ -486,10 +490,10 @@ Artisan::command('shipout:reconcile-oms {--apply} {--limit=20}', function (): in
                     if ($completion['status'] === 'shipped') {
                         $result['shipped']++;
                     } else {
-                        $last = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
+                        $last = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::latestReadback($id);
                         if ($last && $last->state === 'provider_shipped') {
                             DB::table('shipout_oms_readbacks')->insert([
-                                'order_id' => $id, 'provider_order_id' => $last->provider_order_id,
+                                'order_id' => $id, 'dispatch_attempt_id' => $last->dispatch_attempt_id, 'provider_order_id' => $last->provider_order_id,
                                 'provider_status' => $last->provider_status, 'state' => 'provider_shipped',
                                 'reason_code' => 'TERMINAL_TRACKING_REVIEW',
                                 'checked_at' => $last->checked_at, 'created_at' => now(),

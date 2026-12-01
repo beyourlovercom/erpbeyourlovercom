@@ -36,8 +36,24 @@ final class VerifyShipOutProductionBatchItem implements ShouldQueue
         $row = DB::table('shipout_production_batch_items')
             ->where('batch_id', $this->batchId)
             ->where('order_id', $this->orderId)
-            ->first(['id', 'status', 'provider_order_id']);
+            ->first(['id', 'status', 'provider_order_id', 'order_no']);
         if (! $row || ! in_array($row->status, ['pending_oms', 'oms_visible_provisional'], true)) {
+            return;
+        }
+
+        // A delayed job belonging to a superseded reference must never inspect
+        // the new OMS or turn the new attempt into a result of the old batch.
+        $retired = DB::table('shipout_dispatch_attempts')->where('order_id', $this->orderId)
+            ->whereNull('active_slot')->whereNotNull('superseded_at')
+            ->when(filled($row->provider_order_id), fn ($q) => $q->where('provider_order_id', $row->provider_order_id),
+                fn ($q) => $q->where('order_no', $row->order_no))->first();
+        if ($retired) {
+            $last = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::readbacks($this->orderId, $retired)->latest('id')->first();
+            DB::table('shipout_production_batch_items')->where('id', $row->id)
+                ->whereIn('status', ['pending_oms', 'oms_visible_provisional'])
+                ->update(['status' => 'provider_cancelled', 'result_code' => in_array($last?->reason_code, ShipOutFailureReason::CANCEL_CODES, true)
+                    ? $last->reason_code : 'PROVIDER_CANCELLED_OTHER', 'updated_at' => now()]);
+            $this->completeBatchIfReconciled();
             return;
         }
 
@@ -45,8 +61,15 @@ final class VerifyShipOutProductionBatchItem implements ShouldQueue
         $newStatus = 'pending_oms';
         $code = 'OMS_READBACK_PENDING';
         try {
-            $result = $reconcile->inspectAndRecord($this->orderId);
-            if (filled($row->provider_order_id) && (string) $result['provider_order_id'] !== (string) $row->provider_order_id) {
+            $attempt = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::active($this->orderId)
+                ->when(filled($row->provider_order_id), fn ($q) => $q->where('provider_order_id', $row->provider_order_id),
+                    fn ($q) => $q->where('order_no', $row->order_no))
+                ->first();
+            if (! $attempt) {
+                throw new \RuntimeException('OMS_PROVIDER_ID_MISMATCH');
+            }
+            $result = $reconcile->inspectAndRecord($this->orderId, (int) $attempt->id);
+            if (! ($result['active_attempt'] ?? true) || (filled($row->provider_order_id) && (string) $result['provider_order_id'] !== (string) $row->provider_order_id)) {
                 throw new \RuntimeException('OMS_PROVIDER_ID_MISMATCH');
             }
 

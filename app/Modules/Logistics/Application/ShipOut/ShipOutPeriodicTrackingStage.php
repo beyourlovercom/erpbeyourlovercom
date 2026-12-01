@@ -17,10 +17,10 @@ final class ShipOutPeriodicTrackingStage
     /** Only verified single USPS label; ambiguous or missing proof is never applied. */
     public function stage(int $id): bool
     {
-        $a = DB::table('shipout_dispatch_attempts')->where('order_id', $id)
+        $a = ShipOutAttemptLedger::active()->where('order_id', $id)
             ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
             ->where('status', 'acknowledged')->first();
-        $last = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
+        $last = $a ? ShipOutAttemptLedger::readbacks($id, $a)->latest('id')->first() : null;
         if (! $a || ! $last || ! in_array($last->state, ['warehouse_awaiting', 'visible', 'confirmed', 'provider_shipped'], true)
             || ! filled($a->provider_order_id) || $last->provider_order_id !== $a->provider_order_id) {
             return false;
@@ -30,8 +30,8 @@ final class ShipOutPeriodicTrackingStage
         return DB::transaction(function () use ($id, $a, $last, $proof): bool {
             $o = Order::query()->eligibleForOperations()->whereKey($id)->lockForUpdate()->first();
             $s = $o?->shipment()->lockForUpdate()->first();
-            $current = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
-            if (! $o || ! $s || $current?->id !== $last->id
+            $current = ShipOutAttemptLedger::readbacks($id, $a)->latest('id')->first();
+            if (! $o || ! $s || ! ShipOutAttemptLedger::active($id)->where('id', $a->id)->exists() || $current?->id !== $last->id
                 || $o->order_status?->value !== 'pending_shipment' || $s->shipment_status !== 'pending'
                 || strtoupper((string) $s->warehouse?->code) !== 'US-LA' || $s->shipped_at !== null
                 || $s->overseaReview?->status !== 'approved'

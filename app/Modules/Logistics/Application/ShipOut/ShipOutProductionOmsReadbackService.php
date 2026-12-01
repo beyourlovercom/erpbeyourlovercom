@@ -15,12 +15,13 @@ final class ShipOutProductionOmsReadbackService
     public function __construct(private readonly ShipOutProductionCanaryReconcileService $reconcile) {}
 
     /** @return array<string,mixed> */
-    public function inspectAndRecord(int $orderId): array
+    public function inspectAndRecord(int $orderId, ?int $expectedAttemptId = null): array
     {
+        $expected = $expectedAttemptId ?? ShipOutAttemptLedger::active($orderId)->value('id');
         try {
-            return $this->recordResult($orderId, $this->reconcile->inspect($orderId));
+            return $this->recordResult($orderId, $this->reconcile->inspect($orderId, $expected === null ? null : (int) $expected));
         } catch (\Throwable $error) {
-            $this->recordUnavailable($orderId);
+            $this->recordUnavailable($orderId, $expected === null ? null : (int) $expected);
             throw $error;
         }
     }
@@ -36,9 +37,14 @@ final class ShipOutProductionOmsReadbackService
         if (isset($result['order_id']) && (int) $result['order_id'] !== $orderId) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ORDER_ID_MISMATCH');
         }
-        $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)
-            ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
-            ->first(['id', 'provider_order_id']);
+        $query = DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)
+            ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID);
+        if (isset($result['dispatch_attempt_id'])) {
+            $query->where('id', (int) $result['dispatch_attempt_id']);
+        } else {
+            $query->where('active_slot', 1);
+        }
+        $attempt = $query->first(['id', 'provider_order_id', 'active_slot']);
         if (! $attempt) {
             throw new RuntimeException('SHIPOUT_R12_ORIGINAL_ATTEMPT_REQUIRED');
         }
@@ -47,7 +53,7 @@ final class ShipOutProductionOmsReadbackService
             && ! hash_equals((string) $attempt->provider_order_id, $providerId)) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
         }
-        $previous = $this->attemptReadbacks($orderId, $attempt)
+        $previous = ShipOutAttemptLedger::readbacks($orderId, $attempt)
             ->orderByDesc('id')->first(['provider_order_id', 'state', 'reason_code', 'checked_at']);
         if ($previous && $previous->provider_order_id && $providerId !== (string) $previous->provider_order_id) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
@@ -116,6 +122,8 @@ final class ShipOutProductionOmsReadbackService
 
         return $result + [
             'oms_persisted_state' => $state,
+            'dispatch_attempt_id' => (int) $attempt->id,
+            'active_attempt' => ShipOutAttemptLedger::active($orderId)->where('id', $attempt->id)->exists(),
             'oms_checked_at' => now()->toIso8601String(),
         ];
     }
@@ -156,10 +164,10 @@ final class ShipOutProductionOmsReadbackService
             return;
         }
         DB::transaction(function () use ($orderId, $providerId): void {
-            $attempt = DB::table('shipout_dispatch_attempts')->where('order_id', $orderId)
+            $attempt = ShipOutAttemptLedger::active()->where('order_id', $orderId)
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
                 ->where('status', 'acknowledged')->where('provider_order_id', $providerId)->lockForUpdate()->first();
-            $latest = $attempt ? $this->attemptReadbacks($orderId, $attempt)->latest('id')->first() : null;
+            $latest = $attempt ? ShipOutAttemptLedger::readbacks($orderId, $attempt)->latest('id')->first() : null;
             if (! $attempt || ! $latest || $latest->provider_order_id !== $providerId
                 || ! in_array($latest->state, ['confirmed', 'warehouse_awaiting', 'provider_shipped'], true)
                 || $latest->reason_code !== null) {
@@ -183,28 +191,17 @@ final class ShipOutProductionOmsReadbackService
         });
     }
 
-    private function attemptReadbacks(int $orderId, object $attempt): \Illuminate\Database\Query\Builder
-    {
-        return DB::table('shipout_oms_readbacks')->where('order_id', $orderId)
-            ->where(function ($scope) use ($attempt): void {
-                $scope->where('dispatch_attempt_id', $attempt->id)
-                    ->orWhere(function ($legacy) use ($attempt): void {
-                        $legacy->whereNull('dispatch_attempt_id')->where('provider_order_id', $attempt->provider_order_id);
-                    });
-            });
-    }
-
-    private function recordUnavailable(int $orderId): void
+    private function recordUnavailable(int $orderId, ?int $expected): void
     {
         try {
-            $attempt = DB::table('shipout_dispatch_attempts')
+            $attempt = ShipOutAttemptLedger::active()
                 ->where('order_id', $orderId)
                 ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)
                 ->first(['id', 'provider_order_id']);
-            if (! $attempt) {
+            if (! $attempt || (int) $attempt->id !== $expected) {
                 return;
             }
-            $prior = $this->attemptReadbacks($orderId, $attempt)
+            $prior = ShipOutAttemptLedger::readbacks($orderId, $attempt)
                 ->orderByDesc('id')->first(['state', 'reason_code']);
             $cancelled = (string) ($prior->state ?? '') === 'cancelled';
             $state = $cancelled ? 'cancelled' : 'unverified';

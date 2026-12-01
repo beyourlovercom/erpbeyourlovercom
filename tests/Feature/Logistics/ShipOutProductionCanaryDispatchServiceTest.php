@@ -1260,6 +1260,166 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
 
+    private function retryFixture(): array
+    {
+        $order = $this->order();
+        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
+        $service = $carrier->services()->firstOrCreate(['service_key' => 'priority'], ['service_value' => 'Priority', 'name_en' => 'Priority', 'is_active' => true, 'sort_order' => 1]);
+        $carrier->update(['default_service_id' => $service->id]);
+        $this->allowSyntheticHttpPost();
+        $this->enableProductionV1();
+        $order->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => auth()->id(), 'marked_at' => now()]);
+        $prior = DB::table('shipout_dispatch_attempts')->insertGetId([
+            'order_id' => $order->id, 'order_no' => self::REF, 'provider_warehouse_id' => self::WAREHOUSE,
+            'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged', 'provider_order_id' => 'ORIGINAL-OMS',
+            'result_code' => 'ASYNC_ACCEPTED_QUERY_REQUIRED', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        config()->set(['shipout.production_retry_enabled' => true, 'shipout.production_retry_contract_verified' => true,
+            'shipout.production_retry_canary_order_id' => $order->id]);
+        return [$order, $prior];
+    }
+
+    private function fakeRetryProvider(array &$remote, string &$mode): void
+    {
+        Http::fake(function ($r) use (&$remote, &$mode) {
+            $url = $r->url();
+            $path = parse_url($url, PHP_URL_PATH);
+            parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+            if (str_contains($path, '/warehouse/list')) {
+                return Http::response(['result' => 'OK', 'data' => [['warehouseId' => self::WAREHOUSE, 'warehouseName' => 'Test']]]);
+            }
+            if (str_contains($path, '/product/queryList')) {
+                return Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [['omsSku' => self::SKU, 'status' => 1]]]]);
+            }
+            if (str_contains($path, '/stock/list')) {
+                return Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [[
+                    'omsSku' => self::SKU, 'warehouseId' => self::WAREHOUSE, 'availableQuantity' => 3, 'standardQuantity' => 999,
+                ]]]]);
+            }
+            if (str_ends_with($path, '/order/queryListV2')) {
+                $ref = $query['orderNO'] ?? '';
+                $rows = isset($remote[$ref]) ? [[
+                    'orderNO' => $ref, 'orderId' => $remote[$ref][0], 'status' => $remote[$ref][1],
+                    'warehouseId' => self::WAREHOUSE, 'cancelReason' => 'EzeeShip error',
+                ]] : [];
+                return Http::response(['result' => 'OK', 'data' => ['total' => count($rows), 'records' => $rows]]);
+            }
+            if (str_ends_with($path, '/order/query')) {
+                foreach ($remote as $ref => [$id, $status]) {
+                    if ($id !== ($query['orderId'] ?? '')) continue;
+                    $tracking = '9434650105794040132223';
+                    return Http::response(['result' => 'OK', 'data' => [
+                        'orderId' => $id, 'orderNO' => $ref, 'status' => $status, 'warehouseId' => self::WAREHOUSE,
+                        'orderShipments' => [$status === 4 ? ['outboundStatus' => 4, 'outboundNO' => 'SYNTHETIC-OUTBOUND',
+                            'trackingNumber' => $tracking, 'shippedTime' => now('UTC')->subHour()->format('Y-m-d H:i:s'),
+                            'packageList' => [['trackingNumber' => $tracking]]] : ['outboundStatus' => 0, 'trackingNumber' => null]],
+                    ]]);
+                }
+            }
+            if ($r->method() === 'POST') {
+                $this->postInvocations++;
+                $ref = $r->data()[0]['orderNo'];
+                if ($mode === 'timeout') throw new ConnectionException('SYNTHETIC_NETWORK_TIMEOUT');
+                $id = 'RETRY-OMS-'.$this->postInvocations;
+                $remote[$ref] = [$id, 6];
+                return Http::response([['result' => 'OK', 'data' => ['sid' => 1, 'orderNO' => $ref, 'orderId' => $id]]]);
+            }
+            return Http::response(['result' => 'ERR'], 404);
+        });
+    }
+
+    public function test_r2_two_cancelled_attempts_then_success_on_same_order_and_stale_readback_isolated(): void
+    {
+        [$order, $prior] = $this->retryFixture();
+        $remote = [self::REF => ['ORIGINAL-OMS', 6]];
+        $mode = 'ack';
+        $this->fakeRetryProvider($remote, $mode);
+        $prefix = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/";
+        $payload = ['provider_order_id' => 'ORIGINAL-OMS', 'expected_workflow_revision' => (int) $order->fresh()->workflow_revision, 'ship_date' => $this->shipDate()];
+        $before = $order->fresh()->getAttributes();
+        config()->set('shipout.production_retry_contract_verified', false);
+        $this->postJson($prefix.'retry-preview', $payload)->assertConflict()->assertJsonPath('error_code', 'SHIPOUT_RETRY_EXECUTION_DISABLED');
+        Http::assertNothingSent();
+        config()->set('shipout.production_retry_contract_verified', true);
+        $p = $this->postJson($prefix.'retry-preview', $payload)->assertOk()->json();
+        $this->assertSame($prior, $p['prior_attempt_id']);
+        $this->assertSame(0, $this->postInvocations);
+        $send = $payload + ['prior_attempt_id' => $p['prior_attempt_id'], 'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']];
+        $this->postJson($prefix.'retry-send', $send)->assertOk()->assertJsonPath('status', 'acknowledged');
+        $this->postJson($prefix.'retry-send', $send)->assertConflict()->assertJsonPath('error_code', 'SHIPOUT_RETRY_ATTEMPT_STALE');
+        $this->assertSame(1, $this->postInvocations);
+        $second = DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->where('active_slot', 1)->first();
+        $this->assertSame($prior, (int) $second->retry_of_attempt_id);
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $prior, 'status' => 'acknowledged', 'provider_order_id' => 'ORIGINAL-OMS', 'active_slot' => null]);
+        $this->assertSame($before, $order->fresh()->getAttributes());
+        $this->assertSame('pending', $order->fresh()->shipment->shipment_status);
+        // Simulate a delayed worker for the original batch after activation of
+        // the second attempt. It must not query the new OMS or affect its status.
+        $batch = '00000000-0000-4000-8000-000000009901';
+        DB::table('shipout_production_batches')->insert(['id' => $batch, 'operator_user_id' => auth()->id(),
+            'status' => 'awaiting_oms', 'dry_run' => false, 'total' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('shipout_production_batch_items')->insert(['batch_id' => $batch, 'order_id' => $order->id,
+            'order_no' => self::REF, 'provider_order_id' => 'ORIGINAL-OMS', 'status' => 'pending_oms',
+            'created_at' => now(), 'updated_at' => now()]);
+        $requests = count(Http::recorded());
+        (new VerifyShipOutProductionBatchItem($batch, $order->id))->handle(app(ShipOutProductionOmsReadbackService::class));
+        $this->assertSame($requests, count(Http::recorded()));
+        $this->assertDatabaseHas('shipout_production_batch_items', ['batch_id' => $batch, 'status' => 'provider_cancelled']);
+        $this->assertDatabaseHas('shipout_production_batches', ['id' => $batch, 'status' => 'completed_partial']);
+        try {
+            DB::table('shipout_dispatch_attempts')->insert(['order_id' => $order->id, 'order_no' => 'ILLEGAL-CONCURRENT-REF',
+                'provider_warehouse_id' => self::WAREHOUSE, 'payload_hash' => str_repeat('c', 64), 'status' => 'in_flight']);
+            self::fail('database must reject a second active slot');
+        } catch (\Illuminate\Database\QueryException) {
+            $this->assertSame(1, DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->where('active_slot', 1)->count());
+        }
+
+        $this->postJson($prefix.'status')->assertOk()->assertJsonPath('oms_persisted_state', 'cancelled');
+        $this->postJson($prefix.'retry-prepare', ['provider_order_id' => $second->provider_order_id, 'confirmed' => true])->assertOk();
+        $payload['provider_order_id'] = $second->provider_order_id;
+        $payload['expected_workflow_revision'] = $order->fresh()->workflow_revision;
+        $p = $this->postJson($prefix.'retry-preview', $payload)->assertOk()->json();
+        $this->assertSame((int) $second->id, $p['prior_attempt_id']);
+        \Illuminate\Support\Facades\RateLimiter::clear('shipout:production:outbound:pace:global');
+        $this->postJson($prefix.'retry-send', $payload + ['prior_attempt_id' => $p['prior_attempt_id'],
+            'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']])->assertOk();
+        $third = DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->where('active_slot', 1)->first();
+        $remote[$third->order_no][1] = 4;
+        $this->postJson($prefix.'status')->assertOk()->assertJsonPath('oms_persisted_state', 'provider_shipped');
+        $observer = app(ShipOutProductionOmsReadbackService::class);
+        $late = $observer->recordResult($order->id, ['order_id' => $order->id, 'dispatch_attempt_id' => $prior,
+            'attempt_status' => 'acknowledged', 'provider_order_id' => 'ORIGINAL-OMS', 'provider_status' => 6,
+            'reconciliation' => 'PROVIDER_CANCELLED_OR_ABORTED_MANUAL_REVIEW', 'provider_failure_code' => 'PROVIDER_DUPLICATE_ORDER']);
+        $this->assertFalse($late['active_attempt']);
+        $this->assertSame((int) $third->id, (int) \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::latestReadback($order->id)->dispatch_attempt_id);
+        $this->assertSame('issued', app(\App\Modules\Logistics\Application\OverseaWarehouseQueueQuery::class)->destination($order->id));
+        $this->assertTrue(app(\App\Modules\Logistics\Application\ShipOut\ShipOutPeriodicTrackingStage::class)->stage($order->id));
+        $this->assertSame('shipped', app(\App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion::class)->tryComplete($order->fresh(), null)['status']);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'tracking_number' => '9434650105794040132223', 'shipment_status' => 'shipped']);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 3);
+        $this->assertSame(1, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+        $this->assertSame(2, $this->postInvocations);
+        $this->assertDatabaseCount('orders', 1);
+    }
+
+    public function test_r2_timeout_keeps_unique_current_attempt_and_never_posts_again(): void
+    {
+        [$order, $prior] = $this->retryFixture();
+        $remote = [self::REF => ['ORIGINAL-OMS', 6]];
+        $mode = 'timeout';
+        $this->fakeRetryProvider($remote, $mode);
+        $prefix = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/";
+        $payload = ['provider_order_id' => 'ORIGINAL-OMS', 'expected_workflow_revision' => (int) $order->fresh()->workflow_revision, 'ship_date' => $this->shipDate()];
+        $p = $this->postJson($prefix.'retry-preview', $payload)->assertOk()->json();
+        $send = $payload + ['prior_attempt_id' => $p['prior_attempt_id'], 'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']];
+        $this->postJson($prefix.'retry-send', $send)->assertConflict()->assertJsonPath('error_code', 'SHIPOUT_R10_SUBMISSION_OUTCOME_UNKNOWN');
+        $this->postJson($prefix.'retry-send', $send)->assertConflict()->assertJsonPath('error_code', 'SHIPOUT_RETRY_ATTEMPT_STALE');
+        $this->assertSame(1, $this->postInvocations);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['order_id' => $order->id, 'retry_of_attempt_id' => $prior, 'active_slot' => 1, 'status' => 'uncertain']);
+        $this->assertSame('pending', $order->fresh()->shipment->shipment_status);
+    }
+
     public function test_r2_refuses_retry_reference_if_candidate_already_exists(): void
     {
         $order = $this->order();

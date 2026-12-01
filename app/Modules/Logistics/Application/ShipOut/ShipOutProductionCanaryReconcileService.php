@@ -21,7 +21,7 @@ final class ShipOutProductionCanaryReconcileService
     ) {}
 
     /** @return array<string,mixed> */
-    public function inspect(int $erpOrderId): array
+    public function inspect(int $erpOrderId, ?int $expectedAttemptId = null): array
     {
         if (! app()->environment('production')
             || ! (bool) config('shipout.production_read_enabled', false)) {
@@ -33,15 +33,19 @@ final class ShipOutProductionCanaryReconcileService
             throw new RuntimeException('SHIPOUT_R10_IDENTITY_DENIED');
         }
         try {
-            $attempt = DB::table('shipout_dispatch_attempts')
-                ->where('order_id', $erpOrderId)->first([
-                    'order_no', 'provider_warehouse_id', 'status', 'provider_order_id',
+            $query = DB::table('shipout_dispatch_attempts')->where('order_id', $erpOrderId);
+            $expectedAttemptId === null ? $query->where('active_slot', 1) : $query->where('id', $expectedAttemptId);
+            $attempt = $query->first([
+                    'id', 'retry_of_attempt_id', 'order_no', 'provider_warehouse_id', 'status', 'provider_order_id',
                 ]);
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_R10_ATTEMPT_LEDGER_UNAVAILABLE');
         }
         $order = Order::query()->findOrFail($erpOrderId);
         $reference = $this->references->warehouse($order);
+        if (! $attempt && $expectedAttemptId !== null) {
+            throw new RuntimeException('SHIPOUT_R12_ORIGINAL_ATTEMPT_REQUIRED');
+        }
         if (! $attempt) {
             // Direct signed GET even when no local attempt exists. Never creates a ledger,
             // never authorizes automatic send, and never claims the order is shipped.
@@ -64,6 +68,9 @@ final class ShipOutProductionCanaryReconcileService
         if ((string) $attempt->provider_warehouse_id !== '1265864414750314497') {
             throw new RuntimeException('SHIPOUT_R10_ORDER_REFERENCE_CHANGED');
         }
+        if ($attempt->retry_of_attempt_id !== null) {
+            $reference = ShipOutRetryPreparation::reference($erpOrderId, (int) $attempt->retry_of_attempt_id);
+        }
         if ($reference === '' || ! hash_equals((string) $attempt->order_no, $reference)) {
             throw new RuntimeException('SHIPOUT_R10_ORDER_REFERENCE_CHANGED');
         }
@@ -73,6 +80,7 @@ final class ShipOutProductionCanaryReconcileService
             return [
                 'order_id' => $erpOrderId,
                 'order_no' => $reference,
+                'dispatch_attempt_id' => (int) $attempt->id,
                 'attempt_status' => (string) $attempt->status,
                 'provider_order_id' => $attempt->provider_order_id ?: null,
                 'provider_status' => null,
@@ -99,7 +107,8 @@ final class ShipOutProductionCanaryReconcileService
         return [
             'order_id' => $erpOrderId,
             'order_no' => $reference,
-            'attempt_status' => (string) $attempt->status,
+            'dispatch_attempt_id' => (int) $attempt->id,
+                'attempt_status' => (string) $attempt->status,
             'provider_order_id' => (string) $provider['orderId'],
             'provider_status' => $provider['status'] ?? null,
             'reconciliation' => $cancelled

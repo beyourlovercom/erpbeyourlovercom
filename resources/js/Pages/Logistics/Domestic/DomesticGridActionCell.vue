@@ -18,6 +18,8 @@ type Params = {
   resolveException?:(row:Row)=>void
   canResolveException?:boolean
   exceptionBusy?:()=>boolean
+  canRetryShipOut?:(id:number)=>boolean
+  retryShipOut?:(id:number)=>void
   canConfirmTakeoverShip?:(id:number)=>boolean
   confirmTakeoverShip?:(id:number)=>void
   canManualTakeover?:(id:number)=>boolean
@@ -112,6 +114,7 @@ onBeforeUnmount(removeListeners)
     <div class="domestic-grid-cell-main">
       <template v-if="params.view==='exceptions' && params.canResolveException && params.canConfirmTakeoverShip?.(row.id)">
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">确认发货</button>
+        <button v-if="params.canRetryShipOut?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.retryShipOut?.(row.id)">API 重推</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
