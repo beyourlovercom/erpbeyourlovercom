@@ -1319,13 +1319,15 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
       headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
       body:JSON.stringify({order_ids:ids,action:payload.action,reason:payload.reason}),
     })
-    const data=await response.json() as {message?:string;results?:{order_id:number;ok:boolean;message:string}[]}
+    const data=await response.json() as {message?:string;results?:{order_id:number;ok:boolean;message:string;stock_warnings?:string[]}[]}
     if(!response.ok)throw new Error(response.status===419?'登录会话已过期，请刷新后核对。':data.message||'批量操作未完成')
     const result=data.results??[]
     const failed=result.filter(r=>!r.ok)
+    const warnings=result.filter(r=>r.ok && r.stock_warnings?.length)
+    const warningText=warnings.length ? ' ; 库存提示 '+warnings.length+' 单（不影响人工审核） : '+warnings.slice(0,5).map(r=>r.order_id+': '+r.stock_warnings?.join('; ')).join('; ') : ''
     reviewSelection.value=failed.map(r=>r.order_id)
     publishGlobalFeedback({state:failed.length?'BLOCKED':'SUCCESS',title:'海外仓批量审核：成功 '+(result.length-failed.length)+' 条，失败 '+failed.length+' 条',
-      message:failed.length?failed.slice(0,8).map(r=>(r.order_id+'：'+r.message)).join('；'):'按海外仓原业务规则逐单审核完成。'})
+      message:(failed.length?failed.slice(0,8).map(r=>(r.order_id+'：'+r.message)).join('；'):'按海外仓原业务规则逐单审核完成。')+warningText})
     router.reload({only:['rows','viewCounts']})
   }catch(error){
     publishGlobalFeedback({state:'ERROR',title:'海外仓批量审核未完成',message:error instanceof Error?error.message:'请刷新后核对订单状态。'})

@@ -248,6 +248,45 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
     }
 
     /** @return array{User,Order,OrderItem,Product,WarehouseGiftSkuMapping} */
+    public function test_ny_and_ca_manual_gift_and_regular_allocation_without_stock_proof_keeps_dispatch_blocked(): void
+    {
+        config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
+        config()->set('wlwy.ca_inventory_apply_enabled', true);
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        foreach (['US-NY', 'CA'] as $code) {
+            [$user, $order, $gift, $product, $mapping] = $this->giftScenario(8);
+            $warehouse = Warehouse::query()->where('code', $code)->firstOrFail();
+            $order->address()->update(['country' => $code === 'CA' ? 'CA' : 'US']);
+            $mapping->update(['warehouse_id' => $warehouse->id]);
+            $stock = WarehouseInventory::query()->create([
+                'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
+                'quantity_on_hand' => 8, 'quantity_reserved' => 0,
+                'provider_available_quantity' => 8, 'provider_stock_synced_at' => null,
+            ]);
+            $regular = Product::query()->create(['sku' => 'REG-'.uniqid(), 'name' => 'Regular', 'is_active' => false]);
+            $item = $order->items()->create(['product_id' => $regular->id, 'sku' => $regular->sku,
+                'product_summary' => 'Regular', 'quantity' => 1, 'unit_price' => '1.00', 'line_revenue' => '1.00']);
+            $this->actingAs($user)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual', [
+                'assignments' => [
+                    ['order_item_id' => $gift->id, 'source_code' => $code, 'gift_mapping_id' => $mapping->id],
+                    ['order_item_id' => $item->id, 'source_code' => $code],
+                ],
+            ])->assertOk()->assertJsonPath('status', 'submitted');
+            self::assertSame($code, $order->fresh()->shipment->warehouse->code);
+            self::assertSame($product->id, $gift->fresh()->product_id);
+            self::assertNull($gift->fresh()->final_sku);
+            self::assertNull($item->fresh()->final_sku);
+            self::assertCount(2, $order->fulfillmentAllocation()->firstOrFail()->plan_snapshot['sku_mapping_warnings']);
+            self::assertNotEmpty(app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
+            self::assertSame(8, $stock->fresh()->quantity_on_hand);
+            self::assertSame(0, $stock->fresh()->quantity_reserved);
+            self::assertNull($stock->fresh()->provider_stock_synced_at);
+            self::assertNull(app(\App\Modules\Inventory\Application\Contracts\InventoryReservationRepository::class)->activeForOrder($order->id));
+            self::assertNotEmpty(app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)->dispatchBlockers($order->fresh(), $code));
+            $this->assertDatabaseHas('audit_records', ['action' => 'inventory.reservation.deferred_for_manual_allocation', 'entity_id' => (string) $order->id]);
+        }
+    }
+
     private function giftScenario(int $giftStock, bool $withRegular = false): array
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);

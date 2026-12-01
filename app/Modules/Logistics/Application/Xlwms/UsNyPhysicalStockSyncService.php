@@ -8,6 +8,7 @@ use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /** US01 physical stock mirror; never rewrites reservations or historical lots. */
@@ -30,10 +31,22 @@ final class UsNyPhysicalStockSyncService
             });
         } catch (\Throwable $e) {
             // Invalid/incomplete source cannot authorize new allocations; preserve actual counts and reservations.
+            $reason = preg_match('/^(?:US_NY|XLWMS|OMS)_[A-Z0-9_]+$/D', $e->getMessage())
+                ? $e->getMessage() : 'US_NY_SYNC_UNCLASSIFIED_FAILURE';
+            $invalidated = 0;
             if ($apply) {
-                WarehouseInventory::query()->whereHas('warehouse', fn ($q) => $q->where('code', 'US-NY'))
-                    ->update(['provider_stock_synced_at' => null]);
+                // Keep physical counts and prior snapshot evidence, invalidate only
+                // dispatch proof. Use the same UTC session as successful writes.
+                $invalidated = UsNyStockClock::utc(fn () => WarehouseInventory::query()
+                    ->whereHas('warehouse', fn ($q) => $q->where('code', 'US-NY'))
+                    ->whereNotNull('provider_stock_synced_at')
+                    ->update(['provider_stock_synced_at' => null]));
             }
+            Log::warning('us_ny.inventory_sync.failed', [
+                'warehouse_code' => 'US-NY', 'reason_code' => $reason,
+                'exception_class' => get_class($e), 'invalidated_skus' => $invalidated,
+                'apply' => $apply,
+            ]);
             throw $e;
         } finally {
             $lock->release();

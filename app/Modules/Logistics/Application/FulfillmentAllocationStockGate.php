@@ -70,7 +70,7 @@ final class FulfillmentAllocationStockGate
                 'sku' => $group['sku'],
                 'required_quantity' => $group['required_quantity'],
                 'available_quantity' => $available === null ? null : (int) $available,
-                'reason' => $available === null ? 'unknown' : 'insufficient',
+                'reason' => $match['stock_gate_reason'] ?? ($available === null ? 'unknown' : 'insufficient'),
             ];
         }
 

@@ -64,13 +64,12 @@ final class PendingFulfillmentReallocationService
             ];
             abort_if((int) ($child->shipment?->warehouse_id ?? 0) === (int) $warehouse->getKey(), 422, '请选择不同的目标仓库');
 
-            $stockWarnings = $this->stockGate->assertAcknowledged(
+            $stockWarnings = $this->stockGate->warnings(
                 $child,
                 $child->items->map(fn ($item): array => [
                     'order_item_id' => (int) $item->id,
                     'source_code' => (string) $warehouse->code,
                 ])->all(),
-                $stockExceptionAcknowledged,
             );
             $canonicalCode = strtoupper(trim((string) $warehouse->code));
             $route = $canonicalCode === 'FACTORY'
@@ -91,13 +90,13 @@ final class PendingFulfillmentReallocationService
                 'service' => $service !== '' ? $service : null,
                 'carrier_selection_source' => $carrier !== '' ? 'automatic' : null,
                 'logistics_note' => trim((string) $note) !== '' ? trim((string) $note) : $child->shipment?->logistics_note,
-            ], $actor);
+            ], $actor, true);
 
             foreach ($child->items as $item) {
                 $mapped = $this->finalSkus->expected((int) $item->product_id, (int) $warehouse->getKey());
-                $finalSku = $mapped ?? $this->finalSkus->resolve(
+                $finalSku = $mapped ?? $this->finalSkus->resolveForAllocation(
                     (int) $item->product_id, $canonicalCode,
-                    (string) ($item->source_sku ?: $item->sku),
+                    (string) ($item->sku), true,
                 );
                 abort_if($finalSku === '', 422, '新仓库没有有效最终 SKU');
                 $item->forceFill([

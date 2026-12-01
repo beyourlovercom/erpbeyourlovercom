@@ -1074,6 +1074,31 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
     }
 
+    public function test_manual_allocation_without_inventory_or_mapping_is_advisory_across_all_routable_warehouses(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
+        config()->set('wlwy.ca_inventory_apply_enabled', true);
+        foreach (['FACTORY', 'US-NY', 'US-LA', 'US-SM', 'US-AMZ', 'DE', 'CA', 'TINGON'] as $code) {
+            [$actor, $order] = $this->scenario(1);
+            $item = $order->items->first();
+            $item->product()->update(['is_active' => false]);
+            $order->address()->update(['country' => $code === 'DE' ? 'DE' : 'US']);
+            $this->actingAs($actor)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual', [
+                'assignments' => [['order_item_id' => $item->id, 'source_code' => $code]],
+            ])->assertOk()->assertJsonPath('status', 'submitted');
+            self::assertSame($code, $order->fresh()->shipment->warehouse->code);
+            self::assertSame($item->product_id, $item->fresh()->product_id);
+            self::assertSame('pending', $order->fresh()->shipment->shipment_status);
+            if ($code !== 'FACTORY') {
+                self::assertNull($item->fresh()->final_sku);
+                self::assertNotEmpty(app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
+            }
+        }
+        $this->assertDatabaseCount('inventory_reservations', 0);
+        $this->assertDatabaseCount('warehouse_inventory', 0);
+    }
+
     private function scenario(int $itemCount): array
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
