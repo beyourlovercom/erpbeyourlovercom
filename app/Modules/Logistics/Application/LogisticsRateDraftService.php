@@ -16,6 +16,8 @@ final class LogisticsRateDraftService
         'tianyun_de' => ['天运', '德国海外仓报价'],
         'speeda_sd' => ['速达', '国内小包报价'],
         'territory_evidence' => ['原始地区资料', '非欧盟地区例外'],
+        'fourpx_source' => ['4PX', '4PX 待解析原始费率文件'],
+        'unclassified_source' => ['待识别', '待识别承运商原始费率文件'],
     ];
 
     public function __construct(private readonly LogisticsRateWorkbookParser $parser) {}
@@ -46,7 +48,7 @@ final class LogisticsRateDraftService
                     $zip->close();
                 }
             }
-            $parsed = $this->parser->parse($path);
+            $parsed = $this->parser->parse($path, $file->getClientOriginalName());
         } catch (\Throwable $e) {
             report($e);
             throw ValidationException::withMessages(['file' => '无法安全识别报价内容，未导入。请检查原始 Excel 格式及工作表。']);
@@ -110,7 +112,8 @@ final class LogisticsRateDraftService
             'sheets' => $parsed['sheets'], 'parsed_sheets' => $parsed['parsed_sheets'], 'warnings' => $parsed['warnings'],
             'component_count' => count($parsed['components']), 'band_count' => array_sum(array_map(fn ($c) => count($c['bands']), $parsed['components'])),
             'zone_count' => count($parsed['zones']), 'counts' => $counts, 'changes' => $changes, 'change_sample_limit' => 250,
-            'approval_allowed' => false, 'effective_from' => $parsed['effective_from'] ?? null, 'effective_until' => $parsed['effective_until'] ?? null];
+            'approval_allowed' => false, 'source_only' => (bool) ($parsed['source_only'] ?? false),
+            'effective_from' => $parsed['effective_from'] ?? null, 'effective_until' => $parsed['effective_until'] ?? null];
     }
 
     private function canonical(mixed $value): mixed

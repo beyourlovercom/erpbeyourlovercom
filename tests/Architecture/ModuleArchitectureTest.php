@@ -1578,7 +1578,7 @@ PHP;
             self::assertSame($hash, hash_file('sha256', $this->path($path)), 'FE-001 '.$path);
         }
         self::assertSame(array_keys(self::FRONTEND_FILES), $this->allFilesUnder($this->path('resources/js')), 'FE-001 frontend file set changed');
-        self::assertSame('c77096f7fa4e11fadae2e9549032443658467ca17411521159dd6736d0d1887f', hash_file('sha256', $this->path('menu/APPROVED_MENU.json')));
+        self::assertSame('c58062ae2bf847ba3c9f017a1f37c44170475d82a916b6018e56430addb27bb1', hash_file('sha256', $this->path('menu/APPROVED_MENU.json')));
         self::assertSame($this->sorted(self::ROUTE_NAMES), $this->routeNames(), 'COMPAT-001 route names changed');
         $permissionKeys = array_values(array_filter(array_map(fn ($key): ?string => str_contains($key->value, '.') ? $key->value : null, AuthorizationKeys::cases())));
         sort($permissionKeys);

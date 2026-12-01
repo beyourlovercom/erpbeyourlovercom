@@ -13,7 +13,7 @@ const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGr
 type Row = Record<string, unknown>
 type Version = {id:number; book_key?:string; display_name:string; supplier_name:string; version_number:number; status:string; effective_from:string|null; effective_until:string|null; original_filename:string; sha256:string; created_at:string; notes?:{sheets?:string[];parsed_sheets?:string[];warnings?:string[]}|null}
 type Pager = {data:Row[];current_page:number;last_page:number;per_page:number;total:number}
-type Preview = {book_key:string;sha256:string;previous_version_id:number|null;sheets:string[];parsed_sheets:string[];warnings:string[];component_count:number;band_count:number;zone_count:number;counts:Record<string,number>;changes:{id:string;kind:string;old:Row|null;new:Row|null}[];change_sample_limit:number;approval_allowed:boolean}
+type Preview = {book_key:string;sha256:string;previous_version_id:number|null;sheets:string[];parsed_sheets:string[];warnings:string[];component_count:number;band_count:number;zone_count:number;counts:Record<string,number>;changes:{id:string;kind:string;old:Row|null;new:Row|null}[];change_sample_limit:number;approval_allowed:boolean;source_only:boolean}
 type Quote = {status:string;reason:string|null;zone?:string|null;package_zones?:Record<string,string>;origin_zip?:string|null;native_totals:Record<string,number>|null;total_cny:number|null;reference_native_totals?:Record<string,number>|null;reference_total_cny?:number|null;components:Row[]}
 const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean;canApprove?:boolean}>()
 const route = '/logistics/rates'
@@ -60,10 +60,11 @@ async function inspect(){
 }
 async function save(){
   if(!file.value||!preview.value||busy.value)return;busy.value=true;error.value='';notice.value=''
+  const sourceOnly=preview.value.source_only
   const body=new FormData();body.append('file',file.value);body.append('sha256',preview.value.sha256)
   if(preview.value.previous_version_id!==null)body.append('previous_version_id',String(preview.value.previous_version_id))
-  if(effective.value)body.append('effective_from',effective.value)
-  try{const {data}=await axios.post(route+'/draft',body);notice.value=data.duplicate?'原文件已存在，未重复创建版本。':'已保存新报价草稿，未启用。';preview.value=null;file.value=null;importOpen.value=false;select('bands',data.version_id)}
+  if(effective.value&&!sourceOnly)body.append('effective_from',effective.value)
+  try{const {data}=await axios.post(route+'/draft',body);notice.value=data.duplicate?'原文件已存在，未重复创建版本。':sourceOnly?'原始文件已安全收录为待解析草稿；尚未生成费率，不可试算或参与分仓。':'已保存新报价草稿，未启用。';preview.value=null;file.value=null;importOpen.value=false;select(sourceOnly?'books':'bands',data.version_id)}
   catch(e){error.value=err(e)}finally{busy.value=false}
 }
 async function quote(){
@@ -106,13 +107,15 @@ watch(()=>props.selectedVersion?.book_key,(key)=>{if(key==='usps_public_20261004
       <p v-if="notice" role="status" class="rate-notice">{{notice}}</p>
       <p v-if="error" role="alert" class="mvp-error">{{error}}</p>
       <form v-if="canImport&&importOpen" class="mvp-card rate-form" @submit.prevent="inspect">
-        <label>原始报价 Excel<input type="file" accept=".xlsx,.xls" :disabled="busy" @change="pickFile"></label>
-        <label>报价生效日期（按原表确认）<input v-model="effective" type="date" :disabled="busy"></label>
+        <label>承运商费率 Excel<input type="file" accept=".xlsx,.xls" :disabled="busy" @change="pickFile"></label>
+        <p class="rate-muted">官方和供应商运输费率统一从此处上传。尚未识别的 4PX 文件会先保存为待解析原件；完成字段映射和审核前不会参与运费测算、自动分仓或订单利润。</p>
+        <label v-if="!preview?.source_only">报价生效日期（按原表确认）<input v-model="effective" type="date" :disabled="busy"></label>
         <button class="mvp-button mvp-button-primary" :disabled="busy||!file">预览变动</button>
       </form>
       <section v-if="preview" class="mvp-card">
-        <div class="rate-heading"><strong>导入预览 · 新增 {{preview.counts.added}} / 变动 {{preview.counts.changed}} / 删除 {{preview.counts.removed}} / 不变 {{preview.counts.unchanged}}</strong><button class="mvp-button mvp-button-primary" :disabled="busy" type="button" @click="save">确认保存草稿</button></div>
+        <div class="rate-heading"><strong>导入预览 · 新增 {{preview.counts.added}} / 变动 {{preview.counts.changed}} / 删除 {{preview.counts.removed}} / 不变 {{preview.counts.unchanged}}</strong><button class="mvp-button mvp-button-primary" :disabled="busy" type="button" @click="save">{{preview.source_only ? '收录原始文件' : '确认保存草稿'}}</button></div>
         <p>解析 {{preview.parsed_sheets.length}} / {{preview.sheets.length}} 张工作表 · {{preview.band_count}} 条费率 · {{preview.zone_count}} 条分区</p>
+        <p v-if="preview.source_only" role="status" class="rate-muted">此文件仅作为待解析原件收录，不代表已导入费率；完成字段映射和人工审核前，不可试算、自动分仓或写入订单利润。</p>
         <GlobalGrid v-if="previewRows.length" namespace="grid.logistics.rate_preview.v1" title="报价变动" :columns="previewColumns" :rows="previewRows" :required-column-ids="['kind','id']" :show-search="false" />
         <p>最多展示前 {{preview.change_sample_limit}} 条差异；完整草稿可在保存后查看。仅保存草稿，不启用正式报价。</p>
         <p v-for="w in preview.warnings" :key="w" class="rate-muted">{{w}}</p>

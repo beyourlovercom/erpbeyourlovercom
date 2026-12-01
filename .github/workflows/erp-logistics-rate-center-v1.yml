@@ -19,6 +19,11 @@ on:
       - 'app/Modules/Logistics/Experience/Controllers/LogisticsRateCenterController.php'
       - 'app/Modules/Logistics/Experience/Routes/web.php'
       - 'resources/js/Pages/Logistics/RateCenter/**'
+      - 'menu/APPROVED_MENU.json'
+      - 'config/erp_shell_navigation.php'
+      - 'tests/Feature/AppShellNavigationTest.php'
+      - 'tests/Feature/ApprovedMenuBaselineTest.php'
+      - 'tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php'
       - '.github/workflows/erp-logistics-rate-center-v1.yml'
 permissions:
   contents: read
@@ -33,7 +38,15 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
+      - name: Owner-approved Logistics menu item
+        run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter=test_logistics_rate_center_is_approved_as_the_ninth_logistics_child
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite

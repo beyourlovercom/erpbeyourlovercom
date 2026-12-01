@@ -264,6 +264,21 @@
       "sort": 80
     },
     {
+      "code": "logistics-rates",
+      "parent_code": "logistics",
+      "level": 2,
+      "label_zh": "运费测算",
+      "slug": "rates",
+      "url": "/logistics/rates",
+      "route": "logistics.rates",
+      "permission": "logistics.view",
+      "emoji": null,
+      "function_zh": "统一维护承运商运输费率、仓库邮编分区及官方/供应商报价文件；支持受控运费试算。新上传版本先保存待审核草稿，未经审核不得参与自动分仓或实际成本入账。",
+      "status": "implemented",
+      "progress": 100,
+      "sort": 90
+    },
+    {
       "code": "sync",
       "parent_code": null,
       "level": 1,
