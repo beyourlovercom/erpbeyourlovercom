@@ -14,8 +14,8 @@ vi.mock('../../lib/workspaceActivity', () => ({ useWorkspaceActivity: () => ({ r
 vi.mock('../../lib/globalFeedback', () => ({ publishGlobalFeedback: vi.fn() }))
 vi.mock('../../lib/csrfHeaders', () => ({ currentCsrfHeaders: () => ({ 'X-CSRF-TOKEN': 'test-csrf' }) }))
 vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule: true, default: {
-  props: ['rows', 'columns'],
-  template: '<button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button>',
+  props: ['rows', 'columns','orderFields','orderFieldRowKey','columnSettingsVersion','fieldGroups'],
+  template: '<div><span data-testid="review-grid-contract">{{ orderFieldRowKey }}|{{ columnSettingsVersion }}|{{ rows[0].order_id }}</span><span data-testid="review-order-number">{{ rows[0].order_number }}</span><button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button></div>',
 } }))
 vi.mock('./FulfillmentAllocation.vue', () => ({ default: { template: '<section data-testid="cost-review-dialog"><slot name="review-actions" /><slot name="review-footer" /></section>' } }))
 const fingerprint = 'a'.repeat(64)
@@ -81,4 +81,38 @@ describe('Allocation cost review mutation controls', () => {
       method:'PATCH',body:JSON.stringify({enabled:false,threshold_usd:20,expected_revision:1,return_pending:true}),
     }))
   })
+})
+
+
+it('renders the ERP business number and never falls back to an internal ID', async () => {
+  const wrapper=mount(AllocationCostReview,{props,global:{stubs:{teleport:true}}})
+  await flushPromises()
+  expect(wrapper.get('[data-testid="review-order-number"]').text()).toBe('UAT-9')
+  await wrapper.setProps({reviews:{...props.reviews,data:[{...props.reviews.data[0],order_number:null}]}})
+  expect(wrapper.get('[data-testid="review-order-number"]').text()).toBe('—')
+  wrapper.unmount()
+})
+
+
+it('uses the standard registry with the real order ID and keeps actual service evidence distinct from references', async () => {
+  request.mockReset()
+  request.mockResolvedValueOnce(response({order:{id:9},warehouses:[],carrierOptions:[]}))
+  request.mockResolvedValueOnce(response({selected_estimated_usd:null,alternatives:[],unverified_count:1,unexamined_count:0,message:'无完整报价'}))
+  const projection={catalog:[{id:'of__orders__erp_order_id',label:'订单号',group:'订单基础'}],selected:['of__orders__erp_order_id'],values:{'9':{of__orders__erp_order_id:'UAT-9'}}}
+  const wrapper=mount(AllocationCostReview,{props:{...props,orderFields:projection,reviews:{...props.reviews,data:[{
+    ...props.reviews.data[0],sku:'VA617A',country:'US',quantity:'1',material_full_name:'CLOCK',
+    review:{fingerprint,reasons:['incomplete_cost'],estimated_total_usd:null,threshold_usd:20},
+    cost:{total_cny:null,known_subtotal_cny:null,groups:[{warehouse_name:'美东纽约仓',carrier:'USPS',service:'Priority Mail',status:'unavailable',reason:'public_zone_reference_only',amount_cny:null,measurement:{weight_kg:0.673,dimensions_cm:null,basis:'weight_only_reference'},rate:{version_status:'draft'}}]}
+  }]}},global:{stubs:{teleport:true}}})
+  await flushPromises()
+  expect(wrapper.get('[data-testid="review-grid-contract"]').text()).toBe('order_id|2|9')
+  await wrapper.get('[data-testid="open-review"]').trigger('click')
+  await flushPromises()
+  const selected=wrapper.get('[data-testid="selected-review-cost-group"]').text()
+  expect(selected).toContain('USPS Priority Mail')
+  expect(selected).toContain('公开费率仅供分区参考')
+  expect(selected).toContain('包装尺寸未知')
+  expect(selected).toContain('所选渠道费率尚未审核')
+  expect(wrapper.text()).toContain('不能用其他渠道报价替代')
+  wrapper.unmount()
 })

@@ -8,3 +8,26 @@ export async function fetchAllocationCost(orderId:number,payload:Record<string,u
 }
 export function costMoney(amount:number|null|undefined){return amount==null?'—':'¥'+Number(amount).toFixed(2)}
 export function costNative(t:Record<string,number>|null|undefined){return Object.entries(t??{}).map(([c,v])=>c+' '+Number(v).toFixed(2)).join(' + ')}
+
+
+// Explain the submitted service's evidence, not the cheapest warehouse card.
+export const allocationCostReasonLabels:Record<string,string>={
+ selected_service_rate_missing:'所选仓库及实际渠道缺少对应费率',
+ public_zone_reference_only:'当前 USPS 公开费率仅供分区参考，缺少可用于该实际渠道的有效运费',
+ rate_version_ambiguous:'对应报价版本不唯一，需核实',
+ eligibility_unconfirmed:'渠道适用性尚未确认',
+ missing_packaging_standard:'缺少商品重量',missing_destination:'缺少有效目的国',
+ unresolved_product:'实际发货商品未确认',dimensions_unavailable:'缺少包装尺寸，未核算体积重',
+ unapproved_transport_reference:'未审核基础运输费，其他费用可能未包含',
+ incomplete_rate:'报价或费用项目不完整',fx_unavailable:'汇率不可用',
+ rate_scope_missing:'缺少对应报价',supplier_catalog_restriction:'原报价明确限制货物类型，渠道不适用',
+ rule_unsupported:'计费规则待核实',postal_zone_missing_or_ambiguous:'邮编分区待核实',
+ postal_rate_excluded:'邮编不适用',weight_band_missing_or_ambiguous:'未匹配重量档',
+}
+export const allocationCostStatusLabels:Record<string,string>={
+ estimated:'完整预估',partial_reference:'部分估算 / 未审核报价参考',
+ native_only:'仅原币参考',unavailable:'无法估算实际选定渠道',
+}
+export function allocationCostReason(reason:string|null|undefined):string {
+ return reason?(allocationCostReasonLabels[reason]??('费用依据待核实（'+reason+'）')):''
+}

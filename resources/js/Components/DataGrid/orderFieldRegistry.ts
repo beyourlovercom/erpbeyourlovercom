@@ -22,6 +22,17 @@ export function registryAliases(namespace:string,base:ColDef<Row>[],projection?:
   of__order_addresses__recipient_name:'recipient',
   of__derived__effective_contact_name:'contact',
   of__derived__sku_display:'sku',
+ }:namespace==='grid.logistics.allocation-cost-review.v1'?{
+  of__orders__erp_order_id:'order_number',
+  of__orders__external_order_number:'original_number',
+  of__orders__order_date:'order_date',
+  of__orders__order_kind:'order_kind',
+  of__orders__source_type:'source_type',
+  of__order_addresses__country:'country',
+  of__order_addresses__recipient_name:'recipient',
+  of__derived__effective_contact_name:'contact',
+  of__derived__warehouse_sku:'sku',
+  of__order_items__quantity:'quantity',
  }:namespace==='grid.logistics.carriers.ledger.v2'?{
   of__orders__erp_order_id:'order_number',
   of__derived__effective_contact_name:'contact',
