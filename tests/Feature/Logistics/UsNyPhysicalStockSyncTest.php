@@ -73,6 +73,41 @@ final class UsNyPhysicalStockSyncTest extends TestCase
         app(UsNyPhysicalStockSyncService::class)->reconcileSnapshot($s->id, true);
     }
 
+    public function test_failed_source_preserves_counts_and_reservations_and_records_reason(): void
+    {
+        config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
+        $ny = Warehouse::query()->where('code', 'US-NY')->firstOrFail();
+        $ca = Warehouse::query()->where('code', 'CA')->firstOrFail();
+        $p = Product::query()->create(['sku' => 'NY-FAILURE', 'name' => 'Failure fixture']);
+        $snapshot = $this->snapshot($ny, $p);
+        foreach ([$ny, $ca] as $warehouse) {
+            WarehouseInventory::query()->create([
+                'warehouse_id' => $warehouse->id, 'product_id' => $p->id,
+                'quantity_on_hand' => 10, 'quantity_reserved' => 2,
+                'provider_available_quantity' => 8, 'provider_stock_synced_at' => now(),
+            ]);
+        }
+        \App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection::query()->updateOrCreate(
+            ['warehouse_id' => $ny->id, 'provider' => 'xlwms'],
+            ['app_key_encrypted' => 'test-key', 'app_secret_encrypted' => 'test-secret', 'oms_warehouse_code' => 'WRONG'],
+        );
+        \Illuminate\Support\Facades\Log::spy();
+        try {
+            app(UsNyPhysicalStockSyncService::class)->run(true);
+            self::fail('Expected source scope validation to fail');
+        } catch (\RuntimeException $e) {
+            self::assertSame('OMS_US_NY_WAREHOUSE_CODE_MISMATCH', $e->getMessage());
+        }
+        $stock = WarehouseInventory::query()->where('warehouse_id', $ny->id)->where('product_id', $p->id)->firstOrFail();
+        self::assertSame(10, $stock->quantity_on_hand);
+        self::assertSame(2, $stock->quantity_reserved);
+        self::assertSame(8, $stock->provider_available_quantity);
+        self::assertNull($stock->provider_stock_synced_at);
+        self::assertNotNull(WarehouseInventory::query()->where('warehouse_id', $ca->id)->where('product_id', $p->id)->firstOrFail()->provider_stock_synced_at);
+        self::assertSame('blocked', $snapshot->fresh()->status);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->with('us_ny.inventory_sync.failed', \Mockery::on(fn ($context) => $context['reason_code'] === 'OMS_US_NY_WAREHOUSE_CODE_MISMATCH' && $context['invalidated_skus'] === 1))->once();
+    }
+
     private function snapshot(Warehouse $ny, Product $p): XlwmsInventorySnapshot
     {
         $s = XlwmsInventorySnapshot::query()->create(['warehouse_id' => $ny->id, 'wh_code' => 'US01',

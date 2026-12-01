@@ -3,6 +3,10 @@
 namespace App\Modules\Logistics\Application;
 
 use App\Modules\Inventory\Application\InventoryReservationService;
+use App\Modules\Inventory\Application\InventoryStockUnavailable;
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -90,6 +94,12 @@ final class AssistedFulfillmentService
                             null,
                             $actor,
                         );
+                    } catch (InventoryStockUnavailable $e) {
+                        app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web),
+                            'inventory.reservation.deferred_for_manual_allocation', get_class($order), $order->getKey(),
+                            after: ['warehouse_id' => $requestedWarehouseId, 'product_id' => $e->productId,
+                                'reason_code' => $e->reason, 'reservation_created' => false],
+                            reason: 'manual_allocation_stock_advisory');
                     } catch (\DomainException $e) {
                         abort(409, $e->getMessage());
                     }
@@ -97,7 +107,7 @@ final class AssistedFulfillmentService
                 }
             }
 
-            return $this->shipments->saveDraft($order, $attributes, $actor);
+            return $this->shipments->saveDraft($order, $attributes, $actor, true);
         });
     }
 

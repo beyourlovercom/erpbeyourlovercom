@@ -3,6 +3,7 @@
 namespace App\Modules\Inventory\Infrastructure;
 
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
+use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use App\Modules\Inventory\Infrastructure\Models\InventoryAdjustment;
 use App\Modules\Inventory\Infrastructure\Models\InventoryReservation;
 use App\Modules\Inventory\Infrastructure\Models\InventoryReservationItem;
@@ -105,9 +106,9 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             }
         }
         if (! $authoritative) {
-            throw new DomainException(config('inventory_sku_gate.enabled', false)
+            throw new InventoryStockUnavailable(config('inventory_sku_gate.enabled', false)
                 ? 'Warehouse has no confirmed inventory authority for the requested SKUs.'
-                : 'Warehouse has no confirmed full inventory authority.');
+                : 'Warehouse has no confirmed full inventory authority.', 'inventory_authority_unknown');
         }
 
         $lockedInventory = UsNyStockClock::withEpoch(WarehouseInventory::query())
@@ -123,23 +124,23 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
         if ($deAuthoritative && $xlwmsProviderAvailable === null) $xlwmsProviderAvailable = [];
         foreach ($required as $productId => $quantity) {
             if ($xlwmsProviderAvailable !== null && ! array_key_exists((int) $productId, $xlwmsProviderAvailable)) {
-                throw new DomainException('OMS inventory SKU not confirmed for '.$warehouse->code.'.');
+                throw new InventoryStockUnavailable('OMS inventory SKU not confirmed for '.$warehouse->code.'.', 'oms_sku_not_confirmed', (int) $productId);
             }
             $inventory = $lockedInventory->get($productId);
             if (! $inventory) {
-                throw new DomainException("Inventory row is missing for product {$productId}.");
+                throw new InventoryStockUnavailable("Inventory row is missing for product {$productId}.", 'inventory_row_missing', (int) $productId);
             }
             $effectiveAvailable = (int) $inventory->quantity_available;
             if ($nyAuthoritative || $caAuthoritative) {
                 if (! UsNyStockClock::fresh($inventory, $warehouse->code)) {
-                    throw new DomainException($caAuthoritative ? '加拿大仓该商品库存尚未完成有效 API 校对，请同步后重试。' : '美东仓该商品库存尚未完成有效 API 校对，请同步后重试。');
+                    throw new InventoryStockUnavailable($caAuthoritative ? '加拿大仓该商品库存尚未完成有效 API 校对，请同步后重试。' : '美东仓该商品库存尚未完成有效 API 校对，请同步后重试。', 'oms_sku_not_confirmed', (int) $productId);
                 }
                 $effectiveAvailable = min(max(0, (int) $inventory->quantity_on_hand - (int) $inventory->quantity_reserved),
                     max(0, (int) $inventory->provider_available_quantity - (int) $inventory->quantity_reserved));
             }
             if ($providerAuthoritative) {
                 if ($inventory->provider_stock_synced_at === null || $inventory->provider_available_quantity === null) {
-                    throw new DomainException('MorePlus SKU requires an authoritative provider inventory sync before ERP reservation.');
+                    throw new InventoryStockUnavailable('MorePlus SKU requires an authoritative provider inventory sync before ERP reservation.', 'provider_sku_not_synced', (int) $productId);
                 }
                 // ERP reservations are an internal order ledger; they must never
                 // rewrite the provider's reported physical or available quantities.
@@ -153,7 +154,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             }
             // Lot age is a financial reconciliation concern, not a reservation gate.
             if ($effectiveAvailable < $quantity) {
-                throw new DomainException($caAuthoritative ? "加拿大仓商品库存不足（商品 ID：{$productId}）。" : ($nyAuthoritative ? "美东仓商品库存不足（商品 ID：{$productId}），请重新选择仓库。" : "Insufficient available inventory for product {$productId}."));
+                throw new InventoryStockUnavailable($caAuthoritative ? "加拿大仓商品库存不足（商品 ID：{$productId}）。" : ($nyAuthoritative ? "美东仓商品库存不足（商品 ID：{$productId}），请重新选择仓库。" : "Insufficient available inventory for product {$productId}."), 'inventory_insufficient', (int) $productId);
             }
         }
 

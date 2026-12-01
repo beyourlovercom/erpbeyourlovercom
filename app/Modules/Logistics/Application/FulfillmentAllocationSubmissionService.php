@@ -220,6 +220,19 @@ final class FulfillmentAllocationSubmissionService
             ];
         })->values()->all();
 
+        $skuMappingWarnings = [];
+        if (config('warehouse_final_sku.require_verified_mapping')) {
+            foreach ($resolvedAssignments as $row) {
+                $code = $row['source_code'] === 'OUTSOURCE' ? 'FACTORY' : $row['source_code'];
+                $warehouseId = (int) Warehouse::query()->whereRaw('UPPER(code) = ?', [$code])->value('id');
+                $productId = (int) $row['resolution']['resolved_product_id'];
+                if (app(WarehouseFinalSkuResolver::class)->expected($productId, $warehouseId) === null) {
+                    $skuMappingWarnings[] = ['warehouse_code' => $code, 'product_id' => $productId,
+                        'sku' => $row['resolution']['resolved_fulfillment_sku'], 'reason' => 'warehouse_sku_mapping_unverified'];
+                }
+            }
+        }
+
         $sources = $resolvedAssignments->pluck('source_code')->unique()->values();
         abort_if($sources->count() > self::MAX_SEGMENTS, 422, '单订单最多允许 26 个履约来源');
         $carrierConflict = $resolvedAssignments->groupBy('source_code')->contains(
@@ -283,6 +296,7 @@ final class FulfillmentAllocationSubmissionService
             'cost' => ['status' => 'not_evaluated', 'amount' => null, 'currency' => null, 'source' => null],
             'label' => count($segments) > 1 ? '人工拆分发货' : ($segments[0]['source_type'] === 'factory' ? '人工整单中国工厂发货' : '人工整单海外仓发货'),
             'human_review_required' => true,
+            'sku_mapping_warnings' => $skuMappingWarnings,
             'stock_exception_acknowledgement' => $stockWarnings === [] ? null : [
                 'acknowledged' => true,
                 'actor_id' => $actor->getAuthIdentifier(),
@@ -384,6 +398,7 @@ final class FulfillmentAllocationSubmissionService
             $order->fresh(['address', 'items.product', 'shipment.warehouse', 'fulfillmentChildren.shipment.warehouse']),
             $plan,
             $actor,
+            ($attributes['decision_source'] ?? null) === 'manual',
         );
         $plan['derived_orders'] = $resultOrders;
         // Create procurement tasks against the actual outbound order, not the
