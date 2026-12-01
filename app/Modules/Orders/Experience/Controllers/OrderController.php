@@ -176,6 +176,8 @@ final class OrderController
             'savedViews' => $this->views->forUser('orders', (int) $request->user()->getAuthIdentifier(), false),
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
+            'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
+            'canManageShipmentNotifications' => $scope === 'collaboration' && OrderService::canManageShipmentNotifications($request->user()),
             'canExport' => $canExport,
             'canResolveException' => app(LogisticsExecutionAccess::class)->allows($request->user()),
             'canEditWorkflowStatus' => OrderLogisticsAuthority::allows($request->user()),
@@ -444,8 +446,14 @@ final class OrderController
         $canEditContact = in_array($authority->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true) && ! $isDerived && ! $order->trashed() && $order->archived_at === null && ! $order->isOperationallyArchived()
             && OrderContactPolicy::canEdit($request->user());
 
+        $isVisibleCollaboration = $this->orders->isVisibleCollaborationOrder($request->user(), (int) $order->id);
+
         return Inertia::render('Orders/Show', [
             'canEditContact' => $canEditContact,
+            'isCollaborationOrder' => $isVisibleCollaboration,
+            'canManageShipmentNotifications' => OrderService::canManageShipmentNotifications($request->user())
+                && $isVisibleCollaboration
+                && $order->order_status->value !== 'cancelled',
             'contactOptions' => $canEditContact ? OrderContactPolicy::manualOptions() : [],
             'order' => $this->orderData($order),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
@@ -878,6 +886,24 @@ final class OrderController
             'target_url' => app(OrderWarehouseRouting::class)->destination($updated, $request->user())]);
     }
 
+    public function setShipmentNotifications(Request $request): JsonResponse
+    {
+        abort_unless(OrderService::canManageShipmentNotifications($request->user()), 403, '没有合作订单发货通知操作权限。');
+        $data = $request->validate([
+            'order_ids' => ['required', 'array', 'list', 'min:1', 'max:200'],
+            'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'notified' => ['required', 'boolean'],
+        ]);
+        $changed = $this->orders->setShipmentNotifications(
+            $request->user(), array_map('intval', $data['order_ids']), (bool) $data['notified']
+        );
+
+        return response()->json([
+            'changed' => $changed,
+            'message' => $data['notified'] ? "已标记 {$changed} 笔订单为已通知。" : "已撤销 {$changed} 笔订单的通知标记。",
+        ]);
+    }
+
     public function export(Request $request): StreamedResponse
     {
         $kind = $this->kindOrNull($request);
@@ -1029,6 +1055,9 @@ final class OrderController
             'source_type' => $order->source_type->value,
             'source_label' => $this->sourceLabel($order->source_type),
             'collaboration_partner' => $order->collaborationPartner?->only(['id', 'code', 'name']),
+            'shipment_notification_status' => $order->shipment_notified_at !== null ? '已通知'
+                : (filled($order->shipment?->tracking_number) ? '未通知' : '待发货通知'),
+            'shipment_notified_at' => $order->shipment_notified_at?->toIso8601String(),
             'order_kind' => $order->order_kind?->value,
             'order_kind_label' => $order->order_kind ? $this->kindLabel($order->order_kind) : null,
             'fulfillment_parent' => $order->fulfillmentParent ? [

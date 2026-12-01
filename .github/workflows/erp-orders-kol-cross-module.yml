@@ -62,7 +62,7 @@ jobs:
       - name: Order mutation frontend types (same PR head)
         run: npm run typecheck
       - name: Order editor buttons and interaction regression (same PR head)
-        run: npx vitest run resources/js/Pages/Orders/Show.test.ts
+        run: npx vitest run resources/js/Pages/Orders/Show.test.ts resources/js/Pages/Orders/Index.test.ts
       - name: OMS P3 preview and confirm interaction (same PR head)
         run: npx vitest run resources/js/Components/Orders/OrderOmsTransfer.test.ts
       - name: Overseas review UI, column filters and bulk action contract (same PR head)

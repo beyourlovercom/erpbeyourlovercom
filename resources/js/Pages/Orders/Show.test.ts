@@ -163,6 +163,20 @@ const openShipmentReview = async (wrapper: ReturnType<typeof mountShipmentReview
 }
 
 describe('Orders/Show V2', () => {
+  it('records collaboration shipment notification independently from fulfillment', async () => {
+    const patch=vi.spyOn(axios,'patch').mockResolvedValue({data:{message:'已标记 1 笔订单为已通知。'}})
+    const order={...baseOrder, shipment_notification_status:'未通知',shipment:{...baseOrder.shipment,tracking_number:'TRACK-1'}}
+    const wrapper=mount(Show,{props:{order,audit,isCollaborationOrder:true,canManageShipmentNotifications:true}})
+    const button=wrapper.findAll('button').find(b=>b.text()==='标记已通知')
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+    await flushPromises()
+    expect(patch).toHaveBeenCalledWith('/orders/collaboration/shipment-notifications',{order_ids:[1],notified:true},expect.any(Object))
+    expect(router.reload).toHaveBeenCalledWith(expect.objectContaining({only:['order','audit']}))
+    wrapper.unmount()
+    patch.mockRestore()
+  })
+
   it('shows an explicit address sync action on parent only and posts to the parent endpoint', async () => {
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const wrapper = mount(Show, { props: { order: splitOrder, audit, canSyncChildAddresses: true, canEditOrder: true } })

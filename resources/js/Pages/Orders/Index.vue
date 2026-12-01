@@ -24,10 +24,10 @@ import OrderWarehouseRouteGridCell from '../../Components/Orders/OrderWarehouseR
 import OrderOmsTransfer from '../../Components/Orders/OrderOmsTransfer.vue'
 const OrderOmsGrid = defineAsyncComponent(() => import('../../Components/Orders/OrderOmsGrid.vue'))
 
-type Order = { id: number; tracking_sync_status?: string | null; tracking_sync_reason?: string | null; tracking_sync_label?: string | null; tracking_sync_verified_at?: string | null; erp_order_id: string | null; external_order_number: string; internal_order_number: string; source_label: string; collaboration_partner?: { id: number; code: string; name: string } | null; order_kind?: string; order_date: string; order_status_label: string; workflow_status_projection?: { code:string; en:string; zh:string; color:string; source:string; mutable?:boolean }; workflow_revision?: number; can_edit_workflow_status?: boolean; workflow_status_options?: { code:string; en:string; zh:string; color:string; mutable:boolean }[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; latest_order_note?: string | null; customer_email?: string | null; address?: { recipient_name: string; country: string; city?: string; postal_code?: string }; items?: { sku?: string | null; product_summary?: string | null; quantity?: number }[]; shipment?: { warehouse_name?: string | null; carrier?: string | null; tracking_number?: string | null } | null; owner?: { name: string }; owner_label?: string | null; contact_user_name?: string | null }
+type Order = { id: number; shipment_notification_status?: string; tracking_sync_status?: string | null; tracking_sync_reason?: string | null; tracking_sync_label?: string | null; tracking_sync_verified_at?: string | null; erp_order_id: string | null; external_order_number: string; internal_order_number: string; source_label: string; collaboration_partner?: { id: number; code: string; name: string } | null; order_kind?: string; order_date: string; order_status_label: string; workflow_status_projection?: { code:string; en:string; zh:string; color:string; source:string; mutable?:boolean }; workflow_revision?: number; can_edit_workflow_status?: boolean; workflow_status_options?: { code:string; en:string; zh:string; color:string; mutable:boolean }[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; latest_order_note?: string | null; customer_email?: string | null; address?: { recipient_name: string; country: string; city?: string; postal_code?: string }; items?: { sku?: string | null; product_summary?: string | null; quantity?: number }[]; shipment?: { warehouse_name?: string | null; carrier?: string | null; tracking_number?: string | null } | null; owner?: { name: string }; owner_label?: string | null; contact_user_name?: string | null }
 type Paginated<T> = { data: T[]; current_page: number; last_page: number; per_page: number; total: number }
 type SavedView = { id: number; name: string; filters_json: Record<string, string>; is_pinned: boolean; created_by: number }
-type ColumnKey = 'contact' | 'order_number' | 'warehouse_route' | 'note' | 'partner' | 'source' | 'date' | 'recipient' | 'country' | 'status' | 'owner'
+type ColumnKey = 'contact' | 'order_number' | 'warehouse_route' | 'note' | 'partner' | 'source' | 'date' | 'recipient' | 'country' | 'status' | 'owner' | 'shipment_notification'
 
 const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; orderRegistryPilotEnabled?:boolean;
   orderKind: string
@@ -37,6 +37,8 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   filters: Record<string, string>
   sourceTypes: { value: string; label: string }[]
   collaborationPartners?: { id: number; code: string; name: string }[]
+  collaborationUnnotifiedCount?: number | null
+  canManageShipmentNotifications?: boolean
   savedViews: SavedView[]
   canExport: boolean
   omsGridAvailable?: boolean
@@ -85,18 +87,19 @@ const newViewName = ref('')
 
 const basePath = computed(() => props.orderScope === 'collaboration' ? '/orders/collaboration' : (props.orderScope === 'external_warehouse' ? '/orders/procurement' : (props.orderKind === 'all' ? '/orders' : (props.orderKind === 'kol_fulfillment' ? '/kol/orders' : '/customers/orders'))))
 const heading = computed(() => props.orderScope === 'collaboration' ? '合作订单' : (props.orderScope === 'external_warehouse' ? '外采订单' : (props.orderKind === 'all' ? '全部订单' : (props.orderKind === 'kol_fulfillment' ? '网红履约订单' : '客户订单'))))
-const systemViews = [
+const systemViews = computed(() => [
   { key: 'all', label: '全部订单' },
   { key: 'pending', label: '待发订单' },
   { key: 'exception', label: '异常订单' },
   { key: 'in_transit', label: '运输中' },
   { key: 'shipped', label: '已发货' },
+  ...(props.orderScope === 'collaboration' ? [{key:'unnotified', label:'未通知 '+(props.collaborationUnnotifiedCount ?? 0)}] : []),
   { key: 'return', label: '退货单' },
   { key: 'loss', label: '亏本单' },
   { key: 'overweight', label: '超重单' },
   { key: 'stockout', label: '缺货单' },
   { key: 'cancelled', label: '已取消' },
-]
+])
 
 const modernCustomerGrid = computed(() => !!props.customerGlobalGridEnabled && (props.orderKind === 'customer' || props.orderScope === 'collaboration' || ((props.orderKind === 'kol_fulfillment'||props.orderScope==='external_warehouse') && !!props.orderFields)))
 const modernGridEnabled = computed(() => !!props.omsGridEnabled || modernCustomerGrid.value)
@@ -179,8 +182,32 @@ const saveCurrentView = () => {
 const deleteSavedView = (saved: SavedView) => router.delete(`/orders/views/${saved.id}`, { preserveScroll: true })
 // Match the domestic pending grid: selection is scoped to the current page.
 const selectedCollaborationIds = ref<number[]>([])
-const collaborationSelectionEnabled = computed(() => props.orderScope === 'collaboration' && props.canExport)
+const collaborationSelectionEnabled = computed(() => props.orderScope === 'collaboration' && (props.canExport || props.canManageShipmentNotifications))
 const clearCollaborationSelection = () => { selectedCollaborationIds.value = [] }
+const notificationBusy = ref(false)
+const selectedNotificationRows = computed(() => props.orders.data.filter(row => selectedCollaborationIds.value.includes(row.id)))
+const canMarkSelected = computed(() => selectedNotificationRows.value.length > 0 && selectedNotificationRows.value.every(row => ['未通知','已通知'].includes(row.shipment_notification_status ?? '')))
+const canRevokeSelected = computed(() => selectedNotificationRows.value.some(row => row.shipment_notification_status === '已通知'))
+async function setShipmentNotifications(notified:boolean) {
+  if (!props.canManageShipmentNotifications || notificationBusy.value || !selectedCollaborationIds.value.length) return
+  notificationBusy.value = true
+  try {
+    const response = await axios.patch('/orders/collaboration/shipment-notifications', { order_ids: [...selectedCollaborationIds.value], notified }, {headers:currentCsrfHeaders()})
+    publishGlobalFeedback({state:'SUCCESS',title:'发货通知',message:response.data.message})
+    clearCollaborationSelection()
+    router.reload({only:['orders','collaborationUnnotifiedCount','orderFields'],onFinish:()=>{notificationBusy.value=false}})
+  } catch(error) {
+    notificationBusy.value=false
+    const data=axios.isAxiosError(error)?error.response?.data:null
+    publishGlobalFeedback({state:'BLOCKED',title:'发货通知未更新',message:String(data?.errors?.order_ids?.[0]??data?.message??'请核对订单及操作权限后重试。')})
+  }
+}
+function toggleLegacySelection(id:number,checked:boolean) {
+  selectedCollaborationIds.value=checked?[...new Set([...selectedCollaborationIds.value,id])]:selectedCollaborationIds.value.filter(value=>value!==id)
+}
+const allLegacySelected=computed(()=>props.orders.data.length>0&&props.orders.data.every(row=>selectedCollaborationIds.value.includes(row.id)))
+function toggleLegacyAll(checked:boolean){selectedCollaborationIds.value=checked?props.orders.data.map(row=>row.id):[]}
+
 const onCollaborationSelection = (rows: GridListRow[]) => {
   if (!collaborationSelectionEnabled.value) return
   const visible = new Set(props.orders.data.map(row => row.id))
@@ -233,6 +260,7 @@ const customerRows = computed<GridListRow[]>(() => props.orders.data.map(order =
   can_edit_warehouse_route:Boolean(props.canEditWarehouseRoute),
   carrier: order.shipment?.carrier ? (props.carrierLabels?.[order.shipment.carrier] ?? order.shipment.carrier) : '—',
   tracking: order.shipment?.tracking_number ?? '—',
+  shipment_notification: order.shipment_notification_status ?? '—',
   status: order.workflow_status_projection?.zh ?? order.order_status_label,
   workflow_status_projection: order.workflow_status_projection,
   workflow_revision: order.workflow_revision,
@@ -264,6 +292,8 @@ const customerColumns: ColDef<GridListRow>[] = [
     cellRendererParams:{canEditWarehouseRoute:props.canEditWarehouseRoute,warehouseRouteOptions:props.warehouseRouteOptions??[]} }),
   gridColumn({ colId:'carrier', field:'carrier', headerName:'物流商', width:140 }),
   gridColumn({ colId:'tracking', field:'tracking', headerName:'追踪单号', width:175 }),
+  ...(props.orderScope === 'collaboration' ? [gridColumn({colId:'shipment_notification',field:'shipment_notification',headerName:'通知状态',width:125,
+    cellStyle:params=>params.value==='未通知'?{color:'#b91c1c',fontWeight:'600'}:params.value==='已通知'?{color:'#237c78',fontWeight:'400'}:null})] : []),
   gridColumn({ colId:'status', field:'status', headerName:'工作状态', width:184,
     cellRenderer:OrderWorkflowGridCell }),
   gridColumn({ colId:'owner', field:'owner', headerName:'负责人', width:140 }),
@@ -289,7 +319,7 @@ const definitions: GridColumnDefinition<ColumnKey>[] = [
   { key: 'contact', label: '订单联络人' },
   { key:'warehouse_route', label:'所属分仓' },
   { key: 'note', label: '备注' },
-  ...(props.orderScope === 'collaboration' ? [{ key: 'partner' as const, label: '合作商' }] : []),
+  ...(props.orderScope === 'collaboration' ? [{ key: 'partner' as const, label: '合作商' }, {key:'shipment_notification' as const,label:'通知状态'}] : []),
   { key: 'source', label: '来源' }, { key: 'date', label: '订单日期' }, { key: 'recipient', label: '收件人' },
   { key: 'country', label: '国家' }, { key: 'status', label: '订单状态' }, { key: 'owner', label: '负责人' },
 ]
@@ -309,7 +339,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>
-          <a v-if="collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-button mvp-button-primary" :href="selectedCollaborationExportUrl" data-testid="download-collaboration-selected">下载已选 {{ selectedCollaborationIds.length }} 单</a>
+          <a v-if="canExport && collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-button mvp-button-primary" :href="selectedCollaborationExportUrl" data-testid="download-collaboration-selected">下载已选 {{ selectedCollaborationIds.length }} 单</a>
           <Link v-if="orderKind === 'kol_fulfillment' && canPreviewKolLinks" class="mvp-button" href="/kol/orders/link-preview" data-testid="kol-order-link-preview">历史关联预览</Link>
           <template v-if="orderKind === 'all' && orderScope !== 'external_warehouse'">
             <Link class="mvp-button" href="/customers/orders/create">新建客户订单</Link>
@@ -343,7 +373,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
         <button class="mvp-button" type="submit">筛选</button>
       </form>
 
-      <div v-if="!modernGridEnabled" class="mvp-table-wrap"><table class="mvp-table"><thead><tr><th v-for="column in visibleColumns" :key="column.key">{{ column.label }}</th><th>官网同步</th><th>操作</th><ColumnSettingsHeader :columns="columns" :required-keys="['order_number','warehouse_route']" :sync-state="syncState" @toggle="toggle" @start-drag="startDrag" @drop="drop" @reset="reset" /></tr></thead><tbody><tr v-for="order in orders.data" :key="order.id"><td v-for="column in visibleColumns" :key="column.key"><template v-if="column.key === 'order_number'"><Link :href="orderPath(order)">{{ order.erp_order_id ?? '—' }}</Link><small v-if="order.source_label === 'WooCommerce' && order.external_order_number" class="order-source-reference">来源订单：{{ order.external_order_number }}</small></template><template v-else-if="column.key === 'contact'">{{ order.contact_user_name ?? '未分配' }}</template><template v-else-if="column.key === 'note'"><span class="orders-latest-note" :title="order.latest_order_note || ''">{{ order.latest_order_note || '—' }}</span></template><template v-else-if="column.key === 'source'">{{ order.source_label }}</template><template v-else-if="column.key === 'partner'">{{ order.collaboration_partner?.name ?? '待确认' }}</template><template v-else-if="column.key === 'date'">{{ order.order_date }}</template><template v-else-if="column.key === 'recipient'">{{ order.address?.recipient_name ?? '—' }}</template><template v-else-if="column.key === 'country'">{{ orderCountryLabel(order.address?.country) }}</template><template v-else-if="column.key === 'warehouse_route'"><OrderWarehouseRouteSelect v-if="order.routing_warehouse" :order-id="order.id" :projection="order.routing_warehouse" :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /><span v-else>—</span></template><template v-else-if="column.key === 'status'"><OrderWorkflowStatusPill v-if="order.workflow_status_projection" :order-id="order.id" :projection="order.workflow_status_projection" :revision="order.workflow_revision" :can-edit="Boolean(order.can_edit_workflow_status)" :options="order.workflow_status_options ?? workflowStatusOptions" /><span v-else>—</span></template><template v-else>{{ order.owner_label ?? '—' }}</template></td><td><span v-if="order.tracking_sync_status !== null && order.tracking_sync_status !== undefined" class="orders-sync-pill" :class="order.tracking_sync_status ?? 'pending'" :title="[order.tracking_sync_reason, order.tracking_sync_verified_at ? '最近官网验证：' + new Date(order.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12: false }) : '尚无官网验证记录'].filter(Boolean).join('；')">{{ order.tracking_sync_label ?? '待同步' }}</span><span v-else>—</span></td><td><button v-if="canResolveRow(order)" type="button" class="mvp-button" :disabled="exceptionBusy!==null" @click="resolveException(order)">解除异常</button> <Link :href="orderPath(order)">查看</Link></td></tr><tr v-if="orders.data.length === 0"><td :colspan="visibleColumns.length + 3" class="mvp-empty">暂无符合条件的订单</td></tr></tbody></table></div>
+      <div v-if="!modernGridEnabled" class="mvp-table-wrap"><table class="mvp-table"><thead><tr><th v-if="collaborationSelectionEnabled"><input type="checkbox" aria-label="选择当前页" :checked="allLegacySelected" @change="toggleLegacyAll(($event.target as HTMLInputElement).checked)"></th><th v-for="column in visibleColumns" :key="column.key">{{ column.label }}</th><th>官网同步</th><th>操作</th><ColumnSettingsHeader :columns="columns" :required-keys="['order_number','warehouse_route']" :sync-state="syncState" @toggle="toggle" @start-drag="startDrag" @drop="drop" @reset="reset" /></tr></thead><tbody><tr v-for="order in orders.data" :key="order.id"><td v-if="collaborationSelectionEnabled"><input type="checkbox" :aria-label="'选择订单 '+order.id" :checked="selectedCollaborationIds.includes(order.id)" @change="toggleLegacySelection(order.id,($event.target as HTMLInputElement).checked)"></td><td v-for="column in visibleColumns" :key="column.key"><template v-if="column.key === 'order_number'"><Link :href="orderPath(order)">{{ order.erp_order_id ?? '—' }}</Link><small v-if="order.source_label === 'WooCommerce' && order.external_order_number" class="order-source-reference">来源订单：{{ order.external_order_number }}</small></template><template v-else-if="column.key === 'contact'">{{ order.contact_user_name ?? '未分配' }}</template><template v-else-if="column.key === 'note'"><span class="orders-latest-note" :title="order.latest_order_note || ''">{{ order.latest_order_note || '—' }}</span></template><template v-else-if="column.key === 'source'">{{ order.source_label }}</template><template v-else-if="column.key === 'partner'">{{ order.collaboration_partner?.name ?? '待确认' }}</template><template v-else-if="column.key === 'shipment_notification'">{{ order.shipment_notification_status ?? '—' }}</template><template v-else-if="column.key === 'date'">{{ order.order_date }}</template><template v-else-if="column.key === 'recipient'">{{ order.address?.recipient_name ?? '—' }}</template><template v-else-if="column.key === 'country'">{{ orderCountryLabel(order.address?.country) }}</template><template v-else-if="column.key === 'warehouse_route'"><OrderWarehouseRouteSelect v-if="order.routing_warehouse" :order-id="order.id" :projection="order.routing_warehouse" :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /><span v-else>—</span></template><template v-else-if="column.key === 'status'"><OrderWorkflowStatusPill v-if="order.workflow_status_projection" :order-id="order.id" :projection="order.workflow_status_projection" :revision="order.workflow_revision" :can-edit="Boolean(order.can_edit_workflow_status)" :options="order.workflow_status_options ?? workflowStatusOptions" /><span v-else>—</span></template><template v-else>{{ order.owner_label ?? '—' }}</template></td><td><span v-if="order.tracking_sync_status !== null && order.tracking_sync_status !== undefined" class="orders-sync-pill" :class="order.tracking_sync_status ?? 'pending'" :title="[order.tracking_sync_reason, order.tracking_sync_verified_at ? '最近官网验证：' + new Date(order.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12: false }) : '尚无官网验证记录'].filter(Boolean).join('；')">{{ order.tracking_sync_label ?? '待同步' }}</span><span v-else>—</span></td><td><button v-if="canResolveRow(order)" type="button" class="mvp-button" :disabled="exceptionBusy!==null" @click="resolveException(order)">解除异常</button> <Link :href="orderPath(order)">查看</Link></td></tr><tr v-if="orders.data.length === 0"><td :colspan="visibleColumns.length + 3 + (collaborationSelectionEnabled?1:0)" class="mvp-empty">暂无符合条件的订单</td></tr></tbody></table><div v-if="collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-actions"><strong>已选 {{ selectedCollaborationIds.length }} 条</strong><button v-if="canManageShipmentNotifications" type="button" class="mvp-button mvp-button-primary" :disabled="notificationBusy || !canMarkSelected" @click="setShipmentNotifications(true)">批量已通知</button><button v-if="canManageShipmentNotifications" type="button" class="mvp-button" :disabled="notificationBusy || !canRevokeSelected" @click="setShipmentNotifications(false)">撤销已通知</button><button type="button" class="mvp-button" @click="clearCollaborationSelection">清空选择</button></div></div>
       <Suspense v-if="modernCustomerGrid">
         <GlobalGrid :order-fields="orderFields" :column-settings-version="orderFields?2:1"
         :namespace="orderScope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : (orderKind==='kol_fulfillment'?'grid.orders.kol.global.v1':(orderScope==='external_warehouse'?'grid.orders.procurement.global.v1':'grid.orders.customer.global.v1'))"
@@ -366,7 +396,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
         :selected-order-ids="selectedCollaborationIds"
         @selection-change="onCollaborationSelection"
         >
-          <template #footer-left><div v-if="collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-actions"><strong>已选 {{ selectedCollaborationIds.length }} 条</strong><button type="button" class="mvp-button" @click="clearCollaborationSelection">清空选择</button></div></template>
+          <template #footer-left><div v-if="collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-actions"><strong>已选 {{ selectedCollaborationIds.length }} 条</strong><button v-if="canManageShipmentNotifications" type="button" class="mvp-button mvp-button-primary" data-testid="batch-shipment-notified" :disabled="notificationBusy || !canMarkSelected" @click="setShipmentNotifications(true)">批量已通知</button><button v-if="canManageShipmentNotifications" type="button" class="mvp-button" data-testid="batch-shipment-notification-revoke" :disabled="notificationBusy || !canRevokeSelected" @click="setShipmentNotifications(false)">撤销已通知</button><button type="button" class="mvp-button" @click="clearCollaborationSelection">清空选择</button></div></template>
         </GlobalGrid>
         <template #fallback>
           <div class="orders-grid-loading" role="status">正在加载订单表格… 网络较慢时可 <Link :href="gridToggleUrl(false)">返回原表</Link></div>
