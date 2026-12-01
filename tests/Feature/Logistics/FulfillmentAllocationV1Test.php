@@ -1126,7 +1126,8 @@ final class FulfillmentAllocationV1Test extends TestCase
 
         $this->actingAs($admin)->getJson($alt)->assertOk()->assertJsonPath('selected_estimated_usd',null)->assertJsonPath('estimate_only',true);
         $this->get('/logistics/allocation-cost-review')->assertOk()->assertInertia(fn (Assert $page) => $page
-            ->component('Logistics/AllocationCostReview')->where('reviews.total',1)->where('reviews.data.0.order_id',$order->id));
+            ->component('Logistics/AllocationCostReview')->where('reviews.total',1)->where('reviews.data.0.order_id',$order->id)
+            ->has('navigationCounts.pending')->has('navigationCounts.frozen')->has('navigationCounts.rejected')->has('navigationCounts.processed')->has('navigationCounts.all'));
 
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>false,'threshold_usd'=>20,'expected_revision'=>1])->assertStatus(409);
         $this->postJson($url,[...$payload,'fingerprint'=>str_repeat('0',64)])->assertStatus(409);

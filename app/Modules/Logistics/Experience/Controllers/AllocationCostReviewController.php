@@ -29,6 +29,7 @@ final class AllocationCostReviewController
         return Inertia::render('Logistics/AllocationCostReview', [
             'configuration' => $settings->current(),
             'search'=>$search,'pendingTotal'=>$pendingTotal,
+            'navigationCounts' => fn () => app(LogisticsController::class)->allocationNavigationCounts(),
             'returnedChildren' => FulfillmentAllocation::query()->where('status',AllocationCostReviewSettings::CHILD_RETURNED)->count(),
             'integrationReady' => (bool) config('allocation_cost_review.integration_ready', false),
             'reviews' => $pending->through(fn (FulfillmentAllocation $row): array => [

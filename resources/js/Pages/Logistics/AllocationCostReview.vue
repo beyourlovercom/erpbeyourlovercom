@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Head, Link, router } from '@inertiajs/vue3'
+import { Head, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
+import AllocationViewTabs, {allocationTabQuery,type AllocationTab,type AllocationTabCounts} from '../../Components/Logistics/AllocationViewTabs.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import FulfillmentAllocation from './FulfillmentAllocation.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
@@ -18,7 +19,7 @@ type Cost = {total_cny:number|null;known_subtotal_cny:number|null;groups?:Group[
 type Review = {fingerprint:string;reasons:string[];estimated_total_usd:number|null;threshold_usd:number}
 type Row = {id:number;order_id:number;order_number:string|null;parent_order_id?:number|null;decision_source?:string;submitter:string|null;submitted_at:string|null;review:Review|null;cost:Cost|null}
 type Comparison={selected_estimated_usd:number|null;alternatives:Array<{plan_key:string;label:string;warehouses:string[];estimated_usd:number;estimated_savings_usd:number|null}>;unverified_count:number;unexamined_count:number;message:string}
-const props=defineProps<{configuration:Settings;integrationReady:boolean;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
+const props=defineProps<{configuration:Settings;integrationReady:boolean;search?:string;pendingTotal?:number;navigationCounts?:AllocationTabCounts;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
 const configuration=ref({...props.configuration})
 watch(()=>props.configuration, value=>{configuration.value={...value}})
 const saving=ref(false)
@@ -58,6 +59,10 @@ const columns:ColDef<GridListRow>[]=[
   gridColumn({field:'submitted_at',headerName:'提交时间（北京时间）',width:195}),
   gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>[{label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
 ]
+function selectAllocationTab(tab:AllocationTab){
+  if(tab==='review')return
+  router.get('/logistics/wait-stock',allocationTabQuery(tab))
+}
 function navigate(page=1,perPage=props.reviews.per_page,search=props.search??''){
   router.get('/logistics/allocation-cost-review',{page,per_page:perPage,search},{preserveState:true,preserveScroll:true,replace:true})
 }
@@ -109,7 +114,7 @@ async function decide(decision:'approve'|'reject'){
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
     opened.value=null;compareSequence++;contextSequence++
-    router.reload({only:['reviews','pendingTotal','returnedChildren']})
+    router.reload({only:['reviews','pendingTotal','returnedChildren','navigationCounts']})
   }catch(e){feedback.value=e instanceof Error?e.message:'审核失败'}
   finally{deciding.value=false}
 }
@@ -127,7 +132,7 @@ async function save(){
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'设置保存失败')
     configuration.value=result
     publishGlobalFeedback({state:'SUCCESS',title:'已保存审核配置',message:result.enabled?'分仓费用审核已开启':'分仓费用审核已关闭'})
-    router.reload({only:['configuration','reviews','pendingTotal','returnedChildren']})
+    router.reload({only:['configuration','reviews','pendingTotal','returnedChildren','navigationCounts']})
   }catch(e){feedback.value=e instanceof Error?e.message:'设置保存失败'}
   finally{saving.value=false}
 }
@@ -136,14 +141,17 @@ async function save(){
 <template>
   <Head title="分仓费用审核 · BYL ERP"/>
   <AuthenticatedLayout title="分仓费用审核" :breadcrumbs="['BYL ERP','物流','分仓费用审核']">
-    <section class="space-y-2 p-3" data-testid="allocation-cost-review">
-      <header class="flex flex-wrap items-center gap-3">
-        <Link href="/logistics/wait-stock" class="erp-btn erp-btn-secondary">待分仓</Link>
-        <h1 class="font-semibold">分仓费用审核 ({{ pendingTotal??reviews.total }})</h1>
-        <label class="flex items-center gap-1 text-sm"><input v-model="configuration.enabled" data-testid="cost-review-enabled" type="checkbox" :disabled="saving||(!integrationReady&&!configuration.enabled)">启用审核</label>
-        <label class="flex items-center gap-1 text-sm">阈值 USD <input v-model.number="configuration.threshold_usd" data-testid="cost-review-threshold" type="number" min="0" max="999999" step="0.01" class="w-24 rounded border p-1"></label>
-        <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving" @click="save">保存</button>
+    <section class="allocation-review-page" data-testid="allocation-cost-review">
+      <header class="allocation-review-heading">
+        <div class="allocation-review-title"><h1>待分仓</h1><span class="allocation-review-version">V1.2.1</span></div>
+        <div class="allocation-review-settings">
+          <label class="flex items-center gap-1 text-sm"><input v-model="configuration.enabled" data-testid="cost-review-enabled" type="checkbox" :disabled="saving||(!integrationReady&&!configuration.enabled)">启用审核</label>
+          <label class="flex items-center gap-1 text-sm">阈值 USD <input v-model.number="configuration.threshold_usd" data-testid="cost-review-threshold" type="number" min="0" max="999999" step="0.01" class="w-24 rounded border p-1"></label>
+          <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving" @click="save">保存</button>
+        </div>
       </header>
+      <AllocationViewTabs :active="props.configuration.enabled?'review':null"
+        :counts="{...navigationCounts,review:pendingTotal??reviews.total}" :show-review="props.configuration.enabled" @select="selectAllocationTab"/>
       <p v-if="feedback&&!opened" role="alert" class="text-sm text-red-700">{{ feedback }}</p>
       <GlobalGrid namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
         :required-column-ids="['order_number','estimated_usd','actions']" :page="reviews" :search="search??''"
@@ -152,7 +160,7 @@ async function save(){
         @page-size-change="$event!=='all'&&navigate(1,$event)"/>
       <p v-if="returnedChildren" class="text-xs text-amber-700">驳回后仍暂停发货的子单：{{ returnedChildren }}，请运营在原订单履约发货重新提交。</p>
       <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
-      <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际账单。</p>
+      <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际账单。仓库建议、库存待核实、人工处理、礼品待确认的数量按待分仓当前页计算。</p>
     </section>
     <Teleport v-if="opened&&!context" to="body">
       <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" @click.self="closeReview">
@@ -200,3 +208,10 @@ async function save(){
     </FulfillmentAllocation>
   </AuthenticatedLayout>
 </template>
+
+<style scoped>
+.allocation-review-page{display:grid;gap:8px;padding:12px 16px 20px;color:#172033;min-width:0}
+.allocation-review-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.allocation-review-title{display:flex;align-items:center;gap:9px}.allocation-review-title h1{margin:0;font-size:22px;color:#111827}.allocation-review-version{padding:3px 7px;border-radius:5px;background:#dbeafe;color:#1d4ed8;font-weight:800;font-size:11px}
+.allocation-review-settings{display:flex;align-items:center;gap:10px;margin-left:auto;flex-wrap:wrap}
+</style>

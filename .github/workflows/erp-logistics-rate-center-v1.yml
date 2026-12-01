@@ -9,6 +9,9 @@ on:
       - 'tests/Unit/Logistics/AllocationCostReviewPolicyTest.php'
       - 'app/Modules/Logistics/Application/AllocationCostReview*.php'
       - 'resources/js/Pages/Logistics/AllocationCostReview*'
+      - 'resources/js/Components/Logistics/AllocationViewTabs.vue'
+      - 'resources/js/Pages/Logistics/FulfillmentAllocation.test.ts'
+      - 'resources/js/Pages/Logistics/FulfillmentAllocation.rejection.test.ts'
       - 'tests/Feature/Logistics/AutomaticAllocationV1Test.php'
       - 'tests/Feature/Logistics/PendingFulfillmentReallocationTest.php'
       - 'app/Modules/Logistics/Application/AllocationRatePreviewService.php'
@@ -101,6 +104,6 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx vitest run resources/js/Pages/Logistics/AllocationCostReview.test.ts resources/js/Components/Logistics/AllocationRatePreview.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.test.ts resources/js/Pages/Orders/Show.test.ts
+      - run: npx vitest run resources/js/Pages/Logistics/AllocationCostReview.test.ts resources/js/Components/Logistics/AllocationRatePreview.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.rejection.test.ts resources/js/Pages/Orders/Show.test.ts
       - run: npm run typecheck
       - run: npm run build

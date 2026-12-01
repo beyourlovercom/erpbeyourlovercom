@@ -21,7 +21,7 @@ vi.mock('./FulfillmentAllocation.vue', () => ({ default: { template: '<section d
 const fingerprint = 'a'.repeat(64)
 const props = {
   configuration: { enabled: true, threshold_usd: 20, revision: 1 },
-  integrationReady: true, pendingTotal: 1,
+  integrationReady: true, pendingTotal: 1, navigationCounts:{pending:7,frozen:2,rejected:1,processed:30,all:39},
   reviews: { data: [{ id: 3, order_id: 9, order_number: 'UAT-9', submitter: 'UAT', submitted_at: '2026-12-01 12:00:00',
     review: { fingerprint, reasons: ['above_threshold'], estimated_total_usd: 28, threshold_usd: 20 },
     cost: { total_cny: 210, known_subtotal_cny: 210, groups: [] },
@@ -81,4 +81,28 @@ describe('Allocation cost review mutation controls', () => {
       method:'PATCH',body:JSON.stringify({enabled:false,threshold_usd:20,expected_revision:1,return_pending:true}),
     }))
   })
+})
+
+
+it('shows the same full navigation with the review tab active and returns to the exact selected view', async () => {
+  const wrapper=mount(AllocationCostReview,{props,global:{stubs:{teleport:true}}})
+  const tabs=wrapper.findAll('.tabs button')
+  expect(tabs.map(t=>t.attributes('data-testid'))).toEqual([
+    'allocation-pending-tab','allocation-review-tab','allocation-frozen-tab','allocation-rejected-tab',
+    'allocation-recommendation-tab','allocation-inventory-tab','allocation-manual-tab','allocation-gift-tab','allocation-processed-tab','allocation-all-tab'
+  ])
+  expect(tabs[0].text()).toBe('待分仓 7')
+  expect(tabs[1].text()).toBe('分仓审核 1')
+  expect(tabs[1].classes()).toContain('active')
+  expect(tabs[1].attributes('aria-current')).toBe('page')
+  expect(tabs[2].text()).toBe('冻结分仓 2')
+  expect(tabs[4].find('span').exists()).toBe(false)
+  await tabs[2].trigger('click')
+  expect(router.get).toHaveBeenLastCalledWith('/logistics/wait-stock',{allocation_view:'frozen'})
+  await tabs[4].trigger('click')
+  expect(router.get).toHaveBeenLastCalledWith('/logistics/wait-stock',{allocation_tab:'recommendation'})
+  await wrapper.setProps({configuration:{...props.configuration,enabled:false}})
+  expect(wrapper.find('[data-testid="allocation-review-tab"]').exists()).toBe(false)
+  expect(wrapper.find('[data-testid="cost-review-enabled"]').exists()).toBe(true)
+  wrapper.unmount()
 })

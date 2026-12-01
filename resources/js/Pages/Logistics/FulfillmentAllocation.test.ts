@@ -1076,3 +1076,23 @@ it('reuses the full allocation dialog for review with immutable submitted choice
   expect([...dialog.querySelectorAll('select')].every(el=>el.disabled)).toBe(true)
   expect(wrapper.find('.allocation-page').exists()).toBe(false)
 })
+
+
+it('uses a standard second tab for administrator cost review, with no review tab when disabled or unauthorized', async () => {
+  const wrapper=mountPage({...props,costReviewAdmin:true,costReviewEnabled:true,costReviewPending:3})
+  const tabs=wrapper.findAll('.tabs button')
+  expect(tabs[0].attributes('data-testid')).toBe('allocation-pending-tab')
+  expect(tabs[1].text()).toBe('分仓审核 3')
+  expect(tabs[1].classes()).not.toContain('secondary')
+  expect(tabs[0].classes()).toContain('active')
+  await tabs[1].trigger('click')
+  expect(router.get).toHaveBeenLastCalledWith('/logistics/allocation-cost-review')
+  await wrapper.setProps({costReviewEnabled:false})
+  expect(wrapper.find('[data-testid="allocation-review-tab"]').exists()).toBe(false)
+  await wrapper.setProps({costReviewEnabled:true,costReviewAdmin:false})
+  expect(wrapper.find('[data-testid="allocation-review-tab"]').exists()).toBe(false)
+})
+it('opens the requested guidance tab when returning from the review queue', async () => {
+  const wrapper=mountPage({...props,initialAllocationTab:'recommendation',allocationView:'pending'})
+  expect(wrapper.get('[data-testid="allocation-recommendation-tab"]').classes()).toContain('active')
+})

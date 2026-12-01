@@ -87,14 +87,9 @@ final class LogisticsController
         private readonly OrderPackagingReferenceProjection $packagingReferences,
     ) {}
 
-    public function waitStock(Request $request): Response
+    /** Shared read-only navigation totals; list predicates remain unchanged. */
+    private function allocationListSummary(): array
     {
-        // This page has graduated from the Owner-only pilot. Legacy stays available via ?global_grid=0.
-        $gridPilot = $request->query('global_grid') !== '0';
-        $search = $gridPilot ? trim(mb_substr((string) $request->query('search', ''), 0, 100)) : '';
-        $rejectionFilter = $request->query('rejected') === '1';
-        $requestedView = $request->query('allocation_view');
-        $allocationView = $rejectionFilter ? 'rejected' : (in_array($requestedView, ['all', 'processed', 'frozen'], true) ? $requestedView : 'pending');
         $base = $this->statusSummary->pendingAllocationQuery();
         $ordinaryTotal = (clone $base)->count();
         $ordinaryProcessedTotal = $this->rejectionReadModel->onlyProcessed(clone $base)->count();
@@ -117,6 +112,34 @@ final class LogisticsController
             $this->statusSummary->pendingAllocationQuery()->where('orders.allocation_frozen', false)
         );
         $rejectionCount = $rejectionSnapshot['count'];
+        return compact('base', 'parentHistory', 'pendingTotal', 'frozenTotal', 'processedTotal', 'allTotal', 'rejectionCount', 'rejectionSnapshot');
+    }
+
+    /** Only aggregate counts for the existing administrator-only review page. */
+    public function allocationNavigationCounts(): array
+    {
+        $summary = $this->allocationListSummary();
+
+        return [
+            'pending' => $summary['pendingTotal'],
+            'frozen' => $summary['frozenTotal'],
+            'rejected' => $summary['rejectionCount'],
+            'processed' => $summary['processedTotal'],
+            'all' => $summary['allTotal'],
+        ];
+    }
+
+    public function waitStock(Request $request): Response
+    {
+        // This page has graduated from the Owner-only pilot. Legacy stays available via ?global_grid=0.
+        $gridPilot = $request->query('global_grid') !== '0';
+        $search = $gridPilot ? trim(mb_substr((string) $request->query('search', ''), 0, 100)) : '';
+        $rejectionFilter = $request->query('rejected') === '1';
+        $requestedView = $request->query('allocation_view');
+        $allocationView = $rejectionFilter ? 'rejected' : (in_array($requestedView, ['all', 'processed', 'frozen'], true) ? $requestedView : 'pending');
+        ['base'=>$base, 'parentHistory'=>$parentHistory, 'pendingTotal'=>$pendingTotal, 'frozenTotal'=>$frozenTotal,
+            'processedTotal'=>$processedTotal, 'allTotal'=>$allTotal, 'rejectionCount'=>$rejectionCount,
+            'rejectionSnapshot'=>$rejectionSnapshot] = $this->allocationListSummary();
         $listBase = clone $base;
         if (in_array($allocationView, ['all', 'processed'], true)) {
             if ($allocationView === 'processed') {
@@ -187,6 +210,7 @@ final class LogisticsController
             'allTotal' => $allTotal,
             'processedTotal' => $processedTotal,
             'allocationView' => $allocationView,
+            'initialAllocationTab' => $allocationView === 'pending' && in_array($request->query('allocation_tab'), ['recommendation', 'inventory', 'manual', 'gift'], true) ? $request->query('allocation_tab') : null,
             'gridContact' => is_string($request->query('filter_contact')) ? mb_substr(trim($request->query('filter_contact')), 0, 80) : '',
             'rejectionCount' => $rejectionCount,
             'rejectionNoticeVersion' => $rejectionSnapshot['notice_version'],

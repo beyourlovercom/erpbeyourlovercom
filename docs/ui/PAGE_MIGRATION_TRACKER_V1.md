@@ -184,3 +184,5 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | 2026-11-16 | PR #764 双击选中文字与复制，Owner 缩限至国内发货 `pending` 新表、各海外仓 `pending` 新表；共享 Grid 默认关闭，仅两处显式启用 | Dev 隔离 Chrome 两处复制/剪贴板回读 PASS、零物流写入；Owner 真实 Dev 页面 UAT 待验收；不得据此合并或发布 Production |
 | 2026-11-17 | 国内发货 `pending` 操作列新增商务「驳回」；沿用理由弹窗与权限，允许尚未实际发货订单撤销 ERP 暂存 Tracking；拆单需全段未发货 | Owner 预览 PASS，独立分支实施与自动测试中；007windows 真实 Dev UAT 待验收；Production 未授权 |
 | 2026-11-19 | ERP 合作订单导入 /orders/collaboration：按合作商动态归属、筛选、列表展示；保留原 15 列模板与历史 TINGON 订单 | Owner 方案 PASS、真实 Local/UAT PASS（2026-11-19）；PR #807 已提交并通过自动回归，待合并；Production 未授权 |
+
+- 2026-12-01：ERP1 待分仓 / 分仓审核同级导航微调。Owner 已确认蓝色下划线同款 Tab 方案，明确要求直接发布、不单独安排本次人工 UAT；共用 AllocationViewTabs、保留原权限/查询谓词/业务状态/数据表/Global Grid，审核设置右侧、普通提示页底。核心数量共用原只读统计；待分仓当前页才有的建议类数量不在审核页伪造。待最终 CI / 正式发布与只读回读，不能把自动测试写成人工 UAT。
