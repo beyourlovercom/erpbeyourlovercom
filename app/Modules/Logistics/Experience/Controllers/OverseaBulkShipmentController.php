@@ -6,14 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\OverseaManualShipmentService;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
-use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
-use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
@@ -23,7 +20,7 @@ use Throwable;
  * manual confirmation contract. Preview never writes orders; apply is one-use,
  * per-order isolated and always calls the existing shipping domain service.
  *
- * MorePlus / US-LA reuses its verified OMS/outbound proof path.
+ * MorePlus staff confirmation is local only; automatic OMS verification is independent.
  */
 final class OverseaBulkShipmentController extends Controller
 {
@@ -59,7 +56,7 @@ final class OverseaBulkShipmentController extends Controller
 
                 return $row;
             }, $results),
-            'warning' => '仅对仓库已真实出库且 Tracking 已保存的订单确认；MorePlus 将核验 OMS 真实出库凭证。',
+            'warning' => '请核实所选订单确已发货且 Tracking 属实；人工确认不依赖 OMS 状态，不重新推送仓库。',
         ]);
     }
 
@@ -112,16 +109,9 @@ final class OverseaBulkShipmentController extends Controller
                 $order = Order::query()->findOrFail($id);
                 // Existing single-order service performs locking, payment and
                 // audit safety checks; never copy their write logic here.
-                if ($fresh['warehouse'] === 'US-LA') {
-                    app(ShipOutProductionOmsReadbackService::class)->inspectAndRecord($id);
-                    $completion = app(ShipOutMorePlusVerifiedTrackingCompletion::class)->tryComplete($order, $request->user());
-                    abort_unless($completion['status'] === 'shipped', 409, 'MorePlus 尚未取得匹配的真实出库凭证，请核对仓库状态。');
-                    $result = ['sync' => ['status' => $completion['website_sync']]];
-                } else {
-                    $result = $fresh['warehouse'] === 'US-SM'
-                        ? $shipments->confirmUsSm($order, (string) $fresh['tracking_number'], $request->user())
-                        : $shipments->confirmNonOms($order, (string) $fresh['tracking_number'], $request->user());
-                }
+                $result = $fresh['warehouse'] === 'US-SM'
+                    ? $shipments->confirmUsSm($order, (string) $fresh['tracking_number'], $request->user())
+                    : $shipments->confirmNonOms($order, (string) $fresh['tracking_number'], $request->user());
 
                 $syncStatus = (string) data_get($result, 'sync.status', '');
                 $results[] = [
@@ -174,9 +164,6 @@ final class OverseaBulkShipmentController extends Controller
 
         if (! $order || ! $shipment) {
             $message = '订单或物流单不存在';
-        } elseif ($warehouse === 'US-LA' && ! DB::table('shipout_dispatch_attempts')
-            ->where('order_id', $id)->where('status', 'acknowledged')->whereNotNull('provider_order_id')->exists()) {
-            $message = 'MorePlus 没有有效 OMS 接单记录，请核对仓库订单';
         } elseif (! in_array($warehouse, ['US-NY', 'DE', 'CA', 'US-SM', 'US-LA'], true)) {
             $message = '该仓库不支持普通批量确认发货';
         } elseif ($order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()

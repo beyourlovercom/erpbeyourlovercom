@@ -15,7 +15,7 @@ final class OverseaManualShipmentService
         private readonly ShipmentWebsiteSyncHandoff $syncHandoff,
     ) {}
 
-    /** Only the manual non-OMS warehouses use the shared explicit shipment flow. */
+    /** Explicit staff confirmation is ERP-local, including MorePlus; no OMS writes. */
     public function confirmNonOms(Order $order, string $trackingNumber, Authenticatable $actor): array
     {
         $trackingNumber = trim($trackingNumber);
@@ -24,8 +24,8 @@ final class OverseaManualShipmentService
         $order->refresh()->load(['shipment.warehouse', 'shipment.overseaReview', 'externalReferences']);
         $shipment = $order->shipment;
         $code = OverseaWarehouseReviewService::canonicalWarehouseCode($shipment?->warehouse?->code);
-        abort_unless(in_array($code, ['US-NY', 'DE', 'CA'], true), 409,
-            'MorePlus 和世迈必须使用专属仓库出库确认流程。');
+        abort_unless(in_array($code, ['US-NY', 'DE', 'CA', 'US-LA'], true), 409,
+            '该仓库不适用此确认发货入口。');
         abort_unless($order->order_status?->value === 'pending_shipment'
             && ! $order->isOperationallyArchived() && ! $order->trashed() && $order->archived_at === null
             && $shipment?->shipment_status === 'pending' && $shipment->shipped_at === null, 409,

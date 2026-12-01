@@ -453,50 +453,40 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         }
     }
 
-    public function test_moreplus_bulk_confirm_uses_fresh_oms_and_outbound_proof_without_provider_post(): void
+    public function test_moreplus_bulk_staff_confirmation_uses_tracking_without_oms_query_or_provider_post(): void
     {
         [$user, $order] = $this->prepare();
         $this->setupVerifiedAutoShip($order);
         $tracking = '9434650105794040132223';
         $order->shipment()->update(['tracking_number' => $tracking, 'service' => 'Priority']);
-        $time = now('UTC')->subHour()->format('Y-m-d H:i:s');
+        DB::table('shipout_oms_readbacks')->where('order_id', $order->id)
+            ->update(['state' => 'visible', 'provider_status' => 3]);
         Http::preventStrayRequests();
-        Http::fake(function ($request) use ($tracking, $time) {
-            if (str_contains($request->url(), 'queryListV2')) {
-                return Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [[
-                    'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
-                    'warehouseId' => '1265864414750314497', 'status' => 4,
-                ]]]]);
-            }
+        Http::fake();
+        $preview = $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/preview', [
+            'order_ids' => [$order->id],
+        ])->assertOk()->assertJsonPath('eligible_count', 1)->json();
+        $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/apply', [
+            'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
+        ])->assertOk()->assertJsonPath('success_count', 1);
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        self::assertSame($tracking, $order->fresh()->shipment->tracking_number);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
+        Http::assertNothingSent();
+    }
 
-            return Http::response(['result' => 'OK', 'data' => [
-                'orderNO' => 'C42141-007', 'orderId' => 'OMS-EXISTING-ONE-ONLY',
-                'warehouseId' => '1265864414750314497', 'status' => 4,
-                'orderShipments' => [[
-                    'outboundNO' => 'OUTBOUND-123', 'outboundStatus' => 4,
-                    'trackingNumber' => $tracking, 'shippedTime' => $time,
-                    'packageList' => [['trackingNumber' => $tracking]],
-                ]],
-            ]]);
-        });
-        $old = $this->app['env'];
-        $this->app->instance('env', 'production');
-        try {
-            $this->withSession(['_token' => str_repeat('c', 40)])
-                ->withHeader('X-CSRF-TOKEN', str_repeat('c', 40));
-            $preview = $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/preview', [
-                'order_ids' => [$order->id],
-            ])->assertOk()->assertJsonPath('eligible_count', 1)->json();
-            Http::assertNothingSent();
-            $this->actingAs($user)->postJson('/logistics/oversea/bulk-ship/apply', [
-                'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
-            ])->assertOk()->assertJsonPath('success_count', 1);
-            self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
-            Http::assertSentCount(2);
-            Http::assertNotSent(fn ($r) => $r->method() === 'POST');
-        } finally {
-            $this->app->instance('env', $old);
-        }
+    public function test_moreplus_staff_tracking_save_and_manual_confirm_need_no_oms_attempt(): void
+    {
+        [$user, $order] = $this->prepare();
+        $order->shipment()->update(['service' => 'Priority']);
+        Http::preventStrayRequests();
+        Http::fake();
+        $this->actingAs($user)->patchJson('/logistics/oversea/orders/'.$order->id.'/draft', [
+            'tracking_number' => '9434650105794040132223', 'confirm_shipped' => true,
+        ])->assertOk()->assertJsonPath('auto_shipped', true);
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        Http::assertNothingSent();
     }
 
     public static function historicalRepairModes(): array

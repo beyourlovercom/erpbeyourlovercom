@@ -282,12 +282,10 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await flushPromises()
     const mpActions=(third.findComponent({name:'MockGlobalGrid'}).props('columns') as
       {colId:string;cellRendererParams?:Record<string,any>}[]).find(c=>c.colId==='actions')!.cellRendererParams!
-    expect(mpActions.requiresOutboundReference(99)).toBe(true)
+    expect(mpActions.requiresOutboundReference(99)).toBe(false)
     mpActions.confirmShip(99,'CF123456789DE')
-    expect(routerPost).not.toHaveBeenCalled()
-    mpActions.confirmShip(99,'CF123456789DE','MP-UAT-123')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/orders/99/manual-ship',
-      {tracking_number:'CF123456789DE',outbound_reference:'MP-UAT-123',confirmation:'CONFIRM_MOREPLUS_MANUAL_SHIPPED_99'},expect.any(Object))
+    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/orders/99/manual-ship',
+      {tracking_number:'CF123456789DE'},expect.any(Object))
   })
   it('wires direct per-row approval to the exact overseas HTTP review route and blocks view-only actors', async () => {
     routerPost.mockClear()

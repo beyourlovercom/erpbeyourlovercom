@@ -1070,7 +1070,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->actingAs($operator)->post($url, $payload)->assertStatus(409);
     }
 
-    public function test_non_oms_overseas_quick_ship_excludes_moreplus_and_three_sm(): void
+    public function test_overseas_quick_ship_includes_moreplus_and_keeps_three_sm_specific_route(): void
     {
         $operator = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouses = $this->warehouses();
@@ -1079,8 +1079,8 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
             $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/manual-ship", [
                 'tracking_number' => 'TRACKING12345',
-            ])->assertStatus(409);
-            $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending']);
+            ])->assertStatus($code === 'US-LA' ? 302 : 409);
+            $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => $code === 'US-LA' ? 'shipped' : 'pending']);
         }
     }
 
@@ -2550,6 +2550,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $carrier->services()->firstOrCreate(['service_value' => 'DHL PAKET International'], [
             'service_key' => 'uat-g-bulk', 'is_active' => true, 'sort_order' => 1,
         ]);
+        $usps = Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
+        $usps->services()->firstOrCreate(['service_value' => 'Priority'], [
+            'service_key' => 'uat-moreplus-priority', 'is_active' => true, 'sort_order' => 1,
+        ]);
         $germany = $this->orderAt($warehouses['DE'], '007-G-BULK-DE', 'DE');
         $moreplus = $this->orderAt($warehouses['US-LA'], '007-G-BULK-LA');
         $this->actingAs($operator)->post("/logistics/oversea/orders/{$germany->id}/approve")->assertRedirect();
@@ -2566,10 +2570,10 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->actingAs($viewer)->postJson($url.'/preview', ['order_ids' => $ids])->assertForbidden();
         $preview = $this->actingAs($operator)->postJson($url.'/preview', ['order_ids' => $ids])
             ->assertOk()
-            ->assertJsonPath('eligible_count', 1)
-            ->assertJsonPath('blocked_count', 1)
+            ->assertJsonPath('eligible_count', 2)
+            ->assertJsonPath('blocked_count', 0)
             ->assertJsonPath('results.0.eligible', true)
-            ->assertJsonPath('results.1.eligible', false)
+            ->assertJsonPath('results.1.eligible', true)
             ->assertJsonPath('results.1.warehouse', 'US-LA')
             ->json();
         $this->assertDatabaseHas('shipments', ['order_id' => $germany->id, 'shipment_status' => 'pending']);
@@ -2579,16 +2583,16 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         ])->assertForbidden();
         $this->actingAs($operator)->postJson($url.'/apply', [
             'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
-        ])->assertOk()->assertJsonPath('success_count', 1)->assertJsonPath('failed_count', 1)
+        ])->assertOk()->assertJsonPath('success_count', 2)->assertJsonPath('failed_count', 0)
             ->assertJsonPath('results.0.status', 'shipped')
-            ->assertJsonPath('results.1.status', 'skipped')
+            ->assertJsonPath('results.1.status', 'shipped')
             ->assertJsonPath('auto_retry', false)->assertJsonPath('woo_completed', false);
         $this->assertDatabaseHas('shipments', [
             'order_id' => $germany->id, 'shipment_status' => 'shipped', 'tracking_number' => 'CF123456789DE',
         ]);
-        $this->assertDatabaseHas('shipments', ['order_id' => $moreplus->id, 'shipment_status' => 'pending']);
+        $this->assertDatabaseHas('shipments', ['order_id' => $moreplus->id, 'shipment_status' => 'shipped']);
         $this->assertDatabaseHas('audit_records', ['entity_id' => $germany->id, 'action' => 'shipment.marked_shipped']);
-        $this->assertDatabaseMissing('audit_records', ['entity_id' => $moreplus->id, 'action' => 'shipment.marked_shipped']);
+        $this->assertDatabaseHas('audit_records', ['entity_id' => $moreplus->id, 'action' => 'shipment.marked_shipped']);
         $this->actingAs($operator)->postJson($url.'/apply', [
             'token' => $preview['token'], 'confirmation' => 'CONFIRM_REAL_WAREHOUSE_DISPATCH',
         ])->assertStatus(409);

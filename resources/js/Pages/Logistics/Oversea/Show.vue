@@ -1193,7 +1193,7 @@ const batchShipPost = async (path:string, data:Record<string,unknown>) => {
   })
   const result=await response.json().catch(()=>({})) as Record<string,any>
   if(!response.ok)throw Error(response.status===419?'登录会话已过期，请刷新后核对':
-    response.status===409?'预检已过期或重复提交，请先核对真实发货结果':String(result.message??'批量确认发货失败'))
+    String(result.message??(response.status===409?'预检或订单状态冲突，请核对后重新选择':'批量确认发货失败')))
   return result
 }
 const previewBulkShip = async () => {
@@ -1470,13 +1470,7 @@ const confirmGridPendingShip = (id:number,tracking:string,outboundReference?:str
   rowErrors[id]=''
   if(warehouse==='US-SM'){
     manualShipUsSm(row)
-  }else if(warehouse==='US-LA'){
-    if(!outboundReference?.trim()){
-      rowErrors[id]='MorePlus 必须先核实真实出库单号及 OMS 原单';return
-    }
-    draft(row).outbound_ref=outboundReference.trim()
-    manualShipMorePlus(row)
-  }else if(['US-NY','DE','CA'].includes(warehouse)){
+  }else if(['US-LA','US-NY','DE','CA'].includes(warehouse)){
     router.post('/logistics/oversea/orders/'+id+'/manual-ship',{tracking_number:tracking.trim()}, {
       preserveScroll:true,preserveState:true,
       onError:(errors)=>{rowErrors[id]=Object.values(errors).join('；')||'发货确认失败，请核对真实出库状态'},
@@ -1593,7 +1587,7 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
         carrierBusy:(id:number)=>!!inlineSaveBusy[id],trackingBusy:(id:number)=>!!inlineSaveBusy[id],
         feedback:pendingFeedback,saveCarrier:pendingCarrierSave,saveTracking:pendingTrackingSave,
         confirmShip:confirmGridPendingShip,
-        requiresOutboundReference:(id:number)=>pendingWarehouseCode(id)==='US-LA',
+        requiresOutboundReference:()=>false,
         reopenPending:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id)
           if(row&&props.canReview&&row.review_status==='approved'&&row.shipment_status==='pending')reopenReview(row)},
         canTrackingSync:props.canTrackingSync,
@@ -1847,7 +1841,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <p>已选 {{ bulkShipPreview.total }} 单 ·
                 <strong>可确认 {{ bulkShipPreview.eligible_count }} 单</strong> ·
                 阻断 {{ bulkShipPreview.blocked_count }} 单</p>
-              <p>{{ bulkShipPreview.warning }} 系统不会自动重复发货或直接修改官网状态。</p>
+              <p>{{ bulkShipPreview.warning }} 本操作只确认 ERP 发货，不重新向仓库推单。官网由同步模块处理。</p>
               <div class="oversea-bulk-ship-rows">
                 <div v-for="item in bulkShipPreview.results" :key="item.order_id" class="oversea-bulk-ship-row">
                   <strong>{{ item.order_no }}</strong><span>{{ item.warehouse||'未知仓库' }}</span>
@@ -1856,7 +1850,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 </div>
               </div>
               <label class="oversea-bulk-ship-ack"><input v-model="bulkShipAcknowledged" type="checkbox" />
-                我已核实所有可确认订单由对应仓库真实出库，Tracking 属实。仅更新 ERP，官网同步按原任务执行。
+                我确认所选订单已真实发货，Tracking 属实。由 ERP 自动同步官网。
               </label>
               <div class="oversea-archive-dialog-actions">
                 <button type="button" :disabled="bulkShipBusy" @click="closeBulkShip">取消</button>
@@ -2084,6 +2078,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'tracking'">
                 <div class="tracking-entry">
                   <input v-model="draft(row).tracking_number" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="tracking-input" placeholder="填写真实 Tracking" @blur="saveTracking(row)" />
+                  <button v-if="canOperate && warehouseKey==='us-moreplus' && ['pending','issued'].includes(view) && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="manual-ship-button" :disabled="!String(row.tracking_number??'').trim() || inlineSaveBusy[row.order_id]" @mousedown.prevent @click="confirmGridPendingShip(row.order_id,String(row.tracking_number??''))">确认发货</button>
                   <button v-if="canOperate && warehouseKey === 'us-3sm' && view === 'pending' && row.review_status === 'approved' && row.shipment_status === 'pending'" type="button" class="manual-ship-button" @mousedown.prevent @click="manualShipUsSm(row)">确认发货</button>
                 </div>
                 <small v-if="inlineSaveFeedback[row.order_id]" class="xlwms-note">{{inlineSaveFeedback[row.order_id]}}</small>
