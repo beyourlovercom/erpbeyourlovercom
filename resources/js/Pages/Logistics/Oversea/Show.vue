@@ -21,6 +21,7 @@ import OrderWarehouseRouteGridCell from '../../../Components/Orders/OrderWarehou
 import DomesticGridActionCell from '../Domestic/DomesticGridActionCell.vue'
 import DomesticGridPendingCell from '../Domestic/DomesticGridPendingCell.vue'
 import DomesticGridPendingRouteCell from '../Domestic/DomesticGridPendingRouteCell.vue'
+import OverseaReviewWarehouseCell from './OverseaReviewWarehouseCell.vue'
 import GridBatchFooterControls from '../../../Components/DataGrid/GridBatchFooterControls.vue'
 import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
 import { gridColumn, type GridListRow } from '../../../Components/DataGrid/useGlobalGridListAdapter'
@@ -1056,6 +1057,8 @@ const clearGridFilters = () => {
 type InlineDraftSaved = {
   order_id:number;shipment_status:string;tracking_number:string|null
   carrier:string|null;service:string|null;note:string|null
+  warehouse_id:number;warehouse_code:string|null;warehouse_name:string|null;carrier_selection_source:string|null
+  routing_warehouse?:Row['routing_warehouse'];review_status:Row['review_status']
   auto_shipped:boolean;website_sync:string|null;tracking_moved:boolean;message:string;completion_error?:string|null
 }
 const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|null>) => {
@@ -1068,10 +1071,17 @@ const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|nul
       headers:{Accept:'application/json'},
     })
     if(data.order_id!==row.order_id)throw new Error('订单保存响应不匹配')
+    if(payload.warehouse_id){
+      row.warehouse_id=data.warehouse_id
+      row.warehouse_code=data.warehouse_code
+      row.warehouse_name=data.warehouse_name
+      row.routing_warehouse=data.routing_warehouse??row.routing_warehouse
+      row.review_status=data.review_status
+    }
     row.note=data.note
     row.carrier=data.carrier
     row.service=data.service
-    if(payload.carrier)row.carrier_selection_source='manual'
+    row.carrier_selection_source=data.carrier_selection_source
     row.tracking_number=data.tracking_number
     row.shipment_status=data.shipment_status
     const d=draft(row)
@@ -1098,16 +1108,41 @@ const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|nul
     return data
   }catch(error:unknown){
     const status=axios.isAxiosError(error)?error.response?.status:undefined
-    rowErrors[row.order_id]=status===409?'保存冲突，请核对订单最新状态':
+    const response=axios.isAxiosError(error)?error.response?.data:undefined
+    const reason=[403,409,422].includes(status??0)&&typeof response?.message==='string'?response.message:''
+    rowErrors[row.order_id]=reason||(status===409?'保存冲突，请核对订单最新状态':
       status===403?'没有此字段的操作权限':
-      status===422?'字段格式错误，请检查填写内容':'保存失败，未改变 ERP 数据'
+      status===422?'字段格式错误，请检查填写内容':'保存失败，请核对 ERP 中的实际记录')
     return null
   }finally{
     inlineSaveBusy[row.order_id]=false
   }
 }
-const changeWarehouse = (row:Row, warehouseId:number) => saveDraft(row, { warehouse_id:Number(warehouseId) })
-const changeWarehouseFromEvent = (row:Row, event:Event) => changeWarehouse(row, Number((event.target as HTMLSelectElement).value))
+const changeWarehouse = async (row:Row, warehouseId:number) => {
+  if(!props.canReview||!['review','exceptions'].includes(props.view)||(props.view==='review'&&row.review_status!=='pending')||row.shipment_status!=='pending'||row.tracking_number||inlineSaveBusy[row.order_id]||warehouseId===row.warehouse_id)return
+  if(!props.warehouseOptions.some(option=>option.id===warehouseId))return
+  const saved=await saveDraft(row,{warehouse_id:warehouseId,expected_warehouse_id:row.warehouse_id})
+  if(!saved){
+    publishGlobalFeedback({state:'ERROR',title:'发货仓库修改失败',message:rowErrors[row.order_id]||'请核对订单后重试'})
+    return
+  }
+  publishGlobalFeedback({state:'SUCCESS',title:'发货仓库已更新',message:`订单 ${row.erp_order_id??row.order_id} → ${row.warehouse_name}，仍待审核`})
+  if(props.view==='exceptions'||(props.warehouseKey!=='all' && props.warehouse?.id!==row.warehouse_id)){
+    visibleRows.value=visibleRows.value.filter(item=>item.order_id!==row.order_id)
+    reviewSelection.value=reviewSelection.value.filter(id=>id!==row.order_id)
+    visibleTotal.value=Math.max(0,visibleTotal.value-1)
+    liveViewCounts[props.view]=Math.max(0,(liveViewCounts[props.view]??0)-1)
+    if(props.view==='exceptions'&&props.warehouseKey==='all')liveViewCounts.review=(liveViewCounts.review??0)+1
+  }
+  return saved
+}
+const changeWarehouseFromEvent = async (row:Row, event:Event) => {
+  const select=event.target as HTMLSelectElement
+  const next=Number(select.value)
+  select.value=String(row.warehouse_id)
+  await changeWarehouse(row,next)
+  select.value=String(row.warehouse_id)
+}
 const saveNote = (row:Row) => saveDraft(row,{note:draft(row).note.trim()||null})
 const saveCarrier = (row:Row) => { const d=draft(row); d.service=defaultServiceFor(d.carrier, row.country); saveDraft(row, { carrier:d.carrier, service:d.service || null }) }
 const saveService = (row:Row) => saveDraft(row, { carrier:draft(row).carrier, service:draft(row).service || null })
@@ -1595,8 +1630,15 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'reviewer',field:'reviewer_name',headerName:'审核人',width:100}),
   gridColumn({colId:'reviewed_at',field:'reviewed_at',headerName:'审核时间（北京时间）',width:162}),
   gridColumn({colId:'shipment',field:'shipment_status',headerName:'发货状态',width:114}),
-  gridColumn({colId:'warehouse',field:'warehouse_name',headerName:'仓库',width:82,minWidth:76,maxWidth:82,
-    tooltipField:'warehouse_name',cellStyle:{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}),
+  gridColumn({colId:'warehouse',field:'warehouse_name',headerName:'仓库',
+    width:['review','exceptions'].includes(props.view)?156:82,minWidth:['review','exceptions'].includes(props.view)?126:76,
+    tooltipField:'warehouse_name',cellStyle:{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},
+    ...(['review','exceptions'].includes(props.view)?{cellRenderer:OverseaReviewWarehouseCell,cellRendererParams:{
+      options:props.warehouseOptions,canReview:props.canReview,view:props.view,
+      source:(id:number)=>visibleRows.value.find(row=>row.order_id===id),
+      busy:(id:number)=>!!inlineSaveBusy[id],
+      save:async(id:number,warehouseId:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)return changeWarehouse(row,warehouseId)},
+    }}:{maxWidth:82})}),
   ...(props.warehouseKey==='us-moreplus'||props.warehouseKey==='us-3sm'?[gridColumn({
     colId:'dispatch',field:'dispatch_status',headerName:'仓库处理状态',width:230,tooltipField:'dispatch_status',
   }),gridColumn({colId:'oms_order',field:'oms_order',headerName:'OMS 单号',width:178})]:[]),
@@ -2141,7 +2183,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'route'"><OrderWarehouseRouteSelect v-if="row.routing_warehouse"
                   :order-id="row.order_id" :projection="row.routing_warehouse"
                   :can-edit="Boolean(canEditWarehouseRoute)" :options="warehouseRouteOptions??[]" /></template>
-                <template v-else-if="column.key === 'warehouse'"><select :value="row.warehouse_id" :disabled="!canReview || view !== 'review'" class="cell-select warehouse" @change="changeWarehouseFromEvent(row, $event)"><option v-for="option in warehouseOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></template>
+                <template v-else-if="column.key === 'warehouse'"><select :value="row.warehouse_id" :disabled="!canReview || !['review','exceptions'].includes(view) || (view === 'review' && row.review_status !== 'pending') || row.shipment_status !== 'pending' || !!row.tracking_number || inlineSaveBusy[row.order_id]" class="cell-select warehouse" @change="changeWarehouseFromEvent(row, $event)"><option v-for="option in warehouseOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></template>
                 <template v-else-if="column.key === 'carrier'"><select v-model="draft(row).carrier" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="cell-select carrier" @change="saveCarrier(row)"><option v-for="carrier in carrierOptions" :key="carrier.value" :value="carrier.value">{{ carrier.label }}</option></select></template>
                 <template v-else-if="column.key === 'service'"><select v-model="draft(row).service" :disabled="!canOperate || row.shipment_status === 'shipped' || !draft(row).carrier || inlineSaveBusy[row.order_id]" class="cell-select service" @change="saveService(row)"><option value="">请选择服务类型</option><option v-for="service in serviceOptionsFor(draft(row).carrier)" :key="service.id" :value="service.value">{{ service.label }}</option></select></template>
                 <template v-else-if="column.key === 'tracking'">

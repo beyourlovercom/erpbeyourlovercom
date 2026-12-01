@@ -480,6 +480,7 @@ final class OverseaWarehouseController
     {
         $data = $request->validate([
             'warehouse_id' => ['sometimes', 'required', 'integer', Rule::exists('warehouses', 'id')->where('is_active', true)],
+            'expected_warehouse_id' => ['sometimes', 'required_with:warehouse_id', 'integer'],
             'note' => ['sometimes', 'nullable', 'string', 'max:1000'],
             'carrier' => ['sometimes', 'required', 'string', 'max:191', Rule::exists('logistics_carriers', 'name')->where('is_active', true)],
             'service' => ['sometimes', 'nullable', 'string', 'max:191'],
@@ -519,10 +520,13 @@ final class OverseaWarehouseController
             abort_unless($this->executionAccess->allows($request->user()), 403, '当前账号没有确认发货权限');
         }
         if (! $this->executionAccess->allows($request->user())) {
-            $forbidden = array_diff(array_keys($data), ['warehouse_id', 'note']);
+            $forbidden = array_diff(array_keys($data), ['warehouse_id', 'expected_warehouse_id', 'note']);
             abort_if($forbidden !== [], 403, '当前账号仅可审核，不可修改发货执行字段');
         }
 
+        if (array_key_exists('warehouse_id', $data)) {
+            abort_unless($this->reviewAccess->allows($request->user()), 403, '当前账号没有审核改仓权限');
+        }
         $updated = $this->reviews->updateDraft($order, $data, $request->user());
 
         $completion = null;
@@ -553,7 +557,7 @@ final class OverseaWarehouseController
                 Log::warning('OVERSEA_TRACKING_CONFIRM_FAILED', ['order_id' => $order->id, 'type' => $error::class]);
             }
         }
-        $latest = $updated->fresh(['shipment', 'shipment.overseaReview']);
+        $latest = $updated->fresh(['shipment.warehouse', 'shipment.overseaReview']);
         $saved = $latest->shipment;
         $message = $completion && $completion['status'] === 'shipped'
             ? ($confirmShipped ? '人工确认成功，ERP 已发货；官网由同步模块处理' : '仓库真实出库凭证已核实，ERP 已发货；官网由同步模块处理')
@@ -566,6 +570,12 @@ final class OverseaWarehouseController
         if ($request->expectsJson()) {
             return response()->json([
                 'order_id' => (int) $latest->id,
+                'warehouse_id' => $saved?->warehouse_id,
+                'warehouse_code' => $saved?->warehouse?->code,
+                'warehouse_name' => $saved?->warehouse?->name,
+                'routing_warehouse' => app(OrderWarehouseRouting::class)->project($latest),
+                'review_status' => $saved?->overseaReview?->status ?? 'pending',
+                'carrier_selection_source' => $saved?->carrier_selection_source,
                 'shipment_status' => $saved?->shipment_status,
                 'tracking_number' => $saved?->tracking_number,
                 'carrier' => $saved?->carrier,
