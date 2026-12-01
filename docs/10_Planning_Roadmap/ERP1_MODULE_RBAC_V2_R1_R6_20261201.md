@@ -14,3 +14,9 @@
 - Vue role editor and PermissionMatrix: 16 passed. Typecheck PASS; Vite build and all-staff 30-tab bundle verifier PASS.
 - Real Chrome isolated module-rbac E2E: grant writer module.orders, reload, revoke, reload, advanced view, 1 passed; E2E_CLEANUP=PASS. First attempt used Playwright check() against server-confirmed checkbox and was corrected to click()+await persisted state.
 - No real orders, provider writes, production DB or production configuration changes in this branch. R7 and Owner manual UAT remain separately gated; no merge authorization in this scope. Draft PR only. Prior temporary Vita whitelist fix is retained in production until replacement is released.
+
+## R6 supplementary operations acceptance (2026-12-01 Beijing time)
+- Owner replied PASS / proceed; interpreted as authorization to continue R6 and CI, not a claim of personal manual browser inspection or explicit production deployment permission.
+- Integrated origin/main 99b28b51 (changelog-only advance). Three initial CI job failures shared one obsolete OrderMasterTest expectation: orders.create alone must no longer expose batch import. Updated negative/positive UI and API cases, added production-mode simulated operations migration and independent kill switch checks; no production authorization logic weakened.
+- OrderMaster, OMS production gate, Identity matrix: 44 passed / 1123 assertions in SQLite. Chrome disposable test: administrator grant/revoke/reload and migrated non-admin operations role login, order import modal/template, product create, inventory, logistics rate import and marketing pages; settings and trash denied. 2 passed, cleanup PASS, browser guard clean. No live staff accounts, production records or external provider calls.
+- Prior baseline failures and missing external source fixtures remain documented; new CI required before release. Draft PR remains unmerged, ERP2 untouched.
