@@ -163,6 +163,10 @@ final class OverseaWarehouseReviewService
             if (in_array($locked->workflow_status, ['pending_review', 'out_of_stock'], true)) {
                 $this->workflow->set($locked, 'sending', (int) $locked->workflow_revision, $actor);
             }
+            $locked->refresh();
+            if ($locked->workflow_status !== 'pending_allocation') {
+                AllocationFreezeLifecycle::release($locked, $actor, 'oversea_warehouse_review_approved');
+            }
             $this->audit->record(
                 AuditActor::user($actor, AuditSource::Web), 'oversea.review_approve',
                 OverseaWarehouseReview::class, $review->getKey(), $before,

@@ -46,7 +46,7 @@ final class ShipmentService
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
-            abort_if($lockedOrder->allocation_frozen, 409, '冻结分仓订单必须先逐单确认分仓。');
+            AllocationFreezeLifecycle::assertFulfillmentAllowed($lockedOrder, $actor, $attributes['warehouse_id'] ?? null);
             abort_if(CanadaOutboundBatch::guarded((int) $lockedOrder->id), 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
             abort_if(UsNyOutboundBatch::guarded((int) $lockedOrder->id), 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再保存履约草稿。');
@@ -143,7 +143,7 @@ final class ShipmentService
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
-            abort_if($lockedOrder->allocation_frozen, 409, '冻结分仓订单必须先逐单确认分仓。');
+            AllocationFreezeLifecycle::assertFulfillmentAllowed($lockedOrder, $actor, $attributes['warehouse_id'] ?? null);
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再确认发货。');
             // Split children own dispatch progress. A stale root allocation or shortage
             // label cannot suspend an independent segment; explicit exception holds remain.

@@ -61,6 +61,26 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         config()->set('inertia.testing.ensure_pages_exist', false);
     }
 
+    public function test_explicit_physical_warehouse_selection_releases_allocation_freeze(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $order->forceFill(['allocation_frozen' => true])->save();
+        $url = '/orders/'.$order->id.'/warehouse-route';
+        $this->actingAs($actor)->patchJson($url, [
+            'warehouse_code' => 'INVALID', 'expected_routing_revision' => 0,
+        ])->assertStatus(422);
+        self::assertTrue($order->fresh()->allocation_frozen);
+        $this->patchJson($url, [
+            'warehouse_code' => 'FACTORY', 'expected_routing_revision' => 0,
+        ])->assertOk();
+        self::assertFalse($order->fresh()->allocation_frozen);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $warehouses['FACTORY']->id]);
+        $this->assertDatabaseHas('audit_records', [
+            'entity_id' => (string) $order->id, 'action' => 'order.allocation_unfrozen',
+            'actor_id' => $actor->id,
+        ]);
+    }
+
     public function test_legacy_lowercase_moreplus_is_visible_and_selectable_by_canonical_code(): void
     {
         [$order, $actor, $warehouses] = $this->fixture();
