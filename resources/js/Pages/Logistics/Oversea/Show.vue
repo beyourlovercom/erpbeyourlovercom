@@ -526,19 +526,7 @@ async function shipoutProdSend(row:Row) {
         ? '。禁止重新发送，请人工核对正式 OMS。' : '')
   } finally {shipoutProdBusy[row.order_id]=false}
 }
-async function prepareMorePlusRetry(row:Row) {
-  if (!props.shipoutProductionOperatorAllowed || !row.warehouse_dispatch?.can_prepare_cancelled_retry || shipoutProdBusy[row.order_id]) return
-  if (!window.confirm('确认人工接管？ERP 将查询原 OMS 是否已取消且未出库，保留原订单及分仓，不会创建新订单或推送仓库。请在仓库后台核对后处理。')) return
-  shipoutProdBusy[row.order_id]=true
-  try {
-    const result=await shipoutProdRequest(row,'retry-prepare',{confirmed:'1',provider_order_id:row.warehouse_dispatch.oms_order_no||''})
-    if(result.status!=='manual_takeover') throw Error('准备结果未确认，请刷新核对')
-    publishGlobalFeedback({state:'SUCCESS',title:'已人工接管',message:'原订单、分仓及 OMS 历史已保留。请核实仓库后人工处理。'})
-    router.reload({only:['rows','viewCounts']})
-  } catch(e) {
-    publishGlobalFeedback({state:'BLOCKED',title:'人工接管失败',message:e instanceof Error?e.message:'请查询原 OMS 后核对。'})
-  } finally {shipoutProdBusy[row.order_id]=false}
-}
+
 const canRetryShipOut=(row:Row)=>!!props.shipoutProductionOperatorAllowed && !!row.shipout_retry_enabled
   && row.manual_takeover && row.shipment_status==='pending' && !row.tracking_number
   && !!row.warehouse_dispatch?.oms_order_no && !shipoutProdBusy[row.order_id]
@@ -1666,10 +1654,6 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       view:props.view,canReview:props.canReview,canOperate:props.canOperate,
       canResolveException:props.canResolveException??props.canOperate,
       exceptionBusy:()=>exceptionBusy.value!==null,
-      canPrepareCancelledRetry:(id:number)=>props.warehouseKey==='us-moreplus' && !!props.shipoutProductionOperatorAllowed
-        && !!visibleRows.value.find(row=>row.order_id===id && row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.tracking_number),
-      prepareCancelledRetry:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void prepareMorePlusRetry(row)},
-      cancelledRetryBusy:(id:number)=>!!shipoutProdBusy[id],
       canRetryShipOut:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && canRetryShipOut(row)),
       retryShipOut:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void retryShipOut(row)},
       canConfirmTakeoverShip:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'),
@@ -2078,7 +2062,6 @@ const compactPages = computed<(number|string)[]>(() => {
                       <small v-if="row.shipout_production?.status==='oms_quarantined'" class="xlwms-error" role="alert">
                         {{row.shipout_production?.label || shipoutBatchReason(row.warehouse_dispatch?.failure_code||null)}}。下发异常已隔离，本单禁止自动重发；请 Dede 核实原 OMS 后人工处理。
                       </small>
-                      <button v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry && shipoutProductionOperatorAllowed" type="button" class="xlwms-action primary" :disabled="shipoutProdBusy[row.order_id]" @click="prepareMorePlusRetry(row)">人工接管</button>
                       <small v-if="row.warehouse_dispatch?.can_prepare_cancelled_retry" class="xlwms-note">保留原订单及分仓；请核对原 OMS 和其他实际履约记录，避免重复发货。</small>
                       <small v-if="row.shipout_production?.provider_order_id && !['oms_quarantined','oms_confirmed','oms_shipped_pending_tracking','oms_warehouse_awaiting'].includes(row.shipout_production?.status??'') && !shipoutProdStatus[row.order_id]" class="xlwms-note">
                         API ACK：{{row.shipout_production.provider_order_id}} · 尚未证实 OMS 有效接单，禁止再次推送；请查询正式 OMS。
