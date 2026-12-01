@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { loginThroughUi, syntheticUsers } from '../support/auth-helpers'
 import { installBrowserGuards } from '../support/browser-guards'
 test.skip(process.env.BYL_E2E_ALLOCATION_FREEDOM!=='1','Requires disposable freedom fixture')
-test('manual gift plus inactive product with unverified NY stock saves allocation', async ({page,context})=>{
+test('manual gift plus inactive product with unverified provider stock saves allocation', async ({page,context})=>{
   const guard=await installBrowserGuards(context,page)
   await page.setViewportSize({width:1586,height:928})
   await loginThroughUi(page,syntheticUsers().logisticsOperator)
@@ -13,7 +13,7 @@ test('manual gift plus inactive product with unverified NY stock saves allocatio
   const modal=page.locator('.plan-modal')
   const table=modal.locator('.manual-table-wrap')
   await expect(table.locator('tbody tr')).toHaveCount(2)
-  for(const row of await table.locator('tbody tr').all()) await row.locator('td').nth(4).locator('select').selectOption('US-NY')
+  for(const row of await table.locator('tbody tr').all()) await row.locator('td').nth(4).locator('select').selectOption(process.env.BYL_E2E_FREEDOM_WAREHOUSE||'US-NY')
   const gift=table.locator('tbody tr').filter({has:page.locator('.gift-tag')})
   const giftSelect=gift.locator('td').last().locator('select')
   await giftSelect.selectOption({index:1})

@@ -7,6 +7,9 @@ try {
   const {env}=run
   env.BYL_E2E_ALLOCATION_FREEDOM='1'
   env.XLWMS_US_NY_INVENTORY_PHYSICAL_APPLY_ENABLED='true'
+  env.WLWY_CA_INVENTORY_APPLY_ENABLED='true'
+  env.BYL_E2E_FREEDOM_WAREHOUSE=process.env.BYL_E2E_FREEDOM_WAREHOUSE||'US-NY'
+  if(!['US-NY','CA'].includes(env.BYL_E2E_FREEDOM_WAREHOUSE))throw new Error('Unsupported synthetic warehouse')
   env.WAREHOUSE_FINAL_SKU_REQUIRE_VERIFIED_MAPPING='true'
   const evidence=process.env.BYL_E2E_VISUAL_EVIDENCE_DIR
   if(evidence) {

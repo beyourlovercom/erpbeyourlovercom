@@ -32,7 +32,9 @@ $role = $actor->roles()->firstOrFail();
 foreach (['orders.view','orders.edit','products.view'] as $key) {
     $role->permissions()->syncWithoutDetaching([\App\Models\Permission::query()->firstOrCreate(['key'=>$key], ['label'=>$key])->id]);
 }
-$warehouse = Warehouse::query()->where('code','US-NY')->firstOrFail();
+$code = getenv('BYL_E2E_FREEDOM_WAREHOUSE') ?: 'US-NY';
+if (! in_array($code, ['US-NY', 'CA'], true)) { throw new RuntimeException('Unsupported synthetic warehouse'); }
+$warehouse = Warehouse::query()->where('code', $code)->firstOrFail();
 if (in_array('--verify', $argv, true)) {
     $order = Order::query()->where('erp_order_id','E2E-FREEDOM-01')->firstOrFail();
     $items=$order->items()->get();
@@ -55,7 +57,7 @@ $placeholder = Product::query()->create(['sku'=>'gift','name'=>'Gift Placeholder
 \App\Modules\Logistics\Infrastructure\Models\WarehouseGiftSkuMapping::query()->create(['warehouse_id'=>$warehouse->id,'source_sku'=>'gift','fulfillment_product_id'=>$gift->id,'priority'=>1,'is_active'=>true]);
 WarehouseInventory::query()->create(['warehouse_id'=>$warehouse->id,'product_id'=>$gift->id,'quantity_on_hand'=>8,'quantity_reserved'=>0,'provider_available_quantity'=>8,'provider_stock_synced_at'=>null]);
 $order=Order::query()->create(['internal_order_number'=>'E2E-FREEDOM-01','erp_order_id'=>'E2E-FREEDOM-01','external_order_number'=>'E2E-FREEDOM-01','source_type'=>'manual','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'pending_shipment','currency'=>'USD','owner_id'=>$actor->id]);
-$order->address()->create(['recipient_name'=>'Synthetic Freedom','country'=>'US','province_state'=>'NY','city'=>'New York','address_line_1'=>'123 Synthetic Road','postal_code'=>'10001','phone'=>'10000000000']);
+$order->address()->create(['recipient_name'=>'Synthetic Freedom','country'=>$code === 'CA' ? 'CA' : 'US','province_state'=>$code === 'CA' ? 'ON' : 'NY','city'=>$code === 'CA' ? 'Toronto' : 'New York','address_line_1'=>'123 Synthetic Road','postal_code'=>$code === 'CA' ? 'M5V 1A1' : '10001','phone'=>'10000000000']);
 foreach ([$placeholder,$regular] as $product) {
     $order->items()->create(['product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>$product->name,'quantity'=>1,'unit_price'=>'0.00','line_revenue'=>'0.00']);
 }
