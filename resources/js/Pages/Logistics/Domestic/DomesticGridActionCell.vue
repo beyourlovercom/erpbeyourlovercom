@@ -113,7 +113,7 @@ onBeforeUnmount(removeListeners)
   <div class="domestic-grid-cell-actions">
     <div class="domestic-grid-cell-main">
       <template v-if="params.view==='exceptions' && params.canResolveException && params.canConfirmTakeoverShip?.(row.id)">
-        <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">确认发货</button>
+        <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">点击发货</button>
         <button v-if="params.canRetryShipOut?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.retryShipOut?.(row.id)">API 重推</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
