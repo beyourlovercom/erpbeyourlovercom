@@ -41,14 +41,14 @@ const reasons=(row:Row)=>row.review?.reasons.map(r=>labels[r]||r).join(' / ')||'
 const usd=(n:number|null|undefined)=>n==null?'未知':'$'+n.toFixed(2)
 const cny=(n:number|null|undefined)=>n==null?'未知':'¥'+n.toFixed(2)
 const rows=computed<GridListRow[]>(()=>props.reviews.data.map(row=>({
-  id:row.id,order_number:row.order_number||String(row.order_id),submitter:row.submitter||'未确认',
+  id:row.id,order_number:row.order_number||'—',submitter:row.submitter||'未确认',
   submitted_at:row.submitted_at??'',estimated_usd:row.review?.estimated_total_usd??null,
   reasons:reasons(row),warehouse:row.cost?.groups?.map(g=>g.warehouse_name).join(' + ')||'未知',
   known_subtotal:row.cost?.known_subtotal_cny??null,kind:row.decision_source==='child_reallocation'?'子单变更':row.decision_source==='automatic'?'自动分仓':'人工提交',
   order_url:'/customers/orders/'+(row.parent_order_id||row.order_id),
 })))
 const columns:ColDef<GridListRow>[]=[
-  gridColumn({colId:'order_number',field:'order_number',headerName:'订单',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
+  gridColumn({colId:'order_number',field:'order_number',headerName:'订单号',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
   gridColumn({field:'warehouse',headerName:'当前方案',width:180}),
   gridColumn({field:'estimated_usd',headerName:'预计 USD',width:120,valueFormatter:p=>usd(p.value)}),
   gridColumn({field:'known_subtotal',headerName:'已知小计 CNY',width:140,valueFormatter:p=>cny(p.value)}),

@@ -33,7 +33,7 @@ final class AllocationCostReviewController
             'integrationReady' => (bool) config('allocation_cost_review.integration_ready', false),
             'reviews' => $pending->through(fn (FulfillmentAllocation $row): array => [
                 'id' => $row->id, 'order_id' => $row->order_id,
-                'order_number' => $row->order?->external_order_number ?: $row->order?->erp_order_id,
+                'order_number' => $row->order?->erp_order_id,
                 'decision_source'=>$row->decision_source,
                 'parent_order_id'=>$row->order?->fulfillment_parent_id,
                 'submitter' => $row->submitter?->name ?? ($row->decision_source==='automatic'?'系统自动分仓':null),

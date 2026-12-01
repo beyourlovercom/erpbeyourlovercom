@@ -15,7 +15,7 @@ vi.mock('../../lib/globalFeedback', () => ({ publishGlobalFeedback: vi.fn() }))
 vi.mock('../../lib/csrfHeaders', () => ({ currentCsrfHeaders: () => ({ 'X-CSRF-TOKEN': 'test-csrf' }) }))
 vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule: true, default: {
   props: ['rows', 'columns'],
-  template: '<button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button>',
+  template: '<div><span data-testid="review-order-number">{{ rows[0].order_number }}</span><button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button></div>',
 } }))
 vi.mock('./FulfillmentAllocation.vue', () => ({ default: { template: '<section data-testid="cost-review-dialog"><slot name="review-actions" /><slot name="review-footer" /></section>' } }))
 const fingerprint = 'a'.repeat(64)
@@ -81,4 +81,14 @@ describe('Allocation cost review mutation controls', () => {
       method:'PATCH',body:JSON.stringify({enabled:false,threshold_usd:20,expected_revision:1,return_pending:true}),
     }))
   })
+})
+
+
+it('renders the ERP business number and never falls back to an internal ID', async () => {
+  const wrapper=mount(AllocationCostReview,{props,global:{stubs:{teleport:true}}})
+  await flushPromises()
+  expect(wrapper.get('[data-testid="review-order-number"]').text()).toBe('UAT-9')
+  await wrapper.setProps({reviews:{...props.reviews,data:[{...props.reviews.data[0],order_number:null}]}})
+  expect(wrapper.get('[data-testid="review-order-number"]').text()).toBe('—')
+  wrapper.unmount()
 })
