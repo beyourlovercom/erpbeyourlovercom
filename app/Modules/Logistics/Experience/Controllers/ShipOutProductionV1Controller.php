@@ -2,7 +2,6 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
-use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
@@ -100,9 +99,8 @@ final class ShipOutProductionV1Controller
         }
     }
 
-    /** Local-only retry preparation; no provider create, no reused OMS reference. */
+    /** Explicit manual takeover; never reset business allocation or create an OMS. */
     public function prepareCancelledRetry(Order $order, Request $request,
-        ParentFulfillmentReallocationService $reallocation,
         ShipOutProductionReadOnlyGateway $gateway,
         ShipOutProductionV1OperatorAccess $operatorAccess): JsonResponse
     {
@@ -110,20 +108,21 @@ final class ShipOutProductionV1Controller
         abort_unless($operatorAccess->allows($request->user()), 403, '当前账号无 MorePlus 操作权限。');
         $data = $request->validate(['confirmed' => ['required', 'accepted'], 'provider_order_id' => ['required', 'string', 'max:128']]);
         abort_unless($this->readEnabled(), 423, '正式仓库查询未启用。');
-        $order->loadMissing('shipment', 'fulfillmentAllocation');
+        $order->loadMissing('shipment');
         // Do not reset a split family and accidentally reissue a healthy sibling.
-        abort_if($order->fulfillment_parent_id !== null || $order->activeFulfillmentChildren()->exists(), 409,
-            '此单属于拆分履约；请先核对其他子单的实际出库记录，再由分仓人员处理。');
+        abort_if($order->originalFulfillmentChildren()->exists(), 409,
+            '拆分母单不能接管履约，请处理实际子单。');
         abort_unless($order->shipment?->shipment_status === 'pending'
             && blank($order->shipment?->tracking_number) && $order->shipment?->shipped_at === null
             && ! $order->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
                 ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
             409, 'ERP 已存在物流或出库证据，不能直接准备重推。');
-        $attempt = DB::table('shipout_dispatch_attempts')
+        $attempt = DB::table('shipout_dispatch_attempts')->where('active_slot', 1)
             ->where('order_id', $order->id)->where('status', 'acknowledged')
             ->where('provider_warehouse_id', ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID)->first();
         abort_unless($attempt && (string) $attempt->provider_order_id === $data['provider_order_id'], 409, '原 OMS 单号不一致，请刷新核对。');
-        $token = $reallocation::token($order, $order->fulfillmentAllocation);
+        $revision = (int) $order->workflow_revision;
+        $warehouseId = (int) $order->shipment->warehouse_id;
         try {
             $gateway->assertCancelledUnshipped((string) $attempt->provider_warehouse_id,
                 (string) $attempt->provider_order_id, (string) $attempt->order_no);
@@ -131,9 +130,77 @@ final class ShipOutProductionV1Controller
             return $this->blocked($error->getMessage());
         }
 
-        // The canonical service locks the root and rechecks its revision.
-        // Old attempt remains immutable; next allocation must use a new child identity.
-        return response()->json(['status' => 'retry_prepared', ...$reallocation->reset($order, $token, $request->user(), true)]);
+        return DB::transaction(function () use ($order, $attempt, $revision, $warehouseId, $request) {
+            $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            abort_unless((int) $locked->workflow_revision === $revision
+                && $locked->order_status?->value === 'pending_shipment'
+                && ! $locked->originalFulfillmentChildren()->exists(), 409, '订单状态已变化，请刷新核对。');
+            $shipment = $locked->shipment()->lockForUpdate()->firstOrFail();
+            abort_unless((int) $shipment->warehouse_id === $warehouseId
+                && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && $shipment->shipped_at === null
+                && ! $locked->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')
+                    ->orWhereNotNull('tracking_number')->orWhereIn('shipment_status', ['shipped', 'completed']))->exists(),
+                409, '履约状态已变化，请核对实际出库记录。');
+            $current = DB::table('shipout_dispatch_attempts')->where('order_id', $locked->id)->where('active_slot', 1)->lockForUpdate()->first();
+            abort_unless($current && (int) $current->id === (int) $attempt->id
+                && $current->status === 'acknowledged'
+                && (string) $current->provider_order_id === (string) $attempt->provider_order_id,
+                409, 'OMS 流水已变化，请刷新核对。');
+            // Existing immutable attempt blocks all automatic CREATE paths.
+            // Keep its history and allocation intact; the marker records operator takeover.
+            $locked->operationalMarkers()->firstOrCreate(['marker' => 'warehouse_manual_takeover'], [
+                'marked_by' => $request->user()->getAuthIdentifier(), 'marked_at' => now(),
+            ]);
+            return response()->json(['status' => 'manual_takeover', 'order_id' => (int) $locked->id,
+                'provider_post' => false, 'message' => '原订单及分仓保留；请在仓库后台人工处理，核实真实出库后录入物流单号。']);
+        });
+    }
+
+    /** R2 reference reservation only. No second provider POST is exposed. */
+    public function prepareRetryReference(Order $order, Request $request,
+        \App\Modules\Logistics\Application\ShipOut\ShipOutRetryPreparation $preparation,
+        ShipOutProductionV1OperatorAccess $operatorAccess): JsonResponse
+    {
+        $this->guardWarehouse($order);
+        abort_unless($operatorAccess->allows($request->user()), 403);
+        abort_unless($this->readEnabled(), 423, '正式仓库查询未启用。');
+        $data = $request->validate(['confirmed' => ['required', 'accepted'],
+            'provider_order_id' => ['required', 'string', 'max:128'], 'expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+        try {
+            return response()->json($preparation->prepare($order, $data['provider_order_id'], $request->user(), (int) $data['expected_workflow_revision']));
+        } catch (RuntimeException $error) {
+            return $this->blocked($error->getMessage());
+        }
+    }
+
+    public function retryPreview(Order $order, Request $request, \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService $retry): JsonResponse
+    {
+        $this->guardWarehouse($order);
+        $data = $request->validate(['provider_order_id' => ['required', 'string', 'max:128'],
+            'expected_workflow_revision' => ['required', 'integer', 'min:0'], 'ship_date' => ['nullable', 'date_format:Y-m-d']]);
+        try {
+            return response()->json($retry->preview($order, $data['provider_order_id'], (int) $data['expected_workflow_revision'],
+                $data['ship_date'] ?? now('America/Los_Angeles')->addDay()->format('Y-m-d'), $request->user()))->header('Cache-Control', 'no-store, private');
+        } catch (RuntimeException $error) {
+            return $this->blocked($error->getMessage());
+        }
+    }
+
+    public function retrySend(Order $order, Request $request, \App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService $retry): JsonResponse
+    {
+        $this->guardWarehouse($order);
+        $data = $request->validate(['provider_order_id' => ['required', 'string', 'max:128'],
+            'expected_workflow_revision' => ['required', 'integer', 'min:0'], 'ship_date' => ['required', 'date_format:Y-m-d'],
+            'prior_attempt_id' => ['required', 'integer', 'min:1'], 'payload_hash' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/D'],
+            'confirmation' => ['required', 'string', 'max:100']]);
+        try {
+            return response()->json($retry->dispatch($order, $data['provider_order_id'], (int) $data['expected_workflow_revision'],
+                $data['ship_date'], (int) $data['prior_attempt_id'], $data['payload_hash'], $data['confirmation'], $request->user()))
+                ->header('Cache-Control', 'no-store, private');
+        } catch (RuntimeException $error) {
+            return $this->blocked($error->getMessage());
+        }
     }
 
     public function status(Order $order, ShipOutProductionOmsReadbackService $reconcile): JsonResponse
@@ -199,6 +266,12 @@ final class ShipOutProductionV1Controller
             'SHIPOUT_R10_NO_VERIFIED_ATTEMPT',
             'SHIPOUT_ERP_APPROVAL_OR_WAREHOUSE_BLOCKED',
             'SHIPOUT_R10_SHIPMENT_NOT_PENDING',
+            'SHIPOUT_RETRY_HISTORY_UNCERTAIN',
+            'SHIPOUT_RETRY_CANDIDATE_EXISTS',
+            'SHIPOUT_RETRY_DUPLICATE_REVIEW_REQUIRED',
+            'SHIPOUT_RETRY_EXECUTION_DISABLED',
+            'SHIPOUT_RETRY_ATTEMPT_STALE',
+            'SHIPOUT_RETRY_PROVIDER_ID_COLLISION',
             'SHIPOUT_RETRY_IDENTITY_UNBOUND',
             'SHIPOUT_RETRY_CANCEL_NOT_VERIFIED',
             'SHIPOUT_RETRY_OUTBOUND_EVIDENCE',

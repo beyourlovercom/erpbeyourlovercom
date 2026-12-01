@@ -131,9 +131,9 @@ final class ShipmentService
             409, '所属分仓与实际发货仓不一致。请先完成真实分仓和仓库审核；不得从原仓发货。');
     }
 
-    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor): Model
+    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor, ?int $verifiedShipOutAttemptId = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $verifiedShipOutAttemptId): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -153,6 +153,15 @@ final class ShipmentService
             $this->assertNoPendingReview($lockedOrder);
             $this->paymentGate->assertAllowed($lockedOrder);
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
+            abort_if($verifiedShipOutAttemptId !== null && strtoupper((string) $shipment->warehouse?->code) !== 'US-LA',
+                409, 'OMS 核验对应的实际发货仓已变化，请重新核实。');
+            if (strtoupper((string) $shipment->warehouse?->code) === 'US-LA') {
+                $active = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::active((int) $lockedOrder->id)->first();
+                abort_if($verifiedShipOutAttemptId !== null && (int) ($active->id ?? 0) !== $verifiedShipOutAttemptId,
+                    409, 'OMS 核验对应的履约尝试已变化，请重新核实。');
+                abort_if($active && $active->retry_of_attempt_id !== null && in_array($active->status, ['in_flight', 'sent_once'], true),
+                    409, '人工重推请求正在提交，请先核实结果再确认出库。');
+            }
             $alreadyShipped = $lockedOrder->order_status?->value === 'shipped' && $shipment->shipment_status === 'shipped';
             $before = $this->snapshot($shipment);
             $originalWarehouseId = (int) $shipment->warehouse_id;

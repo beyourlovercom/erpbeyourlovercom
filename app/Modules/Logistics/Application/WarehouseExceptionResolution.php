@@ -49,6 +49,32 @@ final class WarehouseExceptionResolution
         });
     }
 
+    /** Local ownership only: never authorizes another warehouse order or certifies cancellation. */
+    public function takeOver(Order $order, Authenticatable $actor, int $revision): array
+    {
+        abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403);
+        return DB::transaction(function () use ($order, $actor, $revision) {
+            $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            abort_unless((int) $locked->workflow_revision === $revision
+                && $locked->order_status?->value === 'pending_shipment'
+                && ! $locked->originalFulfillmentChildren()->exists(), 409, '订单状态已变化或为拆分母单。');
+            $shipment = $locked->shipment()->lockForUpdate()->firstOrFail();
+            abort_unless(OverseaWarehouseReviewService::canonicalWarehouseCode($shipment->warehouse?->code) !== null
+                && $shipment->shipment_status === 'pending' && blank($shipment->tracking_number)
+                && $shipment->shipped_at === null, 409, '仅尚未确认出库的海外仓异常履约可接管。');
+            abort_unless($this->queues->destination((int) $locked->id) === 'exceptions', 409, '订单不在异常队列。');
+            $marker = $locked->operationalMarkers()->firstOrCreate(['marker' => AllocationDispatchFence::MANUAL_TAKEOVER],
+                ['marked_by' => $actor->getAuthIdentifier(), 'marked_at' => now()]);
+            if ($marker->wasRecentlyCreated) {
+                $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'logistics.warehouse_manual_takeover',
+                    Order::class, (int) $locked->id, [], ['warehouse_id' => $shipment->warehouse_id, 'automatic_create' => false],
+                    'operator_took_ownership_remote_outcome_requires_reconciliation');
+            }
+            return ['status' => 'manual_takeover', 'order_id' => (int) $locked->id, 'provider_post' => false,
+                'message' => '已停止新的 API 自动提交，原订单和分仓保留。先核实所有历史 OMS 与在途请求，再决定人工下单；接管不代表仓库已取消。'];
+        });
+    }
+
     public function resolve(Order $order, Authenticatable $actor, int $revision): array
     {
         abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403);

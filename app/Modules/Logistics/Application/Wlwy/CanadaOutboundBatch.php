@@ -357,6 +357,7 @@ final class CanadaOutboundBatch
                     }
                     $reply = DB::transaction(function () use ($order, $item, $connection) {
                         $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+                        \App\Modules\Logistics\Application\AllocationDispatchFence::assertAutomaticAllowed($locked);
                         $q = Shipment::query()->whereKey($item->shipment_id);
                         app(OrderProgressQuery::class)->overseasReady($q);
                         if (! $q->exists()) {

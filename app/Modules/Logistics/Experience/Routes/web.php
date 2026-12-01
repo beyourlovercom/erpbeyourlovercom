@@ -204,6 +204,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         [ShipOutProductionV1Controller::class, 'prepareCancelledRetry'])
         ->middleware(['can:logistics.view', RequireShipOutProductionV1Operator::class, 'throttle:100,1,erp-logistics:logistics.shipout.production.retry-prepare:'])
         ->whereNumber('order')->name('logistics.shipout.production.retry-prepare');
+    Route::post('/logistics/oversea/us-moreplus/orders/{order}/shipout/production/retry-reference',
+        [ShipOutProductionV1Controller::class, 'prepareRetryReference'])
+        ->middleware(['can:logistics.view', RequireShipOutProductionV1Operator::class, 'throttle:100,1,erp-logistics:logistics.shipout.production.retry-reference:'])
+        ->whereNumber('order')->name('logistics.shipout.production.retry-reference');
+    Route::post('/logistics/oversea/us-moreplus/orders/{order}/shipout/production/retry-preview',
+        [ShipOutProductionV1Controller::class, 'retryPreview'])
+        ->middleware(['can:logistics.view', RequireShipOutProductionV1Operator::class, 'throttle:100,1,erp-logistics:logistics.shipout.production.retry-preview:'])
+        ->whereNumber('order')->name('logistics.shipout.production.retry-preview');
+    Route::post('/logistics/oversea/us-moreplus/orders/{order}/shipout/production/retry-send',
+        [ShipOutProductionV1Controller::class, 'retrySend'])
+        ->middleware(['can:logistics.view', RequireShipOutProductionV1Operator::class, 'throttle:100,1,erp-logistics:logistics.shipout.production.retry-send:'])
+        ->whereNumber('order')->name('logistics.shipout.production.retry-send');
     Route::get('/logistics/oversea/us-moreplus/shipout/batch/preview',
         [ShipOutProductionBatchController::class, 'preview'])
         ->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.shipout.production.batch.preview:'])
@@ -273,6 +285,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/logistics/orders/{order}/reopen', [LogisticsController::class, 'reopen'])->middleware($allocation)->name('logistics.reopen');
     Route::post('/logistics/orders/{order}/update-tracking', [LogisticsController::class, 'updateTracking'])->middleware($execution)->name('logistics.update-tracking');
     Route::post('/logistics/orders/{order}/mark-exception', [LogisticsController::class, 'markException'])->middleware($execution)->name('logistics.mark-exception');
+    Route::post('/logistics/orders/{order}/manual-takeover', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
+        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+        return response()->json($resolution->takeOver($order, $request->user(), (int) $data['expected_workflow_revision']));
+    })->middleware($execution)->whereNumber('order')->name('logistics.manual-takeover');
     Route::post('/logistics/orders/{order}/resolve-workbench-exception', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
         $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
 

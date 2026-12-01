@@ -382,7 +382,7 @@ final class ShipOutMorePlusController
         if (! (bool) config('shipout.sandbox_dispatch_enabled', false)) {
             return null;
         }
-        $row = DB::table('shipout_dispatch_attempts')
+        $row = DB::table('shipout_dispatch_attempts')->where('active_slot', 1)
             ->where('order_id', $order->id)->first(['order_id', 'status']);
         return $row ? (array) $row : null;
     }

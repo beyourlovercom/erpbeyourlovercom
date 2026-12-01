@@ -19,15 +19,16 @@ final class ShipOutProductionDispatchState
     public static function scopeAttempt(Builder $query): void
     {
         $query->selectRaw('1')->from('shipout_dispatch_attempts as shipout_attempt')
-            ->whereColumn('shipout_attempt.order_id', 'shipments.order_id')
+            ->whereColumn('shipout_attempt.order_id', 'shipments.order_id')->where('shipout_attempt.active_slot', 1)
             ->where('shipout_attempt.provider_warehouse_id', self::MOREPLUS_PROVIDER_WAREHOUSE_ID);
     }
 
     public static function scopeBatchQuarantined(Builder $query): void
     {
         $query->selectRaw('1')->from('shipout_production_batch_items as q')
-            ->whereColumn('q.order_id', 'shipments.order_id')
-            ->whereIn('q.status', [
+            ->whereColumn('q.order_id', 'shipments.order_id');
+        ShipOutAttemptLedger::excludeSupersededBatch($query, 'q');
+        $query->whereIn('q.status', [
                 'skipped', 'uncertain', 'failed', 'provider_cancelled', 'needs_review',
             ])->whereNot(function ($released): void {
                 $released->where('q.status', 'skipped')->whereNull('q.provider_order_id')
@@ -61,8 +62,15 @@ final class ShipOutProductionDispatchState
     {
         $query->selectRaw('1')->from('shipout_oms_readbacks as oms_latest')
             ->whereColumn('oms_latest.order_id', 'shipments.order_id')
-            ->whereIn('oms_latest.state', $states)
-            ->whereRaw('oms_latest.id = (SELECT MAX(oms_prior.id) FROM shipout_oms_readbacks AS oms_prior WHERE oms_prior.order_id = shipments.order_id)');
+            ->join('shipout_dispatch_attempts as oms_active', 'oms_active.order_id', '=', 'oms_latest.order_id')
+            ->where('oms_active.active_slot', 1)
+            ->whereIn('oms_latest.state', $states);
+        ShipOutAttemptLedger::matchReadback($query, 'oms_latest', 'oms_active');
+        $query->where('oms_latest.id', '=', function ($latest): void {
+            $latest->selectRaw('MAX(oms_prior.id)')->from('shipout_oms_readbacks as oms_prior')
+                ->whereColumn('oms_prior.order_id', 'oms_active.order_id');
+            ShipOutAttemptLedger::matchReadback($latest, 'oms_prior', 'oms_active');
+        });
     }
 
     /** A confirmed OMS row is still NOT proof of real physical shipping. */

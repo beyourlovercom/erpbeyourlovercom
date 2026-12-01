@@ -24,7 +24,7 @@ final class ShipOutMorePlusManualFulfillmentService
         private readonly ShipmentWebsiteSyncHandoff $syncHandoff,
     ) {}
 
-    public function confirm(Order $order, string $tracking, string $outboundReference, ?Authenticatable $actor, ?string $verifiedShippedAtUtc = null): array
+    public function confirm(Order $order, string $tracking, string $outboundReference, ?Authenticatable $actor, ?string $verifiedShippedAtUtc = null, ?int $verifiedAttemptId = null): array
     {
         $order->load(['shipment.warehouse', 'shipment.overseaReview']);
         $shipment = $order->shipment;
@@ -43,8 +43,14 @@ final class ShipOutMorePlusManualFulfillmentService
         if (! DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->exists()) {
             throw new RuntimeException('SHIPOUT_R9_MANUAL_NO_PRIOR_ATTEMPT');
         }
+        $verified = $verifiedAttemptId === null ? null
+            : ShipOutAttemptLedger::active((int) $order->id)->where('id', $verifiedAttemptId)->first();
+        if ($verifiedAttemptId !== null && ! $verified) {
+            throw new RuntimeException('SHIPOUT_R9_MANUAL_PROOF_REQUIRED');
+        }
         if (DB::table('shipout_production_batch_items')
             ->where('order_id', $order->id)
+            ->when($verified !== null, fn ($q) => $q->where('provider_order_id', $verified->provider_order_id))
             ->where('result_code', 'PROVIDER_DUPLICATE_ORDER')->exists()) {
             // C42149: a confirmed provider duplicate cannot become another
             // automatic or manual fulfillment without a separate investigation.
@@ -52,9 +58,12 @@ final class ShipOutMorePlusManualFulfillmentService
         }
         // R12 latest signed OMS cancellation also covers direct single-order
         // API sends which have no entry in the production batch-items table.
-        $latestReadback = DB::table('shipout_oms_readbacks')
-            ->where('order_id', $order->id)->orderByDesc('id')
-            ->first(['state', 'reason_code']);
+        // A verified outbound for the current attempt is not invalidated by
+        // a retired OMS cancellation. Staff without signed current evidence
+        // retain the conservative historical duplicate guard.
+        $latestReadback = ($verified ? ShipOutAttemptLedger::readbacks((int) $order->id, $verified)
+            : DB::table('shipout_oms_readbacks')->where('order_id', $order->id))
+            ->orderByDesc('id')->first(['state', 'reason_code']);
         if (($latestReadback->state ?? null) === 'cancelled'
             && ($latestReadback->reason_code ?? null) === 'PROVIDER_DUPLICATE_ORDER') {
             throw new RuntimeException('SHIPOUT_R9_CONFIRMED_DUPLICATE_BLOCKED');
@@ -82,7 +91,7 @@ final class ShipOutMorePlusManualFulfillmentService
                 .($actor ? 'MorePlus 人工出库单：' : 'MorePlus 系统核验出库单：').trim($outboundReference)
                 .'；既有 ShipOut 提交流水保留，禁止自动重发'
             ),
-        ], $actor);
+        ], $actor, $verifiedAttemptId);
 
         OverseaWarehouseReview::query()->where('order_id', $order->id)->update(['progress' => 'shipped']);
 

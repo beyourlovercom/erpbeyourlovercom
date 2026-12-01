@@ -97,7 +97,7 @@ final class ShipOutSandboxDispatchService
             // Sentinel remains uncertain on all failures, even bad HTTP.
             throw new RuntimeException('SHIPOUT_SUBMISSION_OUTCOME_UNKNOWN');
         }
-        DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)
+        ShipOutAttemptLedger::active((int) $order->id)->where('order_no', $orderNo)
             ->update([
                 'status' => $result['status'],
                 'provider_order_id' => $result['provider_order_id'],
