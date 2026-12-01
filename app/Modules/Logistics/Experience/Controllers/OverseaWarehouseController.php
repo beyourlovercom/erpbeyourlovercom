@@ -340,7 +340,7 @@ final class OverseaWarehouseController
             'viewCounts' => fn () => $this->viewCounts($warehouseMap, $selectedWarehouse),
             'canResolveException' => $this->executionAccess->allows($request->user()),
             'canReview' => $this->reviewAccess->allows($request->user()),
-            'canArchive' => (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
+            'canArchive' => $view !== 'exceptions' && (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canOperate' => ($warehouseKey !== 'all' || $view === 'pending')
                 && $this->executionAccess->allows($request->user()),
             'canTrackingSync' => app(LogisticsTrackingPushAccess::class)->allows($request->user()),
@@ -735,6 +735,15 @@ final class OverseaWarehouseController
             $shipOutBatchItem = null;
         }
 
+        $manualTakeover = $order?->operationalMarkers->contains('marker', 'warehouse_manual_takeover') ?? false;
+        $dispatch = strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
+            ? ShipOutProductionDispatchState::warehouseDispatch($shipOutAttempt, (string) $shipment->shipment_status, $shipOutBatchItem, $shipOutReadback)
+            : WarehouseDispatchStatus::from((string) $shipment->shipment_status, $xlwms, $shipment->warehouse?->code);
+        if ($manualTakeover && $shipment->shipment_status === 'pending' && strtoupper((string) $shipment->warehouse?->code) === 'US-LA') {
+            $dispatch['label'] = '已人工接管 · '.$dispatch['label'];
+            $dispatch['can_prepare_cancelled_retry'] = false;
+        }
+
         return [
             'line' => $line,
             'order_id' => $order?->id,
@@ -767,9 +776,8 @@ final class OverseaWarehouseController
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
             'order_kind' => $order?->order_kind?->value,
-            'warehouse_dispatch' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
-                ? ShipOutProductionDispatchState::warehouseDispatch($shipOutAttempt, (string) $shipment->shipment_status, $shipOutBatchItem, $shipOutReadback)
-                : WarehouseDispatchStatus::from((string) $shipment->shipment_status, $xlwms, $shipment->warehouse?->code),
+            'warehouse_dispatch' => $dispatch,
+            'manual_takeover' => $manualTakeover,
             'shipout_production' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
                 ? ShipOutProductionDispatchState::from($shipOutAttempt, $shipOutBatchItem, $shipOutReadback) : null,
             'source_type' => ($order?->fulfillment_parent_id ? $order->fulfillmentParent?->source_type : $order?->source_type) instanceof \BackedEnum

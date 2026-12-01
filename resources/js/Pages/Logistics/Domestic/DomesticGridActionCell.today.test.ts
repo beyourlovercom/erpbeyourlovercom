@@ -122,7 +122,7 @@ it('offers explicit cancelled MorePlus retry preparation, never auto-dispatches'
   const params={...base,view:'exceptions',canOperate:true,canResolveException:true,resolveException,
     canPrepareCancelledRetry:()=>true,prepareCancelledRetry,cancelledRetryBusy:()=>false}
   const wrapper=mount(Cell,{props:{params}})
-  expect(wrapper.findAll('button').map(b=>b.text())).toEqual(['准备重推','原操作'])
+  expect(wrapper.findAll('button').map(b=>b.text())).toEqual(['人工接管','原操作'])
   await wrapper.findAll('button')[0].trigger('click')
   expect(prepareCancelledRetry).toHaveBeenCalledWith(42)
   expect(resolveException).not.toHaveBeenCalled()

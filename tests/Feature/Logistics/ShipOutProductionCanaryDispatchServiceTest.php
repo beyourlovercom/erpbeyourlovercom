@@ -5,7 +5,6 @@ namespace Tests\Feature\Logistics;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
-use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryDispatchService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryPreflight;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryReconcileService;
@@ -1229,7 +1228,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_cancelled_retry_prepare_preserves_attempt_and_returns_root_to_allocation_without_post(): void
+    public function test_cancelled_manual_takeover_preserves_order_allocation_and_attempt_without_post(): void
     {
         $order = $this->order();
         $this->allowSyntheticHttpPost();
@@ -1244,14 +1243,18 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::fake(['https://open.shipout.com/api/*' => Http::sequence()
             ->push(['result' => 'OK', 'data' => array_replace($detail, ['status' => 3])])
             ->push(['result' => 'OK', 'data' => $detail])]);
+        $before = $order->fresh()->getAttributes();
+        $shipmentBefore = $order->fresh()->shipment->getAttributes();
         $url = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/retry-prepare";
         $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123'])
             ->assertStatus(409)->assertJsonPath('error_code', 'SHIPOUT_RETRY_CANCEL_NOT_VERIFIED');
         $this->assertNotNull($order->fresh()->shipment->warehouse_id);
         $this->postJson($url, ['confirmed' => true, 'provider_order_id' => 'ORDER-123'])
-            ->assertOk()->assertJsonPath('status', 'retry_prepared');
-        $this->assertSame('pending_allocation', $order->fresh()->workflow_status);
-        $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($order->fresh()));
+            ->assertOk()->assertJsonPath('status', 'manual_takeover')->assertJsonPath('provider_post', false);
+        $this->assertSame($before, $order->fresh()->getAttributes());
+        $this->assertSame($shipmentBefore, $order->fresh()->shipment->getAttributes());
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $order->id, 'marker' => 'warehouse_manual_takeover']);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
         $this->assertDatabaseHas('shipout_dispatch_attempts', ['order_id' => $order->id, 'provider_order_id' => 'ORDER-123', 'status' => 'acknowledged']);
         Http::assertSentCount(2);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');

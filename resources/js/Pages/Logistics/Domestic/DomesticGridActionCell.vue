@@ -107,7 +107,7 @@ onBeforeUnmount(removeListeners)
   <div class="domestic-grid-cell-actions">
     <div class="domestic-grid-cell-main">
       <template v-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
-        <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">准备重推</button>
+        <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">人工接管</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
