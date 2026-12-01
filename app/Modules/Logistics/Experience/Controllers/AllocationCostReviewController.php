@@ -14,16 +14,29 @@ final class AllocationCostReviewController
     public function index(Request $request, AllocationCostReviewSettings $settings): Response
     {
         $settings->assertAdministrator($request->user());
-        $pending = FulfillmentAllocation::query()->where('status', AllocationCostReviewSettings::PENDING)
-            ->with(['order:id,erp_order_id,external_order_number', 'submitter:id,name'])
-            ->oldest('submitted_at')->paginate(50)->withQueryString();
+        $search = mb_substr(trim((string) $request->query('search','')),0,100);
+        $perPage = (int) $request->query('per_page',50);
+        $perPage = in_array($perPage,[20,50,100],true) ? $perPage : 50;
+        $base = FulfillmentAllocation::query()->where('status',AllocationCostReviewSettings::PENDING);
+        $pendingTotal = (clone $base)->count();
+        if ($search !== '') {
+            $term = '%'.addcslashes($search,'%_\\').'%';
+            $base->whereHas('order',fn($q)=>$q->where(fn($q)=>$q->where('erp_order_id','like',$term)
+                ->orWhere('external_order_number','like',$term)));
+        }
+        $pending = $base->with(['order:id,erp_order_id,external_order_number,fulfillment_parent_id','submitter:id,name'])
+            ->oldest('submitted_at')->orderBy('id')->paginate($perPage)->withQueryString();
         return Inertia::render('Logistics/AllocationCostReview', [
             'configuration' => $settings->current(),
+            'search'=>$search,'pendingTotal'=>$pendingTotal,
+            'returnedChildren' => FulfillmentAllocation::query()->where('status',AllocationCostReviewSettings::CHILD_RETURNED)->count(),
             'integrationReady' => (bool) config('allocation_cost_review.integration_ready', false),
             'reviews' => $pending->through(fn (FulfillmentAllocation $row): array => [
                 'id' => $row->id, 'order_id' => $row->order_id,
                 'order_number' => $row->order?->external_order_number ?: $row->order?->erp_order_id,
-                'submitter' => $row->submitter?->name,
+                'decision_source'=>$row->decision_source,
+                'parent_order_id'=>$row->order?->fulfillment_parent_id,
+                'submitter' => $row->submitter?->name ?? ($row->decision_source==='automatic'?'系统自动分仓':null),
                 'submitted_at' => $row->submitted_at?->timezone('Asia/Shanghai')->format('Y-m-d H:i:s'),
                 'review' => $row->plan_snapshot['cost_review'] ?? null,
                 'cost' => $row->plan_snapshot['cost_confirmation'] ?? null,

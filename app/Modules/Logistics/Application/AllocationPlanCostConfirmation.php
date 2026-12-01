@@ -12,7 +12,7 @@ final class AllocationPlanCostConfirmation
 {
     public function __construct(private readonly AllocationRatePreviewService $preview, private readonly FxReferenceSettingsService $fx) {}
 
-    public function quote(Order $order, array $plan, Authenticatable $actor): array
+    public function quote(Order $order, array $plan, ?Authenticatable $actor): array
     {
         $order->loadMissing('address');
         $segments = $plan['segments'] ?? [];
@@ -98,7 +98,7 @@ final class AllocationPlanCostConfirmation
             'requires_confirmation' => $knownCount > 0 || collect($groups)->contains(fn ($g) => $g['native_totals'] !== null),
             'factory_default_reference' => $factory, 'missing_product_ids' => array_values(array_unique($missing))];
         // The token binds the current snapshot to the actor and destination, not just the displayed total.
-        $binding = ['actor_id' => (string) $actor->getAuthIdentifier(), 'destination' => [
+        $binding = ['actor_id' => $actor ? (string) $actor->getAuthIdentifier() : 'system', 'destination' => [
             $order->address?->country, $order->address?->postal_code, $order->address?->province_state, $order->address?->city,
         ], 'snapshot' => $snapshot];
         $snapshot['confirmation_token'] = hash_hmac('sha256', json_encode($this->canonical($binding), JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR), (string) config('app.key'));

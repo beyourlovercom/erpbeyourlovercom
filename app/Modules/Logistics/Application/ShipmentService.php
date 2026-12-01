@@ -772,16 +772,16 @@ final class ShipmentService
 
     private function assertNoUnreviewedRootWarehouseChange(Model $order, int $priorWarehouseId, mixed $selectedWarehouseId): void
     {
-        if ($order->fulfillment_parent_id !== null || ! $selectedWarehouseId || (int) $selectedWarehouseId === $priorWarehouseId) {
+        if (! $selectedWarehouseId || (int) $selectedWarehouseId === $priorWarehouseId) {
             return;
         }
         abort_if(app(AllocationCostReviewSettings::class)->current(true)['enabled'], 409,
-            '费用审核已开启，母订单新增或变更实际仓库须通过完整分仓方案。');
+            '费用审核已开启，新增或变更实际仓库须通过对应的完整分仓或子单变更审核。');
     }
 
     private function assertNoPendingReview(Model $order): void
     {
-        abort_if(\App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation::query()->whereIn('order_id', array_filter([$order->id, $order->fulfillment_parent_id]))->where('status', AllocationCostReviewSettings::PENDING)->exists(), 409, '分仓费用待管理员审核，暂不可执行履约。');
+        AllocationCostReviewHold::assertReleased($order);
         abort_unless($order->logisticsReview()->where('status', 'pending')->doesntExist(), 409, '订单正在复核，暂不可执行履约操作');
     }
 

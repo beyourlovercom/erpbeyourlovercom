@@ -372,10 +372,10 @@ final class FulfillmentAllocationV1Test extends TestCase
         $ny = Warehouse::query()->where('code', 'US-NY')->firstOrFail();
         ProductWarehouseSku::query()->create(['product_id' => $items[0]->product_id,
             'warehouse_id' => $ny->id, 'sku' => 'NY-ACTUAL', 'is_active' => true, 'verified_at' => now()]);
-        $stock = WarehouseInventory::query()->create([
+        $stock = \App\Modules\Inventory\Infrastructure\UsNyStockClock::utc(fn () => WarehouseInventory::query()->create([
             'warehouse_id' => $ny->id, 'product_id' => $items[0]->product_id,
             'quantity_on_hand' => 10, 'quantity_reserved' => 0,
-            'provider_available_quantity' => 10, 'provider_stock_synced_at' => now()]);
+            'provider_available_quantity' => 10, 'provider_stock_synced_at' => now()]));
         app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
             ['order_item_id' => $items[0]->id, 'source_code' => 'US-NY'],
             ['order_item_id' => $items[1]->id, 'source_code' => 'FACTORY'],

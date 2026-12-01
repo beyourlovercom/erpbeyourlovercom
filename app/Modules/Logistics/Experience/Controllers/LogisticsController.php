@@ -961,9 +961,10 @@ final class LogisticsController
             (bool) ($data['stock_exception_acknowledged'] ?? false),
         ));
 
+        $reviewPending = $updated->fulfillmentAllocation?->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING;
         if ($request->expectsJson()) {
             return response()->json([
-                'status' => 'reallocated',
+                'status' => $reviewPending ? 'cost_review_pending' : 'reallocated',
                 'order_id' => (int) $updated->getKey(),
                 'suffix' => $updated->fulfillment_suffix,
                 'warehouse_id' => $updated->shipment?->warehouse_id,
@@ -971,7 +972,7 @@ final class LogisticsController
             ]);
         }
 
-        return back()->with('success', '履约 '.$updated->fulfillment_suffix.' 已调整分仓');
+        return back()->with('success', $reviewPending ? '子单分仓变更已提交管理员费用审核，原仓暂不发货。' : '履约 '.$updated->fulfillment_suffix.' 已调整分仓');
     }
 
     public function createReplacementFulfillment(Request $request, Order $order): RedirectResponse|JsonResponse

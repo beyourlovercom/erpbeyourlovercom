@@ -37,10 +37,11 @@ final class AutomaticAllocationService
                 ->firstOrFail();
             abort_if($lockedOrder->isOperationallyArchived(), 409, '运营归档订单不可自动分配。');
 
-            if (app(AllocationCostReviewSettings::class)->current(true)['enabled']) {
-                return ['state' => 'MANUAL_REVIEW_REQUIRED', 'status' => 'manual_review',
-                    'reason_code' => 'allocation_cost_review_enabled', 'reason_label' => '费用审核已开启，请在待分仓提交完整方案。',
-                    'mode' => 'apply', 'mutated' => false, 'can_apply' => false];
+            $configuration = app(AllocationCostReviewSettings::class)->current(true);
+            if ($lockedOrder->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING) {
+                return ['state'=>'COST_REVIEW_PENDING','status'=>'cost_review_pending',
+                    'reason_code'=>'administrator_cost_review_required','reason_label'=>'分仓方案已提交，等待管理员费用审核。',
+                    'mode'=>'apply','mutated'=>false,'idempotent'=>true,'can_apply'=>false];
             }
             $eligibility = $this->eligibility->evaluate($lockedOrder);
             if (($eligibility['state'] ?? null) === 'ALREADY_RESERVED'
@@ -57,6 +58,23 @@ final class AutomaticAllocationService
                 throw new DomainException('Automatic allocation recommendation has no warehouse.');
             }
 
+            $cost = null;
+            if ($configuration['enabled']) {
+                try {
+                    $cost = app(FulfillmentAllocationSubmissionService::class)->assessAutomatic(
+                        $lockedOrder, (string) $eligibility['warehouse']['code'], $actor, $configuration);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+                    return [...$eligibility,'state'=>'MANUAL_REVIEW_REQUIRED','status'=>'manual_review',
+                        'reason_code'=>'automatic_plan_unverified','reason_label'=>$exception->getMessage(),
+                        'mode'=>'apply','mutated'=>false,'can_apply'=>false];
+                }
+                if ($cost['pending']) {
+                    return [...$eligibility,'state'=>'COST_REVIEW_PENDING','status'=>'cost_review_pending',
+                        'reason_code'=>'administrator_cost_review_required','reason_label'=>'分仓方案已提交，等待管理员费用审核。',
+                        'mode'=>'apply','mutated'=>true,'can_apply'=>false,'allocation_id'=>$cost['allocation_id']];
+                }
+            }
+
             $reservationKey = 'automatic-order-'.$lockedOrder->id;
             $reservation = $actor
                 ? $this->reservations->reserve((int) $lockedOrder->id, $warehouseId, $reservationKey, null, $actor)
@@ -64,7 +82,7 @@ final class AutomaticAllocationService
             $freshOrder = $this->shipments->saveDraft($lockedOrder, [
                 'warehouse_id' => $warehouseId,
                 'warehouse_selection_source' => 'automatic',
-            ], $actor);
+            ], $actor, canonicalAllocation: $cost !== null);
 
             $shipment = $freshOrder->shipment;
             if (! $shipment
@@ -73,6 +91,12 @@ final class AutomaticAllocationService
                 throw new DomainException('Automatic allocation failed to persist matching Shipment Draft provenance.');
             }
 
+            if ($cost !== null) {
+                $segment = $cost['plan']['segments'][0];
+                abort_unless(strcasecmp((string) $shipment->carrier,(string) ($segment['carrier'] ?? '')) === 0
+                    && strcasecmp((string) $shipment->service,(string) ($segment['service'] ?? '')) === 0,
+                    409, '自动分仓实际物流服务与费用快照不同，已取消本次分仓。');
+            }
             return [
                 'state' => 'ALREADY_RESERVED',
                 'status' => 'allocated',

@@ -24,7 +24,7 @@ final class AllocationDispatchFence
             || $order->workflow_status === 'pending_allocation' || $order->allocation_frozen
             || (! $historicalDraft && $order->order_status?->value !== 'pending_shipment')
             || self::revision($order) !== $revision, 409, '分仓已变化，请刷新后重新发货。');
-        abort_if(\App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation::query()->whereIn('order_id', array_filter([$order->id, $order->fulfillment_parent_id]))->where('status', AllocationCostReviewSettings::PENDING)->exists(), 409, '分仓费用待管理员审核，暂不可发货。');
+        AllocationCostReviewHold::assertReleased($order);
         $shipment = $order->shipment()->lockForUpdate()->first();
         abort_if(! $shipment || ! $shipment->warehouse_id
             || ($warehouseId !== null && (int) $shipment->warehouse_id !== $warehouseId)

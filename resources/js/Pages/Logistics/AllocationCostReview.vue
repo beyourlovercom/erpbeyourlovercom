@@ -1,126 +1,175 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3'
-import { ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
+import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
+import { publishGlobalFeedback } from '../../lib/globalFeedback'
+import { useWorkspaceActivity } from '../../lib/workspaceActivity'
+const GlobalGrid=defineAsyncComponent(()=>import('../../Components/DataGrid/GlobalGrid.vue'))
+const activity=useWorkspaceActivity()
 
 type Settings = {enabled:boolean; threshold_usd:number; revision:number}
-type Cost = { total_cny:number|null; known_subtotal_cny:number|null; groups?:Array<{warehouse_name:string; status:string; amount_cny:number|null}> }
-type Review = { fingerprint:string; reasons:string[]; estimated_total_usd:number|null; threshold_usd:number }
-type Row = {id:number; order_id:number; order_number:string|null; submitter:string|null; submitted_at:string|null; review:Review|null; cost:Cost|null}
-const props = defineProps<{configuration:Settings; integrationReady:boolean; reviews:{data:Row[]; total:number; current_page:number; last_page:number}}>()
-const configuration = ref({...props.configuration})
-const saving = ref(false)
-const feedback = ref('')
-const notes = ref<Record<number,string>>({})
-const actuals = ref<Record<number,string>>({})
-const deciding = ref<number|null>(null)
+type Group={warehouse_name:string;status:string;amount_cny:number|null;carrier?:string|null;service?:string|null}
+type Cost = {total_cny:number|null;known_subtotal_cny:number|null;groups?:Group[]}
+type Review = {fingerprint:string;reasons:string[];estimated_total_usd:number|null;threshold_usd:number}
+type Row = {id:number;order_id:number;order_number:string|null;parent_order_id?:number|null;decision_source?:string;submitter:string|null;submitted_at:string|null;review:Review|null;cost:Cost|null}
 type Comparison={selected_estimated_usd:number|null;alternatives:Array<{plan_key:string;label:string;warehouses:string[];estimated_usd:number;estimated_savings_usd:number|null}>;unverified_count:number;unexamined_count:number;message:string}
-const comparisons=ref<Record<number,Comparison>>({})
-const comparing=ref<number|null>(null)
+const props=defineProps<{configuration:Settings;integrationReady:boolean;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
+const configuration=ref({...props.configuration})
+watch(()=>props.configuration, value=>{configuration.value={...value}})
+const saving=ref(false)
+const feedback=ref('')
+const opened=ref<Row|null>(null)
+const note=ref('')
+const actual=ref('')
+const deciding=ref(false)
+const comparison=ref<Comparison|null>(null)
+const comparing=ref(false)
+const compareError=ref('')
+let compareSequence=0
+const labels:Record<string,string>={above_threshold:'预计运费超标',multiple_warehouses:'多仓分仓',incomplete_cost:'运费无法完整估算',usd_fx_unavailable:'美元汇率缺失',partial_reallocation:'子单变更分仓'}
+const reasons=(row:Row)=>row.review?.reasons.map(r=>labels[r]||r).join(' / ')||'需核实'
+const usd=(n:number|null|undefined)=>n==null?'未知':'$'+n.toFixed(2)
+const cny=(n:number|null|undefined)=>n==null?'未知':'¥'+n.toFixed(2)
+const rows=computed<GridListRow[]>(()=>props.reviews.data.map(row=>({
+  id:row.id,order_number:row.order_number||String(row.order_id),submitter:row.submitter||'未确认',
+  submitted_at:row.submitted_at??'',estimated_usd:row.review?.estimated_total_usd??null,
+  reasons:reasons(row),warehouse:row.cost?.groups?.map(g=>g.warehouse_name).join(' + ')||'未知',
+  known_subtotal:row.cost?.known_subtotal_cny??null,kind:row.decision_source==='child_reallocation'?'子单变更':row.decision_source==='automatic'?'自动分仓':'人工提交',
+  order_url:'/customers/orders/'+(row.parent_order_id||row.order_id),
+})))
+const columns:ColDef<GridListRow>[]=[
+  gridColumn({colId:'order_number',field:'order_number',headerName:'订单',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
+  gridColumn({field:'warehouse',headerName:'当前方案',width:180}),
+  gridColumn({field:'estimated_usd',headerName:'预计 USD',width:120,valueFormatter:p=>usd(p.value)}),
+  gridColumn({field:'known_subtotal',headerName:'已知小计 CNY',width:140,valueFormatter:p=>cny(p.value)}),
+  gridColumn({field:'reasons',headerName:'审核原因',width:240}),
+  gridColumn({field:'kind',headerName:'来源',width:115}),
+  gridColumn({field:'submitter',headerName:'提交人',width:130}),
+  gridColumn({field:'submitted_at',headerName:'提交时间（北京时间）',width:195}),
+  gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>[{label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
+]
+function navigate(page=1,perPage=props.reviews.per_page,search=props.search??''){
+  router.get('/logistics/allocation-cost-review',{page,per_page:perPage,search},{preserveState:true,preserveScroll:true,replace:true})
+}
+function openReview(id:number){
+  const row=props.reviews.data.find(r=>r.id===id)
+  if(!row)return
+  opened.value=row;note.value='';actual.value='';feedback.value='';comparison.value=null
+  void compare(row)
+}
+function closeReview(){
+  if(deciding.value)return
+  opened.value=null;compareSequence++;comparing.value=false
+}
 async function compare(row:Row){
-  if(comparing.value!==null||!row.review?.fingerprint)return
-  comparing.value=row.id;feedback.value=''
+  if(!row.review?.fingerprint)return
+  const sequence=++compareSequence
+  comparing.value=true;compareError.value=''
   try{
-    const response=await fetch('/logistics/allocation-cost-review/'+row.order_id+'/alternatives?fingerprint='+encodeURIComponent(row.review.fingerprint),{credentials:'same-origin',headers:{Accept:'application/json'}})
+    const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/alternatives?fingerprint='+encodeURIComponent(row.review.fingerprint),{credentials:'same-origin',headers:{Accept:'application/json'}})
     const result=await response.json()
     if(!response.ok)throw new Error(result.message||'费用比较失败')
-    comparisons.value[row.id]=result
-  }catch(e){feedback.value=e instanceof Error?e.message:'费用比较失败'}
-  finally{comparing.value=null}
+    if(sequence===compareSequence)comparison.value=result
+  }catch(e){if(sequence===compareSequence)compareError.value=e instanceof Error?e.message:'费用比较失败'}
+  finally{if(sequence===compareSequence)comparing.value=false}
 }
-
-async function decide(row:Row,decision:'approve'|'reject'){
-  if(deciding.value!==null||!row.review?.fingerprint)return
-  if(!notes.value[row.id]?.trim()){feedback.value='请填写审核原因';return}
-  deciding.value=row.id;feedback.value=''
+async function decide(decision:'approve'|'reject'){
+  const row=opened.value
+  if(deciding.value||!row?.review?.fingerprint)return
+  if(!note.value.trim()){feedback.value='请填写审核原因';return}
+  deciding.value=true;feedback.value=''
   try{
-    const response=await fetch('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
-      method:'POST',credentials:'same-origin',
-      headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-      body:JSON.stringify({decision,note:notes.value[row.id],fingerprint:row.review.fingerprint,actual_usd:actuals.value[row.id]||null}),
+    const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
+      body:JSON.stringify({decision,note:note.value,fingerprint:row.review.fingerprint,actual_usd:actual.value||null}),
     })
     const result=await response.json()
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
-    feedback.value=decision==='approve'?'审核通过，已进入原有物流流程':'已驳回，请运营重新分仓'
-    router.reload({only:['reviews']})
+    const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
+    publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
+    opened.value=null;compareSequence++
+    router.reload({only:['reviews','pendingTotal','returnedChildren']})
   }catch(e){feedback.value=e instanceof Error?e.message:'审核失败'}
-  finally{deciding.value=null}
+  finally{deciding.value=false}
 }
-const labels:Record<string,string> = {above_threshold:'预计运费超标',multiple_warehouses:'多仓分仓',incomplete_cost:'运费无法完整估算',usd_fx_unavailable:'美元汇率缺失'}
 async function save(){
   if(saving.value)return
-  const returnPending=!configuration.value.enabled && props.reviews.total>0
-  if(returnPending&&!window.confirm('关闭审核将撤回全部待审核方案，退回待分仓，不会自动发货。确认关闭？'))return
-  saving.value=true; feedback.value=''
+  const returnPending=!configuration.value.enabled&&((props.pendingTotal??props.reviews.total)+(props.returnedChildren??0)>0)
+  if(returnPending&&!window.confirm('关闭审核将撤回待审核方案：母订单退回待分仓，子单取消变更申请并恢复此前真实履约状态；不会直接执行仓库发货。确认关闭？'))return
+  saving.value=true;feedback.value=''
   try{
-    const response=await fetch('/logistics/allocation-cost-review/settings',{
-      method:'PATCH',credentials:'same-origin',
-      headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
+    const response=await activity.request('/logistics/allocation-cost-review/settings',{
+      method:'PATCH',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
       body:JSON.stringify({enabled:configuration.value.enabled,threshold_usd:configuration.value.threshold_usd,expected_revision:configuration.value.revision,return_pending:returnPending}),
     })
     const result=await response.json()
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'设置保存失败')
     configuration.value=result
-    feedback.value='已保存审核配置'
-    router.reload({only:['configuration','reviews']})
+    publishGlobalFeedback({state:'SUCCESS',title:'已保存审核配置',message:result.enabled?'分仓费用审核已开启':'分仓费用审核已关闭'})
+    router.reload({only:['configuration','reviews','pendingTotal','returnedChildren']})
   }catch(e){feedback.value=e instanceof Error?e.message:'设置保存失败'}
   finally{saving.value=false}
 }
 </script>
+
 <template>
   <Head title="分仓费用审核 · BYL ERP"/>
   <AuthenticatedLayout title="分仓费用审核" :breadcrumbs="['BYL ERP','物流','分仓费用审核']">
-    <section class="mx-auto space-y-3 p-4">
+    <section class="space-y-2 p-3" data-testid="allocation-cost-review">
       <header class="flex flex-wrap items-center gap-3">
-        <Link href="/logistics/wait-stock" class="text-sm underline">待分仓</Link>
-        <h1 class="font-semibold">分仓费用审核 ({{ reviews.total }})</h1>
-        <label class="flex items-center gap-2 text-sm"><input v-model="configuration.enabled" type="checkbox" :disabled="saving||(!integrationReady&&!configuration.enabled)">启用审核</label>
-        <label class="flex items-center gap-2 text-sm">阈值 USD <input v-model.number="configuration.threshold_usd" type="number" min="0" max="999999" step="0.01" class="w-24 rounded border p-1"></label>
-        <button type="button" class="rounded border px-3 py-1 text-sm" :disabled="saving" @click="save">保存</button>
+        <Link href="/logistics/wait-stock" class="erp-btn erp-btn-secondary">待分仓</Link>
+        <h1 class="font-semibold">分仓费用审核 ({{ pendingTotal??reviews.total }})</h1>
+        <label class="flex items-center gap-1 text-sm"><input v-model="configuration.enabled" data-testid="cost-review-enabled" type="checkbox" :disabled="saving||(!integrationReady&&!configuration.enabled)">启用审核</label>
+        <label class="flex items-center gap-1 text-sm">阈值 USD <input v-model.number="configuration.threshold_usd" data-testid="cost-review-threshold" type="number" min="0" max="999999" step="0.01" class="w-24 rounded border p-1"></label>
+        <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving" @click="save">保存</button>
       </header>
-      <p v-if="feedback" role="status" class="text-sm">{{ feedback }}</p>
-      <div class="overflow-x-auto">
-        <table class="w-full border-collapse text-left text-sm">
-          <thead><tr class="border-b"><th>订单</th><th>提交人 / 时间</th><th>预计 USD</th><th>审核原因</th><th>当前方案费用明细</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="row in reviews.data" :key="row.id" class="border-b align-top">
-              <td class="p-2">{{ row.order_number||row.order_id }}</td>
-              <td class="p-2">{{ row.submitter||'未确认' }} · {{ row.submitted_at }}</td>
-              <td class="p-2">{{ row.review?.estimated_total_usd==null?'未知':'$'+row.review.estimated_total_usd.toFixed(2) }}</td>
-              <td class="p-2">{{ row.review?.reasons.map(r=>labels[r]||r).join(' / ')||'需核实' }}</td>
-              <td class="p-2"><div v-for="(group,i) in row.cost?.groups??[]" :key="i">{{ group.warehouse_name }} · {{ group.amount_cny==null?'未知':'¥'+group.amount_cny.toFixed(2) }} · {{ group.status==='estimated'?'完整估算':'费用不完整' }}</div>
-                <button type="button" class="mt-1 rounded border px-2 py-1" :disabled="comparing!==null" @click="compare(row)">比较可行方案</button>
-                <div v-if="comparisons[row.id]" class="mt-2 space-y-1 text-xs">
-                  <div>当前实时估算：{{ comparisons[row.id].selected_estimated_usd==null?'未知':'$'+comparisons[row.id].selected_estimated_usd!.toFixed(2) }}</div>
-                  <div v-for="alternative in comparisons[row.id].alternatives" :key="alternative.plan_key">
-                    {{ alternative.warehouses.join(' + ') }} · ${{ alternative.estimated_usd.toFixed(2) }}
-                    <strong v-if="alternative.estimated_savings_usd!==null&&alternative.estimated_savings_usd>0" class="text-green-700">预计节省 ${{ alternative.estimated_savings_usd.toFixed(2) }}</strong>
-                  </div>
-                  <div v-if="!comparisons[row.id].alternatives.length">暂无完整可比报价</div>
-                  <div v-if="comparisons[row.id].unverified_count||comparisons[row.id].unexamined_count">未核实 {{ comparisons[row.id].unverified_count }}；未测算 {{ comparisons[row.id].unexamined_count }}</div>
-                </div>
-              </td>
-              <td class="p-2 min-w-48">
-                <textarea v-model="notes[row.id]" placeholder="审核原因（必填）" maxlength="1000" class="w-full rounded border p-1" rows="2"></textarea>
-                <input v-model="actuals[row.id]" type="number" min="0" step="0.01" placeholder="已核实费用 USD（可选）" class="w-full rounded border p-1">
-                <div class="mt-1 flex gap-2">
-                  <button type="button" class="rounded border px-2 py-1" :disabled="deciding!==null" @click="decide(row,'reject')">驳回</button>
-                  <button type="button" class="rounded border px-2 py-1" :disabled="deciding!==null" @click="decide(row,'approve')">通过</button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!reviews.data.length"><td colspan="6" class="p-3 text-center">暂无待审核订单</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="flex items-center justify-end gap-3 text-sm">
-        <Link v-if="reviews.current_page>1" :href="'?page='+(reviews.current_page-1)">上一页</Link>
-        {{ reviews.current_page }} / {{ reviews.last_page }}
-        <Link v-if="reviews.current_page<reviews.last_page" :href="'?page='+(reviews.current_page+1)">下一页</Link>
-      </div>
-      <p v-if="!integrationReady" class="text-xs text-gray-500">当前为开发候选：全链路验收前禁止启用审核。</p>
-      <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际物流账单。</p>
+      <p v-if="feedback&&!opened" role="alert" class="text-sm text-red-700">{{ feedback }}</p>
+      <GlobalGrid namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
+        :required-column-ids="['order_number','estimated_usd','actions']" :page="reviews" :search="search??''"
+        search-placeholder="搜索全部订单号..." :enable-selection="false"
+        @search-change="navigate(1,reviews.per_page,$event)" @page-change="navigate($event)"
+        @page-size-change="$event!=='all'&&navigate(1,$event)"/>
+      <p v-if="returnedChildren" class="text-xs text-amber-700">驳回后仍暂停发货的子单：{{ returnedChildren }}，请运营在原订单履约发货重新提交。</p>
+      <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
+      <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际账单。</p>
     </section>
+    <Teleport to="body">
+      <div v-if="opened" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" @click.self="closeReview">
+        <section role="dialog" aria-modal="true" aria-label="分仓费用审核详情" data-testid="cost-review-dialog" class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg bg-white p-5 text-gray-800 shadow-xl">
+          <header class="mb-3 flex items-center justify-between">
+            <div><h2 class="font-semibold">审核 {{ opened.order_number }}</h2><p class="text-sm text-gray-600">{{ reasons(opened) }}</p></div>
+            <button type="button" class="erp-btn erp-btn-secondary" @click="closeReview">关闭</button>
+          </header>
+          <div class="grid gap-3 md:grid-cols-2">
+            <div class="rounded border p-3">
+              <p class="text-sm text-gray-600">提交时预计费用</p><strong class="text-xl">{{ usd(opened.review?.estimated_total_usd) }}</strong>
+              <div v-for="(group,i) in opened.cost?.groups??[]" :key="i" class="mt-2 border-t pt-2 text-sm">{{ group.warehouse_name }} · {{ cny(group.amount_cny) }}<div class="text-xs text-gray-500">{{ group.carrier||'待选物流商' }} {{ group.service||'' }} · {{ group.status==='estimated'?'完整估算':'费用不完整' }}</div></div>
+            </div>
+            <div class="rounded border p-3">
+              <div class="flex items-center justify-between"><strong class="text-sm">可行低成本方案</strong><button type="button" class="erp-btn erp-btn-secondary" :disabled="comparing" @click="compare(opened)">刷新</button></div>
+              <p v-if="comparing" class="text-sm">正在测算…</p>
+              <p v-else-if="compareError" role="alert" class="text-sm text-red-700">{{ compareError }}</p>
+              <div v-else-if="comparison" data-testid="cost-review-comparison" class="space-y-2 text-sm">
+                <p>当前实时估算：{{ usd(comparison.selected_estimated_usd) }}</p>
+                <div v-for="alt in comparison.alternatives" :key="alt.plan_key" class="border-t pt-1">{{ alt.warehouses.join(' + ') }} · {{ usd(alt.estimated_usd) }}<strong v-if="alt.estimated_savings_usd!==null&&alt.estimated_savings_usd>0" class="ml-2 text-green-700">预计节省 {{ usd(alt.estimated_savings_usd) }}</strong></div>
+                <p v-if="!comparison.alternatives.length">暂无完整可比报价</p>
+                <p class="text-xs text-gray-500">未核实 {{ comparison.unverified_count }}；未测算 {{ comparison.unexamined_count }}。{{ comparison.message }}</p>
+              </div>
+            </div>
+          </div>
+          <label class="mt-3 block text-sm">审核原因（必填）<textarea v-model="note" data-testid="cost-review-note" maxlength="1000" class="mt-1 block w-full rounded border p-2" rows="2"/></label>
+          <label class="mt-2 block text-sm">已核实费用 USD（可选）<input v-model="actual" type="number" min="0" step="0.01" class="ml-2 rounded border p-1"></label>
+          <p v-if="feedback" role="alert" class="mt-2 text-sm text-red-700">{{ feedback }}</p>
+          <footer class="mt-3 flex justify-end gap-2">
+            <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">驳回重新分仓</button>
+            <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding" @click="decide('approve')">通过审核</button>
+          </footer>
+        </section>
+      </div>
+    </Teleport>
   </AuthenticatedLayout>
 </template>

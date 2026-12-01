@@ -49,6 +49,7 @@ final class ReplacementFulfillmentService
             $root = Order::query()->with(['address', 'items', 'shipment', 'originalFulfillmentChildren.items', 'originalFulfillmentChildren.shipment'])
                 ->whereKey($rootId)->lockForUpdate()->firstOrFail();
             abort_if($root->isOperationallyArchived(), 409, '归档订单不能补发。');
+            AllocationCostReviewHold::assertReleased($root);
 
             abort_unless(array_key_exists($reason, self::REASONS), 422, '无效补发原因');
             abort_unless($this->originalLogisticsStarted($root), 409, '原订单尚未进入实际物流，请使用重新分仓而不是补发');
@@ -131,7 +132,7 @@ final class ReplacementFulfillmentService
                 'warehouse_id' => $warehouse->getKey(),
                 'warehouse_selection_source' => 'replacement',
                 'logistics_note' => self::REASONS[$reason].($note ? ' · '.$note : ''),
-            ], $actor);
+            ], $actor, canonicalAllocation: true);
 
             $fresh = $replacement->fresh(['items', 'address', 'shipment.warehouse', 'fulfillmentOrigin']);
             $this->audit->record(

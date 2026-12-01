@@ -201,6 +201,10 @@ final class OrderWarehouseRouting
                 && ($shipment?->warehouse_id === null ? null : (int) $shipment->warehouse_id) === $targetWarehouseId) {
                 return $this->project($locked);
             }
+            \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($locked);
+            abort_if($locked->fulfillment_parent_id === null && $targetWarehouseId !== null
+                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                409, '费用审核已开启，请在待分仓提交完整方案；已有分仓请先撤销后重新提交。');
             $reactivatedUnassignedChild = $locked->fulfillment_parent_id !== null
                 && ($locked->workflow_status === 'pending_allocation'
                     || ($locked->routing_warehouse_code === self::UNASSIGNED
@@ -213,8 +217,12 @@ final class OrderWarehouseRouting
                     $locked, (int) $warehouse->getKey(), $actor, null, $stockExceptionAcknowledged
                 );
 
-                return $this->project($updated->fresh(['shipment.warehouse']));
+                return [...$this->project($updated->fresh(['shipment.warehouse'])),
+                    'cost_review_pending'=>$updated->fulfillmentAllocation?->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING];
             }
+            abort_if($locked->fulfillment_parent_id !== null && $targetWarehouseId !== null
+                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                409, '费用审核已开启，请在原订单的履约发货中提交子单分仓变更。');
             $this->assertSafeToReassign($locked, $shipment);
             $this->syncSubmittedAllocation($locked, $warehouse, $code, $actor);
 

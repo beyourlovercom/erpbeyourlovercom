@@ -15,6 +15,7 @@ final class AllocationCostReviewSettings
 {
     public const PENDING = 'cost_review_pending';
     public const REJECTED = 'cost_review_rejected';
+    public const CHILD_RETURNED = 'cost_review_child_returned';
 
     public function canManage(?Authenticatable $actor): bool
     {
@@ -51,13 +52,13 @@ final class AllocationCostReviewSettings
             abort_if($enabled && ! config('allocation_cost_review.integration_ready', false), 409,
                 '分仓费用审核尚未完成全链路验收，暂不可开启。');
             if (! $enabled && $before['enabled']) {
-                $pending = FulfillmentAllocation::query()->where('status', self::PENDING)->lockForUpdate()->get();
+                $pending = FulfillmentAllocation::query()->whereIn('status', [self::PENDING,self::CHILD_RETURNED])->lockForUpdate()->get();
                 abort_if($pending->isNotEmpty() && ! $returnPending, 409, '仍有待审核方案，关闭时须确认全部退回待分仓（不会自动发货）。');
                 foreach ($pending as $allocation) {
                     $plan = $allocation->plan_snapshot ?? [];
                     $prior = $plan['cost_review'] ?? [];
                     $plan['cost_review'] = [...$prior, 'state'=>'cancelled_on_disable',
-                        'note'=>'管理员关闭分仓费用审核，原方案未执行，请重新分仓。',
+                        'note'=>$allocation->decision_source === 'child_reallocation' ? '管理员关闭费用审核，取消子单变更申请，保留此前真实履约状态。' : '管理员关闭分仓费用审核，原方案未执行，请重新分仓。',
                         'reviewed_by'=>$actor->getAuthIdentifier(),'reviewed_at'=>now('Asia/Shanghai')->toIso8601String()];
                     $allocation->forceFill(['status'=>self::REJECTED,'plan_snapshot'=>$plan])->save();
                     app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web),

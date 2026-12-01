@@ -1141,7 +1141,9 @@ final class OrderController
                 'reason_label' => $this->replacementReasonLabel($segment->fulfillment_reason),
                 'origin_fulfillment_id' => $segment->fulfillment_origin_id,
                 'origin_erp_order_id' => $segment->fulfillmentOrigin?->erp_order_id,
-                'can_reallocate' => $isSplit
+                'cost_review_status'=>$segment->fulfillmentAllocation?->status,
+                'cost_review_note'=>$segment->fulfillmentAllocation?->plan_snapshot['cost_review']['note'] ?? null,
+                'can_reallocate' => $segment->fulfillmentAllocation?->status !== \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING && $isSplit
                     && (string) ($segment->fulfillment_role ?? '') !== 'replacement'
                     && ! $this->segmentLogisticsStarted($segment)
                     && collect($startedOriginalIds)->contains(fn ($id): bool => (int) $id !== (int) $segment->getKey()),

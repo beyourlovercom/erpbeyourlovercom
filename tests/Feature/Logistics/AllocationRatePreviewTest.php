@@ -73,6 +73,39 @@ final class AllocationRatePreviewTest extends TestCase
             'per_weight_amount' => $linear, 'per_extra_item_amount' => $type === 'handling' ? 0.8 : null, 'source_cells' => 'A1:D1']);
     }
 
+    public function test_cost_review_automatic_complete_low_cost_preserves_legacy_reservation(): void
+    {
+        $u=$this->actor(['logistics.view','logistics.operate']);
+        $admin=User::factory()->create(['is_active'=>true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
+        config(['allocation_cost_review.integration_ready'=>true,'inventory_auto_allocation.enabled'=>true,'inventory_auto_allocation.dry_run'=>false,
+            'warehouse_routing.countries.DE'=>['automatic'=>true,'strategy'=>'fixed','warehouses'=>[['code'=>'DE','priority'=>1,'role'=>'primary']]],
+            'xlwms.de_authoritative_auto_apply_enabled'=>false]);
+        app(FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8],['USD'=>false,'EUR'=>false],null);
+        $o=$this->order($u,'DE');
+        $de=Warehouse::where('code','DE')->firstOrFail();
+        $de->serviceRegions()->firstOrCreate(['country_code'=>'DE'],['priority'=>1]);
+        \App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch::create(['warehouse_id'=>$de->id,'source_type'=>'xlsx','sync_mode'=>'full','status'=>'confirmed','confirmed_at'=>now()]);
+        foreach($o->items as $item){
+            $p=Product::findOrFail($item->product_id);
+            $e=ProductWeightEvidence::create(['product_id'=>$p->id,'weight_kind'=>'shipping_reference_weight','observed_weight_kg'=>0.5,'raw_sku'=>$p->sku,'source_type'=>'manual_entry','source_reference'=>'auto-cost-review-test','status'=>'adopted','reviewed_at'=>now()]);
+            $p->forceFill(['shipping_weight_kg'=>0.5,'shipping_weight_evidence_id'=>$e->id,'standard_packaging_cost'=>1,'cost_currency'=>'CNY'])->save();
+            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+        }
+        $v=$this->version($u,'auto-cost-review-verified','approved');
+        $this->rateComponent($v,'DE','DE','DHL','domestic','transport',4,null,true);
+        $this->rateComponent($v,'DE','DE','DHL','domestic','handling',1,null,true);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
+        $service=app(\App\Modules\Logistics\Application\AutomaticAllocationService::class);
+        $result=$service->allocate($o);
+        $this->assertSame('ALREADY_RESERVED',$result['state'],json_encode($result,JSON_UNESCAPED_UNICODE));
+        $this->assertSame('DE',$o->fresh()->shipment->warehouse->code);
+        $this->assertDatabaseCount('inventory_reservations',1);
+        $this->assertDatabaseCount('fulfillment_allocations',0);
+        $this->assertDatabaseHas('audit_records',['action'=>'order.automatic_allocation_cost_checked','actor_id'=>null]);
+        $this->assertFalse($service->allocate($o->fresh())['mutated']);
+    }
+
     public function test_cost_review_complete_verified_rate_comparison_only_reports_eligible_savings(): void
     {
         $u=$this->actor(['logistics.view','logistics.operate']);
