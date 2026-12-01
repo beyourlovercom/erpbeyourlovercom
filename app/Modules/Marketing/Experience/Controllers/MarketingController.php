@@ -45,7 +45,7 @@ final class MarketingController
     public function overview(Request $request): Response
     {
         return Inertia::render('Marketing/Overview', [
-            'canManageEmails' => $request->user()->can('system.permissions.manage'),
+            'canManageEmails' => $request->user()->can('marketing.emails.view') || $request->user()->can('system.permissions.manage'),
             'metrics' => [
                 'subscribers' => MarketingSubscriber::query()->count(),
                 'subscriptions' => DB::table('marketing_subscriptions')->count(),

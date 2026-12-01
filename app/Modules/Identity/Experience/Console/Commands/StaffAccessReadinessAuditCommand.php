@@ -47,7 +47,7 @@ final class StaffAccessReadinessAuditCommand extends Command
         foreach (self::REQUIREMENTS as $key => $required) {
             $preset = RolePreset::from($key);
             $role = Role::query()->where('key', $preset->roleKey())->first();
-            $actual = $role?->permissions()->pluck('key')->all() ?? [];
+            $actual = \App\Modules\Identity\Application\ModulePermissionCatalog::expand($role?->permissions()->pluck('key')->all() ?? []);
             $missing = array_values(array_diff($required, $actual));
             sort($missing);
             $activeUsers = 0;

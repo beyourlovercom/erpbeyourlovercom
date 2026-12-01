@@ -24,7 +24,7 @@ final class OrderOmsBatchImportTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->withHeader('Accept', 'application/json');
+        $this->withoutVite()->withHeader('Accept', 'application/json');
     }
 
     private function userWith(array $permissions): User
@@ -85,7 +85,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_wps_and_excel_date_formats_normalize_without_creating_orders(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         $serial = (string) (int) Date::PHPToExcel(
             new \DateTimeImmutable('2026-10-10')
@@ -115,7 +115,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_impossible_calendar_dates_are_rejected(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         foreach (['', '2026/02/30', '2026-13-01', '2026/10', 'not a date', '999999'] as $index => $value) {
             $response = $this->actingAs($user)->post('/orders/oms/import/preview', ['import_type' => 'website',
@@ -129,7 +129,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_multiple_sku_rows_with_same_order_number_create_one_canonical_order(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         Product::query()->create(['sku' => 'A1', 'name' => 'Accessory']);
         $file = $this->groupedXlsx();
@@ -159,7 +159,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_conflicting_order_level_fields_in_sku_followup_line_reject_the_entire_file(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         Product::query()->create(['sku' => 'A1', 'name' => 'Accessory']);
         $result = $this->actingAs($user)->post('/orders/oms/import/preview', ['import_type' => 'website',
@@ -286,7 +286,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_template_download_uses_xlsx_with_matching_header_and_help_sheet(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $result = $this->actingAs($user)->get('/orders/oms/import/template');
         $result->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         $file = UploadedFile::fake()->createWithContent('template.xlsx', $result->getContent());
@@ -305,7 +305,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_preflight_then_confirm_creates_audited_manual_customer_order_once(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'MF414A Sample', 'is_active' => true]);
         $file = $this->xlsx();
         $result = $this->actingAs($user)->post('/orders/oms/import/preview', ['import_type' => 'website',
@@ -335,7 +335,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_all_three_import_types_preserve_original_number_and_correct_business_kind(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         foreach ([
             'website' => 'customer',
@@ -371,7 +371,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_all_four_import_types_match_sku_case_insensitively_and_store_canonical_sku(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $product = Product::query()->create(['sku' => 'VA617A-PINK', 'name' => 'Pink Clock']);
         $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
 
@@ -403,7 +403,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_case_insensitive_sku_collision_is_rejected_without_writes(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'VA617A-PINK', 'name' => 'First']);
         Product::query()->create(['sku' => 'va617a-pink', 'name' => 'Second']);
         $preview = $this->actingAs($user)->post('/orders/oms/import/preview', [
@@ -417,7 +417,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_preview_type_is_required_and_token_cannot_confirm_as_another_type(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Main']);
         $file = $this->xlsx();
         $this->actingAs($user)->post('/orders/oms/import/preview', [
@@ -438,7 +438,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_preflight_reports_unknown_sku_and_duplicate_without_any_writes(): void
     {
-        $user = $this->userWith(['orders.view', 'orders.create']);
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $result = $this->actingAs($user)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $this->xlsx(sku: 'INVALID')])->assertOk()->json();
         $this->assertNull($result['token']);
         $this->assertNotEmpty($result['errors']);
@@ -448,8 +448,8 @@ final class OrderOmsBatchImportTest extends TestCase
     public function test_preflight_token_cannot_be_used_by_different_user_or_file(): void
     {
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Test']);
-        $first = $this->userWith(['orders.view', 'orders.create']);
-        $second = $this->userWith(['orders.view', 'orders.create']);
+        $first = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
+        $second = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $token = $this->actingAs($first)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $this->xlsx()])->assertOk()->json('token');
         $this->actingAs($second)->post('/orders/oms/import/confirm', ['import_type' => 'website',
             'file' => $this->xlsx(), 'token' => $token, 'confirm' => '1',
@@ -460,7 +460,7 @@ final class OrderOmsBatchImportTest extends TestCase
         $this->assertDatabaseCount('orders', 0);
     }
 
-    public function test_import_requires_both_view_and_create_permissions(): void
+    public function test_import_requires_view_create_and_import_permissions(): void
     {
         $viewer = $this->userWith(['orders.view']);
         $this->actingAs($viewer)->get('/orders/oms/import/template')->assertForbidden();
@@ -468,6 +468,8 @@ final class OrderOmsBatchImportTest extends TestCase
         $this->actingAs($viewer)->post('/orders/oms/import/confirm', ['import_type' => 'website',
             'file' => $this->xlsx(), 'token' => 'invalid', 'confirm' => 1,
         ])->assertForbidden();
+        $manualCreator = $this->userWith(['orders.view', 'orders.create']);
+        $this->actingAs($manualCreator)->get('/orders/oms/import/template')->assertForbidden();
         $creator = $this->userWith(['orders.create']);
         $this->actingAs($creator)->get('/orders/oms/import/template')->assertForbidden();
         $this->actingAs($creator)->get('/orders/oms/export')->assertForbidden();
@@ -475,7 +477,7 @@ final class OrderOmsBatchImportTest extends TestCase
 
     public function test_kol_only_specialist_cannot_bulk_create_customer_orders_even_with_create_permission(): void
     {
-        $kolOnly = $this->userWith(['orders.view', 'orders.create', 'kol.view']);
+        $kolOnly = $this->userWith(['orders.view', 'orders.create', 'orders.import', 'kol.view']);
         $this->actingAs($kolOnly)->get('/orders/oms/import/template')->assertForbidden();
         $this->actingAs($kolOnly)->post('/orders/oms/import/preview', ['import_type' => 'website', 'file' => $this->xlsx()])->assertForbidden();
         $this->actingAs($kolOnly)->post('/orders/oms/import/confirm', ['import_type' => 'website',

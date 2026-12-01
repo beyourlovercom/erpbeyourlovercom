@@ -18,9 +18,13 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): voi
     Route::get('/marketing/promotions', fn () => app(MarketingController::class)->planned('promotions'))->name('marketing.promotions');
 });
 
+Route::middleware(['web', 'auth', 'any.permission:marketing.emails.view,system.permissions.manage'])->group(function (): void {
+    Route::get('/marketing/emails', [KolEmailCenterController::class, 'index'])->name('marketing.emails');
+});
+
 // Global email administration retains its original permission boundary.
 Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(function (): void {
-    Route::get('/marketing/emails', [KolEmailCenterController::class, 'index'])->name('marketing.emails');
+
     Route::post('/marketing/emails/woo', WooEmailManagementController::class)
         ->middleware('throttle:20,1')->name('marketing.emails.woo');
     Route::middleware(['can:kol.view', 'can:kol.affiliates.manage'])->group(function (): void {

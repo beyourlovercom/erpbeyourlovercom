@@ -197,7 +197,7 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku),
       canAdd:(r:GridRow)=>props.canOperate&&!!r.is_active&&!r.selected_material_code_key,add:(r:GridRow)=>editMaterial(Number(r.id))}},
   {colId:'material_name',field:'material_name',headerName:'库存表名称',width:320,sortable:true,filter:false,tooltipField:'material_name',
-    cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate&&!!r.is_active&&!r.selected_material_code_key,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
+    cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',canActivate:(r:GridRow)=>props.canOperate,activate:(r:GridRow)=>editMaterial(Number(r.id),undefined,true)}},
   {colId:'name_status',field:'name_status',headerName:'名称核对',width:135,sortable:true,filter:false},
   {colId:'source_material_name',field:'source_material_name',headerName:'原表物料名称',width:300,sortable:true,filter:false,initialHide:true,tooltipField:'source_material_name',
     cellRenderer:SkuMappingGridCell,cellRendererParams:{mode:'text',activate:(r:GridRow)=>showMaterial(r.product as ProductSku)}},
@@ -338,7 +338,7 @@ const unboundColumns:ColDef<GridRow>[]=[
           <select v-else v-model="materialEdit.productId" required class="erp-select w-full"><option :value="null">选择商品</option><option v-for="p in productOptions" :key="p.id" :value="p.id">{{p.sku}}</option></select>
         </label>
         <label v-if="!materialEdit.nameOnly" class="block">库存表代码（选填）<input v-model="materialEdit.material_code" :readonly="materialEdit.lockedMaterial" maxlength="128" placeholder="没有代码可以留空" class="erp-input w-full"/></label>
-        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" :readonly="materialEdit.lockedMaterial" required class="erp-textarea w-full" rows="2" placeholder="填写库存表原始名称"/></label>
+        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" :readonly="materialEdit.lockedMaterial" :required="!materialEdit.nameOnly" class="erp-textarea w-full" rows="2" placeholder="填写库存表原始名称"/></label>
         <label class="block">备注（选填）<textarea v-model="materialEdit.binding_evidence" class="erp-textarea w-full" rows="2" placeholder="如有需要，可填写备注"/></label>
         <template v-if="!materialEdit.nameOnly && materialEdit.material_code.trim()">
           <label v-if="canApproveStock" class="flex gap-2"><input type="checkbox" v-model="materialEdit.factory_stock_approved"/>计入工厂可用库存</label>

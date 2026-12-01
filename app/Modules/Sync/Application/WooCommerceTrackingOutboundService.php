@@ -38,6 +38,8 @@ final class WooCommerceTrackingOutboundService
     public function pushOne(Model $order, ?Authenticatable $actor, bool $verifyRemote = false, bool $syncOrderStatus = true, bool $allowLegacyTrackingContract = false, bool $recoverFailure = false): array
     {
         $prepared = $this->prepare($order);
+        $deferStatusEvidence = ! $verifyRemote && config('tracking_sync_v2.oversea_immediate_enabled', false)
+            && in_array(strtoupper((string) $order->shipment?->warehouse?->code), ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA'], true);
         if ($recoverFailure && (! $actor || ! $verifyRemote)) {
             throw new DomainException('异常恢复需要人工授权和官网回读。');
         }
@@ -109,7 +111,7 @@ final class WooCommerceTrackingOutboundService
             }
             $this->manualSync->completeFromAutomaticTracking($order, $actor, 'WooCommerce tracking outbound already verified.');
             $statusSync = $syncOrderStatus
-                ? $this->orderStatusOutbound->pushOne($order)
+                ? $this->orderStatusOutbound->pushOne($order, deferTrackingEvidence: $deferStatusEvidence)
                 : ['status' => 'skipped'];
 
             return [
@@ -198,7 +200,7 @@ final class WooCommerceTrackingOutboundService
         $completed = $this->outbox->complete($claimed->id, $lockToken);
         $this->manualSync->completeFromAutomaticTracking($order, $actor, 'WooCommerce tracking outbound verified.');
         $statusSync = $syncOrderStatus
-            ? $this->orderStatusOutbound->pushOne($order, verifyRemote: $verifyRemote, recoveryActor: $recoverFailure ? $actor : null)
+            ? $this->orderStatusOutbound->pushOne($order, verifyRemote: $verifyRemote, recoveryActor: $recoverFailure ? $actor : null, deferTrackingEvidence: $deferStatusEvidence)
             : ['status' => 'skipped'];
         if ($syncOrderStatus && $verifyRemote && ($statusSync['status'] ?? '') !== 'completed') {
             return [

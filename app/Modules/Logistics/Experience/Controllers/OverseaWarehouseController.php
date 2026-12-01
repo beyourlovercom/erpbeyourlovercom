@@ -9,6 +9,7 @@ use App\Modules\Logistics\Application\LogisticsReviewAccess;
 use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
 use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
 use App\Modules\Logistics\Application\OverseaFiles\OverseaOutboundFileService;
+use App\Modules\Logistics\Application\OverseaManualShipmentService;
 use App\Modules\Logistics\Application\OverseaTrackingReturnService;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
@@ -40,7 +41,9 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -171,7 +174,7 @@ final class OverseaWarehouseController
             && Schema::hasTable('shipout_production_batch_items')
             ? DB::table('shipout_production_batch_items')
                 ->whereIn('order_id', $shipments->getCollection()->pluck('order_id')->all())
-                ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id'])->unique('order_id')->keyBy('order_id')
+                ->orderByDesc('id')->get(['order_id', 'status', 'result_code', 'provider_order_id', 'updated_at'])->unique('order_id')->keyBy('order_id')
             : collect();
         // Latest durable, sanitized signed OMS evidence: no provider HTTP
         // while listing, pagination or counting.
@@ -475,7 +478,10 @@ final class OverseaWarehouseController
             'carrier' => ['sometimes', 'required', 'string', 'max:191', Rule::exists('logistics_carriers', 'name')->where('is_active', true)],
             'service' => ['sometimes', 'nullable', 'string', 'max:191'],
             'tracking_number' => ['sometimes', 'nullable', 'string', 'max:128'],
+            'confirm_shipped' => ['sometimes', 'boolean'],
         ]);
+        $confirmShipped = (bool) ($data['confirm_shipped'] ?? false);
+        unset($data['confirm_shipped']);
         $movedTracking = false;
         $remark = trim((string) ($data['note'] ?? ''));
         // MorePlus: a strict USPS 22-digit tracking value belongs to Tracking,
@@ -503,6 +509,9 @@ final class OverseaWarehouseController
             }
         }
 
+        if ($confirmShipped) {
+            abort_unless($this->executionAccess->allows($request->user()), 403, '当前账号没有确认发货权限');
+        }
         if (! $this->executionAccess->allows($request->user())) {
             $forbidden = array_diff(array_keys($data), ['warehouse_id', 'note']);
             abort_if($forbidden !== [], 403, '当前账号仅可审核，不可修改发货执行字段');
@@ -512,6 +521,7 @@ final class OverseaWarehouseController
 
         $completion = null;
         if (filled($data['tracking_number'] ?? null)
+            && ! $confirmShipped
             && strcasecmp((string) ($updated->shipment?->warehouse?->code ?? ''), 'US-LA') === 0
             && $this->executionAccess->allows($request->user())) {
             // One independent signed GET only for MorePlus: exact OMS Shipped
@@ -519,13 +529,31 @@ final class OverseaWarehouseController
             $completion = app(ShipOutMorePlusVerifiedTrackingCompletion::class)
                 ->tryComplete($updated, $request->user());
         }
+        $completionError = null;
+        if ($confirmShipped && filled($data['tracking_number'] ?? null) && ! $movedTracking) {
+            try {
+                $tracking = trim((string) $data['tracking_number']);
+                abort_unless(preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/\+\-]*\z/D', $tracking) === 1, 422, '请填写有效物流单号');
+                abort_if(DB::table('shipments')->where('tracking_number', $tracking)->where('order_id', '!=', $order->id)->exists(), 409, 'Tracking 已关联其他订单');
+                $service = app(OverseaManualShipmentService::class);
+                $code = OverseaWarehouseReviewService::canonicalWarehouseCode($updated->shipment?->warehouse?->code);
+                $result = $code === 'US-SM'
+                    ? $service->confirmUsSm($updated, (string) $data['tracking_number'], $request->user())
+                    : $service->confirmNonOms($updated, (string) $data['tracking_number'], $request->user());
+                $completion = ['status' => 'shipped', 'website_sync' => data_get($result, 'sync.status')];
+            } catch (\Throwable $error) {
+                $completionError = $error instanceof HttpExceptionInterface
+                    ? $error->getMessage() : '请核对发货记录及同步回执';
+                Log::warning('OVERSEA_TRACKING_CONFIRM_FAILED', ['order_id' => $order->id, 'type' => $error::class]);
+            }
+        }
         $latest = $updated->fresh(['shipment', 'shipment.overseaReview']);
         $saved = $latest->shipment;
         $message = $completion && $completion['status'] === 'shipped'
-            ? '仓库真实出库凭证已核实，ERP 已发货；官网由同步模块定时处理'
-            : ($movedTracking
+            ? ($confirmShipped ? '人工确认成功，ERP 已发货；官网由同步模块处理' : '仓库真实出库凭证已核实，ERP 已发货；官网由同步模块处理')
+            : ($completionError ? 'Tracking 已保存，但确认发货未完成：'.$completionError.' [OVERSEA_TRACKING_CONFIRM_FAILED]' : ($movedTracking
                 ? '已将 USPS 单号自动归位 Tracking No.；仍待真实出库核实'
-                : '字段已保存，无需刷新页面');
+                : ($confirmShipped && $completion ? 'Tracking 已保存，仓库尚未确认真实出库，系统继续查询' : '字段已保存，无需刷新页面')));
 
         // Axios inline edit: one tiny JSON response, no Inertia redirect,
         // no full order-list SQL query, and no page reload.
@@ -539,6 +567,7 @@ final class OverseaWarehouseController
                 'note' => $saved?->overseaReview?->note,
                 'auto_shipped' => $completion && $completion['status'] === 'shipped',
                 'website_sync' => $completion['website_sync'] ?? null,
+                'completion_error' => $completionError,
                 'tracking_moved' => $movedTracking,
                 'message' => $message,
             ])->header('Cache-Control', 'no-store, private');
@@ -695,6 +724,16 @@ final class OverseaWarehouseController
         $review = $shipment->overseaReview;
         $effectiveApproved = $review?->status === 'approved'
             && (int) $review->reviewed_warehouse_id === (int) $shipment->warehouse_id;
+
+        // Mirror the queue's release fence in the row projection. Retain
+        // historical batch evidence; only suppress an acknowledged pre-CREATE skip.
+        $release = $order?->operationalMarkers->firstWhere('marker', WarehouseExceptionResolution::RETRY_RELEASED);
+        if ($shipOutAttempt === null && $shipOutReadback === null && ($shipOutBatchItem->status ?? null) === 'skipped'
+            && blank($shipOutBatchItem->provider_order_id ?? null)
+            && $release?->marked_at !== null && isset($shipOutBatchItem->updated_at)
+            && $release->marked_at->gte(Carbon::parse($shipOutBatchItem->updated_at))) {
+            $shipOutBatchItem = null;
+        }
 
         return [
             'line' => $line,

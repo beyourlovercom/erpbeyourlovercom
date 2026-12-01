@@ -2,20 +2,22 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\WooCommerceTrackingOutboundService;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-/** Record sync intent only; Sync OS executes it on its existing 30-minute schedule. */
+/** Persist the deduplicated sync intent first; optional overseas immediate dispatch reuses Sync OS. */
 final class ShipmentWebsiteSyncHandoff
 {
     public function __construct(private readonly WooCommerceTrackingOutboundService $outbound) {}
 
     /** @return array{status:string} */
-    public function afterShipmentSaved(Order $order): array
+    public function afterShipmentSaved(Order $order, bool $oversea = false, ?Authenticatable $actor = null): array
     {
-        if (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($order->fresh()?->workflow_status)) {
+        if (DomesticShippingHold::isHeld($order->fresh()?->workflow_status)) {
             return ['status' => 'not_required'];
         }
         $root = $order->fulfillment_parent_id ? $order->fulfillmentParent : $order;
@@ -26,9 +28,23 @@ final class ShipmentWebsiteSyncHandoff
         }
 
         try {
-            $result = $this->outbound->enqueueForPeriodicSync(
-                $order->fresh(['shipment', 'items', 'externalReferences', 'fulfillmentParent.externalReferences'])
-            );
+            $fresh = $order->fresh(['shipment', 'items', 'externalReferences', 'fulfillmentParent.externalReferences']);
+            $result = $this->outbound->enqueueForPeriodicSync($fresh);
+            // Keep the existing global immediate switch and domestic flows untouched.
+            // Only an explicitly enabled overseas release may dispatch after the durable enqueue.
+            if ($oversea && config('tracking_sync_v2.oversea_immediate_enabled', false)
+                && $result['status'] === 'pending') {
+                $dispatch = $this->outbound->pushOne($fresh, $actor);
+                if (($dispatch['status'] ?? null) === 'completed') {
+                    $status = $dispatch['order_status_sync'] ?? null;
+
+                    return ['status' => $status === 'completed' ? 'already_synced'
+                        : (in_array($status, ['retry_scheduled', 'retry_wait', 'processing'], true) ? 'pending' : 'handoff_failed')];
+                }
+
+                return ['status' => in_array($dispatch['status'] ?? null, ['processing', 'retry_scheduled', 'retry_wait'], true)
+                    ? 'pending' : 'handoff_failed'];
+            }
 
             return ['status' => match ($result['status']) {
                 'completed' => 'already_synced',

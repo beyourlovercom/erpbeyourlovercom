@@ -277,7 +277,8 @@ final class FactoryNativeImportTest extends TestCase
         $this->assertDatabaseHas('product_material_versions',['id'=>$b->id,'product_id'=>null,'binding_source'=>'manual_excluded','factory_stock_approved'=>false,'factory_physical_qty'=>12]);
         $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>20,'quantity_reserved'=>2,'factory_native_status'=>'held']);
         $this->putJson('/products/'.$p->id.'/material-info',['material_code'=>'SEL-B','material_name'=>'SELECT123 原表 B'])->assertConflict();
-        $this->putJson('/products/'.$p->id.'/material-info',['material_name'=>'Wrong name'])->assertUnprocessable();
+        $this->putJson('/products/'.$p->id.'/material-info',['material_name'=>'Manual display name'])->assertOk();
+        $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'Manual display name','material_name_manual_override'=>true,'selected_material_code_key'=>'SEL-A']);
         $this->postJson('/products/skus/auto-match')->assertOk();
         $this->assertDatabaseHas('product_material_versions',['id'=>$new->id,'product_id'=>null]);
         \App\Modules\Products\Infrastructure\Models\ProductCostSource::create([
@@ -288,7 +289,8 @@ final class FactoryNativeImportTest extends TestCase
         $path=$this->fixture([['SEL-A','SELECT123 最新原表 A',9,0],['SEL-B','SELECT123 最新原表 B',50,0],['SEL-C','SELECT123 新版本',90,0],['SEL-D','SELECT123 新原表',100,0]]);
         try {
             $this->nativePost(['file'=>$this->upload($path),'stock_count_at'=>now()->subDay()->toDateString()],['Accept'=>'application/json'])->assertOk()->assertJsonPath('applied_products',1);
-            $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'SELECT123 最新原表 A']);
+            $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'Manual display name','material_name_manual_override'=>true]);
+            $this->assertDatabaseHas('product_material_versions',['id'=>$a->id,'material_name'=>'SELECT123 最新原表 A']);
             $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>9,'quantity_reserved'=>2,'factory_native_status'=>'verified']);
             $this->assertDatabaseHas('product_material_versions',['id'=>$b->id,'product_id'=>null,'binding_source'=>'manual_excluded','factory_physical_qty'=>50]);
             $this->assertDatabaseHas('product_material_versions',['code_key'=>'SEL-D','product_id'=>null]);

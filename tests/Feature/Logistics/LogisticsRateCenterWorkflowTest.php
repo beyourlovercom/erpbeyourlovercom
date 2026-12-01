@@ -343,10 +343,24 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->assertDatabaseCount('order_cost_entries', 0);
     }
 
+    public function test_logistics_module_allows_draft_import_but_not_rate_approval(): void
+    {
+        $actor = $this->actor(['module.logistics']);
+        $this->actingAs($actor)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->where('canImport', true)->where('canApprove', false));
+        $file = $this->fixture();
+        try {
+            $preview = $this->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])->assertOk()->json();
+            $id = $this->post('/logistics/rates/draft', ['file' => $file, 'sha256' => $preview['sha256'], 'effective_from' => '2025-05-05'], ['Accept' => 'application/json'])->assertOk()->json('version_id');
+            $this->postJson('/logistics/rates/'.$id.'/approve-germany-domestic', [])->assertForbidden();
+        } finally {
+            unlink($file->getPathname());
+        }
+    }
+
     public function test_page_permission_and_draft_import_preview_diff_and_download(): void
     {
         $viewer = $this->actor(['logistics.view']);
-        $logistics = $this->actor(['logistics.view', 'logistics.operate']);
+        $logistics = $this->actor(['module.logistics']);
         $admin = $this->actor(['logistics.view', 'logistics.operate', 'system.permissions.manage']);
         $none = $this->actor([]);
         $this->actingAs($none)->get('/logistics/rates')->assertForbidden();
@@ -354,6 +368,10 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
         $this->actingAs($logistics)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', true)->where('canApprove', false));
         $this->actingAs($admin)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Logistics/RateCenter/Index')->where('canImport', true)->where('canApprove', true));
         $this->actingAs($viewer)->postJson('/logistics/rates/preview', [])->assertForbidden();
+        $restricted = $this->actor(['logistics.view', 'logistics.operate']);
+        $this->actingAs($restricted)->get('/logistics/rates')->assertOk()->assertInertia(fn (Assert $p) => $p->where('canImport', false)->where('canApprove', false));
+        $this->actingAs($restricted)->postJson('/logistics/rates/preview', [])->assertForbidden();
+        $this->actingAs($restricted)->postJson('/logistics/rates/draft', [])->assertForbidden();
         $file = $this->fixture();
         try {
             $preview = $this->actingAs($logistics)->post('/logistics/rates/preview', ['file' => $file], ['Accept' => 'application/json'])->assertOk()
@@ -388,7 +406,7 @@ final class LogisticsRateCenterWorkflowTest extends TestCase
 
     public function test_fourpx_rate_file_can_be_uploaded_by_logistics_as_source_only_draft(): void
     {
-        $logistics = $this->actor(['logistics.view', 'logistics.operate']);
+        $logistics = $this->actor(['module.logistics']);
         $viewer = $this->actor(['logistics.view']);
         $file = $this->fourPxSourceFixture();
 
