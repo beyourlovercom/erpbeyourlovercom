@@ -18,6 +18,8 @@ type Params = {
   resolveException?:(row:Row)=>void
   canResolveException?:boolean
   exceptionBusy?:()=>boolean
+  canConfirmTakeoverShip?:(id:number)=>boolean
+  confirmTakeoverShip?:(id:number)=>void
   canManualTakeover?:(id:number)=>boolean
   manualTakeover?:(id:number)=>void
   canPrepareCancelledRetry?:(id:number)=>boolean
@@ -108,7 +110,11 @@ onBeforeUnmount(removeListeners)
 <template>
   <div class="domestic-grid-cell-actions">
     <div class="domestic-grid-cell-main">
-      <template v-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
+      <template v-if="params.view==='exceptions' && params.canResolveException && params.canConfirmTakeoverShip?.(row.id)">
+        <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">确认发货</button>
+        <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
+      </template>
+      <template v-else-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
         <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">人工接管</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>

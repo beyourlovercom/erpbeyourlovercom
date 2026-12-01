@@ -806,6 +806,34 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_taken_over_order_can_confirm_real_shipment_on_same_identity_for_all_warehouses(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $viewer = $this->userWith(['logistics.view', 'orders.view']);
+        $w = $this->warehouses();
+        Http::fake();
+        foreach (['DE', 'US-NY', 'US-SM', 'US-LA', 'CA'] as $i => $code) {
+            $o = $this->orderAt($w[$code], 'TAKEOVER-SHIP-'.$code);
+            $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+            $carrier = Carrier::query()->firstOrCreate(['name' => 'UATCarrier'], ['name_en' => 'UATCarrier', 'is_active' => true]);
+            $carrier->services()->firstOrCreate(['service_value' => 'UATService'], ['service_key' => 'uat-service', 'is_active' => true, 'sort_order' => 1]);
+            $o->shipment()->update(['carrier' => 'UATCarrier', 'service' => 'UATService']);
+            $o->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $actor->id, 'marked_at' => now()]);
+            $url = '/logistics/oversea/orders/'.$o->id.'/manual-takeover-ship';
+            $body = ['tracking_number' => 'UATTRACKING1234'.$i, 'outbound_reference' => 'OUTBOUND-'.$i,
+                'confirmed' => true, 'expected_workflow_revision' => $o->fresh()->workflow_revision];
+            $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
+            $this->actingAs($actor)->postJson($url, array_replace($body, ['confirmed' => false]))->assertUnprocessable();
+            $this->postJson($url, array_replace($body, ['expected_workflow_revision' => $body['expected_workflow_revision']+1]))->assertConflict();
+            $this->postJson($url, $body)->assertOk()->assertJsonPath('status', 'shipped')->assertJsonPath('order_id', $o->id)->assertJsonPath('provider_post', false);
+            $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'shipment_status' => 'shipped', 'tracking_number' => $body['tracking_number']]);
+            $this->assertStringContainsString($body['outbound_reference'], $o->fresh()->shipment->logistics_note);
+            $this->assertDatabaseHas('orders', ['id' => $o->id, 'erp_order_id' => 'TAKEOVER-SHIP-'.$code]);
+            $this->postJson($url, $body)->assertConflict();
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_resolve_exception_requires_operator_and_refuses_uncertain_create(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);

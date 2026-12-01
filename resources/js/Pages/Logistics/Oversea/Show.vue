@@ -1365,6 +1365,29 @@ const confirmArchive = async () => {
   }finally{bulkBusy.value=false}
 }
 const exceptionBusy=ref<number|null>(null)
+const takeoverShip = ref<{row:Row; tracking:string; reference:string; confirmed:boolean}|null>(null)
+function openTakeoverShip(row:Row) {
+  if(!row.manual_takeover || row.shipment_status!=='pending' || row.review_status!=='approved')return
+  takeoverShip.value={row,tracking:row.tracking_number??'',reference:'',confirmed:false}
+}
+async function submitTakeoverShip() {
+  const form=takeoverShip.value
+  if(!form||!form.confirmed||!form.tracking.trim()||!form.reference.trim()||exceptionBusy.value!==null)return
+  exceptionBusy.value=form.row.order_id
+  try {
+    const result=await shipoutBatchApi('/logistics/oversea/orders/'+form.row.order_id+'/manual-takeover-ship',{
+      tracking_number:form.tracking.trim(),outbound_reference:form.reference.trim(),confirmed:'1',
+      expected_workflow_revision:String(form.row.workflow_revision??0),
+    })
+    if(result.status!=='shipped')throw Error('未确认实际保存结果，请刷新核实。')
+    takeoverShip.value=null
+    publishGlobalFeedback({state:'SUCCESS',title:'已确认发货',message:'原订单已保存真实 Tracking，官网同步由同步模块处理。'})
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    publishGlobalFeedback({state:'BLOCKED',title:'人工发货未完成',message:error instanceof Error?error.message:'请核对实际履约状态。'})
+  }finally{exceptionBusy.value=null}
+}
+
 async function takeOverWarehouseException(row:Row) {
   if(!(props.canResolveException??props.canOperate)||exceptionBusy.value!==null||row.manual_takeover)return
   if(!window.confirm('确认人工接管？原订单和分仓保留。接管不代表仓库取消成功；请先核实所有历史 OMS 及在途请求，避免重复下单。'))return
@@ -1622,6 +1645,8 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
         && !!visibleRows.value.find(row=>row.order_id===id && row.warehouse_dispatch?.can_prepare_cancelled_retry && !row.tracking_number),
       prepareCancelledRetry:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void prepareMorePlusRetry(row)},
       cancelledRetryBusy:(id:number)=>!!shipoutProdBusy[id],
+      canConfirmTakeoverShip:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'),
+      confirmTakeoverShip:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)openTakeoverShip(row)},
       canManualTakeover:(id:number)=>!!visibleRows.value.find(row=>row.order_id===id && row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number),
       manualTakeover:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)void takeOverWarehouseException(row)},
       resolveException:(r:GridListRow)=>{const row=visibleRows.value.find(item=>item.order_id===Number(r.id));if(row)void resolveWarehouseException(row)},
@@ -1898,7 +1923,20 @@ const compactPages = computed<(number|string)[]>(() => {
             </template>
           </section>
         </div>
-        <div v-if="archivePending" class="oversea-archive-overlay" data-testid="oversea-archive-confirm" role="presentation">
+        <div v-if="takeoverShip" class="oversea-archive-overlay" role="presentation">
+          <div class="oversea-archive-dialog" role="dialog" aria-modal="true" aria-label="人工确认真实出库">
+            <h2>人工确认真实出库 · {{takeoverShip.row.erp_order_id}}</h2>
+            <p>{{takeoverShip.row.carrier}} / {{takeoverShip.row.service}}。请核对仓库实际出库，历史 OMS 仍保留。</p>
+            <label>真实物流单号<input v-model="takeoverShip.tracking" class="tracking-input" maxlength="128" /></label>
+            <label>仓库出库凭证<input v-model="takeoverShip.reference" class="tracking-input" maxlength="90" /></label>
+            <label><input v-model="takeoverShip.confirmed" type="checkbox" /> 已核实真实出库，未重复下单或发货</label>
+            <div class="oversea-archive-actions">
+              <button type="button" :disabled="exceptionBusy!==null" @click="takeoverShip=null">取消</button>
+              <button type="button" class="confirm" :disabled="exceptionBusy!==null||!takeoverShip.confirmed||!takeoverShip.tracking.trim()||!takeoverShip.reference.trim()" @click="submitTakeoverShip">确认发货</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="archivePending" class="oversea-archive-overlay"  data-testid="oversea-archive-confirm" role="presentation">
           <section class="oversea-archive-dialog" role="dialog" aria-modal="true" aria-label="海外仓批量归档确认">
             <h2>确认批量归档 {{archivePending.length}} 条订单？</h2>
             <p>归档后，这些订单将从所有活跃物流列表移除，保留订单、历史物流信息与审计记录；管理员可在运营归档清单恢复。</p>
@@ -2119,7 +2157,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <td><span v-if="row.source_type==='woocommerce'" class="tracking-sync-status" :title="[row.tracking_sync_reason, row.tracking_sync_verified_at ? '最近官网验证：' + new Date(row.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12:false }) : '尚无官网验证记录'].filter(Boolean).join('；')" :class="row.tracking_sync_status??'pending'">{{ trackingLabel(row.tracking_sync_status) }}</span><span v-else>—</span><small v-if="row.tracking_sync_reason" class="tracking-sync-failure">{{ row.tracking_sync_reason }}</small></td>
               <td v-if="canTrackingSync"><button v-if="eligibleForTracking(row)" class="file-button"
                 type="button" :disabled="trackingBusy" @click="pushTracking([row.order_id], true)">{{ (['failed','retry_wait'].includes(row.tracking_sync_status ?? '') || !!row.tracking_sync_reason) ? '重新同步' : '同步官网物流' }}</button><span v-else>—</span></td>
-              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
+              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="openTakeoverShip(row)">确认发货</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
               <td class="settings-spacer" aria-hidden="true"></td>
             </tr>
             <tr v-if="!nativeOperationRows.length"><td :colspan="grid.visibleColumns.length + (['us-3sm','us-moreplus'].includes(warehouseKey) ? 3 : 2) + 1 + (canTrackingSync?2:0) + (view==='exceptions' && (canResolveException??canOperate)?1:0)" class="empty-cell">当前视图暂无订单</td></tr>
