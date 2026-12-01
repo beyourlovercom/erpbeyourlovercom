@@ -48,3 +48,16 @@ it('keeps the external purchase combined SKU quantity and raw business fields di
  expect(aliases).toEqual({of__orders__erp_order_id:'erp_order_id'})
  expect(orderRegistryColumns(base,p,aliases).map(c=>c.colId??c.field)).toEqual(['erp_order_id','external_items','actions','of__orders__internal_order_number','of__derived__sku_display'])
 })
+
+it('reuses canonical order identity aliases in cost review but keeps independent financial evidence fields',()=>{
+ const projection={catalog:[
+  {id:'of__orders__erp_order_id',label:'订单号',group:'订单'},
+  {id:'of__orders__external_order_number',label:'来源单号',group:'订单'},
+  {id:'of__order_addresses__phone',label:'电话',group:'收件'},
+  {id:'of__order_financials__shipping_revenue',label:'运费收入',group:'财务'},
+ ],selected:[],values:{}}
+ const base=[{field:'order_number'},{field:'original_number'},{field:'estimated_usd'},{field:'actions'}]
+ const aliases=registryAliases('grid.logistics.allocation-cost-review.v1',base,projection)
+ expect(aliases).toEqual({of__orders__erp_order_id:'order_number',of__orders__external_order_number:'original_number'})
+ expect(orderRegistryColumns(base,projection,aliases).map(c=>c.colId??c.field)).toEqual(['order_number','original_number','estimated_usd','actions','of__order_addresses__phone','of__order_financials__shipping_revenue'])
+})

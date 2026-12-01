@@ -6,6 +6,8 @@ import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import FulfillmentAllocation from './FulfillmentAllocation.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
+import type { OrderFieldRegistryProjection } from '../../Components/DataGrid/orderFieldRegistry'
+import { allocationCostReason, allocationCostStatusLabels, costNative, type CostGroup } from '../../lib/allocationCostConfirmation'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { useWorkspaceActivity } from '../../lib/workspaceActivity'
@@ -13,12 +15,12 @@ const GlobalGrid=defineAsyncComponent(()=>import('../../Components/DataGrid/Glob
 const activity=useWorkspaceActivity()
 
 type Settings = {enabled:boolean; threshold_usd:number; revision:number}
-type Group={warehouse_name:string;status:string;amount_cny:number|null;carrier?:string|null;service?:string|null}
+type Group=Pick<CostGroup,'warehouse_name'|'status'|'amount_cny'> & Partial<CostGroup>
 type Cost = {total_cny:number|null;known_subtotal_cny:number|null;groups?:Group[]}
 type Review = {fingerprint:string;reasons:string[];estimated_total_usd:number|null;threshold_usd:number}
-type Row = {id:number;order_id:number;order_number:string|null;parent_order_id?:number|null;decision_source?:string;submitter:string|null;submitted_at:string|null;review:Review|null;cost:Cost|null}
+type Row = {id:number;order_id:number;order_number:string|null;original_number?:string|null;order_date?:string|null;order_kind?:string|null;source_type?:string|null;sku?:string|null;material_full_name?:string|null;quantity?:string|null;amount?:string|null;amount_currency?:string|null;country?:string|null;recipient?:string|null;contact?:string|null;parent_order_id?:number|null;decision_source?:string;submitter:string|null;submitted_at:string|null;review:Review|null;cost:Cost|null}
 type Comparison={selected_estimated_usd:number|null;alternatives:Array<{plan_key:string;label:string;warehouses:string[];estimated_usd:number;estimated_savings_usd:number|null}>;unverified_count:number;unexamined_count:number;message:string}
-const props=defineProps<{configuration:Settings;integrationReady:boolean;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
+const props=defineProps<{configuration:Settings;integrationReady:boolean;orderFields?:OrderFieldRegistryProjection|null;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
 const configuration=ref({...props.configuration})
 watch(()=>props.configuration, value=>{configuration.value={...value}})
 const saving=ref(false)
@@ -41,19 +43,39 @@ const reasons=(row:Row)=>row.review?.reasons.map(r=>labels[r]||r).join(' / ')||'
 const usd=(n:number|null|undefined)=>n==null?'未知':'$'+n.toFixed(2)
 const cny=(n:number|null|undefined)=>n==null?'未知':'¥'+n.toFixed(2)
 const rows=computed<GridListRow[]>(()=>props.reviews.data.map(row=>({
-  id:row.id,order_number:row.order_number||String(row.order_id),submitter:row.submitter||'未确认',
+  id:row.id,order_id:row.order_id,order_number:row.order_number||'—',
+  original_number:row.original_number??'—',order_date:row.order_date??'—',order_kind:row.order_kind??'—',
+  source_type:row.source_type??'—',sku:row.sku||'—',material_full_name:row.material_full_name||'—',
+  quantity:row.quantity||'—',amount:row.amount==null?'—':row.amount+' '+(row.amount_currency??''),
+  country:row.country??'—',recipient:row.recipient??'—',contact:row.contact??'—',
+  channel:row.cost?.groups?.map(g=>[g.carrier,g.service].filter(Boolean).join(' ')||'待确认').join(' / ')||'未知',
+  cost_detail:row.cost?.groups?.map(g=>allocationCostReason(g.reason)||allocationCostStatusLabels[g.status]||g.status).join(' / ')||'费用未知',
+  submitter:row.submitter||'未确认',
   submitted_at:row.submitted_at??'',estimated_usd:row.review?.estimated_total_usd??null,
   reasons:reasons(row),warehouse:row.cost?.groups?.map(g=>g.warehouse_name).join(' + ')||'未知',
   known_subtotal:row.cost?.known_subtotal_cny??null,kind:row.decision_source==='child_reallocation'?'子单变更':row.decision_source==='automatic'?'自动分仓':'人工提交',
   order_url:'/customers/orders/'+(row.parent_order_id||row.order_id),
 })))
 const columns:ColDef<GridListRow>[]=[
-  gridColumn({colId:'order_number',field:'order_number',headerName:'订单',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
+  gridColumn({colId:'order_number',field:'order_number',headerName:'订单号',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
+  gridColumn({field:'sku',headerName:'SKU',width:180}),
+  gridColumn({field:'material_full_name',headerName:'库存表名称',width:185}),
+  gridColumn({field:'quantity',headerName:'数量',width:90}),
+  gridColumn({field:'amount',headerName:'订单金额',width:125}),
+  gridColumn({field:'country',headerName:'国家',width:100}),
   gridColumn({field:'warehouse',headerName:'当前方案',width:180}),
+  gridColumn({field:'channel',headerName:'实际选择渠道',width:180}),
   gridColumn({field:'estimated_usd',headerName:'预计 USD',width:120,valueFormatter:p=>usd(p.value)}),
   gridColumn({field:'known_subtotal',headerName:'已知小计 CNY',width:140,valueFormatter:p=>cny(p.value)}),
   gridColumn({field:'reasons',headerName:'审核原因',width:240}),
-  gridColumn({field:'kind',headerName:'来源',width:115}),
+  gridColumn({field:'cost_detail',headerName:'费用依据 / 缺失原因',width:240,tooltipField:'cost_detail'}),
+  gridColumn({field:'kind',headerName:'分仓方式',width:115}),
+  gridColumn({field:'original_number',headerName:'原始订单号',width:185,hide:true}),
+  gridColumn({field:'order_date',headerName:'订单日期',width:125,hide:true}),
+  gridColumn({field:'order_kind',headerName:'订单类型',width:135,hide:true}),
+  gridColumn({field:'source_type',headerName:'订单来源',width:120,hide:true}),
+  gridColumn({field:'recipient',headerName:'收件人',width:145,hide:true}),
+  gridColumn({field:'contact',headerName:'订单联络人',width:135,hide:true}),
   gridColumn({field:'submitter',headerName:'提交人',width:130}),
   gridColumn({field:'submitted_at',headerName:'提交时间（北京时间）',width:195}),
   gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>[{label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
@@ -109,7 +131,7 @@ async function decide(decision:'approve'|'reject'){
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
     opened.value=null;compareSequence++;contextSequence++
-    router.reload({only:['reviews','pendingTotal','returnedChildren']})
+    router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields']})
   }catch(e){feedback.value=e instanceof Error?e.message:'审核失败'}
   finally{deciding.value=false}
 }
@@ -127,7 +149,7 @@ async function save(){
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'设置保存失败')
     configuration.value=result
     publishGlobalFeedback({state:'SUCCESS',title:'已保存审核配置',message:result.enabled?'分仓费用审核已开启':'分仓费用审核已关闭'})
-    router.reload({only:['configuration','reviews','pendingTotal','returnedChildren']})
+    router.reload({only:['configuration','reviews','pendingTotal','returnedChildren','orderFields']})
   }catch(e){feedback.value=e instanceof Error?e.message:'设置保存失败'}
   finally{saving.value=false}
 }
@@ -145,14 +167,16 @@ async function save(){
         <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving" @click="save">保存</button>
       </header>
       <p v-if="feedback&&!opened" role="alert" class="text-sm text-red-700">{{ feedback }}</p>
-      <GlobalGrid namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
+      <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="orderFields?2:1"
+        :field-groups="{'订单信息':['order_number','original_number','order_date','order_kind','source_type','sku','material_full_name','quantity','amount','country','recipient','contact'],'费用审核':['warehouse','channel','estimated_usd','known_subtotal','reasons','cost_detail','kind','submitter','submitted_at'],'操作':['actions']}"
+        namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
         :required-column-ids="['order_number','estimated_usd','actions']" :page="reviews" :search="search??''"
         search-placeholder="搜索全部订单号..." :enable-selection="false"
         @search-change="navigate(1,reviews.per_page,$event)" @page-change="navigate($event)"
         @page-size-change="$event!=='all'&&navigate(1,$event)"/>
       <p v-if="returnedChildren" class="text-xs text-amber-700">驳回后仍暂停发货的子单：{{ returnedChildren }}，请运营在原订单履约发货重新提交。</p>
       <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
-      <p class="text-xs text-gray-500">未知费用不能作为零成本；预估费用不是实际账单。</p>
+      <p class="text-xs text-gray-500">启用后：多仓拆分、实际选定方案预计运费超过门槛、费用或汇率不明确，任一条件成立即进入审核；子单换仓亦需审核。未知费用不能作为零成本。</p>
     </section>
     <Teleport v-if="opened&&!context" to="body">
       <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" @click.self="closeReview">
@@ -171,15 +195,22 @@ async function save(){
           <h3 class="mb-2 font-semibold">分仓费用审核 · {{ reasons(opened) }}（门槛 {{ usd(opened.review?.threshold_usd) }}）</h3>
           <div class="grid gap-3 md:grid-cols-2">
             <div class="rounded border p-3">
-              <p class="text-sm text-gray-600">提交时预计费用</p><strong class="text-xl">{{ usd(opened.review?.estimated_total_usd) }}</strong>
-              <div v-for="(group,i) in opened.cost?.groups??[]" :key="i" class="mt-2 border-t pt-2 text-sm">{{ group.warehouse_name }} · {{ cny(group.amount_cny) }}<div class="text-xs text-gray-500">{{ group.carrier||'待选物流商' }} {{ group.service||'' }} · {{ group.status==='estimated'?'完整估算':'费用不完整' }}</div></div>
+              <p class="text-sm text-gray-600">提交时实际选定仓库及渠道的预计费用</p><strong class="text-xl">{{ usd(opened.review?.estimated_total_usd) }}</strong>
+              <div v-for="(group,i) in opened.cost?.groups??[]" :key="i" class="mt-2 border-t pt-2 text-sm" data-testid="selected-review-cost-group">
+                <strong>{{ group.warehouse_name }} · {{ group.carrier||'待选物流商' }} {{ group.service||'' }}</strong>
+                <div>{{ cny(group.amount_cny) }} <span v-if="group.native_totals">{{ costNative(group.native_totals) }}</span> · {{ allocationCostStatusLabels[group.status]??group.status }}</div>
+                <div v-if="group.reason" class="text-amber-800">{{ allocationCostReason(group.reason) }}</div>
+                <div v-if="group.measurement" class="text-xs text-gray-500">实重 {{ group.measurement.weight_kg }} kg · {{ group.measurement.dimensions_cm?.join(' × ')??'包装尺寸未知' }}</div>
+                <div v-if="group.rate?.version_status==='draft'" class="text-xs text-amber-800">所选渠道费率尚未审核</div>
+              </div>
+              <p class="mt-2 text-xs text-gray-600">上方各仓报价是备选渠道参考，不等于本次所选物流服务的费用；不能用其他渠道报价替代。</p>
             </div>
             <div class="rounded border p-3">
               <div class="flex items-center justify-between"><strong class="text-sm">可行低成本方案</strong><button type="button" class="erp-btn erp-btn-secondary" :disabled="comparing" @click="compare(opened)">刷新</button></div>
               <p v-if="comparing" class="text-sm">正在测算…</p>
               <p v-else-if="compareError" role="alert" class="text-sm text-red-700">{{ compareError }}</p>
               <div v-else-if="comparison" data-testid="cost-review-comparison" class="space-y-2 text-sm">
-                <p>当前实时估算：{{ usd(comparison.selected_estimated_usd) }}</p>
+                <p>实际选定方案实时完整估算：{{ usd(comparison.selected_estimated_usd) }}</p>
                 <div v-for="alt in comparison.alternatives" :key="alt.plan_key" class="border-t pt-1">{{ alt.warehouses.join(' + ') }} · {{ usd(alt.estimated_usd) }}<strong v-if="alt.estimated_savings_usd!==null&&alt.estimated_savings_usd>0" class="ml-2 text-green-700">预计节省 {{ usd(alt.estimated_savings_usd) }}</strong></div>
                 <p v-if="!comparison.alternatives.length">暂无完整可比报价</p>
                 <p class="text-xs text-gray-500">未核实 {{ comparison.unverified_count }}；未测算 {{ comparison.unexamined_count }}。{{ comparison.message }}</p>
