@@ -1010,7 +1010,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
       </header>
       <nav class="tabs">
         <button :class="{active:activeTab==='pending'}" @click="changeTab('pending')">待分仓 <span>{{ counts.pending }}</span></button>
-        <Link v-if="costReviewAdmin && costReviewEnabled" class="secondary" href="/logistics/allocation-cost-review">分仓审核 ({{ costReviewPending??0 }})</Link>
+        <button v-if="costReviewAdmin && costReviewEnabled" type="button" data-testid="allocation-review-tab" @click="router.get('/logistics/allocation-cost-review')">分仓审核 <span>{{ costReviewPending??0 }}</span></button>
         <button data-testid="allocation-frozen-tab" :class="{active:activeTab==='frozen'}" @click="changeTab('frozen')">冻结分仓 <span>{{ counts.frozen }}</span></button>
         <button data-testid="allocation-rejected-tab" :class="{active:activeTab==='rejected',warning:counts.rejected>0}" @click="changeTab('rejected')">⚠ 驳回待处理 <span>{{ counts.rejected }}</span></button>
         <button :class="{active:activeTab==='recommendation'}" @click="changeTab('recommendation')">仓库建议 <span>{{ counts.recommendation }}</span></button>
