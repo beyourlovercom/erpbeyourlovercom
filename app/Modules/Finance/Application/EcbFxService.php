@@ -24,7 +24,7 @@ final class EcbFxService
      *    'stale' => bool, 'conversions' => [...]]
      *   ['available' => false, 'reason' => string]
      */
-    public function convertToCny(array $revenueByCurrency): array
+    public function convertToCny(array $revenueByCurrency, bool $cachedOnly = false): array
     {
         $nonzero = array_filter($revenueByCurrency, fn (array $r): bool => $r['revenue'] != 0);
 
@@ -33,7 +33,7 @@ final class EcbFxService
                 'reference_date' => null, 'stale' => false, 'conversions' => []];
         }
 
-        [$rates, $refDate, $stale] = $this->snapshot();
+        [$rates, $refDate, $stale] = $this->snapshot($cachedOnly);
 
         if ($rates === null) {
             return ['available' => false, 'reason' => 'fx_unavailable'];
@@ -85,7 +85,7 @@ final class EcbFxService
      * Returns [rates_array|null, reference_date|null, stale_bool].
      * Tries a fresh fetch; falls back to cached snapshot on failure.
      */
-    private function snapshot(): array
+    private function snapshot(bool $cachedOnly = false): array
     {
         $cached = Cache::get(self::CACHE_KEY);
 
@@ -95,6 +95,12 @@ final class EcbFxService
 
         if ($isFresh) {
             return [$cached['rates'], $cached['reference_date'], false];
+        }
+
+        if ($cachedOnly) {
+            return $cached !== null
+                ? [$cached['rates'], $cached['reference_date'], true]
+                : [null, null, false];
         }
 
         $fetched = $this->fetchFromEcb();
