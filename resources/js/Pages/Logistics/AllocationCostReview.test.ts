@@ -17,6 +17,7 @@ vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule: true, d
   props: ['rows', 'columns'],
   template: '<button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button>',
 } }))
+vi.mock('./FulfillmentAllocation.vue', () => ({ default: { template: '<section data-testid="cost-review-dialog"><slot name="review-actions" /><slot name="review-footer" /></section>' } }))
 const fingerprint = 'a'.repeat(64)
 const props = {
   configuration: { enabled: true, threshold_usd: 20, revision: 1 },
@@ -32,6 +33,7 @@ describe('Allocation cost review mutation controls', () => {
   beforeEach(() => { vi.clearAllMocks(); request.mockReset() })
   afterEach(() => { wrapper?.unmount(); vi.restoreAllMocks() })
   async function openReview() {
+    request.mockResolvedValueOnce(response({order:{id:9},warehouses:[],carrierOptions:[]}))
     request.mockResolvedValueOnce(response({ selected_estimated_usd: 28, alternatives: [{plan_key:'de',label:'德国仓',warehouses:['德国仓'],estimated_usd:7.33,estimated_savings_usd:20.67}],unverified_count:0,unexamined_count:0,message:'测试估算' }))
     wrapper = mount(AllocationCostReview, { props, global: { stubs: { teleport: true } } })
     await flushPromises()
@@ -44,7 +46,7 @@ describe('Allocation cost review mutation controls', () => {
     expect(wrapper.text()).toContain('预计节省 $20.67')
     await wrapper.get('[data-testid="cost-review-'+decision+'"]').trigger('click')
     expect(wrapper.text()).toContain('请填写审核原因')
-    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(2)
     await wrapper.get('[data-testid="cost-review-note"]').setValue('核实费用')
     request.mockResolvedValueOnce(response({status:decision==='approve'?'submitted':'cost_review_rejected'}))
     await wrapper.get('[data-testid="cost-review-'+decision+'"]').trigger('click')

@@ -419,6 +419,51 @@ final class LogisticsController
         return response()->json($cost->quote($order,$plan,$request->user()));
     }
 
+    /** Reuse the waiting-allocation projection, with immutable submitted choices. */
+    public function costReviewContext(Order $order, \App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation $allocation): array
+    {
+        app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->assertAdministrator(auth()->user());
+        abort_unless($allocation->order_id === $order->id && $allocation->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING, 409);
+        $order->load(['address','items.product','items.sourceProduct','owner','financials','shipment.warehouse',
+            'shipment.overseaReview','operationalMarkers','fulfillmentParent.operationalMarkers',
+            'originalFulfillmentChildren.operationalMarkers','originalFulfillmentChildren.shipment.warehouse',
+            'originalFulfillmentChildren.shipment.overseaReview','fulfillmentChildren','fulfillmentAllocation',
+            'externalReferences:id,order_id,provider','domesticRejecter:id,name','overseaWarehouseReview.reviewer:id,name']);
+        $order->setRelation('fulfillmentAllocation', $allocation);
+        $choices = collect($allocation->plan_snapshot['segments'] ?? [])->flatMap(fn ($segment) =>
+            collect($segment['items'] ?? [])->map(fn ($item) => [
+                'order_item_id'=>(int)($item['order_item_id'] ?? 0),
+                'source_code'=>$segment['source_code'] ?? null,
+                'warehouse_name'=>$segment['warehouse_name'] ?? null,
+                'carrier'=>$segment['carrier'] ?? null,'service'=>$segment['service'] ?? null,
+                'product_id'=>$item['resolved_product_id'] ?? $item['product_id'] ?? null,
+                'sku'=>$item['resolved_fulfillment_sku'] ?? $item['sku'] ?? null,
+                'product_summary'=>$item['resolved_product_summary'] ?? $item['product_summary'] ?? null,
+                'gift_mapping_id'=>$item['gift_mapping_id'] ?? null,
+                'quantity'=>(int)($item['quantity'] ?? 0),
+            ]));
+        $ids=$order->items->flatMap(fn ($item)=>[$item->product_id,$item->source_product_id])
+            ->merge($choices->pluck('product_id'))->filter()->unique()->values()->all();
+        $context=array_replace($this->recommendations->prepare($ids),$this->fulfillmentPlans->prepare($ids));
+        $context['gift_resolution']=$this->giftSkuResolutions->prepare();
+        app(OrderContactProjection::class)->prime(collect([$order]));
+        $data=$this->data($order,$context,[],[],[]);
+        $data['can_edit_items']=false;
+        $data['reallocation_token']=null;
+        $data['can_edit_workflow_status']=false;
+        $data['items']=array_map(function ($item) use ($choices,$context) {
+            $choice=$choices->firstWhere('order_item_id',$item['id']);
+            if ($choice) {
+                $choice['availability']=$context['availability'][$choice['product_id']] ?? [];
+            }
+            $item['review_selection']=$choice;
+            return $item;
+        },$data['items']);
+        $allowedCodes=array_map('strtoupper',(array)config('warehouse_master.fulfillment_codes',[]));
+        return ['order'=>$data,'warehouses'=>collect($context['warehouses'] ?? [])->filter(fn ($w)=>in_array(strtoupper((string)($w['code'] ?? '')),$allowedCodes,true))->values()->all(),
+            'carrierOptions'=>$this->carrierServices->options()];
+    }
+
     /** No changes to order, inventory or accounting state. */
     public function allocationRatePreview(Request $request, Order $order, AllocationRatePreviewService $service): JsonResponse
     {

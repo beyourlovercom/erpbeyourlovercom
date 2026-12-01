@@ -44,6 +44,29 @@ final class AllocationCostReviewController
         ]);
     }
 
+    public function context(Request $request, \App\Modules\Orders\Infrastructure\Models\Order $order, AllocationCostReviewSettings $settings, LogisticsController $logistics): JsonResponse
+    {
+        $allocation=$this->pendingReview($request,$order,$settings);
+        return response()->json($logistics->costReviewContext($order,$allocation));
+    }
+
+    public function ratePreview(Request $request, \App\Modules\Orders\Infrastructure\Models\Order $order, AllocationCostReviewSettings $settings, \App\Modules\Logistics\Application\AllocationRatePreviewService $service): JsonResponse
+    {
+        $this->pendingReview($request,$order,$settings);
+        $data=$request->validate(['confirmed_scope'=>'nullable|string|max:192']);
+        return response()->json($service->preview($order,$data['confirmed_scope']??null));
+    }
+
+    private function pendingReview(Request $request, \App\Modules\Orders\Infrastructure\Models\Order $order, AllocationCostReviewSettings $settings): FulfillmentAllocation
+    {
+        $settings->assertAdministrator($request->user());
+        $data=$request->validate(['fingerprint'=>['required','string','size:64']]);
+        $allocation=$order->fulfillmentAllocation()->first();
+        abort_unless($allocation?->status === AllocationCostReviewSettings::PENDING
+            && hash_equals((string)($allocation->plan_snapshot['cost_review']['fingerprint'] ?? ''),$data['fingerprint']),409,'审核方案已变化，请刷新。');
+        return $allocation;
+    }
+
     public function alternatives(Request $request, \App\Modules\Orders\Infrastructure\Models\Order $order, \App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService $service, AllocationCostReviewSettings $settings): JsonResponse
     {
         $settings->assertAdministrator($request->user());

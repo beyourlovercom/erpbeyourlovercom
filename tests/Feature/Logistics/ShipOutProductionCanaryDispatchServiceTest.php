@@ -17,6 +17,7 @@ use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
 use App\Modules\Logistics\Experience\Jobs\ProcessShipOutProductionBatch;
 use App\Modules\Logistics\Experience\Jobs\VerifyShipOutProductionBatchItem;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
+use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionCanaryOutboundTransport;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -1416,6 +1417,30 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         $this->assertSame(1, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
         $this->assertSame(2, $this->postInvocations);
         $this->assertDatabaseCount('orders', 1);
+    }
+
+    public function test_cross_branch_retry_cannot_bypass_cost_review_hold(): void
+    {
+        [$order,$prior] = $this->retryFixture();
+        $remote = [self::REF => ['ORIGINAL-OMS', 6]];
+        $mode = 'ack';
+        $this->fakeRetryProvider($remote, $mode);
+        $prefix = "/logistics/oversea/us-moreplus/orders/{$order->id}/shipout/production/";
+        $payload = ['provider_order_id' => 'ORIGINAL-OMS', 'expected_workflow_revision' => (int) $order->fresh()->workflow_revision, 'ship_date' => $this->shipDate()];
+        $p = $this->postJson($prefix.'retry-preview', $payload)->assertOk()->json();
+        $held = FulfillmentAllocation::query()->updateOrCreate(['order_id' => $order->id], [
+            'status' => 'cost_review_pending', 'decision_source' => 'manual', 'plan_snapshot' => []]);
+        $before = count(Http::recorded());
+        $this->postJson($prefix.'retry-send', $payload + ['prior_attempt_id' => $p['prior_attempt_id'], 'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']])->assertConflict();
+        $this->postJson($prefix.'retry-preview', $payload)->assertConflict();
+        $this->assertSame($before, count(Http::recorded()));
+        $this->assertSame(0, $this->postInvocations);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 1);
+        $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $prior, 'active_slot' => 1]);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $order->id, 'marker' => 'warehouse_manual_takeover']);
+        $held->update(['status' => 'submitted']);
+        $this->postJson($prefix.'retry-send', $payload + ['prior_attempt_id' => $p['prior_attempt_id'], 'payload_hash' => $p['payload_hash'], 'confirmation' => $p['confirmation']])->assertOk();
+        $this->assertSame(1, $this->postInvocations);
     }
 
     public function test_r2_timeout_keeps_unique_current_attempt_and_never_posts_again(): void

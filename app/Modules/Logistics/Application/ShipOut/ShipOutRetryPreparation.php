@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Logistics\Application\AllocationCostReviewHold;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
@@ -87,7 +88,7 @@ final class ShipOutRetryPreparation
     {
         $s = $order->shipment;
 
-        return ! \App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($order)
+        return ! AllocationCostReviewHold::blocks($order)
             && $order->order_status?->value === 'pending_shipment'
             && ! $order->isOperationallyArchived() && ! $order->trashed() && $order->archived_at === null
             && ! $order->allocation_frozen && ! $order->originalFulfillmentChildren()->exists()

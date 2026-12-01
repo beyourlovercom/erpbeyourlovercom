@@ -4,7 +4,7 @@ import { ref, watch, onBeforeUnmount, computed } from 'vue'
 type Component = {component_type:string;amount:number;currency:string;source_sheet?:string|null;source_cells?:string|null;billable_weight?:number;weight_unit?:string}
 type RateRow = {warehouse_code:string;carrier:string|null;service:string|null;version_number?:number;version_id?:number;version_status?:string;status:string;reason:string|null;amount_cny:number|null;native_totals:Record<string,number>|null;extra_item_usd:number|null;components?:Component[];zone?:string|null}
 type Result = {status:string;reason:string|null;country:string;as_of:string;measurement:{weight_kg:number;dimensions_cm:number[]|null;item_count:number;basis:string}|null;rows:RateRow[];warehouse_rows?:RateRow[];factory_default_reference?:RateRow|null}
-const props=defineProps<{orderId:number;revision:string;disabled?:boolean;embedded?:boolean;refreshKey?:number;warehouses:{code:string;name:string}[]}>()
+const props=defineProps<{orderId:number;revision:string;endpoint?:string;disabled?:boolean;embedded?:boolean;refreshKey?:number;warehouses:{code:string;name:string}[]}>()
 const data=ref<Result|null>(null)
 const loading=ref(false)
 const orderedRows=computed(()=>[...(data.value?.warehouse_rows??[])].filter(row=>row.warehouse_code!=='DE'||props.warehouses.some(w=>w.code==='DE')).sort((a,b)=>Number(b.warehouse_code==='FACTORY')-Number(a.warehouse_code==='FACTORY')))
@@ -23,7 +23,8 @@ async function refresh(scope=''){
   if(props.disabled){loading.value=false;return}
   const c=new AbortController();controller=c;loading.value=true
   try{
-    const url='/logistics/orders/'+props.orderId+'/fulfillment-allocation/rate-preview'+(scope?'?confirmed_scope='+encodeURIComponent(scope):'')
+    const base=props.endpoint??('/logistics/orders/'+props.orderId+'/fulfillment-allocation/rate-preview')
+    const url=base+(scope?(base.includes('?')?'&':'?')+'confirmed_scope='+encodeURIComponent(scope):'')
     const res=await fetch(url,{signal:c.signal,credentials:'same-origin',headers:{Accept:'application/json'}})
     if(!res.ok)throw new Error('rate preview')
     const result=await res.json()

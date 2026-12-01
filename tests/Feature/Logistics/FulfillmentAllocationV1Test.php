@@ -1111,6 +1111,19 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->postJson($url,$payload)->assertForbidden();
         $alt='/logistics/allocation-cost-review/'.$order->id.'/alternatives?fingerprint='.$review['fingerprint'];
         $this->getJson($alt)->assertForbidden();
+        $context='/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.$review['fingerprint'];
+        $this->getJson($context)->assertForbidden();
+        $this->actingAs($admin)->getJson($context)->assertOk()
+            ->assertJsonPath('order.id',$order->id)
+            ->assertJsonPath('order.items.0.review_selection.source_code','US-LA')
+            ->assertJsonPath('order.items.1.review_selection.source_code','FACTORY')
+            ->assertJsonPath('order.can_edit_items',false)
+            ->assertJsonPath('order.reallocation_token',null)
+            ->assertJsonStructure(['order'=>['country','items'=>[['availability','review_selection'=>['sku','quantity','service','availability']]],'allocation_decision','fulfillment_allocation'=>['plan_snapshot'=>['cost_confirmation']]],'warehouses','carrierOptions']);
+        $this->getJson('/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.str_repeat('0',64))->assertConflict();
+        $this->getJson('/logistics/allocation-cost-review/'.$order->id.'/rate-preview?fingerprint='.$review['fingerprint'])->assertOk();
+        $this->assertDatabaseMissing('shipments',['order_id'=>$order->id]);
+
         $this->actingAs($admin)->getJson($alt)->assertOk()->assertJsonPath('selected_estimated_usd',null)->assertJsonPath('estimate_only',true);
         $this->get('/logistics/allocation-cost-review')->assertOk()->assertInertia(fn (Assert $page) => $page
             ->component('Logistics/AllocationCostReview')->where('reviews.total',1)->where('reviews.data.0.order_id',$order->id));

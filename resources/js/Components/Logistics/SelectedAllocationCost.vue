@@ -20,7 +20,7 @@ const reasons:Record<string,string>={selected_service_rate_missing:'所选仓库
       <div class="cost-line" v-if="showFactory!==false"><span>全部中国工厂直发参考</span><b>{{costMoney(quote.factory_default_reference?.amount_cny)}}</b></div>
       <div class="cost-line"><span>{{quote.total_cny!=null?'当前预计合计':'已知费用小计'}}<small v-if="quote.partial_group_count||quote.unknown_group_count">{{quote.partial_group_count}} 组部分估算、{{quote.unknown_group_count}} 组人民币费用未知；不含未知费用。</small></span><b class="cost-total">{{costMoney(quote.total_cny??quote.known_subtotal_cny)}}<template v-if="quote.total_cny==null&&quote.known_subtotal_cny!=null"> + 未知费用</template></b></div>
       </div>
-      <small v-if="readonly">{{quote.confirmation_status==='confirmed'?'已确认':'费用未知，允许分仓'}} · 北京时间 {{quote.confirmed_at?.replace('T',' ').slice(0,19)}} · 操作账号 ID {{quote.confirmed_by}} · 历史快照，不随新报价变化。</small>
+      <small v-if="readonly">{{quote.confirmation_status==='system_estimated'?'系统估算，未人工确认':quote.confirmation_status==='confirmed'?'已确认':'费用未知，允许分仓'}} · 北京时间 {{quote.confirmed_at?.replace('T',' ').slice(0,19)}} · 操作账号 ID {{quote.confirmed_by}} · 历史快照，不随新报价变化。</small>
       <small v-else-if="!embedded">预估不代表实际账单或可寄送认证；无报价/重量可直接继续，不改变原有分仓规则。</small>
     </template>
   </section>
