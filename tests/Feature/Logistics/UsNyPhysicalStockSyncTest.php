@@ -108,6 +108,23 @@ final class UsNyPhysicalStockSyncTest extends TestCase
         \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->with('us_ny.inventory_sync.failed', \Mockery::on(fn ($context) => $context['reason_code'] === 'OMS_US_NY_WAREHOUSE_CODE_MISMATCH' && $context['invalidated_skus'] === 1))->once();
     }
 
+    public function test_scheduled_command_persists_safe_failure_reason_even_without_console_output(): void
+    {
+        config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
+        $ny = Warehouse::query()->where('code', 'US-NY')->firstOrFail();
+        \App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection::query()->updateOrCreate(
+            ['warehouse_id' => $ny->id, 'provider' => 'xlwms'],
+            ['app_key_encrypted' => 'fixture-key', 'app_secret_encrypted' => 'fixture-secret', 'oms_warehouse_code' => 'WRONG'],
+        );
+        $this->artisan('xlwms:sync-us-ny-physical', ['--apply' => true])
+            ->expectsOutput('US_NY_PHYSICAL_SYNC_FAILED:OMS_US_NY_WAREHOUSE_CODE_MISMATCH')->assertFailed();
+        $this->assertDatabaseHas('audit_records', [
+            'action' => 'inventory.us_ny_physical_sync_failed',
+            'entity_id' => (string) $ny->id,
+            'reason' => 'warehouse_inventory_sync_failure',
+        ]);
+    }
+
     private function snapshot(Warehouse $ny, Product $p): XlwmsInventorySnapshot
     {
         $s = XlwmsInventorySnapshot::query()->create(['warehouse_id' => $ny->id, 'wh_code' => 'US01',
