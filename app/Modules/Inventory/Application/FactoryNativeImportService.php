@@ -146,7 +146,7 @@ final class FactoryNativeImportService
                 } elseif ($materials->count()===1 && $current->count()===1) {
                     $displayMaterial=$materials->first();
                 }
-                if ($product && $product->is_active && $displayMaterial && $product->material_full_name!==$displayMaterial->material_name) {
+                if ($product && $product->is_active && !$product->material_name_manual_override && $displayMaterial && $product->material_full_name!==$displayMaterial->material_name) {
                     $names[$productId]=$displayMaterial->material_name;
                     $addChange('ERP SKU',$sku,'','库存显示名称',$product->material_full_name,$displayMaterial->material_name,'modified');
                 }

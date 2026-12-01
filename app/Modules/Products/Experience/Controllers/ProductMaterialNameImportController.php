@@ -65,6 +65,11 @@ final class ProductMaterialNameImportController
                 if ($product === null || $product->sku !== $row['product_sku']) {
                     throw ValidationException::withMessages(['fingerprint' => '产品 SKU 已变化，请重新上传预检']);
                 }
+                if ($product->material_name_manual_override) {
+                    $row['status'] = $product->material_full_name === $row['material_full_name'] ? 'unchanged' : 'conflict_existing';
+                    $row['current_name'] = $product->material_full_name;
+                    continue;
+                }
                 abort_if($product->selected_material_code_key && ($product->selected_material_code_key!==\App\Modules\Products\Infrastructure\Models\ProductMaterialVersion::keyFor($row['material_code']) || $product->material_full_name!==$row['material_full_name']),422,'已确认唯一物料版本，请通过工厂库存表同步名称');
                 if ($product->material_full_name !== null && $product->material_full_name !== '') {
                     if ($product->material_full_name !== $row['material_full_name']) {
@@ -110,7 +115,7 @@ final class ProductMaterialNameImportController
         $product = DB::transaction(function () use ($data, $row, $request): Product {
             $product = Product::query()->lockForUpdate()->findOrFail($data['product_id']);
             $old = $product->material_full_name;
-            abort_if($product->selected_material_code_key && ($product->selected_material_code_key!==\App\Modules\Products\Infrastructure\Models\ProductMaterialVersion::keyFor($row['material_code']) || $old!==$data['material_full_name']),422,'已确认唯一物料版本，请通过工厂库存表同步名称');
+            // This action explicitly saves a display name; it does not change physical material identity.
             if ($old !== null && $old !== '' && $old !== $data['material_full_name']
                 && ! ($data['overwrite_confirmed'] ?? false)) {
                 throw ValidationException::withMessages([
@@ -119,6 +124,7 @@ final class ProductMaterialNameImportController
             }
             if ($old !== $data['material_full_name']) {
                 $product->material_full_name = $data['material_full_name'];
+                $product->material_name_manual_override = true;
                 $product->save();
                 $this->record($request, $product, $old, [
                     ...$row, 'material_full_name' => $data['material_full_name'],

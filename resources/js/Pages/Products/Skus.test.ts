@@ -77,6 +77,18 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(w.find('table').exists()).toBe(false)
     w.unmount()
   })
+  it('allows manual display name editing despite selected material and inactive catalogue state',async()=>{
+    const w=mount(Skus,{props:{...props,products:{...props.products,data:[{...product,is_active:false,selected_material_code_key:'001-A'}]}}})
+    await flushPromises()
+    const grid=w.findComponent(GlobalGrid)
+    const name=grid.props('columns').find((c:any)=>c.colId==='material_name') as any
+    const row=grid.props('rows')[0]
+    expect(name.cellRendererParams.canActivate(row)).toBe(true)
+    name.cellRendererParams.activate(row)
+    await w.vm.$nextTick()
+    expect(w.get('[role=dialog]').get('textarea').attributes('readonly')).toBeUndefined()
+    w.unmount()
+  })
   it('opens name-only editor and optional code flow without mandatory evidence',async()=>{
     const w=mount(Skus,{props});await flushPromises()
     const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[];const row=grid.props('rows')[0]
