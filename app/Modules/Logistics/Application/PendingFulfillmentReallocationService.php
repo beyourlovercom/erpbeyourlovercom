@@ -5,9 +5,15 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
+use App\Modules\Logistics\Application\ShipOut\ShipOutRetryPreparation;
+use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
+use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
+use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -25,7 +31,95 @@ final class PendingFulfillmentReallocationService
 
     public function reallocate(Order $fulfillment, int $warehouseId, Authenticatable $actor, ?string $note = null, bool $stockExceptionAcknowledged = false): Order
     {
-        return DB::transaction(function () use ($fulfillment, $warehouseId, $actor, $note, $stockExceptionAcknowledged): Order {
+        return $this->reallocateInternal($fulfillment, $warehouseId, $actor, $note, $stockExceptionAcknowledged, false);
+    }
+
+    /**
+     * Explicit cancelled MorePlus -> US-NY handoff. This is not a ShipOut
+     * retry, never creates a replacement ERP order and never calls CREATE.
+     * Caller must separately authorize the new warehouse review/dispatch.
+     */
+    public function reallocateCancelledMorePlusToNy(Order $fulfillment, Authenticatable $actor, int $routingRevision, int $workflowRevision, string $note): Order
+    {
+        abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403, '无履约操作权限');
+        abort_unless(trim($note) !== '', 422, '需要记录跨仓处理原因');
+
+        return DB::transaction(function () use ($fulfillment, $actor, $routingRevision, $workflowRevision, $note): Order {
+            $parentId = (int) $fulfillment->fulfillment_parent_id;
+            $parent = Order::query()->eligibleForOperations()->whereKey($parentId)->lockForUpdate()->firstOrFail();
+            $child = Order::query()->eligibleForOperations()->whereKey($fulfillment->id)->lockForUpdate()->firstOrFail();
+            abort_unless((int) $child->fulfillment_parent_id === $parentId
+                && (int) $child->routing_revision === $routingRevision && (int) $child->workflow_revision === $workflowRevision, 409, '分仓已变化');
+            $children = $parent->activeFulfillmentChildren()->lockForUpdate()->get();
+            abort_unless($children->count() === 1 && (int) $children->first()->id === (int) $child->id
+                && $child->fulfillment_role === 'original' && $child->fulfillment_suffix === 'A', 409, '仅支持原始唯一 A 履约');
+            $family = [$parentId, (int) $child->id];
+            foreach ([$parent, $child] as $member) {
+                $shipment = $member->shipment()->lockForUpdate()->first();
+                abort_unless($member->order_status?->value === 'pending_shipment' && ! $member->allocation_frozen
+                    && ($shipment === null || ($shipment->shipment_status === 'pending' && blank($shipment->tracking_number) && $shipment->shipped_at === null)), 409, '存在发货或冻结证据');
+                abort_if(in_array((string) $member->workflow_status, OrderManualHoldStatus::CODES, true)
+                    || $member->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists(), 409, '订单仍有其他人工业务限制');
+                abort_if($member->shipmentAttempts()->where(fn ($q) => $q->whereNotNull('shipped_at')->orWhereNotNull('tracking_number')
+                    ->orWhereIn('shipment_status', ['shipped', 'completed']))->exists()
+                    || $member->procurementOrder()->where('origin', 'external')->whereNull('released_at')->exists()
+                    || app(InventoryReservationRepository::class)->activeForOrder((int) $member->id), 409, '存在其他履约或预留记录');
+            }
+            abort_unless(strtoupper((string) $child->shipment?->warehouse?->code) === 'US-LA'
+                && strtoupper((string) $child->routing_warehouse_code) === 'US-LA', 409, '原仓不一致');
+            abort_if(ParentFulfillmentReallocationService::requiresFreshIdentity($child), 409, '子订单身份已退役');
+            $allocation = $parent->fulfillmentAllocation()->lockForUpdate()->firstOrFail();
+            $snapshot = $allocation->plan_snapshot;
+            abort_unless($allocation->status === 'submitted' && count($snapshot['segments'] ?? []) === 1
+                && count($snapshot['derived_orders'] ?? []) === 1
+                && (int) ($snapshot['derived_orders'][0]['order_id'] ?? 0) === (int) $child->id
+                && ($snapshot['derived_orders'][0]['suffix'] ?? '') === 'A'
+                && strtoupper((string) ($snapshot['segments'][0]['source_code'] ?? '')) === 'US-LA', 409, '母单分仓快照不匹配');
+            foreach (['xlwms_dispatch_attempts', 'warehouse_dispatch_states', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items', 'xlwms_web_draft_attempts', 'shipout_retry_preparations'] as $table) {
+                abort_if(DB::table($table)->whereIn('order_id', $family)->exists(), 409, '存在其他仓库或重推记录，需核实');
+            }
+            abort_if(DB::table('shipout_production_batch_items')->whereIn('order_id', $family)
+                ->whereNotIn('status', ['provider_cancelled'])->exists(), 409, '原仓批次尚未全部取消');
+            $attempts = DB::table('shipout_dispatch_attempts')->whereIn('order_id', $family)->orderBy('id')->lockForUpdate()->get();
+            abort_unless($attempts->count() === 2 && $attempts->pluck('order_id')->unique()->count() === 2, 409, '原仓历史记录不是预期的母子两笔');
+            $gateway = app(ShipOutProductionReadOnlyGateway::class);
+            foreach ($attempts as $old) {
+                abort_unless($old->status === 'acknowledged' && (int) $old->active_slot === 1
+                    && filled($old->provider_order_id)
+                    && $old->provider_warehouse_id === ShipOutProductionDispatchState::MOREPLUS_PROVIDER_WAREHOUSE_ID, 409, '原仓结果未知');
+                app(ShipOutRetryPreparation::class)->assertNoDuplicate((int) $old->order_id);
+                $gateway->assertCancelledUnshipped((string) $old->provider_warehouse_id, (string) $old->provider_order_id, (string) $old->order_no);
+                $page = $gateway->orderPage((string) $old->provider_warehouse_id, (string) $old->order_no);
+                abort_unless($page['total'] === 1 && count($page['records']) === 1
+                    && $page['records'][0]['orderId'] === (string) $old->provider_order_id && $page['records'][0]['status'] === 6
+                    && ($page['records'][0]['cancel_category'] ?? null) !== 'PROVIDER_DUPLICATE_ORDER', 409, '原仓取消证明不明确');
+            }
+            $ny = Warehouse::query()->where('code', 'US-NY')->where('is_active', true)->firstOrFail();
+            abort_unless(config('xlwms.us_ny_inventory_physical_apply_enabled'), 409, '美东库存预留未启用');
+            foreach ($child->items()->get() as $item) {
+                abort_unless($this->finalSkus->mapped((int) $item->product_id, (int) $ny->id) !== null, 409, '美东最终 SKU 未校验');
+            }
+            abort_if(app(UsNyAllocationReservation::class)->dispatchBlockers($child) !== [], 409, '美东库存不可用');
+            $m = $child->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->first();
+            $updated = $this->reallocateInternal($child, (int) $ny->id, $actor, $note, false, true);
+            $reservation = app(InventoryReservationRepository::class)->activeForOrder((int) $child->id);
+            abort_unless($reservation && (int) $reservation['warehouse_id'] === (int) $ny->id, 409, '美东库存预留未成功');
+            // Retire ONLY the reconciled provider identities; retain all history.
+            DB::table('shipout_dispatch_attempts')->whereIn('id', $attempts->pluck('id'))->update(['active_slot' => null, 'superseded_at' => now()]);
+            $child->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->delete();
+            $this->audit->record(AuditActor::user($actor, AuditSource::InternalSystem), 'fulfillment.cancelled_moreplus_transferred_to_ny', Order::class, $child->id,
+                before: ['parent_id' => $parentId, 'attempt_ids' => $attempts->pluck('id')->all(), 'oms_ids' => $attempts->pluck('provider_order_id')->all(),
+                    'takeover_by' => $m?->marked_by, 'takeover_at' => (string) $m?->marked_at],
+                after: ['warehouse_id' => $ny->id, 'reservation_id' => $reservation['id'], 'provider_post' => false, 'operator_note' => $note],
+                reason: 'verified_cancelled_moreplus_cross_warehouse_transfer');
+
+            return $updated->fresh(['shipment.warehouse', 'shipment.overseaReview', 'items']);
+        });
+    }
+
+    private function reallocateInternal(Order $fulfillment, int $warehouseId, Authenticatable $actor, ?string $note, bool $stockExceptionAcknowledged, bool $verifiedCancellation): Order
+    {
+        return DB::transaction(function () use ($fulfillment, $warehouseId, $actor, $note, $verifiedCancellation): Order {
             $child = Order::query()
                 ->with(['shipment.warehouse', 'items', 'fulfillmentParent.address', 'fulfillmentParent.fulfillmentAllocation', 'fulfillmentParent.originalFulfillmentChildren.shipment'])
                 ->whereKey($fulfillment->getKey())
@@ -40,17 +134,19 @@ final class PendingFulfillmentReallocationService
             $parent = $child->fulfillmentParent;
             abort_unless($parent, 422, '找不到父订单');
             $siblings = $parent->originalFulfillmentChildren;
-            abort_unless($siblings->count() > 1, 409, '单履约订单请使用整单重新分仓');
+            abort_unless($verifiedCancellation || $siblings->count() > 1, 409, '单履约订单请使用整单重新分仓');
             // The old partial-flow gate is correct for ordinary segments, but
             // an explicitly reset A/B child must not become impossible to route
             // merely because its sibling has not shipped yet.
             $reactivatedUnassignedChild = $child->workflow_status === 'pending_allocation'
                 || ($child->routing_warehouse_code === 'UNASSIGNED'
                     && ($child->shipment === null || $child->shipment->warehouse_id === null));
-            abort_unless($reactivatedUnassignedChild
+            abort_unless($verifiedCancellation || $reactivatedUnassignedChild
                 || $siblings->contains(fn (Order $segment): bool => $segment->getKey() !== $child->getKey() && $this->logisticsStarted($segment)),
                 409, '所有履约都尚未进入物流，请使用整单重新分仓');
-            $this->assertNoDispatchEvidence($child);
+            if (! $verifiedCancellation) {
+                $this->assertNoDispatchEvidence($child);
+            }
 
             $allowedCodes = array_map('strtoupper', (array) config('warehouse_master.fulfillment_codes', []));
             $warehouse = Warehouse::query()->whereKey($warehouseId)->where('is_active', true)->first();
@@ -107,7 +203,7 @@ final class PendingFulfillmentReallocationService
             }
 
             $this->updateAllocationSnapshot($parent, $child, $warehouse, $carrier !== '' ? $carrier : null, $service !== '' ? $service : null, $actor, $note, $stockWarnings);
-            $this->syncRoutingAndReview($updated, $warehouse, $actor, $previousRoute);
+            $this->syncRoutingAndReview($updated, $warehouse, $actor, $previousRoute, $verifiedCancellation);
 
             $fresh = $updated->fresh(['items', 'shipment.warehouse', 'fulfillmentParent']);
             $this->audit->record(
@@ -139,18 +235,21 @@ final class PendingFulfillmentReallocationService
      * any other pending fulfillment. Update the route, physical warehouse and
      * parent allocation snapshot in one transaction.
      */
-    private function syncRoutingAndReview(Order $child, Warehouse $warehouse, Authenticatable $actor, ?string $fromCode): void
+    private function syncRoutingAndReview(Order $child, Warehouse $warehouse, Authenticatable $actor, ?string $fromCode, bool $forceReview = false): void
     {
         $code = strtoupper(trim((string) $warehouse->code));
         $fromStatus = $child->workflow_status;
         $child->routing_warehouse_code = $code;
         $child->routing_revision = (int) $child->routing_revision + 1;
-        if ($fromStatus === 'pending_allocation') {
+        if ($fromStatus === 'pending_allocation' || ($forceReview && $fromStatus !== 'pending_review')) {
             $child->workflow_status = 'pending_review';
             $child->workflow_revision = (int) $child->workflow_revision + 1;
         }
         $child->save();
 
+        if ($forceReview) {
+            OverseaWarehouseReview::query()->firstOrCreate(['order_id' => $child->getKey()], ['submitted_warehouse_id' => $warehouse->getKey(), 'status' => 'pending', 'progress' => 'pending_review']);
+        }
         OverseaWarehouseReview::query()->where('order_id', $child->getKey())->update([
             'status' => 'pending', 'progress' => 'pending_review',
             'submitted_warehouse_id' => $warehouse->getKey(),
@@ -161,10 +260,10 @@ final class PendingFulfillmentReallocationService
             'from_code' => $fromCode, 'to_code' => $code,
             'revision' => $child->routing_revision, 'created_at' => now(),
         ]);
-        if ($fromStatus === 'pending_allocation') {
+        if ($fromStatus === 'pending_allocation' || ($forceReview && $fromStatus !== 'pending_review')) {
             OrderWorkflowStatusHistory::query()->create([
                 'order_id' => $child->getKey(), 'actor_id' => $actor->getAuthIdentifier(),
-                'from_status' => 'pending_allocation', 'to_status' => 'pending_review',
+                'from_status' => $fromStatus, 'to_status' => 'pending_review',
                 'revision' => (int) $child->workflow_revision,
             ]);
         }

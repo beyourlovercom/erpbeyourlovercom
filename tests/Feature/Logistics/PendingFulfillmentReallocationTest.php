@@ -5,11 +5,15 @@ namespace Tests\Feature\Logistics;
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 final class PendingFulfillmentReallocationTest extends TestCase
@@ -193,6 +197,118 @@ final class PendingFulfillmentReallocationTest extends TestCase
             'warehouse_code' => 'US-NY',
             'expected_routing_revision' => 0,
         ])->assertStatus(409);
+    }
+
+    private function cancelledOnlyChildFixture(): array
+    {
+        [$parent, $a, $b, $ny] = $this->splitScenario();
+        $b->items()->delete();
+        $b->shipment()->delete();
+        $b->forceDelete();
+        $allocation = $parent->fulfillmentAllocation;
+        $snapshot = $allocation->plan_snapshot;
+        $snapshot['segments'] = [$snapshot['segments'][0]];
+        $snapshot['derived_orders'] = [$snapshot['derived_orders'][0]];
+        $snapshot['shipment_count'] = 1;
+        $snapshot['is_split'] = false;
+        $snapshot['plan_type'] = 'single';
+        $allocation->update(['plan_snapshot' => $snapshot, 'manual_assignments' => [$allocation->manual_assignments[0]]]);
+        $a->shipment()->update(['shipment_status' => 'pending', 'tracking_number' => null, 'shipped_at' => null]);
+        $a->forceFill(['order_status' => 'pending_shipment', 'workflow_status' => 'sending', 'routing_warehouse_code' => 'US-LA'])->save();
+        $product = $a->items()->firstOrFail()->product_id;
+        ProductWarehouseSku::query()->create([
+            'product_id' => $product, 'warehouse_id' => $ny->id, 'sku' => 'PARTIAL-A', 'is_active' => true, 'verified_at' => now(),
+        ]);
+        WarehouseInventory::query()->create([
+            'warehouse_id' => $ny->id, 'product_id' => $product, 'quantity_on_hand' => 10, 'quantity_available' => 10,
+            'quantity_reserved' => 0, 'provider_available_quantity' => 10, 'provider_stock_synced_at' => now(),
+        ]);
+        $wh = '1265864414750314497';
+        foreach ([$parent, $a] as $o) {
+            DB::table('shipout_dispatch_attempts')->insert([
+                'order_id' => $o->id, 'order_no' => 'R-NY-'.$o->id, 'provider_warehouse_id' => $wh,
+                'payload_hash' => str_repeat('a', 64), 'status' => 'acknowledged', 'provider_order_id' => 'OMS-'.$o->id,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        config(['xlwms.us_ny_inventory_physical_apply_enabled' => true, 'shipout.production_read_enabled' => true,
+            'shipout.production_warehouse_id' => $wh, 'shipout.production_client_org_id' => 'synthetic-org',
+            'shipout.production_app_key' => 'synthetic-key', 'shipout.production_app_secret' => 'synthetic-secret',
+            'shipout.production_bearer' => 'synthetic-token', 'shipout.production_retry_enabled' => false]);
+
+        return [$parent->fresh(), $a->fresh(), $ny, $wh];
+    }
+
+    private function fakeCancelledOnlyChildOms(Order $parent, Order $a, string $wh, bool $childCancelled = true): void
+    {
+        $this->app->instance('env', 'production');
+        $sequence = Http::sequence();
+        foreach ([$parent, $a] as $o) {
+            $detail = ['orderId' => 'OMS-'.$o->id, 'orderNO' => 'R-NY-'.$o->id, 'warehouseId' => $wh,
+                'status' => $o->id === $a->id && ! $childCancelled ? 3 : 6,
+                'orderShipments' => [['outboundStatus' => 0, 'trackingNumber' => null]], 'cancelReason' => 'EzeeShip error'];
+            $sequence->push(['result' => 'OK', 'data' => $detail])
+                ->push(['result' => 'OK', 'data' => ['total' => 1, 'records' => [$detail]]]);
+        }
+        Http::preventStrayRequests();
+        Http::fake(['https://open.shipout.com/api/*' => $sequence]);
+    }
+
+    public function test_cancelled_moreplus_only_child_moves_to_ny_without_replacing_order_or_erasing_oms(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $a->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $user->id, 'marked_at' => now()]);
+        $before = DB::table('shipout_dispatch_attempts')->orderBy('id')->get();
+        $old = $this->app['env'];
+        try {
+            $this->fakeCancelledOnlyChildOms($parent, $a, $wh);
+            $updated = app(PendingFulfillmentReallocationService::class)
+                ->reallocateCancelledMorePlusToNy($a, $user, (int) $a->routing_revision, (int) $a->workflow_revision, 'Authorized test handoff');
+        } finally {
+            $this->app->instance('env', $old);
+        }
+        $this->assertSame($a->id, $updated->id);
+        $this->assertSame($a->erp_order_id, $updated->erp_order_id);
+        $this->assertSame($parent->id, $updated->fulfillment_parent_id);
+        $this->assertSame('A', $updated->fulfillment_suffix);
+        $this->assertSame('pending_review', $updated->workflow_status);
+        $this->assertSame($ny->id, $updated->shipment->warehouse_id);
+        $this->assertSame('pending', $updated->shipment->overseaReview->status);
+        $this->assertSame($ny->id, $parent->fresh()->fulfillmentAllocation->plan_snapshot['derived_orders'][0]['warehouse_id']);
+        $this->assertSame(1, $parent->activeFulfillmentChildren()->count());
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        foreach ($before as $attempt) {
+            $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attempt->id, 'provider_order_id' => $attempt->provider_order_id,
+                'payload_hash' => $attempt->payload_hash, 'status' => 'acknowledged', 'active_slot' => null]);
+        }
+        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
+        $this->assertFalse($a->operationalMarkers()->where('marker', 'warehouse_manual_takeover')->exists());
+        $this->assertDatabaseCount('shipout_retry_preparations', 0);
+        Http::assertSentCount(4);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_cancelled_moreplus_handoff_rejects_unverified_child_and_preserves_all_history(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $before = $a->shipment()->firstOrFail()->getAttributes();
+        $old = $this->app['env'];
+        try {
+            $this->fakeCancelledOnlyChildOms($parent, $a, $wh, false);
+            app(PendingFulfillmentReallocationService::class)
+                ->reallocateCancelledMorePlusToNy($a, $user, (int) $a->routing_revision, (int) $a->workflow_revision, 'Authorized test handoff');
+            $this->fail('Unconfirmed cancellation must not reallocate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SHIPOUT_RETRY_CANCEL_NOT_VERIFIED', $e->getMessage());
+        } finally {
+            $this->app->instance('env', $old);
+        }
+        $this->assertSame($before, $a->shipment()->firstOrFail()->getAttributes());
+        $this->assertDatabaseCount('inventory_reservations', 0);
+        $this->assertSame(2, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
 
     private function splitScenario(): array
