@@ -11,7 +11,7 @@ test('R2 actual workbench defaults off; browser mock requires explicit retry con
   await page.goto(url)
   await expect(page.getByText('E2E-SHIPOUT-RETRY',{exact:true}).first()).toBeVisible()
   await expect(page.getByRole('button',{name:'API 重推',exact:true})).toHaveCount(0)
-  await expect(page.getByRole('button',{name:'确认发货',exact:true}).first()).toBeVisible()
+  await expect(page.getByRole('button',{name:'点击发货',exact:true}).first()).toBeVisible()
   let orderId=0
   let previews=0,sends=0
   // Simulate an independently authorized canary only in the browser response.
@@ -81,13 +81,21 @@ test('R6 manual release works with provider read and retry disabled',async({page
   const ack=await takeover
   expect(ack.status()).toBe(200)
   expect(await ack.json()).toMatchObject({status:'manual_takeover',provider_post:false})
-  await page.getByRole('button',{name:'确认发货',exact:true}).first().click()
+  await page.getByRole('button',{name:'点击发货',exact:true}).first().click()
   const dialog=page.getByRole('dialog',{name:'人工确认真实出库'})
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('button',{name:'确认发货',exact:true})).toBeDisabled()
+  const confirm=dialog.getByRole('button',{name:'确认发货',exact:true})
+  const cancel=dialog.getByRole('button',{name:'取消',exact:true})
+  await expect(confirm).toBeDisabled()
+  await expect(cancel).toHaveCSS('border-top-width','1px')
+  await expect(cancel).toHaveCSS('border-top-style','solid')
+  await expect(confirm).toHaveCSS('border-top-width','1px')
+  await expect(confirm).toHaveCSS('background-color','rgb(226, 232, 240)')
   await dialog.getByLabel('真实物流单号').fill('UAT-R6-TRACK-001')
   await dialog.getByLabel('仓库出库凭证').fill('UAT-R6-OUT-001')
   await dialog.getByRole('checkbox').check()
+  await expect(confirm).toBeEnabled()
+  await expect(confirm).toHaveCSS('background-color','rgb(15, 118, 110)')
   const shipping=page.waitForResponse(r=>r.url().endsWith('/manual-takeover-ship')&&r.request().method()==='POST')
   await dialog.getByRole('button',{name:'确认发货',exact:true}).click()
   const shipped=await shipping

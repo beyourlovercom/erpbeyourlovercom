@@ -1941,7 +1941,7 @@ const compactPages = computed<(number|string)[]>(() => {
             <label>真实物流单号<input v-model="takeoverShip.tracking" class="tracking-input" maxlength="128" /></label>
             <label>仓库出库凭证<input v-model="takeoverShip.reference" class="tracking-input" maxlength="90" /></label>
             <label><input v-model="takeoverShip.confirmed" type="checkbox" /> 已核实真实出库，未重复下单或发货</label>
-            <div class="oversea-archive-actions">
+            <div class="oversea-archive-dialog-actions takeover-ship-actions">
               <button type="button" :disabled="exceptionBusy!==null" @click="takeoverShip=null">取消</button>
               <button type="button" class="confirm" :disabled="exceptionBusy!==null||!takeoverShip.confirmed||!takeoverShip.tracking.trim()||!takeoverShip.reference.trim()" @click="submitTakeoverShip">确认发货</button>
             </div>
@@ -2167,7 +2167,7 @@ const compactPages = computed<(number|string)[]>(() => {
               <td><span v-if="row.source_type==='woocommerce'" class="tracking-sync-status" :title="[row.tracking_sync_reason, row.tracking_sync_verified_at ? '最近官网验证：' + new Date(row.tracking_sync_verified_at).toLocaleString('zh-CN', { hour12:false }) : '尚无官网验证记录'].filter(Boolean).join('；')" :class="row.tracking_sync_status??'pending'">{{ trackingLabel(row.tracking_sync_status) }}</span><span v-else>—</span><small v-if="row.tracking_sync_reason" class="tracking-sync-failure">{{ row.tracking_sync_reason }}</small></td>
               <td v-if="canTrackingSync"><button v-if="eligibleForTracking(row)" class="file-button"
                 type="button" :disabled="trackingBusy" @click="pushTracking([row.order_id], true)">{{ (['failed','retry_wait'].includes(row.tracking_sync_status ?? '') || !!row.tracking_sync_reason) ? '重新同步' : '同步官网物流' }}</button><span v-else>—</span></td>
-              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="openTakeoverShip(row)">确认发货</button><button v-if="canRetryShipOut(row)" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="retryShipOut(row)">API 重推</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
+              <td v-if="view==='exceptions' && (canResolveException??canOperate)"><button type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button><button v-if="row.manual_takeover && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="xlwms-action primary" :disabled="exceptionBusy!==null" @click="openTakeoverShip(row)">点击发货</button><button v-if="canRetryShipOut(row)" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="retryShipOut(row)">API 重推</button><button v-if="row.shipment_status==='pending' && !row.manual_takeover && !row.tracking_number" type="button" class="xlwms-action" :disabled="exceptionBusy!==null" @click="takeOverWarehouseException(row)">人工接管</button></td>
               <td class="settings-spacer" aria-hidden="true"></td>
             </tr>
             <tr v-if="!nativeOperationRows.length"><td :colspan="grid.visibleColumns.length + (['us-3sm','us-moreplus'].includes(warehouseKey) ? 3 : 2) + 1 + (canTrackingSync?2:0) + (view==='exceptions' && (canResolveException??canOperate)?1:0)" class="empty-cell">当前视图暂无订单</td></tr>
@@ -2290,6 +2290,10 @@ const compactPages = computed<(number|string)[]>(() => {
 .oversea-archive-dialog-actions button{border:1px solid #cbd5e1;border-radius:6px;background:#fff;padding:9px 14px;cursor:pointer}
 .oversea-archive-dialog-actions .confirm{background:#b91c1c;color:#fff;border-color:#b91c1c}
 .oversea-archive-dialog-actions button:disabled{opacity:.5;cursor:not-allowed}
+.takeover-ship-actions{margin-top:18px}
+.takeover-ship-actions button{min-height:36px;min-width:88px;font-weight:600}
+.takeover-ship-actions .confirm{background:#0f766e;border-color:#0f766e;color:#fff}
+.takeover-ship-actions .confirm:disabled{background:#e2e8f0;border-color:#cbd5e1;color:#64748b;opacity:1}
 </style>
 
 <style scoped>
