@@ -57,6 +57,47 @@ final class DomesticInlineTrackingTest extends TestCase
         );
     }
 
+    public function test_stale_allocation_freeze_does_not_block_tracking_draft_or_confirmed_shipment(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['logistics.view']);
+        $order = $this->factoryOrder(true);
+        $order->forceFill(['allocation_frozen' => true, 'workflow_status' => 'sending'])->save();
+        $url = '/logistics/china/orders/'.$order->id.'/tracking-draft';
+        $this->actingAs($viewer)->post($url, ['tracking_number' => 'STALE-FREEZE-1'])->assertForbidden();
+        self::assertTrue($order->fresh()->allocation_frozen);
+        $this->actingAs($actor)->post($url, ['tracking_number' => 'STALE-FREEZE-1'])->assertRedirect();
+        $fresh = $order->fresh();
+        self::assertFalse($fresh->allocation_frozen);
+        self::assertSame('STALE-FREEZE-1', $fresh->shipment->tracking_number);
+        self::assertSame('pending_shipment', $fresh->order_status->value);
+        self::assertNull($fresh->shipment->shipped_at);
+        self::assertNull($fresh->manualSync()->first());
+        $this->assertDatabaseHas('audit_records', [
+            'entity_id' => (string) $order->id, 'action' => 'order.allocation_unfrozen',
+            'actor_id' => $actor->id,
+        ]);
+
+        $fresh->forceFill(['allocation_frozen' => true])->save();
+        $this->post('/logistics/china/orders/'.$order->id.'/quick-ship', [
+            'tracking_number' => 'STALE-FREEZE-1',
+        ])->assertRedirect();
+        self::assertFalse($order->fresh()->allocation_frozen);
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+    }
+
+    public function test_actual_pending_allocation_freeze_cannot_be_released_by_tracking(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $order = $this->factoryOrder(true);
+        $order->forceFill(['allocation_frozen' => true, 'workflow_status' => 'pending_allocation'])->save();
+        $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', [
+            'tracking_number' => 'REAL-FREEZE-BLOCKED',
+        ])->assertConflict();
+        self::assertTrue($order->fresh()->allocation_frozen);
+        self::assertNull($order->fresh()->shipment->tracking_number);
+    }
+
     public function test_woocommerce_factory_quick_ship_stages_outbox_without_immediate_network(): void
     {
         $gateway = Mockery::mock(WooCommerceTrackingGateway::class);

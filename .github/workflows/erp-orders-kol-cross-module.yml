@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'app/Modules/Orders/**'
+      - 'app/Modules/Logistics/Application/AllocationFreezeLifecycle.php'
+      - 'app/Modules/Logistics/Application/ShipmentService.php'
+      - 'app/Modules/Logistics/Application/Domestic/DomesticReviewDecisionService.php'
+      - 'tests/Feature/Logistics/DomesticInlineTrackingTest.php'
       - 'app/Modules/Logistics/Application/OverseaWarehouseReviewService.php'
       - 'app/Modules/Logistics/Application/WarehouseBatchReturnAllocationService.php'
       - 'app/Modules/Logistics/Experience/Controllers/OverseaWarehouseController.php'
@@ -81,6 +85,8 @@ jobs:
         run: php artisan test tests/Feature/Logistics/OverseaWarehouseWorkbenchTest.php
       - name: Six-grid force return HTTP, permissions, warehouse clear and audit readback (same PR head)
         run: php artisan test tests/Feature/Logistics/WarehouseBatchReturnAllocationTest.php tests/Feature/Logistics/DomesticBusinessReviewTest.php tests/Feature/Logistics/PendingAllocationEntryPolicyTest.php
+      - name: Domestic tracking draft and shipping freeze lifecycle (same PR head)
+        run: php artisan test tests/Feature/Logistics/DomesticInlineTrackingTest.php
       - name: Parent reallocation transaction and generation identity (same PR head)
         run: php artisan test tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Unit/Logistics/FulfillmentOriginalIdentityTest.php tests/Feature/OrderIdentityContractTest.php
       - name: Orders and KOL HTTP authorization and identity regression

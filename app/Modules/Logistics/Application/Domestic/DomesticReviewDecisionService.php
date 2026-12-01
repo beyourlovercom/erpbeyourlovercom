@@ -96,6 +96,10 @@ final class DomesticReviewDecisionService
                     ['marked_by' => $actor->getAuthIdentifier(), 'marked_at' => now()],
                 );
                 $this->clearRejection($locked);
+                $locked->refresh();
+                if ($locked->workflow_status !== 'pending_allocation') {
+                    \App\Modules\Logistics\Application\AllocationFreezeLifecycle::release($locked, $actor, 'domestic_warehouse_review_approved');
+                }
             } elseif ($decision === 'stockout') {
                 $locked->operationalMarkers()->where('marker', 'domestic_reviewed')->delete();
                 $locked->operationalMarkers()->updateOrCreate(

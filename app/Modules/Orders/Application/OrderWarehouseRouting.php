@@ -8,6 +8,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\CarrierRoutingPolicy;
+use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
@@ -265,6 +266,9 @@ final class OrderWarehouseRouting
             $locked->routing_warehouse_code = $code;
             $locked->routing_revision = $revision + 1;
             $locked->save();
+            if ($targetWarehouseId !== null) {
+                AllocationFreezeLifecycle::release($locked, $actor, 'manual_physical_warehouse_allocation');
+            }
             DB::table('order_warehouse_route_histories')->insert([
                 'order_id' => $locked->id, 'actor_id' => $actor->getAuthIdentifier(),
                 'from_code' => $before, 'to_code' => $code,

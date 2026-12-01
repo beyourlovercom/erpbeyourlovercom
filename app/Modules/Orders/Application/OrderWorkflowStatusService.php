@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
 use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -76,6 +77,11 @@ final class OrderWorkflowStatusService
             $this->auxiliary->preserveLegacy($locked);
             $revision = (int) $locked->workflow_revision + 1;
             $locked->forceFill(['workflow_status' => $next, 'workflow_revision' => $revision])->save();
+            if ($locked->allocation_frozen && in_array($next, ['pending_review', 'sending'], true)
+                && $locked->order_status?->value === 'pending_shipment'
+                && $locked->shipment()->whereNotNull('warehouse_id')->where('shipment_status', 'pending')->whereNull('shipped_at')->exists()) {
+                AllocationFreezeLifecycle::release($locked, $actor, 'manual_workflow_after_physical_allocation');
+            }
             OrderWorkflowStatusHistory::query()->create(['order_id' => $locked->id, 'actor_id' => $actor->getAuthIdentifier(), 'from_status' => $current, 'to_status' => $next, 'revision' => $revision]);
             $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'order.workflow_status_changed', Order::class, $locked->id, ['workflow_status' => $current], ['workflow_status' => $next, 'workflow_revision' => $revision], 'staff_workflow_progress');
 
