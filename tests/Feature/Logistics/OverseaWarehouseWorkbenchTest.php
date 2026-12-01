@@ -1135,6 +1135,76 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         ]);
     }
 
+    public function test_inline_review_warehouse_change_returns_persisted_route_and_keeps_review(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $w = $this->warehouses();
+        $order = $this->orderAt($w['US-LA'], 'INLINE-REVIEW-CHANGE');
+        $order->forceFill(['routing_warehouse_code' => 'US-LA', 'routing_revision' => 1, 'workflow_status' => 'pending_review'])->save();
+        Http::fake();
+        $url = "/logistics/oversea/orders/{$order->id}/draft";
+        $this->actingAs($actor)->patchJson($url, [
+            'warehouse_id' => $w['CA']->id, 'expected_warehouse_id' => $w['US-LA']->id,
+        ])->assertOk()->assertJsonPath('warehouse_id', $w['CA']->id)
+            ->assertJsonPath('routing_warehouse.code', 'CA')->assertJsonPath('routing_warehouse.revision', 2)
+            ->assertJsonPath('review_status', 'pending')->assertJsonPath('carrier', 'Canada Post')
+            ->assertJsonPath('auto_shipped', false);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $w['CA']->id]);
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'routing_warehouse_code' => 'CA']);
+        $this->get('/logistics/oversea?view=review')->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('rows.total', 1)->where('rows.data.0.warehouse_id', $w['CA']->id));
+        $this->patchJson($url, ['warehouse_id' => $w['US-NY']->id, 'expected_warehouse_id' => $w['US-LA']->id])
+            ->assertStatus(409);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $w['CA']->id]);
+        Http::assertNothingSent();
+    }
+
+    public function test_local_exception_can_change_warehouse_and_returns_to_review_without_provider_write(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $w = $this->warehouses();
+        $order = $this->orderAt($w['US-LA'], 'INLINE-EXCEPTION-CHANGE');
+        $order->forceFill(['workflow_status' => 'exception', 'routing_warehouse_code' => 'US-LA'])->save();
+        Http::fake();
+        $this->actingAs($actor)->patchJson("/logistics/oversea/orders/{$order->id}/draft", [
+            'warehouse_id' => $w['US-NY']->id, 'expected_warehouse_id' => $w['US-LA']->id,
+        ])->assertOk()->assertJsonPath('warehouse_id', $w['US-NY']->id)
+            ->assertJsonPath('review_status', 'pending')->assertJsonPath('auto_shipped', false);
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'workflow_status' => 'pending_review', 'routing_warehouse_code' => 'US-NY']);
+        $this->assertSame('review', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+        Http::assertNothingSent();
+    }
+
+    public function test_inline_warehouse_change_cannot_bypass_enabled_cost_review_or_pending_hold(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $w = $this->warehouses();
+        $order = $this->orderAt($w['US-LA'], 'JOINT-INLINE-COST-REVIEW');
+        $url = "/logistics/oversea/orders/{$order->id}/draft";
+        $payload = ['warehouse_id' => $w['US-NY']->id, 'expected_warehouse_id' => $w['US-LA']->id];
+        Http::fake();
+        DB::table('allocation_cost_review_settings')->where('id', 1)->update(['enabled' => true]);
+        $this->actingAs($actor)->patchJson($url, $payload)->assertConflict();
+        DB::table('allocation_cost_review_settings')->where('id', 1)->update(['enabled' => false]);
+        FulfillmentAllocation::query()->create(['order_id' => $order->id, 'status' => 'cost_review_pending', 'decision_source' => 'manual', 'plan_snapshot' => []]);
+        $this->patchJson($url, $payload)->assertConflict();
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $w['US-LA']->id, 'shipment_status' => 'pending']);
+        $this->assertDatabaseHas('fulfillment_allocations', ['order_id' => $order->id, 'status' => 'cost_review_pending']);
+        Http::assertNothingSent();
+    }
+
+    public function test_inline_warehouse_change_cannot_overwrite_tracking(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $w = $this->warehouses();
+        $order = $this->orderAt($w['US-LA'], 'INLINE-TRACKING-GUARD');
+        $order->shipment()->update(['tracking_number' => 'TRACKING-EXISTS']);
+        $this->actingAs($actor)->patchJson("/logistics/oversea/orders/{$order->id}/draft", [
+            'warehouse_id' => $w['CA']->id, 'expected_warehouse_id' => $w['US-LA']->id,
+        ])->assertStatus(409);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $w['US-LA']->id, 'tracking_number' => 'TRACKING-EXISTS']);
+    }
+
     public function test_manual_carrier_override_survives_approval(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
