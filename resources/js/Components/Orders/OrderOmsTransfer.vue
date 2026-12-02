@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import axios from 'axios'
 import { router } from '@inertiajs/vue3'
 
-type PreviewRow = { row: number; order_number: string; customer: string; country: string; sku_detail: string; total_quantity: number }
+type PreviewRow = { row: number; order_number: string; customer: string; country: string; sku_detail: string; total_quantity: number; email?: string | null; owner?: string; unit_price?: string }
 type Problem = { row: number; message: string }
 type Preview = { count: number; row_count: number; valid_count: number; errors: Problem[]; preview: PreviewRow[]; token: string | null }
 const props = defineProps<{ exportUrl: string; canImport: boolean; canConfirmImport?: boolean; canExport: boolean; total: number; selectedOrderIds: number[] }>()
@@ -188,7 +188,8 @@ async function confirm() {
               </div>
               <small>归属写入 ERP 订单，分仓和物流变更不会影响合作商身份。</small>
             </div>
-            <strong>模板 1 · 一行一个 SKU</strong>
+            <strong>模板 2 · 一行一个 SKU</strong>
+            <p v-if="importType === 'kol'">email 填写收件邮箱；owner 填写网红负责人姓名或登录邮箱，留空归当前上传人。免费样品单价可填写 0 或留空。</p>
             <p>同一个来源订单号的多行 SKU 归为一张订单；首行填写收件信息，后续行重复订单号、SKU、数量、单价即可。黄色表头为必填。XLSX 最多 200 单、2000 个 SKU 行。</p>
             <div class="oms-import-file">
               <label class="oms-file-button" for="oms-grid-import-file">选择文件</label>
@@ -206,8 +207,8 @@ async function confirm() {
             </ul>
             <div v-else class="oms-preview-table-wrap">
               <table class="oms-preview-table">
-                <thead><tr><th>Excel 行</th><th>来源订单号</th><th>收件人</th><th>国家</th><th>SKU×数量</th><th>件数</th></tr></thead>
-                <tbody><tr v-for="row in preview.preview.slice(0, 100)" :key="row.row"><td>{{ row.row }}</td><td>{{ row.order_number }}</td><td>{{ row.customer }}</td><td>{{ orderCountryLabel(row.country) }}</td><td>{{ row.sku_detail }}</td><td>{{ row.total_quantity }}</td></tr></tbody>
+                <thead><tr><th>Excel 行</th><th>来源订单号</th><th>收件人</th><th>国家</th><th>SKU×数量</th><th>件数</th><th v-if="importType === 'kol'">Email</th><th v-if="importType === 'kol'">负责人</th><th v-if="importType === 'kol'">单价</th></tr></thead>
+                <tbody><tr v-for="row in preview.preview.slice(0, 100)" :key="row.row"><td>{{ row.row }}</td><td>{{ row.order_number }}</td><td>{{ row.customer }}</td><td>{{ orderCountryLabel(row.country) }}</td><td>{{ row.sku_detail }}</td><td>{{ row.total_quantity }}</td><td v-if="importType === 'kol'">{{ row.email }}</td><td v-if="importType === 'kol'">{{ row.owner }}</td><td v-if="importType === 'kol'">{{ row.unit_price }}</td></tr></tbody>
               </table>
               <small v-if="preview.row_count > 100">页面仅预览前 100 个商品行；服务器已校验全部 {{ preview.row_count }} 行。</small>
             </div>

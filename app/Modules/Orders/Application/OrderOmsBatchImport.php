@@ -2,6 +2,7 @@
 
 namespace App\Modules\Orders\Application;
 
+use App\Models\User;
 use App\Modules\Logistics\Application\OverseaFiles\ProviderXlsxTableReader;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
@@ -32,13 +33,13 @@ final class OrderOmsBatchImport
     public const FIELDS = [
         'external_order_number', 'order_date', 'recipient_name', 'phone', 'country',
         'province_state', 'city', 'address_line_1', 'address_line_2', 'postal_code',
-        'currency', 'order_note', 'sku', 'quantity', 'unit_price',
+        'currency', 'order_note', 'sku', 'quantity', 'unit_price', 'email', 'owner',
     ];
 
     private const ORDER_FIELDS = [
         'order_date', 'recipient_name', 'phone', 'country',
         'province_state', 'city', 'address_line_1', 'address_line_2',
-        'postal_code', 'currency', 'order_note',
+        'postal_code', 'currency', 'order_note', 'email', 'owner',
     ];
 
     private const ORDER_REQUIRED = [
@@ -80,16 +81,18 @@ final class OrderOmsBatchImport
         $help = $book->createSheet();
         $help->setTitle('使用说明');
         $tips = [
-            ['BYL ERP 批量订单导入 V1', ''],
+            ['BYL ERP 批量订单导入 V2', ''],
             ['一行一个 SKU', '同一订单号出现多行即一张订单，一行只能填写一个 SKU、数量、单价；无须横向重复五组商品'],
             ['订单分组规则', '每个商品行必须重复填写 external_order_number；同订单号不区分大小写，建议将相同订单的行连续放置'],
             ['订单资料', '只在这个订单首次出现的行填写地址、日期、币种、备注等；后续行留空继承；若重复填写却与首行不同将报错'],
-            ['黄色表头', '必填；灰色表头可留空。不要删除、修改、重排第一行字段名称'],
+            ['黄色表头', '必填（网红订单单价例外，可留空）；灰色表头可留空。不要修改、重排第一行字段名称'],
             ['external_order_number', '同一个订单的所有 SKU 行必须是完全相同的来源订单号；不同订单使用不同号；不可与 ERP 已有订单重复'],
             ['order_date', '支持 YYYY-MM-DD、YYYY/MM/DD 和 Excel/WPS 日期格式，后台自动统一为 YYYY-MM-DD'],
             ['sku', '每个 XLSX 数据行一个 SKU；忽略大小写，与 ERP 产品库中唯一 SKU 匹配'],
             ['quantity', '当前 SKU 的购买数量，必须为 1–99999 的正整数'],
-            ['unit_price', '当前 SKU 商品单价，0 或正数，最多两位小数'],
+            ['unit_price', '当前 SKU 商品单价，0 或正数，最多两位小数；网红订单留空按 0 处理'],
+            ['email', '收件人邮箱，可留空；同一订单后续 SKU 行可留空继承'],
+            ['owner', '仅网红订单使用：填写启用中的网红员工姓名或登录邮箱；留空归当前上传人，重名请使用登录邮箱'],
             ['country', '建议使用两位 ISO 国家代码，例如 US、DE、CA'],
             ['recipient_name / province_state / city / address_line_1', '批量建单要求完整收件信息'],
             ['currency', '默认为 USD，支持三位大写货币代码'],
@@ -120,6 +123,7 @@ final class OrderOmsBatchImport
         $first['sku'] = 'MF414A';
         $first['quantity'] = '2';
         $first['unit_price'] = '79.00';
+        $first['email'] = 'recipient@example.com';
         $second = array_fill_keys(self::FIELDS, '');
         $second['external_order_number'] = 'DEMO-1001';
         $second['sku'] = 'A1';
@@ -137,10 +141,10 @@ final class OrderOmsBatchImport
                 }
             }
         }
-        $example->getStyle('A1:O1')->getFont()->setBold(true);
-        $example->getStyle('A1:O1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FF94A3B8');
+        $example->getStyle('A1:Q1')->getFont()->setBold(true);
+        $example->getStyle('A1:Q1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FF94A3B8');
         $example->getColumnDimension('A')->setWidth(26);
-        foreach (range('B', 'O') as $letter) {
+        foreach (range('B', 'Q') as $letter) {
             $example->getColumnDimension($letter)->setWidth(18);
         }
         $help->getColumnDimension('A')->setWidth(35);
@@ -221,7 +225,9 @@ final class OrderOmsBatchImport
         } catch (Throwable $e) {
             throw ValidationException::withMessages(['file' => '无法读取导入模板：'.$e->getMessage()]);
         }
-        if ($parsed['headers'] !== self::FIELDS) {
+        // V1 files remain valid; the two optional columns are appended, never shifted.
+        $headers = $parsed['headers'];
+        if ($headers !== self::FIELDS && $headers !== array_slice(self::FIELDS, 0, -2)) {
             throw ValidationException::withMessages(['file' => '表头与最新的一行一 SKU 模板不一致。请重新下载模板。']);
         }
 
@@ -238,8 +244,8 @@ final class OrderOmsBatchImport
         $rowGroups = [];
         foreach ($rawRows as $raw) {
             $row = (int) $raw['row'];
-            if (count($raw['cells']) > count(self::FIELDS)
-                && collect(array_slice($raw['cells'], count(self::FIELDS)))
+            if (count($raw['cells']) > count($headers)
+                && collect(array_slice($raw['cells'], count($headers)))
                     ->contains(fn ($cell): bool => trim((string) $cell) !== '')) {
                 $errors[] = ['row' => $row, 'message' => '模板最后一列之后不能有额外字段'];
             }
@@ -289,6 +295,11 @@ final class OrderOmsBatchImport
                 }
             }
 
+            // Free samples do not require a price to be supplied. Preserve explicit zero.
+            if ($importType === OrderSourceType::Kol->value
+                && ($entry['unit_price'] === '' || preg_match('/^0+(?:\.0+)?$/D', $entry['unit_price']) === 1)) {
+                $entry['unit_price'] = '0.00';
+            }
             foreach (self::LINE_REQUIRED as $field) {
                 if ($entry[$field] === '') {
                     $errors[] = ['row' => $row, 'message' => $field.' 为每个 SKU 行必填'];
@@ -341,10 +352,26 @@ final class OrderOmsBatchImport
             if (preg_match('/^[A-Z]{3}$/', $currency) !== 1) {
                 $errors[] = ['row' => $row, 'message' => 'currency 必须为三位大写货币代码'];
             }
+            if ($fields['email'] !== '' && (mb_strlen($fields['email']) > 255 || ! filter_var($fields['email'], FILTER_VALIDATE_EMAIL))) {
+                $errors[] = ['row' => $row, 'message' => 'email 邮箱格式无效'];
+            }
+            $owner = null;
+            if ($fields['owner'] !== '') {
+                if ($importType !== OrderSourceType::Kol->value) {
+                    $errors[] = ['row' => $row, 'message' => 'owner 仅适用于网红订单'];
+                } else {
+                    $owner = $this->resolveOwner($fields['owner'], $actor);
+                    if ($owner === null) {
+                        $errors[] = ['row' => $row, 'message' => 'owner 无法唯一匹配启用且有网红权限的员工，或无权指定该负责人；重名请填写登录邮箱'];
+                    }
+                }
+            }
             $orders[] = [
                 'row' => $row, 'external_order_number' => $group['external_order_number'],
                 'order_date' => $fields['order_date'], 'recipient_name' => $fields['recipient_name'],
-                'phone' => $fields['phone'], 'country' => $fields['country'],
+                'phone' => $fields['phone'], 'email' => $fields['email'] ?: null, 'country' => $fields['country'],
+                'owner_id' => $owner?->id ?? $actor->getAuthIdentifier(),
+                'owner_name' => $owner?->name ?? $actor->name,
                 'province_state' => $fields['province_state'], 'city' => $fields['city'],
                 'address_line_1' => $fields['address_line_1'], 'address_line_2' => $fields['address_line_2'],
                 'postal_code' => $fields['postal_code'], 'currency' => $currency,
@@ -402,6 +429,9 @@ final class OrderOmsBatchImport
                     'row' => $item['row'],
                     'order_number' => $order['external_order_number'],
                     'customer' => $index === 0 ? $order['recipient_name'] : '',
+                    'email' => $index === 0 ? $order['email'] : '',
+                    'owner' => $index === 0 ? $order['owner_name'] : '',
+                    'unit_price' => $item['unit_price'],
                     'country' => $index === 0 ? $order['country'] : '',
                     'sku_detail' => $item['sku'].' × '.$item['quantity'],
                     'total_quantity' => $item['quantity'],
@@ -424,6 +454,7 @@ final class OrderOmsBatchImport
             'partner_prefix' => $partnerId === null ? null : OrderCollaborationPartner::query()->whereKey($partnerId)->value('identity_prefix'),
             'expires' => now()->addMinutes(15)->timestamp,
             'count' => count($orders), 'row_count' => $rowCount,
+            'owner_ids' => array_column($orders, 'owner_id'),
         ], JSON_THROW_ON_ERROR)) : null;
 
         return [
@@ -432,6 +463,27 @@ final class OrderOmsBatchImport
             'valid_count' => count($orders) - count($invalidGroups),
             'errors' => $errors, 'preview' => $preview, 'token' => $token, 'orders' => $orders,
         ];
+    }
+
+    private function resolveOwner(string $value, Authenticatable $actor): ?User
+    {
+        if (mb_strlen($value) > 255) {
+            return null;
+        }
+        $normalized = mb_strtolower($value);
+        $matches = User::query()->where('is_active', true)
+            ->where(fn ($query) => $query->whereRaw('LOWER(name) = ?', [$normalized])
+                ->orWhereRaw('LOWER(email) = ?', [$normalized]))
+            ->get()->filter(fn (User $user): bool => $user->can('kol.view'));
+        if ($matches->count() !== 1) {
+            return null;
+        }
+        $owner = $matches->first();
+        if (KolOrderAccessScope::isOwnerOnly($actor) && (int) $owner->id !== (int) $actor->getAuthIdentifier()) {
+            return null;
+        }
+
+        return $owner;
     }
 
     /** @return array{created:int,orders:list<array{id:int,erp_order_id:string|null}>} */
@@ -462,7 +514,8 @@ final class OrderOmsBatchImport
             }
             $data = $this->inspect($file, $actor, $importType, $partnerId);
             if ($data['errors'] !== [] || $data['count'] !== (int) $proof['count']
-                || $data['row_count'] !== (int) ($proof['row_count'] ?? 0)) {
+                || $data['row_count'] !== (int) ($proof['row_count'] ?? 0)
+                || array_column($data['orders'], 'owner_id') !== ($proof['owner_ids'] ?? [])) {
                 throw ValidationException::withMessages(['file' => '文件数据存在问题或已被导入，请重新预检。']);
             }
             // Exactly-once claim: the unique file digest and normalized source numbers
@@ -492,11 +545,10 @@ final class OrderOmsBatchImport
 
                     return $item;
                 }, $order['items']);
-                unset($order['items'], $order['row']);
+                unset($order['items'], $order['row'], $order['owner_name']);
                 $order['order_kind'] = self::importKind($importType)->value;
                 $order['source_type'] = OrderSourceType::from($importType)->value;
                 $order['collaboration_partner_id'] = $partnerId;
-                $order['owner_id'] = $actor->getAuthIdentifier();
                 $result = $this->orders->create($order, $items, $actor);
                 DB::table('oms_order_import_claims')->where('source_number_normalized', $normalized)
                     ->update(['order_id' => $result->id, 'updated_at' => now()]);

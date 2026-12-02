@@ -13,8 +13,11 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 final class OrderOmsBatchImportTest extends TestCase
@@ -63,7 +66,7 @@ final class OrderOmsBatchImportTest extends TestCase
     private function groupedXlsx(bool $conflict = false): UploadedFile
     {
         $parsed = app(ProviderXlsxTableReader::class)->read($this->xlsx());
-        $first = array_combine(OrderOmsBatchImport::FIELDS, $parsed['rows'][0]['cells']);
+        $first = array_combine(OrderOmsBatchImport::FIELDS, array_pad($parsed['rows'][0]['cells'], count(OrderOmsBatchImport::FIELDS), ''));
         $second = array_fill_keys(OrderOmsBatchImport::FIELDS, '');
         $second['external_order_number'] = $first['external_order_number'];
         $second['sku'] = 'A1';
@@ -81,6 +84,91 @@ final class OrderOmsBatchImportTest extends TestCase
         return UploadedFile::fake()->createWithContent('order-lines.xlsx',
             app(ProviderXlsxWriter::class)->write('批量订单', OrderOmsBatchImport::FIELDS,
                 [array_values($first), array_values($second), array_values($third)]));
+    }
+
+    private function kolImportFile(string $number, string $price, string $owner = '', string $email = 'recipient@example.com', bool $legacy = false): UploadedFile
+    {
+        $parsed = app(ProviderXlsxTableReader::class)->read($this->xlsx($number));
+        $entry = array_replace(array_fill(0, count(OrderOmsBatchImport::FIELDS), ''), $parsed['rows'][0]['cells']);
+        $row = array_combine(OrderOmsBatchImport::FIELDS, $entry);
+        $row['unit_price'] = $price;
+        $row['owner'] = $owner;
+        $row['email'] = $email;
+        $headers = $legacy ? array_slice(OrderOmsBatchImport::FIELDS, 0, -2) : OrderOmsBatchImport::FIELDS;
+        $book = new Spreadsheet;
+        $sheet = $book->getActiveSheet();
+        $sheet->fromArray($headers, null, 'A1');
+        $sheet->fromArray(array_values(array_intersect_key($row, array_flip($headers))), null, 'A2', true);
+        if ($price === '0') {
+            $sheet->setCellValueExplicit('O2', 0, DataType::TYPE_NUMERIC);
+        }
+        $path = tempnam(sys_get_temp_dir(), 'kol-import-');
+        try {
+            (new Xlsx($book))->save($path);
+
+            return UploadedFile::fake()->createWithContent('kol.xlsx', file_get_contents($path));
+        } finally {
+            unlink($path);
+            $book->disconnectWorksheets();
+        }
+    }
+
+    public function test_kol_import_persists_recipient_email_assigned_owner_and_free_samples(): void
+    {
+        $actor = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
+        $owner = $this->userWith(['orders.view', 'kol.view']);
+        Product::query()->create(['sku' => 'MF414A', 'name' => 'Sample']);
+        foreach (['0', '0.00', '', '0.000'] as $i => $price) {
+            $number = 'KOL-FREE-'.$i;
+            $file = $this->kolImportFile($number, $price, $i % 2 === 0 ? $owner->name : $owner->email);
+            $preview = $this->actingAs($actor)->post('/orders/oms/import/preview', [
+                'import_type' => 'kol', 'file' => $file,
+            ])->assertOk()->json();
+            $this->assertSame([], $preview['errors']);
+            $this->assertSame('recipient@example.com', $preview['preview'][0]['email']);
+            $this->assertSame($owner->name, $preview['preview'][0]['owner']);
+            $this->assertSame('0.00', $preview['preview'][0]['unit_price']);
+            $this->actingAs($actor)->post('/orders/oms/import/confirm', [
+                'import_type' => 'kol', 'file' => $file, 'token' => $preview['token'], 'confirm' => '1',
+            ])->assertOk();
+            $order = Order::query()->where('external_order_number', $number)->firstOrFail();
+            $this->assertEquals($owner->id, $order->owner_id);
+            $this->assertSame('recipient@example.com', $order->address->email);
+            $this->assertEquals(0, $order->items()->firstOrFail()->unit_price);
+            $this->assertEquals(0, $order->items()->firstOrFail()->line_revenue);
+        }
+        $this->assertDatabaseCount('orders', 4);
+    }
+
+    public function test_kol_legacy_template_and_invalid_fields(): void
+    {
+        $actor = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
+        $inactive = $this->userWith(['kol.view']);
+        $inactive->update(['is_active' => false]);
+        Product::query()->create(['sku' => 'MF414A', 'name' => 'Sample']);
+        foreach ([
+            ['-1', '', 'recipient@example.com'],
+            ['bad', '', 'recipient@example.com'],
+            ['0', 'no-such-employee', 'recipient@example.com'],
+            ['0', $inactive->email, 'recipient@example.com'],
+            ['0', '', 'invalid-email'],
+        ] as $i => [$price, $owner, $email]) {
+            $preview = $this->actingAs($actor)->post('/orders/oms/import/preview', [
+                'import_type' => 'kol', 'file' => $this->kolImportFile('KOL-BAD-'.$i, $price, $owner, $email),
+            ])->assertOk()->json();
+            $this->assertNotEmpty($preview['errors']);
+            $this->assertNull($preview['token']);
+        }
+        $file = $this->kolImportFile('KOL-LEGACY', '0', legacy: true);
+        $preview = $this->actingAs($actor)->post('/orders/oms/import/preview', [
+            'import_type' => 'kol', 'file' => $file,
+        ])->assertOk()->json();
+        $this->assertSame([], $preview['errors']);
+        $this->actingAs($actor)->post('/orders/oms/import/confirm', [
+            'import_type' => 'kol', 'file' => $file, 'token' => $preview['token'], 'confirm' => '1',
+        ])->assertOk();
+        $this->assertDatabaseHas('orders', ['external_order_number' => 'KOL-LEGACY', 'owner_id' => $actor->id]);
+        $this->assertDatabaseCount('orders', 1);
     }
 
     public function test_wps_and_excel_date_formats_normalize_without_creating_orders(): void
