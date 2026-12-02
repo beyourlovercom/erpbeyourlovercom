@@ -5,20 +5,21 @@ namespace App\Modules\Orders\Experience\Controllers;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditService;
 use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Logistics\Application\ManualBusinessRisk;
 use App\Modules\Orders\Application\KolOrderAccessScope;
+use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderKind;
-use App\Modules\Orders\Application\OrderAuxiliaryStatusService;
-use App\Modules\Orders\Application\OrderWorkflowStatus;
+use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class OrderOperationalArchiveController
 {
@@ -71,24 +72,25 @@ final class OrderOperationalArchiveController
             }
         }
 
-        app(\App\Modules\Orders\Application\OrderContactProjection::class)->filterRequest($query, $request);
+        app(OrderContactProjection::class)->filterRequest($query, $request);
         $orders = $query->orderByRaw('COALESCE(orders.operational_archived_at, (SELECT parent.operational_archived_at FROM orders AS parent WHERE parent.id = orders.fulfillment_parent_id)) DESC')->latest('orders.id')
             ->paginate((int) ($filters['per_page'] ?? 50))->withQueryString();
 
-        app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($orders->getCollection());
-        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.archive.v2');
+        app(OrderContactProjection::class)->prime($orders->getCollection());
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.archive.v2');
+
         return Inertia::render('Orders/Archive', [
             'orderFields' => $orderFields,
             'orders' => $orders->through(fn (Order $order): array => [
                 'id' => $order->id,
                 'erp_order_id' => $order->erp_order_id,
-                ...app(\App\Modules\Orders\Application\OrderContactProjection::class)->for($order),
+                ...app(OrderContactProjection::class)->for($order),
                 'order_kind' => $order->order_kind?->value,
                 'order_status' => $order->order_status?->value,
                 'workflow_revision' => (int) $order->workflow_revision,
                 'workflow_status_projection' => app(OrderWorkflowStatusProjection::class)->for($order),
-                'can_change_status' => app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class)->for($order, $request->user())['can_edit'],
-                'workflow_status_options' => app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class)->for($order, $request->user())['options'],
+                'can_change_status' => app(OrderWorkflowStatusPolicy::class)->for($order, $request->user())['can_edit'],
+                'workflow_status_options' => app(OrderWorkflowStatusPolicy::class)->for($order, $request->user())['options'],
                 'operational_archived_at' => ($order->operational_archived_at ?? $order->fulfillmentParent?->operational_archived_at)?->toIso8601String(),
                 'archived_by' => $order->operationalArchivedByUser?->name ?? $order->fulfillmentParent?->operationalArchivedByUser?->name ?? null,
                 'direct_archive' => $order->operational_archived_at !== null,
@@ -101,57 +103,103 @@ final class OrderOperationalArchiveController
         ]);
     }
 
-    public function archive(Request $request, Order $order): RedirectResponse
+    private function archiveDescriptor(Request $request, Order $order): array
+    {
+        KolOrderAccessScope::authorize($request->user(), $order->fulfillmentParent ?? $order);
+        abort_if($order->trashed() || $order->archived_at !== null, 409, '回收站订单不能进行运营归档。');
+        abort_if($order->operational_archived_at !== null, 409, '该订单已经单独归档。');
+        $children = $order->fulfillmentChildren()->orderBy('id')->pluck('id')->all();
+        $shipment = $order->shipment;
+        $warnings = ['订单 '.$order->erp_order_id.'：归档将退出活跃运营队列；不取消外部仓库订单、不删除历史、不改变发货事实。请确认已核实仓库情况。'];
+        if ($children !== []) {
+            $warnings[] = '母单归档同时移出 '.count($children).' 笔相关子单。';
+        }
+
+        return [
+            'order' => $order,
+            'action' => 'order_operational_archive',
+            'payload' => ['order_id' => $order->id],
+            'facts' => [
+                'parent_id' => $order->fulfillment_parent_id,
+                'children' => $children,
+                'status' => $order->order_status?->value,
+                'workflow_revision' => $order->workflow_revision,
+                'shipment_status' => $shipment?->getRawOriginal('shipment_status'),
+                'has_tracking' => filled($shipment?->tracking_number),
+            ],
+            'warnings' => $warnings,
+        ];
+    }
+
+    private function archiveLocked(Request $request, array $descriptor, ?string $confirmation): void
+    {
+        $locked = $descriptor['order'];
+        ManualBusinessRisk::confirm($locked, $request->user(), $descriptor['action'], $descriptor['payload'],
+            $descriptor['facts'], $descriptor['warnings'], $confirmation);
+        $before = ['operational_archived_at' => null, 'operational_archived_by' => null, 'archived_at' => $locked->archived_at?->toIso8601String()];
+        $locked->forceFill([
+            'operational_archived_at' => now(),
+            'operational_archived_by' => $request->user()->getAuthIdentifier(),
+        ])->save();
+        $this->audit->record(
+            AuditActor::user($request->user(), AuditSource::Web),
+            'order.operational_archived', Order::class, $locked->id, $before,
+            ['operational_archived_at' => $locked->operational_archived_at?->toIso8601String(), 'operational_archived_by' => $locked->operational_archived_by],
+            'order_operational_archive_v1',
+        );
+    }
+
+    public function archive(Request $request, Order $order): RedirectResponse|JsonResponse
     {
         abort_unless($request->user()?->can('orders.archive'), 403);
-        KolOrderAccessScope::authorize($request->user(), $order->fulfillment_parent_id ? $order->fulfillmentParent()->firstOrFail() : $order);
-        DB::transaction(function () use ($request, $order): void {
+        $data = $request->validate(['risk_confirmation' => ['nullable', 'string', 'max:8192']]);
+        DB::transaction(function () use ($request, $order, $data): void {
             $locked = Order::query()->with('fulfillmentParent')->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            KolOrderAccessScope::authorize($request->user(), $locked->fulfillmentParent ?? $locked);
-            abort_if($locked->trashed() || $locked->archived_at !== null, 409, '回收站订单不能进行运营归档。');
-            abort_if($locked->operational_archived_at !== null, 409, '该订单已经单独归档。');
-            $before = ['operational_archived_at' => null, 'operational_archived_by' => null, 'archived_at' => $locked->archived_at?->toIso8601String()];
-            $locked->forceFill([
-                'operational_archived_at' => now(),
-                'operational_archived_by' => $request->user()->getAuthIdentifier(),
-            ])->save();
-            $this->audit->record(
-                AuditActor::user($request->user(), AuditSource::Web),
-                'order.operational_archived', Order::class, $locked->id, $before,
-                ['operational_archived_at' => $locked->operational_archived_at?->toIso8601String(), 'operational_archived_by' => $locked->operational_archived_by],
-                'order_operational_archive_v1',
-            );
+            $this->archiveLocked($request, $this->archiveDescriptor($request, $locked), $data['risk_confirmation'] ?? null);
         });
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => '订单已归档至运营归档清单']);
+        }
 
         return redirect()->route('orders.archive.index')->with('success', '订单已归档至运营归档清单');
     }
 
-    /**
-     * Thin batch adapter: each ID goes through the EXACT audited single-order
-     * archive method. Individual transactions and original permissions stay intact.
-     */
+    /** One actor-bound confirmation for the selected batch; unchanged order facts are checked under lock. */
     public function batch(Request $request): JsonResponse
     {
         abort_unless($request->user()?->can('orders.view') && $request->user()?->can('orders.archive'), 403);
         $data = $request->validate([
             'order_ids' => ['required', 'array', 'min:1', 'max:50'],
             'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'risk_confirmation' => ['nullable', 'string', 'max:8192'],
         ]);
-
-        $results = [];
-        foreach ($data['order_ids'] as $id) {
-            $id = (int) $id;
-            try {
-                $order = Order::query()->findOrFail($id);
-                $this->archive($request, $order);
-                $results[] = ['order_id' => $id, 'ok' => true, 'message' => '已归档'];
-            } catch (HttpExceptionInterface $exception) {
-                $results[] = ['order_id' => $id, 'ok' => false,
-                    'message' => $exception->getStatusCode() === 403 ? '没有权限归档该订单' : ($exception->getMessage() ?: '订单状态不允许归档')];
-            } catch (ModelNotFoundException) {
-                $results[] = ['order_id' => $id, 'ok' => false, 'message' => '订单不存在'];
+        $ids = array_map('intval', $data['order_ids']);
+        $results = DB::transaction(function () use ($request, $ids, $data): array {
+            $locked = Order::query()->with('fulfillmentParent')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $descriptors = [];
+            $results = [];
+            foreach ($ids as $id) {
+                try {
+                    $order = $locked->get($id);
+                    abort_unless($order, 404, '订单不存在');
+                    $descriptors[$id] = $this->archiveDescriptor($request, $order);
+                } catch (HttpExceptionInterface $exception) {
+                    $results[$id] = ['order_id' => $id, 'ok' => false,
+                        'message' => $exception->getStatusCode() === 403 ? '没有权限归档该订单' : $exception->getMessage()];
+                }
             }
-        }
+            $selection = $ids;
+            sort($selection);
+            $grants = ManualBusinessRisk::confirmBatch($request->user(), 'order_operational_archive_batch',
+                hash('sha256', json_encode($selection, JSON_THROW_ON_ERROR)), array_values($descriptors), $data['risk_confirmation'] ?? null);
+            foreach ($descriptors as $id => $descriptor) {
+                $this->archiveLocked($request, $descriptor, $grants[$id]);
+                $results[$id] = ['order_id' => $id, 'ok' => true, 'message' => '已归档'];
+            }
+
+            return array_map(fn (int $id) => $results[$id], $ids);
+        });
 
         return response()->json([
             'results' => $results,

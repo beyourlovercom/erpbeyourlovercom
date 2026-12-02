@@ -2,8 +2,10 @@
 
 namespace App\Modules\Logistics\Application\OverseaFiles;
 
-use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Support\Countries\CountryStandard;
+use App\Support\Countries\UsStateStandard;
 
 final class Wms64OutboundExporter
 {
@@ -27,6 +29,12 @@ final class Wms64OutboundExporter
         private readonly WarehouseOrderReference $references,
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
+
+    /** Validate the exact provider fields without building a workbook or changing order identity. */
+    public function validateShipment(string $warehouseKey, Shipment $shipment): void
+    {
+        $this->row($warehouseKey, $shipment);
+    }
 
     /** @param iterable<Shipment> $shipments */
     public function export(string $warehouseKey, iterable $shipments): string
@@ -98,7 +106,7 @@ final class Wms64OutboundExporter
         [$warehouseCode, $shippingService, $carrier] = $this->profile($warehouseKey, strtoupper((string) $order->address->country));
         $a = $order->address;
         $row = array_fill(0, count(self::HEADERS), null);
-        $country = $this->required((\App\Support\Countries\CountryStandard::resolve($a->country) ?? ''), '国家', $order->erp_order_id);
+        $country = $this->required((CountryStandard::resolve($a->country) ?? ''), '国家', $order->erp_order_id);
         $row[0] = $warehouseCode;
         $row[1] = $this->salesPlatform($order);
         $row[3] = $referenceOverride ?: $this->references->warehouse($order);
@@ -172,7 +180,7 @@ final class Wms64OutboundExporter
             abort_if($value === '', 422, "订单 {$order} 缺少州/省，不能导出仓库文件。");
         }
 
-        return \App\Support\Countries\UsStateStandard::forAddress($country, $value) ?? $value;
+        return UsStateStandard::forAddress($country, $value) ?? $value;
     }
 
     private function optional(mixed $value): ?string

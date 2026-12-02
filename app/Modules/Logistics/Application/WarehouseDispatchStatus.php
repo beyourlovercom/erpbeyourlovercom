@@ -19,6 +19,9 @@ final class WarehouseDispatchStatus
     public static function canRetryLocalBlock(?XlwmsDispatchAttempt $attempt): bool
     {
         return $attempt !== null && blank($attempt->oms_order_no)
+            && blank($attempt->oms_status_code) && blank($attempt->oms_tracking_no)
+            && blank($attempt->oms_status_checked_at) && blank($attempt->oms_status_failure_code)
+            && blank($attempt->duplicate_match_field)
             && $attempt->state === 'batch_blocked'
             && in_array($attempt->failure_code, self::RETRYABLE_LOCAL_BLOCKS, true);
     }

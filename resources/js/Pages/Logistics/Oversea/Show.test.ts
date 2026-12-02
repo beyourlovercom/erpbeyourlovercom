@@ -319,9 +319,9 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     actions?.reject({id:99},'x')
     expect(routerPost).not.toHaveBeenCalled()
   })
-  it('adds audited batch archive for authorized staff in all-overseas review with explicit confirmation', async () => {
+  it.each(['review','exceptions','stockout'])('adds audited batch archive for authorized staff in %s with explicit confirmation', async (view) => {
     const reviewRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],review_status:'pending' as const}]}
-    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,view:'review',
+    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,view,
       rows:reviewRows,canReview:true,canArchive:true})
     await flushPromises()
     const grid=wrapper.findComponent({name:'MockGlobalGrid'})
@@ -330,27 +330,41 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('select[aria-label="批量操作"]').text()).toContain('批量归档')
     await wrapper.find('select[aria-label="批量操作"]').setValue('archive')
-    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({
+    const challenge={ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'archive-grant',warnings:['归档风险']})}
+    const fetchMock=vi.fn().mockResolvedValueOnce(challenge).mockResolvedValueOnce(challenge).mockResolvedValueOnce({ok:true,json:async()=>({
       results:[{order_id:99,ok:true,message:'已归档'}],success_count:1,failed_count:0,
     })})
     vi.stubGlobal('fetch',fetchMock)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     try {
       await wrapper.find('button.apply-batch').trigger('click')
-      expect(fetchMock).not.toHaveBeenCalled()
-      const confirm=wrapper.find('[data-testid="oversea-archive-confirm"]')
-      expect(confirm.exists()).toBe(true)
-      expect(confirm.text()).toContain('确认批量归档 1 条订单')
-      await confirm.find('.confirm').trigger('click')
       await flushPromises()
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(fetchMock.mock.calls[0][0]).toBe('/orders/archive/batch')
-      const options=fetchMock.mock.calls[0][1] as {method:string;body:string}
-      expect(options.method).toBe('POST')
-      expect(JSON.parse(options.body)).toEqual({order_ids:[99]})
+      expect(confirm).toHaveBeenCalledTimes(1)
+      await wrapper.find('button.apply-batch').trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls[2][0]).toBe('/orders/archive/batch')
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({order_ids:[99],risk_confirmation:'archive-grant'})
       expect(routerReload).toHaveBeenCalledWith({only:['rows','viewCounts']})
     } finally {
+      confirm.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+  it('archives a legacy exception row without selecting warehouse retry', async () => {
+    const wrapper=mountPage({globalGridEnabled:false,view:'exceptions',rows:usSmPendingRows,canArchive:true,canReview:false,canOperate:false})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'legacy-grant',warnings:['归档风险']})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({results:[{order_id:99,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await wrapper.get('input[aria-label^="选择归档"]').setValue(true)
+      await wrapper.findAll('button').find(b=>b.text().includes('批量归档（1）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{order_ids:[99]},{order_ids:[99],risk_confirmation:'legacy-grant'}])
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
   })
   it('adds bulk confirm shipment to the existing single footer only on authorized pending views',async()=>{
     const pending=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,
@@ -450,7 +464,7 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     }finally{vi.unstubAllGlobals()}
   })
 
-  it('hides archive unless the user has orders.archive, including stockout view', async () => {
+  it('hides archive without orders.archive and allows stockout with permission', async () => {
     const reviewRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],review_status:'pending' as const}]}
     const noPermission=mountPage({globalGridEnabled:true,view:'review',rows:reviewRows,canReview:true,canArchive:false})
     await flushPromises()
@@ -461,7 +475,7 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await flushPromises()
     stockout.findComponent({name:'MockGlobalGrid'}).vm.$emit('selection-change',[{id:99}])
     await stockout.vm.$nextTick()
-    expect(stockout.text()).not.toContain('批量归档')
+    expect(stockout.text()).toContain('批量归档')
   })
   it('allows archiving other overseas tabs without review permissions but still requires archive permission', async () => {
     const wrapper=mountPage({globalGridEnabled:true,view:'all',rows:usSmPendingRows,canReview:false,canArchive:true})
@@ -737,6 +751,27 @@ describe('Oversea Dede file exchange workbench', () => {
     await button!.trigger('click')
     expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/tracking-import/apply', { token: 'a'.repeat(64) }, { preserveScroll: true })
   })
+  it('uses the common risk confirmation for overseas batch return', async () => {
+    const wrapper=mountPage({trackingImportPreview:{...preview,risk_count:1}})
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'batch-grant',warnings:['缺货记录']}}})
+      .mockResolvedValueOnce({data:{applied_count:1,blocked_count:0,failed_count:0,message:'登记完成'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try{
+      expect(wrapper.text()).toContain('风险待确认 1')
+      await wrapper.findAll('button').find(b=>b.text().includes('确认导入并标记已发货'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{token:'a'.repeat(64)},{token:'a'.repeat(64),risk_confirmation:'batch-grant'}])
+    }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
+  })
+  it('applies ready rows even when another preview row is blocked', async () => {
+    const wrapper = mountPage({trackingImportPreview:{...preview,blocked_count:1}})
+    const button = wrapper.findAll('button').find(button => button.text().includes('确认导入并标记已发货'))
+    expect(button).toBeTruthy()
+    expect(button!.attributes('disabled')).toBeUndefined()
+    await button!.trigger('click')
+    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/tracking-import/apply', { token: 'a'.repeat(64) }, { preserveScroll: true })
+  })
   it('shows MorePlus ShipOut inline but does not enable any sandbox write by default', async () => {
     const morePlusRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],
       warehouse_id:1,warehouse_name:'美西 MorePlus 仓',erp_order_id:'007-1029-c99999'}]}
@@ -895,7 +930,18 @@ describe('Oversea Dede file exchange workbench', () => {
       canTrackingSync:true,trackingImportPreview:null,rows:{...usSmPendingRows,data:[conflict]}})
     expect(conflictWrapper.text()).toContain('冲突待核对')
     expect(conflictWrapper.find('input[aria-label^="选择同步"]').exists()).toBe(false)
-    expect(conflictWrapper.findAll('tbody button').filter(b=>b.text().includes('同步官网物流'))).toHaveLength(0)
+    const recover=conflictWrapper.findAll('tbody button').filter(b=>b.text()==='重新同步')
+    expect(recover).toHaveLength(1)
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'sync-token',warnings:['历史同步冲突']}}})
+      .mockResolvedValueOnce({data:{status:'not_completed',message:'官网仍有冲突'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await recover[0].trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{order_ids:[99],recover_failure:true},{order_ids:[99],recover_failure:true,risk_confirmation:'sync-token'}])
+      expect(conflictWrapper.text()).toContain('官网仍有冲突')
+    } finally {post.mockRestore();confirm.mockRestore()}
   })
 
   it('MorePlus specified service group re-preflights mode 10 and binds send to it', async () => {
@@ -1826,16 +1872,78 @@ describe('NY MorePlus batch parity', () => {
   })
 })
 
-it('resolves only the selected exception and refreshes actual queues',async()=>{
-  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="EXCEPTION-TEST">')
-  const fetchMock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({destination:'pending',message:'异常已解除'})})
-  vi.stubGlobal('fetch',fetchMock)
+it('resolves only the selected exception after common risk confirmation and refreshes actual queues',async()=>{
+  const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'warehouse-token',warnings:['历史异常']}}})
+    .mockResolvedValueOnce({data:{destination:'pending',message:'异常已解除'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
   const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:usSmPendingRows,canOperate:true,canResolveException:true})
   try {
     await page.findAll('button').find(b=>b.text()==='解除异常')!.trigger('click')
     await flushPromises()
-    expect(fetchMock.mock.calls[0][0]).toBe('/logistics/orders/99/resolve-workbench-exception')
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({expected_workflow_revision:'0'})
+    expect(post.mock.calls[0][0]).toBe('/logistics/orders/99/resolve-workbench-exception')
+    expect(post.mock.calls.map(call=>call[1])).toEqual([{expected_workflow_revision:0,risk_protocol:true},{expected_workflow_revision:0,risk_protocol:true,risk_confirmation:'warehouse-token'}])
     expect(routerReload).toHaveBeenCalledWith({only:['rows','viewCounts']})
-  } finally {page.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+  } finally {page.unmount();post.mockRestore();confirm.mockRestore()}
+})
+
+
+it('offers a verified MorePlus transfer without directly dispatching, only to authorized staff',async()=>{
+  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="TRANSFER-TEST">')
+  const mock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({status:'cost_review_pending',message:'已提交管理员费用审核',provider_post:false})})
+  vi.stubGlobal('fetch',mock)
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const row={...usSmPendingRows.data[0],warehouse_id:1,warehouse_code:'US-LA',can_request_cancelled_moreplus_ny_transfer:true,workflow_revision:4,routing_revision:2}
+  const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},canOperate:true,canResolveException:true})
+  const denied=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},canOperate:false,canResolveException:false})
+  try{
+    expect(denied.findAll('button').some(b=>b.text()==='核验转美东')).toBe(false)
+    await page.findAll('button').find(b=>b.text()==='核验转美东')!.trigger('click')
+    await flushPromises()
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[0][0]).toBe('/logistics/orders/99/transfer-cancelled-moreplus-to-ny')
+    expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({expected_workflow_revision:'4',expected_routing_revision:'2',confirmed:'1'})
+  }finally{page.unmount();denied.unmount();confirm.mockRestore();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+})
+
+it('staff can select an original unsubmitted fulfillment target with explicit confirmation and reason',async()=>{
+  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="TRANSFER-ALL-TEST">')
+  const mock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({status:'cost_review_pending',message:'已提交费用审核',provider_post:false})})
+  vi.stubGlobal('fetch',mock)
+  const row={...usSmPendingRows.data[0],fulfillment_parent_id:12,can_request_unsubmitted_transfer:true,workflow_revision:4,routing_revision:2}
+  const props={view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},manualTransferWarehouses:[{id:99,code:'FACTORY',name:'中国工厂'}]}
+  const page=mountPage({...props,canOperate:true,canResolveException:true})
+  const denied=mountPage({...props,canOperate:false,canResolveException:false})
+  try{
+    expect(denied.findAll('button').some(b=>b.text()==='原单改仓')).toBe(false)
+    await page.findAll('button').find(b=>b.text()==='原单改仓')!.trigger('click')
+    const dialog=page.get('[aria-label="原履约改仓"]')
+    await dialog.get('select[aria-label="目标仓库"]').setValue('99')
+    await dialog.get('input[aria-label="改仓原因"]').setValue('核实原仓未建单')
+    const submit=dialog.findAll('button').find(b=>b.text()==='提交改仓')!
+    expect(submit.attributes('disabled')).toBeDefined()
+    await dialog.get('input[type="checkbox"]').setValue(true)
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    await flushPromises()
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[0][0]).toBe('/logistics/orders/99/transfer-unsubmitted-fulfillment')
+    expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({warehouse_id:'99',note:'核实原仓未建单',confirmed:'1',expected_workflow_revision:'4',expected_routing_revision:'2'})
+  }finally{page.unmount();denied.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+})
+
+
+it('resubmits a scoped risk challenge only after staff confirms',async()=>{
+  const response={error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'scoped-token',warnings:['存在历史推送记录']}
+  const mock=vi.spyOn(axios,'patch').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:response}})
+    .mockResolvedValueOnce({data:{order_id:99,shipment_status:'pending',tracking_number:'RISK-TRACK',carrier:'USPS',service:'Priority',note:null,auto_shipped:false,message:'已保存'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const row={...usSmPendingRows.data[0],tracking_number:null}
+  const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]}})
+  try{
+    await page.find('.tracking-input').setValue('RISK-TRACK')
+    await page.find('.tracking-input').trigger('blur')
+    await vi.waitFor(()=>expect(mock).toHaveBeenCalledTimes(2))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[1][1]).toEqual({...mock.mock.calls[0][1] as object,risk_confirmation:'scoped-token'})
+  }finally{page.unmount();mock.mockRestore();confirm.mockRestore()}
 })

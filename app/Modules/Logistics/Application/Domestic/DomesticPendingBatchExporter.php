@@ -5,12 +5,16 @@ namespace App\Modules\Logistics\Application\Domestic;
 use App\Modules\Finance\Application\AccountingFxSnapshotBridgeService;
 use App\Modules\Finance\Application\DecimalMoney;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
+use App\Modules\Logistics\Application\ManualBusinessRisk;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Orders\Application\DomesticReviewAmountResolver;
+use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use DomainException;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -30,12 +34,25 @@ final class DomesticPendingBatchExporter
     /** @return array{ready: Collection, blocked: list<string>} */
     public function partition(Collection $orders): array
     {
+        return $this->partitionInternal($orders, []);
+    }
+
+    private function partitionInternal(Collection $orders, array $confirmedIds): array
+    {
         $ready = collect();
         $blocked = [];
         foreach ($orders as $order) {
-            $reasons = $this->eligibility->blockers($order);
+            $reasons = $this->eligibility->blockers($order, in_array((int) $order->id, $confirmedIds, true));
             if ($reasons === []) {
                 $reasons = $this->finalSkus->blockers($order);
+            }
+            if ($reasons === []) {
+                $order->loadMissing(['financials', 'fulfillmentParent.financials']);
+                try {
+                    $this->usdAmount($order);
+                } catch (DomainException $error) {
+                    $reasons[] = $error->getMessage();
+                }
             }
             if ($reasons === []) {
                 $ready->push($order);
@@ -57,6 +74,44 @@ final class DomesticPendingBatchExporter
     public function exportSkuMerged(Collection $orders, bool $requireAll = false): string
     {
         return $this->build($orders, true, $requireAll);
+    }
+
+    /** Explicitly selected stockout orders only. No status, stock or provider writes. */
+    public function exportConfirmedStockout(Collection $orders, bool $merged, Authenticatable $actor, ?string $confirmation): array
+    {
+        abort_unless(DB::transactionLevel() > 0, 500, '导出确认必须处于业务事务内。');
+        $descriptors = [];
+        $ids = $orders->pluck('id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+        foreach ($orders as $order) {
+            KolOrderAccessScope::authorize($actor, $order);
+            $order->loadMissing(['shipment.warehouse', 'items.product', 'address', 'operationalMarkers', 'financials', 'fulfillmentParent.financials', 'procurementOrder']);
+            $shortage = $order->workflow_status === 'out_of_stock'
+                || $order->operationalMarkers->contains(fn ($m) => in_array($m->marker, ['domestic_stockout', 'stockout'], true));
+            abort_unless($shortage, 409, '缺货状态已变化，请刷新后重新选择。');
+        }
+        $partition = $this->partitionInternal($orders, $ids);
+        abort_if($partition['ready']->isEmpty(), 422, '没有可导出的订单。'.implode('；', array_slice($partition['blocked'], 0, 10)));
+        foreach ($partition['ready'] as $order) {
+            $descriptors[] = [
+                'order' => $order, 'action' => 'stockout_export',
+                'payload' => ['format' => $merged ? 'merged' : 'standard', 'selected_ids' => $ids],
+                'facts' => ['order' => $order->getAttributes(), 'shipment' => $order->shipment->getAttributes(),
+                    'address' => $order->address?->getAttributes(), 'items' => $order->items->sortBy('id')->values()->map(fn ($i) => [
+                        'item' => $i->getAttributes(), 'resolved_sku' => $this->finalSkus->forShipment($order->shipment, $i),
+                    ])->all(), 'markers' => $order->operationalMarkers->sortBy('id')->values()->toArray(),
+                    'amount' => $this->usdAmount($order)],
+                'warnings' => ['ERP 仍有缺货记录。请确认实际库存及发货安排，本次仅生成员工核实的订单表，不登记发货、不改库存、不提交仓库。'],
+            ];
+        }
+        $fileScope = hash('sha256', json_encode([$ids, $merged], JSON_THROW_ON_ERROR));
+        $grants = ManualBusinessRisk::confirmBatch($actor, 'domestic_stockout_export', $fileScope, $descriptors, $confirmation);
+        foreach ($descriptors as $d) {
+            ManualBusinessRisk::confirm($d['order'], $actor, $d['action'], $d['payload'], $d['facts'], $d['warnings'], $grants[$d['order']->id]);
+        }
+        $ready = $partition['ready'];
+
+        return ['bytes' => $this->build($ready, $merged, true, $ready->pluck('id')->map(fn ($id) => (int) $id)->all()),
+            'exported_count' => $ready->count(), 'blocked' => $partition['blocked']];
     }
 
     private function usdAmount(Order $order): string
@@ -84,13 +139,13 @@ final class DomesticPendingBatchExporter
     }
 
     /** @param Collection<int,Order> $orders */
-    private function build(Collection $orders, bool $skuMerged, bool $requireAll): string
+    private function build(Collection $orders, bool $skuMerged, bool $requireAll, array $confirmedIds = []): string
     {
         if ($orders->isEmpty()) {
             throw new DomainException('当前没有可导出的国内待发货订单。');
         }
 
-        $partition = $this->partition($orders);
+        $partition = $this->partitionInternal($orders, $confirmedIds);
         $eligible = $partition['ready'];
         if (($requireAll && $partition['blocked'] !== []) || $eligible->isEmpty()) {
             throw new DomainException('存在不可导出的国内待发货订单。'.implode('；', array_slice($partition['blocked'], 0, 10)));

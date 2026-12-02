@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../lib/withManualBusinessRisk'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
@@ -438,8 +439,8 @@ watch(()=>props.orders.data,()=>{
 })
 const selectedBulkOrders = computed(()=>props.orders.data.filter(order=>selectedBulkOrderIds.value.includes(order.id)))
 function eligibleForBatch(order:Order,action:string):boolean {
+  if (action==='archive') return props.canArchive===true && !order.allocation_frozen
   if(order.read_only_parent||order.allocation_frozen)return false
-  if (action==='archive') return props.canArchive===true
   if (processed(order) || !order.items.length || hasGift(order)) return false
   if (action==='recommend') return !!order.allocation_decision.can_use_recommendation
     && !!order.allocation_decision.recommended_plan_key
@@ -461,7 +462,8 @@ async function prepareGridBatch(payload:{action:string;reason:string}){
     ids,skipped,revisions:Object.fromEntries(selectedBulkOrders.value.filter(o=>ids.includes(o.id)&&o.workflow_revision!==undefined).map(o=>[String(o.id),o.workflow_revision!])),
   }
   const draft=batchReview.value
-  if(payload.action==='archive'||!ids.length||!draft)return
+  if(payload.action==='archive'){await confirmGridBatch();return}
+  if(!ids.length||!draft)return
   const action=draft.action==='recommend'?'recommend':'warehouse'
   const planKeys:Record<string,string>={}
   for(const id of ids){const key=props.orders.data.find(o=>o.id===id)?.allocation_decision.recommended_plan_key;if(key)planKeys[String(id)]=key}
@@ -497,18 +499,24 @@ async function confirmGridBatch(){
   bulkBusy.value=true
   batchReview.value=null
   try {
-    const response=await workspaceActivity.request(archive?'/orders/archive/batch':'/logistics/wait-stock/batch-allocation',{
+    const submit=async(body:Record<string,unknown>)=>{
+      const response=await workspaceActivity.request(archive?'/orders/archive/batch':'/logistics/wait-stock/batch-allocation',{
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-      body:JSON.stringify(archive?{order_ids:draft.ids}:{order_ids:draft.ids,action,warehouse_code:warehouseCode,
-        plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))}),
+      body:JSON.stringify(body),
     })
     const result=await response.json().catch(()=>({})) as {
-      message?:string; results?:Array<{order_id:number;ok:boolean;message:string;status?:string}>}
+      message?:string;error_code?:string; results?:Array<{order_id:number;ok:boolean;message:string;status?:string}>}
+    if(response.status===409 && result.error_code==='MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')throw new ManualBusinessRiskChallenge(result)
     if(!response.ok){
       if(response.status===419)throw new Error('登录令牌过期，请刷新页面并确认订单后重试。')
       throw new Error(result.message??'提交未确认，请刷新检查订单状态。')
     }
+    return result
+    }
+    const result=archive?await withManualBusinessRisk('批量归档',{order_ids:draft.ids},submit):await submit({order_ids:draft.ids,action,warehouse_code:warehouseCode,
+        plan_keys:planKeys,confirmed:true,workflow_revisions:draft.revisions,cost_tokens:Object.fromEntries(Object.entries(draft.quotes??{}).map(([id,q])=>[id,q.confirmation_token]))})
+    if(result===null)return
     const rows=result.results??[]
     const success=rows.filter(row=>row.ok)
     const failed=rows.filter(row=>!row.ok)
@@ -1042,8 +1050,9 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
             :busy="bulkBusy" @apply="prepareGridBatch" />
         </template>
       </GlobalGrid>
-      <div v-else class="table-wrap"><table class="allocation-table"><thead><tr><th>#</th><th>订单号</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th>SKU 摘要</th><th>收件信息摘要</th><th>区域 / 优先仓</th><th>系统建议</th><th>状态</th><th class="sticky-action">操作</th></tr></thead><tbody>
+      <div v-else class="table-wrap"><table class="allocation-table"><thead><tr><th v-if="canArchive && activeTab!=='frozen'">归档选择</th><th>#</th><th>订单号</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th>SKU 摘要</th><th>收件信息摘要</th><th>区域 / 优先仓</th><th>系统建议</th><th>状态</th><th class="sticky-action">操作</th></tr></thead><tbody>
         <tr v-for="(order,index) in filteredOrders" :key="order.id" :class="{'rejected-row':!!order.allocation_rejection}">
+          <td v-if="canArchive && activeTab!=='frozen'"><input v-model="selectedBulkOrderIds" type="checkbox" :value="order.id" :aria-label="'选择归档 '+(order.erp_order_id??order.id)" /></td>
           <td>{{ index+1 }}</td>
           <td><Link v-if="order.order_url" class="order-link" :href="order.order_url">{{ order.erp_order_id ?? '—' }}</Link><span v-else>{{ order.erp_order_id ?? '—' }}</span><small v-if="order.allocation_rejection" class="domestic-rejection">⚠ {{ order.allocation_rejection.source }}驳回：{{ order.allocation_rejection.reason }}</small></td><td>{{ order.contact_user_name ?? '未分配' }}</td>
           <td><OrderWorkflowStatusPill v-if="order.workflow_status_projection" :order-id="order.id"
@@ -1061,7 +1070,9 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
           <td class="sticky-action"><button class="primary compact" @click="openPlan(order)">{{ processed(order)?'查看记录':'查看方案' }}</button></td>
         </tr>
         <tr v-if="!filteredOrders.length"><td colspan="10" class="empty">当前分类暂无订单</td></tr>
-      </tbody></table></div>
+      </tbody></table>
+        <button v-if="canArchive && activeTab!=='frozen'" type="button" class="secondary" :disabled="bulkBusy || !selectedBulkOrderIds.length" @click="prepareGridBatch({action:'archive',reason:''})">批量归档（{{selectedBulkOrderIds.length}}）</button>
+      </div>
     </section>
 
     <Teleport to="body">
@@ -1073,7 +1084,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
           <p>已选择 {{ selectedBulkOrderIds.length }} 条；本次可提交 {{ batchReview.ids.length }} 条，
             需逐单处理 {{ batchReview.skipped.length }} 条。</p>
           <p v-if="batchReview.action==='archive'" class="batch-caution">
-            归档会将订单移出正常运营队列，但不会删除订单。归档记录可在运营归档清单中查看，
+            归档会将订单移出正常运营队列，母单归档同时移出子单，但不会删除订单或取消外部仓库订单。归档记录可在运营归档清单中查看，
             有恢复权限的管理员可恢复。请确认仅归档不再需要处理的订单。
           </p>
           <p v-else class="batch-caution">系统会逐单复核订单付款状态、推荐方案、SKU、库存和物流商。

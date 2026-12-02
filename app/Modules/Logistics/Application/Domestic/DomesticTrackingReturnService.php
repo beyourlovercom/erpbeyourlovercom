@@ -6,10 +6,13 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Logistics\Application\ShipmentWebsiteSyncHandoff;
+use App\Modules\Logistics\Application\TrackingReturnRisk;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Throwable;
 
@@ -20,6 +23,7 @@ final class DomesticTrackingReturnService
         private readonly WarehouseOrderReference $references,
         private readonly ShipmentService $shipments,
         private readonly ShipmentWebsiteSyncHandoff $syncHandoff,
+        private readonly TrackingReturnRisk $risks,
     ) {}
 
     /** @return array<string,mixed> */
@@ -40,13 +44,17 @@ final class DomesticTrackingReturnService
     }
 
     /** @param array<string,mixed> $stored @return array<string,mixed> */
-    public function apply(string $provider, array $stored, string $token, Authenticatable $actor): array
+    public function apply(string $provider, array $stored, string $token, Authenticatable $actor, ?string $confirmation = null): array
     {
         $provider = $this->provider($provider);
         abort_unless(isset($stored['token'], $stored['normalized_rows']) && hash_equals((string) $stored['token'], $token), 409, '上传预览已失效，请重新上传。');
 
         // Re-plan at apply time. Business continuity rule: blocked rows do NOT block safe rows.
         $plan = $this->plan($provider, (array) $stored['normalized_rows']);
+        $priorRows = $stored['rows'] ?? [];
+        $previous = collect($priorRows)->keyBy('row');
+        $grants = $this->risks->confirm('domestic_tracking_return:'.$provider, $token, $plan['rows'], $priorRows, $actor, $confirmation);
+
         $results = [];
         $applied = 0;
         $noop = 0;
@@ -67,17 +75,30 @@ final class DomesticTrackingReturnService
                 continue;
             }
 
+            if (! $this->risks->samePreview($row, $previous->get($row['row']))) {
+                $blocked++;
+                $results[] = [...$row, 'status' => 'blocked', 'message' => '订单或风险已变化，请重新预览该单。'];
+
+                continue;
+            }
+
             try {
-                $order = Order::query()->with(['shipment', 'items', 'externalReferences', 'fulfillmentParent.externalReferences'])->findOrFail((int) $row['order_id']);
-                $shipment = $order->shipment;
-                $this->shipments->markShipped($order, [
-                    'warehouse_id' => $shipment?->warehouse_id,
-                    'carrier' => $row['carrier'],
-                    'service' => $shipment?->service,
-                    'tracking_number' => $row['tracking_number'],
-                    'shipped_at' => now()->utc()->toIso8601String(),
-                    'logistics_note' => $shipment?->logistics_note,
-                ], $actor);
+                $order = DB::transaction(function () use ($row, $actor, $token, $grants): Order {
+                    $order = Order::query()->eligibleForOperations()->whereKey($row['order_id'])->lockForUpdate()->firstOrFail();
+                    $shipment = $order->shipment()->lockForUpdate()->firstOrFail();
+                    abort_unless($row['shipment_facts'] === $this->shipmentFacts($order, $shipment), 409, '履约信息已变化，请重新预览该单。');
+                    $grant = $this->risks->grant($order, $shipment, $row, $token, $grants);
+                    $this->shipments->markShipped($order, [
+                        'warehouse_id' => $shipment?->warehouse_id,
+                        'carrier' => $row['carrier'],
+                        'service' => $shipment?->service,
+                        'tracking_number' => $row['tracking_number'],
+                        'shipped_at' => now()->utc()->toIso8601String(),
+                        'logistics_note' => $shipment?->logistics_note,
+                    ], $actor, null, $grant);
+
+                    return $order;
+                });
                 $applied++;
 
                 $sync = $this->syncHandoff->afterShipmentSaved($order);
@@ -145,11 +166,8 @@ final class DomesticTrackingReturnService
                     && (! app(DomesticCarrierDefaults::class)->ready($order))) {
                     $messages[] = '请先配置有效的物流商和服务类型';
                 }
-                if (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($order->workflow_status)) {
+                if (DomesticShippingHold::isHeld($order->workflow_status)) {
                     $messages[] = '冻结发货订单禁止由 Tracking 回传确认发货';
-                }
-                if ($order->workflow_status === 'out_of_stock' || $order->operationalMarkers->contains('marker', 'domestic_stockout')) {
-                    $messages[] = '订单已标记缺货，不得由 Tracking 回传确认发货';
                 }
                 $expectedCarrier = $provider === 'generic'
                     ? trim((string) ($source['carrier'] ?? ''))
@@ -180,6 +198,8 @@ final class DomesticTrackingReturnService
                 }
             }
 
+            $risk = $status === 'apply' && $order && $shipment
+                ? $this->risks->fingerprint($order, $shipment, $tracking, (string) ($source['carrier'] ?? '')) : null;
             $rows[] = [
                 'row' => (int) ($source['row'] ?? 0),
                 'order_id' => $order?->id,
@@ -189,16 +209,37 @@ final class DomesticTrackingReturnService
                 'carrier' => (string) ($source['carrier'] ?? ''),
                 'provider_status' => $source['provider_status'] ?? null,
                 'status' => $status,
-                'message' => implode('；', $messages),
+                'shipment_facts' => $order && $shipment ? $this->shipmentFacts($order, $shipment) : null,
+                'risk_fingerprint' => $risk,
+                'message' => $risk ? '缺货记录：人工核实真实出库后确认风险。' : implode('；', $messages),
             ];
         }
+
+        $counts = collect($rows)->filter(fn ($row) => $row['order_id'] !== null)->countBy('order_id');
+        foreach ($rows as &$row) {
+            if ($row['order_id'] !== null && $counts->get($row['order_id'], 0) > 1) {
+                $row['status'] = 'blocked';
+                $row['message'] = trim($row['message'].'；同一 ERP 订单有多行回传，请先核对唯一包裹。', '；');
+            }
+        }
+        unset($row);
 
         return [
             'rows' => $rows,
             'apply_count' => collect($rows)->where('status', 'apply')->count(),
+            'risk_count' => collect($rows)->where('status', 'apply')->whereNotNull('risk_fingerprint')->count(),
             'noop_count' => collect($rows)->where('status', 'noop')->count(),
             'blocked_count' => collect($rows)->where('status', 'blocked')->count(),
         ];
+    }
+
+    private function shipmentFacts(Order $order, $shipment): array
+    {
+        return ['order_status' => $order->order_status?->value, 'workflow_revision' => (int) $order->workflow_revision,
+            'routing_revision' => (int) $order->routing_revision, 'shipment_id' => (int) $shipment->id,
+            'warehouse_id' => (int) $shipment->warehouse_id, 'shipment_status' => $shipment->shipment_status,
+            'tracking_number' => $shipment->tracking_number, 'carrier' => $shipment->carrier, 'service' => $shipment->service,
+            'shipped_at' => $shipment->shipped_at?->toIso8601String()];
     }
 
     /** @return array<string,list<Order>> */
@@ -238,5 +279,4 @@ final class DomesticTrackingReturnService
     {
         return strtoupper(preg_replace('/\s+/', '', trim($value)) ?? '');
     }
-
 }

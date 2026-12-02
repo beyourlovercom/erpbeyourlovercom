@@ -672,6 +672,49 @@ final class LogisticsTrackingPushControllerTest extends TestCase
         self::assertSame(1, $this->gateway->writes);
     }
 
+    public function test_confirmed_website_failure_recovery_uses_existing_verified_sync_path(): void
+    {
+        $actor = $this->userWith('role_preset_operations', ['logistics.view', 'sync.view']);
+        $viewer = $this->userWith('no_woo_recovery', ['logistics.view', 'logistics.operate']);
+        $order = $this->order(1294);
+        $this->gateway->fail = true;
+        app(SyncOrchestrationService::class)->trackingSelected([$order->id], $actor);
+        $outbox = DB::table('sync_outbox')->where('aggregate_id', (string) $order->shipment->id)
+            ->where('operation', 'woocommerce.tracking_outbound')->first();
+        DB::table('sync_outbox')->where('id', $outbox->id)->update(['status' => 'failed', 'attempts' => $outbox->max_attempts, 'failed_at' => now()]);
+        $calls = $this->gateway->calls;
+        $url = '/logistics/tracking-outbound/selected';
+        $payload = ['order_ids' => [$order->id], 'recover_failure' => true];
+        $this->actingAs($viewer)->postJson($url, $payload)->assertForbidden();
+        $token = $this->actingAs($actor)->postJson($url, $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        self::assertSame($calls, $this->gateway->calls);
+        $this->gateway->fail = false;
+        $this->postJson($url, $payload + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('status', 'completed');
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        self::assertSame(1, $this->gateway->writes);
+        $this->assertDatabaseHas('sync_outbox', ['id' => $outbox->id, 'status' => 'completed']);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $order->id, 'actor_id' => $actor->id]);
+        $this->postJson($url, $payload + ['risk_confirmation' => $token])->assertConflict();
+        self::assertSame(1, $this->gateway->writes);
+    }
+
+    public function test_confirmed_website_recovery_reports_actual_remote_conflict(): void
+    {
+        $actor = $this->userWith('role_preset_logistics', ['logistics.view', 'sync.view', 'logistics.operate']);
+        $order = $this->order(1295);
+        $this->gateway->conflict = true;
+        app(SyncOrchestrationService::class)->trackingSelected([$order->id], $actor);
+        $payload = ['order_ids' => [$order->id], 'recover_failure' => true];
+        $url = '/logistics/tracking-outbound/selected';
+        $token = $this->actingAs($actor)->postJson($url, $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->postJson($url, $payload + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('status', 'not_completed');
+        self::assertTrue(WebsiteSyncException::exists($order->id));
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        self::assertSame(0, $this->gateway->writes);
+    }
+
     public function test_repeated_explicit_sync_is_idempotent_and_does_not_duplicate_woo_tracking(): void
     {
         $user = $this->userWith('role_preset_logistics', ['logistics.view', 'logistics.operate', 'sync.view', 'sync.operate']);
