@@ -43,6 +43,8 @@ class Order extends Model
             'archived_at' => 'datetime',
             'operational_archived_at' => 'datetime',
             'operational_archived_by' => 'integer',
+            'shipment_notified_at' => 'datetime',
+            'shipment_notified_by' => 'integer',
         ];
     }
 
