@@ -490,9 +490,11 @@ final class OverseaWarehouseController
             'service' => ['sometimes', 'nullable', 'string', 'max:191'],
             'tracking_number' => ['sometimes', 'nullable', 'string', 'max:128'],
             'confirm_shipped' => ['sometimes', 'boolean'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ]);
         $confirmShipped = (bool) ($data['confirm_shipped'] ?? false);
-        unset($data['confirm_shipped']);
+        $riskConfirmation = $data['risk_confirmation'] ?? null;
+        unset($data['confirm_shipped'], $data['risk_confirmation']);
         $movedTracking = false;
         $remark = trim((string) ($data['note'] ?? ''));
         // MorePlus: a strict USPS 22-digit tracking value belongs to Tracking,
@@ -531,7 +533,9 @@ final class OverseaWarehouseController
         if (array_key_exists('warehouse_id', $data)) {
             abort_unless($this->reviewAccess->allows($request->user()), 403, '当前账号没有审核改仓权限');
         }
-        $updated = $this->reviews->updateDraft($order, $data, $request->user());
+        $manualRisk = $request->expectsJson() && array_keys($data) === ['tracking_number'] && $this->executionAccess->allows($request->user())
+            ? ['confirmation' => $riskConfirmation, 'intent' => $confirmShipped ? 'confirm_shipped' : 'save_tracking'] : null;
+        $updated = $this->reviews->updateDraft($order, $data, $request->user(), $manualRisk);
 
         $completion = null;
         if (filled($data['tracking_number'] ?? null)

@@ -40,15 +40,20 @@ final class ShipmentService
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false): Model
+    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false, ?array $manualRisk = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
             AllocationFreezeLifecycle::assertFulfillmentAllowed($lockedOrder, $actor, $attributes['warehouse_id'] ?? null);
-            abort_if(CanadaOutboundBatch::guarded((int) $lockedOrder->id), 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
-            abort_if(UsNyOutboundBatch::guarded((int) $lockedOrder->id), 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
+            $historyCa = CanadaOutboundBatch::guarded((int) $lockedOrder->id);
+            $historyNy = UsNyOutboundBatch::guarded((int) $lockedOrder->id);
+            $localTrackingOnly = $manualRisk !== null && $actor !== null && array_keys($attributes) === ['tracking_number'];
+            if (! $localTrackingOnly) {
+                abort_if($historyCa, 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
+                abort_if($historyNy, 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
+            }
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再保存履约草稿。');
             $this->assertNoPendingReview($lockedOrder);
             $this->paymentGate->assertAllowed($lockedOrder);
@@ -56,6 +61,34 @@ final class ShipmentService
 
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
             $before = $this->snapshot($shipment);
+            // Recording a real Tracking draft is not a warehouse submission.
+            // Do not relabel warehouse/carrier/SKU or touch inventory when acknowledging historical risk.
+            if ($localTrackingOnly && ($historyCa || $historyNy)) {
+                abort_unless($shipment->shipment_status === 'pending' && $shipment->shipped_at === null, 409, '已出库订单请使用物流单号修正入口。');
+                $tracking = $this->canonicalTrackingNumber($attributes['tracking_number']);
+                $id = (int) $lockedOrder->id;
+                $ca = DB::table('wlwy_ca_batch_items')->where('order_id', $id)->where('dry_run', false)
+                    ->orderBy('id')->lockForUpdate()->get(['id', 'status', 'updated_at']);
+                $ny = DB::table('xlwms_ny_dispatch_batch_items as i')->join('xlwms_ny_dispatch_batches as b', 'b.id', '=', 'i.batch_id')
+                    ->where('i.order_id', $id)->where('b.dry_run', false)->orderBy('i.id')->lockForUpdate()
+                    ->get(['i.id', 'i.status', 'i.updated_at']);
+                abort_if($ca->contains(fn ($r) => in_array($r->status, ['queued', 'in_flight'], true))
+                    || $ny->contains(fn ($r) => in_array($r->status, ['queued', 'processing'], true)),
+                    409, '本单推送正在执行，请等待本次请求结束。');
+                abort_if(filled($tracking) && DB::table('shipments')->where('tracking_number', $tracking)->where('order_id', '!=', $id)->exists(),
+                    409, '该 Tracking 已关联其他订单，请核实真实单号。');
+                $this->assertRouteMatchesRealWarehouse($lockedOrder, $shipment->warehouse_id);
+                ManualBusinessRisk::confirm($lockedOrder, $actor, 'tracking_draft',
+                    ['tracking_number' => $tracking, 'intent' => $manualRisk['intent']],
+                    ['shipment' => $before, 'workflow_revision' => $lockedOrder->workflow_revision, 'routing_revision' => $lockedOrder->routing_revision,
+                        'ca' => $ca->all(), 'ny' => $ny->all()],
+                    ['存在美东或加拿大历史仓库提交记录；本次只保存人工核对的物流单号，不新建仓库订单，不修改原仓及库存。'],
+                    $manualRisk['confirmation']);
+                $shipment->forceFill(['tracking_number' => $tracking, 'handled_by' => $actor->getAuthIdentifier()])->save();
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, $this->snapshot($shipment), 'manual_confirmed_tracking_risk');
+
+                return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
+            }
             $originalWarehouseId = (int) $shipment->warehouse_id;
             $warehouseProvided = array_key_exists('warehouse_id', $attributes);
             $carrierProvided = array_key_exists('carrier', $attributes) || array_key_exists('service', $attributes);

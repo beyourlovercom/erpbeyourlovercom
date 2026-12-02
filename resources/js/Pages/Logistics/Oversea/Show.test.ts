@@ -1884,3 +1884,20 @@ it('staff can select an original unsubmitted fulfillment target with explicit co
     expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual({warehouse_id:'99',note:'核实原仓未建单',confirmed:'1',expected_workflow_revision:'4',expected_routing_revision:'2'})
   }finally{page.unmount();denied.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
 })
+
+
+it('resubmits a scoped risk challenge only after staff confirms',async()=>{
+  const response={error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'scoped-token',warnings:['存在历史推送记录']}
+  const mock=vi.spyOn(axios,'patch').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:response}})
+    .mockResolvedValueOnce({data:{order_id:99,shipment_status:'pending',tracking_number:'RISK-TRACK',carrier:'USPS',service:'Priority',note:null,auto_shipped:false,message:'已保存'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const row={...usSmPendingRows.data[0],tracking_number:null}
+  const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]}})
+  try{
+    await page.find('.tracking-input').setValue('RISK-TRACK')
+    await page.find('.tracking-input').trigger('blur')
+    await vi.waitFor(()=>expect(mock).toHaveBeenCalledTimes(2))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(mock.mock.calls[1][1]).toEqual({...mock.mock.calls[0][1] as object,risk_confirmation:'scoped-token'})
+  }finally{page.unmount();mock.mockRestore();confirm.mockRestore()}
+})

@@ -12,8 +12,8 @@ use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\NotificationCenter\Application\NotificationPublisher;
-use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
+use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -64,9 +64,9 @@ final class OverseaWarehouseReviewService
         private readonly InventoryReservationRepository $reservations,
     ) {}
 
-    public function updateDraft(Order $order, array $data, Authenticatable $actor): Order
+    public function updateDraft(Order $order, array $data, Authenticatable $actor, ?array $manualRisk = null): Order
     {
-        return DB::transaction(function () use ($order, $data, $actor): Order {
+        return DB::transaction(function () use ($order, $data, $actor, $manualRisk): Order {
             $locked = Order::query()->with(['shipment.warehouse'])->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             abort_if($locked->isOperationallyArchived(), 409, '运营归档订单不可进行海外仓审核。');
             abort_unless($locked->order_status?->value === 'pending_shipment', 409, '只有待发货订单可以进行海外仓审核');
@@ -108,7 +108,7 @@ final class OverseaWarehouseReviewService
                     $tracking = trim((string) ($data['tracking_number'] ?? ''));
                     $shipmentDraft['tracking_number'] = $tracking === '' ? null : $tracking;
                 }
-                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor, true);
+                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor, true, false, $manualRisk);
             }
 
             if (array_key_exists('progress', $data) || array_key_exists('note', $data)) {

@@ -30,6 +30,7 @@ import { useAccountGridPreferences, type GridColumnDefinition } from '../../../C
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
 import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
 import { warehousePreflightMessage } from '../../../lib/warehousePreflightMessage'
+import { withManualBusinessRisk } from '../../../lib/withManualBusinessRisk'
 import { resolveWarehousePortal } from '../../../lib/warehousePortal'
 
 type WarehouseOption = { key:string; id:number; code:string; label:string; carrier:string|null; url:string }
@@ -1068,9 +1069,12 @@ const saveDraft = async (row:Row,payload:Record<string,string|number|boolean|nul
   rowErrors[row.order_id]=''
   inlineSaveFeedback[row.order_id]=''
   try{
-    const {data}=await axios.patch<InlineDraftSaved>('/logistics/oversea/orders/'+row.order_id+'/draft',payload,{
-      headers:{Accept:'application/json'},
-    })
+    const url='/logistics/oversea/orders/'+row.order_id+'/draft'
+    const options={headers:{Accept:'application/json'}}
+    const response=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),payload,
+      confirmed=>axios.patch<InlineDraftSaved>(url,confirmed,options))
+    if(!response)return null
+    const {data}=response
     if(data.order_id!==row.order_id)throw new Error('订单保存响应不匹配')
     if(payload.warehouse_id){
       row.warehouse_id=data.warehouse_id
