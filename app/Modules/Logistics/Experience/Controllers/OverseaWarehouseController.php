@@ -642,6 +642,8 @@ final class OverseaWarehouseController
             }
         }
 
+        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_oversea_review');
+
         return response()->json([
             'results' => $results,
             'success_count' => count(array_filter($results, fn (array $r): bool => $r['ok'])),

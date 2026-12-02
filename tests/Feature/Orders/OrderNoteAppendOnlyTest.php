@@ -140,6 +140,84 @@ final class OrderNoteAppendOnlyTest extends TestCase
         $this->assertSame(2, $updated->noteEntries()->count());
     }
 
+    public function test_order_audit_includes_shipment_actors_and_all_history_without_unrelated_id_collisions(): void
+    {
+        $viewer = $this->userWith(['orders.view', 'customers.view']);
+        $liang = $this->userWith(['orders.view', 'logistics.view']);
+        $order = $this->order($viewer);
+        $other = $this->order($viewer);
+        $shipment = $order->shipment()->create(['shipment_status' => 'pending']);
+        $otherShipment = $other->shipment()->create(['shipment_status' => 'pending']);
+        $audit = app(\App\Modules\Audit\Application\AuditService::class);
+        $actor = \App\Modules\Audit\Application\AuditActor::user($liang, \App\Modules\Audit\Application\AuditSource::InternalSystem);
+        $saved = $audit->record($actor, 'shipment.fulfillment_draft_saved', $shipment::class, $shipment->id);
+        $unrelated = $audit->record($actor, 'shipment.marked_shipped', $otherShipment::class, $otherShipment->id);
+        $unrelatedType = $audit->record($actor, 'test.unrelated', 'unrelated_entity', $order->id);
+        for ($i = 0; $i < 32; $i++) {
+            $audit->record($actor, 'order.updated', Order::class, $order->id);
+        }
+        $this->actingAs($viewer)->get("/customers/orders/{$order->id}")->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->component('Orders/Show')
+                ->has('audit', 33)
+                ->where('audit.32.id', $saved->id)
+                ->where('audit.32.actor_id', $liang->id)
+                ->where('audit.32.actor_name', $liang->name)
+                ->where('audit.32.order_number', $order->erp_order_id));
+        $records = app(\App\Modules\Audit\Application\OrderAuditProjection::class)->forOrder($order, $viewer);
+        $this->assertNotContains($unrelated->id, array_column($records, 'id'));
+        $this->assertNotContains($unrelatedType->id, array_column($records, 'id'));
+        $this->assertDatabaseHas('audit_records', ['id' => $saved->id, 'source' => 'system']);
+    }
+
+    public function test_sync_result_evidence_and_batch_result_keep_actual_actor_and_scope(): void
+    {
+        $viewer = $this->userWith(['orders.view', 'customers.view']);
+        $operator = $this->userWith(['orders.view', 'logistics.view']);
+        $order = $this->order($viewer);
+        $other = $this->order($viewer);
+        $runs = app(\App\Modules\Sync\Application\SyncRunService::class);
+        $run = $runs->start('tracking_selected', 2, $operator);
+        $item = $runs->addItem($run, ['operation' => 'woocommerce.tracking_outbound', 'order_id' => $order->id]);
+        $runs->finishFailed($item, 'provider_failed', 'TEST_FAILURE');
+        $otherItem = $runs->addItem($run, ['operation' => 'woocommerce.tracking_outbound', 'order_id' => $other->id]);
+        $runs->finishSucceeded($otherItem);
+        $runs->complete($run, $operator);
+        $request = \Illuminate\Http\Request::create('/logistics/china/batch-review', 'POST');
+        $request->setUserResolver(fn () => $operator);
+        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, [
+            ['order_id' => $order->id, 'ok' => false],
+            ['order_id' => $other->id, 'ok' => true],
+        ], 'order.batch_domestic_review');
+
+        $records = collect(app(\App\Modules\Audit\Application\OrderAuditProjection::class)->forOrder($order, $viewer));
+        $sync = $records->firstWhere('action', 'sync.order_result');
+        $batch = $records->firstWhere('action', 'order.batch_domestic_review');
+        $this->assertSame('failed', $sync['outcome']);
+        $this->assertSame($operator->id, $sync['actor_id']);
+        $this->assertSame('not_completed', $batch['outcome']);
+        $this->assertSame($operator->name, $batch['actor_name']);
+        $this->assertSame(2, $records->count());
+        $this->assertSame([$order->id], $records->pluck('order_id')->unique()->values()->all());
+    }
+
+    public function test_historical_shipment_timestamp_uses_verified_utc_writer_epoch_only(): void
+    {
+        $record = new AuditRecord;
+        $record->forceFill([
+            'entity_type' => 'App\\Modules\\Logistics\\Infrastructure\\Models\\Shipment',
+            'action' => 'shipment.fulfillment_draft_saved',
+            'created_at' => '2026-12-01 23:07:01',
+            'audit_epoch' => strtotime('2026-12-02T07:07:01Z'),
+        ]);
+        $projection = \App\Modules\Audit\Application\OrderAuditProjection::class;
+        $this->assertSame('verified_utc_writer', $projection::timeBasis($record));
+        $this->assertSame('2026-12-02T07:07:01+00:00', $projection::auditTime($record));
+        $record->forceFill(['action' => 'shipment.other_writer']);
+        $this->assertSame('legacy_unverified', $projection::timeBasis($record));
+        $record->forceFill(['after' => ['occurred_at_utc' => '2026-12-02T07:07:01+00:00']]);
+        $this->assertSame('explicit_utc', $projection::timeBasis($record));
+    }
+
     private function userWith(array $keys): User
     {
         $user = User::factory()->create(['is_active' => true]);

@@ -227,6 +227,8 @@ final class DomesticLogisticsController
             }
         }
 
+        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_domestic_review');
+
         return response()->json([
             'results' => $results,
             'success_count' => count(array_filter($results, fn (array $row): bool => $row['ok'])),

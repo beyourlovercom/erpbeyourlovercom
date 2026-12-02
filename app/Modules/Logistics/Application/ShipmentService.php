@@ -798,12 +798,12 @@ final class ShipmentService
     private function record(?Authenticatable $actor, string $action, Model $shipment, array $before, array $after, string $reason): void
     {
         $this->audit->record(
-            $actor ? AuditActor::user($actor, AuditSource::InternalSystem) : AuditActor::system(AuditSource::InternalSystem),
+            $actor ? AuditActor::user($actor, request()->user()?->getAuthIdentifier() === $actor->getAuthIdentifier() ? AuditSource::Web : AuditSource::InternalSystem) : AuditActor::system(AuditSource::InternalSystem),
             $action,
             get_class($shipment),
             $shipment->getKey(),
-            before: $before,
-            after: $after,
+            before: ['order_id' => (int) $shipment->order_id, ...$before],
+            after: ['order_id' => (int) $shipment->order_id, ...$after, 'occurred_at_utc' => now('UTC')->toIso8601String()],
             reason: $reason,
         );
     }
