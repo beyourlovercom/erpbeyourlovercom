@@ -13,11 +13,12 @@ final class WarehouseBillReconciliationService
         private readonly MorePlusCostBridgeService $morePlus,
         private readonly SpeedaUsNyCostBridgeService $speedaUsNy,
         private readonly AccountingContinuousDeltaService $accountingDelta,
+        private readonly ExactShipmentBillBridgeService $exact,
     ) {}
 
     public function supports(WarehouseBillImportBatch $batch): bool
     {
-        return in_array(strtolower((string) $batch->provider), ['moreplus','speeda-us-ny'], true);
+        return in_array(strtolower((string) $batch->provider), ['moreplus','speeda-us-ny','tianyun-de','domestic-b007'], true);
     }
 
     /** @return array<string,mixed> */
@@ -28,17 +29,25 @@ final class WarehouseBillReconciliationService
         return match(strtolower((string)$batch->provider)) {
             'moreplus' => $this->morePlus->preview((int)$batch->id),
             'speeda-us-ny' => $this->speedaUsNy->preview((int)$batch->id),
+            'tianyun-de','domestic-b007' => $this->exact->preview((int)$batch->id),
             default => throw new RuntimeException('warehouse_bill_reconciliation_provider_unsupported'),
         };
     }
 
     /** @return array<string,mixed> */
-    public function applyExact(Warehouse $warehouse, WarehouseBillImportBatch $batch, string $expectedSource, string $expectedPlan): array
+    public function applyExact(Warehouse $warehouse, WarehouseBillImportBatch $batch, string $expectedSource, string $expectedPlan, ?\Illuminate\Contracts\Auth\Authenticatable $actor=null): array
     {
         $this->assertBatchWarehouse($warehouse, $batch);
         if (! $this->supports($batch)) throw new RuntimeException('warehouse_bill_reconciliation_provider_unsupported');
         if (app()->environment('production') && ! filter_var(getenv('ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)) {
             throw new RuntimeException('warehouse_bill_reconciliation_production_apply_disabled');
+        }
+        if(in_array($batch->provider,['tianyun-de','domestic-b007'],true)){
+            $result=$this->exact->applyExact((int)$batch->id,strtolower(trim($expectedSource)),strtolower(trim($expectedPlan)),$actor);
+            // R5 stores supplier shipment evidence. R6 is a separate, authorized
+            // Accounting review, not an automatic broad historical delta.
+            $result['accounting_delta']=['enabled'=>false,'mode'=>'deferred','gate'=>'historical_r6_review_required'];
+            return $result;
         }
         $bridge = match (strtolower((string) $batch->provider)) {
             'moreplus' => $this->morePlus,
@@ -100,7 +109,7 @@ final class WarehouseBillReconciliationService
     {
         $out=[]; $batches=WarehouseBillImportBatch::query()->where('warehouse_id',$warehouse->id)->latest('id')->limit($batchLimit)->get();
         foreach($batches as $batch){ if(!$this->supports($batch)||(string)$batch->status!=='applied')continue; $preview=$this->preview($warehouse,$batch);
-            foreach(['shipping','parcel_outbound'] as $category) foreach(($preview['groups'][$category]??[]) as $group){ if(!in_array((string)$group['decision'],['review','excluded'],true))continue;
+            foreach(['shipping','parcel_outbound','other'] as $category) foreach(($preview['groups'][$category]??[]) as $group){ if(!in_array((string)$group['decision'],['review','excluded'],true))continue;
                 $out[]=['batch_id'=>(int)$batch->id,'invoice_number'=>$batch->invoice_number,'category'=>$category,'decision'=>$group['decision'],'reason_code'=>$group['reason_code'],'tracking_number'=>$group['tracking_number'],'source_order_references'=>$group['source_order_references'],'shipment_id'=>$group['shipment_id'],'order_id'=>$group['order_id'],'amount'=>$group['amount'],'currency'=>$group['currency']];
                 if(count($out)>=$rowLimit)return $out; }
         } return $out;

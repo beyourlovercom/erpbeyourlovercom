@@ -224,6 +224,9 @@ final class WarehouseController
             'batch_id'=>(int)$b->id,'source_checksum'=>(string)$preview['source_checksum'],'plan_checksum'=>(string)$preview['plan_checksum'],
             'shipping'=>array_intersect_key($preview['shipping'],array_flip(['ready','review','excluded','skip'])),
             'parcel_outbound'=>array_intersect_key($preview['parcel_outbound'],array_flip(['ready','review','excluded','skip'])),
+            'other'=>array_intersect_key($preview['other']??[],array_flip(['ready','review','excluded','skip'])),
+            'provider'=>$preview['provider']??null,
+            'apply_enabled'=>$preview['apply_enabled']??true,
             'storage'=>array_intersect_key($preview['storage'],array_flip(['ready_count','review_count','excluded_count','already_applied','batch_id'])),
         ]]);
         return back()->with('success','真实物流成本核销预览已刷新');
@@ -236,7 +239,7 @@ final class WarehouseController
             'expected_source_checksum'=>['required','string','regex:/^[a-f0-9]{64}$/i'],
             'expected_plan_checksum'=>['required','string','regex:/^[a-f0-9]{64}$/i'],
         ]);
-        try { $result=$this->reconciliation->applyExact($w,$b,(string)$data['expected_source_checksum'],(string)$data['expected_plan_checksum']); }
+        try { $result=$this->reconciliation->applyExact($w,$b,(string)$data['expected_source_checksum'],(string)$data['expected_plan_checksum'],$request->user()); }
         catch (Throwable $e) { return back()->withErrors(['reconciliation'=>$e->getMessage()]); }
         session()->forget($this->billReconciliationPreviewKey((int)$w->id));
         return back()->with('success',sprintf('真实物流成本核销完成：Shipping %d / Handling %d', (int)($result['shipping_created']??0),(int)($result['handling_created']??0)));

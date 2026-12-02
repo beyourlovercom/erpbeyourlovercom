@@ -7,9 +7,17 @@ use App\Modules\Inventory\Application\WarehouseCost\TianyunDeBillFileReader;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use InvalidArgumentException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch;
+use App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillImportService;
+use App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillReconciliationService;
+use App\Modules\Orders\Infrastructure\Models\Order;
 
 final class InventoryNewWarehouseBillProvidersTest extends TestCase
 {
+    use RefreshDatabase;
+
     private function workbook(array $sheets): string
     {
         $book=new Spreadsheet();
@@ -55,5 +63,61 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $this->assertSame(4,$data['counts']['total']);
             $this->assertSame('2026-09-01',$data['rows'][3]['charged_on']);
         }finally{unlink($path);}
+    }
+
+    public function test_domestic_exact_shipment_bridge_reuses_canonical_evidence_and_is_idempotent():void
+    {
+        $w=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $header=['A1'=>'9月份账单','A2'=>'发货日期','C2'=>'订单号','E2'=>'部门','G2'=>'出货数量','H2'=>'货代名称','I2'=>'走货渠道','J2'=>'单据编号','K2'=>'追踪单号','L2'=>'计费重','M2'=>'金额'];
+        $make=fn($carrier,$fee,$tracking,$ref)=>$header+['A3'=>'2026-09-05','C3'=>$ref,'E3'=>'B站007','G3'=>1,'H3'=>$carrier,'I3'=>'小包','J3'=>'DOC-'.$carrier,'K3'=>$tracking,'L3'=>1.2,'M3'=>$fee,'M4'=>$fee];
+        $file=$this->workbook(['万宇运通'=>$make('速达',12.34,'TRACK12345','C123-007'),'纬狮'=>$make('纬狮',6,'TRACK67890','KOL26090501-007'),'跨越'=>['A1'=>'纳入月份：2026-09']]);
+        $order=Order::query()->create(['internal_order_number'=>'C123-007','erp_order_id'=>'007-0905-c123','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
+        $shipment=$order->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK12345']);
+        $kol=Order::query()->create(['internal_order_number'=>'KOL26090501-007','erp_order_id'=>'KOL26090501-007','source_type'=>'manual','order_kind'=>'kol_fulfillment','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
+        $kol->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK67890']);
+        try{
+            $a=app(WarehouseBillImportService::class)->apply($file,$w,null,'domestic-b007');
+            $batch=WarehouseBillImportBatch::query()->findOrFail($a['batch_id']);
+            $bridge=app(WarehouseBillReconciliationService::class);
+            $p=$bridge->preview($w,$batch);
+            $this->assertSame(1,$p['shipping']['ready']);$this->assertSame(1,$p['shipping']['excluded']);
+            $this->assertSame(0,$p['parcel_outbound']['ready']);
+            try{$bridge->applyExact($w,$batch,$p['source_checksum'],str_repeat('b',64));$this->fail('stale plan accepted');}
+            catch(\RuntimeException $e){$this->assertSame('warehouse_bill_reconciliation_preflight_mismatch',$e->getMessage());}
+            $this->assertDatabaseCount('shipment_carrier_billing',0);
+            $applied=$bridge->applyExact($w,$batch,$p['source_checksum'],$p['plan_checksum']);
+            $this->assertSame(1,$applied['shipping_created']);$this->assertSame('historical_r6_review_required',$applied['accounting_delta']['gate']);
+            $this->assertDatabaseHas('shipment_carrier_billing',['shipment_id'=>$shipment->id,'actual_cost'=>12.34,'currency'=>'CNY','data_source'=>'warehouse_bill_bridge:domestic-b007']);
+            $this->assertDatabaseCount('shipment_overseas_handling_billing',0);
+            $this->assertDatabaseCount('order_cost_entries',0);
+            $this->assertDatabaseCount('shipments',2);
+            $again=$bridge->preview($w,$batch);$this->assertSame(1,$again['shipping']['skip']);
+            $this->assertSame(0,$bridge->applyExact($w,$batch,$again['source_checksum'],$again['plan_checksum'])['shipping_created']);
+        }finally{unlink($file);}
+    }
+
+    public function test_germany_bridge_fixture_and_existing_fee_conflict():void
+    {
+        // CI uses a small generated fixture with the same original format.
+        $headers=['A1'=>'组别','B1'=>'参考单号','C1'=>'费用单据号','D1'=>'OMS单据号','E1'=>'物流跟踪号','F1'=>'币种','G1'=>'基础运费','H1'=>'燃油附加费','I1'=>'出仓处理费','J1'=>'额外附加费','K1'=>'总金额','L1'=>'总产品数','M1'=>'仓库','N1'=>'退件费'];
+        $row=fn($n,$ref,$tracking,$other)=>['A'.$n=>'B站007','B'.$n=>$ref,'C'.$n=>'TR#2026090100100'.$n,'D'.$n=>'OMS'.$n,'E'.$n=>$tracking,'F'.$n=>'EUR','G'.$n=>10,'H'.$n=>1,'I'.$n=>2,'J'.$n=>$other,'K'.$n=>13+$other,'L'.$n=>1,'M'.$n=>'德国仓(Hannover)','N'.$n=>0];
+        $file=$this->workbook(['汇总登记表'=>['A2'=>'20260901~0930'],'费用合计'=>['A2'=>'出库费','B2'=>42,'C2'=>'B站007','A3'=>'仓储费','B3'=>0,'C3'=>'B站007'],'出库费用'=>$headers+$row(2,'C321-007','TRACKDE321',0)+$row(3,'C322-007','TRACKDE322',0)+$row(4,'C323-007','TRACKDE323',3)+['K5'=>42],
+            '产品库存仓租明细'=>['A1'=>'Transaction No./费用单据号','B1'=>'Client/客户','C1'=>'Warehouse/仓库','O1'=>'Charge Date/计费时间','Z1'=>'Storage fee/仓租金额','AA1'=>'Currency/币种']]);
+        $w=Warehouse::query()->where('code','DE')->firstOrFail();
+        foreach([321,322,323] as $n){
+            $o=Order::query()->create(['internal_order_number'=>'C'.$n.'-007','erp_order_id'=>'007-0901-c'.$n,'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-09-01','order_status'=>'shipped','currency'=>'USD']);
+            $s=$o->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACKDE'.$n]);
+            if($n===322)$s->billingEvidence()->create(['actual_cost'=>99,'currency'=>'EUR','data_source'=>'manual','billing_document_number'=>'MANUAL']);
+        }
+        try{
+            $a=app(WarehouseBillImportService::class)->apply($file,$w,null,'tianyun-de');
+            $batch=WarehouseBillImportBatch::query()->findOrFail($a['batch_id']);$bridge=app(WarehouseBillReconciliationService::class);
+            $p=$bridge->preview($w,$batch);$this->assertSame(1,$p['shipping']['ready']);$this->assertSame(2,$p['shipping']['review']);$this->assertSame(1,$p['parcel_outbound']['ready']);$this->assertSame(2,$p['parcel_outbound']['review']);$this->assertSame(1,$p['other']['review']);
+            $r=$bridge->applyExact($w,$batch,$p['source_checksum'],$p['plan_checksum']);$this->assertSame(1,$r['shipping_created']);$this->assertSame(1,$r['handling_created']);
+            $this->assertDatabaseHas('shipment_carrier_billing',['actual_cost'=>99,'data_source'=>'manual']);
+            $this->assertDatabaseHas('shipment_carrier_billing',['actual_cost'=>11,'currency'=>'EUR','data_source'=>'warehouse_bill_bridge:tianyun-de']);
+            $this->assertDatabaseHas('shipment_overseas_handling_billing',['actual_cost'=>2,'currency'=>'EUR','data_source'=>'warehouse_bill_bridge:tianyun-de']);
+            $this->assertDatabaseCount('order_cost_entries',0);
+        }finally{unlink($file);}
     }
 }
