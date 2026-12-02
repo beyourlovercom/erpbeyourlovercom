@@ -895,7 +895,18 @@ describe('Oversea Dede file exchange workbench', () => {
       canTrackingSync:true,trackingImportPreview:null,rows:{...usSmPendingRows,data:[conflict]}})
     expect(conflictWrapper.text()).toContain('冲突待核对')
     expect(conflictWrapper.find('input[aria-label^="选择同步"]').exists()).toBe(false)
-    expect(conflictWrapper.findAll('tbody button').filter(b=>b.text().includes('同步官网物流'))).toHaveLength(0)
+    const recover=conflictWrapper.findAll('tbody button').filter(b=>b.text()==='重新同步')
+    expect(recover).toHaveLength(1)
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'sync-token',warnings:['历史同步冲突']}}})
+      .mockResolvedValueOnce({data:{status:'not_completed',message:'官网仍有冲突'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await recover[0].trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{order_ids:[99],recover_failure:true},{order_ids:[99],recover_failure:true,risk_confirmation:'sync-token'}])
+      expect(conflictWrapper.text()).toContain('官网仍有冲突')
+    } finally {post.mockRestore();confirm.mockRestore()}
   })
 
   it('MorePlus specified service group re-preflights mode 10 and binds send to it', async () => {
@@ -1826,18 +1837,18 @@ describe('NY MorePlus batch parity', () => {
   })
 })
 
-it('resolves only the selected exception and refreshes actual queues',async()=>{
-  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="EXCEPTION-TEST">')
-  const fetchMock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({destination:'pending',message:'异常已解除'})})
-  vi.stubGlobal('fetch',fetchMock)
+it('resolves only the selected exception after common risk confirmation and refreshes actual queues',async()=>{
+  const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'warehouse-token',warnings:['历史异常']}}})
+    .mockResolvedValueOnce({data:{destination:'pending',message:'异常已解除'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
   const page=mountPage({view:'exceptions',globalGridEnabled:false,rows:usSmPendingRows,canOperate:true,canResolveException:true})
   try {
     await page.findAll('button').find(b=>b.text()==='解除异常')!.trigger('click')
     await flushPromises()
-    expect(fetchMock.mock.calls[0][0]).toBe('/logistics/orders/99/resolve-workbench-exception')
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({expected_workflow_revision:'0'})
+    expect(post.mock.calls[0][0]).toBe('/logistics/orders/99/resolve-workbench-exception')
+    expect(post.mock.calls.map(call=>call[1])).toEqual([{expected_workflow_revision:0,risk_protocol:true},{expected_workflow_revision:0,risk_protocol:true,risk_confirmation:'warehouse-token'}])
     expect(routerReload).toHaveBeenCalledWith({only:['rows','viewCounts']})
-  } finally {page.unmount();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+  } finally {page.unmount();post.mockRestore();confirm.mockRestore()}
 })
 
 
@@ -1863,7 +1874,7 @@ it('staff can select an original unsubmitted fulfillment target with explicit co
   document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="TRANSFER-ALL-TEST">')
   const mock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({status:'cost_review_pending',message:'已提交费用审核',provider_post:false})})
   vi.stubGlobal('fetch',mock)
-  const row={...usSmPendingRows.data[0],can_request_unsubmitted_transfer:true,workflow_revision:4,routing_revision:2}
+  const row={...usSmPendingRows.data[0],fulfillment_parent_id:12,can_request_unsubmitted_transfer:true,workflow_revision:4,routing_revision:2}
   const props={view:'exceptions',globalGridEnabled:false,rows:{...usSmPendingRows,data:[row]},manualTransferWarehouses:[{id:99,code:'FACTORY',name:'中国工厂'}]}
   const page=mountPage({...props,canOperate:true,canResolveException:true})
   const denied=mountPage({...props,canOperate:false,canResolveException:false})

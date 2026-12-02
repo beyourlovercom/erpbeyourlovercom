@@ -725,7 +725,18 @@ describe('Domestic logistics production workbench', () => {
     const conflictWrapper=mount(Index,{props:{...baseProps,canTrackingSync:true,rows:{...baseProps.rows,data:[conflict]}}})
     expect(conflictWrapper.text()).toContain('冲突待核对')
     expect(conflictWrapper.find('input[aria-label^="选择同步"]').exists()).toBe(false)
-    expect(conflictWrapper.findAll('tbody button').filter(b=>b.text().includes('同步官网物流'))).toHaveLength(0)
+    const recover=conflictWrapper.findAll('tbody button').filter(b=>b.text()==='重新同步')
+    expect(recover).toHaveLength(1)
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'sync-token',warnings:['历史同步冲突']}}})
+      .mockResolvedValueOnce({data:{status:'not_completed',message:'官网仍有冲突'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await recover[0].trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{order_ids:[1],recover_failure:true},{order_ids:[1],recover_failure:true,risk_confirmation:'sync-token'}])
+      expect(conflictWrapper.text()).toContain('官网仍有冲突')
+    } finally {post.mockRestore();confirm.mockRestore()}
   })
   it('creates a warehouse-list carrier with 默认 and waits for explicit row confirmation',async()=>{
     const post=vi.spyOn(axios,'post').mockResolvedValue({data:{carrier:{value:'德邦物流',label:'德邦物流',default_service_value:'默认',services:[{value:'默认',label:'默认'}]}}})

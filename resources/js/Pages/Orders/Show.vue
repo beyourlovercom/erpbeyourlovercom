@@ -4,6 +4,7 @@ import CountrySelect from '../../Components/CountrySelect.vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
+import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { orderAuditAction, orderAuditActor, orderAuditTime } from '../../lib/orderAuditDisplay'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
@@ -730,6 +731,7 @@ const closePartialReallocation = () => {
   partialReallocationSegment.value = null
 }
 const submitPartialReallocation = () => {
+  if(props.allocationUi?.can_staff_transfer && partialReallocationSegment.value?.can_request_unsubmitted_transfer && !isSplitFulfillment.value){void postPartialReallocation(false);return}
   if (partialStockWarnings.value.length) {
     partialStockServerWarning.value = ''
     partialStockConfirmOpen.value = true
@@ -741,13 +743,27 @@ const confirmPartialStockException = () => {
   partialStockConfirmOpen.value = false
   postPartialReallocation(true)
 }
-const postPartialReallocation = (stockExceptionAcknowledged: boolean) => {
+const postPartialReallocation = async (stockExceptionAcknowledged: boolean) => {
   const segment = partialReallocationSegment.value
   const warehouseId = partialReallocationWarehouseId.value
   if (!segment || !warehouseId || (warehouseId === segment.shipment.warehouse_id && segment.cost_review_status!=='cost_review_child_returned') || partialReallocationSaving.value) return
   const staffTransfer=Boolean(props.allocationUi?.can_staff_transfer && segment.can_request_unsubmitted_transfer)
   if(staffTransfer && !partialReallocationNote.value.trim()){
     partialReallocationError.value='请填写原仓核对及改仓原因'
+    return
+  }
+  if(staffTransfer && !isSplitFulfillment.value){
+    partialReallocationSaving.value=true
+    try{
+      const result=await withManualBusinessRisk('订单 '+(segment.erp_order_id??segment.order_id),
+        {warehouse_id:warehouseId,note:partialReallocationNote.value.trim(),confirmed:true,expected_workflow_revision:segment.workflow_revision??0,expected_routing_revision:segment.routing_revision??0},
+        payload=>axios.post('/logistics/orders/'+segment.order_id+'/transfer-unsubmitted-fulfillment',payload,{headers:currentCsrfHeaders()}))
+      if(!result)return
+      if(!['cost_review_pending','reallocated'].includes(result.data?.status))throw Error('改仓结果未确认')
+      partialReallocationOpen.value=false;partialReallocationSegment.value=null
+      router.reload()
+    }catch(error){partialReallocationError.value=axios.isAxiosError(error)?String(error.response?.data?.message??'请核对原仓及费用审核。'):'改仓结果未确认，请刷新核对。'}
+    finally{partialReallocationSaving.value=false}
     return
   }
   if(staffTransfer && !window.confirm('请确认原仓未实际建单或人工下发。保留原履约单及全部历史，按现有费用审核流程申请改仓。'))return
@@ -1274,6 +1290,7 @@ onBeforeUnmount(() => {
                 <button v-for="segment in reopenFulfillmentSegments" v-if="canReopenShipment" :key="`reopen-${segment.order_id}`" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="reopenFulfillment(segment.order_id)">{{ segment.suffix ? `${segment.suffix} · ` : '' }}重新发货</button>
               </template>
               <template v-else>
+                <button v-if="allocationUi?.can_staff_transfer && order.fulfillment?.segments?.[0]?.can_request_unsubmitted_transfer" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="openPartialReallocation(order.fulfillment.segments[0])">原单改仓</button>
                 <button v-if="singleShipmentPending" type="button" class="erp-btn erp-btn-primary ord-fulfillment-cta" @click="openShipmentEditor({ order_id: order.id, erp_order_id: order.erp_order_id, shipment: order.shipment ?? undefined })">{{ canOperateLogistics ? '履约发货' : '查看履约' }}</button>
                 <button v-else-if="canReopenShipment && ['shipped', 'completed'].includes(order.shipment?.shipment_status ?? '')" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="reopenFulfillment(order.id)">重新发货</button>
               </template>

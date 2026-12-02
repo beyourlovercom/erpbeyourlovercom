@@ -928,9 +928,11 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $q = app(OverseaWarehouseQueueQuery::class);
         $this->assertSame('exceptions', $q->destination($o->id));
         $url = '/logistics/orders/'.$o->id.'/resolve-workbench-exception';
-        $body = ['expected_workflow_revision' => $o->fresh()->workflow_revision];
+        $body = ['expected_workflow_revision' => $o->fresh()->workflow_revision, 'risk_protocol' => true];
         Http::fake();
-        $this->postJson($url, $body)->assertOk()->assertJsonPath('destination', 'pending');
+        $token = $this->postJson($url, $body)->assertConflict()->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $this->postJson($url, $body + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('destination', 'pending');
         $this->assertSame('pending', $q->destination($o->id));
         $this->assertDatabaseHas('xlwms_dispatch_attempts', ['id' => $a->id, 'state' => 'batch_blocked', 'failure_code' => 'preflight_blocked']);
         $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'warehouse_retry_released']);
@@ -1849,6 +1851,14 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
         $this->assertDatabaseHas('shipments', ['order_id' => $bad->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
         $this->assertDatabaseHas('shipments', ['order_id' => $good->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
+        $url = '/logistics/orders/'.$bad->id.'/manual-takeover';
+        $body = ['expected_workflow_revision' => $bad->fresh()->workflow_revision, 'risk_protocol' => true];
+        $warning = $this->postJson($url, $body)->assertConflict()->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED');
+        $this->assertStringContainsString('重复订单', implode(' ', $warning->json('warnings')));
+        $this->postJson($url, $body + ['risk_confirmation' => $warning->json('confirmation')])->assertOk()->assertJsonPath('provider_post', false);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $bad->id, 'marker' => 'warehouse_manual_takeover']);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $bad->id, 'result_code' => 'PROVIDER_DUPLICATE_ORDER']);
         Http::assertNothingSent();
     }
 

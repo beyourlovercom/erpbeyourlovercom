@@ -17,7 +17,9 @@ final class ManualBusinessRisk
     public static function confirm(Model $order, Authenticatable $actor, string $action, array $payload, array $facts, array $warnings, ?string $token): void
     {
         abort_unless(DB::transactionLevel() > 0, 500, '风险确认必须处于业务事务内。');
-        abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403, '无履约操作权限');
+        abort_unless($action === 'website_tracking_recovery'
+            ? app(LogisticsTrackingPushAccess::class)->allows($actor)
+            : app(LogisticsExecutionAccess::class)->allows($actor), 403, '无相应操作权限');
         $scope = hash('sha256', json_encode([(string) $actor->getAuthIdentifier(), (int) $order->getKey(), $action, $payload, $facts, $warnings], JSON_THROW_ON_ERROR));
         $confirmed = false;
         if ($token !== null) {

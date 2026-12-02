@@ -110,3 +110,11 @@
 - ShipmentService / DomesticInlineTrackingController：缺货标记对暂存及确认真实出库属于普通业务风险；同一风险通过 ManualBusinessRisk 显式确认；本地登记与外部推单分开。
 - Domestic Index / Grid：允许缺货队列员工打开真实物流登记；不移除审核、真实单号、渠道与权限校验。
 - 待分类：官网同步 remote conflict/恢复权限、各仓重推接口契约、国内批量导出/回传、海外确认发货的其他历史状态、根单改仓等。
+
+## 第三批场景分类与验证（未发布）
+| 入口 | 分类及处理 | 验证边界 |
+|---|---|---|
+| LogisticsTrackingPushController / 国内海外列表 | 普通历史同步失败/冲突：统一确认后原服务恢复 | 真实官网冲突仍保留；不伪报成功；批量不变 |
+| WarehouseExceptionResolution / 异常表 | 历史异常、疑似重复：统一确认后核对/人工接管；确定未建单才恢复待推送 | 不授权未知结果直接 CREATE；保留原单和真实拒绝 |
+| FulfillmentAllocationSubmissionService / 原单改仓 | 未建单根单：确认后标准分仓，保留订单和履约身份 | 费用审核独立，审批时重新核验；驳回保留原仓；已建单契约仍待验证 |
+本轮回归 276/5379 后端、240 前端、类型检查与构建通过。695 行/99 文件仍是原候选扫描基线，不能当作全量分类完成。

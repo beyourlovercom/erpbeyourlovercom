@@ -181,17 +181,34 @@ const bulkBusy = ref(false)
 const gridReviewError = ref('')
 const trackingBusy = ref(false)
 const trackingFeedback = ref('')
-const eligibleForTracking = (row:Row) => !!row.tracking_number?.trim() && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
+const recoverySync = (row:Row) => row.shipment_status==='shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
+  && ['failed','conflict','retry_wait'].includes(row.tracking_sync_status??'')
+const eligibleForTracking = (row:Row) => !!row.tracking_number?.trim() && (row.tracking_sync_status!=='conflict'||recoverySync(row)) && !['completed'].includes(row.tracking_sync_status ?? '')
 const eligibleForBatchTracking = (row:Row) => row.source_type === 'woocommerce'
   && row.shipment_status === 'shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
   && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
 const chooseTracking = (id:number, checked:boolean) => {
   trackingSelection.value=checked?[...new Set([...trackingSelection.value,id])]:trackingSelection.value.filter(v=>v!==id)
 }
-const pushTracking = (ids:number[], manualOverride = false) => {
+const pushTracking = async (ids:number[], manualOverride = false) => {
   if(!props.canTrackingSync || !ids.length || trackingBusy.value)return
   trackingBusy.value=true
   trackingFeedback.value=''
+  const recoveryRow=ids.length===1?props.rows.data.find(row=>row.order_id===ids[0]&&recoverySync(row)):undefined
+  if(recoveryRow){
+    try{
+      const result=await withManualBusinessRisk('订单 '+(recoveryRow.erp_order_id??recoveryRow.order_id),
+        {order_ids:ids,recover_failure:true},payload=>axios.post('/logistics/tracking-outbound/selected',payload,{headers:{Accept:'application/json'}}))
+      if(!result)return
+      trackingFeedback.value=String(result.data?.message??'请核对实际同步结果')
+      publishGlobalFeedback({state:result.data?.status==='completed'?'SUCCESS':'BLOCKED',title:result.data?.status==='completed'?'官网同步已验证':'官网同步尚未完成',message:trackingFeedback.value})
+      router.reload({only:['rows','viewCounts']})
+    }catch(error){
+      trackingFeedback.value=axios.isAxiosError(error)?String(error.response?.data?.message??'同步未完成，请核对。'):'同步结果未确认，请核对。'
+      publishGlobalFeedback({state:'ERROR',title:'官网同步未完成',message:trackingFeedback.value})
+    }finally{trackingBusy.value=false}
+    return
+  }
   router.post('/logistics/tracking-outbound/selected',{order_ids:ids,manual_override:manualOverride},{
     preserveScroll:true,
     onSuccess:(page)=>{
@@ -1453,13 +1470,20 @@ function openUnsubmittedTransfer(row:Row) {
 }
 async function submitUnsubmittedTransfer() {
   const f=transferForm.value
-  if(!f||!f.warehouseId||!f.note.trim()||!f.confirmed||exceptionBusy.value!==null)return
+  if(!f||!f.warehouseId||!f.note.trim()||(f.row.fulfillment_parent_id!=null&&!f.confirmed)||exceptionBusy.value!==null)return
   exceptionBusy.value=f.row.order_id
   try {
-    const result=await shipoutBatchApi('/logistics/orders/'+f.row.order_id+'/transfer-unsubmitted-fulfillment',{
+    const url='/logistics/orders/'+f.row.order_id+'/transfer-unsubmitted-fulfillment'
+    const payload={warehouse_id:String(f.warehouseId),note:f.note.trim(),confirmed:'1',
+      expected_workflow_revision:String(f.row.workflow_revision??0),expected_routing_revision:String(f.row.routing_revision??0)}
+    const result=f.row.fulfillment_parent_id==null && f.row.can_request_unsubmitted_transfer
+      ? (await withManualBusinessRisk('订单 '+(f.row.erp_order_id??f.row.order_id),payload,
+          data=>axios.post(url,data,{headers:currentCsrfHeaders()})))?.data
+      : await shipoutBatchApi(url,{
       warehouse_id:String(f.warehouseId),note:f.note.trim(),confirmed:'1',
       expected_workflow_revision:String(f.row.workflow_revision??0),expected_routing_revision:String(f.row.routing_revision??0),
     })
+    if(!result)return
     if(!['cost_review_pending','reallocated'].includes(result.status))throw Error('改仓结果未确认，请刷新核实。')
     transferForm.value=null
     publishGlobalFeedback({state:'SUCCESS',title:result.status==='cost_review_pending'?'已提交费用审核':'原单已改仓',message:String(result.message)})
@@ -1492,16 +1516,17 @@ async function transferCancelledMorePlus(row:Row) {
 
 async function takeOverWarehouseException(row:Row) {
   if(!(props.canResolveException??props.canOperate)||exceptionBusy.value!==null||row.manual_takeover)return
-  if(!window.confirm('确认人工接管？原订单和分仓保留。接管不代表仓库取消成功；请先核实所有历史 OMS 及在途请求，避免重复下单。'))return
   exceptionBusy.value=row.order_id
   try {
-    const response=await shipoutBatchApi('/logistics/orders/'+row.order_id+'/manual-takeover',{
-      expected_workflow_revision:String(row.workflow_revision??0),
-    })
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),
+      {expected_workflow_revision:row.workflow_revision??0,risk_protocol:true},
+      data=>axios.post('/logistics/orders/'+row.order_id+'/manual-takeover',data,{headers:currentCsrfHeaders()}))
+    if(!result)return
+    const response=result.data
     publishGlobalFeedback({state:'SUCCESS',title:'已人工接管',message:String(response.message??'原订单保留，请核实仓库实际履约。')})
     router.reload({only:['rows','viewCounts']})
   } catch(error) {
-    publishGlobalFeedback({state:'BLOCKED',title:'人工接管失败',message:error instanceof Error?error.message:'请刷新核对。'})
+    publishGlobalFeedback({state:'BLOCKED',title:'人工接管失败',message:axios.isAxiosError(error)?String(error.response?.data?.message??'请刷新核对。'):error instanceof Error?error.message:'请刷新核对。'})
   } finally {exceptionBusy.value=null}
 }
 
@@ -1513,13 +1538,15 @@ async function resolveWarehouseException(row:Row) {
   }
   exceptionBusy.value=row.order_id
   try {
-    const response=await shipoutBatchApi('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',{
-      expected_workflow_revision:String(row.workflow_revision??0),
-    })
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),
+      {expected_workflow_revision:row.workflow_revision??0,risk_protocol:true},
+      data=>axios.post('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',data,{headers:currentCsrfHeaders()}))
+    if(!result)return
+    const response=result.data
     publishGlobalFeedback({state:'SUCCESS',title:'解除异常',message:String(response.message??'已按实际进度恢复')})
     router.reload({only:['rows','viewCounts']})
   } catch(error) {
-    publishGlobalFeedback({state:'BLOCKED',title:'异常尚未解除',message:error instanceof Error?error.message:'请核对实际订单状态。'})
+    publishGlobalFeedback({state:'BLOCKED',title:'异常尚未解除',message:axios.isAxiosError(error)?String(error.response?.data?.message??'请核对实际订单状态。'):error instanceof Error?error.message:'请核对实际订单状态。'})
     router.reload({only:['rows','viewCounts']})
   } finally {exceptionBusy.value=null}
 }
@@ -1750,10 +1777,10 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
         reopenPending:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id)
           if(row&&props.canReview&&row.review_status==='approved'&&row.shipment_status==='pending')reopenReview(row)},
         canTrackingSync:props.canTrackingSync,
-        syncEligible:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);return !!row&&eligibleForBatchTracking(row)},
+        syncEligible:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);return !!row&&(eligibleForBatchTracking(row)||recoverySync(row))},
         syncBusy:()=>trackingBusy.value,
         syncTracking:(id:number)=>{const row=visibleRows.value.find(item=>item.order_id===id)
-          if(row&&props.canTrackingSync&&eligibleForBatchTracking(row))pushTracking([id],true)},
+          if(row&&props.canTrackingSync&&(eligibleForBatchTracking(row)||recoverySync(row)))pushTracking([id],true)},
       }:{}),
       view:props.view,canReview:props.canReview,canOperate:props.canOperate,
       canResolveException:props.canResolveException??props.canOperate,
@@ -1965,10 +1992,10 @@ const compactPages = computed<(number|string)[]>(() => {
               </select>
             </label>
             <label>改仓原因<input v-model="transferForm.note" aria-label="改仓原因" class="tracking-input" maxlength="1000"/></label>
-            <label><input v-model="transferForm.confirmed" type="checkbox"/> 已核对原仓未创建或人工下发订单</label>
+            <label v-if="transferForm.row.fulfillment_parent_id!=null"><input v-model="transferForm.confirmed" type="checkbox"/> 已核对原仓未创建或人工下发订单</label>
             <div class="oversea-archive-dialog-actions">
               <button type="button" :disabled="exceptionBusy!==null" @click="transferForm=null">取消</button>
-              <button type="button" class="confirm" :disabled="exceptionBusy!==null||!transferForm.confirmed||!transferForm.warehouseId||!transferForm.note.trim()" @click="submitUnsubmittedTransfer">提交改仓</button>
+              <button type="button" class="confirm" :disabled="exceptionBusy!==null||(transferForm.row.fulfillment_parent_id!=null&&!transferForm.confirmed)||!transferForm.warehouseId||!transferForm.note.trim()" @click="submitUnsubmittedTransfer">提交改仓</button>
             </div>
           </div>
         </div>

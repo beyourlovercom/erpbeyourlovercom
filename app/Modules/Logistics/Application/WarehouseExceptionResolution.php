@@ -50,11 +50,11 @@ final class WarehouseExceptionResolution
     }
 
     /** Local ownership only: never authorizes another warehouse order or certifies cancellation. */
-    public function takeOver(Order $order, Authenticatable $actor, int $revision): array
+    public function takeOver(Order $order, Authenticatable $actor, int $revision, ?array $manualRisk = null): array
     {
         abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403);
 
-        return DB::transaction(function () use ($order, $actor, $revision) {
+        return DB::transaction(function () use ($order, $actor, $revision, $manualRisk) {
             $locked = Order::query()->eligibleForOperations()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             abort_unless((int) $locked->workflow_revision === $revision
                 && $locked->order_status?->value === 'pending_shipment'
@@ -64,6 +64,9 @@ final class WarehouseExceptionResolution
                 && $shipment->shipment_status === 'pending' && blank($shipment->tracking_number)
                 && $shipment->shipped_at === null, 409, '仅尚未确认出库的海外仓异常履约可接管。');
             abort_unless($this->queues->destination((int) $locked->id) === 'exceptions', 409, '订单不在异常队列。');
+            if ($manualRisk !== null) {
+                $this->confirmWarehouseRisk($locked, $actor, 'warehouse_takeover', $revision, $manualRisk['confirmation'] ?? null);
+            }
             $marker = $locked->operationalMarkers()->firstOrCreate(['marker' => AllocationDispatchFence::MANUAL_TAKEOVER],
                 ['marked_by' => $actor->getAuthIdentifier(), 'marked_at' => now()]);
             if ($marker->wasRecentlyCreated) {
@@ -77,13 +80,43 @@ final class WarehouseExceptionResolution
         });
     }
 
-    public function resolve(Order $order, Authenticatable $actor, int $revision): array
+    /** Confirm the current local facts; the existing provider-specific recovery still rechecks actual outcomes. */
+    private function confirmWarehouseRisk(Order $order, Authenticatable $actor, string $action, int $revision, ?string $confirmation): void
+    {
+        $facts = ['workflow_revision' => $revision, 'routing_revision' => $order->routing_revision,
+            'shipment' => $order->shipment()->first()?->getAttributes()];
+        $duplicate = false;
+        foreach (['shipout_dispatch_attempts', 'xlwms_dispatch_attempts', 'warehouse_dispatch_states',
+            'shipout_production_batch_items', 'xlwms_de_dispatch_batch_items', 'xlwms_ny_dispatch_batch_items', 'wlwy_ca_batch_items'] as $table) {
+            $rows = DB::table($table)->where('order_id', $order->id)->orderBy('id')->get()->all();
+            $facts[$table] = $rows;
+            foreach ($rows as $row) {
+                $duplicate = $duplicate || in_array('PROVIDER_DUPLICATE_ORDER', [$row->failure_code ?? null, $row->result_code ?? null], true);
+            }
+        }
+        $warnings = [$action === 'warehouse_takeover'
+            ? '人工接管将保留原订单和历史，并停止新的自动下单。接管不代表仓库已取消，请核实原单实际结果。'
+            : '本单存在历史异常。本次核对原仓实际结果；仅已证实未建单的预检失败可恢复推送，不重新创建仓库订单。'];
+        if ($duplicate) {
+            $warnings[] = '仓库曾返回重复订单，请使用原仓订单核对，不以替代订单号规避仓库查重。';
+        }
+        ManualBusinessRisk::confirm($order, $actor, $action, ['workflow_revision' => $revision], $facts, $warnings, $confirmation);
+    }
+
+    public function resolve(Order $order, Authenticatable $actor, int $revision, ?array $manualRisk = null): array
     {
         abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403);
         $id = (int) $order->id;
         $order = Order::query()->eligibleForOperations()->with('shipment.warehouse')->findOrFail($id);
         abort_unless((int) $order->workflow_revision === $revision, 409, '订单状态已变化，请刷新重试。');
         abort_if($order->order_status?->value === 'cancelled', 409, '已取消订单不可解除履约异常。');
+        if ($manualRisk !== null) {
+            DB::transaction(function () use ($id, $revision, $actor, $manualRisk): void {
+                $locked = Order::query()->eligibleForOperations()->whereKey($id)->lockForUpdate()->firstOrFail();
+                abort_unless((int) $locked->workflow_revision === $revision, 409, '订单状态已变化，请刷新。');
+                $this->confirmWarehouseRisk($locked, $actor, 'warehouse_reconcile', $revision, $manualRisk['confirmation'] ?? null);
+            });
+        }
         if ($order->originalFulfillmentChildren()->exists()) {
             abort_unless(in_array(OrderManualHoldStatus::selected($order), OrderManualHoldStatus::EXCEPTION_CODES, true), 409, '拆单母单不执行履约操作，请处理实际子单。');
             $updated = app(OrderCoreStatusTransitionService::class)->transition($order, 'resolve_exception', $revision, $actor);

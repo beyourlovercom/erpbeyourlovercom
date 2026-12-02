@@ -801,8 +801,7 @@ final class OverseaWarehouseController
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
             'routing_revision' => (int) ($order?->routing_revision ?? 0),
-            'can_request_unsubmitted_transfer' => $order?->fulfillment_parent_id !== null
-                && $order?->fulfillment_role === 'original' && $shipment->shipment_status === 'pending'
+            'can_request_unsubmitted_transfer' => $order && ($order->fulfillment_parent_id === null || $order->fulfillment_role === 'original') && $shipment->shipment_status === 'pending'
                 && blank($shipment->tracking_number) && $shipment->shipped_at === null
                 && ! $manualTakeover && ! $shipOutAttempt && ! $xlwms && ! $webDraft
                 && ! $order?->allocation_frozen

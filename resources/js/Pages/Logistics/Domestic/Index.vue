@@ -98,9 +98,9 @@ async function resolveWarehouseException(row:Row) {
   if(!props.canOperate||exceptionBusy.value!==null)return
   exceptionBusy.value=row.order_id
   try {
-    const response=await axios.post('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',{
-      expected_workflow_revision:row.workflow_revision??0,
-    },{headers:currentCsrfHeaders()})
+    const response=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{expected_workflow_revision:row.workflow_revision??0,risk_protocol:true},
+      data=>axios.post('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',data,{headers:currentCsrfHeaders()}))
+    if(!response)return
     publishGlobalFeedback({state:'SUCCESS',title:'解除异常',message:response.data.message})
     router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
   } catch(error) {
@@ -444,17 +444,34 @@ const domesticPager = computed(()=>({
 const trackingSelection = ref<number[]>([])
 const trackingBusy = ref(false)
 const trackingFeedback = ref('')
-const eligibleForTracking = (row:Row) => !isHeld(row) && !!row.tracking_number?.trim() && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
+const recoverySync = (row:Row) => row.shipment_status==='shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
+  && ['failed','conflict','retry_wait'].includes(row.tracking_sync_status??'')
+const eligibleForTracking = (row:Row) => !isHeld(row) && !!row.tracking_number?.trim() && (row.tracking_sync_status!=='conflict'||recoverySync(row)) && !['completed'].includes(row.tracking_sync_status ?? '')
 const eligibleForBatchTracking = (row:Row) => !isHeld(row) && row.source_type === 'woocommerce'
   && row.shipment_status === 'shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
   && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
 const chooseTracking = (id:number, checked:boolean) => {
   trackingSelection.value = checked ? [...new Set([...trackingSelection.value, id])] : trackingSelection.value.filter(v=>v!==id)
 }
-const pushTracking = (ids:number[], manualOverride = false) => {
+const pushTracking = async (ids:number[], manualOverride = false) => {
   if (!props.canTrackingSync || !ids.length || trackingBusy.value) return
   trackingBusy.value = true
   trackingFeedback.value = ''
+  const recoveryRow=ids.length===1?props.rows.data.find(row=>row.order_id===ids[0]&&recoverySync(row)):undefined
+  if(recoveryRow){
+    try{
+      const result=await withManualBusinessRisk('订单 '+(recoveryRow.erp_order_id??recoveryRow.order_id),
+        {order_ids:ids,recover_failure:true},payload=>axios.post('/logistics/tracking-outbound/selected',payload,{headers:{Accept:'application/json'}}))
+      if(!result)return
+      trackingFeedback.value=String(result.data?.message??'请核对实际同步结果')
+      publishGlobalFeedback({state:result.data?.status==='completed'?'SUCCESS':'BLOCKED',title:result.data?.status==='completed'?'官网同步已验证':'官网同步尚未完成',message:trackingFeedback.value})
+      router.reload({only:['rows','viewCounts']})
+    }catch(error){
+      trackingFeedback.value=axios.isAxiosError(error)?String(error.response?.data?.message??'同步未完成，请核对。'):'同步结果未确认，请核对。'
+      publishGlobalFeedback({state:'ERROR',title:'官网同步未完成',message:trackingFeedback.value})
+    }finally{trackingBusy.value=false}
+    return
+  }
   router.post('/logistics/tracking-outbound/selected', { order_ids:ids, manual_override:manualOverride }, {
     preserveScroll:true,
     onSuccess:(page)=>{

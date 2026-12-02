@@ -13,6 +13,7 @@ use App\Modules\Kol\Application\SavedViewService;
 use App\Modules\Kol\Application\SmartInput\OnboardingDraft;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolCollaboration;
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewDecisionService;
@@ -23,6 +24,7 @@ use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\LogisticsReviewAccess;
 use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
+use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
@@ -32,6 +34,7 @@ use App\Modules\Orders\Application\ManualOrderItemAmendment;
 use App\Modules\Orders\Application\OrderAuxiliaryStatusService;
 use App\Modules\Orders\Application\OrderContactPolicy;
 use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderItemAmendmentPreflight;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
@@ -48,6 +51,7 @@ use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Application\WooCommerceAdminOrderLink;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
+use App\Modules\Products\Application\ProductOrderItemMetadata;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -109,7 +113,7 @@ final class OrderController
         $omsGridAvailable = $kind === null && $scope !== 'external_warehouse' && $scope !== 'collaboration'
             && OrderOmsAvailability::grid($request->user());
         $omsGridEnabled = $omsGridAvailable && $request->boolean('oms_grid');
-        $customerGlobalGridEnabled = ($kind === OrderKind::Customer || $scope === 'collaboration' || (($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') && \App\Modules\Orders\Application\OrderFieldRegistry::enabled())) && $request->query('legacy_grid') !== '1';
+        $customerGlobalGridEnabled = ($kind === OrderKind::Customer || $scope === 'collaboration' || (($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') && OrderFieldRegistry::enabled())) && $request->query('legacy_grid') !== '1';
         $serverGridEnabled = $omsGridEnabled || $customerGlobalGridEnabled;
         $requestedPageSize = $serverGridEnabled ? (string) $request->query('per_page', '50') : '50';
         $perPage = in_array($requestedPageSize, ['20', '50', '100'], true) ? (int) $requestedPageSize : 50;
@@ -122,7 +126,9 @@ final class OrderController
             $filters['oms_direction'] = $direction;
             $filters['oms_numeric_contains'] = true;
             $gridColumnFilters = $this->gridColumnFilters($request);
-            if ($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') unset($gridColumnFilters['grid_email']);
+            if ($kind === OrderKind::KolFulfillment || $scope === 'external_warehouse') {
+                unset($gridColumnFilters['grid_email']);
+            }
             $filters['oms_grid_columns'] = $gridColumnFilters;
         }
         $orders = $this->orders->list($filters, $requestedPageSize === 'all' && $serverGridEnabled ? 200 : $perPage);
@@ -143,13 +149,14 @@ final class OrderController
 
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
-        $metadata = app(\App\Modules\Products\Application\ProductOrderItemMetadata::class);
+        $metadata = app(ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($orders->getCollection());
 
-        $orderFields = $customerGlobalGridEnabled ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), $scope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : ($kind === OrderKind::KolFulfillment ? 'grid.orders.kol.global.v1' : ($scope === 'external_warehouse' ? 'grid.orders.procurement.global.v1' : 'grid.orders.customer.global.v1'))) : null;
+        $orderFields = $customerGlobalGridEnabled ? app(OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), $scope === 'collaboration' ? 'grid.orders.collaboration.global.v1' : ($kind === OrderKind::KolFulfillment ? 'grid.orders.kol.global.v1' : ($scope === 'external_warehouse' ? 'grid.orders.procurement.global.v1' : 'grid.orders.customer.global.v1'))) : null;
+
         return Inertia::render('Orders/Index', [
             'orderFields' => $orderFields,
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),
@@ -720,10 +727,10 @@ final class OrderController
             'can_operate' => $entryAllowed && $order->order_status?->value === 'pending_shipment' && ! $allocationCommitted && $allocationAllowed,
             'can_reallocate' => $canReallocate,
             'reallocation_token' => $allocationAllowed
-                && \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::hasAllocation($order, $order->fulfillmentAllocation, $hasCommittedDerivedFulfillment)
-                ? \App\Modules\Logistics\Application\ParentFulfillmentReallocationService::token($order, $order->fulfillmentAllocation) : null,
+                && ParentFulfillmentReallocationService::hasAllocation($order, $order->fulfillmentAllocation, $hasCommittedDerivedFulfillment)
+                ? ParentFulfillmentReallocationService::token($order, $order->fulfillmentAllocation) : null,
             'can_partial_reallocate' => $canPartialReallocate,
-            'can_staff_transfer' => app(\App\Modules\Logistics\Application\LogisticsExecutionAccess::class)->allows($request->user()),
+            'can_staff_transfer' => app(LogisticsExecutionAccess::class)->allows($request->user()),
             'logistics_started' => $logisticsStarted,
             'requires_full_flow' => $requiresFullFlow,
             'selectable_warehouse_ids' => $selectableWarehouseIds,
@@ -1096,7 +1103,7 @@ final class OrderController
             'items' => $order->items->map(fn ($item): array => [
                 ...$item->only(['id', 'product_id', 'product_summary', 'quantity', 'unit_price', 'line_revenue']),
                 'sku' => WarehouseSkuPresentation::sku($item),
-                ...($fallbackProducts !== null ? ['sku_display' => WarehouseSkuPresentation::label($item, app(\App\Modules\Products\Application\ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts))] : []),
+                ...($fallbackProducts !== null ? ['sku_display' => WarehouseSkuPresentation::label($item, app(ProductOrderItemMetadata::class)->productForItem($item, $fallbackProducts))] : []),
                 'source_sku' => $item->source_sku ?: $item->sku,
                 'final_sku' => $item->final_sku,
             ])->values()->all(),
@@ -1171,15 +1178,15 @@ final class OrderController
                 'reason_label' => $this->replacementReasonLabel($segment->fulfillment_reason),
                 'origin_fulfillment_id' => $segment->fulfillment_origin_id,
                 'origin_erp_order_id' => $segment->fulfillmentOrigin?->erp_order_id,
-                'cost_review_status'=>$segment->fulfillmentAllocation?->status,
-                'cost_review_note'=>$segment->fulfillmentAllocation?->plan_snapshot['cost_review']['note'] ?? null,
+                'cost_review_status' => $segment->fulfillmentAllocation?->status,
+                'cost_review_note' => $segment->fulfillmentAllocation?->plan_snapshot['cost_review']['note'] ?? null,
                 'routing_revision' => (int) $segment->routing_revision,
                 'workflow_revision' => (int) $segment->workflow_revision,
-                'can_request_unsubmitted_transfer' => $isSplit && $segment->fulfillment_role === 'original'
+                'can_request_unsubmitted_transfer' => (($isSplit && $segment->fulfillment_role === 'original') || (! $isSplit && $replacements->isEmpty() && $segment->fulfillment_parent_id === null))
                     && $segment->shipment?->warehouse_id !== null && ! $segment->allocation_frozen
                     && ! $this->segmentLogisticsStarted($segment)
-                    && $segment->fulfillmentAllocation?->status !== \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING,
-                'can_reallocate' => $segment->fulfillmentAllocation?->status !== \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING && $isSplit
+                    && $segment->fulfillmentAllocation?->status !== AllocationCostReviewSettings::PENDING,
+                'can_reallocate' => $segment->fulfillmentAllocation?->status !== AllocationCostReviewSettings::PENDING && $isSplit
                     && (string) ($segment->fulfillment_role ?? '') !== 'replacement'
                     && ! $this->segmentLogisticsStarted($segment)
                     && collect($startedOriginalIds)->contains(fn ($id): bool => (int) $id !== (int) $segment->getKey()),
