@@ -38,6 +38,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use InvalidArgumentException;
@@ -423,6 +424,45 @@ final class DomesticLogisticsController
             'X-BYL-Blocked-Orders' => (string) count($blocked),
             'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($blocked, 0, 5))),
         ]);
+    }
+
+    /** Risk confirmation is an authenticated POST, never a side effect of a read-only download. */
+    public function exportStockoutSelected(Request $request): HttpResponse
+    {
+        $data = $request->validate([
+            'order_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'merged' => ['sometimes', 'boolean'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
+        ]);
+        $ids = array_map('intval', $data['order_ids']);
+        $merged = (bool) ($data['merged'] ?? false);
+
+        return DB::transaction(function () use ($request, $data, $ids, $merged): HttpResponse {
+            $query = $this->baseQuery((int) $this->factory()->id)->whereIn('orders.id', $ids);
+            $this->applyView($query, 'stockout');
+            $orders = $query->orderBy('id')->lockForUpdate()->get();
+            abort_unless($orders->count() === count($ids), 422, '所选订单不属于当前国内缺货列表，请刷新后重选。');
+            foreach ($orders as $order) {
+                $order->setRelation('shipment', $order->shipment()->lockForUpdate()->firstOrFail());
+                $order->setRelation('items', $order->items()->orderBy('id')->lockForUpdate()->get());
+                $order->setRelation('address', $order->address()->lockForUpdate()->first());
+            }
+            try {
+                $result = $this->pendingBatch->exportConfirmedStockout($orders, $merged, $request->user(), $data['risk_confirmation'] ?? null);
+            } catch (\DomainException $error) {
+                abort(422, $error->getMessage());
+            }
+
+            return response($result['bytes'], 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="007-domestic-stockout-'.($merged ? 'merged-' : '').now()->format('ymd').'.xlsx"',
+                'Cache-Control' => 'no-store, private',
+                'X-BYL-Exported-Orders' => (string) $result['exported_count'],
+                'X-BYL-Blocked-Orders' => (string) count($result['blocked']),
+                'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($result['blocked'], 0, 5))),
+            ]);
+        });
     }
 
     public function previewUnifiedTrackingReturn(Request $request): RedirectResponse|JsonResponse

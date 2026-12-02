@@ -20,7 +20,7 @@ import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../..
 import { useAccountGridPreferences } from '../../../Composables/useAccountGridPreferences'
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
-import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
+import { downloadLogisticsExport, downloadConfirmedStockout } from '../../../lib/downloadLogisticsExport'
 import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
@@ -113,6 +113,13 @@ const selectedExportQuery = computed(() => new URLSearchParams(
   selectedBulkOrderIds.value.map(id => ['order_ids[]', String(id)]),
 ).toString())
 const bulkBusy = ref(false)
+const stockoutExportBusy=ref(false)
+const exportStockout=async(ids:number[],merged=false)=>{
+  if(!props.canOperate||props.view!=='stockout'||!ids.length||stockoutExportBusy.value)return
+  stockoutExportBusy.value=true
+  try{await downloadConfirmedStockout([...ids],merged)}finally{stockoutExportBusy.value=false}
+}
+
 const isDailyProviderView = (view:string)=>['today','today-4px','today-weship'].includes(view)
 const isAllDomesticView = (view:string)=>view==='all'
 const isProviderWorkView = (view:string)=>isDailyProviderView(view)||isAllDomesticView(view)
@@ -902,6 +909,13 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </div>
       </section>
 
+      <section v-if="view==='stockout' && canOperate && selectedBulkOrderIds.length" class="pending-batch-card">
+        <div class="actions">
+          <button type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout(selectedBulkOrderIds)">风险确认并导出已选 {{ selectedBulkOrderIds.length }} 单</button>
+          <button type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout(selectedBulkOrderIds,true)">导出已选SKU合并版</button>
+        </div>
+      </section>
+
       <section v-if="view==='today'" class="today-shortcuts" aria-label="今日订单操作">
         <article class="today-shortcut today-shortcut-order">
           <a @click.prevent="downloadLogisticsExport" href="/logistics/china/today/export" data-testid="download-today-orders" title="下载这批订单 XLSX">⬇️这批订单</a>
@@ -1132,6 +1146,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 </div>
                 <div v-else-if="row.review_status==='approved'" class="approved">已通过 <button v-if="canReview && row.shipment_status==='pending'" type="button" @click="reopen(row)">重新审核</button></div>
                 <span v-else :class="row.review_status==='conflict' ? 'danger' : ''">{{ row.review_status==='conflict' ? '状态待对账' : row.review_status==='stockout' ? '缺货' : '待审核' }}</span>
+                <button v-if="view==='stockout' && canOperate && row.review_status==='stockout' && row.shipment_status==='pending'" type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout([row.order_id])">风险确认并导出</button>
               </td>
               <td><a :href="row.order_url">{{ row.erp_order_id ?? '—' }}</a><span v-if="view==='pending' && row.has_liquid" class="domestic-liquid-inline" role="note" :title="'含液体 SKU：'+(row.liquid_skus??[]).join('、')">⚠ 含液体</span></td><td>{{ row.contact_user_name ?? '未分配' }}</td><td><OrderWorkflowStatusPill v-if="row.workflow_status_projection" :order-id="row.order_id" :projection="row.workflow_status_projection" :revision="row.workflow_revision" :can-edit="Boolean(row.can_edit_workflow_status)" :options="row.workflow_status_options ?? workflowStatusOptions ?? []" /><span v-else>—</span></td>
               <td><OrderWarehouseRouteSelect v-if="row.routing_warehouse" :order-id="row.order_id"

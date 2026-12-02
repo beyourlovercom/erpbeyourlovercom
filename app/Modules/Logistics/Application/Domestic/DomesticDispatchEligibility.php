@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application\Domestic;
 
+use App\Modules\Logistics\Application\AllocationCostReviewHold;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 
@@ -12,10 +14,10 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 final class DomesticDispatchEligibility
 {
     /** @return list<string> */
-    public function blockers(Order $order): array
+    public function blockers(Order $order, bool $confirmedStockout = false): array
     {
         $order->loadMissing(['shipment.warehouse', 'operationalMarkers', 'procurementOrder']);
-        if (\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($order)) {
+        if (AllocationCostReviewHold::blocks($order)) {
             return ['分仓费用待管理员审核，暂不可导出发货'];
         }
         $shipment = $order->shipment;
@@ -37,11 +39,11 @@ final class DomesticDispatchEligibility
             && $order->procurementOrder->released_at === null) {
             return ['外采尚未验收到货放行，禁止导出'];
         }
-        if ($order->workflow_status === 'out_of_stock'
-            || $order->operationalMarkers->contains(fn ($m) => in_array($m->marker, ['domestic_stockout', 'stockout'], true))) {
+        if (! $confirmedStockout && ($order->workflow_status === 'out_of_stock'
+            || $order->operationalMarkers->contains(fn ($m) => in_array($m->marker, ['domestic_stockout', 'stockout'], true)))) {
             return ['缺货订单禁止导出'];
         }
-        if (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($order->workflow_status)) {
+        if (DomesticShippingHold::isHeld($order->workflow_status)) {
             return ['冻结发货订单禁止导出，请先恢复待发货'];
         }
         if (in_array($order->workflow_status, OrderManualHoldStatus::CODES, true)

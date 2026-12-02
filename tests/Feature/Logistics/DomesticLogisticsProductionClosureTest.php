@@ -780,6 +780,37 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         }
     }
 
+    public function test_selected_stockout_export_requires_risk_confirmation_without_changing_order_state(): void
+    {
+        $good = $this->domesticOrder('C56301-007', '4PX', true, '111', 1);
+        $other = $this->domesticOrder('C56302-007', '4PX', true, '222', 1);
+        foreach ([$good, $other] as $order) {
+            $order->forceFill(['workflow_status' => 'out_of_stock'])->save();
+            $order->operationalMarkers()->create(['marker' => 'domestic_stockout', 'marked_at' => now()]);
+        }
+        $viewer = $this->logisticsViewer();
+        $url = '/logistics/china/stockout/export-selected';
+        $body = ['order_ids' => [$good->id], 'merged' => false];
+        $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
+        $viewer->roles()->first()->permissions()->attach(Permission::firstOrCreate(['key' => 'logistics.operate'], ['label' => 'logistics.operate']));
+        $actor = $viewer->fresh();
+        $this->actingAs($actor);
+        $token = $this->postJson($url, $body)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertDatabaseMissing('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $good->id]);
+        $this->postJson($url, ['order_ids' => [$other->id], 'merged' => false, 'risk_confirmation' => $token])->assertConflict();
+        $this->postJson($url, ['order_ids' => [$good->id], 'merged' => true, 'risk_confirmation' => $token])->assertConflict();
+        $result = $this->postJson($url, $body + ['risk_confirmation' => $token])->assertOk()->assertHeader('X-BYL-Exported-Orders', '1');
+        self::assertStringStartsWith('PK', $result->getContent());
+        self::assertSame('out_of_stock', $good->fresh()->workflow_status);
+        self::assertSame('pending', $good->fresh()->shipment->shipment_status);
+        self::assertNull($good->fresh()->shipment->tracking_number);
+        self::assertTrue($good->operationalMarkers()->where('marker', 'domestic_stockout')->exists());
+        self::assertSame('pending', $other->fresh()->shipment->shipment_status);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $good->id, 'actor_id' => $actor->id]);
+        $this->assertDatabaseMissing('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $other->id]);
+    }
+
     public function test_domestic_batch_stockout_risk_requires_one_scoped_confirmation(): void
     {
         $normal = $this->domesticOrder('C56101-007', '4PX', true, '111', 1);
