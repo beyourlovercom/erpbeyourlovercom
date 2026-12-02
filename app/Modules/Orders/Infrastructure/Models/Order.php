@@ -72,6 +72,14 @@ class Order extends Model
             ->where(fn ($query) => $query->whereNull('fulfillment_role')->orWhere('fulfillment_role', 'original'));
     }
 
+    /** Active packages eligible for the collaboration tracking projection. */
+    public function collaborationTrackingChildren(): HasMany
+    {
+        return $this->activeFulfillmentChildren()
+            ->whereNull('archived_at')->whereNull('operational_archived_at')
+            ->where('order_status', '!=', 'cancelled')->orderBy('id');
+    }
+
     public function replacementFulfillments(): HasMany
     {
         return $this->hasMany(self::class, 'fulfillment_parent_id')->where('fulfillment_role', 'replacement');
