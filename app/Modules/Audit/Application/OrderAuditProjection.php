@@ -5,6 +5,7 @@ namespace App\Modules\Audit\Application;
 use App\Modules\Audit\Infrastructure\Models\AuditRecord;
 use App\Modules\Identity\Application\UserDirectory;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
@@ -55,14 +56,14 @@ final class OrderAuditProjection
         }
         $links[$shipmentType] = $shipmentLinks;
         $billingType = 'App\\Modules\\Logistics\\Infrastructure\\Models\\ShipmentCarrierBilling';
-        foreach (DB::table('shipment_carrier_billing')->whereIn('shipment_id', array_keys($shipmentLinks))->get(['id','shipment_id']) as $billing) {
+        foreach (DB::table('shipment_carrier_billing')->whereIn('shipment_id', array_keys($shipmentLinks))->get(['id', 'shipment_id']) as $billing) {
             $links[$billingType][$billing->id] = $shipmentLinks[$billing->shipment_id];
         }
         $outboxType = 'App\\Modules\\Sync\\Infrastructure\\Models\\SyncOutbox';
         foreach (DB::table('sync_outbox')->where(function ($q) use ($orderIds, $shipmentLinks) {
             $q->where(fn ($q) => $q->where('aggregate_type', 'order')->whereIn('aggregate_id', array_map('strval', $orderIds)))
                 ->orWhere(fn ($q) => $q->where('aggregate_type', 'shipment')->whereIn('aggregate_id', array_map('strval', array_keys($shipmentLinks))));
-        })->get(['id','aggregate_type','aggregate_id']) as $outbox) {
+        })->get(['id', 'aggregate_type', 'aggregate_id']) as $outbox) {
             $links[$outboxType][$outbox->id] = $outbox->aggregate_type === 'order' ? (int) $outbox->aggregate_id : $shipmentLinks[$outbox->aggregate_id];
         }
 
@@ -87,10 +88,28 @@ final class OrderAuditProjection
             ->whereIn('sync_run_items.order_id', $orderIds)->whereNotNull('sync_run_items.completed_at')
             ->get(['sync_run_items.id', 'sync_run_items.order_id', 'sync_run_items.status', 'sync_run_items.completed_at',
                 'sync_run_items.operation', 'sync_runs.initiated_by']);
-        $names = $this->users->namesForIds($records->pluck('actor_id')->concat($syncItems->pluck('initiated_by')));
+        // Existing provider ledgers are authoritative for the latest batch-item state.
+        // Do not represent provider ACK as actual shipment, or the submitting employee as the worker.
+        $providerItems = collect();
+        foreach ([
+            'shipout_production_batch_items' => ['shipout_production_batches', 'moreplus'],
+            'xlwms_de_dispatch_batch_items' => ['xlwms_de_dispatch_batches', 'de'],
+            'xlwms_ny_dispatch_batch_items' => ['xlwms_ny_dispatch_batches', 'ny'],
+            'wlwy_ca_batch_items' => ['wlwy_ca_batches', 'ca'],
+        ] as $itemTable => [$batchTable, $provider]) {
+            $items = DB::table($itemTable.' as i')->join($batchTable.' as b', 'b.id', '=', 'i.batch_id')
+                ->whereIn('i.order_id', $orderIds)->where('b.dry_run', false)
+                ->get(['i.id', 'i.order_id', 'i.status', 'i.updated_at', 'b.operator_user_id']);
+            foreach ($items as $item) {
+                $item->provider = $provider;
+                $providerItems->push($item);
+            }
+        }
+        $names = $this->users->namesForIds($records->pluck('actor_id')->concat($syncItems->pluck('initiated_by'))->concat($providerItems->pluck('operator_user_id')));
 
         $events = $records->map(function (AuditRecord $record) use ($links, $names, $orderLabels, $shipmentType): array {
             $orderId = $links[$record->entity_type][$record->entity_id] ?? ($record->entity_type === $shipmentType ? ($record->after['order_id'] ?? null) : null);
+
             return [
                 'id' => $record->id,
                 'action' => $record->action,
@@ -112,12 +131,28 @@ final class OrderAuditProjection
                 'action' => 'sync.order_result',
                 'actor_id' => $item->initiated_by,
                 'actor_name' => $item->initiated_by !== null ? ($names[(string) $item->initiated_by] ?? null) : null,
-                'created_at' => \Carbon\CarbonImmutable::parse($item->completed_at, 'UTC')->toIso8601String(),
+                'created_at' => CarbonImmutable::parse($item->completed_at, 'UTC')->toIso8601String(),
                 'outcome' => $item->status,
                 'reason' => $item->operation,
                 'order_id' => $item->order_id,
                 'order_number' => $orderLabels[$item->order_id] ?? null,
                 'source' => 'sync',
+                'time_basis' => 'legacy_unverified',
+            ]);
+        }
+
+        foreach ($providerItems as $item) {
+            $events->push([
+                'id' => 'provider-'.$item->provider.'-'.$item->id,
+                'action' => 'logistics.provider_batch_state.'.$item->provider,
+                'actor_id' => null,
+                'actor_name' => null,
+                'initiator_name' => $names[(string) $item->operator_user_id] ?? ('ID: '.$item->operator_user_id),
+                'created_at' => CarbonImmutable::parse($item->updated_at, 'UTC')->toIso8601String(),
+                'outcome' => 'provider_'.$item->status,
+                'order_id' => $item->order_id,
+                'order_number' => $orderLabels[$item->order_id] ?? null,
+                'source' => 'provider_ledger',
                 'time_basis' => 'legacy_unverified',
             ]);
         }
@@ -146,6 +181,7 @@ final class OrderAuditProjection
             ], true)) {
             return 'verified_utc_writer';
         }
+
         return 'legacy_unverified';
     }
 
@@ -153,9 +189,8 @@ final class OrderAuditProjection
     {
         return match (self::timeBasis($record)) {
             'explicit_utc' => $record->after['occurred_at_utc'],
-            'verified_utc_writer' => \Carbon\CarbonImmutable::createFromTimestampUTC((int) $record->audit_epoch)->toIso8601String(),
+            'verified_utc_writer' => CarbonImmutable::createFromTimestampUTC((int) $record->audit_epoch)->toIso8601String(),
             default => $record->created_at?->toIso8601String(),
         };
     }
-
 }

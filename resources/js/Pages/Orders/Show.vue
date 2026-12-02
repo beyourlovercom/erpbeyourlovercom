@@ -166,7 +166,7 @@ const props = withDefaults(defineProps<{
   warehouseRouting?: Record<number,{ carrier:string|null; service:string|null; carrier_service_id:number|null; automatic:boolean }>
   carrierOptions?: CarrierOption[]
   allocationUi?: AllocationUi
-  audit: { id?: number | string; action: string; actor_id: number | null; actor_name?: string | null; created_at: string | null; reason?: string; order_number?: string | null; source?: string; outcome?: string | null; diagnostic_id?: string | null; time_basis?: string }[]
+  audit: { id?: number | string; action: string; actor_id: number | null; actor_name?: string | null; created_at: string | null; reason?: string; order_number?: string | null; source?: string; outcome?: string | null; diagnostic_id?: string | null; time_basis?: string; initiator_name?: string | null }[]
   orderNotes?: { id: number; author_name: string; body: string; created_at: string | null }[]
   canAppendOrderNote?: boolean
   isCollaborationOrder?: boolean
@@ -1848,7 +1848,7 @@ onBeforeUnmount(() => {
           <ul class="ord-audit-list">
             <li v-for="(event, index) in visibleAudit" :key="event.id ?? index" class="ord-audit-item">
               <span class="ord-audit-action" :title="event.diagnostic_id ? '诊断编号：'+event.diagnostic_id : undefined">{{ orderAuditAction(event.action) }}<template v-if="event.outcome"> · {{ orderAuditOutcome(event.outcome) }}</template><template v-if="event.order_number && event.order_number !== order.erp_order_id"> · {{ event.order_number }}</template></span>
-              <small class="ord-audit-meta" :title="event.time_basis === 'legacy_unverified' ? '历史时间按原记录展示，实际时区未经独立核实' : undefined">{{ orderAuditActor(event) }} · {{ orderAuditTime(event.created_at) }}</small>
+              <small class="ord-audit-meta" :title="event.time_basis === 'legacy_unverified' ? '历史时间按原记录展示，实际时区未经独立核实' : undefined">{{ event.initiator_name ? '提交人：'+event.initiator_name : orderAuditActor(event) }} · {{ orderAuditTime(event.created_at) }}</small>
             </li>
           </ul>
           <button v-if="auditVisibleCount < audit.length" type="button" class="erp-btn" @click="auditVisibleCount += 30">查看更多操作记录（{{ Math.min(auditVisibleCount, audit.length) }}/{{ audit.length }}）</button>

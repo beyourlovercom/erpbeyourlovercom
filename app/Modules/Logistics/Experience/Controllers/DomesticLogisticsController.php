@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
+use App\Modules\Audit\Application\OrderOperationOutcome;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
@@ -227,7 +228,7 @@ final class DomesticLogisticsController
             }
         }
 
-        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_domestic_review');
+        app(OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_domestic_review');
 
         return response()->json([
             'results' => $results,
@@ -313,6 +314,12 @@ final class DomesticLogisticsController
 
         try {
             $result = $this->speeda->exportReady($orders, $label);
+            $blockedIds = array_column($result['blocked'], 'order_id');
+            foreach ($orders as $order) {
+                app(OrderOperationOutcome::class)->record(request(), $order,
+                    'order.dispatch_export_result', in_array((int) $order->id, $blockedIds, true) ? 'not_completed' : 'generated');
+            }
+
         } catch (\DomainException $e) {
             abort(422, $e->getMessage());
         }
@@ -375,6 +382,11 @@ final class DomesticLogisticsController
 
         try {
             $bytes = $this->pendingBatch->export($orders, true);
+            foreach ($orders as $order) {
+                app(OrderOperationOutcome::class)->record($request, $order,
+                    'order.dispatch_export_result', 'generated');
+            }
+
         } catch (\DomainException $e) {
             abort(422, $e->getMessage());
         }
@@ -414,6 +426,11 @@ final class DomesticLogisticsController
 
         try {
             $bytes = $this->pendingBatch->exportSkuMerged($orders, true);
+            foreach ($orders as $order) {
+                app(OrderOperationOutcome::class)->record($request, $order,
+                    'order.dispatch_export_result', 'generated');
+            }
+
         } catch (\DomainException $e) {
             abort(422, $e->getMessage());
         }
@@ -517,6 +534,22 @@ final class DomesticLogisticsController
         abort_unless(is_array($stored), 409, '没有可应用的国内物流回传预览。');
 
         $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
+        $auditOutcomes = app(OrderOperationOutcome::class);
+        foreach ($result['rows'] as $row) {
+            if (empty($row['order_id'])) {
+                continue;
+            }
+            $order = Order::query()->find((int) $row['order_id']);
+            if ($order) {
+                $auditOutcomes->record($request, $order, 'order.tracking_import_result', match ($row['status']) {
+                    'applied' => 'completed',
+                    'noop' => 'skipped',
+                    'blocked' => 'not_completed',
+                    default => 'unconfirmed',
+                });
+            }
+        }
+
         session()->forget([$key, 'domestic_tracking_preview_provider']);
 
         $message = sprintf(

@@ -5,12 +5,20 @@ namespace Tests\Feature\Orders;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditService;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\OrderAuditProjection;
+use App\Modules\Audit\Application\OrderOperationOutcome;
 use App\Modules\Audit\Infrastructure\Models\AuditRecord;
 use App\Modules\NotificationCenter\Application\BusinessNotification;
 use App\Modules\Orders\Infrastructure\Models\Order;
-use App\Modules\Orders\Infrastructure\Models\OrderNoteEntry;
+use App\Modules\Sync\Application\SyncRunService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use LogicException;
 use Tests\TestCase;
@@ -148,8 +156,8 @@ final class OrderNoteAppendOnlyTest extends TestCase
         $other = $this->order($viewer);
         $shipment = $order->shipment()->create(['shipment_status' => 'pending']);
         $otherShipment = $other->shipment()->create(['shipment_status' => 'pending']);
-        $audit = app(\App\Modules\Audit\Application\AuditService::class);
-        $actor = \App\Modules\Audit\Application\AuditActor::user($liang, \App\Modules\Audit\Application\AuditSource::InternalSystem);
+        $audit = app(AuditService::class);
+        $actor = AuditActor::user($liang, AuditSource::InternalSystem);
         $saved = $audit->record($actor, 'shipment.fulfillment_draft_saved', $shipment::class, $shipment->id);
         $unrelated = $audit->record($actor, 'shipment.marked_shipped', $otherShipment::class, $otherShipment->id);
         $unrelatedType = $audit->record($actor, 'test.unrelated', 'unrelated_entity', $order->id);
@@ -163,7 +171,7 @@ final class OrderNoteAppendOnlyTest extends TestCase
                 ->where('audit.32.actor_id', $liang->id)
                 ->where('audit.32.actor_name', $liang->name)
                 ->where('audit.32.order_number', $order->erp_order_id));
-        $records = app(\App\Modules\Audit\Application\OrderAuditProjection::class)->forOrder($order, $viewer);
+        $records = app(OrderAuditProjection::class)->forOrder($order, $viewer);
         $this->assertNotContains($unrelated->id, array_column($records, 'id'));
         $this->assertNotContains($unrelatedType->id, array_column($records, 'id'));
         $this->assertDatabaseHas('audit_records', ['id' => $saved->id, 'source' => 'system']);
@@ -175,21 +183,21 @@ final class OrderNoteAppendOnlyTest extends TestCase
         $operator = $this->userWith(['orders.view', 'logistics.view']);
         $order = $this->order($viewer);
         $other = $this->order($viewer);
-        $runs = app(\App\Modules\Sync\Application\SyncRunService::class);
+        $runs = app(SyncRunService::class);
         $run = $runs->start('tracking_selected', 2, $operator);
         $item = $runs->addItem($run, ['operation' => 'woocommerce.tracking_outbound', 'order_id' => $order->id]);
         $runs->finishFailed($item, 'provider_failed', 'TEST_FAILURE');
         $otherItem = $runs->addItem($run, ['operation' => 'woocommerce.tracking_outbound', 'order_id' => $other->id]);
         $runs->finishSucceeded($otherItem);
         $runs->complete($run, $operator);
-        $request = \Illuminate\Http\Request::create('/logistics/china/batch-review', 'POST');
+        $request = Request::create('/logistics/china/batch-review', 'POST');
         $request->setUserResolver(fn () => $operator);
-        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, [
+        app(OrderOperationOutcome::class)->recordBatch($request, [
             ['order_id' => $order->id, 'ok' => false],
             ['order_id' => $other->id, 'ok' => true],
         ], 'order.batch_domestic_review');
 
-        $records = collect(app(\App\Modules\Audit\Application\OrderAuditProjection::class)->forOrder($order, $viewer));
+        $records = collect(app(OrderAuditProjection::class)->forOrder($order, $viewer));
         $sync = $records->firstWhere('action', 'sync.order_result');
         $batch = $records->firstWhere('action', 'order.batch_domestic_review');
         $this->assertSame('failed', $sync['outcome']);
@@ -209,13 +217,38 @@ final class OrderNoteAppendOnlyTest extends TestCase
             'created_at' => '2026-12-01 23:07:01',
             'audit_epoch' => strtotime('2026-12-02T07:07:01Z'),
         ]);
-        $projection = \App\Modules\Audit\Application\OrderAuditProjection::class;
+        $projection = OrderAuditProjection::class;
         $this->assertSame('verified_utc_writer', $projection::timeBasis($record));
         $this->assertSame('2026-12-02T07:07:01+00:00', $projection::auditTime($record));
         $record->forceFill(['action' => 'shipment.other_writer']);
         $this->assertSame('legacy_unverified', $projection::timeBasis($record));
         $record->forceFill(['after' => ['occurred_at_utc' => '2026-12-02T07:07:01+00:00']]);
         $this->assertSame('explicit_utc', $projection::timeBasis($record));
+    }
+
+    public function test_provider_ledger_displays_actual_order_state_and_initiator_not_as_shipment_actor(): void
+    {
+        $viewer = $this->userWith(['orders.view', 'customers.view']);
+        $operator = $this->userWith(['logistics.view']);
+        $order = $this->order($viewer);
+        $other = $this->order($viewer);
+        foreach ([[$order, false], [$order, true], [$other, false]] as [$target, $dryRun]) {
+            $batch = (string) Str::uuid();
+            DB::table('shipout_production_batches')->insert([
+                'id' => $batch, 'operator_user_id' => $operator->id, 'status' => 'completed', 'dry_run' => $dryRun, 'total' => 1,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            DB::table('shipout_production_batch_items')->insert([
+                'batch_id' => $batch, 'order_id' => $target->id, 'order_no' => $target->erp_order_id,
+                'status' => 'oms_visible', 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        $records = app(OrderAuditProjection::class)->forOrder($order, $viewer);
+        $this->assertCount(1, $records);
+        $this->assertSame('logistics.provider_batch_state.moreplus', $records[0]['action']);
+        $this->assertSame('provider_oms_visible', $records[0]['outcome']);
+        $this->assertNull($records[0]['actor_id']);
+        $this->assertSame($operator->name, $records[0]['initiator_name']);
     }
 
     private function userWith(array $keys): User
@@ -226,6 +259,7 @@ final class OrderNoteAppendOnlyTest extends TestCase
             $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
         }
         $user->roles()->attach($role);
+
         return $user;
     }
 
