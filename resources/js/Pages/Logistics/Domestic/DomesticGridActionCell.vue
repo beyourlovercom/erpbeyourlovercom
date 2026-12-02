@@ -24,6 +24,7 @@ type Params = {
   confirmTakeoverShip?:(id:number)=>void
   canManualTakeover?:(id:number)=>boolean
   manualTakeover?:(id:number)=>void
+  canRiskTracking?:(id:number)=>boolean
   canTransferUnsubmitted?:(id:number)=>boolean
   transferUnsubmitted?:(id:number)=>void
   canTransferCancelledMorePlus?:(id:number)=>boolean
@@ -148,7 +149,9 @@ onBeforeUnmount(removeListeners)
       <template v-else-if="stockout">
         <button type="button" class="approve" :disabled="params.busy" @click.stop="params.restock(row)">已到货-可发货</button>
         <button type="button" :disabled="params.busy" @click.stop="params.returnAllocation(row)">进待分仓</button>
+        <button v-if="params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
       </template>
+      <button v-else-if="params.view==='stockout' && params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
       <button v-else-if="reopened" type="button" :disabled="params.busy" @click.stop="params.reopen(row)">重新审核</button>
       <template v-else-if="dailyProvider">
         <button v-if="todayReopen" type="button" :disabled="params.busy"

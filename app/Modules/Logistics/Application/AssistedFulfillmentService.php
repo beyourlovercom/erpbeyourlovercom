@@ -2,11 +2,11 @@
 
 namespace App\Modules\Logistics\Application;
 
-use App\Modules\Inventory\Application\InventoryReservationService;
-use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Inventory\Application\InventoryReservationService;
+use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -116,9 +116,9 @@ final class AssistedFulfillmentService
         });
     }
 
-    public function markShipped(Model $order, array $attributes, Authenticatable $actor): Model
+    public function markShipped(Model $order, array $attributes, Authenticatable $actor, ?array $manualRisk = null): Model
     {
-        return DB::transaction(function () use ($order, $attributes, $actor): Model {
+        return DB::transaction(function () use ($order, $attributes, $actor, $manualRisk): Model {
             $this->paymentGate->assertAllowed($order);
             $active = $this->reservations->activeForOrder((int) $order->getKey());
             if ($active && (int) ($attributes['warehouse_id'] ?? 0) !== (int) $active['warehouse_id']) {
@@ -129,7 +129,7 @@ final class AssistedFulfillmentService
                 unset($attributes['warehouse_id']);
             }
 
-            $updated = $this->shipments->markShipped($order, $attributes, $actor);
+            $updated = $this->shipments->markShipped($order, $attributes, $actor, null, $manualRisk);
             if ($active) {
                 $this->reservations->commit((int) $active['id'], $actor);
             }

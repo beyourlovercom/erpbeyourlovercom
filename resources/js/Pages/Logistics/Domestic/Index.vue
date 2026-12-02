@@ -4,6 +4,7 @@ import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
+import { withManualBusinessRisk } from '../../../lib/withManualBusinessRisk'
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
@@ -415,6 +416,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       view:props.view, canReview:props.canReview, canOperate:props.canOperate,
       get busy(){return reviewBusy.value},
       native:(row:GridListRow)=>openNativeOperation(Number(row.id)),
+      canRiskTracking:(id:number)=>{const row=props.rows.data.find(item=>item.order_id===id);return !!row&&canQuickShip(row)},
       approve:(row:GridListRow)=>sourceAction(row,source=>decide(source,'approve')),
       stockout:(row:GridListRow)=>sourceAction(row,source=>decide(source,'stockout')),
       restock:(row:GridListRow)=>sourceAction(row,source=>restock(source)),
@@ -482,7 +484,7 @@ const inlineBusy = ref<Record<number,boolean>>({})
 const inlineErrors = ref<Record<number,string>>({})
 const inlineSaved = ref<Record<number,string>>({})
 const trackingDraft = (row:Row):string => inlineTracking.value[row.order_id] ??= row.tracking_number ?? ''
-const canQuickShip = (row:Row):boolean => !isHeld(row) && props.canOperate && ['approved','pending'].includes(row.review_status)
+const canQuickShip = (row:Row):boolean => !isHeld(row) && props.canOperate && ['approved','pending','stockout'].includes(row.review_status)
   && row.shipment_status === 'pending'
 type CarrierDraft = {carrier:string;service:string}
 const carrierDrafts = ref<Record<number,CarrierDraft>>({})
@@ -536,30 +538,41 @@ const inlineTrackingInput = (row:Row, event:Event) => {
   inlineErrors.value[row.order_id] = ''
   inlineSaved.value[row.order_id] = ''
 }
-const saveInlineTracking = (row:Row) => {
+const saveInlineTracking = async (row:Row) => {
   if (!canQuickShip(row) || inlineBusy.value[row.order_id] || !trackingTextChanged(row)) return
   inlineBusy.value[row.order_id] = true
   inlineErrors.value[row.order_id] = ''
   const tracking = trackingDraft(row).trim()
-  router.post('/logistics/china/orders/' + row.order_id + '/tracking-draft', {tracking_number:tracking || null}, {
-    preserveScroll:true, preserveState:true,
-    onSuccess:()=>{ inlineSaved.value[row.order_id] = tracking ? '已暂存' : '已清空' },
-    onError:(errors)=>{ inlineErrors.value[row.order_id] = errors.tracking_number ?? '保存失败，请核对单号和审核状态。' },
-    onFinish:()=>{ inlineBusy.value[row.order_id] = false },
-  })
+  try {
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{tracking_number:tracking||null},
+      payload=>axios.post('/logistics/china/orders/'+row.order_id+'/tracking-draft',payload,{headers:{Accept:'application/json'}}))
+    if(!result)return
+    if(result.data?.status!=='saved')throw Error('未确认保存结果，请核对订单。')
+    row.tracking_number=result.data.tracking_number??null
+    inlineSaved.value[row.order_id]=tracking?'已暂存':'已清空'
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    inlineErrors.value[row.order_id]=axios.isAxiosError(error)?String(error.response?.data?.errors?.tracking_number?.[0]??error.response?.data?.message??'保存失败，请核对订单。'):'保存结果未确认，请核对订单。'
+  }finally{inlineBusy.value[row.order_id]=false}
 }
-const confirmInlineShip = (row:Row) => {
+const confirmInlineShip = async (row:Row) => {
   if (!canQuickShip(row) || inlineBusy.value[row.order_id]) return
   const tracking = trackingDraft(row).trim()
   if (!carrierReady(row)) { inlineErrors.value[row.order_id] = '请先人工确认物流商及服务类型。'; return }
   if (!tracking) { inlineErrors.value[row.order_id] = '请先填写真实发货单号。'; return }
   inlineBusy.value[row.order_id] = true
   inlineErrors.value[row.order_id] = ''
-  router.post('/logistics/china/orders/' + row.order_id + '/quick-ship', {tracking_number:tracking}, {
-    preserveScroll:true, preserveState:true,
-    onError:(errors)=>{ inlineErrors.value[row.order_id] = errors.tracking_number ?? '确认发货失败，请核对审核状态。' },
-    onFinish:()=>{ inlineBusy.value[row.order_id] = false },
-  })
+  try {
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{tracking_number:tracking},
+      payload=>axios.post('/logistics/china/orders/'+row.order_id+'/quick-ship',payload,{headers:{Accept:'application/json'}}))
+    if(!result)return
+    if(result.data?.status!=='shipped')throw Error('未确认发货结果，请核对订单。')
+    publishGlobalFeedback({state:result.data.sync_status==='handoff_failed'?'ERROR':'SUCCESS',title:'ERP 已确认真实发货',
+      message:result.data.sync_status==='handoff_failed'?'发货已保存，官网同步任务登记失败，请核对。':'发货已保存，请查看实际官网同步状态。'})
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    inlineErrors.value[row.order_id]=axios.isAxiosError(error)?String(error.response?.data?.errors?.tracking_number?.[0]??error.response?.data?.message??'确认发货失败，请核对订单。'):'发货结果未确认，请核对订单。'
+  }finally{inlineBusy.value[row.order_id]=false}
 }
 const uploadInput = ref<HTMLInputElement|null>(null)
 const uploadBusy = ref(false)
@@ -1074,7 +1087,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
             @click="activeOperationId=null">收起单笔操作</button>
         </div>
       </div>
-      <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
+      <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view==='stockout' && activeOperationId!==null) || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
         <table>
           <thead><tr><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th>Tracking</th><th>收件人</th><th>电话</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
           <tbody>
@@ -1107,7 +1120,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
               <td v-if="view==='review'" :title="row.paid_date_source ?? ''">{{ row.paid_date ?? '—' }}</td><td v-if="view==='review'"><div v-for="(item,index) in row.items" :key="item.sku+'-'+index">{{ orderSkuLabel(item) }}</div><button v-if="europeanCountries.has((row.country ?? '').toUpperCase())" type="button" class="secondary" :disabled="barcodeLoading" @click="showBarcode(row)">69条码</button><div v-if="barcodePreview?.orderId===row.order_id" class="barcode-preview"><div v-for="item in barcodePreview.items" :key="item.sku">{{ item.sku }} × {{ item.quantity }}：{{ item.barcode_69 }}</div></div><small v-if="barcodeError && barcodeErrorOrderId===row.order_id && !barcodeLoading" class="danger">{{ barcodeError }}</small></td><td v-if="view==='review'"><div v-for="(item,index) in row.items" :key="item.sku+'-'+index">{{ item.quantity }}</div></td><td v-if="view==='review'" :title="row.amount_source ?? ''">{{ row.amount !== null && row.amount !== undefined ? `${row.amount} ${row.amount_currency ?? 'USD'}` : '—' }}</td>
               <td><span v-if="row.export_blockers.length" class="danger">{{ row.export_blockers.join(' / ') }}</span><span v-else class="ready">可导出</span></td>
               <td class="domestic-carrier-cell">
-                <select v-if="view==='pending' && canQuickShip(row)" :value="carrierDraft(row).carrier"
+                <select v-if="['pending','stockout'].includes(view) && canQuickShip(row)" :value="carrierDraft(row).carrier"
                   :aria-label="'选择物流商 '+(row.erp_order_id??row.order_id)" :disabled="!!carrierBusy[row.order_id]"
                   @change="chooseCarrier(row,$event)">
                   <option value="">请选择物流商</option>
@@ -1117,7 +1130,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 <span v-else>{{ row.shipment_status==='pending' && row.carrier_selection_source!=='manual' ? '—' : displayCarrier(row.carrier) }}</span>
               </td>
               <td class="domestic-service-cell">
-                <template v-if="view==='pending' && canQuickShip(row)">
+                <template v-if="['pending','stockout'].includes(view) && canQuickShip(row)">
                   <div class="domestic-service-entry">
                     <select :value="carrierDraft(row).service" :aria-label="'选择服务类型 '+(row.erp_order_id??row.order_id)"
                       :disabled="!!carrierBusy[row.order_id] || !carrierDraft(row).carrier" @change="chooseService(row,$event)">

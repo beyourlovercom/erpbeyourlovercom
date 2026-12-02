@@ -1,0 +1,112 @@
+# ERP1 Manual First — M1 后端拦截候选登记
+
+扫描范围：Orders、Logistics、Inventory、Sync；开发分支 b76b7599 加本轮工作树。匹配 abort_if、abort_unless、HttpException(409)。这是候选文件级清单，不是已分类的不合理拦截数量。尚需逐条审计其他 throw、validation、队列过滤和前端禁用；禁止批量移除独立门禁。
+
+本次匹配 695 行，99 个文件。
+
+| 候选文件 | 匹配行 |
+|---|---:|
+| `app/Modules/Inventory/Application/FactoryNativeImportService.php` | 10 |
+| `app/Modules/Inventory/Application/InventoryBatchSyncService.php` | 2 |
+| `app/Modules/Inventory/Application/InventoryService.php` | 5 |
+| `app/Modules/Inventory/Application/PackagingOptimizationWorkspace.php` | 1 |
+| `app/Modules/Inventory/Application/Sync/XlsxAdapter.php` | 6 |
+| `app/Modules/Inventory/Application/WarehouseClearanceService.php` | 1 |
+| `app/Modules/Inventory/Experience/Controllers/InventoryController.php` | 6 |
+| `app/Modules/Inventory/Experience/Controllers/MorePlusInventorySyncController.php` | 4 |
+| `app/Modules/Inventory/Experience/Controllers/PackagingMeasurementController.php` | 24 |
+| `app/Modules/Inventory/Experience/Controllers/WarehouseController.php` | 12 |
+| `app/Modules/Logistics/Application/AllocationCostReviewHold.php` | 1 |
+| `app/Modules/Logistics/Application/AllocationCostReviewSettings.php` | 6 |
+| `app/Modules/Logistics/Application/AllocationDispatchFence.php` | 4 |
+| `app/Modules/Logistics/Application/AllocationFreezeLifecycle.php` | 2 |
+| `app/Modules/Logistics/Application/AssistedFulfillmentService.php` | 2 |
+| `app/Modules/Logistics/Application/AutomaticAllocationService.php` | 2 |
+| `app/Modules/Logistics/Application/Domestic/DomesticReviewDecisionService.php` | 14 |
+| `app/Modules/Logistics/Application/Domestic/DomesticTrackingReturnService.php` | 3 |
+| `app/Modules/Logistics/Application/FulfillmentAllocationSubmissionService.php` | 47 |
+| `app/Modules/Logistics/Application/FulfillmentDerivedOrderService.php` | 17 |
+| `app/Modules/Logistics/Application/FulfillmentPaymentGate.php` | 1 |
+| `app/Modules/Logistics/Application/GiftSkuResolutionService.php` | 6 |
+| `app/Modules/Logistics/Application/ManualBusinessRisk.php` | 2 |
+| `app/Modules/Logistics/Application/OverseaFiles/CanadaOutboundExporter.php` | 5 |
+| `app/Modules/Logistics/Application/OverseaFiles/MorePlusOutboundExporter.php` | 5 |
+| `app/Modules/Logistics/Application/OverseaFiles/OverseaOutboundFileService.php` | 7 |
+| `app/Modules/Logistics/Application/OverseaFiles/Wms64OutboundExporter.php` | 10 |
+| `app/Modules/Logistics/Application/OverseaManualShipmentService.php` | 17 |
+| `app/Modules/Logistics/Application/OverseaTrackingReturnService.php` | 5 |
+| `app/Modules/Logistics/Application/OverseaWarehouseReviewService.php` | 33 |
+| `app/Modules/Logistics/Application/ParentFulfillmentReallocationService.php` | 5 |
+| `app/Modules/Logistics/Application/PendingAllocationEntryPolicy.php` | 1 |
+| `app/Modules/Logistics/Application/PendingFulfillmentReallocationService.php` | 48 |
+| `app/Modules/Logistics/Application/ReplacementFulfillmentService.php` | 11 |
+| `app/Modules/Logistics/Application/ShipOut/ShipOutProductionCanaryPreflight.php` | 1 |
+| `app/Modules/Logistics/Application/ShipOut/ShipOutRetryPreparation.php` | 9 |
+| `app/Modules/Logistics/Application/ShipOut/ShipOutSandboxDispatchService.php` | 1 |
+| `app/Modules/Logistics/Application/ShipOut/ShipOutTrackingApplyService.php` | 2 |
+| `app/Modules/Logistics/Application/ShipmentCompletionSemantics.php` | 1 |
+| `app/Modules/Logistics/Application/ShipmentService.php` | 42 |
+| `app/Modules/Logistics/Application/WarehouseBatchReturnAllocationService.php` | 7 |
+| `app/Modules/Logistics/Application/WarehouseExceptionResolution.php` | 20 |
+| `app/Modules/Logistics/Application/WarehouseFinalSkuResolver.php` | 4 |
+| `app/Modules/Logistics/Application/WarehousePhysicalSkuResolver.php` | 8 |
+| `app/Modules/Logistics/Application/WebsiteSyncException.php` | 3 |
+| `app/Modules/Logistics/Application/Xlwms/ReshipmentApprovalService.php` | 1 |
+| `app/Modules/Logistics/Application/Xlwms/ReshipmentDispatchService.php` | 2 |
+| `app/Modules/Logistics/Application/Xlwms/ReshipmentIntentService.php` | 1 |
+| `app/Modules/Logistics/Application/Xlwms/SingleOrderDispatch.php` | 4 |
+| `app/Modules/Logistics/Application/Xlwms/UsNyTrackingStage.php` | 1 |
+| `app/Modules/Logistics/Application/Xlwms/XlwmsWebDraftService.php` | 3 |
+| `app/Modules/Logistics/Experience/Controllers/AllocationCostReviewController.php` | 1 |
+| `app/Modules/Logistics/Experience/Controllers/CanadaOutboundBatchController.php` | 5 |
+| `app/Modules/Logistics/Experience/Controllers/CarrierController.php` | 4 |
+| `app/Modules/Logistics/Experience/Controllers/ChinaSmallPacketBarcode69Controller.php` | 2 |
+| `app/Modules/Logistics/Experience/Controllers/DeTianyunOutboundBatchController.php` | 4 |
+| `app/Modules/Logistics/Experience/Controllers/DomesticInlineTrackingController.php` | 6 |
+| `app/Modules/Logistics/Experience/Controllers/DomesticLogisticsController.php` | 17 |
+| `app/Modules/Logistics/Experience/Controllers/LogisticsController.php` | 8 |
+| `app/Modules/Logistics/Experience/Controllers/LogisticsRateCenterController.php` | 3 |
+| `app/Modules/Logistics/Experience/Controllers/LogisticsTrackingPushController.php` | 7 |
+| `app/Modules/Logistics/Experience/Controllers/OverseaBulkShipmentController.php` | 2 |
+| `app/Modules/Logistics/Experience/Controllers/OverseaWarehouseController.php` | 26 |
+| `app/Modules/Logistics/Experience/Controllers/ShipOutMorePlusController.php` | 6 |
+| `app/Modules/Logistics/Experience/Controllers/ShipOutMorePlusManualFulfillmentController.php` | 1 |
+| `app/Modules/Logistics/Experience/Controllers/ShipOutProductionBatchController.php` | 2 |
+| `app/Modules/Logistics/Experience/Controllers/ShipOutProductionV1Controller.php` | 11 |
+| `app/Modules/Logistics/Experience/Controllers/TingonFulfillmentController.php` | 4 |
+| `app/Modules/Logistics/Experience/Controllers/UsNyOutboundBatchController.php` | 4 |
+| `app/Modules/Logistics/Experience/Controllers/WarehouseBatchReturnAllocationController.php` | 2 |
+| `app/Modules/Logistics/Experience/Controllers/XlwmsReshipmentController.php` | 3 |
+| `app/Modules/Logistics/Experience/Controllers/XlwmsSingleOrderController.php` | 1 |
+| `app/Modules/Logistics/Experience/Middleware/RequireFulfillmentAllocation.php` | 1 |
+| `app/Modules/Logistics/Experience/Middleware/RequireLogisticsExecution.php` | 1 |
+| `app/Modules/Logistics/Experience/Middleware/RequireLogisticsReview.php` | 1 |
+| `app/Modules/Logistics/Experience/Middleware/RequireShipOutProductionV1Operator.php` | 1 |
+| `app/Modules/Orders/Application/KolOrderAccessScope.php` | 3 |
+| `app/Modules/Orders/Application/ManualOrderItemAmendment.php` | 1 |
+| `app/Modules/Orders/Application/OrderAuxiliaryStatusService.php` | 4 |
+| `app/Modules/Orders/Application/OrderCoreStatusTransitionService.php` | 21 |
+| `app/Modules/Orders/Application/OrderProgressTransitionService.php` | 9 |
+| `app/Modules/Orders/Application/OrderService.php` | 1 |
+| `app/Modules/Orders/Application/OrderWarehouseRouting.php` | 24 |
+| `app/Modules/Orders/Application/OrderWorkflowStatusService.php` | 3 |
+| `app/Modules/Orders/Experience/Controllers/KolLogisticsController.php` | 1 |
+| `app/Modules/Orders/Experience/Controllers/KolOrderLinkPreviewController.php` | 1 |
+| `app/Modules/Orders/Experience/Controllers/OrderAddressController.php` | 5 |
+| `app/Modules/Orders/Experience/Controllers/OrderCollaborationPartnerController.php` | 3 |
+| `app/Modules/Orders/Experience/Controllers/OrderContactController.php` | 3 |
+| `app/Modules/Orders/Experience/Controllers/OrderController.php` | 31 |
+| `app/Modules/Orders/Experience/Controllers/OrderMasterController.php` | 1 |
+| `app/Modules/Orders/Experience/Controllers/OrderNoteController.php` | 2 |
+| `app/Modules/Orders/Experience/Controllers/OrderOmsTransferController.php` | 1 |
+| `app/Modules/Orders/Experience/Controllers/OrderOperationalArchiveController.php` | 9 |
+| `app/Modules/Orders/Experience/Controllers/OrderSavedViewController.php` | 2 |
+| `app/Modules/Orders/Experience/Controllers/OrderTrashController.php` | 4 |
+| `app/Modules/Orders/Experience/Controllers/OrderWarehouseRouteController.php` | 1 |
+| `app/Modules/Orders/Experience/Controllers/WooCommerceInboundController.php` | 2 |
+| `app/Modules/Sync/Experience/Controllers/DeTianyunWarehouseSyncController.php` | 5 |
+
+## 已完成分类与改造
+- ShipmentService / DomesticInlineTrackingController：缺货标记对暂存及确认真实出库属于普通业务风险；同一风险通过 ManualBusinessRisk 显式确认；本地登记与外部推单分开。
+- Domestic Index / Grid：允许缺货队列员工打开真实物流登记；不移除审核、真实单号、渠道与权限校验。
+- 待分类：官网同步 remote conflict/恢复权限、各仓重推接口契约、国内批量导出/回传、海外确认发货的其他历史状态、根单改仓等。

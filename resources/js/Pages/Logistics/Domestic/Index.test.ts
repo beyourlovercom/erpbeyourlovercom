@@ -360,7 +360,7 @@ describe('Domestic logistics production workbench', () => {
     expect(headers).toContain('操作')
     expect(headers).not.toContain('选择')
     expect(headers.filter(th=>th==='操作')).toHaveLength(1)
-    expect(wrapper.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓'])
+    expect(wrapper.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓','确认','暂存','确认发货'])
     expect(wrapper.find('.tracking-selection-bar').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('重新审核')
     expect(wrapper.find('.review-reject-backdrop').exists()).toBe(false)
@@ -368,7 +368,7 @@ describe('Domestic logistics production workbench', () => {
     expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/restock',{},
       expect.objectContaining({preserveScroll:false,onFinish:expect.any(Function)}))
 
-    const readOnly=mount(Index,{props:{...baseProps,view:'stockout',canReview:false,canTrackingSync:true,
+    const readOnly=mount(Index,{props:{...baseProps,view:'stockout',canReview:false,canOperate:false,canTrackingSync:true,
       rows:{...baseProps.rows,data:[stockoutRow]}}})
     expect(readOnly.findAll('.orders tbody tr:first-child button')).toHaveLength(0)
   })
@@ -447,31 +447,34 @@ describe('Domestic logistics production workbench', () => {
   })
 
   it('saves a reviewed domestic Tracking inline without accidentally confirming shipment', async () => {
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{status:'saved',tracking_number:'4PX20261103'}})
     const wrapper=mount(Index,{props:{...baseProps,view:'pending'}})
-    const input=wrapper.find('input[aria-label^="填写发货单号"]')
-    expect(input.exists()).toBe(true)
-    await input.setValue('4PX20261103')
-    await input.trigger('blur')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/tracking-draft',
-      {tracking_number:'4PX20261103'},expect.objectContaining({preserveScroll:true}))
-    expect(routerPost).not.toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',expect.anything(),expect.anything())
+    try {
+      const input=wrapper.find('input[aria-label^="填写发货单号"]')
+      expect(input.exists()).toBe(true)
+      await input.setValue('4PX20261103')
+      await input.trigger('blur')
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/logistics/china/orders/1/tracking-draft',{tracking_number:'4PX20261103'},expect.any(Object))
+      expect(post).not.toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',expect.anything(),expect.anything())
+    }finally{wrapper.unmount();post.mockRestore()}
   })
 
-  it('confirms only on click; unreviewed pending stays editable, stockout and shipped do not', async () => {
+  it('confirms only on click; pending and stockout stay editable, shipped does not', async () => {
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{status:'shipped',sync_status:'not_required'}})
     const ready=mount(Index,{props:{...baseProps,view:'pending'}})
     await ready.find('input[aria-label^="填写发货单号"]').setValue('4PX20261103')
-    const confirm=ready.findAll('button').find(b=>b.text()==='确认发货')
-    expect(confirm).toBeTruthy()
-    await confirm!.trigger('click')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',
-      {tracking_number:'4PX20261103'},expect.objectContaining({preserveScroll:true}))
-
+    await ready.findAll('button').find(b=>b.text()==='确认发货')!.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',{tracking_number:'4PX20261103'},expect.any(Object))
+    ready.unmount();post.mockRestore()
     for(const review of ['pending','stockout'] as const) {
-      const blocked=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
+      const editable=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
         ...baseProps.rows.data[0],review_status:review,
       }]}}})
-      expect(blocked.find('input[aria-label^="填写发货单号"]').exists()).toBe(review==='pending')
-      expect(blocked.findAll('button').filter(b => b.text() === '确认发货')).toHaveLength(review==='pending'?1:0)
+      expect(editable.find('input[aria-label^="填写发货单号"]').exists()).toBe(true)
+      expect(editable.findAll('button').filter(b => b.text() === '确认发货')).toHaveLength(1)
+      editable.unmount()
     }
     const shipped=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
       ...baseProps.rows.data[0],shipment_status:'shipped',tracking_number:'TRACKED',
@@ -675,7 +678,7 @@ describe('Domestic logistics production workbench', () => {
       rows:{...baseProps.rows,data:[{...unreviewed,review_status:'stockout' as const}]}}})
     expect(stockout.find('button.stockout-btn').exists()).toBe(false)
     await stockout.find('button.approve').trigger('click')
-    expect(stockout.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓'])
+    expect(stockout.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓','确认','暂存','确认发货'])
     expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/restock', {},
       expect.objectContaining({preserveScroll:false,onFinish:expect.any(Function)}))
   })
@@ -815,4 +818,18 @@ it('keeps the status dropdown editable across domestic review, pending, stockout
   }})
   expect(readonly.find('select[aria-label^="订单工作状态"]').exists()).toBe(false)
   expect(readonly.find('.order-workflow-status').text()).toContain('待发')
+})
+
+
+it('domestic stockout submits the same explicit action once after confirming the risk',async()=>{
+  const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'domestic-scope',warnings:['ERP 缺货记录']}}})
+    .mockResolvedValueOnce({data:{status:'shipped',sync_status:'not_required'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const wrapper=mount(Index,{props:{...baseProps,view:'stockout',rows:{...baseProps.rows,data:[{...baseProps.rows.data[0],review_status:'stockout',tracking_number:'ACTUAL-TRACK'}]}}})
+  try{
+    await wrapper.findAll('button').find(b=>b.text()==='确认发货')!.trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls.map(call=>call[1])).toEqual([{tracking_number:'ACTUAL-TRACK'},{tracking_number:'ACTUAL-TRACK',risk_confirmation:'domestic-scope'}])
+  }finally{wrapper.unmount();confirm.mockRestore();post.mockRestore()}
 })
