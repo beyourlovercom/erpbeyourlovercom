@@ -12,7 +12,7 @@ vi.mock('@inertiajs/vue3', () => ({
 vi.mock('../../Layouts/AuthenticatedLayout.vue', () => ({ default: { props: ['title', 'breadcrumbs'], template: '<div><slot /></div>' } }))
 
 vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule: true, default: {
-  name: 'MockGlobalGrid', props: ['enableSelection', 'selectedOrderIds'],
+  name: 'MockGlobalGrid', props: ['enableSelection', 'selectedOrderIds', 'rows'],
   emits: ['selection-change'],
   template: '<div data-testid="mock-grid"><slot name="footer-left" /></div>',
 } }))
@@ -46,6 +46,20 @@ describe('Orders Saved Views', () => {
     expect(reload).toHaveBeenCalledWith(expect.objectContaining({only:['orders','collaborationUnnotifiedCount','orderFields']}))
     wrapper.unmount()
     request.mockRestore()
+  })
+
+  it('renders projected package tracking without changing the root shipment', async () => {
+    const row={id:77,erp_order_id:'CY00077-007',shipment:{tracking_number:null,carrier:null},
+      collaboration_tracking:{tracking_number:'00123 / 00456',carrier:'USPS / DHL',carriers:['USPS','DHL']},
+      shipment_notification_status:'未通知'}
+    const wrapper=mount(Index,{props:{...props,orderScope:'collaboration',customerGlobalGridEnabled:true,
+      orders:{...props.orders,data:[row],total:1} as any}})
+    await flushPromises()
+    const grid=wrapper.getComponent({name:'MockGlobalGrid'})
+    expect(grid.props('rows')[0]).toEqual(expect.objectContaining({
+      tracking:'00123 / 00456',carrier:'USPS / DHL',shipment_notification:'未通知'}))
+    expect(row.shipment.tracking_number).toBeNull()
+    wrapper.unmount()
   })
 
   it('uses the unified recovery endpoint from the global exception list', async () => {

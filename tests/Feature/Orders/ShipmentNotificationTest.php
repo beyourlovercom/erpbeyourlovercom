@@ -104,6 +104,71 @@ final class ShipmentNotificationTest extends TestCase
             ->assertOk()->assertInertia(fn (Assert $p) => $p->where('orders.total', 1)->where('collaborationUnnotifiedCount', 1));
     }
 
+    public function test_collaboration_root_uses_active_child_tracking_everywhere(): void
+    {
+        $actor = $this->actor(['orders.view', 'orders.edit', 'customers.view']);
+        $root = $this->order('CY30001-007', null);
+        $child = function (Order $parent, string $suffix, string $tracking, string $role = 'original', string $status = 'pending_shipment'): Order {
+            $order = $this->order($parent->erp_order_id.$suffix, $tracking, null, $status);
+            $order->forceFill(['order_kind' => 'fulfillment_derived', 'fulfillment_parent_id' => $parent->id,
+                'fulfillment_role' => $role, 'fulfillment_suffix' => $suffix])->save();
+            return $order;
+        };
+        $a = $child($root, 'A', '00123456');
+        $b = $child($root, 'B', '00987654');
+        $b->shipment()->update(['carrier' => 'DHL']);
+        $child($root, 'C', '00123456', 'replacement');
+        $child($root, 'D', 'SUPERSEDED', 'superseded_original');
+        $child($root, 'E', 'CANCELLED', 'original', 'cancelled');
+        $archived = $child($root, 'F', 'ARCHIVED');
+        $archived->forceFill(['operational_archived_at' => now()])->save();
+        $child($root, 'G', 'TRASHED')->delete();
+        $empty = $this->order('CY30002-007', null);
+        $child($empty, 'A', '   ');
+        $child($empty, 'B', 'OLD', 'superseded_original');
+
+        $this->actingAs($actor)->get('/orders/collaboration?view=unnotified&partner_id=1')
+            ->assertOk()->assertInertia(fn (Assert $p) => $p->where('orders.total', 1)
+                ->where('collaborationUnnotifiedCount', 1)
+                ->where('orders.data.0.erp_order_id', $root->erp_order_id)
+                ->where('orders.data.0.collaboration_tracking.tracking_number', '00123456 / 00987654')
+                ->where('orders.data.0.collaboration_tracking.carrier', 'USPS / DHL')
+                ->where('orders.data.0.shipment_notification_status', '未通知')
+                ->where('orders.data.0.shipment.tracking_number', null));
+        config(['order_field_registry.pilot' => true]);
+        $this->get('/orders/collaboration?view=unnotified&order_fields=of__shipments__tracking_number,of__shipments__carrier')
+            ->assertOk()->assertInertia(fn (Assert $p) => $p
+                ->where('orderFields.values.'.$root->id.'.of__shipments__tracking_number', '00123456 / 00987654')
+                ->where('orderFields.values.'.$root->id.'.of__shipments__carrier', 'USPS / DHL'));
+        foreach (['search=00987654', 'grid_tracking=00987654', 'grid_carrier=DHL'] as $filter) {
+            $this->get('/orders/collaboration?'.$filter)->assertOk()
+                ->assertInertia(fn (Assert $p) => $p->where('orders.total', 1)->where('orders.data.0.id', $root->id));
+        }
+        $this->get('/orders/collaboration?grid_carrier=USPS')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('orders.total', 2));
+        $this->get('/customers/orders/'.$root->id)->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('order.shipment_notification_status', '未通知'));
+        $csv = $this->get('/orders/collaboration/export?'.http_build_query(['order_ids' => [$root->id]]))->assertOk()->streamedContent();
+        $this->assertStringContainsString('00123456 / 00987654', $csv);
+        $this->assertStringContainsString('USPS / DHL', $csv);
+        $filteredCsv = $this->get('/orders/collaboration/export?grid_tracking=00987654')->assertOk()->streamedContent();
+        $this->assertStringContainsString($root->erp_order_id, $filteredCsv);
+        $this->assertStringNotContainsString($empty->erp_order_id, $filteredCsv);
+        foreach (['SUPERSEDED', 'CANCELLED', 'ARCHIVED', 'TRASHED'] as $invalid) {
+            $this->assertStringNotContainsString($invalid, $csv);
+        }
+        $this->patchJson(self::URL, ['order_ids' => [$root->id, $empty->id], 'notified' => true])->assertUnprocessable();
+        $this->assertNull($root->fresh()->shipment_notified_at);
+        $this->patchJson(self::URL, ['order_ids' => [$root->id], 'notified' => true])->assertOk()->assertJsonPath('changed', 1);
+        $this->assertNotNull($root->fresh()->shipment_notified_at);
+        $this->assertNull($a->fresh()->shipment_notified_at);
+        $this->assertNull($root->fresh()->shipment->tracking_number);
+        $this->assertSame('00123456', $a->fresh()->shipment->tracking_number);
+        $this->get('/orders/collaboration?view=unnotified')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('orders.total', 0)->where('collaborationUnnotifiedCount', 0));
+        $this->patchJson(self::URL, ['order_ids' => [$root->id], 'notified' => false])->assertOk()->assertJsonPath('changed', 1);
+    }
+
     public function test_unauthorized_or_invalid_batches_do_not_partially_write(): void
     {
         $operator = $this->actor(['orders.view', 'orders.edit', 'customers.view']);

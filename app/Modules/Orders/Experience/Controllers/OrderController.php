@@ -26,6 +26,7 @@ use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\CollaborationShipmentTracking;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\ManualOrderItemAmendment;
@@ -153,7 +154,7 @@ final class OrderController
             'orderKind' => $kind?->value ?? 'all',
             'orderScope' => in_array($scope, ['external_warehouse', 'collaboration'], true) ? $scope : 'all',
             'carrierLabels' => collect($this->carrierServices->options())->mapWithKeys(fn (array $row): array => [$row['value'] => $row['label']])->all(),
-            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled && $kind !== OrderKind::KolFulfillment && $scope !== 'external_warehouse', $fallbackProducts))->toArray(),
+            'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled && $kind !== OrderKind::KolFulfillment && $scope !== 'external_warehouse', $fallbackProducts, $scope === 'collaboration'))->toArray(),
             'filters' => [
                 'grid_contact' => $filters['contact_filter'],
                 ...$request->only(['search', 'source_type', 'order_status', 'workflow_status', 'view', 'warehouse_route_code']),
@@ -455,7 +456,7 @@ final class OrderController
                 && $isVisibleCollaboration
                 && $order->order_status->value !== 'cancelled',
             'contactOptions' => $canEditContact ? OrderContactPolicy::manualOptions() : [],
-            'order' => $this->orderData($order),
+            'order' => $this->orderData($order, collaboration: $isVisibleCollaboration),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
             'canEditWarehouseRoute' => ! $order->isOperationallyArchived() && $order->archived_at === null
                 && OrderLogisticsAuthority::allows($request->user()),
@@ -930,6 +931,10 @@ final class OrderController
                 $filters['oms_direction'] = $request->query('direction') === 'asc' ? 'asc' : 'desc';
             }
         }
+        if ($scope === 'collaboration' && $request->query('legacy_grid') !== '1') {
+            $filters['oms_grid_columns'] = $this->gridColumnFilters($request);
+            $filters['oms_numeric_contains'] = true;
+        }
         $filters = KolOrderAccessScope::scopeFilters($request->user(), $filters);
         $includePartner = $scope === 'collaboration';
         if ($includePartner && $request->query->has('order_ids')) {
@@ -957,13 +962,14 @@ final class OrderController
                 ...($includePartner ? ['物流商', '发货单号'] : []),
             ]);
             foreach ($orders as $order) {
+                $tracking = $includePartner ? CollaborationShipmentTracking::forOrder($order) : [];
                 fputcsv($handle, [
                     $order->erp_order_id, $order->external_order_number, $this->sourceLabel($order->source_type),
                     ...($includePartner ? [$partnerNames[$order->collaboration_partner_id] ?? '待确认'] : []),
                     $order->order_date?->toDateString(), $order->address?->recipient_name,
                     ...($includeCustomerEmail ? [$order->address?->email ?: $order->customer?->email] : []),
                     $order->address?->country, $order->order_status->value, $order->owner?->name,
-                    ...($includePartner ? [$order->shipment?->carrier, $order->shipment?->tracking_number] : []),
+                    ...($includePartner ? [$tracking['carrier'], $tracking['tracking_number']] : []),
                 ]);
             }
             fclose($handle);
@@ -1035,8 +1041,9 @@ final class OrderController
         abort_if($order->archived_at !== null && ! $request->user()?->can('system.permissions.manage'), HttpResponse::HTTP_NOT_FOUND);
     }
 
-    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false, ?array $fallbackProducts = null): array
+    private function orderData(Order $order, ?array $trackingOutbox = null, bool $includeCustomerEmail = false, ?array $fallbackProducts = null, bool $collaboration = false): array
     {
+        $collaborationTracking = $collaboration ? CollaborationShipmentTracking::forOrder($order) : null;
         $workflowProjection = $this->workflowProjection($order);
         $workflowPolicy = app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user());
         $trackingSource = $order->fulfillment_parent_id ? $order->fulfillmentParent?->source_type : $order->source_type;
@@ -1056,7 +1063,8 @@ final class OrderController
             'source_label' => $this->sourceLabel($order->source_type),
             'collaboration_partner' => $order->collaborationPartner?->only(['id', 'code', 'name']),
             'shipment_notification_status' => $order->shipment_notified_at !== null ? '已通知'
-                : (filled($order->shipment?->tracking_number) ? '未通知' : '待发货通知'),
+                : (filled($collaboration ? $collaborationTracking['tracking_number'] : $order->shipment?->tracking_number) ? '未通知' : '待发货通知'),
+            'collaboration_tracking' => $collaborationTracking,
             'shipment_notified_at' => $order->shipment_notified_at?->toIso8601String(),
             'order_kind' => $order->order_kind?->value,
             'order_kind_label' => $order->order_kind ? $this->kindLabel($order->order_kind) : null,
