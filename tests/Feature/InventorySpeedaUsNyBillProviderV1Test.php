@@ -100,6 +100,45 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $this->assertSame('source_marked_kol', $kolPreview['groups']['shipping'][0]['reason_code']);
     }
 
+    public function test_order_only_actual_bill_posting_reuses_accounting_and_preserves_manual_fact(): void
+    {
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'HIST-BILL-1','erp_order_id'=>'007-0213-c33822','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-02-13','order_status'=>'pending_shipment','currency'=>'USD']);
+        $order->financials()->create(['currency'=>'USD']);
+        $order->costEntries()->create(['cost_type'=>'last_mile_cost','amount'=>'11.25','currency'=>'USD','provenance'=>'estimated_reference','status'=>'estimated','source_reference'=>'test-estimate']);
+        $order->costEntries()->create(['cost_type'=>'overseas_handling_cost','amount'=>'1.00','currency'=>'USD','provenance'=>'confirmed_manual','status'=>'confirmed','source_reference'=>'test-manual']);
+        $matcher=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class);
+        $finance=app(\App\Modules\Finance\Application\CostMaterializationService::class);
+        $import=app(WarehouseBillImportService::class);
+        $file=$this->xlsx();
+        $pre=$matcher->preview([$import->preview($file,$warehouse,'speeda-us-ny')]);
+        $key=$pre['groups'][0]['evidence_key'];
+        $this->assertSame('historical_order_evidence_unverified',$finance->previewHistoricalWarehouseBillGate($order,$key)['blocker']);
+        $import->apply($file,$warehouse,null,'speeda-us-ny');
+        $plan=$finance->previewHistoricalWarehouseBillGate($order,$key);
+        $this->assertSame('apply',$plan['candidates'][0]['materialization_status'],json_encode($plan['candidates'][0]));
+        $this->assertSame('blocked',$plan['candidates'][1]['materialization_status']);
+        $this->assertSame('10.00',$plan['candidates'][0]['amount']);
+        $this->assertTrue($plan['requires_complete_fee_scope_confirmation']);
+        try { $finance->applyHistoricalWarehouseBillGate($order,$key,$plan['plan_checksum'],false);$this->fail('Expected scope gate.'); }
+        catch (\RuntimeException $e) { $this->assertSame('historical_bill_exact_scope_confirmation_required',$e->getMessage()); }
+        try { $finance->applyHistoricalWarehouseBillGate($order,$key,str_repeat('b',64),true);$this->fail('Expected exact plan gate.'); }
+        catch (\RuntimeException $e) { $this->assertSame('historical_bill_preflight_mismatch',$e->getMessage()); }
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>'11.25','provenance'=>'estimated_reference']);
+        $result=$finance->applyHistoricalWarehouseBillGate($order,$key,$plan['plan_checksum'],true);
+        $this->assertCount(1,$result['applied']);
+        $this->assertCount(1,$result['blocked']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>'10.00','provenance'=>'provider_import']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'overseas_handling_cost','amount'=>'1.00','provenance'=>'confirmed_manual']);
+        $this->assertDatabaseHas('audit_records',['action'=>'finance.estimate_to_actual_restatement']);
+        $this->assertDatabaseHas('audit_records',['action'=>'finance.historical_warehouse_bill_materialization.applied']);
+        $again=$finance->previewHistoricalWarehouseBillGate($order->fresh(),$key);
+        $this->assertSame('noop',$again['candidates'][0]['materialization_status']);
+        $this->assertCount(0,$finance->applyHistoricalWarehouseBillGate($order->fresh(),$key,$again['plan_checksum'],true)['applied']);
+        $this->assertDatabaseCount('shipments',0);
+        $this->assertDatabaseHas('orders',['id'=>$order->id,'order_status'=>'pending_shipment']);
+    }
+
     public function test_speeda_provider_rejects_non_us_ny_warehouse(): void
     {
         $wrong = Warehouse::query()->where('slug', 'us-la')->firstOrFail();

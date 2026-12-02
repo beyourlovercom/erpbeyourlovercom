@@ -317,6 +317,81 @@ final class CostMaterializationService
     }
 
     /** @return array<string, mixed> */
+    /**
+     * Explicitly reviewed historical order-only supplier evidence. Never used
+     * by automatic materialization or route selection. The caller must accept
+     * the complete fee scope, not infer it from a single known supplier charge.
+     */
+    public function previewHistoricalWarehouseBillGate(Model $order, string $evidenceKey): array
+    {
+        $matcher=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class);
+        $groups=collect($matcher->applied()['groups']);
+        $group=$groups->firstWhere('evidence_key',$evidenceKey);
+        $base=['order_id'=>(int)$order->getKey(),'evidence_key'=>$evidenceKey,'mode'=>'dry_run','candidates'=>[]];
+        if (!$group || $group['order_id']!==(int)$order->getKey() || $group['match_status']!=='order_only'
+            || $group['accounting_scope']!=='customer_accounting' || $this->operationalBlocker($order)!==null) {
+            return $base+['blocker'=>'historical_order_evidence_unverified'];
+        }
+        // All applied canonical batches participate; never guess the total if
+        // there is more than one known bill group for this order.
+        if ($groups->where('order_id',(int)$order->getKey())->count()!==1) return $base+['blocker'=>'multiple_order_bill_groups_require_review'];
+        if (!$order->financials()->exists()) return $base+['blocker'=>'existing_order_financials_required'];
+        $currency=$this->orderCurrency($order);
+        // Limit first posting release to native transaction-currency matches;
+        // cross-currency cases retain their evidence and await FX acceptance.
+        if ($currency!==$group['currency']) return $base+['blocker'=>'historical_bill_fx_review_required'];
+        $candidates=[];
+        foreach (['shipping'=>['last_mile_cost','shipping'],'parcel_outbound'=>['overseas_handling_cost','handling']] as $category=>[$type,$amountKey]) {
+            if (!in_array($category,$group['fee_categories'],true)) continue;
+            $dates=collect($group['source_rows'])->where('category',$category)->pluck('charged_on');
+            $source='historical-warehouse-bill:v1:'.$evidenceKey.':'.$category;
+            $candidate=$this->candidate($type,DecimalMoney::round($group[$amountKey]),$currency,'provider_import','confirmed',$source,$dates->max(),
+                ['source_checksum'=>$group['source_checksum'],'invoice'=>$group['invoice'],'source_currency'=>$group['currency'],'source_amount'=>$group[$amountKey]]);
+            $existing=$order->costEntries()->where('cost_type',$type)->first();
+            if ($existing && (string)$existing->source_reference!==$source &&
+                ($existing->exchange_rate!==null || $existing->base_amount!==null || $existing->exchange_rate_date!==null || $existing->exchange_rate_source!==null)) {
+                $candidates[]=$this->annotateDisposition($order,$this->blocked($type,'historical_bill_existing_fx_snapshot_review_required'));
+            } else {
+                $candidates[]=$this->annotateDisposition($order,$candidate);
+            }
+        }
+        $base['candidates']=$candidates;
+        $base['group']=$group;
+        $base['requires_complete_fee_scope_confirmation']=true;
+        $base['plan_checksum']=hash('sha256',json_encode([$group,$candidates],JSON_THROW_ON_ERROR));
+        return $base;
+    }
+
+    public function applyHistoricalWarehouseBillGate(Model $order, string $evidenceKey, string $expectedPlan, bool $completeFeeScopeConfirmed): array
+    {
+        if (! $completeFeeScopeConfirmed || !preg_match('/^[a-f0-9]{64}$/D',$expectedPlan)) throw new \RuntimeException('historical_bill_exact_scope_confirmation_required');
+        if (!app()->environment(['local','testing']) && (!app()->environment('production')
+            || !filter_var(getenv('ERP_WAREHOUSE_BILL_ACCOUNTING_DELTA_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)
+            || !filter_var(getenv('ERP_ACCOUNTING_ACTUAL_LAST_MILE_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL))) {
+            throw new \RuntimeException('historical_bill_production_apply_disabled');
+        }
+        return DB::transaction(function () use ($order,$evidenceKey,$expectedPlan): array {
+            $locked=$order->newQuery()->lockForUpdate()->findOrFail($order->getKey());
+            $preview=$this->previewHistoricalWarehouseBillGate($locked,$evidenceKey);
+            if (!isset($preview['plan_checksum']) || !hash_equals($expectedPlan,$preview['plan_checksum'])) throw new \RuntimeException('historical_bill_preflight_mismatch');
+            $result=['applied'=>[],'noop'=>[],'blocked'=>[]];
+            foreach ($preview['candidates'] as $candidate) {
+                $status=$candidate['materialization_status'];
+                if ($status!=='apply') {$result[$status][]=$candidate;continue;}
+                $outcome=$this->writeCandidate($locked,$candidate);
+                if ($outcome['status']!=='applied') throw new \RuntimeException('historical_bill_concurrent_cost_change');
+                $result['applied'][]=$outcome['entry'];
+            }
+            if ($result['applied']!==[]) {
+                $this->analysis->refreshCompleteness($locked,preserveReconciled:false);
+                $this->audit->record(AuditActor::system(AuditSource::InternalSystem),'finance.historical_warehouse_bill_materialization.applied',$locked::class,$locked->getKey(),
+                    after:['evidence_key'=>$evidenceKey,'plan_checksum'=>$expectedPlan,'invoice'=>$preview['group']['invoice'],'source_checksum'=>$preview['group']['source_checksum'],'applied'=>$result['applied'],'blocked'=>$result['blocked']],reason:'explicit_complete_order_fee_scope_confirmation');
+            }
+            return $result;
+        });
+    }
+
+    /** @return array<string, mixed> */
     public function previewOverseasHandlingGate(Model $order): array
     {
         if (! $this->multiShipmentAggregationEnabled() && ! $this->overseasHandlingAvailable()) {
