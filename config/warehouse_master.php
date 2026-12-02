@@ -72,10 +72,13 @@ return [
             'legacy_slugs' => ['de', 'de-tianyun'],
             'role_label' => '海外履约仓',
             'bill_import' => [
-                'enabled' => false,
-                'status' => 'awaiting_sample',
-                'label' => '德国天运仓',
-                'format_label' => '待提供真实账单样本',
+                'enabled' => true,
+                'provider' => 'tianyun-de',
+                'extension' => 'xlsx',
+                'label' => '德国天运仓 B站007',
+                'format_label' => '原始月结 XLSX',
+                'accept' => '.xlsx',
+                'max_kb' => 16384,
             ],
         ],
         'CA' => [

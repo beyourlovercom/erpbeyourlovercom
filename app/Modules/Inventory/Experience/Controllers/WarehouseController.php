@@ -103,6 +103,7 @@ final class WarehouseController
             'canOperate'=>auth()->user()?->can(AuthorizationKeys::InventoryOperate->value) ?? false,
             'canEditProducts'=>auth()->user()?->can(AuthorizationKeys::ProductsOperate->value) ?? false,
             'canManage'=>auth()->user()?->can(AuthorizationKeys::InventoryWarehousesManage->value) ?? false,
+            'canReviewHistoricalBills'=>($request->user()?->can(AuthorizationKeys::InventoryWarehousesManage->value) && $request->user()?->can(AuthorizationKeys::AnalysisView->value)),
         ]);
     }
     public function downloadRestockDocument(

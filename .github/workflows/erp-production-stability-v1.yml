@@ -11,6 +11,7 @@ on:
       - 'tests/Feature/Finance/AccountingContinuousDeltaTest.php'
       - 'tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php'
       - 'tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php'
+      - 'tests/Feature/InventoryNewWarehouseBillProvidersTest.php'
       - 'tests/Feature/Logistics/ShipOut*Test.php'
       - '.github/workflows/erp-production-stability-v1.yml'
 
@@ -39,7 +40,7 @@ jobs:
           php -l app/Modules/Logistics/Application/ShipOut/ShipOutOutboundPayloadFactory.php
           vendor/bin/pint --test config/shipout.php app/Modules/Logistics/Infrastructure/ShipOut/ShipOutProductionInventoryAudit.php app/Modules/Logistics/Infrastructure/ShipOut/ShipOutProductionReadOnlyGateway.php tests/Feature/Logistics/ShipOutProductionReadOnlyGatewayTest.php tests/Feature/Logistics/ShipOutProductionInventoryAuditTest.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionCanaryGate.php tests/Feature/Logistics/ShipOutProductionCanaryGateTest.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionCanaryPreflight.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionCanaryDispatchService.php app/Modules/Logistics/Infrastructure/ShipOut/ShipOutProductionCanaryOutboundTransport.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionCanaryReconcileService.php tests/Feature/Logistics/ShipOutProductionCanaryDispatchServiceTest.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionBatchService.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionOutboundPacer.php app/Modules/Logistics/Experience/Controllers/ShipOutProductionBatchController.php app/Modules/Logistics/Experience/Jobs/ProcessShipOutProductionBatch.php tests/Feature/Logistics/ShipOutProductionBatchTest.php app/Modules/Logistics/Experience/Jobs/VerifyShipOutProductionBatchItem.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionDispatchState.php app/Modules/Logistics/Application/ShipOut/ShipOutProductionOmsReadbackService.php app/Modules/Logistics/Application/ShipOut/ShipOutMorePlusVerifiedTrackingCompletion.php app/Modules/Logistics/Application/WarehouseDispatchStatus.php app/Modules/Logistics/Experience/Controllers/OverseaWarehouseController.php app/Modules/Logistics/Experience/Controllers/ShipOutProductionV1Controller.php routes/console.php database/migrations/2026_11_10_200000_create_shipout_oms_readbacks.php tests/Feature/Logistics/ShipOutProductionOmsReadbackTest.php
       - name: Historical warehouse bill identity and exact accounting gate
-        run: php artisan test tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php
+        run: php artisan test tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php tests/Feature/InventoryNewWarehouseBillProvidersTest.php
       - name: Logistics HTTP query-budget regression gate
         run: php artisan test tests/Feature/ProductionStability/LogisticsWaitStockQueryBudgetTest.php
       - name: ERP1 R5.3 registry row authority and layout persistence (SQLite)
@@ -104,7 +105,7 @@ jobs:
           DB_USERNAME: root
           DB_PASSWORD: root
           ERP_LOCAL_ADMIN_BYPASS: 'false'
-        run: php artisan test tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php
+        run: php artisan test tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php tests/Feature/InventoryNewWarehouseBillProvidersTest.php
       - name: CA02 physical stock and MySQL timezone allocation gate
         env:
           DB_CONNECTION: mysql

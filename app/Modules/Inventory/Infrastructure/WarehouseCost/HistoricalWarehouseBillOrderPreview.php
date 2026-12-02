@@ -40,14 +40,14 @@ final class HistoricalWarehouseBillOrderPreview
         $trackIdentities = [];
         foreach ($bills as $bill) {
             $provider = $bill['provider'];
-            if (!in_array($provider,['moreplus','speeda-us-ny'],true)) throw new InvalidArgumentException('Unsupported historical bill preview provider.');
+            if (!in_array($provider,['moreplus','speeda-us-ny','tianyun-de','domestic-b007'],true)) throw new InvalidArgumentException('Unsupported historical bill preview provider.');
             $warehouseId = (int)$bill['warehouse_id'];
             $warehouseCode = strtoupper((string)($warehouseCodes[$warehouseId]??''));
-            if ($warehouseCode !== ($provider==='moreplus'?'US-LA':'US-NY')) throw new InvalidArgumentException('Historical bill provider warehouse mismatch.');
+            if ($warehouseCode !== (match($provider){'moreplus'=>'US-LA','speeda-us-ny'=>'US-NY','tianyun-de'=>'DE','domestic-b007'=>'FACTORY'})) throw new InvalidArgumentException('Historical bill provider warehouse mismatch.');
             $checksum = (string)$bill['source_checksum'];
             $invoice = trim((string)$bill['invoice_number']);
             $currency = strtoupper(trim((string)$bill['currency']));
-            if (!preg_match('/^[a-f0-9]{64}$/D',$checksum) || $invoice==='' || $currency!=='USD') throw new InvalidArgumentException('Historical bill identity invalid.');
+            if (!preg_match('/^[a-f0-9]{64}$/D',$checksum) || $invoice==='' || $currency!==(match($provider){'tianyun-de'=>'EUR','domestic-b007'=>'CNY',default=>'USD'})) throw new InvalidArgumentException('Historical bill identity invalid.');
             $invoiceKey=$provider.':'.$warehouseId.':'.$invoice;
             $invoiceIdentities[$invoiceKey][$checksum]=true;
             foreach ($knownBatches as $prior) {
@@ -55,9 +55,9 @@ final class HistoricalWarehouseBillOrderPreview
             }
             $groups=[];
             foreach ($bill['rows'] as $row) {
-                if (!in_array($row['category'],['shipping','parcel_outbound'],true)) continue;
+                if (!in_array($row['category'],['shipping','parcel_outbound','other'],true)) continue;
                 $tracking=$this->tracking($row['tracking_number']??null);
-                $key=$tracking!==''?$tracking:'missing:'.$row['row_hash'];
+                $key=$tracking!==''?$tracking:'missing:'.($provider==='domestic-b007'?$row['row_hash']:($row['transaction_number']??$row['row_hash']));
                 $groups[$key][]=$row;
             }
             foreach ($groups as $group) {
@@ -69,7 +69,7 @@ final class HistoricalWarehouseBillOrderPreview
                 foreach ($sourceRefs as $ref) foreach ($this->keys($ref) as $key) $ids+=$refs[$key]??[];
                 $orderIds=array_keys($ids);
                 $ts=$byTracking->get($tracking,collect());
-                $amounts=['shipping'=>'0.0000','parcel_outbound'=>'0.0000'];
+                $amounts=['shipping'=>'0.0000','parcel_outbound'=>'0.0000','other'=>'0.0000'];
                 $hashes=[];$evidence=[];$transactions=[];
                 foreach ($group as $line) {
                     $category=$line['category'];
@@ -82,7 +82,7 @@ final class HistoricalWarehouseBillOrderPreview
                 ksort($transactions,SORT_STRING);
                 usort($evidence,fn($a,$b)=>strcmp($a['row_hash'],$b['row_hash']));
                 $orderId=null;$shipmentId=null;$status='unmatched';$reason='order_reference_missing_or_unmatched';
-                if ($tracking==='') {$status='review';$reason='tracking_missing';}
+                if ($tracking==='') {$status='review';$reason='tracking_missing';if(count($orderIds)===1)$orderId=(int)$orderIds[0];}
                 elseif (count($sourceRefs)>1||count($orderIds)>1||$ts->count()>1) {$status='review';$reason='ambiguous_identity';}
                 elseif ($ts->count()===1) {
                     $shipment=$ts->first();$shipmentId=(int)$shipment->id;$orderId=(int)$shipment->order_id;
@@ -102,12 +102,12 @@ final class HistoricalWarehouseBillOrderPreview
                 }
                 $order=$orderId!==null?$orders->get($orderId):null;
                 if ($orderId!==null&&(!$order||$order->deleted_at!==null)) {$status='review';$reason='order_deleted_or_missing';}
-                if (!isset($transactions['shipping']) || count($hashes)!==count(array_unique($hashes))||collect($transactions)->contains(fn($tx)=>count($tx)!==1||$tx[0]==='')||bccomp($amounts['shipping'],'0',4)<0||bccomp($amounts['parcel_outbound'],'0',4)<0) {
+                if (!isset($transactions['shipping']) || bccomp($amounts['other'],'0',4)!==0 || count($hashes)!==count(array_unique($hashes))||collect($transactions)->contains(fn($tx)=>count($tx)!==1||$tx[0]==='')||bccomp($amounts['shipping'],'0',4)<0||bccomp($amounts['parcel_outbound'],'0',4)<0) {
                     $status='review';$reason='bill_charge_scope_unverified';
                 }
                 $scope=$order===null?'unresolved':($order->order_kind==='customer'&&!$historical->has($orderId)?'customer_accounting':'historical_or_collaboration');
                 $existingCosts=$orderId!==null?$costs->get($orderId,collect())->map(fn($c)=>(array)$c)->values()->all():[];
-                $record=['provider'=>$provider,'warehouse_code'=>$warehouseCode,'warehouse_id'=>$warehouseId,'invoice'=>$invoice,'source_checksum'=>$checksum,'currency'=>$currency,'tracking'=>$tracking,'order_references'=>$sourceRefs,'order_id'=>$orderId,'shipment_id'=>$shipmentId,'match_status'=>$status,'reason'=>$reason,'accounting_scope'=>$scope,'order_currency'=>$order->currency??null,'shipping'=>$amounts['shipping'],'handling'=>$amounts['parcel_outbound'],'fee_categories'=>array_keys($transactions),'known_charge_total'=>bcadd($amounts['shipping'],$amounts['parcel_outbound'],4),'existing_costs'=>$existingCosts,'source_rows'=>$evidence,'eligible_for_posting'=>false,'posting_blocker'=>'requires_complete_fee_scope_and_exact_approval','evidence_key'=>hash('sha256',json_encode([$provider,$warehouseId,$invoice,$checksum,$hashes],JSON_THROW_ON_ERROR))];
+                $record=['provider'=>$provider,'warehouse_code'=>$warehouseCode,'warehouse_id'=>$warehouseId,'invoice'=>$invoice,'source_checksum'=>$checksum,'currency'=>$currency,'tracking'=>$tracking,'order_references'=>$sourceRefs,'order_id'=>$orderId,'shipment_id'=>$shipmentId,'match_status'=>$status,'reason'=>$reason,'accounting_scope'=>$scope,'order_currency'=>$order->currency??null,'shipping'=>$amounts['shipping'],'handling'=>$amounts['parcel_outbound'],'other'=>$amounts['other'],'fee_categories'=>array_keys($transactions),'known_charge_total'=>bcadd(bcadd($amounts['shipping'],$amounts['parcel_outbound'],4),$amounts['other'],4),'existing_costs'=>$existingCosts,'source_rows'=>$evidence,'eligible_for_posting'=>false,'posting_blocker'=>'requires_complete_fee_scope_and_exact_approval','evidence_key'=>hash('sha256',json_encode([$provider,$warehouseId,$invoice,$checksum,$hashes],JSON_THROW_ON_ERROR))];
                 $index=count($results);$results[]=$record;
                 if($tracking!=='')$trackIdentities[$tracking][]=$index;
             }
@@ -129,11 +129,11 @@ final class HistoricalWarehouseBillOrderPreview
     {
         $bills=[];
         $batches=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch::query()
-            ->where('status','applied')->whereIn('provider',['moreplus','speeda-us-ny'])->with('rows')->orderBy('id')->get();
+            ->where('status','applied')->whereIn('provider',['moreplus','speeda-us-ny','tianyun-de','domestic-b007'])->with('rows')->orderBy('id')->get();
         foreach ($batches as $batch) {
             $rows=[];
             foreach ($batch->rows as $row) {
-                if (!in_array($row->category,['shipping','parcel_outbound'],true)) continue;
+                if (!in_array($row->category,['shipping','parcel_outbound','other'],true)) continue;
                 $raw=(array)$row->normalized_data;
                 $normalized=[];
                 foreach (['category','source_sheet','source_row_number','transaction_number','outbound_order_number','source_order_reference','tracking_number','charged_on','quantity','charge_item_name','charge_amount'] as $key) {
@@ -147,7 +147,7 @@ final class HistoricalWarehouseBillOrderPreview
                     || (string)$row->tracking_number!==(string)$normalized['tracking_number']) throw new InvalidArgumentException('Immutable bill row evidence mismatch.');
                 $rows[]=$normalized+['row_hash'=>$hash];
             }
-            if (count($rows)!==(int)$batch->shipping_rows+(int)$batch->parcel_outbound_rows) throw new InvalidArgumentException('Incomplete imported bill fee rows.');
+            if (count($rows)!==(int)$batch->total_rows-(int)$batch->storage_rows) throw new InvalidArgumentException('Incomplete imported bill fee rows.');
             foreach (['shipping'=>$batch->shipping_total,'parcel_outbound'=>$batch->parcel_outbound_total] as $category=>$total) {
                 $actual=collect($rows)->where('category',$category)->reduce(fn($sum,$r)=>bcadd($sum,(string)$r['charge_amount'],4),'0.0000');
                 if(bccomp($actual,(string)$total,4)!==0) throw new InvalidArgumentException('Imported bill fee total mismatch.');

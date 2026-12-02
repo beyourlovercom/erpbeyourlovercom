@@ -6,6 +6,8 @@ import { Head, Link, router, useForm } from '@inertiajs/vue3'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import InventorySkuCombobox from './components/InventorySkuCombobox.vue'
+import HistoricalBillReview from './components/HistoricalBillReview.vue'
+import WarehouseBillBatchImport from './components/WarehouseBillBatchImport.vue'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
 import type { ColDef } from 'ag-grid-community'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
@@ -41,7 +43,7 @@ type RestockProjection={rule:{history_days:number;formula:string;final_formula:s
 type RestockColumnKey='final'|'formula'|'manual'|'sku'|'label_sku'|'name'|'units_per_carton'|'shipped120'|'available'|'on_hand'|'reserved'|'weight'|'weight_source'
 type LatestRestockPlan={id:number;reference:string;status:string;snapshot_checksum:string;summary:{final_units:number;products_to_restock:number;snapshot_products:number;cartons_known:number;products_missing_units_per_carton:number;label_sku_overrides:number};confirmed_at:string|null}
 type RestockLabelJob={id:number;reference:string;document_kind:string;status:string;status_label:string;status_detail:string;progress_percent:number;received_artifact_files:number;expected_artifact_files:number;last_heartbeat_at:string|null;attempt_count:number;next_attempt_at:string|null;is_retry_scheduled:boolean;requested_at:string|null;started_at:string|null;completed_at:string|null;failed_at:string|null;last_error_message:string|null;is_terminal:boolean;artifact_count:number;has_pi:boolean;has_package:boolean}
-const props=withDefaults(defineProps<{orderFields?:OrderFieldRegistryProjection|null;orderRegistryPilotEnabled?:boolean;warehouse:W;clearanceProducts:ClearanceProduct[];clearanceCandidates:ClearanceCandidate[];costCenter?:WarehouseCostCenter;billImportPreview?:BillImportPreview|null;billReconciliationHistory?:BillHistory[];billReconciliationDashboard?:ReconciliationDashboard|null;billReconciliationPreview?:ReconciliationPreview|null;inboundProjection?:InboundProjection|null;restockProjection?:RestockProjection|null;latestRestockPlan?:LatestRestockPlan|null;latestRestockLabelJob?:RestockLabelJob|null;shipmentProjection?:ShipmentProjection|null;moreplusInventoryPreview?:MorePlusStockPreview|null;moreplusFifoPreview?:MorePlusFifoPreview|null;caApiStockEnabled?:boolean;canOperate:boolean;canManage:boolean;canEditProducts?:boolean}>(),{costCenter:()=>({months:[]}),billImportPreview:null,billReconciliationHistory:()=>[],billReconciliationDashboard:null,billReconciliationPreview:null,inboundProjection:null,restockProjection:null,latestRestockPlan:null,latestRestockLabelJob:null,shipmentProjection:null,moreplusInventoryPreview:null,moreplusFifoPreview:null,canEditProducts:false})
+const props=withDefaults(defineProps<{orderFields?:OrderFieldRegistryProjection|null;orderRegistryPilotEnabled?:boolean;warehouse:W;clearanceProducts:ClearanceProduct[];clearanceCandidates:ClearanceCandidate[];costCenter?:WarehouseCostCenter;billImportPreview?:BillImportPreview|null;billReconciliationHistory?:BillHistory[];billReconciliationDashboard?:ReconciliationDashboard|null;billReconciliationPreview?:ReconciliationPreview|null;inboundProjection?:InboundProjection|null;restockProjection?:RestockProjection|null;latestRestockPlan?:LatestRestockPlan|null;latestRestockLabelJob?:RestockLabelJob|null;shipmentProjection?:ShipmentProjection|null;moreplusInventoryPreview?:MorePlusStockPreview|null;moreplusFifoPreview?:MorePlusFifoPreview|null;caApiStockEnabled?:boolean;canOperate:boolean;canManage:boolean;canReviewHistoricalBills?:boolean;canEditProducts?:boolean}>(),{costCenter:()=>({months:[]}),billImportPreview:null,billReconciliationHistory:()=>[],billReconciliationDashboard:null,billReconciliationPreview:null,inboundProjection:null,restockProjection:null,latestRestockPlan:null,latestRestockLabelJob:null,shipmentProjection:null,moreplusInventoryPreview:null,moreplusFifoPreview:null,canEditProducts:false})
 const warehousePath=`/inventory/${props.warehouse.public_slug||props.warehouse.slug}`
 const isMorePlus=computed(()=>props.warehouse.code.toUpperCase()==='US-LA')
 const lastReadLabel=(status:string)=>({
@@ -631,6 +633,7 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
 <template #cell-actions="{row:record}"><template v-for="entry in [record as unknown as WarehouseCostEntry]" :key="0"><div><button v-if="entry.source_type==='manual'" type="button" class="text-button danger" @click="removeCost(entry)">删除</button><span v-else>—</span></div></template></template>
 </GlobalGridTemplates></div>
   </template>
+  <WarehouseBillBatchImport v-if="canManage && ['US-NY','US-LA','DE','FACTORY'].includes(warehouse.code)" :warehouse-path="warehousePath" :warehouse-code="warehouse.code" />
   <details v-if="canManage && warehouse.bill_import" class="cost-import-panel">
     <summary><div><strong>导入 {{warehouse.bill_import?.label}} 仓库账单</strong><small>一次性操作 · {{warehouse.bill_import?.format_label}} → 预览 → 确认导入</small></div><span>展开</span></summary>
     <div class="cost-import-body">
@@ -648,6 +651,7 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
     <div><span>Warehouse Bill Provider</span><strong>{{warehouse.bill_import_onboarding.status==='active'?'Active · 已接入':'Awaiting bill sample · 待接入'}}</strong><small>{{warehouse.bill_import_onboarding.label}} · {{warehouse.bill_import_onboarding.format_label}}</small></div>
     <div class="bill-onboarding-note"><b>{{warehouse.bill_import_onboarding.provider?`Provider: ${warehouse.bill_import_onboarding.provider}`:'Provider: 待真实样本确认'}}</b><p>{{warehouse.bill_import_onboarding.note}}</p></div>
   </div>
+  <HistoricalBillReview v-if="canReviewHistoricalBills && ['US-NY','US-LA','DE','FACTORY'].includes(warehouse.code)" :warehouse-path="warehousePath" :warehouse-code="warehouse.code" />
   <section v-if="billReconciliationHistory.length" class="reconciliation-panel">
     <div class="reconciliation-head"><div><strong>真实物流成本核销</strong><small>Warehouse Bill → Shipment → Order → Accounting；只接受确定匹配，Review / Excluded 不会被猜测写入。</small></div><span>{{billReconciliationHistory.length}} 个最近账单批次</span></div>
     <div v-if="billReconciliationDashboard" class="reconciliation-dashboard">

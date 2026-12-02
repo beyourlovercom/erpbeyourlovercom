@@ -20,7 +20,7 @@ final class PreviewHistoricalWarehouseBillOrdersCommand extends Command
         $bills=[];
         foreach ($files as $file) {
             [$provider,$path]=array_pad(explode(':',(string)$file,2),2,'');
-            $code=match($provider){'moreplus'=>'US-LA','speeda-us-ny'=>'US-NY',default=>throw new InvalidArgumentException('Unsupported provider.')};
+            $code=match($provider){'moreplus'=>'US-LA','speeda-us-ny'=>'US-NY','tianyun-de'=>'DE','domestic-b007'=>'FACTORY',default=>throw new InvalidArgumentException('Unsupported provider.')};
             $warehouse=Warehouse::query()->where('code',$code)->firstOrFail();
             $bills[]=$import->preview($path,$warehouse,$provider);
         }
