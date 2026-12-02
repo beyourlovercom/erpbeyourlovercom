@@ -423,9 +423,9 @@ final class OrderService
             }
             // Lock and validate every current shipment before changing any order.
             foreach ($orders as $order) {
-                $shipment = $order->shipment()->lockForUpdate()->first();
+                $tracking = CollaborationShipmentTracking::lockedForOrder($order);
                 if ($order->order_status === OrderStatus::Cancelled ||
-                    ($notified && blank($shipment?->tracking_number))) {
+                    ($notified && $tracking['tracking_numbers'] === [])) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'order_ids' => '订单 '.$order->erp_order_id.' 已取消或没有有效物流单号，未修改任何订单。'
                     ]);
@@ -475,6 +475,7 @@ final class OrderService
         $query = $orderClass::query()
             ->eligibleForOperations()
             ->with(['items', 'owner', 'address', 'shipment.warehouse', 'shipment.overseaReview', 'operationalMarkers', 'fulfillmentAllocation', 'originalFulfillmentChildren.shipment.warehouse', 'originalFulfillmentChildren.shipment.overseaReview', 'originalFulfillmentChildren.operationalMarkers'])
+            ->when($filters['collaboration_scope'] ?? false, fn ($query) => $query->with('collaborationTrackingChildren.shipment'))
             ->when($filters['customer_email_search'] ?? false, fn ($query) => $query->with('customer'))
             ->when($filters['oms_selected_ids'] ?? null, fn ($query, array $ids) => $query->whereKey($ids))
             ->when($filters['order_kind'] ?? null, fn ($query, string $kind) => $query->where('order_kind', $kind))
@@ -532,10 +533,14 @@ final class OrderService
                 // Preserve the legacy exact-numeric identity contract outside the opt-in OMS Grid.
                 // OMS mode explicitly opts into substring search, including ERP-facing numbers.
                 if (ctype_digit($search) && ! ($filters['oms_numeric_contains'] ?? false)) {
-                    $query->where(function ($nested) use ($search): void {
+                    $query->where(function ($nested) use ($search, $filters): void {
                         $nested->where('external_order_number', $search)
                             ->orWhereHas('externalReferences', fn ($references) => $references->where('reference', $search))
                             ->orWhereHas('shipment', fn ($shipment) => $shipment->where('tracking_number', $search));
+                        if ($filters['collaboration_scope'] ?? false) {
+                            $nested->orWhere(fn (Builder $family) => CollaborationShipmentTracking::whereMatching($family,
+                                fn (Builder $shipment) => $shipment->where('tracking_number', $search)));
+                        }
                     });
 
                     return;
@@ -548,6 +553,10 @@ final class OrderService
                         ->orWhere('erp_order_id', 'like', "%{$search}%")
                         ->orWhereHas('externalReferences', fn ($references) => $references->where('reference', 'like', "%{$search}%"))
                         ->orWhereHas('shipment', fn ($shipment) => $shipment->where('tracking_number', 'like', "%{$search}%"));
+                    if ($filters['collaboration_scope'] ?? false) {
+                        $nested->orWhere(fn (Builder $family) => CollaborationShipmentTracking::whereMatching($family,
+                            fn (Builder $shipment) => $shipment->where('tracking_number', 'like', "%{$search}%")));
+                    }
                     if ($filters['customer_email_search'] ?? false) {
                         $nested->orWhereHas('address', fn ($address) => $address->where('email', 'like', "%{$search}%"))
                             ->orWhereHas('customer', fn ($customer) => $customer->where('email', 'like', "%{$search}%"));
@@ -606,7 +615,16 @@ final class OrderService
             ] as $key => [$relation, $column]) {
                 if (! empty($grid[$key])) {
                     $value = $grid[$key];
-                    $query->whereHas($relation, fn ($related) => $related->where($column, 'like', "%{$value}%"));
+                    if (($filters['collaboration_scope'] ?? false) && $relation === 'shipment') {
+                        if ($column === 'carrier') {
+                            CollaborationShipmentTracking::whereCarrier($query, $value);
+                        } else {
+                            CollaborationShipmentTracking::whereMatching($query,
+                                fn (Builder $shipment) => $shipment->where($column, 'like', "%{$value}%"));
+                        }
+                    } else {
+                        $query->whereHas($relation, fn ($related) => $related->where($column, 'like', "%{$value}%"));
+                    }
                 }
             }
             if (! empty($grid['grid_warehouse'])) {
@@ -735,11 +753,8 @@ final class OrderService
 
         $view = (string) ($filters['view'] ?? 'all');
         if ($view === 'unnotified' && ($filters['collaboration_scope'] ?? false)) {
-            $query->whereNull('shipment_notified_at')
-                ->where('order_status', '!=', OrderStatus::Cancelled->value)
-                ->whereHas('shipment', fn (Builder $shipment) => $shipment
-                    ->whereNotNull('tracking_number')
-                    ->whereRaw("TRIM(REPLACE(REPLACE(REPLACE(tracking_number, CHAR(9), ''), CHAR(10), ''), CHAR(13), '')) <> ''"));
+            CollaborationShipmentTracking::whereMatching($query->whereNull('shipment_notified_at')
+                ->where('order_status', '!=', OrderStatus::Cancelled->value));
         } else {
             $this->applyBusinessView($query, $view);
         }

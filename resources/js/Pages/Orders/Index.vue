@@ -24,7 +24,7 @@ import OrderWarehouseRouteGridCell from '../../Components/Orders/OrderWarehouseR
 import OrderOmsTransfer from '../../Components/Orders/OrderOmsTransfer.vue'
 const OrderOmsGrid = defineAsyncComponent(() => import('../../Components/Orders/OrderOmsGrid.vue'))
 
-type Order = { id: number; shipment_notification_status?: string; tracking_sync_status?: string | null; tracking_sync_reason?: string | null; tracking_sync_label?: string | null; tracking_sync_verified_at?: string | null; erp_order_id: string | null; external_order_number: string; internal_order_number: string; source_label: string; collaboration_partner?: { id: number; code: string; name: string } | null; order_kind?: string; order_date: string; order_status_label: string; workflow_status_projection?: { code:string; en:string; zh:string; color:string; source:string; mutable?:boolean }; workflow_revision?: number; can_edit_workflow_status?: boolean; workflow_status_options?: { code:string; en:string; zh:string; color:string; mutable:boolean }[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; latest_order_note?: string | null; customer_email?: string | null; address?: { recipient_name: string; country: string; city?: string; postal_code?: string }; items?: { sku?: string | null; product_summary?: string | null; quantity?: number }[]; shipment?: { warehouse_name?: string | null; carrier?: string | null; tracking_number?: string | null } | null; owner?: { name: string }; owner_label?: string | null; contact_user_name?: string | null }
+type Order = { id: number; collaboration_tracking?: { tracking_number: string | null; carrier: string | null; carriers: string[] } | null; shipment_notification_status?: string; tracking_sync_status?: string | null; tracking_sync_reason?: string | null; tracking_sync_label?: string | null; tracking_sync_verified_at?: string | null; erp_order_id: string | null; external_order_number: string; internal_order_number: string; source_label: string; collaboration_partner?: { id: number; code: string; name: string } | null; order_kind?: string; order_date: string; order_status_label: string; workflow_status_projection?: { code:string; en:string; zh:string; color:string; source:string; mutable?:boolean }; workflow_revision?: number; can_edit_workflow_status?: boolean; workflow_status_options?: { code:string; en:string; zh:string; color:string; mutable:boolean }[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; latest_order_note?: string | null; customer_email?: string | null; address?: { recipient_name: string; country: string; city?: string; postal_code?: string }; items?: { sku?: string | null; product_summary?: string | null; quantity?: number }[]; shipment?: { warehouse_name?: string | null; carrier?: string | null; tracking_number?: string | null } | null; owner?: { name: string }; owner_label?: string | null; contact_user_name?: string | null }
 type Paginated<T> = { data: T[]; current_page: number; last_page: number; per_page: number; total: number }
 type SavedView = { id: number; name: string; filters_json: Record<string, string>; is_pinned: boolean; created_by: number }
 type ColumnKey = 'contact' | 'order_number' | 'warehouse_route' | 'note' | 'partner' | 'source' | 'date' | 'recipient' | 'country' | 'status' | 'owner' | 'shipment_notification'
@@ -258,8 +258,12 @@ const customerRows = computed<GridListRow[]>(() => props.orders.data.map(order =
   warehouse: order.routing_warehouse?.name ?? order.shipment?.warehouse_name ?? '未分仓',
   routing_warehouse:order.routing_warehouse,
   can_edit_warehouse_route:Boolean(props.canEditWarehouseRoute),
-  carrier: order.shipment?.carrier ? (props.carrierLabels?.[order.shipment.carrier] ?? order.shipment.carrier) : '—',
-  tracking: order.shipment?.tracking_number ?? '—',
+  carrier: order.collaboration_tracking
+    ? (order.collaboration_tracking.carriers.length
+      ? order.collaboration_tracking.carriers.map(carrier => props.carrierLabels?.[carrier] ?? carrier).join(' / ')
+      : (props.carrierLabels?.[order.collaboration_tracking.carrier ?? ''] ?? order.collaboration_tracking.carrier ?? '—'))
+    : (order.shipment?.carrier ? (props.carrierLabels?.[order.shipment.carrier] ?? order.shipment.carrier) : '—'),
+  tracking: order.collaboration_tracking ? (order.collaboration_tracking.tracking_number ?? '—') : (order.shipment?.tracking_number ?? '—'),
   shipment_notification: order.shipment_notification_status ?? '—',
   status: order.workflow_status_projection?.zh ?? order.order_status_label,
   workflow_status_projection: order.workflow_status_projection,
