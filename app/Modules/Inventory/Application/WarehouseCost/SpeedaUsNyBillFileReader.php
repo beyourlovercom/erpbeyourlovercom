@@ -10,7 +10,7 @@ use ZipArchive;
 
 final class SpeedaUsNyBillFileReader
 {
-    public const PARSER_VERSION = 'speeda-us-ny-bill-v1';
+    public const PARSER_VERSION = 'speeda-us-ny-bill-v2';
     private const MAX_FILE_BYTES = 16 * 1024 * 1024;
     private const MAX_ROWS = 50000;
     private const MAX_ZIP_ENTRIES = 240;
@@ -18,6 +18,7 @@ final class SpeedaUsNyBillFileReader
     private const SUMMARY = '账户汇总账单(Summary)';
     private const OUTBOUND = '出库费用明细(outbound fee)';
     private const STORAGE = '仓租费用(Bill Modify)';
+    private const STORAGE_CURRENT = '仓租费用(Storage Fee)';
 
     /** @return array<string,mixed> */
     public function read(string $path): array
@@ -39,11 +40,14 @@ final class SpeedaUsNyBillFileReader
             $shared = $this->sharedStrings($zip);
             $summaryRows = $this->sheetRows($zip, $paths[self::SUMMARY], $shared);
             $outboundRows = $this->sheetRows($zip, $paths[self::OUTBOUND], $shared);
-            $storageRows = isset($paths[self::STORAGE]) ? $this->sheetRows($zip, $paths[self::STORAGE], $shared) : [];
+            $storageSheets = array_values(array_intersect([self::STORAGE, self::STORAGE_CURRENT], array_keys($paths)));
+            if (count($storageSheets) > 1) throw new InvalidArgumentException('Speeda US-NY bill contains ambiguous storage worksheets.');
+            $storageSheet = $storageSheets[0] ?? null;
+            $storageRows = $storageSheet !== null ? $this->sheetRows($zip, $paths[$storageSheet], $shared) : [];
 
             $invoice = $this->invoice($summaryRows);
             [$shipping, $parcel] = $this->outbound($outboundRows);
-            $storage = $storageRows === [] ? [] : $this->storage($storageRows);
+            $storage = $storageRows === [] ? [] : $this->storage($storageRows, $storageSheet);
             $rows = [...$shipping, ...$parcel, ...$storage];
             $totals = [
                 'shipping' => $this->sum($shipping),
@@ -156,10 +160,10 @@ final class SpeedaUsNyBillFileReader
     }
 
     /** @param array<int,array<int,string>> $rows @return list<array<string,mixed>> */
-    private function storage(array $rows): array
+    private function storage(array $rows, string $sheet): array
     {
         [$headerRow,$h]=$this->header($rows,['费用单据号','计费时间','费用小计','币种']); $out=[];
-        foreach($rows as $rowNumber=>$row){if($rowNumber<=$headerRow)continue;$no=$this->cellBy($row,$h['费用单据号']);if(!str_starts_with($no,'TR#'))continue;$amount=$this->moneyNullable($this->cellBy($row,$h['费用小计']));if($amount===null)continue;$chargedOn=$this->transactionDate($no,'Storage transaction row '.$rowNumber);$out[]=['category'=>'storage','source_sheet'=>self::STORAGE,'source_row_number'=>$rowNumber,'transaction_number'=>$no,'outbound_order_number'=>null,'source_order_reference'=>null,'tracking_number'=>null,'charged_on'=>$chargedOn,'quantity'=>0,'charge_item_name'=>'Storage','charge_amount'=>$amount,'raw_data'=>[['row_number'=>$rowNumber,'source_cells'=>$row,'billing_generated_at'=>$this->cellBy($row,$h['计费时间'])]]];}
+        foreach($rows as $rowNumber=>$row){if($rowNumber<=$headerRow)continue;$no=$this->cellBy($row,$h['费用单据号']);if(!str_starts_with($no,'TR#'))continue;$amount=$this->moneyNullable($this->cellBy($row,$h['费用小计']));if($amount===null)continue;$chargedOn=$this->transactionDate($no,'Storage transaction row '.$rowNumber);$out[]=['category'=>'storage','source_sheet'=>$sheet,'source_row_number'=>$rowNumber,'transaction_number'=>$no,'outbound_order_number'=>null,'source_order_reference'=>null,'tracking_number'=>null,'charged_on'=>$chargedOn,'quantity'=>0,'charge_item_name'=>'Storage','charge_amount'=>$amount,'raw_data'=>[['row_number'=>$rowNumber,'source_cells'=>$row,'billing_generated_at'=>$this->cellBy($row,$h['计费时间'])]]];}
         return $out;
     }
 
