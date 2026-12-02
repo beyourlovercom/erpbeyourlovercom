@@ -497,7 +497,7 @@ const toggleMarker = (key: string) => {
   router.post('/orders/' + props.order.id + '/operational-markers/' + key, { active: !markerActive(key) }, { preserveScroll: true })
 }
 const archiveOrder = () => {
-  if (!props.canArchiveOrder || !window.confirm('确认归档此订单？归档后订单将退出所有分配、发货和仓库操作序列，仅保留在归档清单；财务、物流、同步和历史记录不会删除。')) return
+  if (!props.canArchiveOrder || !window.confirm('确认归档此订单？归档后订单将退出所有分配、发货和仓库操作序列，归档母单会同时移出子单；不会取消外部仓库订单。财务、物流、同步和历史记录不会删除。')) return
   router.post('/orders/' + props.order.id + '/archive')
 }
 

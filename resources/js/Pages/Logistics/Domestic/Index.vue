@@ -139,7 +139,7 @@ const bulkOptions = computed<BulkChoice[]>(()=>{
     selectedBulkOrderIds.value.includes(row.order_id) && eligibleForBatchTracking(row))) {
     result.push({value:'sync-tracking',label:'批量同步官网物流'})
   }
-  if (props.canArchive && !['stockout','frozen'].includes(props.view)) result.push({value:'archive',label:'批量归档'})
+  if (props.canArchive && props.view!=='frozen') result.push({value:'archive',label:'批量归档'})
   return result
 })
 const onBulkSelectionChanged = (rows:GridListRow[])=>{
@@ -768,6 +768,7 @@ const applyGridBatch = async (payload:{action:string;reason:string}) => {
     return
   }
   const ids=[...selectedBulkOrderIds.value]
+  if(payload.action==='archive' && !window.confirm('风险提醒：归档 '+ids.length+' 条订单会退出活跃物流列表，归档母单会同时移出子单；不会取消外部仓库订单、删除历史或修改真实物流。确认归档？'))return
   bulkBusy.value=true
   try {
     const archive=payload.action==='archive'

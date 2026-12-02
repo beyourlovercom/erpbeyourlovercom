@@ -438,8 +438,8 @@ watch(()=>props.orders.data,()=>{
 })
 const selectedBulkOrders = computed(()=>props.orders.data.filter(order=>selectedBulkOrderIds.value.includes(order.id)))
 function eligibleForBatch(order:Order,action:string):boolean {
+  if (action==='archive') return props.canArchive===true && !order.allocation_frozen
   if(order.read_only_parent||order.allocation_frozen)return false
-  if (action==='archive') return props.canArchive===true
   if (processed(order) || !order.items.length || hasGift(order)) return false
   if (action==='recommend') return !!order.allocation_decision.can_use_recommendation
     && !!order.allocation_decision.recommended_plan_key
@@ -1073,7 +1073,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
           <p>已选择 {{ selectedBulkOrderIds.length }} 条；本次可提交 {{ batchReview.ids.length }} 条，
             需逐单处理 {{ batchReview.skipped.length }} 条。</p>
           <p v-if="batchReview.action==='archive'" class="batch-caution">
-            归档会将订单移出正常运营队列，但不会删除订单。归档记录可在运营归档清单中查看，
+            归档会将订单移出正常运营队列，母单归档同时移出子单，但不会删除订单或取消外部仓库订单。归档记录可在运营归档清单中查看，
             有恢复权限的管理员可恢复。请确认仅归档不再需要处理的订单。
           </p>
           <p v-else class="batch-caution">系统会逐单复核订单付款状态、推荐方案、SKU、库存和物流商。

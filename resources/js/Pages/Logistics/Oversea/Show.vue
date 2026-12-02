@@ -173,7 +173,7 @@ const bulkShipMessage = ref('')
 const bulkShipAcknowledged = ref(false)
 const bulkShipPendingIds = ref<number[]>([])
 const bulkShipPreviewScope = computed(()=>props.canOperate && ['pending','issued'].includes(props.view))
-const bulkShipSelectedCount = computed(() => props.canArchive && props.view!=='stockout'
+const bulkShipSelectedCount = computed(() => props.canArchive
   ? archiveSelection.value.length : bulkShipSelection.value.length)
 
 const reviewBusy = ref(false)
@@ -1267,7 +1267,7 @@ const reviewBulkOptions = computed(()=> {
     {value:'force_return_allocation',label:'批量到待分仓'},
   )
   // Same audited operational archive endpoint and permission as domestic grids.
-  if(props.canArchive && props.view!=='stockout')result.push({value:'archive',label:'批量归档'})
+  if(props.canArchive)result.push({value:'archive',label:'批量归档'})
   if(bulkShipPreviewScope.value)result.push({value:'bulk_ship',label:'批量已发货'})
   return result
 })
@@ -1384,7 +1384,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
     return
   }
   if(payload.action==='archive'){
-    if(!props.canArchive||props.view==='stockout'||!archiveSelection.value.length)return
+    if(!props.canArchive||!archiveSelection.value.length)return
     if(archiveSelection.value.length>50){
       publishGlobalFeedback({state:'BLOCKED',title:'每批最多归档 50 单',message:'请减少勾选后再归档。'})
       return
@@ -1422,7 +1422,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
 }
 const confirmArchive = async () => {
   const ids=archivePending.value
-  if(bulkBusy.value||!props.canArchive||props.view==='stockout'||!ids?.length||ids.length>50)return
+  if(bulkBusy.value||!props.canArchive||!ids?.length||ids.length>50)return
   const present=new Set(visibleRows.value.map(row=>row.order_id))
   if(ids.some(id=>!present.has(id))){
     archivePending.value=null
@@ -1443,6 +1443,9 @@ const confirmArchive = async () => {
     const failed=data.results.filter(item=>!item.ok)
     const failureIds=new Set(failed.map(item=>item.order_id))
     archiveSelection.value=ids.filter(id=>failureIds.has(id))
+    const archivedIds=new Set(ids.filter(id=>!failureIds.has(id)))
+    shipoutBatchSelection.value=shipoutBatchSelection.value.filter(id=>!archivedIds.has(id))
+    trackingSelection.value=trackingSelection.value.filter(id=>!archivedIds.has(id))
     reviewSelection.value=reviewSelection.value.filter(id=>failureIds.has(id))
     publishGlobalFeedback({state:failed.length?'BLOCKED':'SUCCESS',
       title:'海外仓批量归档：成功 '+(ids.length-failed.length)+' 条，失败 '+failed.length+' 条',
@@ -1833,7 +1836,7 @@ const onGridSelection = (rows:GridListRow[]) => {
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   bulkShipSelection.value=bulkShipPreviewScope.value
     ?visibleRows.value.filter(row=>ids.has(row.order_id)&&row.shipment_status==='pending').map(row=>row.order_id):[]
-  archiveSelection.value=props.canArchive && props.view!=='stockout'
+  archiveSelection.value=props.canArchive
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   if(props.canReview && ['review','stockout'].includes(props.view)){
     reviewSelection.value=visibleRows.value.filter(row=>ids.has(row.order_id) && row.shipment_status==='pending'
@@ -2027,8 +2030,8 @@ const compactPages = computed<(number|string)[]>(() => {
           :search="gridSearch??''" :sort="gridSort??undefined"
           :filter-columns="[]" :filter-values="gridFilters??{}"
           :cell-text-selection="view==='pending'"
-          :enable-selection="Boolean(view==='pending' || (canReview && ['review','stockout'].includes(view)) || (canArchive && view!=='stockout') || bulkShipPreviewScope || canTrackingSync || showShipoutSelection)"
-          :selected-order-ids="showShipoutSelection && (isCaBatch || isNyBatch || isDeTianyunBatch || view==='exceptions') ? shipoutBatchSelection : (canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection:view==='pending'?exportSelection:(canArchive && view!=='stockout')?archiveSelection:bulkShipPreviewScope?bulkShipSelection:showShipoutSelection?shipoutBatchSelection:trackingSelection"
+          :enable-selection="Boolean(view==='pending' || (canReview && ['review','stockout'].includes(view)) || canArchive || bulkShipPreviewScope || canTrackingSync || showShipoutSelection)"
+          :selected-order-ids="canArchive ? [...new Set([...archiveSelection,...(showShipoutSelection ? shipoutBatchSelection.filter(id=>visibleRows.some(row=>row.order_id===id)) : [])])] : showShipoutSelection && (isCaBatch || isNyBatch || isDeTianyunBatch || view==='exceptions') ? shipoutBatchSelection : (canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection:view==='pending'?exportSelection:bulkShipPreviewScope?bulkShipSelection:showShipoutSelection?shipoutBatchSelection:trackingSelection"
           search-placeholder="搜索全部订单号 / Tracking / 收件人 / SKU..."
           @search-change="searchGrid" @sort-change="sortGrid"
           @selection-change="onGridSelection" @page-change="gridNavigate({page:$event})"
@@ -2057,7 +2060,7 @@ const compactPages = computed<(number|string)[]>(() => {
             </div>
           </template>
           <template #footer-left>
-            <GridBatchFooterControls :selected-count="(canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection.length:bulkShipPreviewScope?bulkShipSelectedCount:(canArchive && view!=='stockout')?archiveSelection.length:reviewSelection.length"
+            <GridBatchFooterControls :selected-count="canArchive?archiveSelection.length:(canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection.length:bulkShipPreviewScope?bulkShipSelectedCount:reviewSelection.length"
               :options="reviewBulkOptions" :busy="bulkBusy || bulkShipBusy" @apply="applyReviewBulk" />
           </template>
         </GlobalGrid>
@@ -2122,7 +2125,7 @@ const compactPages = computed<(number|string)[]>(() => {
         <div v-if="archivePending" class="oversea-archive-overlay"  data-testid="oversea-archive-confirm" role="presentation">
           <section class="oversea-archive-dialog" role="dialog" aria-modal="true" aria-label="海外仓批量归档确认">
             <h2>确认批量归档 {{archivePending.length}} 条订单？</h2>
-            <p>归档后，这些订单将从所有活跃物流列表移除，保留订单、历史物流信息与审计记录；管理员可在运营归档清单恢复。</p>
+            <p>风险提醒：归档后订单退出活跃物流列表；归档母单会同时移出其子单。即使缺货、异常、未发货或没有单号也可以归档。ERP 不会取消外部仓库订单或修改物流事实；请确认已核实仓库情况。历史与审计记录保留，有恢复权限的员工可恢复。</p>
             <div class="oversea-archive-dialog-actions">
               <button type="button" :disabled="bulkBusy" @click="archivePending=null">取消</button>
               <button type="button" class="confirm" :disabled="bulkBusy" @click="confirmArchive">确认归档 {{archivePending.length}} 条</button>

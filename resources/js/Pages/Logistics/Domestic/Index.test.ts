@@ -90,6 +90,23 @@ describe('Domestic logistics production workbench', () => {
     wrapper.unmount()
   })
 
+  it.each(['stockout','exceptions'])('requires confirmation before archiving %s rows', async (view) => {
+    const wrapper=mount(Index,{props:{...baseProps,view,canArchive:true,globalGridPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
+    const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const api=vi.fn().mockResolvedValue({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    try {
+      expect(state.bulkOptions.map((o:{value:string})=>o.value)).toContain('archive')
+      state.onBulkSelectionChanged([{id:1}])
+      await state.applyGridBatch({action:'archive',reason:''})
+      expect(api).not.toHaveBeenCalled()
+      await state.applyGridBatch({action:'archive',reason:''})
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls[0][0]).toBe('/orders/archive/batch')
+      expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({order_ids:[1]})
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
+  })
   it('shows a selected-only pending XLSX link without changing the full export URL', async () => {
     const wrapper = mount(Index, {props:{...baseProps,trackingImportPreview:null,trackingImportProvider:null,
       globalGridPilotAvailable:true,globalGridPilotEnabled:true}})

@@ -319,9 +319,9 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     actions?.reject({id:99},'x')
     expect(routerPost).not.toHaveBeenCalled()
   })
-  it('adds audited batch archive for authorized staff in all-overseas review with explicit confirmation', async () => {
+  it.each(['review','exceptions','stockout'])('adds audited batch archive for authorized staff in %s with explicit confirmation', async (view) => {
     const reviewRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],review_status:'pending' as const}]}
-    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,view:'review',
+    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,view,
       rows:reviewRows,canReview:true,canArchive:true})
     await flushPromises()
     const grid=wrapper.findComponent({name:'MockGlobalGrid'})
@@ -450,7 +450,7 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     }finally{vi.unstubAllGlobals()}
   })
 
-  it('hides archive unless the user has orders.archive, including stockout view', async () => {
+  it('hides archive without orders.archive and allows stockout with permission', async () => {
     const reviewRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],review_status:'pending' as const}]}
     const noPermission=mountPage({globalGridEnabled:true,view:'review',rows:reviewRows,canReview:true,canArchive:false})
     await flushPromises()
@@ -461,7 +461,7 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await flushPromises()
     stockout.findComponent({name:'MockGlobalGrid'}).vm.$emit('selection-change',[{id:99}])
     await stockout.vm.$nextTick()
-    expect(stockout.text()).not.toContain('批量归档')
+    expect(stockout.text()).toContain('批量归档')
   })
   it('allows archiving other overseas tabs without review permissions but still requires archive permission', async () => {
     const wrapper=mountPage({globalGridEnabled:true,view:'all',rows:usSmPendingRows,canReview:false,canArchive:true})
