@@ -14,6 +14,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 final class OverseaTrackingReturnService
@@ -49,40 +50,79 @@ final class OverseaTrackingReturnService
     {
         abort_unless(isset($stored['token'], $stored['normalized_rows']) && hash_equals((string) $stored['token'], $token), 409, '上传预览已失效，请重新上传。');
         $plan = $this->plan($warehouseKey, (array) $stored['normalized_rows']);
-        abort_if((int) $plan['blocked_count'] > 0, 409, '当前数据已变化或预览仍有阻断项，请重新预览。');
-
-        $applyRows = collect($plan['rows'])->where('status', 'apply')->values();
+        // A row that was blocked during preview never gains implicit authorization
+        // merely because its state changed before apply. Other rows remain independent.
+        $previous = collect($stored['rows'] ?? [])->keyBy('row');
         $appliedIds = [];
-        DB::transaction(function () use ($applyRows, $actor, &$appliedIds): void {
-            foreach ($applyRows as $row) {
-                $order = Order::query()->with(['shipment.overseaReview'])->findOrFail((int) $row['order_id']);
-                $shipment = $order->shipment;
-                $this->shipments->markShipped($order, [
-                    'warehouse_id' => $shipment?->warehouse_id,
-                    'carrier' => $row['carrier'],
-                    'service' => $shipment?->service,
-                    'tracking_number' => $row['tracking_number'],
-                    'shipped_at' => $row['shipped_at'],
-                    'logistics_note' => $shipment?->logistics_note,
-                ], $actor);
-                OverseaWarehouseReview::query()->where('order_id', $order->id)->update(['progress' => 'shipped']);
-                $appliedIds[] = (int) $order->id;
-            }
-        });
-
+        $results = [];
         $sync = [];
+        foreach ($plan['rows'] as $row) {
+            if ($row['status'] !== 'apply') {
+                $results[] = $row;
+
+                continue;
+            }
+            $prior = $previous->get($row['row']);
+            if (! $prior || $prior['status'] !== 'apply'
+                || $prior['order_id'] !== $row['order_id']
+                || $prior['tracking_number'] !== $row['tracking_number']
+                || $prior['carrier'] !== $row['carrier']
+                || ($prior['shipment_facts'] ?? null) !== $row['shipment_facts']) {
+                $results[] = [...$row, 'status' => 'blocked', 'message' => '订单或履约信息已变化，请重新预览该单。'];
+
+                continue;
+            }
+            try {
+                DB::transaction(function () use ($row, $actor): void {
+                    $order = Order::query()->eligibleForOperations()->whereKey($row['order_id'])->lockForUpdate()->firstOrFail();
+                    $shipment = $order->shipment()->lockForUpdate()->firstOrFail();
+                    $review = $shipment->overseaReview()->lockForUpdate()->first();
+                    abort_unless($this->shipmentFacts($order, $shipment, $review) === $row['shipment_facts'],
+                        409, '订单或审核信息已变化，请重新预览该单。');
+                    $this->shipments->markShipped($order, [
+                        'warehouse_id' => $shipment->warehouse_id,
+                        'carrier' => $row['carrier'],
+                        'service' => $shipment->service,
+                        'tracking_number' => $row['tracking_number'],
+                        'shipped_at' => $row['shipped_at'],
+                        'logistics_note' => $shipment->logistics_note,
+                    ], $actor);
+                    OverseaWarehouseReview::query()->where('order_id', $order->id)->update(['progress' => 'shipped']);
+                });
+                $appliedIds[] = (int) $row['order_id'];
+                $results[] = [...$row, 'status' => 'applied'];
+            } catch (Throwable $error) {
+                $results[] = [...$row, 'status' => 'failed', 'message' => $error instanceof HttpExceptionInterface
+                    || $error instanceof DomainException ? $error->getMessage() : '本单登记未完成，请核对实际订单状态及操作记录。'];
+            }
+        }
         foreach ($appliedIds as $orderId) {
             $order = Order::query()->with(['shipment', 'items', 'externalReferences', 'fulfillmentParent.externalReferences'])->findOrFail($orderId);
-            // No Woo HTTP or immediate queue dispatch from the warehouse request.
-            // Each confirmed Shipment is handed to the independent Sync OS Outbox.
             $result = $this->syncHandoff->afterShipmentSaved($order);
             $sync[] = ['order_id' => $orderId, 'status' => $result['status']];
         }
 
         return [
             'applied_count' => count($appliedIds),
-            'noop_count' => (int) $plan['noop_count'],
+            'noop_count' => collect($results)->where('status', 'noop')->count(),
+            'blocked_count' => collect($results)->where('status', 'blocked')->count(),
+            'failed_count' => collect($results)->where('status', 'failed')->count(),
+            'rows' => $results,
             'sync' => $sync,
+        ];
+    }
+
+    private function shipmentFacts(Order $order, $shipment, $review): array
+    {
+        return [
+            'order_status' => $order->order_status?->value, 'workflow_revision' => (int) $order->workflow_revision,
+            'routing_revision' => (int) $order->routing_revision,
+            'shipment_id' => (int) $shipment->id, 'warehouse_id' => (int) $shipment->warehouse_id,
+            'shipment_status' => $shipment->shipment_status, 'tracking_number' => $shipment->tracking_number,
+            'carrier' => $shipment->carrier, 'service' => $shipment->service,
+            'shipped_at' => $shipment->shipped_at?->toIso8601String(),
+            'review_status' => $review?->status, 'review_warehouse' => (int) $review?->reviewed_warehouse_id,
+            'reviewed_at' => $review?->reviewed_at?->toIso8601String(),
         ];
     }
 
@@ -203,9 +243,19 @@ final class OverseaTrackingReturnService
                 'cancellation_reason' => $row['cancellation_reason'] ?? null,
                 'provider_evidence' => $row['provider_evidence'] ?? [],
                 'status' => $status,
+                'shipment_facts' => $order && $shipment ? $this->shipmentFacts($order, $shipment, $review) : null,
                 'message' => implode('；', $messages),
             ];
         }
+
+        $counts = collect($planned)->filter(fn ($row) => $row['order_id'] !== null)->countBy('order_id');
+        foreach ($planned as &$row) {
+            if ($row['order_id'] !== null && $counts->get($row['order_id'], 0) > 1) {
+                $row['status'] = 'blocked';
+                $row['message'] = trim($row['message'].'；同一 ERP 订单有多行回传，请先核对唯一包裹。', '；');
+            }
+        }
+        unset($row);
 
         return [
             'rows' => $planned,
@@ -283,5 +333,4 @@ final class OverseaTrackingReturnService
             return null;
         }
     }
-
 }

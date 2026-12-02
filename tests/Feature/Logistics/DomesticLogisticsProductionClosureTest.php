@@ -5,6 +5,7 @@ namespace Tests\Feature\Logistics;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Finance\Application\FxReferenceSettingsService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\DomesticTrackingReturnReader;
@@ -21,6 +22,8 @@ use App\Modules\Sync\Application\ManualSyncStatus;
 use App\Modules\Sync\Infrastructure\EloquentSyncOrchestrationRepository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Mockery;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -484,12 +487,12 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_pending_exports_convert_recorded_fx_to_usd_without_writing_finance_or_fetching_rates(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
-        \Illuminate\Support\Facades\Cache::put('ecb_fx_snapshot', [
+        Http::fake();
+        Cache::put('ecb_fx_snapshot', [
             'rates' => ['CNY' => 8.4, 'USD' => 1.2, 'GBP' => 0.8, 'CAD' => 1.6, 'AUD' => 2.0],
             'reference_date' => '2026-11-30', 'fetched_at' => now()->subHours(13)->toIso8601String(),
         ]);
-        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)
+        app(FxReferenceSettingsService::class)
             ->save(['USD' => 7.0, 'EUR' => 8.4], ['USD' => false, 'EUR' => false], null);
         $cases = [
             ['USD', '100.00', null, '100.00 USD'],
@@ -530,12 +533,12 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             }
         }
         self::assertSame($before, $orders->map(fn ($order) => $order->financials()->first()->getRawOriginal())->all());
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
     }
 
     public function test_pending_export_split_uses_parent_currency_and_snapshot(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
+        Http::fake();
         $parent = $this->domesticOrder('007-FX-PARENT', '4PX', true, '111', 1);
         $parent->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
         $parent->financials()->create([
@@ -556,13 +559,32 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             @unlink($path);
         }
         self::assertNull($child->fresh()->financials);
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
+    }
+
+    public function test_selected_domestic_export_isolates_missing_fx_without_exporting_unselected_orders(): void
+    {
+        Http::fake();
+        Cache::forget('ecb_fx_snapshot');
+        $good = $this->domesticOrder('C55101-007', '4PX', true, '111', 1);
+        $bad = $this->domesticOrder('C55102-007', '4PX', true, '222', 1);
+        $other = $this->domesticOrder('C55103-007', '4PX', true, '333', 1);
+        $bad->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
+        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $viewer = $this->logisticsViewer();
+        foreach (['export', 'export-sku-merged'] as $endpoint) {
+            $response = $this->actingAs($viewer)->get('/logistics/china/pending-batch/'.$endpoint.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]]))
+                ->assertOk()->assertHeader('X-BYL-Exported-Orders', '1')->assertHeader('X-BYL-Blocked-Orders', '1');
+            self::assertStringContainsString($bad->erp_order_id, rawurldecode($response->headers->get('X-BYL-Blocked-Details')));
+        }
+        self::assertSame('pending', $other->fresh()->shipment->shipment_status);
+        Http::assertNothingSent();
     }
 
     public function test_pending_exports_reject_missing_recorded_fx_with_order_specific_error(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
-        \Illuminate\Support\Facades\Cache::forget('ecb_fx_snapshot');
+        Http::fake();
+        Cache::forget('ecb_fx_snapshot');
         $order = $this->domesticOrder('007-FX-MISSING', '4PX', true, '111', 1);
         $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
         $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
@@ -575,7 +597,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
                 self::assertStringContainsString('EUR → USD', $e->getMessage());
             }
         }
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
     }
 
     public function test_pending_batch_export_and_mixed_carrier_tracking_upload_are_carrier_safe(): void
@@ -778,7 +800,6 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         self::assertSame('C50003-007', $preview['rows'][0]['order_number']);
         self::assertSame('007-0923-c50003', $preview['rows'][0]['erp_order_id']);
         self::assertSame('C50004-007', $preview['rows'][1]['erp_order_id']);
-
 
         $actor = User::factory()->create(['is_active' => true]);
         $result = $service->apply('4px', $preview, $preview['token'], $actor);

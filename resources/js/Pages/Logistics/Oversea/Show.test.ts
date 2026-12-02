@@ -737,6 +737,14 @@ describe('Oversea Dede file exchange workbench', () => {
     await button!.trigger('click')
     expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/tracking-import/apply', { token: 'a'.repeat(64) }, { preserveScroll: true })
   })
+  it('applies ready rows even when another preview row is blocked', async () => {
+    const wrapper = mountPage({trackingImportPreview:{...preview,blocked_count:1}})
+    const button = wrapper.findAll('button').find(button => button.text().includes('确认导入并标记已发货'))
+    expect(button).toBeTruthy()
+    expect(button!.attributes('disabled')).toBeUndefined()
+    await button!.trigger('click')
+    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/tracking-import/apply', { token: 'a'.repeat(64) }, { preserveScroll: true })
+  })
   it('shows MorePlus ShipOut inline but does not enable any sandbox write by default', async () => {
     const morePlusRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],
       warehouse_id:1,warehouse_name:'美西 MorePlus 仓',erp_order_id:'007-1029-c99999'}]}

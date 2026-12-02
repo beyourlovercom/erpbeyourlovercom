@@ -6,6 +6,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Logistics\Application\ShipmentWebsiteSyncHandoff;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -145,7 +146,7 @@ final class DomesticTrackingReturnService
                     && (! app(DomesticCarrierDefaults::class)->ready($order))) {
                     $messages[] = '请先配置有效的物流商和服务类型';
                 }
-                if (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($order->workflow_status)) {
+                if (DomesticShippingHold::isHeld($order->workflow_status)) {
                     $messages[] = '冻结发货订单禁止由 Tracking 回传确认发货';
                 }
                 if ($order->workflow_status === 'out_of_stock' || $order->operationalMarkers->contains('marker', 'domestic_stockout')) {
@@ -193,6 +194,15 @@ final class DomesticTrackingReturnService
             ];
         }
 
+        $counts = collect($rows)->filter(fn ($row) => $row['order_id'] !== null)->countBy('order_id');
+        foreach ($rows as &$row) {
+            if ($row['order_id'] !== null && $counts->get($row['order_id'], 0) > 1) {
+                $row['status'] = 'blocked';
+                $row['message'] = trim($row['message'].'；同一 ERP 订单有多行回传，请先核对唯一包裹。', '；');
+            }
+        }
+        unset($row);
+
         return [
             'rows' => $rows,
             'apply_count' => collect($rows)->where('status', 'apply')->count(),
@@ -238,5 +248,4 @@ final class DomesticTrackingReturnService
     {
         return strtoupper(preg_replace('/\s+/', '', trim($value)) ?? '');
     }
-
 }

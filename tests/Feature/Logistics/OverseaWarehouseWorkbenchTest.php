@@ -1593,6 +1593,32 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertSame('3', $rows[2][2]);
     }
 
+    public function test_oversea_mixed_export_isolates_invalid_provider_fields_across_five_warehouses(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouses = $this->warehouses();
+        foreach ([
+            ['US-LA', 'us-moreplus', 'US'], ['US-NY', 'us-ny', 'US'],
+            ['US-SM', 'us-3sm', 'US'], ['DE', 'de-tianyun', 'NL'], ['CA', 'ca', 'CA'],
+        ] as $index => [$code, $key, $country]) {
+            $good = $this->orderAt($warehouses[$code], 'C'.(54000 + $index * 2).'-007', $country);
+            $bad = $this->orderAt($warehouses[$code], 'C'.(54001 + $index * 2).'-007', $country);
+            foreach ([$good, $bad] as $order) {
+                $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+            }
+            $bad->address()->update(['phone' => '']);
+            $url = '/logistics/oversea/'.$key.'/export';
+            foreach ([$url, $url.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]])] as $endpoint) {
+                $file = $this->get($endpoint)->assertOk()
+                    ->assertHeader('X-BYL-Exported-Orders', '1')->assertHeader('X-BYL-Blocked-Orders', '1');
+                $this->assertStringContainsString($bad->erp_order_id, rawurldecode($file->headers->get('X-BYL-Blocked-Details')));
+                $this->assertCount(2, $this->xlsxRows($file->getContent()));
+            }
+            $this->assertSame('pending', $good->fresh()->shipment->shipment_status);
+            $this->assertSame('pending', $bad->fresh()->shipment->shipment_status);
+        }
+    }
+
     public function test_oversea_selected_export_is_exact_and_warehouse_scoped(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
@@ -2224,6 +2250,41 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->where('trackingImportPreview.blocked_count', 0)
             ->where('trackingImportPreview.rows.0.status', 'apply'));
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
+    }
+
+    public function test_mixed_tracking_return_isolates_blocked_duplicate_and_changed_rows(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouse = $this->warehouses()['US-LA'];
+        $orders = [];
+        foreach (range(55001, 55005) as $number) {
+            $order = $this->orderAt($warehouse, 'C'.$number.'-007');
+            $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+            $orders[] = $order;
+        }
+        $csv = "订单号,Carrier,Tracking No.,发货时间(ISO8601含时区)\n"
+            ."C55001-007,USPS,VALID-55001,2026-09-15T10:30:00-07:00\n"
+            ."C55002-007,USPS,,2026-09-15T10:30:00-07:00\n"
+            ."C55003-007,USPS,DUPLICATE-A,2026-09-15T10:30:00-07:00\n"
+            ."C55003-007,USPS,DUPLICATE-B,2026-09-15T10:30:00-07:00\n"
+            ."C55004-007,USPS,STALE-55004,2026-09-15T10:30:00-07:00\n"
+            ."C55005-007,USPS,VALID-55005,2026-09-15T10:30:00-07:00\n";
+        $base = '/logistics/oversea/us-moreplus/tracking-import';
+        $this->post($base.'/preview', ['file' => UploadedFile::fake()->createWithContent('return.csv', $csv)])->assertRedirect();
+        $stored = session('logistics.oversea_tracking_return.us-moreplus');
+        $this->assertSame(3, $stored['apply_count']);
+        $this->assertSame(3, $stored['blocked_count']);
+        $orders[3]->shipment()->update(['tracking_number' => 'OTHER-TRACK']);
+        $this->post($base.'/apply', ['token' => $stored['token']])->assertRedirect('/logistics/oversea/us-moreplus?view=shipped')
+            ->assertSessionHas('warning', fn ($message) => str_contains($message, '登记 2 单') && str_contains($message, '阻断 4 单'));
+        foreach ([0, 4] as $index) {
+            $this->assertSame('shipped', $orders[$index]->fresh()->shipment->shipment_status);
+        }
+        foreach ([1, 2, 3] as $index) {
+            $this->assertSame('pending', $orders[$index]->fresh()->shipment->shipment_status);
+        }
+        $this->assertSame('OTHER-TRACK', $orders[3]->fresh()->shipment->tracking_number);
+        $this->assertNull($orders[2]->fresh()->shipment->tracking_number);
     }
 
     public function test_tracking_return_apply_marks_shipped_with_exact_evidence_and_updates_review_progress(): void

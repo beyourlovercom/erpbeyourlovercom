@@ -38,6 +38,14 @@ final class DomesticPendingBatchExporter
                 $reasons = $this->finalSkus->blockers($order);
             }
             if ($reasons === []) {
+                $order->loadMissing(['financials', 'fulfillmentParent.financials']);
+                try {
+                    $this->usdAmount($order);
+                } catch (DomainException $error) {
+                    $reasons[] = $error->getMessage();
+                }
+            }
+            if ($reasons === []) {
                 $ready->push($order);
             } else {
                 $blocked[] = ($order->erp_order_id ?: '#'.$order->getKey()).'：'.implode('、', $reasons);

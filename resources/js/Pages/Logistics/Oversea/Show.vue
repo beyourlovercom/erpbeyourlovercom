@@ -1951,9 +1951,9 @@ const compactPages = computed<(number|string)[]>(() => {
             <strong>单号表预览</strong>
             <span>可应用 {{ trackingImportPreview.apply_count }} · 重复跳过 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}</span>
           </div>
-          <button type="button" class="file-button primary" :disabled="trackingImportPreview.blocked_count > 0 || trackingImportPreview.apply_count === 0" @click="applyTrackingPreview">确认导入并标记已发货</button>
+          <button type="button" class="file-button primary" :disabled="trackingImportPreview.apply_count === 0" @click="applyTrackingPreview">确认导入并标记已发货</button>
         </div>
-        <p class="tracking-hint">Tracking 是发货事实主键。仓库状态如“处理中 / Pending”不会阻止发货；有可靠发货时间则沿用，没有则以本次确认时间记为 shipped_at。阻断项必须修正后重新上传。</p>
+        <p class="tracking-hint">Tracking 是发货事实主键。仓库状态如“处理中 / Pending”不会阻止发货；有可靠发货时间则沿用，没有则以本次确认时间记为 shipped_at。本次仅登记可应用订单；阻断项保留原状态，核对后重新上传，不影响其他订单。</p>
         <div class="tracking-preview-table-wrap">
           <table class="tracking-preview-table">
             <thead><tr><th>行</th><th>订单号</th><th>Tracking</th><th>物流商</th><th>仓库服务</th><th>仓库状态</th><th>发货时间</th><th>结果</th><th>说明</th></tr></thead>

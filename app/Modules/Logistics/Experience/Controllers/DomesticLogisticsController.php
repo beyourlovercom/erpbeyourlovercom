@@ -22,6 +22,7 @@ use App\Modules\Orders\Application\DomesticReviewAmountResolver;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderBusinessDateResolver;
 use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
@@ -143,7 +144,7 @@ final class DomesticLogisticsController
         $fallbackProducts = $itemMetadata->fallbackProductsForOrders($rows->getCollection());
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments($rows->getCollection()
             ->map(fn (Order $order): int => (int) $order->shipment?->id)->all());
-        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
         $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts));
 
         // Inertia partial row reloads do not need nine independent view counts.
@@ -164,7 +165,7 @@ final class DomesticLogisticsController
 
         return Inertia::render('Logistics/Domestic/Index', [
             'orderFields' => $orderFields,
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'view' => $view,
             'rows' => $rows,
             'globalGridPilotAvailable' => $gridAvailable,
@@ -365,7 +366,7 @@ final class DomesticLogisticsController
         $partition = $this->pendingBatch->partition($orders);
         $blocked = $partition['blocked'];
         $orders = $partition['ready'];
-        abort_if(($selectedIds !== null && $blocked !== []) || $orders->isEmpty(), 422,
+        abort_if($orders->isEmpty(), 422,
             '存在不可导出的国内待发货订单。'.implode('；', array_slice($blocked, 0, 10)));
 
         try {
@@ -404,7 +405,7 @@ final class DomesticLogisticsController
         $partition = $this->pendingBatch->partition($orders);
         $blocked = $partition['blocked'];
         $orders = $partition['ready'];
-        abort_if(($selectedIds !== null && $blocked !== []) || $orders->isEmpty(), 422,
+        abort_if($orders->isEmpty(), 422,
             '存在不可导出的国内待发货订单。'.implode('；', array_slice($blocked, 0, 10)));
 
         try {

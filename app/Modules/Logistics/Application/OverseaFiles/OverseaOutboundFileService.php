@@ -2,7 +2,9 @@
 
 namespace App\Modules\Logistics\Application\OverseaFiles;
 
+use App\Modules\Logistics\Application\AllocationCostReviewHold;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class OverseaOutboundFileService
 {
@@ -23,7 +25,7 @@ final class OverseaOutboundFileService
     {
         $order = $shipment->order;
         abort_unless($order, 422, '找不到订单。');
-        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($order);
+        AllocationCostReviewHold::assertReleased($order);
         abort_if($order->originalFulfillmentChildren()->exists(), 409, '拆单母订单禁止直接导出。');
         abort_if($order->fulfillment_parent_id !== null
             && ($order->order_status?->value !== 'pending_shipment'
@@ -51,11 +53,50 @@ final class OverseaOutboundFileService
     public function exportReshipDraft(Shipment $shipment, string $thirdOrderNo): array
     {
         abort_unless($shipment->order, 422, '找不到订单。');
-        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($shipment->order);
+        AllocationCostReviewHold::assertReleased($shipment->order);
+
         return [
-            'filename' => sprintf('007-us-3sm-reship-%s.xlsx', substr($thirdOrderNo,-12)),
-            'bytes' => $this->wms->exportReshipDraft($shipment,$thirdOrderNo),
+            'filename' => sprintf('007-us-3sm-reship-%s.xlsx', substr($thirdOrderNo, -12)),
+            'bytes' => $this->wms->exportReshipDraft($shipment, $thirdOrderNo),
         ];
+    }
+
+    /** Isolate row-specific business/field errors; unexpected infrastructure errors remain failures. */
+    public function exportReady(string $warehouseKey, iterable $shipments): array
+    {
+        $ready = collect();
+        $blocked = [];
+        foreach ($shipments as $shipment) {
+            try {
+                $this->assertExportable($shipment);
+                match ($warehouseKey) {
+                    'us-ny', 'us-3sm', 'de-tianyun' => $this->wms->validateShipment($warehouseKey, $shipment),
+                    'us-moreplus' => $this->morePlus->validateShipment($shipment),
+                    'ca' => $this->canada->validateShipment($shipment),
+                    default => abort(404, '未知海外仓。'),
+                };
+                $ready->push($shipment);
+            } catch (HttpExceptionInterface|\DomainException|\InvalidArgumentException $error) {
+                if ($error instanceof HttpExceptionInterface
+                    && ! in_array($error->getStatusCode(), [409, 422], true)) {
+                    throw $error;
+                }
+                $blocked[] = ($shipment->order?->erp_order_id ?: '#'.$shipment->order_id).'：'.$error->getMessage();
+            }
+        }
+        abort_if($ready->isEmpty() && $blocked !== [], 422, '没有可导出的订单。'.implode('；', array_slice($blocked, 0, 10)));
+
+        return [...$this->export($warehouseKey, $ready), 'exported_count' => $ready->count(), 'blocked' => $blocked];
+    }
+
+    private function assertExportable(Shipment $shipment): void
+    {
+        abort_unless($shipment->order, 422, '找不到订单。');
+        AllocationCostReviewHold::assertReleased($shipment->order);
+        abort_if($shipment->order?->originalFulfillmentChildren()->exists()
+            || $shipment->order?->order_status?->value !== 'pending_shipment'
+            || $shipment->shipment_status !== 'pending' || $shipment->shipped_at !== null,
+            409, '拆单母订单或已发货订单禁止导出。');
     }
 
     /** @param iterable<Shipment> $shipments @return array{filename:string,bytes:string} */
@@ -63,12 +104,7 @@ final class OverseaOutboundFileService
     {
         $shipments = collect($shipments);
         foreach ($shipments as $shipment) {
-            abort_unless($shipment->order, 422, '找不到订单。');
-            \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($shipment->order);
-            abort_if($shipment->order?->originalFulfillmentChildren()->exists()
-                || $shipment->order?->order_status?->value !== 'pending_shipment'
-                || $shipment->shipment_status !== 'pending' || $shipment->shipped_at !== null,
-                409, '拆单母订单或已发货订单禁止导出。');
+            $this->assertExportable($shipment);
         }
         $bytes = match ($warehouseKey) {
             'us-ny', 'us-3sm', 'de-tianyun' => $this->wms->export($warehouseKey, $shipments),

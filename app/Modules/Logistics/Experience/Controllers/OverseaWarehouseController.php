@@ -428,11 +428,12 @@ final class OverseaWarehouseController
 
                 return true;
             })->values();
-            abort_if(($selectedIds !== null && $blocked !== []) || ($blocked !== [] && $exportShipments->isEmpty()), 422,
+            abort_if($blocked !== [] && $exportShipments->isEmpty(), 422,
                 '存在不可导出的海外仓订单。'.implode('；', array_slice($blocked, 0, 10)));
         }
         try {
-            $file = $this->outboundFiles->export($warehouse, $exportShipments);
+            $file = $this->outboundFiles->exportReady($warehouse, $exportShipments);
+            $blocked = [...$blocked, ...$file['blocked']];
         } catch (DomainException|InvalidArgumentException $e) {
             abort(422, $e->getMessage());
         }
@@ -442,7 +443,7 @@ final class OverseaWarehouseController
             'Content-Disposition' => 'attachment; filename="'.$file['filename'].'"',
             'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',
-            'X-BYL-Exported-Orders' => (string) $exportShipments->count(),
+            'X-BYL-Exported-Orders' => (string) $file['exported_count'],
             'X-BYL-Blocked-Orders' => (string) count($blocked),
             'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($blocked, 0, 5))),
         ]);
@@ -473,11 +474,14 @@ final class OverseaWarehouseController
         $pending = collect($result['sync'])->where('status', 'pending')->count();
         $handoffFailed = collect($result['sync'])->where('status', 'handoff_failed')->count();
 
-        return redirect("/logistics/oversea/{$warehouse}?view=shipped")
-            ->with($handoffFailed ? 'warning' : 'success', sprintf(
-                'ERP 发货已登记 %d 单，重复跳过 %d 单；官网待同步 %d 单，任务登记异常 %d 单。官网由同步模块每 30 分钟处理，登记异常请管理员核对。',
-                $result['applied_count'], $result['noop_count'], $pending, $handoffFailed
-            ));
+        $issues = collect($result['rows'])->whereIn('status', ['blocked', 'failed']);
+        $details = $issues->take(5)->map(fn ($row) => $row['order_number'].'：'.$row['message'])->implode('；');
+        $message = sprintf('ERP 发货已登记 %d 单，重复跳过 %d 单，阻断 %d 单，执行失败 %d 单；官网待同步 %d 单，任务登记异常 %d 单。',
+            $result['applied_count'], $result['noop_count'], $result['blocked_count'], $result['failed_count'], $pending, $handoffFailed);
+
+        return redirect("/logistics/oversea/{$warehouse}?view=".($result['applied_count'] > 0 ? 'shipped' : 'pending'))
+            ->with($handoffFailed || $issues->isNotEmpty() ? 'warning' : 'success',
+                $message.($details !== '' ? ' '.$details.($issues->count() > 5 ? '（仅显示前5条，请核对原文件）' : '') : ''));
     }
 
     public function updateDraft(Request $request, Order $order): RedirectResponse|JsonResponse
