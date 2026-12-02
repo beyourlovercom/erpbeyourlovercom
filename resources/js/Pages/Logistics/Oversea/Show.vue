@@ -30,7 +30,7 @@ import { useAccountGridPreferences, type GridColumnDefinition } from '../../../C
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
 import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
 import { warehousePreflightMessage } from '../../../lib/warehousePreflightMessage'
-import { withManualBusinessRisk } from '../../../lib/withManualBusinessRisk'
+import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../../lib/withManualBusinessRisk'
 import { resolveWarehousePortal } from '../../../lib/warehousePortal'
 
 type WarehouseOption = { key:string; id:number; code:string; label:string; carrier:string|null; url:string }
@@ -154,6 +154,9 @@ const returnAllocationSelection = ref<number[]>([])
 // review/shipout/tracking eligibility. This does not grant archive permission.
 const archiveSelection = ref<number[]>([])
 const archivePending = ref<number[]|null>(null)
+const selectLegacyArchive = (id:number,checked:boolean) => {
+  archiveSelection.value=checked?[...new Set([...archiveSelection.value,id])]:archiveSelection.value.filter(v=>v!==id)
+}
 type BulkShipRow = {
   order_id:number;order_no:string;warehouse:string|null;tracking_number:string
   eligible:boolean;message:string;status?:string;ok?:boolean
@@ -173,7 +176,7 @@ const bulkShipMessage = ref('')
 const bulkShipAcknowledged = ref(false)
 const bulkShipPendingIds = ref<number[]>([])
 const bulkShipPreviewScope = computed(()=>props.canOperate && ['pending','issued'].includes(props.view))
-const bulkShipSelectedCount = computed(() => props.canArchive && props.view!=='stockout'
+const bulkShipSelectedCount = computed(() => props.canArchive
   ? archiveSelection.value.length : bulkShipSelection.value.length)
 
 const reviewBusy = ref(false)
@@ -1267,7 +1270,7 @@ const reviewBulkOptions = computed(()=> {
     {value:'force_return_allocation',label:'批量到待分仓'},
   )
   // Same audited operational archive endpoint and permission as domestic grids.
-  if(props.canArchive && props.view!=='stockout')result.push({value:'archive',label:'批量归档'})
+  if(props.canArchive)result.push({value:'archive',label:'批量归档'})
   if(bulkShipPreviewScope.value)result.push({value:'bulk_ship',label:'批量已发货'})
   return result
 })
@@ -1384,12 +1387,13 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
     return
   }
   if(payload.action==='archive'){
-    if(!props.canArchive||props.view==='stockout'||!archiveSelection.value.length)return
+    if(!props.canArchive||!archiveSelection.value.length)return
     if(archiveSelection.value.length>50){
       publishGlobalFeedback({state:'BLOCKED',title:'每批最多归档 50 单',message:'请减少勾选后再归档。'})
       return
     }
     archivePending.value=[...archiveSelection.value]
+    await confirmArchive()
     return
   }
   if(!props.canReview||!reviewSelection.value.length
@@ -1422,7 +1426,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
 }
 const confirmArchive = async () => {
   const ids=archivePending.value
-  if(bulkBusy.value||!props.canArchive||props.view==='stockout'||!ids?.length||ids.length>50)return
+  if(bulkBusy.value||!props.canArchive||!ids?.length||ids.length>50)return
   const present=new Set(visibleRows.value.map(row=>row.order_id))
   if(ids.some(id=>!present.has(id))){
     archivePending.value=null
@@ -1432,17 +1436,25 @@ const confirmArchive = async () => {
   bulkBusy.value=true
   archivePending.value=null
   try{
-    const response=await workspaceActivity.request('/orders/archive/batch', {
+    const data=await withManualBusinessRisk('批量归档',{order_ids:ids},async payload=>{
+      const response=await workspaceActivity.request('/orders/archive/batch', {
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
-      body:JSON.stringify({order_ids:ids}),
+      body:JSON.stringify(payload),
+      })
+      const result=await response.json() as {message?:string;error_code?:string;results?:{order_id:number;ok:boolean;message:string}[]}
+      if(response.status===409 && result.error_code==='MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')throw new ManualBusinessRiskChallenge(result)
+      if(!response.ok)throw new Error(response.status===419?'登录会话已过期，请刷新后核对。':result.message||'归档请求未完成')
+      return result
     })
-    const data=await response.json() as {message?:string;results?:{order_id:number;ok:boolean;message:string}[]}
-    if(!response.ok)throw new Error(response.status===419?'登录会话已过期，请刷新后核对。':data.message||'归档请求未完成')
+    if(data===null)return
     if(!Array.isArray(data.results)||data.results.length!==ids.length)throw new Error('归档结果不完整，请查看运营归档清单核对，不要直接重试。')
     const failed=data.results.filter(item=>!item.ok)
     const failureIds=new Set(failed.map(item=>item.order_id))
     archiveSelection.value=ids.filter(id=>failureIds.has(id))
+    const archivedIds=new Set(ids.filter(id=>!failureIds.has(id)))
+    shipoutBatchSelection.value=shipoutBatchSelection.value.filter(id=>!archivedIds.has(id))
+    trackingSelection.value=trackingSelection.value.filter(id=>!archivedIds.has(id))
     reviewSelection.value=reviewSelection.value.filter(id=>failureIds.has(id))
     publishGlobalFeedback({state:failed.length?'BLOCKED':'SUCCESS',
       title:'海外仓批量归档：成功 '+(ids.length-failed.length)+' 条，失败 '+failed.length+' 条',
@@ -1833,7 +1845,7 @@ const onGridSelection = (rows:GridListRow[]) => {
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   bulkShipSelection.value=bulkShipPreviewScope.value
     ?visibleRows.value.filter(row=>ids.has(row.order_id)&&row.shipment_status==='pending').map(row=>row.order_id):[]
-  archiveSelection.value=props.canArchive && props.view!=='stockout'
+  archiveSelection.value=props.canArchive
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   if(props.canReview && ['review','stockout'].includes(props.view)){
     reviewSelection.value=visibleRows.value.filter(row=>ids.has(row.order_id) && row.shipment_status==='pending'
@@ -2027,8 +2039,8 @@ const compactPages = computed<(number|string)[]>(() => {
           :search="gridSearch??''" :sort="gridSort??undefined"
           :filter-columns="[]" :filter-values="gridFilters??{}"
           :cell-text-selection="view==='pending'"
-          :enable-selection="Boolean(view==='pending' || (canReview && ['review','stockout'].includes(view)) || (canArchive && view!=='stockout') || bulkShipPreviewScope || canTrackingSync || showShipoutSelection)"
-          :selected-order-ids="showShipoutSelection && (isCaBatch || isNyBatch || isDeTianyunBatch || view==='exceptions') ? shipoutBatchSelection : (canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection:view==='pending'?exportSelection:(canArchive && view!=='stockout')?archiveSelection:bulkShipPreviewScope?bulkShipSelection:showShipoutSelection?shipoutBatchSelection:trackingSelection"
+          :enable-selection="Boolean(view==='pending' || (canReview && ['review','stockout'].includes(view)) || canArchive || bulkShipPreviewScope || canTrackingSync || showShipoutSelection)"
+          :selected-order-ids="canArchive ? [...new Set([...archiveSelection,...(showShipoutSelection ? shipoutBatchSelection.filter(id=>visibleRows.some(row=>row.order_id===id)) : [])])] : showShipoutSelection && (isCaBatch || isNyBatch || isDeTianyunBatch || view==='exceptions') ? shipoutBatchSelection : (canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection:view==='pending'?exportSelection:bulkShipPreviewScope?bulkShipSelection:showShipoutSelection?shipoutBatchSelection:trackingSelection"
           search-placeholder="搜索全部订单号 / Tracking / 收件人 / SKU..."
           @search-change="searchGrid" @sort-change="sortGrid"
           @selection-change="onGridSelection" @page-change="gridNavigate({page:$event})"
@@ -2057,7 +2069,7 @@ const compactPages = computed<(number|string)[]>(() => {
             </div>
           </template>
           <template #footer-left>
-            <GridBatchFooterControls :selected-count="(canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection.length:bulkShipPreviewScope?bulkShipSelectedCount:(canArchive && view!=='stockout')?archiveSelection.length:reviewSelection.length"
+            <GridBatchFooterControls :selected-count="canArchive?archiveSelection.length:(canReview && ['review','stockout','pending'].includes(view))?returnAllocationSelection.length:bulkShipPreviewScope?bulkShipSelectedCount:reviewSelection.length"
               :options="reviewBulkOptions" :busy="bulkBusy || bulkShipBusy" @apply="applyReviewBulk" />
           </template>
         </GlobalGrid>
@@ -2119,16 +2131,6 @@ const compactPages = computed<(number|string)[]>(() => {
             </div>
           </div>
         </div>
-        <div v-if="archivePending" class="oversea-archive-overlay"  data-testid="oversea-archive-confirm" role="presentation">
-          <section class="oversea-archive-dialog" role="dialog" aria-modal="true" aria-label="海外仓批量归档确认">
-            <h2>确认批量归档 {{archivePending.length}} 条订单？</h2>
-            <p>归档后，这些订单将从所有活跃物流列表移除，保留订单、历史物流信息与审计记录；管理员可在运营归档清单恢复。</p>
-            <div class="oversea-archive-dialog-actions">
-              <button type="button" :disabled="bulkBusy" @click="archivePending=null">取消</button>
-              <button type="button" class="confirm" :disabled="bulkBusy" @click="confirmArchive">确认归档 {{archivePending.length}} 条</button>
-            </div>
-          </section>
-        </div>
         <div v-if="activeOperationId!==null" class="native-operation-heading">
           <strong>当前订单操作 · 完整原有业务功能</strong>
           <button type="button" class="file-button" @click="activeOperationId=null">收起订单操作</button>
@@ -2137,6 +2139,7 @@ const compactPages = computed<(number|string)[]>(() => {
       <div v-if="!gridEnabled || activeOperationId!==null" class="oversea-table-wrap oversea-native-workflow">
         <table class="oversea-table">
           <thead><tr>
+            <th v-if="!gridEnabled && canArchive">归档选择</th>
             <th v-if="canTrackingSync || showShipoutSelection">
               <label v-if="showShipoutSelection" class="shipout-select-all">
                 <input type="checkbox" aria-label="选择当前页待发货订单"
@@ -2154,6 +2157,7 @@ const compactPages = computed<(number|string)[]>(() => {
           </tr></thead>
           <tbody>
             <tr v-for="row in nativeOperationRows" :key="row.order_id">
+              <td v-if="!gridEnabled && canArchive"><input type="checkbox" :aria-label="'选择归档 '+(row.erp_order_id??row.order_id)" :checked="archiveSelection.includes(row.order_id)" @change="selectLegacyArchive(row.order_id, ($event.target as HTMLInputElement).checked)" /></td>
               <td v-if="canTrackingSync || showShipoutSelection">
                 <input v-if="showShipoutSelection && row.shipment_status==='pending'" type="checkbox"
                   :aria-label="'选择推送 '+(row.erp_order_id??row.order_id)"
@@ -2349,6 +2353,7 @@ const compactPages = computed<(number|string)[]>(() => {
       </div>
 
       <footer v-if="!gridEnabled" class="oversea-footer">
+        <button v-if="canArchive" type="button" class="file-button" :disabled="bulkBusy || !archiveSelection.length" @click="applyReviewBulk({action:'archive',reason:''})">批量归档（{{archiveSelection.length}}）</button>
         <div class="pagination-summary">
           <span>共 {{ visibleTotal }} 条</span>
           <span>第 {{ rows.current_page }} / {{ rows.last_page }} 页</span>

@@ -232,13 +232,13 @@ describe('Vita Fulfillment Allocation V1.1', () => {
   })
 
   it('reuses domestic audited batch archive on processed/gift views with permission and confirmation', async () => {
-    const fetchSpy=vi.fn().mockResolvedValue({
+    const fetchSpy=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'archive-grant',warnings:['归档不会删除订单']})}).mockResolvedValueOnce({
       ok:true,json:async()=>({results:[{order_id:10,ok:true,message:'已归档'},{order_id:11,ok:false,message:'没有权限归档该订单'}]}),
     })
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
     vi.stubGlobal('fetch',fetchSpy)
     const wrapper=mountPage({...props,globalGridPilotEnabled:true,canOperate:false,canArchive:true})
     await flushPromises()
-    expect(wrapper.get('[data-testid="mock-select-rows"]').element).toBeTruthy()
     await wrapper.get('[data-testid="mock-select-rows"]').trigger('click')
     await flushPromises()
     const bulk=wrapper.get('[data-testid="grid-batch-footer"]')
@@ -248,18 +248,29 @@ describe('Vita Fulfillment Allocation V1.1', () => {
     await bulk.get('select[aria-label="批量操作"]').setValue('archive')
     await bulk.get('button.apply-batch').trigger('click')
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="allocation-batch-confirm"]')?.textContent).toContain('批量归档确认')
-    expect(document.body.textContent).toContain('不会删除订单')
-    expect(fetchSpy).not.toHaveBeenCalled()
-    document.body.querySelector<HTMLButtonElement>('[data-testid="allocation-batch-confirm-apply"]')?.click()
-    await flushPromises()
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
-    const [url,request]=fetchSpy.mock.calls[0]
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('不会删除订单'))
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    const [url,request]=fetchSpy.mock.calls[1]
     expect(url).toBe('/orders/archive/batch')
-    expect(JSON.parse(request.body as string)).toEqual({order_ids:[10,11]})
+    expect(JSON.parse(request.body as string)).toEqual({order_ids:[10,11],risk_confirmation:'archive-grant'})
+    confirm.mockRestore()
     wrapper.unmount()
   })
 
+  it('archives a legacy allocation row with archive-only permission', async () => {
+    const wrapper=mountPage({...props,globalGridPilotEnabled:false,canOperate:false,canArchive:true})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'legacy-grant',warnings:['归档风险']})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({results:[{order_id:10,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await wrapper.get('input[aria-label^="选择归档"]').setValue(true)
+      await wrapper.findAll('button').find(b=>b.text().includes('批量归档（1）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{order_ids:[10]},{order_ids:[10],risk_confirmation:'legacy-grant'}])
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
+  })
   it('does not offer bulk archive to accounts without orders.archive', async () => {
     const wrapper=mountPage({...props,globalGridPilotEnabled:true,canOperate:true,canArchive:false})
     await flushPromises()

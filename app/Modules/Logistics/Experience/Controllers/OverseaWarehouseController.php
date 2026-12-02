@@ -350,7 +350,7 @@ final class OverseaWarehouseController
                 ->whereIn(DB::raw('UPPER(code)'), [...array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 'FACTORY'])
                 ->orderBy('name')->get(['id', 'code', 'name']),
             'canReview' => $this->reviewAccess->allows($request->user()),
-            'canArchive' => $view !== 'exceptions' && (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
+            'canArchive' => (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canOperate' => ($warehouseKey !== 'all' || $view === 'pending')
                 && $this->executionAccess->allows($request->user()),
             'canTrackingSync' => app(LogisticsTrackingPushAccess::class)->allows($request->user()),

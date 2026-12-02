@@ -17,9 +17,7 @@ final class ManualBusinessRisk
     public static function confirm(Model $order, Authenticatable $actor, string $action, array $payload, array $facts, array $warnings, ?string $token): void
     {
         abort_unless(DB::transactionLevel() > 0, 500, '风险确认必须处于业务事务内。');
-        abort_unless($action === 'website_tracking_recovery'
-            ? app(LogisticsTrackingPushAccess::class)->allows($actor)
-            : app(LogisticsExecutionAccess::class)->allows($actor), 403, '无相应操作权限');
+        abort_unless(self::allows($actor, $action), 403, '无相应操作权限');
         $scope = self::scope($order, $actor, $action, $payload, $facts, $warnings);
         self::requireConfirmation($scope, $warnings, $token);
         app(AuditRecorder::class)->record(
@@ -34,7 +32,7 @@ final class ManualBusinessRisk
     public static function confirmBatch(Authenticatable $actor, string $action, string $fileToken, array $descriptors, ?string $token): array
     {
         abort_unless(DB::transactionLevel() > 0, 500, '风险确认必须处于业务事务内。');
-        abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403, '无相应操作权限');
+        abort_unless(self::allows($actor, $action), 403, '无相应操作权限');
         if ($descriptors === []) {
             return [];
         }
@@ -53,6 +51,15 @@ final class ManualBusinessRisk
 
         // Row confirmations are subsequently checked again against locked current facts.
         return array_map(fn (string $rowScope) => self::issue($rowScope), $scopes);
+    }
+
+    private static function allows(Authenticatable $actor, string $action): bool
+    {
+        return match ($action) {
+            'order_operational_archive', 'order_operational_archive_batch' => $actor->can('orders.view') && $actor->can('orders.archive'),
+            'website_tracking_recovery' => app(LogisticsTrackingPushAccess::class)->allows($actor),
+            default => app(LogisticsExecutionAccess::class)->allows($actor),
+        };
     }
 
     private static function scope(Model $order, Authenticatable $actor, string $action, array $payload, array $facts, array $warnings): string

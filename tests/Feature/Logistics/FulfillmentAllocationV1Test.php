@@ -163,9 +163,10 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->actingAs($viewer)->postJson('/orders/archive/batch', [
             'order_ids' => [$order->id],
         ])->assertForbidden();
-        $this->actingAs($archiver)->postJson('/orders/archive/batch', [
-            'order_ids' => [$order->id],
-        ])->assertOk()->assertJsonPath('success_count', 1)
+        $payload = ['order_ids' => [$order->id]];
+        $confirmation = $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $this->assertNull($order->fresh()->operational_archived_at);
+        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $confirmation])->assertOk()->assertJsonPath('success_count', 1)
             ->assertJsonPath('failed_count', 0);
         $this->assertNotNull($order->fresh()->operational_archived_at);
         $this->assertDatabaseHas('orders', [

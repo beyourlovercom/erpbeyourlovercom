@@ -5,12 +5,13 @@ namespace Tests\Feature\Orders;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\LogisticsStatusSummary;
 use App\Modules\Logistics\Application\ShipmentService;
-use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -30,9 +31,15 @@ final class OrderOperationalArchiveTest extends TestCase
         $first = $this->makeOrder($staff, 'batch-a');
         $second = $this->makeOrder($staff, 'batch-b');
 
-        $this->actingAs($staff)->postJson('/orders/archive/batch', [
-            'order_ids' => [$first->id, $second->id, 987654321],
-        ])->assertOk()->assertJsonPath('success_count', 2)
+        $payload = ['order_ids' => [$first->id, $second->id, 987654321]];
+        $challenge = $this->actingAs($staff)->postJson('/orders/archive/batch', $payload)
+            ->assertStatus(409)->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertNull($first->fresh()->operational_archived_at);
+        $other = $this->userWith(['orders.view', 'orders.archive']);
+        $this->actingAs($other)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $challenge])->assertStatus(409);
+        $this->actingAs($staff)->postJson('/orders/archive/batch', ['order_ids' => [$first->id], 'risk_confirmation' => $challenge])->assertStatus(409);
+        $this->assertNull($first->fresh()->operational_archived_at);
+        $this->actingAs($staff)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $challenge])->assertOk()->assertJsonPath('success_count', 2)
             ->assertJsonPath('failed_count', 1)
             ->assertJsonPath('results.0.ok', true)
             ->assertJsonPath('results.1.ok', true)
@@ -52,6 +59,23 @@ final class OrderOperationalArchiveTest extends TestCase
         $this->actingAs($staff)->postJson('/orders/archive/batch', [
             'order_ids' => [$first->id, $first->id],
         ])->assertUnprocessable();
+    }
+
+    public function test_archive_confirmation_is_bound_to_current_facts_and_audits_the_confirmed_actor(): void
+    {
+        $staff = $this->userWith(['orders.view', 'orders.archive']);
+        $order = $this->makeOrder($staff, 'risk-facts');
+        $payload = ['order_ids' => [$order->id]];
+        $old = $this->actingAs($staff)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $order->increment('workflow_revision');
+        $fresh = $this->actingAs($staff)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $old])
+            ->assertStatus(409)->json('confirmation');
+        $this->assertNull($order->fresh()->operational_archived_at);
+        $this->actingAs($staff)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $fresh])
+            ->assertOk()->assertJsonPath('success_count', 1);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => $order->id]);
+        $this->assertDatabaseHas('audit_records', ['action' => 'order.operational_archived', 'entity_id' => $order->id]);
+        $this->assertSame($staff->id, $order->fresh()->operational_archived_by);
     }
 
     public function test_archive_search_finds_order_beyond_first_page_without_leaking_other_matches(): void
@@ -85,7 +109,7 @@ final class OrderOperationalArchiveTest extends TestCase
             ->assertOk()->assertInertia(fn ($page) => $page->where('canArchiveOrder', true));
         $this->actingAs($staff)->patch('/customers/orders/'.$order->id, [])->assertForbidden();
         $this->actingAs($staff)->delete('/orders/'.$order->id.'/trash')->assertForbidden();
-        $this->actingAs($staff)->post('/orders/'.$order->id.'/archive')->assertRedirect('/orders/archive');
+        $this->confirmedArchive($staff, $order)->assertRedirect('/orders/archive');
         $this->assertDatabaseHas('orders', ['id' => $order->id, 'deleted_at' => null, 'archived_at' => null, 'operational_archived_by' => $staff->id]);
         $this->assertNotNull($order->fresh()->operational_archived_at);
         $this->assertDatabaseHas('order_external_references', ['order_id' => $order->id, 'reference' => 'OP-ARCH-MAIN']);
@@ -128,7 +152,7 @@ final class OrderOperationalArchiveTest extends TestCase
 
         $this->actingAs($staff)->get('/customers/orders/'.$child->id)->assertOk()
             ->assertInertia(fn ($page) => $page->where('canArchiveOrder', true));
-        $this->actingAs($staff)->post('/orders/'.$child->id.'/archive')->assertRedirect('/orders/archive');
+        $this->confirmedArchive($staff, $child)->assertRedirect('/orders/archive');
         $this->assertDatabaseHas('orders', ['id' => $root->id, 'operational_archived_at' => null]);
         $this->assertDatabaseHas('orders', ['id' => $sibling->id, 'operational_archived_at' => null]);
         $this->assertSame([$root->id, $sibling->id], Order::query()->eligibleForOperations()
@@ -141,8 +165,8 @@ final class OrderOperationalArchiveTest extends TestCase
         $this->actingAs($admin)->post('/orders/archive/'.$child->id.'/restore')->assertRedirect();
         $this->assertSame(3, Order::query()->eligibleForOperations()->whereIn('id', [$root->id, $child->id, $sibling->id])->count());
 
-        $this->actingAs($staff)->post('/orders/'.$child->id.'/archive')->assertRedirect('/orders/archive');
-        $this->actingAs($staff)->post('/orders/'.$root->id.'/archive')->assertRedirect('/orders/archive');
+        $this->confirmedArchive($staff, $child)->assertRedirect('/orders/archive');
+        $this->confirmedArchive($staff, $root)->assertRedirect('/orders/archive');
         $this->assertSame(0, Order::query()->eligibleForOperations()->whereIn('id', [$root->id, $child->id, $sibling->id])->count());
         $this->actingAs($staff)->get('/orders/archive')->assertOk()
             ->assertInertia(fn ($page) => $page->has('orders.data', 3));
@@ -184,7 +208,7 @@ final class OrderOperationalArchiveTest extends TestCase
     {
         $staff = $this->userWith(['orders.view', 'orders.archive']);
         $order = $this->makeOrder($staff, 'fulfillment');
-        $this->actingAs($staff)->post('/orders/'.$order->id.'/archive')->assertRedirect('/orders/archive');
+        $this->confirmedArchive($staff, $order)->assertRedirect('/orders/archive');
         try {
             app(ShipmentService::class)->saveDraft($order->fresh(), [], $staff);
             $this->fail('Archived order should be rejected before saving a shipment draft.');
@@ -201,11 +225,10 @@ final class OrderOperationalArchiveTest extends TestCase
         $order = $this->makeOrder($archiver, 'reactivate-factory');
         $factory = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
         $order->shipment()->create(['warehouse_id' => $factory->id, 'shipment_status' => 'pending']);
-        $this->actingAs($archiver)->post('/orders/'.$order->id.'/archive')->assertRedirect();
+        $this->confirmedArchive($archiver, $order)->assertRedirect();
 
-        $this->actingAs($editor)->get('/orders/archive')->assertOk()->assertInertia(fn ($page) =>
-            $page->where('canChangeStatus', true)->where('orders.data.0.can_change_status', true)
-                ->where('orders.data.0.workflow_status_projection.code', 'archived'));
+        $this->actingAs($editor)->get('/orders/archive')->assertOk()->assertInertia(fn ($page) => $page->where('canChangeStatus', true)->where('orders.data.0.can_change_status', true)
+            ->where('orders.data.0.workflow_status_projection.code', 'archived'));
         $this->actingAs($editor)->get('/customers/orders/'.$order->id)->assertOk()
             ->assertInertia(fn ($page) => $page->where('canEditWorkflowStatus', true));
         $this->actingAs($editor)->patchJson('/orders/'.$order->id.'/workflow-status', [
@@ -227,7 +250,7 @@ final class OrderOperationalArchiveTest extends TestCase
         $viewer = $this->userWith(['orders.view']);
         $editor = $this->userWith(['orders.view', 'orders.edit']);
         $order = $this->makeOrder($archiver, 'reactivate-denied');
-        $this->actingAs($archiver)->post('/orders/'.$order->id.'/archive')->assertRedirect();
+        $this->confirmedArchive($archiver, $order)->assertRedirect();
         $payload = ['workflow_status' => 'sending', 'expected_workflow_revision' => 0];
         $this->actingAs($viewer)->patchJson('/orders/'.$order->id.'/workflow-status', $payload)->assertForbidden();
         $this->actingAs($editor)->patchJson('/orders/'.$order->id.'/workflow-status', [
@@ -252,7 +275,7 @@ final class OrderOperationalArchiveTest extends TestCase
             'shipped_at' => now(), 'tracking_number' => 'ARCHIVED-TRACK-001',
         ]);
         $order->forceFill(['order_status' => 'shipped'])->save();
-        $this->actingAs($archiver)->post('/orders/'.$order->id.'/archive')->assertRedirect();
+        $this->confirmedArchive($archiver, $order)->assertRedirect();
         $this->actingAs($editor)->patchJson('/orders/'.$order->id.'/workflow-status', [
             'workflow_status' => 'sending', 'expected_workflow_revision' => 0,
         ])->assertStatus(409);
@@ -276,8 +299,8 @@ final class OrderOperationalArchiveTest extends TestCase
         $parent = $this->makeOrder($archiver, 'reactivate-parent');
         $child = $this->makeOrder($archiver, 'reactivate-child');
         $child->forceFill(['order_kind' => 'fulfillment_derived', 'fulfillment_parent_id' => $parent->id])->save();
-        $this->actingAs($archiver)->post('/orders/'.$parent->id.'/archive')->assertRedirect();
-        $this->actingAs($archiver)->post('/orders/'.$child->id.'/archive')->assertRedirect();
+        $this->confirmedArchive($archiver, $parent)->assertRedirect();
+        $this->confirmedArchive($archiver, $child)->assertRedirect();
         $this->actingAs($editor)->patchJson('/orders/'.$child->id.'/workflow-status', [
             'workflow_status' => 'sending', 'expected_workflow_revision' => 0,
         ])->assertStatus(409);
@@ -288,7 +311,7 @@ final class OrderOperationalArchiveTest extends TestCase
     {
         $actor = $this->userWith(['module.orders']);
         $order = $this->makeOrder($actor, 'module-restore');
-        $this->actingAs($actor)->post('/orders/'.$order->id.'/archive')->assertRedirect('/orders/archive');
+        $this->confirmedArchive($actor, $order)->assertRedirect('/orders/archive');
         $this->post('/orders/archive/'.$order->id.'/restore')->assertRedirect();
         $this->assertNull($order->fresh()->operational_archived_at);
         $this->get('/orders/trash')->assertForbidden();
@@ -305,6 +328,16 @@ final class OrderOperationalArchiveTest extends TestCase
         $user->roles()->attach($role);
 
         return $user;
+    }
+
+    private function confirmedArchive(User $actor, Order $order): TestResponse
+    {
+        $path = '/orders/'.$order->id.'/archive';
+        $token = $this->actingAs($actor)->postJson($path)->assertStatus(409)
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertNull($order->fresh()->operational_archived_at);
+
+        return $this->actingAs($actor)->post($path, ['risk_confirmation' => $token]);
     }
 
     private function makeOrder(User $owner, string $suffix): Order

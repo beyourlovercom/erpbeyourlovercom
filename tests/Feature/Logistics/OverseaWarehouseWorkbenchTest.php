@@ -208,7 +208,15 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseHas('orders', ['id' => $first->id, 'operational_archived_at' => null]);
         $this->actingAs($archiver)->get('/logistics/oversea?view=review')
             ->assertOk()->assertInertia(fn (Assert $page) => $page->where('rows.total', 2));
-        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)
+        foreach (['exceptions', 'stockout'] as $view) {
+            $this->actingAs($viewer)->get('/logistics/oversea?view='.$view)
+                ->assertOk()->assertInertia(fn (Assert $page) => $page->where('canArchive', false));
+            $this->actingAs($archiver)->get('/logistics/oversea?view='.$view)
+                ->assertOk()->assertInertia(fn (Assert $page) => $page->where('canArchive', true));
+        }
+        $confirmation = $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $this->assertNull($first->fresh()->operational_archived_at);
+        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $confirmation])
             ->assertOk()->assertJsonPath('success_count', 2)->assertJsonPath('failed_count', 0);
         self::assertNotNull($first->fresh()->operational_archived_at);
         self::assertNotNull($second->fresh()->operational_archived_at);
