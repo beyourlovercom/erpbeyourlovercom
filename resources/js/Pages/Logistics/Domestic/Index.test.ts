@@ -635,6 +635,23 @@ describe('Domestic logistics production workbench', () => {
     expect(weshipHistory.text()).not.toContain('上传纬狮单号表')
   })
 
+  it('confirms the batch risk once and resubmits the same preview token', async () => {
+    const wrapper=mount(Index,{props:{...baseProps,trackingImportPreview:{...baseProps.trackingImportPreview,risk_count:1}}})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({
+      error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'batch-grant',warnings:['订单 C50001-007 缺货记录'],
+    })}).mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({applied_count:1,blocked_count:0,failed_count:0})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      expect(wrapper.text()).toContain('风险待确认 1')
+      await wrapper.findAll('button').find(b=>b.text().includes('确认发货（仅可应用订单）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{token:'a'.repeat(64)},{token:'a'.repeat(64),risk_confirmation:'batch-grant'}])
+      expect(routerReload).toHaveBeenCalled()
+    } finally {wrapper.unmount();confirm.mockRestore()}
+  })
+
   it('applies only preview safe rows and reports queued Woo sync separately', async () => {
     const wrapper=mount(Index,{props:baseProps})
     expect(wrapper.text()).toContain('可应用 1 · 重复 0 · 阻断 1')

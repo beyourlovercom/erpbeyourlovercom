@@ -780,6 +780,34 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         }
     }
 
+    public function test_domestic_batch_stockout_risk_requires_one_scoped_confirmation(): void
+    {
+        $normal = $this->domesticOrder('C56101-007', '4PX', true, '111', 1);
+        $risk = $this->domesticOrder('C56102-007', '4PX', true, '222', 1);
+        $risk->forceFill(['workflow_status' => 'out_of_stock'])->save();
+        $risk->operationalMarkers()->create(['marker' => 'domestic_stockout', 'marked_at' => now()]);
+        $user = $this->logisticsViewer();
+        $user->roles()->first()->permissions()->attach(Permission::firstOrCreate(['key' => 'logistics.operate'], ['label' => 'logistics.operate']));
+        $base = '/logistics/china/4px/tracking-import';
+        $file = $this->speedaReturnXls([['C56101-007', 'REAL-56101'], ['C56102-007', 'REAL-56102']]);
+        $this->actingAs($user)->post($base.'/preview', ['file' => $file])->assertRedirect();
+        $stored = session('domestic_tracking_preview_4px');
+        self::assertSame(2, $stored['apply_count']);
+        self::assertSame(1, $stored['risk_count']);
+        $payload = ['token' => $stored['token']];
+        $token = $this->postJson($base.'/apply', $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        self::assertSame('pending', $normal->fresh()->shipment->shipment_status);
+        self::assertSame('pending', $risk->fresh()->shipment->shipment_status);
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => 'invalid'])->assertConflict();
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => $token])->assertOk()
+            ->assertJsonPath('applied_count', 2)->assertJsonPath('failed_count', 0);
+        self::assertSame('shipped', $normal->fresh()->shipment->shipment_status);
+        self::assertSame('shipped', $risk->fresh()->shipment->shipment_status);
+        self::assertFalse($risk->operationalMarkers()->where('marker', 'domestic_stockout')->exists());
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $risk->id, 'actor_id' => $user->id]);
+    }
+
     public function test_speeda_legacy_xls_return_applies_unreviewed_factory_order(): void
     {
         $safe = $this->domesticOrder('007-0923-c50003', '4PX', reviewed: true, phone: '111', quantity: 1);

@@ -26,6 +26,7 @@ final class OverseaTrackingReturnService
         private readonly ShipmentWebsiteSyncHandoff $syncHandoff,
         private readonly OverseaTrackingReturnFileReader $files,
         private readonly WarehouseOrderReference $references,
+        private readonly TrackingReturnRisk $risks,
     ) {}
 
     /** @return array<string,mixed> */
@@ -46,13 +47,14 @@ final class OverseaTrackingReturnService
     }
 
     /** @param array<string,mixed> $stored @return array<string,mixed> */
-    public function apply(string $warehouseKey, array $stored, string $token, Authenticatable $actor): array
+    public function apply(string $warehouseKey, array $stored, string $token, Authenticatable $actor, ?string $confirmation = null): array
     {
         abort_unless(isset($stored['token'], $stored['normalized_rows']) && hash_equals((string) $stored['token'], $token), 409, '上传预览已失效，请重新上传。');
         $plan = $this->plan($warehouseKey, (array) $stored['normalized_rows']);
         // A row that was blocked during preview never gains implicit authorization
         // merely because its state changed before apply. Other rows remain independent.
         $previous = collect($stored['rows'] ?? [])->keyBy('row');
+        $grants = $this->risks->confirm('oversea_tracking_return:'.$warehouseKey, $token, $plan['rows'], $stored['rows'] ?? [], $actor, $confirmation);
         $appliedIds = [];
         $results = [];
         $sync = [];
@@ -63,22 +65,19 @@ final class OverseaTrackingReturnService
                 continue;
             }
             $prior = $previous->get($row['row']);
-            if (! $prior || $prior['status'] !== 'apply'
-                || $prior['order_id'] !== $row['order_id']
-                || $prior['tracking_number'] !== $row['tracking_number']
-                || $prior['carrier'] !== $row['carrier']
-                || ($prior['shipment_facts'] ?? null) !== $row['shipment_facts']) {
+            if (! $this->risks->samePreview($row, $prior)) {
                 $results[] = [...$row, 'status' => 'blocked', 'message' => '订单或履约信息已变化，请重新预览该单。'];
 
                 continue;
             }
             try {
-                DB::transaction(function () use ($row, $actor): void {
+                DB::transaction(function () use ($row, $actor, $token, $grants): void {
                     $order = Order::query()->eligibleForOperations()->whereKey($row['order_id'])->lockForUpdate()->firstOrFail();
                     $shipment = $order->shipment()->lockForUpdate()->firstOrFail();
                     $review = $shipment->overseaReview()->lockForUpdate()->first();
                     abort_unless($this->shipmentFacts($order, $shipment, $review) === $row['shipment_facts'],
                         409, '订单或审核信息已变化，请重新预览该单。');
+                    $grant = $this->risks->grant($order, $shipment, $row, $token, $grants);
                     $this->shipments->markShipped($order, [
                         'warehouse_id' => $shipment->warehouse_id,
                         'carrier' => $row['carrier'],
@@ -86,7 +85,7 @@ final class OverseaTrackingReturnService
                         'tracking_number' => $row['tracking_number'],
                         'shipped_at' => $row['shipped_at'],
                         'logistics_note' => $shipment->logistics_note,
-                    ], $actor);
+                    ], $actor, null, $grant);
                     OverseaWarehouseReview::query()->where('order_id', $order->id)->update(['progress' => 'shipped']);
                 });
                 $appliedIds[] = (int) $row['order_id'];
@@ -225,6 +224,8 @@ final class OverseaTrackingReturnService
                 }
             }
 
+            $risk = $status === 'apply' && $order && $shipment
+                ? $this->risks->fingerprint($order, $shipment, $tracking, (string) $carrier) : null;
             $planned[] = [
                 'row' => (int) ($row['row'] ?? 0),
                 'order_id' => $order?->id,
@@ -244,7 +245,8 @@ final class OverseaTrackingReturnService
                 'provider_evidence' => $row['provider_evidence'] ?? [],
                 'status' => $status,
                 'shipment_facts' => $order && $shipment ? $this->shipmentFacts($order, $shipment, $review) : null,
-                'message' => implode('；', $messages),
+                'risk_fingerprint' => $risk,
+                'message' => $risk ? '缺货记录：人工核实真实出库后确认风险。' : implode('；', $messages),
             ];
         }
 
@@ -260,6 +262,7 @@ final class OverseaTrackingReturnService
         return [
             'rows' => $planned,
             'apply_count' => collect($planned)->where('status', 'apply')->count(),
+            'risk_count' => collect($planned)->where('status', 'apply')->whereNotNull('risk_fingerprint')->count(),
             'noop_count' => collect($planned)->where('status', 'noop')->count(),
             'blocked_count' => collect($planned)->where('status', 'blocked')->count(),
         ];

@@ -737,6 +737,19 @@ describe('Oversea Dede file exchange workbench', () => {
     await button!.trigger('click')
     expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/us-moreplus/tracking-import/apply', { token: 'a'.repeat(64) }, { preserveScroll: true })
   })
+  it('uses the common risk confirmation for overseas batch return', async () => {
+    const wrapper=mountPage({trackingImportPreview:{...preview,risk_count:1}})
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'batch-grant',warnings:['缺货记录']}}})
+      .mockResolvedValueOnce({data:{applied_count:1,blocked_count:0,failed_count:0,message:'登记完成'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try{
+      expect(wrapper.text()).toContain('风险待确认 1')
+      await wrapper.findAll('button').find(b=>b.text().includes('确认导入并标记已发货'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{token:'a'.repeat(64)},{token:'a'.repeat(64),risk_confirmation:'batch-grant'}])
+    }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
+  })
   it('applies ready rows even when another preview row is blocked', async () => {
     const wrapper = mountPage({trackingImportPreview:{...preview,blocked_count:1}})
     const button = wrapper.findAll('button').find(button => button.text().includes('确认导入并标记已发货'))

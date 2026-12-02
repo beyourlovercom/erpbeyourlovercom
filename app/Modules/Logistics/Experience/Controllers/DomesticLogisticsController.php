@@ -190,6 +190,7 @@ final class DomesticLogisticsController
                 'token' => $preview['token'],
                 'rows' => $preview['rows'],
                 'apply_count' => $preview['apply_count'],
+                'risk_count' => $preview['risk_count'] ?? 0,
                 'noop_count' => $preview['noop_count'],
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
@@ -468,12 +469,12 @@ final class DomesticLogisticsController
     public function applyTrackingReturn(Request $request, string $provider): RedirectResponse|JsonResponse
     {
         $provider = $this->provider($provider);
-        $data = $request->validate(['token' => ['required', 'string', 'size:64']]);
+        $data = $request->validate(['token' => ['required', 'string', 'size:64'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
         $key = "domestic_tracking_preview_{$provider}";
         $stored = session($key);
         abort_unless(is_array($stored), 409, '没有可应用的国内物流回传预览。');
 
-        $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user());
+        $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
         session()->forget([$key, 'domestic_tracking_preview_provider']);
 
         $message = sprintf(

@@ -461,15 +461,15 @@ final class OverseaWarehouseController
             ->with('success', sprintf('单号表预览完成：可应用 %d，重复/已应用 %d，阻断 %d。', $preview['apply_count'], $preview['noop_count'], $preview['blocked_count']));
     }
 
-    public function applyTrackingReturn(Request $request, string $warehouse): RedirectResponse
+    public function applyTrackingReturn(Request $request, string $warehouse): RedirectResponse|JsonResponse
     {
         $warehouse = in_array($warehouse, ['us-sm', 'us-sj', 'usa-sj'], true) ? 'us-3sm' : $warehouse;
         abort_unless(array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
-        $data = $request->validate(['token' => ['required', 'string', 'size:64']]);
+        $data = $request->validate(['token' => ['required', 'string', 'size:64'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
         $key = $this->trackingSessionKey($warehouse);
         $stored = $request->session()->get($key);
         abort_unless(is_array($stored), 409, '没有有效的单号表预览，请重新上传。');
-        $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user());
+        $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
         $request->session()->forget($key);
         $pending = collect($result['sync'])->where('status', 'pending')->count();
         $handoffFailed = collect($result['sync'])->where('status', 'handoff_failed')->count();
@@ -478,6 +478,12 @@ final class OverseaWarehouseController
         $details = $issues->take(5)->map(fn ($row) => $row['order_number'].'：'.$row['message'])->implode('；');
         $message = sprintf('ERP 发货已登记 %d 单，重复跳过 %d 单，阻断 %d 单，执行失败 %d 单；官网待同步 %d 单，任务登记异常 %d 单。',
             $result['applied_count'], $result['noop_count'], $result['blocked_count'], $result['failed_count'], $pending, $handoffFailed);
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $message, 'applied_count' => $result['applied_count'],
+                'blocked_count' => $result['blocked_count'], 'failed_count' => $result['failed_count'],
+                'sync_handoff_failed_count' => $handoffFailed]);
+        }
 
         return redirect("/logistics/oversea/{$warehouse}?view=".($result['applied_count'] > 0 ? 'shipped' : 'pending'))
             ->with($handoffFailed || $issues->isNotEmpty() ? 'warning' : 'success',

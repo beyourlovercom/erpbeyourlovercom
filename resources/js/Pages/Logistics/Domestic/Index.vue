@@ -4,7 +4,7 @@ import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
-import { withManualBusinessRisk } from '../../../lib/withManualBusinessRisk'
+import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../../lib/withManualBusinessRisk'
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
@@ -49,7 +49,7 @@ type Row = {
 }
 type PageRows = { data:Row[]; current_page:number; last_page:number; per_page?:number; total:number }
 type PreviewRow = { row:number; order_id:number|null; order_number:string; erp_order_id?:string|null; tracking_number:string; carrier:string; provider_status:string|null; status:string; message:string }
-type Preview = { token:string; rows:PreviewRow[]; apply_count:number; noop_count:number; blocked_count:number }
+type Preview = { token:string; rows:PreviewRow[]; apply_count:number; noop_count:number; blocked_count:number; risk_count?:number }
 type ProviderStatus = Record<'4px'|'weship',{export_ready:boolean;return_ready:boolean;label:string;note?:string;reason?:string}>
 type CarrierOption = {value:string;label:string;default_service_value?:string|null;services:{value:string;label:string;name_zh?:string|null}[]}
 
@@ -798,6 +798,7 @@ const importPost = async (url:string, body:BodyInit, isJson = false):Promise<Rec
   let data:Record<string,any> = {}
   try { data = await response.json() } catch { /* 500 HTML / session expiration */ }
   if (!response.ok) {
+    if(response.status===409 && data.error_code==='MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')throw new ManualBusinessRiskChallenge(data)
     // Never retry a write automatically: the session may have rotated and
     // we must not duplicate a partially completed batch operation.
     if (response.status === 419) {
@@ -843,7 +844,9 @@ const applyPreview = async () => {
     ? '/logistics/china/pending-batch/tracking-import/apply'
     : '/logistics/china/' + props.trackingImportProvider + '/tracking-import/apply'
   try {
-    const result=await importPost(url,JSON.stringify({token:props.trackingImportPreview.token}),true)
+    const result=await withManualBusinessRisk('批量真实发货登记',{token:props.trackingImportPreview.token},
+      payload=>importPost(url,JSON.stringify(payload),true))
+    if(!result)return
     router.reload({ only:['trackingImportPreview','trackingImportProvider','rows','viewCounts'] })
     const failed=Number(result.failed_count ?? 0)
     const queued=Number(result.sync_pending_count ?? 0)
@@ -934,7 +937,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
 
       <section v-if="view==='pending' && trackingImportPreview && trackingImportProvider" class="preview">
         <div class="preview-head">
-          <div><strong>{{ previewLabel }} · 回传预览</strong><span>可应用 {{ trackingImportPreview.apply_count }} · 重复 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}</span></div>
+          <div><strong>{{ previewLabel }} · 回传预览</strong><span>可应用 {{ trackingImportPreview.apply_count }} · 重复 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}<template v-if="trackingImportPreview.risk_count"> · 风险待确认 {{ trackingImportPreview.risk_count }}</template></span></div>
           <button v-if="canOperate && trackingImportPreview.apply_count>0" class="primary" type="button" :disabled="applyBusy || uploadBusy" @click="applyPreview">{{ applyBusy ? '登记中…' : '确认发货（仅可应用订单）' }}</button>
         </div>
         <p>阻断订单不参与发货。可应用订单逐单登记 ERP Shipment；官网物流由同步模块每 30 分钟处理一次，最终状态以官网回读为准。</p>

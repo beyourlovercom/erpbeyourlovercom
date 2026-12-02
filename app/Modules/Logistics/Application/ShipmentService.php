@@ -256,12 +256,9 @@ final class ShipmentService
                     && $shipment->shipment_status === 'pending' && $shipment->shipped_at === null
                     && filled($trackingNumber) && $selectedWarehouseId
                     && (int) $selectedWarehouseId === (int) $shipment->warehouse_id, 409, '请先核实实际出库、原仓及真实物流单号。');
-                ManualBusinessRisk::confirm($lockedOrder, $actor, 'confirm_actual_shipment',
-                    ['tracking_number' => $trackingNumber, 'warehouse_id' => $selectedWarehouseId, 'carrier' => $selectedCarrier, 'service' => $normalizedService['service']],
-                    ['shipment' => $before, 'workflow_revision' => $lockedOrder->workflow_revision,
-                        'routing_revision' => $lockedOrder->routing_revision, 'stockout' => $stockoutFacts],
-                    ['ERP 仍有缺货记录。仅当该订单已经真实出库、物流单号及实际发货仓核实无误时，才确认发货；本次不向仓库创建订单。'],
-                    $manualRisk['confirmation']);
+                $descriptor = $this->actualShipmentRisk($lockedOrder, $shipment, $attributes, $manualRisk['batch_context'] ?? null);
+                ManualBusinessRisk::confirm($lockedOrder, $actor, $descriptor['action'], $descriptor['payload'],
+                    $descriptor['facts'], $descriptor['warnings'], $manualRisk['confirmation']);
                 // Clear only this fulfillment's obsolete shortage classification.
                 // Never change a sibling or parent's shortage decision.
                 if ($lockedOrder->workflow_status === 'out_of_stock') {
@@ -848,6 +845,27 @@ final class ShipmentService
                 '国内订单已标记缺货，不允许确认发货。',
             );
         }
+    }
+
+    /** Same scope for individual and batch actual-shipment confirmation. */
+    public function actualShipmentRisk(Model $order, Model $shipment, array $attributes, ?string $batchContext = null): ?array
+    {
+        $stockout = $this->stockoutRiskFacts($order);
+        if ($stockout === []) {
+            return null;
+        }
+
+        return [
+            'order' => $order,
+            'action' => $batchContext === null ? 'confirm_actual_shipment' : 'tracking_return_actual_shipment',
+            'payload' => ['tracking_number' => $this->canonicalTrackingNumber($attributes['tracking_number'] ?? null),
+                'warehouse_id' => (int) ($attributes['warehouse_id'] ?? $shipment->warehouse_id),
+                'carrier' => trim((string) ($attributes['carrier'] ?? '')), 'service' => trim((string) ($attributes['service'] ?? '')),
+                'batch_context' => $batchContext],
+            'facts' => ['shipment' => $this->snapshot($shipment), 'workflow_revision' => $order->workflow_revision,
+                'routing_revision' => $order->routing_revision, 'stockout' => $stockout],
+            'warnings' => ['ERP 仍有缺货记录。仅当该订单已经真实出库、物流单号及实际发货仓核实无误时，才确认发货；本次不向仓库创建订单。'],
+        ];
     }
 
     private function stockoutRiskFacts(Model $order): array

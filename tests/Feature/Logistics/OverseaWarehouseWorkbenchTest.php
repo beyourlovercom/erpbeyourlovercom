@@ -2252,6 +2252,37 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
     }
 
+    public function test_oversea_batch_stockout_risk_confirms_actual_shipment_without_new_warehouse_order(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouse = $this->warehouses()['US-LA'];
+        $normal = $this->orderAt($warehouse, 'C56201-007');
+        $risk = $this->orderAt($warehouse, 'C56202-007');
+        foreach ([$normal, $risk] as $order) {
+            $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+        }
+        $risk->forceFill(['workflow_status' => 'out_of_stock'])->save();
+        $csv = "订单号,Carrier,Tracking No.,发货时间(ISO8601含时区)\n"
+            ."C56201-007,USPS,REAL-56201,2026-09-15T10:30:00-07:00\n"
+            ."C56202-007,USPS,REAL-56202,2026-09-15T10:30:00-07:00\n";
+        $base = '/logistics/oversea/us-moreplus/tracking-import';
+        $this->post($base.'/preview', ['file' => UploadedFile::fake()->createWithContent('return.csv', $csv)])->assertRedirect();
+        $stored = session('logistics.oversea_tracking_return.us-moreplus');
+        $this->assertSame(2, $stored['apply_count']);
+        $this->assertSame(1, $stored['risk_count']);
+        $payload = ['token' => $stored['token']];
+        $token = $this->postJson($base.'/apply', $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertSame('pending', $normal->fresh()->shipment->shipment_status);
+        $this->assertSame('pending', $risk->fresh()->shipment->shipment_status);
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => $token])->assertOk()
+            ->assertJsonPath('applied_count', 2)->assertJsonPath('failed_count', 0);
+        $this->assertSame('shipped', $normal->fresh()->shipment->shipment_status);
+        $this->assertSame('shipped', $risk->fresh()->shipment->shipment_status);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $risk->id]);
+    }
+
     public function test_mixed_tracking_return_isolates_blocked_duplicate_and_changed_rows(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);

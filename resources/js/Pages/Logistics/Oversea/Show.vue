@@ -90,7 +90,7 @@ const columnDefinitions: GridColumnDefinition<ColumnKey>[] = [
   { key:'material_full_name', label:'库存表名称', defaultVisible:false },
 ]
 type TrackingImportRow = { row:number; order_id:number|null; order_number:string; tracking_number:string; carrier:string|null; shipped_at:string; shipped_time_source:'provider'|'apply'; provider_order_reference:string|null; provider_service:string|null; provider_status:string|null; status:'apply'|'noop'|'blocked'; message:string }
-type TrackingImportPreview = { token:string; rows:TrackingImportRow[]; apply_count:number; noop_count:number; blocked_count:number }
+type TrackingImportPreview = { token:string; rows:TrackingImportRow[]; apply_count:number; noop_count:number; blocked_count:number; risk_count?:number }
 const props = defineProps<{
   orderFields?:OrderFieldRegistryProjection|null
   warehouseKey:string; warehouse:WarehouseOption|null; warehouseOptions:WarehouseOption[]; view:string
@@ -1205,9 +1205,28 @@ const previewTrackingFile = (event:Event) => {
   data.append('file', file)
   router.post(`${basePath.value}/tracking-import/preview`, data, { forceFormData:true, preserveScroll:true, onFinish:() => { input.value = '' } })
 }
-const applyTrackingPreview = () => {
-  if (!props.trackingImportPreview) return
-  router.post(`${basePath.value}/tracking-import/apply`, { token:props.trackingImportPreview.token }, { preserveScroll:true })
+const trackingApplyBusy=ref(false)
+const applyTrackingPreview = async () => {
+  if (!props.trackingImportPreview || trackingApplyBusy.value || !props.canOperate) return
+  const url=`${basePath.value}/tracking-import/apply`
+  const payload={token:props.trackingImportPreview.token}
+  if(!props.trackingImportPreview.risk_count){
+    router.post(url,payload,{preserveScroll:true})
+    return
+  }
+  trackingApplyBusy.value=true
+  try{
+    const result=await withManualBusinessRisk('批量真实发货登记',payload,
+      data=>axios.post(url,data,{headers:{Accept:'application/json',...currentCsrfHeaders()}}))
+    if(!result)return
+    const data=result.data
+    publishGlobalFeedback({state:data.blocked_count||data.failed_count||data.sync_handoff_failed_count?'BLOCKED':'SUCCESS',
+      title:'ERP 批量登记结果',message:String(data.message??'请核对真实发货结果。')})
+    router.reload({only:['trackingImportPreview','rows','viewCounts']})
+  }catch(error){
+    publishGlobalFeedback({state:'ERROR',title:'批量登记未确认',
+      message:axios.isAxiosError(error)?String(error.response?.data?.message??'请刷新核对真实状态。'):'请刷新核对真实状态。'})
+  }finally{trackingApplyBusy.value=false}
 }
 const trackingStatusText = (status:TrackingImportRow['status']) => status === 'apply' ? '可应用' : (status === 'noop' ? '重复跳过' : '阻断')
 const approve = (row:Row) => {
@@ -1949,9 +1968,9 @@ const compactPages = computed<(number|string)[]>(() => {
         <div class="tracking-preview-head">
           <div>
             <strong>单号表预览</strong>
-            <span>可应用 {{ trackingImportPreview.apply_count }} · 重复跳过 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}</span>
+            <span>可应用 {{ trackingImportPreview.apply_count }} · 重复跳过 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}<template v-if="trackingImportPreview.risk_count"> · 风险待确认 {{ trackingImportPreview.risk_count }}</template></span>
           </div>
-          <button type="button" class="file-button primary" :disabled="trackingImportPreview.apply_count === 0" @click="applyTrackingPreview">确认导入并标记已发货</button>
+          <button type="button" v-if="canOperate" class="file-button primary" :disabled="trackingImportPreview.apply_count === 0 || trackingApplyBusy" @click="applyTrackingPreview">确认导入并标记已发货</button>
         </div>
         <p class="tracking-hint">Tracking 是发货事实主键。仓库状态如“处理中 / Pending”不会阻止发货；有可靠发货时间则沿用，没有则以本次确认时间记为 shipped_at。本次仅登记可应用订单；阻断项保留原状态，核对后重新上传，不影响其他订单。</p>
         <div class="tracking-preview-table-wrap">
