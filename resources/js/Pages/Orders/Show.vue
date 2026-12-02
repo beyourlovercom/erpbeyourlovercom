@@ -496,9 +496,16 @@ const toggleMarker = (key: string) => {
   }
   router.post('/orders/' + props.order.id + '/operational-markers/' + key, { active: !markerActive(key) }, { preserveScroll: true })
 }
-const archiveOrder = () => {
-  if (!props.canArchiveOrder || !window.confirm('确认归档此订单？归档后订单将退出所有分配、发货和仓库操作序列，归档母单会同时移出子单；不会取消外部仓库订单。财务、物流、同步和历史记录不会删除。')) return
-  router.post('/orders/' + props.order.id + '/archive')
+const archiveBusy=ref(false)
+const archiveOrder = async () => {
+  if (!props.canArchiveOrder || archiveBusy.value) return
+  archiveBusy.value=true
+  try {
+    const result=await withManualBusinessRisk('订单归档',{},body=>axios.post('/orders/'+props.order.id+'/archive',body,{headers:{Accept:'application/json'}}))
+    if(result!==null)router.visit('/orders/archive')
+  } catch(error) {
+    publishGlobalFeedback({state:'ERROR',title:'归档未完成',message:axios.isAxiosError(error)?String(error.response?.data?.message??error.message):'请刷新核对订单状态。'})
+  } finally {archiveBusy.value=false}
 }
 
 const shipmentStatusLabel = computed(() => {
@@ -1414,7 +1421,7 @@ onBeforeUnmount(() => {
           <div class="ord-marker-row">
             <button v-for="marker in operationalMarkerOptions" :key="marker.key" type="button" class="erp-btn erp-btn-secondary ord-marker" :class="{ active: markerActive(marker.key) }" :disabled="markerDisabled(marker.key)" :title="marker.key==='stockout' && isDomesticFactory && markerActive(marker.key) ? '已在国内缺货单；请在缺货列表确认已到货' : undefined" @click="toggleMarker(marker.key)">{{ markerActive(marker.key) ? '✓ ' : '' }}{{ marker.label }}</button>
             <button v-if="canEditWorkflowStatus && order.order_kind === 'customer'" type="button" class="erp-btn erp-btn-secondary ord-marker" :disabled="coreStatusSaving || order.workflow_status_projection?.code === 'cancelled'" @click="changeCoreStatus('cancelled')">取消订单</button>
-            <button type="button" class="erp-btn erp-btn-secondary ord-marker" :disabled="!canArchiveOrder" :aria-label="directlyArchived ? '订单已归档' : '归档订单'" @click="archiveOrder">{{ directlyArchived ? '已归档' : '归档订单' }}</button>
+            <button type="button" class="erp-btn erp-btn-secondary ord-marker" :disabled="!canArchiveOrder || archiveBusy" :aria-label="directlyArchived ? '订单已归档' : '归档订单'" @click="archiveOrder">{{ directlyArchived ? '已归档' : '归档订单' }}</button>
           </div>
           <p v-if="operationallyArchived" class="ord-operational-archive-warning" role="status">运营归档：已退出分配、发货和仓库操作序列。财务、物流、同步和历史记录仍予保留。</p>
         </div>

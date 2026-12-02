@@ -768,14 +768,14 @@ const applyGridBatch = async (payload:{action:string;reason:string}) => {
     return
   }
   const ids=[...selectedBulkOrderIds.value]
-  if(payload.action==='archive' && !window.confirm('风险提醒：归档 '+ids.length+' 条订单会退出活跃物流列表，归档母单会同时移出子单；不会取消外部仓库订单、删除历史或修改真实物流。确认归档？'))return
   bulkBusy.value=true
   try {
     const archive=payload.action==='archive'
     const forced=payload.action==='force_return_allocation'
-    const result=await importPost(archive?'/orders/archive/batch':forced
-      ?'/logistics/china/batch-return-allocation':'/logistics/china/batch-review',
-      JSON.stringify({order_ids:ids,...(!archive&&!forced?{action:payload.action,reason:payload.reason}:{})}),true)
+    const result=archive?await withManualBusinessRisk('批量归档',{order_ids:ids},body=>importPost('/orders/archive/batch',JSON.stringify(body),true))
+      :await importPost(forced?'/logistics/china/batch-return-allocation':'/logistics/china/batch-review',
+      JSON.stringify({order_ids:ids,...(!forced?{action:payload.action,reason:payload.reason}:{})}),true)
+    if(result===null)return
     const results=(result.results??[]) as {order_id:number;ok:boolean;message:string}[]
     const success=results.filter(row=>row.ok)
     const errors=results.filter(row=>!row.ok)
@@ -1124,9 +1124,10 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       </div>
       <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view==='stockout' && activeOperationId!==null) || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
         <table>
-          <thead><tr><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th>Tracking</th><th>收件人</th><th>电话</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
+          <thead><tr><th v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'">归档选择</th><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th>Tracking</th><th>收件人</th><th>电话</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
           <tbody>
             <tr v-for="row in nativeOperationRows" :key="row.order_id">
+              <td v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'"><input v-model="selectedBulkOrderIds" type="checkbox" :value="row.order_id" :aria-label="'选择归档 '+(row.erp_order_id??row.order_id)" /></td>
               <td v-if="canTrackingSync && view!=='stockout'"><input v-if="eligibleForBatchTracking(row)" type="checkbox"
                 :aria-label="'选择同步 '+(row.erp_order_id??row.order_id)" :checked="trackingSelection.includes(row.order_id)"
                 @change="chooseTracking(row.order_id, ($event.target as HTMLInputElement).checked)" /></td>
@@ -1209,6 +1210,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
             <tr v-if="!rows.data.length"><td :colspan="(view==='review'?17:view==='pending'?16:14)+(canTrackingSync && view!=='stockout'?2:0)+(view==='exceptions' && canOperate?1:0)" class="empty">当前视图暂无订单</td></tr>
           </tbody>
         </table>
+        <button v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'" type="button" class="secondary" :disabled="bulkBusy || !selectedBulkOrderIds.length" @click="applyGridBatch({action:'archive',reason:''})">批量归档（{{selectedBulkOrderIds.length}}）</button>
       </div>
       <footer>共 {{ rows.total }} 条</footer>
       <CompactWorkspaceHelp>

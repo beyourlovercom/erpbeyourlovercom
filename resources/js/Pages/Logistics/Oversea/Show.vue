@@ -30,7 +30,7 @@ import { useAccountGridPreferences, type GridColumnDefinition } from '../../../C
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
 import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
 import { warehousePreflightMessage } from '../../../lib/warehousePreflightMessage'
-import { withManualBusinessRisk } from '../../../lib/withManualBusinessRisk'
+import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../../lib/withManualBusinessRisk'
 import { resolveWarehousePortal } from '../../../lib/warehousePortal'
 
 type WarehouseOption = { key:string; id:number; code:string; label:string; carrier:string|null; url:string }
@@ -154,6 +154,9 @@ const returnAllocationSelection = ref<number[]>([])
 // review/shipout/tracking eligibility. This does not grant archive permission.
 const archiveSelection = ref<number[]>([])
 const archivePending = ref<number[]|null>(null)
+const selectLegacyArchive = (id:number,checked:boolean) => {
+  archiveSelection.value=checked?[...new Set([...archiveSelection.value,id])]:archiveSelection.value.filter(v=>v!==id)
+}
 type BulkShipRow = {
   order_id:number;order_no:string;warehouse:string|null;tracking_number:string
   eligible:boolean;message:string;status?:string;ok?:boolean
@@ -1390,6 +1393,7 @@ const applyReviewBulk = async (payload:{action:string;reason:string}) => {
       return
     }
     archivePending.value=[...archiveSelection.value]
+    await confirmArchive()
     return
   }
   if(!props.canReview||!reviewSelection.value.length
@@ -1432,13 +1436,18 @@ const confirmArchive = async () => {
   bulkBusy.value=true
   archivePending.value=null
   try{
-    const response=await workspaceActivity.request('/orders/archive/batch', {
+    const data=await withManualBusinessRisk('批量归档',{order_ids:ids},async payload=>{
+      const response=await workspaceActivity.request('/orders/archive/batch', {
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{Accept:'application/json','Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...currentCsrfHeaders()},
-      body:JSON.stringify({order_ids:ids}),
+      body:JSON.stringify(payload),
+      })
+      const result=await response.json() as {message?:string;error_code?:string;results?:{order_id:number;ok:boolean;message:string}[]}
+      if(response.status===409 && result.error_code==='MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')throw new ManualBusinessRiskChallenge(result)
+      if(!response.ok)throw new Error(response.status===419?'登录会话已过期，请刷新后核对。':result.message||'归档请求未完成')
+      return result
     })
-    const data=await response.json() as {message?:string;results?:{order_id:number;ok:boolean;message:string}[]}
-    if(!response.ok)throw new Error(response.status===419?'登录会话已过期，请刷新后核对。':data.message||'归档请求未完成')
+    if(data===null)return
     if(!Array.isArray(data.results)||data.results.length!==ids.length)throw new Error('归档结果不完整，请查看运营归档清单核对，不要直接重试。')
     const failed=data.results.filter(item=>!item.ok)
     const failureIds=new Set(failed.map(item=>item.order_id))
@@ -2122,16 +2131,6 @@ const compactPages = computed<(number|string)[]>(() => {
             </div>
           </div>
         </div>
-        <div v-if="archivePending" class="oversea-archive-overlay"  data-testid="oversea-archive-confirm" role="presentation">
-          <section class="oversea-archive-dialog" role="dialog" aria-modal="true" aria-label="海外仓批量归档确认">
-            <h2>确认批量归档 {{archivePending.length}} 条订单？</h2>
-            <p>风险提醒：归档后订单退出活跃物流列表；归档母单会同时移出其子单。即使缺货、异常、未发货或没有单号也可以归档。ERP 不会取消外部仓库订单或修改物流事实；请确认已核实仓库情况。历史与审计记录保留，有恢复权限的员工可恢复。</p>
-            <div class="oversea-archive-dialog-actions">
-              <button type="button" :disabled="bulkBusy" @click="archivePending=null">取消</button>
-              <button type="button" class="confirm" :disabled="bulkBusy" @click="confirmArchive">确认归档 {{archivePending.length}} 条</button>
-            </div>
-          </section>
-        </div>
         <div v-if="activeOperationId!==null" class="native-operation-heading">
           <strong>当前订单操作 · 完整原有业务功能</strong>
           <button type="button" class="file-button" @click="activeOperationId=null">收起订单操作</button>
@@ -2140,6 +2139,7 @@ const compactPages = computed<(number|string)[]>(() => {
       <div v-if="!gridEnabled || activeOperationId!==null" class="oversea-table-wrap oversea-native-workflow">
         <table class="oversea-table">
           <thead><tr>
+            <th v-if="!gridEnabled && canArchive">归档选择</th>
             <th v-if="canTrackingSync || showShipoutSelection">
               <label v-if="showShipoutSelection" class="shipout-select-all">
                 <input type="checkbox" aria-label="选择当前页待发货订单"
@@ -2157,6 +2157,7 @@ const compactPages = computed<(number|string)[]>(() => {
           </tr></thead>
           <tbody>
             <tr v-for="row in nativeOperationRows" :key="row.order_id">
+              <td v-if="!gridEnabled && canArchive"><input type="checkbox" :aria-label="'选择归档 '+(row.erp_order_id??row.order_id)" :checked="archiveSelection.includes(row.order_id)" @change="selectLegacyArchive(row.order_id, ($event.target as HTMLInputElement).checked)" /></td>
               <td v-if="canTrackingSync || showShipoutSelection">
                 <input v-if="showShipoutSelection && row.shipment_status==='pending'" type="checkbox"
                   :aria-label="'选择推送 '+(row.erp_order_id??row.order_id)"
@@ -2352,6 +2353,7 @@ const compactPages = computed<(number|string)[]>(() => {
       </div>
 
       <footer v-if="!gridEnabled" class="oversea-footer">
+        <button v-if="canArchive" type="button" class="file-button" :disabled="bulkBusy || !archiveSelection.length" @click="applyReviewBulk({action:'archive',reason:''})">批量归档（{{archiveSelection.length}}）</button>
         <div class="pagination-summary">
           <span>共 {{ visibleTotal }} 条</span>
           <span>第 {{ rows.current_page }} / {{ rows.last_page }} 页</span>

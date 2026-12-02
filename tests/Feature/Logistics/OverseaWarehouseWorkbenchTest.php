@@ -214,7 +214,9 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             $this->actingAs($archiver)->get('/logistics/oversea?view='.$view)
                 ->assertOk()->assertInertia(fn (Assert $page) => $page->where('canArchive', true));
         }
-        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)
+        $confirmation = $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $this->assertNull($first->fresh()->operational_archived_at);
+        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $confirmation])
             ->assertOk()->assertJsonPath('success_count', 2)->assertJsonPath('failed_count', 0);
         self::assertNotNull($first->fresh()->operational_archived_at);
         self::assertNotNull($second->fresh()->operational_archived_at);

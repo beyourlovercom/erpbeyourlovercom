@@ -94,17 +94,32 @@ describe('Domestic logistics production workbench', () => {
     const wrapper=mount(Index,{props:{...baseProps,view,canArchive:true,globalGridPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
     const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
     const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
-    const api=vi.fn().mockResolvedValue({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
+    const challenge={ok:false,status:409,redirected:false,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'archive-grant',warnings:['归档风险']})}
+    const api=vi.fn().mockResolvedValueOnce(challenge).mockResolvedValueOnce(challenge).mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
     vi.stubGlobal('fetch',api)
     try {
       expect(state.bulkOptions.map((o:{value:string})=>o.value)).toContain('archive')
       state.onBulkSelectionChanged([{id:1}])
       await state.applyGridBatch({action:'archive',reason:''})
-      expect(api).not.toHaveBeenCalled()
-      await state.applyGridBatch({action:'archive',reason:''})
       expect(api).toHaveBeenCalledTimes(1)
-      expect(api.mock.calls[0][0]).toBe('/orders/archive/batch')
-      expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({order_ids:[1]})
+      await state.applyGridBatch({action:'archive',reason:''})
+      expect(api).toHaveBeenCalledTimes(3)
+      expect(api.mock.calls[2][0]).toBe('/orders/archive/batch')
+      expect(JSON.parse(api.mock.calls[2][1].body)).toEqual({order_ids:[1],risk_confirmation:'archive-grant'})
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
+  })
+  it('archives a legacy stockout row through the same server confirmation', async () => {
+    const wrapper=mount(Index,{props:{...baseProps,view:'stockout',canArchive:true,globalGridPilotEnabled:false,trackingImportPreview:null,trackingImportProvider:null}})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,redirected:false,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'legacy-grant',warnings:['归档风险']})})
+      .mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await wrapper.get('input[aria-label^="选择归档"]').setValue(true)
+      await wrapper.findAll('button').find(b=>b.text().includes('批量归档（1）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{order_ids:[1]},{order_ids:[1],risk_confirmation:'legacy-grant'}])
     } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
   })
   it('shows a selected-only pending XLSX link without changing the full export URL', async () => {

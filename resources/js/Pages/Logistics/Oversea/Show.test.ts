@@ -330,27 +330,41 @@ describe('oversea domestic-style Global Grid review operation contract', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('select[aria-label="批量操作"]').text()).toContain('批量归档')
     await wrapper.find('select[aria-label="批量操作"]').setValue('archive')
-    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({
+    const challenge={ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'archive-grant',warnings:['归档风险']})}
+    const fetchMock=vi.fn().mockResolvedValueOnce(challenge).mockResolvedValueOnce(challenge).mockResolvedValueOnce({ok:true,json:async()=>({
       results:[{order_id:99,ok:true,message:'已归档'}],success_count:1,failed_count:0,
     })})
     vi.stubGlobal('fetch',fetchMock)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     try {
       await wrapper.find('button.apply-batch').trigger('click')
-      expect(fetchMock).not.toHaveBeenCalled()
-      const confirm=wrapper.find('[data-testid="oversea-archive-confirm"]')
-      expect(confirm.exists()).toBe(true)
-      expect(confirm.text()).toContain('确认批量归档 1 条订单')
-      await confirm.find('.confirm').trigger('click')
       await flushPromises()
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(fetchMock.mock.calls[0][0]).toBe('/orders/archive/batch')
-      const options=fetchMock.mock.calls[0][1] as {method:string;body:string}
-      expect(options.method).toBe('POST')
-      expect(JSON.parse(options.body)).toEqual({order_ids:[99]})
+      expect(confirm).toHaveBeenCalledTimes(1)
+      await wrapper.find('button.apply-batch').trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls[2][0]).toBe('/orders/archive/batch')
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({order_ids:[99],risk_confirmation:'archive-grant'})
       expect(routerReload).toHaveBeenCalledWith({only:['rows','viewCounts']})
     } finally {
+      confirm.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+  it('archives a legacy exception row without selecting warehouse retry', async () => {
+    const wrapper=mountPage({globalGridEnabled:false,view:'exceptions',rows:usSmPendingRows,canArchive:true,canReview:false,canOperate:false})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'legacy-grant',warnings:['归档风险']})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({results:[{order_id:99,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await wrapper.get('input[aria-label^="选择归档"]').setValue(true)
+      await wrapper.findAll('button').find(b=>b.text().includes('批量归档（1）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{order_ids:[99]},{order_ids:[99],risk_confirmation:'legacy-grant'}])
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
   })
   it('adds bulk confirm shipment to the existing single footer only on authorized pending views',async()=>{
     const pending=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,
