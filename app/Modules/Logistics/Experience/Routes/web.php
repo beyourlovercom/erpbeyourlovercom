@@ -1,6 +1,11 @@
 <?php
 
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
+use App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService;
+use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
+use App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController;
 use App\Modules\Logistics\Experience\Controllers\CanadaOutboundBatchController;
 use App\Modules\Logistics\Experience\Controllers\CarrierController;
 use App\Modules\Logistics\Experience\Controllers\ChinaSmallPacketBarcode69Controller;
@@ -29,6 +34,7 @@ use App\Modules\Logistics\Experience\Middleware\RequireShipOutProductionV1Operat
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 Route::middleware(['web', 'auth'])->group(function (): void {
     $execution = ['can:logistics.operate', RequireLogisticsExecution::class];
@@ -36,12 +42,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     $allocation = [RequireFulfillmentAllocation::class];
     Route::get('/logistics', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('shell.logistics');
     Route::get('/logistics/pending', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('logistics.pending');
-    Route::get('/logistics/allocation-cost-review', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'index'])->name('logistics.allocation-cost-review');
-    Route::get('/logistics/allocation-cost-review/{order}/rate-preview', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'ratePreview'])->whereNumber('order')->name('logistics.allocation-cost-review.rate-preview');
-    Route::get('/logistics/allocation-cost-review/{order}/context', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'context'])->whereNumber('order')->name('logistics.allocation-cost-review.context');
-    Route::get('/logistics/allocation-cost-review/{order}/alternatives', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'alternatives'])->whereNumber('order')->name('logistics.allocation-cost-review.alternatives');
-    Route::post('/logistics/allocation-cost-review/{order}/decide', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'decide'])->whereNumber('order')->name('logistics.allocation-cost-review.decide');
-    Route::patch('/logistics/allocation-cost-review/settings', [\App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController::class, 'update'])->name('logistics.allocation-cost-review.settings');
+    Route::get('/logistics/allocation-cost-review', [AllocationCostReviewController::class, 'index'])->name('logistics.allocation-cost-review');
+    Route::get('/logistics/allocation-cost-review/{order}/rate-preview', [AllocationCostReviewController::class, 'ratePreview'])->whereNumber('order')->name('logistics.allocation-cost-review.rate-preview');
+    Route::get('/logistics/allocation-cost-review/{order}/context', [AllocationCostReviewController::class, 'context'])->whereNumber('order')->name('logistics.allocation-cost-review.context');
+    Route::get('/logistics/allocation-cost-review/{order}/alternatives', [AllocationCostReviewController::class, 'alternatives'])->whereNumber('order')->name('logistics.allocation-cost-review.alternatives');
+    Route::post('/logistics/allocation-cost-review/{order}/decide', [AllocationCostReviewController::class, 'decide'])->whereNumber('order')->name('logistics.allocation-cost-review.decide');
+    Route::patch('/logistics/allocation-cost-review/settings', [AllocationCostReviewController::class, 'update'])->name('logistics.allocation-cost-review.settings');
     Route::get('/logistics/wait-stock', [LogisticsController::class, 'waitStock'])->middleware('can:logistics.view')->name('logistics.wait-stock');
     Route::get('/logistics/china/orders/{order}/barcode-69', ChinaSmallPacketBarcode69Controller::class)->middleware('can:logistics.view')->whereNumber('order')->name('logistics.china.barcode-69');
     Route::get('/logistics/tingon', [TingonFulfillmentController::class, 'index'])->middleware('can:logistics.view')->name('logistics.tingon');
@@ -61,6 +67,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/logistics/china/export/{provider}', [DomesticLogisticsController::class, 'export'])->middleware('can:logistics.view')->whereIn('provider', ['4px', 'weship'])->name('logistics.china.export');
     Route::get('/logistics/china/pending-batch/export', [DomesticLogisticsController::class, 'exportPendingBatch'])->middleware('can:logistics.view')->name('logistics.china.pending-batch.export');
     Route::get('/logistics/china/pending-batch/export-sku-merged', [DomesticLogisticsController::class, 'exportPendingBatchSkuMerged'])->middleware('can:logistics.view')->name('logistics.china.pending-batch.export-sku-merged');
+    Route::post('/logistics/china/stockout/export-selected', [DomesticLogisticsController::class, 'exportStockoutSelected'])->middleware($execution)->name('logistics.china.stockout.export-selected');
     Route::post('/logistics/china/tracking-import/preview', [DomesticLogisticsController::class, 'previewUnifiedTrackingReturn'])->middleware($execution)->name('logistics.china.tracking-import.unified-preview');
     Route::post('/logistics/china/pending-batch/tracking-import/preview', [DomesticLogisticsController::class, 'previewPendingBatch'])->middleware($execution)->name('logistics.china.pending-batch.tracking-import.preview');
     Route::post('/logistics/china/pending-batch/tracking-import/apply', [DomesticLogisticsController::class, 'applyPendingBatch'])->middleware($execution)->name('logistics.china.pending-batch.tracking-import.apply');
@@ -289,14 +296,75 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/logistics/orders/{order}/update-tracking', [LogisticsController::class, 'updateTracking'])->middleware($execution)->name('logistics.update-tracking');
     Route::post('/logistics/orders/{order}/mark-exception', [LogisticsController::class, 'markException'])->middleware($execution)->name('logistics.mark-exception');
     Route::post('/logistics/orders/{order}/manual-takeover', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
-        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0'],
+            'risk_protocol' => ['sometimes', 'boolean'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
 
-        return response()->json($resolution->takeOver($order, $request->user(), (int) $data['expected_workflow_revision']));
+        return response()->json($resolution->takeOver($order, $request->user(), (int) $data['expected_workflow_revision'],
+            ($data['risk_protocol'] ?? false) ? ['confirmation' => $data['risk_confirmation'] ?? null] : null));
     })->middleware($execution)->whereNumber('order')->name('logistics.manual-takeover');
-    Route::post('/logistics/orders/{order}/resolve-workbench-exception', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
-        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0']]);
+    Route::post('/logistics/orders/{order}/transfer-unsubmitted-fulfillment', function (Request $request, Order $order, PendingFulfillmentReallocationService $service) {
+        $data = $request->validate([
+            'warehouse_id' => ['required', 'integer', 'min:1'],
+            'expected_workflow_revision' => ['required', 'integer', 'min:0'],
+            'expected_routing_revision' => ['required', 'integer', 'min:0'],
+            'confirmed' => ['required', 'accepted'],
+            'note' => ['required', 'string', 'max:1000'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
+        ]);
+        if ($order->fulfillment_parent_id === null) {
+            $allocation = app(FulfillmentAllocationSubmissionService::class)->transferUnsubmittedRoot(
+                $order, (int) $data['warehouse_id'], $request->user(), (int) $data['expected_routing_revision'],
+                (int) $data['expected_workflow_revision'], $data['note'], $data['risk_confirmation'] ?? null);
+            $pending = $allocation->status === AllocationCostReviewSettings::PENDING;
 
-        return response()->json($resolution->resolve($order, $request->user(), (int) $data['expected_workflow_revision']));
+            return response()->json(['status' => $pending ? 'cost_review_pending' : 'reallocated',
+                'order_id' => (int) $order->id, 'warehouse_id' => $order->fresh('shipment')->shipment?->warehouse_id,
+                'provider_post' => false, 'message' => $pending ? '已提交费用审核，原仓保留。' : '原订单已改仓，请完成目标仓审核。']);
+        }
+        $updated = $service->reallocateUnsubmittedChild($order, (int) $data['warehouse_id'], $request->user(),
+            (int) $data['expected_routing_revision'], (int) $data['expected_workflow_revision'], $data['note']);
+        $pending = $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING;
+        $message = $pending ? '改仓方案已提交费用审核，批准前保留原仓。' : '原子单已改仓，请完成目标仓审核。';
+        if (! $request->expectsJson()) {
+            return back()->with('success', $message);
+        }
+
+        return response()->json(['status' => $pending ? 'cost_review_pending' : 'reallocated',
+            'order_id' => (int) $updated->id, 'warehouse_id' => $updated->shipment?->warehouse_id,
+            'provider_post' => false, 'message' => $message]);
+    })->middleware([...$execution, 'throttle:100,1,erp-logistics:logistics.transfer-unsubmitted:'])->whereNumber('order')->name('logistics.transfer-unsubmitted-fulfillment');
+    Route::post('/logistics/orders/{order}/transfer-cancelled-moreplus-to-ny', function (Request $request, Order $order, PendingFulfillmentReallocationService $service) {
+        $data = $request->validate([
+            'expected_workflow_revision' => ['required', 'integer', 'min:0'],
+            'expected_routing_revision' => ['required', 'integer', 'min:0'],
+            'confirmed' => ['required', 'accepted'],
+        ]);
+        try {
+            $updated = $service->reallocateCancelledMorePlusToNy($order, $request->user(),
+                (int) $data['expected_routing_revision'], (int) $data['expected_workflow_revision'],
+                '员工确认核实原仓取消并申请原单转美东；保留历史，不触发仓库建单。');
+        } catch (RuntimeException $error) {
+            if ($error instanceof HttpExceptionInterface) {
+                throw $error;
+            }
+            $code = preg_match('/^[A-Z0-9_]{5,100}$/D', $error->getMessage()) ? $error->getMessage() : 'SHIPOUT_TRANSFER_CHECK_UNAVAILABLE';
+
+            return response()->json(['message' => ShipOutFailureReason::message($code).'（'.$code.'）'], 409);
+        }
+        $pending = $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING;
+
+        return response()->json(['status' => $pending ? 'cost_review_pending' : 'reallocated',
+            'order_id' => (int) $updated->id,
+            'warehouse_id' => $updated->shipment?->warehouse_id,
+            'provider_post' => false,
+            'message' => $pending ? '已提交管理员费用审核，原仓保留；批准后才转至美东。' : '原订单已转美东并预留库存，请到美东待审核列表继续。']);
+    })->middleware([...$execution, 'throttle:100,1,erp-logistics:logistics.transfer-cancelled-moreplus:'])->whereNumber('order')->name('logistics.transfer-cancelled-moreplus-to-ny');
+    Route::post('/logistics/orders/{order}/resolve-workbench-exception', function (Request $request, Order $order, WarehouseExceptionResolution $resolution) {
+        $data = $request->validate(['expected_workflow_revision' => ['required', 'integer', 'min:0'],
+            'risk_protocol' => ['sometimes', 'boolean'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
+
+        return response()->json($resolution->resolve($order, $request->user(), (int) $data['expected_workflow_revision'],
+            ($data['risk_protocol'] ?? false) ? ['confirmation' => $data['risk_confirmation'] ?? null] : null));
     })->middleware($execution)->whereNumber('order')->name('logistics.resolve-workbench-exception');
     Route::post('/logistics/orders/{order}/resolve-exception', [LogisticsController::class, 'resolveException'])->middleware($execution)->name('logistics.resolve-exception');
     Route::post('/logistics/orders/{order}/review', [LogisticsController::class, 'decideReview'])->middleware($execution)->name('logistics.review.decide');

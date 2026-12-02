@@ -332,6 +332,7 @@ test('R4-M3 batch archive survives stale Inertia meta token using the current se
   await grid.locator('.ag-selection-checkbox').first().click()
   const footer=grid.getByTestId('grid-batch-footer')
   await footer.getByRole('combobox',{name:'批量操作'}).selectOption('archive')
+  page.once('dialog', async dialog=>{expect(dialog.message()).toContain('归档');await dialog.accept()})
   await footer.getByRole('button',{name:'应用'}).click()
   await expect(page.getByText('批量操作：成功 1 条，失败 0 条')).toBeVisible({timeout:15000})
   console.log('R4_M3_STALE_META_COOKIE_ARCHIVE_SYNTHETIC_PASS')

@@ -1391,6 +1391,10 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
             : Http::response(['code'=>200, 'data'=>['records'=>[], 'total'=>0]]));
         $r = app(WarehouseBatchDispatch::class)->run(7);
         $this->assertSame('blocked', $r['results'][0]['code']);
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['order_id' => $o->id, 'state' => 'batch_blocked', 'failure_code' => null]);
+        $again = app(WarehouseBatchDispatch::class)->run(7);
+        $this->assertSame('blocked', $again['results'][0]['code']);
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['order_id' => $o->id, 'state' => 'batch_blocked', 'failure_code' => null]);
         Http::assertNotSent(fn($x)=>str_contains($x->url(), 'outboundOrder/create'));
     }
 

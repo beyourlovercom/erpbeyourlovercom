@@ -15,6 +15,7 @@ use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionBatchService;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionDispatchState;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionOmsReadbackService;
+use App\Modules\Logistics\Application\WarehouseDispatchStatus;
 use App\Modules\Logistics\Application\Xlwms\SingleOrderPreview;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
@@ -35,6 +36,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -206,7 +208,15 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseHas('orders', ['id' => $first->id, 'operational_archived_at' => null]);
         $this->actingAs($archiver)->get('/logistics/oversea?view=review')
             ->assertOk()->assertInertia(fn (Assert $page) => $page->where('rows.total', 2));
-        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)
+        foreach (['exceptions', 'stockout'] as $view) {
+            $this->actingAs($viewer)->get('/logistics/oversea?view='.$view)
+                ->assertOk()->assertInertia(fn (Assert $page) => $page->where('canArchive', false));
+            $this->actingAs($archiver)->get('/logistics/oversea?view='.$view)
+                ->assertOk()->assertInertia(fn (Assert $page) => $page->where('canArchive', true));
+        }
+        $confirmation = $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $this->assertNull($first->fresh()->operational_archived_at);
+        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $confirmation])
             ->assertOk()->assertJsonPath('success_count', 2)->assertJsonPath('failed_count', 0);
         self::assertNotNull($first->fresh()->operational_archived_at);
         self::assertNotNull($second->fresh()->operational_archived_at);
@@ -912,6 +922,34 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_us_sm_proven_local_precreate_exception_can_be_restored_by_employee(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $w = $this->warehouses();
+        $o = $this->orderAt($w['US-SM'], 'SM-LOCAL-RECOVERY');
+        $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+        $a = XlwmsDispatchAttempt::query()->create([
+            'order_id' => $o->id, 'warehouse_id' => $w['US-SM']->id,
+            'third_order_no' => 'BYL-ERP-'.$o->id, 'state' => 'batch_blocked',
+            'request_fingerprint' => str_repeat('f', 64), 'failure_code' => 'preflight_blocked',
+        ]);
+        $q = app(OverseaWarehouseQueueQuery::class);
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $url = '/logistics/orders/'.$o->id.'/resolve-workbench-exception';
+        $body = ['expected_workflow_revision' => $o->fresh()->workflow_revision, 'risk_protocol' => true];
+        Http::fake();
+        $token = $this->postJson($url, $body)->assertConflict()->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $this->postJson($url, $body + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('destination', 'pending');
+        $this->assertSame('pending', $q->destination($o->id));
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['id' => $a->id, 'state' => 'batch_blocked', 'failure_code' => 'preflight_blocked']);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'warehouse_retry_released']);
+        $a->forceFill(['oms_order_no' => 'REAL-OMS-DO-NOT-RESET', 'oms_status_code' => '4'])->save();
+        $this->assertSame('exceptions', $q->destination($o->id));
+        $this->assertFalse(WarehouseDispatchStatus::canRetryLocalBlock($a));
+        Http::assertNothingSent();
+    }
+
     public function test_resolve_exception_requires_operator_and_refuses_uncertain_create(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
@@ -1563,6 +1601,32 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertSame('3', $rows[2][2]);
     }
 
+    public function test_oversea_mixed_export_isolates_invalid_provider_fields_across_five_warehouses(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouses = $this->warehouses();
+        foreach ([
+            ['US-LA', 'us-moreplus', 'US'], ['US-NY', 'us-ny', 'US'],
+            ['US-SM', 'us-3sm', 'US'], ['DE', 'de-tianyun', 'NL'], ['CA', 'ca', 'CA'],
+        ] as $index => [$code, $key, $country]) {
+            $good = $this->orderAt($warehouses[$code], 'C'.(54000 + $index * 2).'-007', $country);
+            $bad = $this->orderAt($warehouses[$code], 'C'.(54001 + $index * 2).'-007', $country);
+            foreach ([$good, $bad] as $order) {
+                $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+            }
+            $bad->address()->update(['phone' => '']);
+            $url = '/logistics/oversea/'.$key.'/export';
+            foreach ([$url, $url.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]])] as $endpoint) {
+                $file = $this->get($endpoint)->assertOk()
+                    ->assertHeader('X-BYL-Exported-Orders', '1')->assertHeader('X-BYL-Blocked-Orders', '1');
+                $this->assertStringContainsString($bad->erp_order_id, rawurldecode($file->headers->get('X-BYL-Blocked-Details')));
+                $this->assertCount(2, $this->xlsxRows($file->getContent()));
+            }
+            $this->assertSame('pending', $good->fresh()->shipment->shipment_status);
+            $this->assertSame('pending', $bad->fresh()->shipment->shipment_status);
+        }
+    }
+
     public function test_oversea_selected_export_is_exact_and_warehouse_scoped(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
@@ -1821,6 +1885,14 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
         $this->assertDatabaseHas('shipments', ['order_id' => $bad->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
         $this->assertDatabaseHas('shipments', ['order_id' => $good->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
+        $url = '/logistics/orders/'.$bad->id.'/manual-takeover';
+        $body = ['expected_workflow_revision' => $bad->fresh()->workflow_revision, 'risk_protocol' => true];
+        $warning = $this->postJson($url, $body)->assertConflict()->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED');
+        $this->assertStringContainsString('重复订单', implode(' ', $warning->json('warnings')));
+        $this->postJson($url, $body + ['risk_confirmation' => $warning->json('confirmation')])->assertOk()->assertJsonPath('provider_post', false);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $bad->id, 'marker' => 'warehouse_manual_takeover']);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        $this->assertDatabaseHas('shipout_production_batch_items', ['order_id' => $bad->id, 'result_code' => 'PROVIDER_DUPLICATE_ORDER']);
         Http::assertNothingSent();
     }
 
@@ -2186,6 +2258,72 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->where('trackingImportPreview.blocked_count', 0)
             ->where('trackingImportPreview.rows.0.status', 'apply'));
         $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'shipment_status' => 'pending', 'tracking_number' => null]);
+    }
+
+    public function test_oversea_batch_stockout_risk_confirms_actual_shipment_without_new_warehouse_order(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouse = $this->warehouses()['US-LA'];
+        $normal = $this->orderAt($warehouse, 'C56201-007');
+        $risk = $this->orderAt($warehouse, 'C56202-007');
+        foreach ([$normal, $risk] as $order) {
+            $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+        }
+        $risk->forceFill(['workflow_status' => 'out_of_stock'])->save();
+        $csv = "订单号,Carrier,Tracking No.,发货时间(ISO8601含时区)\n"
+            ."C56201-007,USPS,REAL-56201,2026-09-15T10:30:00-07:00\n"
+            ."C56202-007,USPS,REAL-56202,2026-09-15T10:30:00-07:00\n";
+        $base = '/logistics/oversea/us-moreplus/tracking-import';
+        $this->post($base.'/preview', ['file' => UploadedFile::fake()->createWithContent('return.csv', $csv)])->assertRedirect();
+        $stored = session('logistics.oversea_tracking_return.us-moreplus');
+        $this->assertSame(2, $stored['apply_count']);
+        $this->assertSame(1, $stored['risk_count']);
+        $payload = ['token' => $stored['token']];
+        $token = $this->postJson($base.'/apply', $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertSame('pending', $normal->fresh()->shipment->shipment_status);
+        $this->assertSame('pending', $risk->fresh()->shipment->shipment_status);
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => $token])->assertOk()
+            ->assertJsonPath('applied_count', 2)->assertJsonPath('failed_count', 0);
+        $this->assertSame('shipped', $normal->fresh()->shipment->shipment_status);
+        $this->assertSame('shipped', $risk->fresh()->shipment->shipment_status);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $risk->id]);
+    }
+
+    public function test_mixed_tracking_return_isolates_blocked_duplicate_and_changed_rows(): void
+    {
+        $user = $this->userWith(['logistics.view', 'logistics.operate']);
+        $warehouse = $this->warehouses()['US-LA'];
+        $orders = [];
+        foreach (range(55001, 55005) as $number) {
+            $order = $this->orderAt($warehouse, 'C'.$number.'-007');
+            $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+            $orders[] = $order;
+        }
+        $csv = "订单号,Carrier,Tracking No.,发货时间(ISO8601含时区)\n"
+            ."C55001-007,USPS,VALID-55001,2026-09-15T10:30:00-07:00\n"
+            ."C55002-007,USPS,,2026-09-15T10:30:00-07:00\n"
+            ."C55003-007,USPS,DUPLICATE-A,2026-09-15T10:30:00-07:00\n"
+            ."C55003-007,USPS,DUPLICATE-B,2026-09-15T10:30:00-07:00\n"
+            ."C55004-007,USPS,STALE-55004,2026-09-15T10:30:00-07:00\n"
+            ."C55005-007,USPS,VALID-55005,2026-09-15T10:30:00-07:00\n";
+        $base = '/logistics/oversea/us-moreplus/tracking-import';
+        $this->post($base.'/preview', ['file' => UploadedFile::fake()->createWithContent('return.csv', $csv)])->assertRedirect();
+        $stored = session('logistics.oversea_tracking_return.us-moreplus');
+        $this->assertSame(3, $stored['apply_count']);
+        $this->assertSame(3, $stored['blocked_count']);
+        $orders[3]->shipment()->update(['tracking_number' => 'OTHER-TRACK']);
+        $this->post($base.'/apply', ['token' => $stored['token']])->assertRedirect('/logistics/oversea/us-moreplus?view=shipped')
+            ->assertSessionHas('warning', fn ($message) => str_contains($message, '登记 2 单') && str_contains($message, '阻断 4 单'));
+        foreach ([0, 4] as $index) {
+            $this->assertSame('shipped', $orders[$index]->fresh()->shipment->shipment_status);
+        }
+        foreach ([1, 2, 3] as $index) {
+            $this->assertSame('pending', $orders[$index]->fresh()->shipment->shipment_status);
+        }
+        $this->assertSame('OTHER-TRACK', $orders[3]->fresh()->shipment->tracking_number);
+        $this->assertNull($orders[2]->fresh()->shipment->tracking_number);
     }
 
     public function test_tracking_return_apply_marks_shipped_with_exact_evidence_and_updates_review_progress(): void
@@ -2772,6 +2910,50 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
     }
 
     /** @return array<string,Warehouse> */
+    public function test_staff_tracking_risk_confirmation_is_scoped_and_preserves_warehouse_history(): void
+    {
+        $operator = $this->userWith(['logistics.view', 'logistics.operate']);
+        $other = $this->userWith(['logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['logistics.view']);
+        Http::fake();
+        $warehouses = $this->warehouses();
+        foreach (['US-NY', 'CA'] as $code) {
+            $order = $this->orderAt($warehouses[$code], 'RISK-'.$code, $code === 'CA' ? 'CA' : 'US');
+            $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+            $batch = (string) Str::uuid();
+            $common = ['id' => $batch, 'operator_user_id' => $operator->id, 'status' => 'completed_partial', 'dry_run' => false, 'created_at' => now(), 'updated_at' => now()];
+            $item = ['batch_id' => $batch, 'order_id' => $order->id, 'order_no' => $order->erp_order_id, 'payload_hash' => str_repeat('a', 64), 'status' => 'uncertain', 'created_at' => now(), 'updated_at' => now()];
+            if ($code === 'CA') {
+                $table = 'wlwy_ca_batch_items';
+                DB::table('wlwy_ca_batches')->insert($common);
+                DB::table($table)->insert($item + ['shipment_id' => $order->shipment->id, 'reference' => 'RISK-CA', 'dry_run' => false]);
+            } else {
+                $table = 'xlwms_ny_dispatch_batch_items';
+                DB::table('xlwms_ny_dispatch_batches')->insert($common + ['total' => 1]);
+                DB::table($table)->insert($item);
+            }
+            $original = (array) DB::table($table)->where('batch_id', $batch)->first();
+            $url = "/logistics/oversea/orders/{$order->id}/draft";
+            $payload = ['tracking_number' => 'TRACK-RISK-'.$code];
+            $challenge = $this->patchJson($url, $payload)->assertConflict()
+                ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+            $this->assertNull($order->fresh()->shipment->tracking_number);
+            $this->actingAs($viewer)->patchJson($url, $payload + ['risk_confirmation' => $challenge])->assertForbidden();
+            $this->actingAs($other)->patchJson($url, $payload + ['risk_confirmation' => $challenge])->assertConflict();
+            $this->actingAs($operator)->patchJson($url, ['tracking_number' => 'DIFFERENT', 'risk_confirmation' => $challenge])->assertConflict();
+            $this->patchJson($url, $payload + ['confirm_shipped' => true, 'risk_confirmation' => $challenge])->assertConflict();
+            DB::table($table)->where('batch_id', $batch)->update(['status' => $code === 'CA' ? 'in_flight' : 'processing']);
+            $this->patchJson($url, $payload + ['risk_confirmation' => $challenge])->assertConflict()
+                ->assertJsonMissing(['error_code' => 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED']);
+            DB::table($table)->where('batch_id', $batch)->update(['status' => 'uncertain', 'updated_at' => $original['updated_at']]);
+            $this->patchJson($url, $payload + ['risk_confirmation' => $challenge])->assertOk()
+                ->assertJsonPath('tracking_number', $payload['tracking_number'])->assertJsonPath('shipment_status', 'pending');
+            $this->assertSame($original, (array) DB::table($table)->where('batch_id', $batch)->first());
+            $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $order->id]);
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_operator_tracking_save_with_explicit_confirm_shipped_intent_reuses_shipment_service(): void
     {
         $operator = $this->userWith(['logistics.view', 'logistics.operate']);

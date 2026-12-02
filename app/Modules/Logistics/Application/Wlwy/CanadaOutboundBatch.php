@@ -205,8 +205,13 @@ final class CanadaOutboundBatch
                 $claims[] = ['order_id' => $id, 'shipment_id' => $o->shipment->id, 'order_no' => $o->erp_order_id, 'reference' => $payload['ref_no'], 'payload_hash' => $hash,
                     'allocation_revision' => AllocationDispatchFence::revision($o)];
                 $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => true, 'blockers' => []];
-            } catch (\Throwable) {
-                $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => false, 'blockers' => ['库存、审核、SKU、地址或授权未通过']];
+            } catch (\Throwable $error) {
+                $code = $error instanceof RuntimeException && in_array($error->getMessage(), [
+                    'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
+                    'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
+                    'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG',
+                ], true) ? $error->getMessage() : 'CA_PRECHECK_FAILED';
+                $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => false, 'blockers' => [$code]];
             }
         }
         $fingerprint = hash('sha256', json_encode([$ids, $claims, $rows], JSON_THROW_ON_ERROR));

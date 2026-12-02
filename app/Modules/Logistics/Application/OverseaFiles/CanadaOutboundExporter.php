@@ -4,6 +4,8 @@ namespace App\Modules\Logistics\Application\OverseaFiles;
 
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Support\Countries\CountryStandard;
+use App\Support\Countries\UsStateStandard;
 
 final class CanadaOutboundExporter
 {
@@ -24,6 +26,12 @@ final class CanadaOutboundExporter
         private readonly WarehouseOrderReference $references,
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
+
+    /** Validate the exact provider fields without building a workbook or changing order identity. */
+    public function validateShipment(Shipment $shipment): void
+    {
+        $this->row($shipment);
+    }
 
     /** @param iterable<Shipment> $shipments */
     public function export(iterable $shipments): string
@@ -47,7 +55,7 @@ final class CanadaOutboundExporter
 
         $a = $order->address;
         $row = array_fill(0, count(self::HEADERS), null);
-        $country = $this->required((\App\Support\Countries\CountryStandard::resolve($a->country) ?? ''), '国家', $order->erp_order_id);
+        $country = $this->required((CountryStandard::resolve($a->country) ?? ''), '国家', $order->erp_order_id);
         $row[0] = $this->references->canada($order);
         $row[1] = 'CA02_多伦多仓';
         $row[2] = 'CAPOST[加拿大邮政多伦多]';
@@ -94,7 +102,7 @@ final class CanadaOutboundExporter
             abort_if($value === '', 422, "订单 {$order} 缺少州/省，不能导出加拿大仓文件。");
         }
 
-        return \App\Support\Countries\UsStateStandard::forAddress($country, $value) ?? $value;
+        return UsStateStandard::forAddress($country, $value) ?? $value;
     }
 
     private function optional(mixed $value): ?string

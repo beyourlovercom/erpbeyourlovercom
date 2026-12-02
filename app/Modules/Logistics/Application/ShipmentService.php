@@ -19,6 +19,7 @@ use App\Modules\Logistics\Infrastructure\Models\ShipmentItemPackagingSnapshot;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Application\OrderStatus;
+use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Sync\Application\ManualSyncService;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -40,15 +41,20 @@ final class ShipmentService
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false): Model
+    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false, ?array $manualRisk = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
             AllocationFreezeLifecycle::assertFulfillmentAllowed($lockedOrder, $actor, $attributes['warehouse_id'] ?? null);
-            abort_if(CanadaOutboundBatch::guarded((int) $lockedOrder->id), 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
-            abort_if(UsNyOutboundBatch::guarded((int) $lockedOrder->id), 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
+            $historyCa = CanadaOutboundBatch::guarded((int) $lockedOrder->id);
+            $historyNy = UsNyOutboundBatch::guarded((int) $lockedOrder->id);
+            $localTrackingOnly = $manualRisk !== null && $actor !== null && array_keys($attributes) === ['tracking_number'];
+            if (! $localTrackingOnly) {
+                abort_if($historyCa, 409, '加拿大仓已有推送或待核实记录，禁止覆盖发货草稿。');
+                abort_if($historyNy, 409, '美东仓订单正在推送或待核实，禁止覆盖发货草稿。');
+            }
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再保存履约草稿。');
             $this->assertNoPendingReview($lockedOrder);
             $this->paymentGate->assertAllowed($lockedOrder);
@@ -56,6 +62,42 @@ final class ShipmentService
 
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
             $before = $this->snapshot($shipment);
+            // Recording a real Tracking draft is not a warehouse submission.
+            // Do not relabel warehouse/carrier/SKU or touch inventory when acknowledging historical risk.
+            $shortage = $localTrackingOnly ? $this->stockoutRiskFacts($lockedOrder) : [];
+            if ($localTrackingOnly && ($historyCa || $historyNy || $shortage !== [])) {
+                abort_unless($shipment->shipment_status === 'pending' && $shipment->shipped_at === null, 409, '已出库订单请使用物流单号修正入口。');
+                $tracking = $this->canonicalTrackingNumber($attributes['tracking_number']);
+                $id = (int) $lockedOrder->id;
+                $ca = DB::table('wlwy_ca_batch_items')->where('order_id', $id)->where('dry_run', false)
+                    ->orderBy('id')->lockForUpdate()->get(['id', 'status', 'updated_at']);
+                $ny = DB::table('xlwms_ny_dispatch_batch_items as i')->join('xlwms_ny_dispatch_batches as b', 'b.id', '=', 'i.batch_id')
+                    ->where('i.order_id', $id)->where('b.dry_run', false)->orderBy('i.id')->lockForUpdate()
+                    ->get(['i.id', 'i.status', 'i.updated_at']);
+                abort_if($ca->contains(fn ($r) => in_array($r->status, ['queued', 'in_flight'], true))
+                    || $ny->contains(fn ($r) => in_array($r->status, ['queued', 'processing'], true)),
+                    409, '本单推送正在执行，请等待本次请求结束。');
+                abort_if(filled($tracking) && DB::table('shipments')->where('tracking_number', $tracking)->where('order_id', '!=', $id)->exists(),
+                    409, '该 Tracking 已关联其他订单，请核实真实单号。');
+                $this->assertRouteMatchesRealWarehouse($lockedOrder, $shipment->warehouse_id);
+                $warnings = [];
+                if ($historyCa || $historyNy) {
+                    $warnings[] = '存在美东或加拿大历史仓库提交记录；本次只保存人工核对的物流单号，不新建仓库订单，不修改原仓及库存。';
+                }
+                if ($shortage !== []) {
+                    $warnings[] = '订单或母单有缺货标记；本次仅暂存人工核实的物流单号，不确认发货、不调整库存。';
+                }
+                ManualBusinessRisk::confirm($lockedOrder, $actor, 'tracking_draft',
+                    ['tracking_number' => $tracking, 'intent' => $manualRisk['intent']],
+                    ['shipment' => $before, 'workflow_revision' => $lockedOrder->workflow_revision, 'routing_revision' => $lockedOrder->routing_revision,
+                        'ca' => $ca->all(), 'ny' => $ny->all(), 'stockout' => $shortage],
+                    $warnings,
+                    $manualRisk['confirmation']);
+                $shipment->forceFill(['tracking_number' => $tracking, 'handled_by' => $actor->getAuthIdentifier()])->save();
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, $this->snapshot($shipment), 'manual_confirmed_tracking_risk');
+
+                return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
+            }
             $originalWarehouseId = (int) $shipment->warehouse_id;
             $warehouseProvided = array_key_exists('warehouse_id', $attributes);
             $carrierProvided = array_key_exists('carrier', $attributes) || array_key_exists('service', $attributes);
@@ -137,9 +179,9 @@ final class ShipmentService
             409, '所属分仓与实际发货仓不一致。请先完成真实分仓和仓库审核；不得从原仓发货。');
     }
 
-    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor, ?int $verifiedShipOutAttemptId = null): Model
+    public function markShipped(Model $order, array $attributes, ?Authenticatable $actor, ?int $verifiedShipOutAttemptId = null, ?array $manualRisk = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $verifiedShipOutAttemptId): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $verifiedShipOutAttemptId, $manualRisk): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -147,8 +189,12 @@ final class ShipmentService
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再确认发货。');
             // Split children own dispatch progress. A stale root allocation or shortage
             // label cannot suspend an independent segment; explicit exception holds remain.
-            $parentBlockingStatuses = [...OrderManualHoldStatus::CODES, 'out_of_stock'];
-            abort_if(in_array($lockedOrder->workflow_status, [...OrderManualHoldStatus::CODES, 'out_of_stock', 'pending_allocation'], true)
+            $stockoutFacts = $manualRisk !== null && $actor !== null && $verifiedShipOutAttemptId === null
+                ? $this->stockoutRiskFacts($lockedOrder) : [];
+            $stockoutConfirmed = $stockoutFacts !== [];
+            $parentBlockingStatuses = $stockoutConfirmed ? OrderManualHoldStatus::CODES : [...OrderManualHoldStatus::CODES, 'out_of_stock'];
+            $ownBlockingStatuses = $stockoutConfirmed ? [...OrderManualHoldStatus::CODES, 'pending_allocation'] : [...OrderManualHoldStatus::CODES, 'out_of_stock', 'pending_allocation'];
+            abort_if(in_array($lockedOrder->workflow_status, $ownBlockingStatuses, true)
                 || $lockedOrder->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists()
                 || $lockedOrder->fulfillmentParent()->where(function ($parent) use ($parentBlockingStatuses): void {
                     $parent->whereIn('workflow_status', $parentBlockingStatuses)
@@ -182,7 +228,7 @@ final class ShipmentService
             }
             if (! $alreadyShipped) {
                 $this->assertRouteMatchesRealWarehouse($lockedOrder, $selectedWarehouseId);
-                $this->assertWarehouseShippingApproval($lockedOrder, $shipment, $selectedWarehouseId);
+                $this->assertWarehouseShippingApproval($lockedOrder, $shipment, $selectedWarehouseId, $stockoutConfirmed);
             }
             $automaticRoute = $this->automaticRoute($lockedOrder, $selectedWarehouseId);
             $explicitCarrier = array_key_exists('carrier', $attributes) && trim((string) $attributes['carrier']) !== '';
@@ -205,6 +251,22 @@ final class ShipmentService
             $automaticSelection = $this->matchesAutomaticRoute($selectedCarrier, $normalizedService['service'], $automaticRoute);
             $preserveRecommendedSource = $shipment->warehouse_selection_source === 'recommended'
                 && (int) $shipment->warehouse_id === (int) $selectedWarehouseId;
+            if ($stockoutConfirmed) {
+                abort_unless($lockedOrder->order_status?->value === 'pending_shipment'
+                    && $shipment->shipment_status === 'pending' && $shipment->shipped_at === null
+                    && filled($trackingNumber) && $selectedWarehouseId
+                    && (int) $selectedWarehouseId === (int) $shipment->warehouse_id, 409, '请先核实实际出库、原仓及真实物流单号。');
+                $descriptor = $this->actualShipmentRisk($lockedOrder, $shipment, $attributes, $manualRisk['batch_context'] ?? null);
+                ManualBusinessRisk::confirm($lockedOrder, $actor, $descriptor['action'], $descriptor['payload'],
+                    $descriptor['facts'], $descriptor['warnings'], $manualRisk['confirmation']);
+                // Clear only this fulfillment's obsolete shortage classification.
+                // Never change a sibling or parent's shortage decision.
+                if ($lockedOrder->workflow_status === 'out_of_stock') {
+                    app(OrderWorkflowStatusService::class)->set($lockedOrder, 'sending', (int) $lockedOrder->workflow_revision, $actor);
+                    $lockedOrder->refresh();
+                }
+                $lockedOrder->operationalMarkers()->whereIn('marker', ['domestic_stockout', 'stockout'])->delete();
+            }
             $shipment->fill([
                 'shipment_status' => 'shipped',
                 'warehouse_id' => $selectedWarehouseId,
@@ -750,7 +812,7 @@ final class ShipmentService
      * Warehouse approval is a separate gate from ordinary logistics review.
      * Only the warehouse currently assigned to this shipment can approve it.
      */
-    private function assertWarehouseShippingApproval(Model $order, Model $shipment, ?int $warehouseId): void
+    private function assertWarehouseShippingApproval(Model $order, Model $shipment, ?int $warehouseId, bool $stockoutConfirmed = false): void
     {
         $assignedCode = Warehouse::query()->whereKey($shipment->warehouse_id)->value('code');
         $requestedCode = Warehouse::query()->whereKey($warehouseId)->value('code');
@@ -777,12 +839,49 @@ final class ShipmentService
             abort_unless((int) $shipment->warehouse_id === (int) $warehouseId, 409, '请先保存正确的中国工厂仓分配');
             $order->loadMissing('operationalMarkers');
             abort_unless(
-                ! $order->operationalMarkers->contains('marker', 'domestic_stockout')
-                    && $order->workflow_status !== 'out_of_stock',
+                $stockoutConfirmed || (! $order->operationalMarkers->contains('marker', 'domestic_stockout')
+                    && $order->workflow_status !== 'out_of_stock'),
                 409,
                 '国内订单已标记缺货，不允许确认发货。',
             );
         }
+    }
+
+    /** Same scope for individual and batch actual-shipment confirmation. */
+    public function actualShipmentRisk(Model $order, Model $shipment, array $attributes, ?string $batchContext = null): ?array
+    {
+        $stockout = $this->stockoutRiskFacts($order);
+        if ($stockout === []) {
+            return null;
+        }
+
+        return [
+            'order' => $order,
+            'action' => $batchContext === null ? 'confirm_actual_shipment' : 'tracking_return_actual_shipment',
+            'payload' => ['tracking_number' => $this->canonicalTrackingNumber($attributes['tracking_number'] ?? null),
+                'warehouse_id' => (int) ($attributes['warehouse_id'] ?? $shipment->warehouse_id),
+                'carrier' => trim((string) ($attributes['carrier'] ?? '')), 'service' => trim((string) ($attributes['service'] ?? '')),
+                'batch_context' => $batchContext],
+            'facts' => ['shipment' => $this->snapshot($shipment), 'workflow_revision' => $order->workflow_revision,
+                'routing_revision' => $order->routing_revision, 'stockout' => $stockout],
+            'warnings' => ['ERP 仍有缺货记录。仅当该订单已经真实出库、物流单号及实际发货仓核实无误时，才确认发货；本次不向仓库创建订单。'],
+        ];
+    }
+
+    private function stockoutRiskFacts(Model $order): array
+    {
+        $facts = [];
+        $parent = $order->fulfillmentParent()->first();
+        foreach (array_filter([$order, $parent]) as $member) {
+            $markers = $member->operationalMarkers()->whereIn('marker', ['domestic_stockout', 'stockout'])
+                ->orderBy('id')->get(['id', 'marker', 'marked_at'])->all();
+            if ($member->workflow_status === 'out_of_stock' || $markers !== []) {
+                $facts[] = ['order_id' => (int) $member->id, 'workflow' => $member->workflow_status,
+                    'revision' => $member->workflow_revision, 'markers' => $markers];
+            }
+        }
+
+        return $facts;
     }
 
     private function assertOperationallyEligible(Model $order): void

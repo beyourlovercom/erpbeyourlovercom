@@ -222,7 +222,7 @@ final class WarehouseFinalSkuContractTest extends TestCase
         self::assertNull($item->fresh()->final_sku);
     }
 
-    public function test_pending_factory_batch_isolates_unresolved_order_and_selected_batch_fails_atomically(): void
+    public function test_pending_factory_batch_isolates_unresolved_order_even_in_selected_batch(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);
         $product = $this->product('VA617A');
@@ -246,7 +246,9 @@ final class WarehouseFinalSkuContractTest extends TestCase
             $this->actingAs($viewer)->get($url)->assertOk()
                 ->assertHeader('X-BYL-Exported-Orders', '1')
                 ->assertHeader('X-BYL-Blocked-Orders', '1');
-            $this->getJson($url.'?order_ids[]='.$bad->id.'&order_ids[]='.$healthy->id)->assertUnprocessable();
+            $this->getJson($url.'?order_ids[]='.$bad->id.'&order_ids[]='.$healthy->id)->assertOk()
+                ->assertHeader('X-BYL-Exported-Orders', '1')->assertHeader('X-BYL-Blocked-Orders', '1');
+            $this->getJson($url.'?order_ids[]='.$bad->id)->assertUnprocessable();
             $this->get($url.'?order_ids[]='.$healthy->id)->assertOk()->assertHeader('X-BYL-Exported-Orders', '1');
         }
         $this->expectException(\DomainException::class);

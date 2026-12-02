@@ -5,6 +5,7 @@ namespace Tests\Feature\Logistics;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Finance\Application\FxReferenceSettingsService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\DomesticTrackingReturnReader;
@@ -21,6 +22,8 @@ use App\Modules\Sync\Application\ManualSyncStatus;
 use App\Modules\Sync\Infrastructure\EloquentSyncOrchestrationRepository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Mockery;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -484,12 +487,12 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_pending_exports_convert_recorded_fx_to_usd_without_writing_finance_or_fetching_rates(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
-        \Illuminate\Support\Facades\Cache::put('ecb_fx_snapshot', [
+        Http::fake();
+        Cache::put('ecb_fx_snapshot', [
             'rates' => ['CNY' => 8.4, 'USD' => 1.2, 'GBP' => 0.8, 'CAD' => 1.6, 'AUD' => 2.0],
             'reference_date' => '2026-11-30', 'fetched_at' => now()->subHours(13)->toIso8601String(),
         ]);
-        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)
+        app(FxReferenceSettingsService::class)
             ->save(['USD' => 7.0, 'EUR' => 8.4], ['USD' => false, 'EUR' => false], null);
         $cases = [
             ['USD', '100.00', null, '100.00 USD'],
@@ -530,12 +533,12 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             }
         }
         self::assertSame($before, $orders->map(fn ($order) => $order->financials()->first()->getRawOriginal())->all());
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
     }
 
     public function test_pending_export_split_uses_parent_currency_and_snapshot(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
+        Http::fake();
         $parent = $this->domesticOrder('007-FX-PARENT', '4PX', true, '111', 1);
         $parent->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
         $parent->financials()->create([
@@ -556,13 +559,32 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             @unlink($path);
         }
         self::assertNull($child->fresh()->financials);
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
+    }
+
+    public function test_selected_domestic_export_isolates_missing_fx_without_exporting_unselected_orders(): void
+    {
+        Http::fake();
+        Cache::forget('ecb_fx_snapshot');
+        $good = $this->domesticOrder('C55101-007', '4PX', true, '111', 1);
+        $bad = $this->domesticOrder('C55102-007', '4PX', true, '222', 1);
+        $other = $this->domesticOrder('C55103-007', '4PX', true, '333', 1);
+        $bad->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
+        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $viewer = $this->logisticsViewer();
+        foreach (['export', 'export-sku-merged'] as $endpoint) {
+            $response = $this->actingAs($viewer)->get('/logistics/china/pending-batch/'.$endpoint.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]]))
+                ->assertOk()->assertHeader('X-BYL-Exported-Orders', '1')->assertHeader('X-BYL-Blocked-Orders', '1');
+            self::assertStringContainsString($bad->erp_order_id, rawurldecode($response->headers->get('X-BYL-Blocked-Details')));
+        }
+        self::assertSame('pending', $other->fresh()->shipment->shipment_status);
+        Http::assertNothingSent();
     }
 
     public function test_pending_exports_reject_missing_recorded_fx_with_order_specific_error(): void
     {
-        \Illuminate\Support\Facades\Http::fake();
-        \Illuminate\Support\Facades\Cache::forget('ecb_fx_snapshot');
+        Http::fake();
+        Cache::forget('ecb_fx_snapshot');
         $order = $this->domesticOrder('007-FX-MISSING', '4PX', true, '111', 1);
         $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
         $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
@@ -575,7 +597,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
                 self::assertStringContainsString('EUR → USD', $e->getMessage());
             }
         }
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
     }
 
     public function test_pending_batch_export_and_mixed_carrier_tracking_upload_are_carrier_safe(): void
@@ -758,6 +780,65 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         }
     }
 
+    public function test_selected_stockout_export_requires_risk_confirmation_without_changing_order_state(): void
+    {
+        $good = $this->domesticOrder('C56301-007', '4PX', true, '111', 1);
+        $other = $this->domesticOrder('C56302-007', '4PX', true, '222', 1);
+        foreach ([$good, $other] as $order) {
+            $order->forceFill(['workflow_status' => 'out_of_stock'])->save();
+            $order->operationalMarkers()->create(['marker' => 'domestic_stockout', 'marked_at' => now()]);
+        }
+        $viewer = $this->logisticsViewer();
+        $url = '/logistics/china/stockout/export-selected';
+        $body = ['order_ids' => [$good->id], 'merged' => false];
+        $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
+        $viewer->roles()->first()->permissions()->attach(Permission::firstOrCreate(['key' => 'logistics.operate'], ['label' => 'logistics.operate']));
+        $actor = $viewer->fresh();
+        $this->actingAs($actor);
+        $token = $this->postJson($url, $body)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertDatabaseMissing('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $good->id]);
+        $this->postJson($url, ['order_ids' => [$other->id], 'merged' => false, 'risk_confirmation' => $token])->assertConflict();
+        $this->postJson($url, ['order_ids' => [$good->id], 'merged' => true, 'risk_confirmation' => $token])->assertConflict();
+        $result = $this->postJson($url, $body + ['risk_confirmation' => $token])->assertOk()->assertHeader('X-BYL-Exported-Orders', '1');
+        self::assertStringStartsWith('PK', $result->getContent());
+        self::assertSame('out_of_stock', $good->fresh()->workflow_status);
+        self::assertSame('pending', $good->fresh()->shipment->shipment_status);
+        self::assertNull($good->fresh()->shipment->tracking_number);
+        self::assertTrue($good->operationalMarkers()->where('marker', 'domestic_stockout')->exists());
+        self::assertSame('pending', $other->fresh()->shipment->shipment_status);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $good->id, 'actor_id' => $actor->id]);
+        $this->assertDatabaseMissing('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $other->id]);
+    }
+
+    public function test_domestic_batch_stockout_risk_requires_one_scoped_confirmation(): void
+    {
+        $normal = $this->domesticOrder('C56101-007', '4PX', true, '111', 1);
+        $risk = $this->domesticOrder('C56102-007', '4PX', true, '222', 1);
+        $risk->forceFill(['workflow_status' => 'out_of_stock'])->save();
+        $risk->operationalMarkers()->create(['marker' => 'domestic_stockout', 'marked_at' => now()]);
+        $user = $this->logisticsViewer();
+        $user->roles()->first()->permissions()->attach(Permission::firstOrCreate(['key' => 'logistics.operate'], ['label' => 'logistics.operate']));
+        $base = '/logistics/china/4px/tracking-import';
+        $file = $this->speedaReturnXls([['C56101-007', 'REAL-56101'], ['C56102-007', 'REAL-56102']]);
+        $this->actingAs($user)->post($base.'/preview', ['file' => $file])->assertRedirect();
+        $stored = session('domestic_tracking_preview_4px');
+        self::assertSame(2, $stored['apply_count']);
+        self::assertSame(1, $stored['risk_count']);
+        $payload = ['token' => $stored['token']];
+        $token = $this->postJson($base.'/apply', $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        self::assertSame('pending', $normal->fresh()->shipment->shipment_status);
+        self::assertSame('pending', $risk->fresh()->shipment->shipment_status);
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => 'invalid'])->assertConflict();
+        $this->postJson($base.'/apply', $payload + ['risk_confirmation' => $token])->assertOk()
+            ->assertJsonPath('applied_count', 2)->assertJsonPath('failed_count', 0);
+        self::assertSame('shipped', $normal->fresh()->shipment->shipment_status);
+        self::assertSame('shipped', $risk->fresh()->shipment->shipment_status);
+        self::assertFalse($risk->operationalMarkers()->where('marker', 'domestic_stockout')->exists());
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.manual_business_risk_confirmed', 'entity_id' => (string) $risk->id, 'actor_id' => $user->id]);
+    }
+
     public function test_speeda_legacy_xls_return_applies_unreviewed_factory_order(): void
     {
         $safe = $this->domesticOrder('007-0923-c50003', '4PX', reviewed: true, phone: '111', quantity: 1);
@@ -778,7 +859,6 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         self::assertSame('C50003-007', $preview['rows'][0]['order_number']);
         self::assertSame('007-0923-c50003', $preview['rows'][0]['erp_order_id']);
         self::assertSame('C50004-007', $preview['rows'][1]['erp_order_id']);
-
 
         $actor = User::factory()->create(['is_active' => true]);
         $result = $service->apply('4px', $preview, $preview['token'], $actor);

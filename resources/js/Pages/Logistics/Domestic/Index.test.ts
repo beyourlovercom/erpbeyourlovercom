@@ -90,6 +90,38 @@ describe('Domestic logistics production workbench', () => {
     wrapper.unmount()
   })
 
+  it.each(['stockout','exceptions'])('requires confirmation before archiving %s rows', async (view) => {
+    const wrapper=mount(Index,{props:{...baseProps,view,canArchive:true,globalGridPilotEnabled:true,trackingImportPreview:null,trackingImportProvider:null}})
+    const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const challenge={ok:false,status:409,redirected:false,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'archive-grant',warnings:['归档风险']})}
+    const api=vi.fn().mockResolvedValueOnce(challenge).mockResolvedValueOnce(challenge).mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    try {
+      expect(state.bulkOptions.map((o:{value:string})=>o.value)).toContain('archive')
+      state.onBulkSelectionChanged([{id:1}])
+      await state.applyGridBatch({action:'archive',reason:''})
+      expect(api).toHaveBeenCalledTimes(1)
+      await state.applyGridBatch({action:'archive',reason:''})
+      expect(api).toHaveBeenCalledTimes(3)
+      expect(api.mock.calls[2][0]).toBe('/orders/archive/batch')
+      expect(JSON.parse(api.mock.calls[2][1].body)).toEqual({order_ids:[1],risk_confirmation:'archive-grant'})
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
+  })
+  it('archives a legacy stockout row through the same server confirmation', async () => {
+    const wrapper=mount(Index,{props:{...baseProps,view:'stockout',canArchive:true,globalGridPilotEnabled:false,trackingImportPreview:null,trackingImportProvider:null}})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,redirected:false,json:async()=>({error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'legacy-grant',warnings:['归档风险']})})
+      .mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({results:[{order_id:1,ok:true,message:'已归档'}]})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await wrapper.get('input[aria-label^="选择归档"]').setValue(true)
+      await wrapper.findAll('button').find(b=>b.text().includes('批量归档（1）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{order_ids:[1]},{order_ids:[1],risk_confirmation:'legacy-grant'}])
+    } finally {confirm.mockRestore();vi.unstubAllGlobals();wrapper.unmount()}
+  })
   it('shows a selected-only pending XLSX link without changing the full export URL', async () => {
     const wrapper = mount(Index, {props:{...baseProps,trackingImportPreview:null,trackingImportProvider:null,
       globalGridPilotAvailable:true,globalGridPilotEnabled:true}})
@@ -360,7 +392,7 @@ describe('Domestic logistics production workbench', () => {
     expect(headers).toContain('操作')
     expect(headers).not.toContain('选择')
     expect(headers.filter(th=>th==='操作')).toHaveLength(1)
-    expect(wrapper.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓'])
+    expect(wrapper.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓','风险确认并导出','确认','暂存','确认发货'])
     expect(wrapper.find('.tracking-selection-bar').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('重新审核')
     expect(wrapper.find('.review-reject-backdrop').exists()).toBe(false)
@@ -368,7 +400,7 @@ describe('Domestic logistics production workbench', () => {
     expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/restock',{},
       expect.objectContaining({preserveScroll:false,onFinish:expect.any(Function)}))
 
-    const readOnly=mount(Index,{props:{...baseProps,view:'stockout',canReview:false,canTrackingSync:true,
+    const readOnly=mount(Index,{props:{...baseProps,view:'stockout',canReview:false,canOperate:false,canTrackingSync:true,
       rows:{...baseProps.rows,data:[stockoutRow]}}})
     expect(readOnly.findAll('.orders tbody tr:first-child button')).toHaveLength(0)
   })
@@ -447,31 +479,34 @@ describe('Domestic logistics production workbench', () => {
   })
 
   it('saves a reviewed domestic Tracking inline without accidentally confirming shipment', async () => {
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{status:'saved',tracking_number:'4PX20261103'}})
     const wrapper=mount(Index,{props:{...baseProps,view:'pending'}})
-    const input=wrapper.find('input[aria-label^="填写发货单号"]')
-    expect(input.exists()).toBe(true)
-    await input.setValue('4PX20261103')
-    await input.trigger('blur')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/tracking-draft',
-      {tracking_number:'4PX20261103'},expect.objectContaining({preserveScroll:true}))
-    expect(routerPost).not.toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',expect.anything(),expect.anything())
+    try {
+      const input=wrapper.find('input[aria-label^="填写发货单号"]')
+      expect(input.exists()).toBe(true)
+      await input.setValue('4PX20261103')
+      await input.trigger('blur')
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/logistics/china/orders/1/tracking-draft',{tracking_number:'4PX20261103'},expect.any(Object))
+      expect(post).not.toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',expect.anything(),expect.anything())
+    }finally{wrapper.unmount();post.mockRestore()}
   })
 
-  it('confirms only on click; unreviewed pending stays editable, stockout and shipped do not', async () => {
+  it('confirms only on click; pending and stockout stay editable, shipped does not', async () => {
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{status:'shipped',sync_status:'not_required'}})
     const ready=mount(Index,{props:{...baseProps,view:'pending'}})
     await ready.find('input[aria-label^="填写发货单号"]').setValue('4PX20261103')
-    const confirm=ready.findAll('button').find(b=>b.text()==='确认发货')
-    expect(confirm).toBeTruthy()
-    await confirm!.trigger('click')
-    expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',
-      {tracking_number:'4PX20261103'},expect.objectContaining({preserveScroll:true}))
-
+    await ready.findAll('button').find(b=>b.text()==='确认发货')!.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/logistics/china/orders/1/quick-ship',{tracking_number:'4PX20261103'},expect.any(Object))
+    ready.unmount();post.mockRestore()
     for(const review of ['pending','stockout'] as const) {
-      const blocked=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
+      const editable=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
         ...baseProps.rows.data[0],review_status:review,
       }]}}})
-      expect(blocked.find('input[aria-label^="填写发货单号"]').exists()).toBe(review==='pending')
-      expect(blocked.findAll('button').filter(b => b.text() === '确认发货')).toHaveLength(review==='pending'?1:0)
+      expect(editable.find('input[aria-label^="填写发货单号"]').exists()).toBe(true)
+      expect(editable.findAll('button').filter(b => b.text() === '确认发货')).toHaveLength(1)
+      editable.unmount()
     }
     const shipped=mount(Index,{props:{...baseProps,rows:{...baseProps.rows,data:[{
       ...baseProps.rows.data[0],shipment_status:'shipped',tracking_number:'TRACKED',
@@ -632,6 +667,23 @@ describe('Domestic logistics production workbench', () => {
     expect(weshipHistory.text()).not.toContain('上传纬狮单号表')
   })
 
+  it('confirms the batch risk once and resubmits the same preview token', async () => {
+    const wrapper=mount(Index,{props:{...baseProps,trackingImportPreview:{...baseProps.trackingImportPreview,risk_count:1}}})
+    const api=vi.fn().mockResolvedValueOnce({ok:false,status:409,json:async()=>({
+      error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'batch-grant',warnings:['订单 C50001-007 缺货记录'],
+    })}).mockResolvedValueOnce({ok:true,redirected:false,json:async()=>({applied_count:1,blocked_count:0,failed_count:0})})
+    vi.stubGlobal('fetch',api)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      expect(wrapper.text()).toContain('风险待确认 1')
+      await wrapper.findAll('button').find(b=>b.text().includes('确认发货（仅可应用订单）'))!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls.map(call=>JSON.parse(call[1].body))).toEqual([{token:'a'.repeat(64)},{token:'a'.repeat(64),risk_confirmation:'batch-grant'}])
+      expect(routerReload).toHaveBeenCalled()
+    } finally {wrapper.unmount();confirm.mockRestore()}
+  })
+
   it('applies only preview safe rows and reports queued Woo sync separately', async () => {
     const wrapper=mount(Index,{props:baseProps})
     expect(wrapper.text()).toContain('可应用 1 · 重复 0 · 阻断 1')
@@ -675,7 +727,7 @@ describe('Domestic logistics production workbench', () => {
       rows:{...baseProps.rows,data:[{...unreviewed,review_status:'stockout' as const}]}}})
     expect(stockout.find('button.stockout-btn').exists()).toBe(false)
     await stockout.find('button.approve').trigger('click')
-    expect(stockout.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓'])
+    expect(stockout.findAll('.orders tbody tr:first-child button').map(button=>button.text())).toEqual(['已到货-可发货','进待分仓','风险确认并导出','确认','暂存','确认发货'])
     expect(routerPost).toHaveBeenCalledWith('/logistics/china/orders/1/restock', {},
       expect.objectContaining({preserveScroll:false,onFinish:expect.any(Function)}))
   })
@@ -722,7 +774,18 @@ describe('Domestic logistics production workbench', () => {
     const conflictWrapper=mount(Index,{props:{...baseProps,canTrackingSync:true,rows:{...baseProps.rows,data:[conflict]}}})
     expect(conflictWrapper.text()).toContain('冲突待核对')
     expect(conflictWrapper.find('input[aria-label^="选择同步"]').exists()).toBe(false)
-    expect(conflictWrapper.findAll('tbody button').filter(b=>b.text().includes('同步官网物流'))).toHaveLength(0)
+    const recover=conflictWrapper.findAll('tbody button').filter(b=>b.text()==='重新同步')
+    expect(recover).toHaveLength(1)
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'sync-token',warnings:['历史同步冲突']}}})
+      .mockResolvedValueOnce({data:{status:'not_completed',message:'官网仍有冲突'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      await recover[0].trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls.map(call=>call[1])).toEqual([{order_ids:[1],recover_failure:true},{order_ids:[1],recover_failure:true,risk_confirmation:'sync-token'}])
+      expect(conflictWrapper.text()).toContain('官网仍有冲突')
+    } finally {post.mockRestore();confirm.mockRestore()}
   })
   it('creates a warehouse-list carrier with 默认 and waits for explicit row confirmation',async()=>{
     const post=vi.spyOn(axios,'post').mockResolvedValue({data:{carrier:{value:'德邦物流',label:'德邦物流',default_service_value:'默认',services:[{value:'默认',label:'默认'}]}}})
@@ -815,4 +878,18 @@ it('keeps the status dropdown editable across domestic review, pending, stockout
   }})
   expect(readonly.find('select[aria-label^="订单工作状态"]').exists()).toBe(false)
   expect(readonly.find('.order-workflow-status').text()).toContain('待发')
+})
+
+
+it('domestic stockout submits the same explicit action once after confirming the risk',async()=>{
+  const post=vi.spyOn(axios,'post').mockRejectedValueOnce({isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'domestic-scope',warnings:['ERP 缺货记录']}}})
+    .mockResolvedValueOnce({data:{status:'shipped',sync_status:'not_required'}})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const wrapper=mount(Index,{props:{...baseProps,view:'stockout',rows:{...baseProps.rows,data:[{...baseProps.rows.data[0],review_status:'stockout',tracking_number:'ACTUAL-TRACK'}]}}})
+  try{
+    await wrapper.findAll('button').find(b=>b.text()==='确认发货')!.trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls.map(call=>call[1])).toEqual([{tracking_number:'ACTUAL-TRACK'},{tracking_number:'ACTUAL-TRACK',risk_confirmation:'domestic-scope'}])
+  }finally{wrapper.unmount();confirm.mockRestore();post.mockRestore()}
 })

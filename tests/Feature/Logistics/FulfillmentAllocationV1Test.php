@@ -4,9 +4,13 @@ namespace Tests\Feature\Logistics;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Finance\Application\FxReferenceSettingsService;
 use App\Modules\Inventory\Application\InventoryAvailabilityProjection;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Inventory\Infrastructure\UsNyStockClock;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
+use App\Modules\Logistics\Application\AutomaticAllocationService;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewDecisionService;
 use App\Modules\Logistics\Application\FulfillmentAllocationSubmissionService;
 use App\Modules\Logistics\Application\LogisticsStatusSummary;
@@ -14,8 +18,8 @@ use App\Modules\Logistics\Application\MorePlusPhysicalStockReader;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\ShipmentService;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
-use App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
@@ -25,6 +29,7 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -52,17 +57,17 @@ final class FulfillmentAllocationV1Test extends TestCase
             ->where('orders.data.0.country_display', 'US-美国/北美')
             ->where('orders.data.0.items.0.availability', fn ($rows) => ! collect($rows)->contains('warehouse_id', $de->id)));
         $this->postJson($base.'/preflight', ['assignments' => $assignments])->assertOk()->assertJsonPath('can_submit', false);
-        $this->postJson($base.'/cost-preview', ['mode'=>'manual','assignments'=>$assignments])->assertStatus(422);
-        $this->postJson($base.'/manual', ['assignments'=>$assignments,'stock_exception_acknowledged'=>true])->assertStatus(422);
-        $this->postJson($base.'/quick', ['assignments'=>[['order_item_id'=>$item->id,'warehouse_id'=>$de->id]],'stock_exception_acknowledged'=>true])->assertStatus(422);
-        $this->assertDatabaseMissing('fulfillment_allocations', ['order_id'=>$order->id]);
-        $this->assertDatabaseMissing('shipments', ['order_id'=>$order->id]);
-        $order->address()->update(['country'=>'GB']);
+        $this->postJson($base.'/cost-preview', ['mode' => 'manual', 'assignments' => $assignments])->assertStatus(422);
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertStatus(422);
+        $this->postJson($base.'/quick', ['assignments' => [['order_item_id' => $item->id, 'warehouse_id' => $de->id]], 'stock_exception_acknowledged' => true])->assertStatus(422);
+        $this->assertDatabaseMissing('fulfillment_allocations', ['order_id' => $order->id]);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+        $order->address()->update(['country' => 'GB']);
         $this->get('/logistics/wait-stock')->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('orders.data.0.germany_warehouse_eligible', true)
             ->where('orders.data.0.country_display', 'GB-英国/欧洲（非欧盟）'));
-        $this->postJson($base.'/manual', ['assignments'=>$assignments,'stock_exception_acknowledged'=>true])->assertOk();
-        $this->assertDatabaseHas('shipments', ['order_id'=>$order->id,'warehouse_id'=>$de->id]);
+        $this->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $de->id]);
     }
 
     public function test_allocation_freeze_is_an_isolated_queue_and_only_explicit_single_submission_releases_it(): void
@@ -81,18 +86,18 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->get('/logistics/wait-stock?allocation_view=frozen')->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('allocationView', 'frozen')->where('orders.data.0.id', $order->id));
         $this->postJson('/logistics/wait-stock/batch-allocation', [
-            'order_ids'=>[$order->id], 'action'=>'warehouse', 'warehouse_code'=>'FACTORY', 'confirmed'=>true,
+            'order_ids' => [$order->id], 'action' => 'warehouse', 'warehouse_code' => 'FACTORY', 'confirmed' => true,
         ])->assertOk()->assertJsonPath('results.0.ok', false);
-        $this->assertSame('allocation_frozen', app(\App\Modules\Logistics\Application\AutomaticAllocationService::class)->preview($order->fresh())['reason_code']);
-        $payload = ['assignments'=>[['order_item_id'=>$order->items->first()->id, 'source_code'=>'FACTORY']], 'stock_exception_acknowledged'=>true];
+        $this->assertSame('allocation_frozen', app(AutomaticAllocationService::class)->preview($order->fresh())['reason_code']);
+        $payload = ['assignments' => [['order_item_id' => $order->items->first()->id, 'source_code' => 'FACTORY']], 'stock_exception_acknowledged' => true];
         $this->postJson($base.'/manual', $payload)->assertConflict();
         $this->assertTrue($order->fresh()->allocation_frozen);
         $factory = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
-        $this->postJson('/logistics/orders/'.$order->id.'/draft', ['warehouse_id'=>$factory->id])->assertConflict();
-        $this->assertDatabaseMissing('shipments', ['order_id'=>$order->id]);
-        $this->postJson($base.'/manual', ['assignments'=>[['order_item_id'=>$order->items->first()->id, 'source_code'=>'INVALID']], 'confirm_frozen_allocation'=>true])->assertStatus(422);
+        $this->postJson('/logistics/orders/'.$order->id.'/draft', ['warehouse_id' => $factory->id])->assertConflict();
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+        $this->postJson($base.'/manual', ['assignments' => [['order_item_id' => $order->items->first()->id, 'source_code' => 'INVALID']], 'confirm_frozen_allocation' => true])->assertStatus(422);
         $this->assertTrue($order->fresh()->allocation_frozen);
-        $this->postJson($base.'/manual', $payload + ['confirm_frozen_allocation'=>true])->assertOk();
+        $this->postJson($base.'/manual', $payload + ['confirm_frozen_allocation' => true])->assertOk();
         $this->assertFalse($order->fresh()->allocation_frozen);
         $this->postJson($base.'/freeze')->assertConflict();
         $this->get('/logistics/wait-stock?allocation_view=frozen')->assertOk()->assertInertia(fn (Assert $page) => $page
@@ -158,9 +163,10 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->actingAs($viewer)->postJson('/orders/archive/batch', [
             'order_ids' => [$order->id],
         ])->assertForbidden();
-        $this->actingAs($archiver)->postJson('/orders/archive/batch', [
-            'order_ids' => [$order->id],
-        ])->assertOk()->assertJsonPath('success_count', 1)
+        $payload = ['order_ids' => [$order->id]];
+        $confirmation = $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload)->assertStatus(409)->json('confirmation');
+        $this->assertNull($order->fresh()->operational_archived_at);
+        $this->actingAs($archiver)->postJson('/orders/archive/batch', $payload + ['risk_confirmation' => $confirmation])->assertOk()->assertJsonPath('success_count', 1)
             ->assertJsonPath('failed_count', 0);
         $this->assertNotNull($order->fresh()->operational_archived_at);
         $this->assertDatabaseHas('orders', [
@@ -340,7 +346,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $ca = Warehouse::query()->where('code', 'CA')->firstOrFail();
         ProductWarehouseSku::query()->create(['product_id' => $item->product_id,
             'warehouse_id' => $ca->id, 'sku' => 'CA-ACTUAL', 'is_active' => true, 'verified_at' => now()]);
-        $clock = \App\Modules\Inventory\Infrastructure\UsNyStockClock::class;
+        $clock = UsNyStockClock::class;
         $stock = $clock::utc(fn () => WarehouseInventory::query()->create([
             'warehouse_id' => $ca->id, 'product_id' => $item->product_id,
             'quantity_on_hand' => 25, 'quantity_reserved' => 0,
@@ -348,8 +354,10 @@ final class FulfillmentAllocationV1Test extends TestCase
         $mysql = \DB::connection()->getDriverName() === 'mysql';
         $original = $mysql ? \DB::scalar('SELECT @@session.time_zone') : null;
         try {
-            if ($mysql) \DB::statement("SET time_zone = '-08:00'");
-            $projection = app(\App\Modules\Inventory\Application\InventoryAvailabilityProjection::class);
+            if ($mysql) {
+                \DB::statement("SET time_zone = '-08:00'");
+            }
+            $projection = app(InventoryAvailabilityProjection::class);
             $this->assertSame(25, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
             $this->actingAs($user)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual', [
                 'assignments' => [['order_item_id' => $item->id, 'source_code' => 'CA']],
@@ -358,9 +366,13 @@ final class FulfillmentAllocationV1Test extends TestCase
             $this->assertSame('CA-ACTUAL', $item->fresh()->final_sku);
             $this->assertSame(1, $stock->fresh()->quantity_reserved);
             $this->assertSame(24, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
-            if ($mysql) $this->assertSame('+00:00', \DB::scalar('SELECT @@session.time_zone'));
+            if ($mysql) {
+                $this->assertSame('+00:00', \DB::scalar('SELECT @@session.time_zone'));
+            }
         } finally {
-            if ($mysql) \DB::statement('SET time_zone = ?', [$original]);
+            if ($mysql) {
+                \DB::statement('SET time_zone = ?', [$original]);
+            }
         }
     }
 
@@ -372,7 +384,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $ny = Warehouse::query()->where('code', 'US-NY')->firstOrFail();
         ProductWarehouseSku::query()->create(['product_id' => $items[0]->product_id,
             'warehouse_id' => $ny->id, 'sku' => 'NY-ACTUAL', 'is_active' => true, 'verified_at' => now()]);
-        $stock = \App\Modules\Inventory\Infrastructure\UsNyStockClock::utc(fn () => WarehouseInventory::query()->create([
+        $stock = UsNyStockClock::utc(fn () => WarehouseInventory::query()->create([
             'warehouse_id' => $ny->id, 'product_id' => $items[0]->product_id,
             'quantity_on_hand' => 10, 'quantity_reserved' => 0,
             'provider_available_quantity' => 10, 'provider_stock_synced_at' => now()]));
@@ -921,6 +933,69 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertSame(0, $root->fulfillmentChildren()->count());
     }
 
+    public function test_confirmed_root_transfer_preserves_original_order_and_shipment(): void
+    {
+        [$actor, $root] = $this->scenario(1);
+        $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
+        $ny = Warehouse::where('code', 'US-NY')->firstOrFail();
+        $root->shipment()->create(['warehouse_id' => $factory->id, 'shipment_status' => 'pending']);
+        $root->forceFill(['routing_warehouse_code' => 'FACTORY', 'workflow_status' => 'sending'])->save();
+        $root->refresh();
+        $shipmentId = $root->shipment->id;
+        $number = $root->erp_order_id;
+        $url = '/logistics/orders/'.$root->id.'/transfer-unsubmitted-fulfillment';
+        $payload = ['warehouse_id' => $ny->id, 'expected_workflow_revision' => $root->workflow_revision,
+            'expected_routing_revision' => $root->routing_revision, 'confirmed' => true, 'note' => '核实原仓未建单'];
+        $token = $this->actingAs($actor)->postJson($url, $payload)->assertConflict()
+            ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+        $this->assertSame($factory->id, $root->fresh()->shipment->warehouse_id);
+        $this->postJson($url, $payload + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('status', 'reallocated');
+        $this->assertSame($ny->id, $root->fresh()->shipment->warehouse_id);
+        $this->assertSame($shipmentId, $root->fresh()->shipment->id);
+        $this->assertSame($number, $root->fresh()->erp_order_id);
+        $this->assertSame(0, $root->fulfillmentChildren()->count());
+        $this->assertSame('US-NY', $root->fresh()->fulfillmentAllocation->plan_snapshot['segments'][0]['source_code']);
+        $this->assertFalse(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
+    }
+
+    public function test_confirmed_root_transfer_cost_review_preserves_source_until_approved_or_rejected(): void
+    {
+        [$actor, $root] = $this->scenario(1);
+        $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
+        $ny = Warehouse::where('code', 'US-NY')->firstOrFail();
+        $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
+        $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => [
+            ['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY'],
+        ]])->assertOk();
+        $root->refresh();
+        $priorPlan = $root->fulfillmentAllocation->plan_snapshot;
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        config(['allocation_cost_review.integration_ready' => true]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7], ['USD' => false], null);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $url = '/logistics/orders/'.$root->id.'/transfer-unsubmitted-fulfillment';
+        $body = ['warehouse_id' => $ny->id, 'expected_workflow_revision' => $root->workflow_revision,
+            'expected_routing_revision' => $root->routing_revision, 'confirmed' => true, 'note' => '原仓未建单'];
+        foreach (['reject', 'approve'] as $decision) {
+            $token = $this->actingAs($actor)->postJson($url, $body)->assertConflict()
+                ->assertJsonPath('error_code', 'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')->json('confirmation');
+            $this->postJson($url, $body + ['risk_confirmation' => $token])->assertOk()->assertJsonPath('status', 'cost_review_pending');
+            $this->assertSame($factory->id, $root->fresh()->shipment->warehouse_id);
+            $fingerprint = $root->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+            $this->actingAs($admin)->postJson('/logistics/allocation-cost-review/'.$root->id.'/decide', [
+                'decision' => $decision, 'note' => '实际费用审核', 'fingerprint' => $fingerprint,
+            ])->assertOk();
+            if ($decision === 'reject') {
+                $this->assertSame($factory->id, $root->fresh()->shipment->warehouse_id);
+                $this->assertEquals($priorPlan, $root->fresh()->fulfillmentAllocation->plan_snapshot);
+            }
+        }
+        $this->assertSame($ny->id, $root->fresh()->shipment->warehouse_id);
+        $this->assertSame(0, $root->fulfillmentChildren()->count());
+        $this->assertFalse(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
+    }
+
     public function test_legacy_single_warehouse_without_allocation_row_can_be_reset(): void
     {
         [, $root] = $this->scenario(1);
@@ -956,22 +1031,22 @@ final class FulfillmentAllocationV1Test extends TestCase
         $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
         $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
         $root->refresh();
-        $oldRevision = \App\Modules\Logistics\Application\AllocationDispatchFence::revision($root);
+        $oldRevision = AllocationDispatchFence::revision($root);
         $oldWarehouse = (int) $root->shipment->warehouse_id;
-        DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
+        DB::transaction(fn () => AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
         $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
         $this->postJson($base.'/reset', ['confirmed' => true, 'token' => $token])->assertOk();
         $this->postJson($base.'/manual', ['assignments' => $assignments,
             'expected_workflow_revision' => $root->fresh()->workflow_revision, 'stock_exception_acknowledged' => true])->assertOk();
         try {
-            DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
+            DB::transaction(fn () => AllocationDispatchFence::lock($root->id, $oldRevision, $oldWarehouse));
             $this->fail('Stale claim survived reset/reassign to same warehouse');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+        } catch (HttpException $e) {
             $this->assertSame(409, $e->getStatusCode());
         }
         $fresh = $root->fresh();
-        DB::transaction(fn () => \App\Modules\Logistics\Application\AllocationDispatchFence::lock($fresh->id,
-            \App\Modules\Logistics\Application\AllocationDispatchFence::revision($fresh), $oldWarehouse));
+        DB::transaction(fn () => AllocationDispatchFence::lock($fresh->id,
+            AllocationDispatchFence::revision($fresh), $oldWarehouse));
         $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $root->id]);
     }
 
@@ -986,7 +1061,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $root->refresh();
         $child = $root->originalFulfillmentChildren()->firstOrFail();
         DB::table('shipout_production_batch_items')->insert([
-            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $child->id,
+            'batch_id' => (string) Str::uuid(), 'order_id' => $child->id,
             'order_no' => $child->erp_order_id, 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $token = ParentFulfillmentReallocationService::token($root, $root->fulfillmentAllocation);
@@ -1015,7 +1090,7 @@ final class FulfillmentAllocationV1Test extends TestCase
             'status' => 'acknowledged', 'created_at' => now(), 'updated_at' => now(),
         ]);
         DB::table('shipout_production_batch_items')->insert([
-            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $child->id,
+            'batch_id' => (string) Str::uuid(), 'order_id' => $child->id,
             'order_no' => $child->erp_order_id, 'status' => 'provider_cancelled', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $children->last()->shipment()->update(['tracking_number' => 'HISTORICAL-TRACKING']);
@@ -1039,7 +1114,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $assignments = [['order_item_id' => $root->items[0]->id, 'source_code' => 'FACTORY']];
         $this->actingAs($actor)->postJson($base.'/manual', ['assignments' => $assignments, 'stock_exception_acknowledged' => true])->assertOk();
         DB::table('shipout_production_batch_items')->insert([
-            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'order_id' => $root->id,
+            'batch_id' => (string) Str::uuid(), 'order_id' => $root->id,
             'order_no' => $root->erp_order_id, 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $root->refresh();
@@ -1080,135 +1155,135 @@ final class FulfillmentAllocationV1Test extends TestCase
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         $url = '/logistics/allocation-cost-review/settings';
-        $this->actingAs($operator)->patchJson($url, ['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertForbidden();
+        $this->actingAs($operator)->patchJson($url, ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertForbidden();
         $this->get('/logistics/allocation-cost-review')->assertForbidden();
-        $this->actingAs($admin)->patchJson($url, ['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertStatus(409);
-        $this->patchJson($url, ['enabled'=>false,'threshold_usd'=>25.5,'expected_revision'=>0])->assertOk()->assertJsonPath('threshold_usd',25.5)->assertJsonPath('revision',1);
-        $this->patchJson($url, ['enabled'=>false,'threshold_usd'=>21,'expected_revision'=>0])->assertStatus(409);
-        $this->assertDatabaseHas('allocation_cost_review_settings',['id'=>1,'enabled'=>false,'threshold_usd'=>25.5,'revision'=>1]);
-        $this->assertDatabaseHas('audit_records',['action'=>'allocation.cost_review_settings_updated']);
+        $this->actingAs($admin)->patchJson($url, ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertStatus(409);
+        $this->patchJson($url, ['enabled' => false, 'threshold_usd' => 25.5, 'expected_revision' => 0])->assertOk()->assertJsonPath('threshold_usd', 25.5)->assertJsonPath('revision', 1);
+        $this->patchJson($url, ['enabled' => false, 'threshold_usd' => 21, 'expected_revision' => 0])->assertStatus(409);
+        $this->assertDatabaseHas('allocation_cost_review_settings', ['id' => 1, 'enabled' => false, 'threshold_usd' => 25.5, 'revision' => 1]);
+        $this->assertDatabaseHas('audit_records', ['action' => 'allocation.cost_review_settings_updated']);
     }
 
     public function test_cost_review_split_is_held_until_admin_approval_then_materialized_once(): void
     {
         [$operator,$order] = $this->scenario(2);
-        $admin = User::factory()->create(['is_active'=>true]);
-        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
-        config(['allocation_cost_review.integration_ready'=>true]);
-        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7],['USD'=>false],null);
-        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
-        $assignments=[['order_item_id'=>$order->items[0]->id,'source_code'=>'US-LA'],['order_item_id'=>$order->items[1]->id,'source_code'=>'FACTORY']];
-        $base='/logistics/orders/'.$order->id.'/fulfillment-allocation';
-        $this->actingAs($operator)->postJson($base.'/manual',['assignments'=>$assignments])->assertOk()->assertJsonPath('status','cost_review_pending');
-        $review=$order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review'];
-        $this->assertContains('multiple_warehouses',$review['reasons']);
-        $this->assertSame(0,$order->originalFulfillmentChildren()->count());
-        $this->assertDatabaseMissing('shipments',['order_id'=>$order->id]);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        config(['allocation_cost_review.integration_ready' => true]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7], ['USD' => false], null);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $assignments = [['order_item_id' => $order->items[0]->id, 'source_code' => 'US-LA'], ['order_item_id' => $order->items[1]->id, 'source_code' => 'FACTORY']];
+        $base = '/logistics/orders/'.$order->id.'/fulfillment-allocation';
+        $this->actingAs($operator)->postJson($base.'/manual', ['assignments' => $assignments])->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $review = $order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review'];
+        $this->assertContains('multiple_warehouses', $review['reasons']);
+        $this->assertSame(0, $order->originalFulfillmentChildren()->count());
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
         $this->assertFalse(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists());
-        $this->postJson($base.'/manual',['assignments'=>$assignments])->assertStatus(409);
-        $url='/logistics/allocation-cost-review/'.$order->id.'/decide';
-        $payload=['decision'=>'approve','note'=>'已核实拆单必要','fingerprint'=>$review['fingerprint']];
-        $this->postJson($url,$payload)->assertForbidden();
-        $alt='/logistics/allocation-cost-review/'.$order->id.'/alternatives?fingerprint='.$review['fingerprint'];
+        $this->postJson($base.'/manual', ['assignments' => $assignments])->assertStatus(409);
+        $url = '/logistics/allocation-cost-review/'.$order->id.'/decide';
+        $payload = ['decision' => 'approve', 'note' => '已核实拆单必要', 'fingerprint' => $review['fingerprint']];
+        $this->postJson($url, $payload)->assertForbidden();
+        $alt = '/logistics/allocation-cost-review/'.$order->id.'/alternatives?fingerprint='.$review['fingerprint'];
         $this->getJson($alt)->assertForbidden();
-        $context='/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.$review['fingerprint'];
+        $context = '/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.$review['fingerprint'];
         $this->getJson($context)->assertForbidden();
         $this->actingAs($admin)->getJson($context)->assertOk()
-            ->assertJsonPath('order.id',$order->id)
-            ->assertJsonPath('order.items.0.review_selection.source_code','US-LA')
-            ->assertJsonPath('order.items.1.review_selection.source_code','FACTORY')
-            ->assertJsonPath('order.can_edit_items',false)
-            ->assertJsonPath('order.reallocation_token',null)
-            ->assertJsonStructure(['order'=>['country','items'=>[['availability','review_selection'=>['sku','quantity','service','availability']]],'allocation_decision','fulfillment_allocation'=>['plan_snapshot'=>['cost_confirmation']]],'warehouses','carrierOptions']);
-        $this->getJson('/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.str_repeat('0',64))->assertConflict();
+            ->assertJsonPath('order.id', $order->id)
+            ->assertJsonPath('order.items.0.review_selection.source_code', 'US-LA')
+            ->assertJsonPath('order.items.1.review_selection.source_code', 'FACTORY')
+            ->assertJsonPath('order.can_edit_items', false)
+            ->assertJsonPath('order.reallocation_token', null)
+            ->assertJsonStructure(['order' => ['country', 'items' => [['availability', 'review_selection' => ['sku', 'quantity', 'service', 'availability']]], 'allocation_decision', 'fulfillment_allocation' => ['plan_snapshot' => ['cost_confirmation']]], 'warehouses', 'carrierOptions']);
+        $this->getJson('/logistics/allocation-cost-review/'.$order->id.'/context?fingerprint='.str_repeat('0', 64))->assertConflict();
         $this->getJson('/logistics/allocation-cost-review/'.$order->id.'/rate-preview?fingerprint='.$review['fingerprint'])->assertOk();
-        $this->assertDatabaseMissing('shipments',['order_id'=>$order->id]);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
 
-        $this->actingAs($admin)->getJson($alt)->assertOk()->assertJsonPath('selected_estimated_usd',null)->assertJsonPath('estimate_only',true);
+        $this->actingAs($admin)->getJson($alt)->assertOk()->assertJsonPath('selected_estimated_usd', null)->assertJsonPath('estimate_only', true);
         $this->get('/logistics/allocation-cost-review')->assertOk()->assertInertia(fn (Assert $page) => $page
-            ->component('Logistics/AllocationCostReview')->where('reviews.total',1)->where('reviews.data.0.order_id',$order->id)
+            ->component('Logistics/AllocationCostReview')->where('reviews.total', 1)->where('reviews.data.0.order_id', $order->id)
             ->where('reviews.data.0.order_number', $order->erp_order_id));
         $this->assertNotSame($order->external_order_number, $order->erp_order_id);
         // Registry uses the actual order key, not the allocation record key.
-        config(['order_field_registry.pilot'=>true]);
-        $admin->roles()->first()->permissions()->firstOrCreate(['key'=>'orders.view'], ['label'=>'订单查看']);
+        config(['order_field_registry.pilot' => true]);
+        $admin->roles()->first()->permissions()->firstOrCreate(['key' => 'orders.view'], ['label' => '订单查看']);
         $admin->unsetRelation('roles');
         $this->actingAs($admin->fresh());
-        $this->get('/logistics/allocation-cost-review?'.http_build_query(['order_fields'=>'of__orders__erp_order_id,of__order_addresses__country,of__order_items__quantity']))->assertOk()
+        $this->get('/logistics/allocation-cost-review?'.http_build_query(['order_fields' => 'of__orders__erp_order_id,of__order_addresses__country,of__order_items__quantity']))->assertOk()
             ->assertInertia(fn (Assert $page) => $page->component('Logistics/AllocationCostReview')
-                ->where('reviews.data.0.order_number',$order->erp_order_id)
-                ->where('reviews.data.0.original_number',$order->external_order_number)
-                ->where('reviews.data.0.country','US')
-                ->where('reviews.data.0.quantity','1 / 1')
+                ->where('reviews.data.0.order_number', $order->erp_order_id)
+                ->where('reviews.data.0.original_number', $order->external_order_number)
+                ->where('reviews.data.0.country', 'US')
+                ->where('reviews.data.0.quantity', '1 / 1')
                 ->has('reviews.data.0.sku')
                 ->has('reviews.data.0.material_full_name')
                 ->has('orderFields.catalog')
-                ->where('orderFields.values.'.$order->id.'.of__orders__erp_order_id',$order->erp_order_id)
-                ->where('orderFields.values.'.$order->id.'.of__order_addresses__country','US'));
+                ->where('orderFields.values.'.$order->id.'.of__orders__erp_order_id', $order->erp_order_id)
+                ->where('orderFields.values.'.$order->id.'.of__order_addresses__country', 'US'));
         $this->actingAs($operator)->get('/logistics/allocation-cost-review?order_fields=of__orders__erp_order_id')->assertForbidden();
         $this->actingAs($admin->fresh());
         foreach ([$order->erp_order_id, $order->external_order_number] as $term) {
             $this->get('/logistics/allocation-cost-review?'.http_build_query(['search' => $term]))
                 ->assertOk()->assertInertia(fn (Assert $page) => $page->component('Logistics/AllocationCostReview')
-                    ->where('reviews.total', 1)->where('reviews.data.0.order_number', $order->erp_order_id));
+                ->where('reviews.total', 1)->where('reviews.data.0.order_number', $order->erp_order_id));
         }
 
-        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>false,'threshold_usd'=>20,'expected_revision'=>1])->assertStatus(409);
-        $this->postJson($url,[...$payload,'fingerprint'=>str_repeat('0',64)])->assertStatus(409);
-        $this->postJson($url,$payload)->assertOk()->assertJsonPath('status','submitted');
-        $this->assertSame(2,$order->originalFulfillmentChildren()->count());
-        $this->assertSame('approved',$order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['state']);
-        $this->postJson($url,$payload)->assertStatus(409);
-        $this->assertSame(2,$order->originalFulfillmentChildren()->count());
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => false, 'threshold_usd' => 20, 'expected_revision' => 1])->assertStatus(409);
+        $this->postJson($url, [...$payload, 'fingerprint' => str_repeat('0', 64)])->assertStatus(409);
+        $this->postJson($url, $payload)->assertOk()->assertJsonPath('status', 'submitted');
+        $this->assertSame(2, $order->originalFulfillmentChildren()->count());
+        $this->assertSame('approved', $order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['state']);
+        $this->postJson($url, $payload)->assertStatus(409);
+        $this->assertSame(2, $order->originalFulfillmentChildren()->count());
     }
 
     public function test_cost_review_reject_returns_order_and_old_fingerprint_cannot_decide_new_plan(): void
     {
         [$operator,$order] = $this->scenario(1);
-        $admin = User::factory()->create(['is_active'=>true]);
-        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
-        config(['allocation_cost_review.integration_ready'=>true]);
-        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7],['USD'=>false],null);
-        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
-        $base='/logistics/orders/'.$order->id.'/fulfillment-allocation';
-        $payload=['assignments'=>[['order_item_id'=>$order->items[0]->id,'source_code'=>'FACTORY']]];
-        $this->actingAs($operator)->postJson($base.'/manual',$payload)->assertOk()->assertJsonPath('status','cost_review_pending');
-        $fingerprint=$order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
-        $url='/logistics/allocation-cost-review/'.$order->id.'/decide';
-        $decision=['decision'=>'reject','note'=>'请核实较便宜仓库','fingerprint'=>$fingerprint];
-        $this->actingAs($admin)->postJson($url,$decision)->assertOk()->assertJsonPath('status','cost_review_rejected');
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        config(['allocation_cost_review.integration_ready' => true]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7], ['USD' => false], null);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $base = '/logistics/orders/'.$order->id.'/fulfillment-allocation';
+        $payload = ['assignments' => [['order_item_id' => $order->items[0]->id, 'source_code' => 'FACTORY']]];
+        $this->actingAs($operator)->postJson($base.'/manual', $payload)->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $fingerprint = $order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+        $url = '/logistics/allocation-cost-review/'.$order->id.'/decide';
+        $decision = ['decision' => 'reject', 'note' => '请核实较便宜仓库', 'fingerprint' => $fingerprint];
+        $this->actingAs($admin)->postJson($url, $decision)->assertOk()->assertJsonPath('status', 'cost_review_rejected');
         $this->assertTrue(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists());
-        $this->assertDatabaseMissing('shipments',['order_id'=>$order->id]);
-        $this->actingAs($operator)->postJson($base.'/manual',$payload)->assertOk()->assertJsonPath('status','cost_review_pending');
-        $this->actingAs($admin)->postJson($url,$decision)->assertStatus(409);
-        $this->assertSame('cost_review_pending',$order->fresh()->fulfillmentAllocation->status);
-        $this->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>false,'threshold_usd'=>20,'expected_revision'=>1,'return_pending'=>true])->assertOk()->assertJsonPath('enabled',false);
-        $this->assertSame('cancelled_on_disable',$order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['state']);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+        $this->actingAs($operator)->postJson($base.'/manual', $payload)->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $this->actingAs($admin)->postJson($url, $decision)->assertStatus(409);
+        $this->assertSame('cost_review_pending', $order->fresh()->fulfillmentAllocation->status);
+        $this->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => false, 'threshold_usd' => 20, 'expected_revision' => 1, 'return_pending' => true])->assertOk()->assertJsonPath('enabled', false);
+        $this->assertSame('cancelled_on_disable', $order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['state']);
         $this->assertTrue(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists());
-        $this->assertDatabaseMissing('shipments',['order_id'=>$order->id]);
-        $this->actingAs($operator)->postJson($base.'/manual',$payload)->assertOk()->assertJsonPath('status','submitted');
-        $this->assertSame('FACTORY',$order->fresh()->shipment->warehouse->code);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+        $this->actingAs($operator)->postJson($base.'/manual', $payload)->assertOk()->assertJsonPath('status', 'submitted');
+        $this->assertSame('FACTORY', $order->fresh()->shipment->warehouse->code);
     }
 
     public function test_cost_review_quick_batch_and_legacy_draft_cannot_bypass_pending_review(): void
     {
-        [$operator,$quick]=$this->scenario(1);
-        [, $batch]=$this->scenario(1);
-        $admin=User::factory()->create(['is_active'=>true]);
-        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
-        config(['allocation_cost_review.integration_ready'=>true]);
-        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7],['USD'=>false],null);
-        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
-        $factory=Warehouse::where('code','FACTORY')->firstOrFail();
-        $this->actingAs($operator)->postJson('/logistics/orders/'.$quick->id.'/draft',['warehouse_id'=>$factory->id])->assertStatus(409);
-        $this->assertDatabaseMissing('shipments',['order_id'=>$quick->id]);
-        $this->post('/logistics/orders/'.$quick->id.'/fulfillment-allocation/quick',['assignments'=>[['order_item_id'=>$quick->items[0]->id,'warehouse_id'=>$factory->id]]])->assertRedirect();
-        $this->assertSame('cost_review_pending',$quick->fresh()->fulfillmentAllocation->status);
-        $this->postJson('/logistics/wait-stock/batch-allocation',['order_ids'=>[$batch->id],'action'=>'warehouse','warehouse_code'=>'FACTORY','confirmed'=>true])->assertOk()->assertJsonPath('results.0.status','cost_review_pending');
-        $this->assertSame('cost_review_pending',$batch->fresh()->fulfillmentAllocation->status);
-        $this->assertDatabaseMissing('shipments',['order_id'=>$batch->id]);
+        [$operator,$quick] = $this->scenario(1);
+        [, $batch] = $this->scenario(1);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        config(['allocation_cost_review.integration_ready' => true]);
+        app(FxReferenceSettingsService::class)->save(['USD' => 7], ['USD' => false], null);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
+        $this->actingAs($operator)->postJson('/logistics/orders/'.$quick->id.'/draft', ['warehouse_id' => $factory->id])->assertStatus(409);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $quick->id]);
+        $this->post('/logistics/orders/'.$quick->id.'/fulfillment-allocation/quick', ['assignments' => [['order_item_id' => $quick->items[0]->id, 'warehouse_id' => $factory->id]]])->assertRedirect();
+        $this->assertSame('cost_review_pending', $quick->fresh()->fulfillmentAllocation->status);
+        $this->postJson('/logistics/wait-stock/batch-allocation', ['order_ids' => [$batch->id], 'action' => 'warehouse', 'warehouse_code' => 'FACTORY', 'confirmed' => true])->assertOk()->assertJsonPath('results.0.status', 'cost_review_pending');
+        $this->assertSame('cost_review_pending', $batch->fresh()->fulfillmentAllocation->status);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $batch->id]);
         $this->expectException(HttpException::class);
-        app(ShipmentService::class)->saveDraft($quick,['warehouse_id'=>$factory->id],$operator);
+        app(ShipmentService::class)->saveDraft($quick, ['warehouse_id' => $factory->id], $operator);
     }
 
     public function test_manual_allocation_without_inventory_or_mapping_is_advisory_across_all_routable_warehouses(): void
@@ -1229,7 +1304,7 @@ final class FulfillmentAllocationV1Test extends TestCase
             self::assertSame('pending', $order->fresh()->shipment->shipment_status);
             if ($code !== 'FACTORY') {
                 self::assertNull($item->fresh()->final_sku);
-                self::assertNotEmpty(app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
+                self::assertNotEmpty(app(WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
             }
         }
         $this->assertDatabaseCount('inventory_reservations', 0);

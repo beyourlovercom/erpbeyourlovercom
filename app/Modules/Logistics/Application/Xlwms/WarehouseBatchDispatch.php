@@ -67,18 +67,26 @@ final class WarehouseBatchDispatch
         [$attempt, $claimed] = $this->claim($orderId, $warehouseId, $third, $fingerprint, $actorId,
             \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order));
 
-        // Only the first claimant may continue. A concurrent/double click can
-        // never pass through this guard into another provider create.
+        // A historical attempt from another warehouse must never be relabelled.
+        if ((int) $attempt->warehouse_id !== $warehouseId || $attempt->third_order_no !== $third) {
+            return $this->result($orderId, 'blocked', '历史仓库身份不一致，请核对原单');
+        }
         if (! $claimed && $attempt->state === 'batch_processing') {
             return $this->result($orderId, 'in_progress', '已有同步请求正在处理');
         }
+        // Read-only lookup must not turn a previous unresolved attempt into a
+        // retryable local failure. Only a real first/recovery claim can do so.
+        $priorState = $attempt->state;
 
         $finish = function (string $state, string $code, string $reason, array $extra = []) use ($attempt, $orderId): array {
             $attempt->forceFill(array_merge(['state' => $state, 'failure_code' => $code, 'last_checked_at' => now()], $extra))->save();
             return $this->result($orderId, $code, $reason);
         };
         $connection = WarehouseOpenApiConnection::query()->where('warehouse_id', $warehouseId)->where('provider', 'xlwms')->first();
-        if (! $connection || blank($connection->oms_warehouse_code)) return $finish('batch_blocked', 'blocked', 'OMS 仓库未绑定');
+        if (! $connection || blank($connection->oms_warehouse_code)) {
+            return $claimed ? $finish('batch_blocked', 'blocked', 'OMS 仓库未绑定')
+                : $this->result($orderId, 'blocked', 'OMS 仓库未绑定，历史结果保留');
+        }
 
         $payload = (array) ($preview['payload'] ?? []);
         $items = (array) ($payload['productList'] ?? []);
@@ -95,7 +103,8 @@ final class WarehouseBatchDispatch
             if ($attempt->oms_order_no || in_array($attempt->state, ['batch_uncertain', 'batch_request_in_flight', 'batch_created'], true)) {
                 return $finish('batch_uncertain', 'uncertain', '历史建单结果未确认，查重失败，禁止自动重发');
             }
-            return $finish('batch_error', $this->safeCode($e), 'OMS 只读查重失败，未重发');
+            return $claimed ? $finish('batch_error', $this->safeCode($e), 'OMS 只读查重失败，未重发')
+                : $this->result($orderId, 'blocked', 'OMS 只读查重失败，历史结果保留');
         }
         $remoteNo = (string) ($existing[0]['outboundOrderNo'] ?? $existing[0]['orderNo'] ?? '');
         // A positive OMS identity hit without its native order number is not
@@ -118,7 +127,7 @@ final class WarehouseBatchDispatch
         // the safe exact OMS lookup so existing orders can be read back while
         // outbound creation is disabled.
         if (! $claimed) {
-            return $finish('batch_blocked', 'blocked', '已存在同步记录，须人工核对后才能重新建单');
+            return $this->result($orderId, 'blocked', '历史同步状态 '.$priorState.' 尚未核实，请查询原单或人工接管');
         }
         if (! (bool) config('xlwms.warehouse_batch_dispatch_enabled', false)
             || ! (bool) config('xlwms.live_dispatch_enabled', false)) {
@@ -182,9 +191,7 @@ final class WarehouseBatchDispatch
                 // Only a proven PRE-CREATE local block may be re-claimed.
                 // An uncertain create, OMS identity conflict or prior known
                 // OMS order must never be eligible for a second provider write.
-                $safeLocalBlock = $existing->state === 'batch_blocked'
-                    && ! filled($existing->oms_order_no)
-                    && in_array($existing->failure_code, ['blocked', 'create_disabled', 'preflight_blocked', 'canary_order_not_authorized'], true)
+                $safeLocalBlock = \App\Modules\Logistics\Application\WarehouseDispatchStatus::canRetryLocalBlock($existing)
                     && (int) $existing->warehouse_id === $warehouseId
                     && $existing->third_order_no === $third;
                 if ($safeLocalBlock) {

@@ -144,6 +144,9 @@ final class OrderFieldRegistry
         if ($ids->count() > 200) return null; // retain existing bounded all-rows fallback
         if ($ids->isEmpty()) return ['catalog'=>$catalog,'catalogRevision'=>$catalogRevision,'selected'=>$selected,'values'=>[]];
         $relations = array_values(array_unique(array_filter(array_column($fields, 'relation'))));
+        $collaborationTracking = $namespace === 'grid.orders.collaboration.global.v1'
+            && array_intersect($selected, ['of__shipments__carrier', 'of__shipments__tracking_number']) !== [];
+        if ($collaborationTracking) $relations[] = 'collaborationTrackingChildren.shipment';
         if (in_array('finance_summary', array_column($fields,'resolver'), true)) $relations[] = 'costEntries';
         $needsBusinessDate = in_array('business_date',array_column($fields,'resolver'),true);
         if ($needsBusinessDate) $relations=array_merge($relations,['financials','kolCollaboration','fulfillmentParent.financials','fulfillmentParent.kolCollaboration']);
@@ -183,7 +186,12 @@ final class OrderFieldRegistry
             $financeSummary = null;
             $workflowProjection = null;
             $businessDate = null;
+            $tracking = $collaborationTracking ? CollaborationShipmentTracking::forOrder($order) : null;
             foreach ($fields as $f) {
+                if ($tracking !== null && in_array($f['id'], ['of__shipments__carrier', 'of__shipments__tracking_number'], true)) {
+                    $row[$f['id']] = $tracking[$f['attribute']];
+                    continue;
+                }
                 // Derived order profit is not separately authorized by the detail view.
                 if ($f['permission'] === 'analysis.view' && $order->order_kind === OrderKind::FulfillmentDerived) {
                     $row[$f['id']] = null;
