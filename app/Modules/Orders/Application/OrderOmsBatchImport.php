@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Application;
 
 use App\Modules\Logistics\Application\OverseaFiles\ProviderXlsxTableReader;
+use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
@@ -212,12 +213,19 @@ final class OrderOmsBatchImport
         return $importType === OrderSourceType::Kol->value ? OrderKind::KolFulfillment : OrderKind::Customer;
     }
 
-    public function inspect(UploadedFile $file, Authenticatable $actor, string $importType = 'website', ?int $partnerId = null): array
+    public function inspect(UploadedFile $file, Authenticatable $actor, string $importType = 'website', ?int $partnerId = null, string $format = 'standard', array $mapping = []): array
     {
         self::importKind($importType);
         self::assertPartner($importType, $partnerId);
         try {
-            $parsed = $this->reader->read($file);
+            if ($format === 'amazon_fbm') {
+                if (! AmazonFbmAdapter::enabled() || $importType !== 'collaboration') {
+                    throw ValidationException::withMessages(['file' => 'Amazon 导入仅在授权开发环境合作订单中启用。']);
+                }
+                $parsed = app(AmazonFbmAdapter::class)->mappedRows($file, $mapping);
+            } else {
+                $parsed = $this->reader->read($file);
+            }
         } catch (Throwable $e) {
             throw ValidationException::withMessages(['file' => '无法读取导入模板：'.$e->getMessage()]);
         }
@@ -307,6 +315,7 @@ final class OrderOmsBatchImport
             $groups[$key]['items'][] = [
                 'row' => $row, 'sku' => $entry['sku'],
                 'quantity' => (int) $entry['quantity'], 'unit_price' => $entry['unit_price'],
+                ...($parsed['provenance'][$row] ?? []),
             ];
             $groups[$key]['item_rows'][] = $row;
             if (count($groups[$key]['items']) > self::MAX_ITEMS_PER_ORDER) {
@@ -420,6 +429,7 @@ final class OrderOmsBatchImport
             'sha' => hash_file('sha256', $file->getRealPath()),
             'actor' => (string) $actor->getAuthIdentifier(),
             'import_type' => $importType,
+            'format' => $format, 'mapping_sha' => hash('sha256', json_encode($mapping, JSON_THROW_ON_ERROR)),
             'partner_id' => $partnerId,
             'partner_prefix' => $partnerId === null ? null : OrderCollaborationPartner::query()->whereKey($partnerId)->value('identity_prefix'),
             'expires' => now()->addMinutes(15)->timestamp,
@@ -435,7 +445,7 @@ final class OrderOmsBatchImport
     }
 
     /** @return array{created:int,orders:list<array{id:int,erp_order_id:string|null}>} */
-    public function commit(UploadedFile $file, string $token, Authenticatable $actor, string $importType, ?int $partnerId = null): array
+    public function commit(UploadedFile $file, string $token, Authenticatable $actor, string $importType, ?int $partnerId = null, string $format = 'standard', array $mapping = []): array
     {
         self::importKind($importType);
         self::assertPartner($importType, $partnerId);
@@ -447,20 +457,22 @@ final class OrderOmsBatchImport
         if (! is_array($proof)
             || ($proof['actor'] ?? '') !== (string) $actor->getAuthIdentifier()
             || ($proof['import_type'] ?? null) !== $importType
+            || ($proof['format'] ?? 'standard') !== $format
+            || ($format === 'amazon_fbm' && ($proof['mapping_sha'] ?? '') !== hash('sha256', json_encode($mapping, JSON_THROW_ON_ERROR)))
             || ($proof['partner_id'] ?? null) !== $partnerId
             || ($proof['expires'] ?? 0) < now()->timestamp
             || ! hash_equals((string) ($proof['sha'] ?? ''), (string) hash_file('sha256', $file->getRealPath()))) {
             throw ValidationException::withMessages(['token' => '文件已变化或预检已过期，请重新预检。']);
         }
 
-        return DB::transaction(function () use ($file, $proof, $actor, $importType, $partnerId): array {
+        return DB::transaction(function () use ($file, $proof, $actor, $importType, $partnerId, $format, $mapping): array {
             if ($partnerId !== null) {
                 $partner = OrderCollaborationPartner::query()->whereKey($partnerId)->lockForUpdate()->firstOrFail();
                 if (! $partner->is_active || ($proof['partner_prefix'] ?? null) !== $partner->identity_prefix) {
                     throw ValidationException::withMessages(['token' => '合作商编号缩写或状态已变化，请重新预检。']);
                 }
             }
-            $data = $this->inspect($file, $actor, $importType, $partnerId);
+            $data = $this->inspect($file, $actor, $importType, $partnerId, $format, $mapping);
             if ($data['errors'] !== [] || $data['count'] !== (int) $proof['count']
                 || $data['row_count'] !== (int) ($proof['row_count'] ?? 0)) {
                 throw ValidationException::withMessages(['file' => '文件数据存在问题或已被导入，请重新预检。']);
@@ -498,6 +510,13 @@ final class OrderOmsBatchImport
                 $order['collaboration_partner_id'] = $partnerId;
                 $order['owner_id'] = $actor->getAuthIdentifier();
                 $result = $this->orders->create($order, $items, $actor);
+                if ($format === 'amazon_fbm') {
+                    $result->externalReferences()->create([
+                        'provider' => 'amazon_fbm',
+                        'connection_key' => (string) $partnerId,
+                        'reference' => $order['external_order_number'],
+                    ]);
+                }
                 DB::table('oms_order_import_claims')->where('source_number_normalized', $normalized)
                     ->update(['order_id' => $result->id, 'updated_at' => now()]);
                 $created[] = ['id' => (int) $result->id, 'erp_order_id' => $result->erp_order_id];

@@ -7,7 +7,7 @@ import { router } from '@inertiajs/vue3'
 type PreviewRow = { row: number; order_number: string; customer: string; country: string; sku_detail: string; total_quantity: number }
 type Problem = { row: number; message: string }
 type Preview = { count: number; row_count: number; valid_count: number; errors: Problem[]; preview: PreviewRow[]; token: string | null }
-const props = defineProps<{ exportUrl: string; canImport: boolean; canConfirmImport?: boolean; canExport: boolean; total: number; selectedOrderIds: number[] }>()
+const props = defineProps<{ exportUrl: string; canImport: boolean; canConfirmImport?: boolean; canAmazon?: boolean; canExport: boolean; total: number; selectedOrderIds: number[] }>()
 const emit = defineEmits<{ (event: 'clear-selection'): void }>()
 const selectedCount = computed(() => props.selectedOrderIds.length)
 const selectionMode = computed(() => selectedCount.value > 0)
@@ -19,6 +19,34 @@ const open = ref(false)
 const busy = ref(false)
 const file = ref<File | null>(null)
 const importType = ref('')
+const sourceFormat = ref('standard')
+type AmazonMapping = { source_sku: string; erp_sku: string; unit_price: string; currency: string }
+const amazonMapping = ref<AmazonMapping[]>([])
+const amazonMode = computed(() => props.canAmazon === true && importType.value === 'collaboration' && sourceFormat.value === 'amazon_fbm')
+const mappingReady = computed(() => !amazonMode.value || (amazonMapping.value.length > 0 && amazonMapping.value.every(m => m.erp_sku.trim() && /^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/.test(m.unit_price) && /^[A-Z]{3}$/.test(m.currency))))
+function appendAmazon(payload: FormData) {
+  if (amazonMode.value) {
+    payload.append('source_format', 'amazon_fbm')
+    payload.append('amazon_mapping', JSON.stringify(amazonMapping.value))
+  }
+}
+function changeAmazonMapping() { preview.value = null; committed.value = null; message.value = '' }
+function resetAmazonMapping() { amazonMapping.value = []; changeAmazonMapping() }
+function changeFormat() { file.value = null; resetAmazonMapping(); const input = document.getElementById('oms-grid-import-file') as HTMLInputElement | null; if (input) input.value = '' }
+async function readAmazon() {
+  if (!amazonMode.value || !file.value || !partnerReady.value || busy.value || partnerBusy.value) return
+  resetAmazonMapping()
+  busy.value = true
+  const payload = new FormData()
+  payload.append('file', file.value)
+  payload.append('partner_id', partnerId.value)
+  try {
+    const { data } = await axios.post<{ mapping: AmazonMapping[]; order_count: number }>('/orders/oms/import/amazon-fields', payload)
+    amazonMapping.value = data.mapping
+    message.value = '已读取 ' + data.order_count + ' 单，请核对 SKU 并填写合作结算价和币种。'
+  } catch (error) { message.value = errorMessage(error) }
+  finally { busy.value = false }
+}
 type Partner = { id: number; code: string; name: string; identity_prefix: string | null; is_active: boolean }
 const partners = ref<Partner[]>([])
 const partnerId = ref('')
@@ -33,15 +61,16 @@ const isCollaboration = computed(() => importType.value === 'collaboration')
 const partnerReady = computed(() => !isCollaboration.value || (partnerId.value !== '' && partners.value.some(p => String(p.id) === partnerId.value && !!p.identity_prefix)))
 const partnerName = computed(() => partners.value.find(p => String(p.id) === partnerId.value)?.name ?? '未指定')
 const typeLabels: Record<string, string> = { website: '网站订单', kol: '网红订单', manual_other: '外采订单', collaboration: '合作订单' }
-const changeImportType = () => { partnerId.value = ''; preview.value = null; committed.value = null; message.value = '' }
-const changePartner = () => { preview.value = null; committed.value = null; message.value = '' }
+const changeImportType = () => { partnerId.value = ''; if (sourceFormat.value !== 'standard') { sourceFormat.value = 'standard'; changeFormat() } else resetAmazonMapping() }
+const changePartner = resetAmazonMapping
 const preview = ref<Preview | null>(null)
 const message = ref('')
 const committed = ref<{ created: number; orders: Array<{ id: number; erp_order_id: string }> } | null>(null)
-const canConfirm = computed(() => props.canConfirmImport === true && !!importType.value && partnerReady.value && file.value !== null && preview.value?.errors.length === 0 && !!preview.value?.token && !busy.value && !partnerBusy.value)
+const canConfirm = computed(() => props.canConfirmImport === true && !!importType.value && partnerReady.value && file.value !== null && mappingReady.value && preview.value?.errors.length === 0 && !!preview.value?.token && !busy.value && !partnerBusy.value)
 const close = () => { if (busy.value || partnerBusy.value) return; open.value = false }
 const chooseFile = (event: Event) => {
   file.value = (event.target as HTMLInputElement).files?.[0] ?? null
+  amazonMapping.value = []
   preview.value = null
   committed.value = null
   message.value = ''
@@ -83,6 +112,7 @@ async function createPartner() {
       : await axios.patch<{ partner: Partner }>('/orders/collaboration/partners/' + editing, payload)
     partners.value = [...partners.value.filter(p => p.id !== data.partner.id), data.partner].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     partnerId.value = String(data.partner.id)
+    amazonMapping.value = []
     newPartnerName.value = ''
     newPartnerPrefix.value = ''
     editingPartnerId.value = null
@@ -94,7 +124,7 @@ async function createPartner() {
   finally { partnerBusy.value = false }
 }
 async function inspect() {
-  if (!file.value || !importType.value || !partnerReady.value || busy.value || partnerBusy.value) return
+  if (!file.value || !importType.value || !partnerReady.value || !mappingReady.value || busy.value || partnerBusy.value) return
   busy.value = true
   preview.value = null
   message.value = ''
@@ -102,11 +132,12 @@ async function inspect() {
   payload.append('file', file.value)
   payload.append('import_type', importType.value)
   if (isCollaboration.value) payload.append('partner_id', partnerId.value)
+  appendAmazon(payload)
   try {
     const { data } = await axios.post<Preview>('/orders/oms/import/preview', payload)
     preview.value = data
     message.value = data.errors.length
-      ? '预检发现 ' + data.errors.length + ' 项问题，请修改 XLSX 后重新上传。'
+      ? '预检发现 ' + data.errors.length + ' 项问题，请核对文件和映射后重新预检。'
       : '预检通过：' + data.count + ' 个' + (isCollaboration.value ? partnerName.value + ' · ' : '') + typeLabels[importType.value] + '、共 ' + data.row_count + ' 个 SKU 行；不会修改现有订单。'
   } catch (error) { message.value = errorMessage(error) }
   finally { busy.value = false }
@@ -121,6 +152,7 @@ async function confirm() {
   payload.append('token', preview.value.token)
   payload.append('import_type', importType.value)
   if (isCollaboration.value) payload.append('partner_id', partnerId.value)
+  appendAmazon(payload)
   payload.append('confirm', '1')
   try {
     const { data } = await axios.post<{ created: number; orders: Array<{ id: number; erp_order_id: string }> }>('/orders/oms/import/confirm', payload)
@@ -188,14 +220,33 @@ async function confirm() {
               </div>
               <small>归属写入 ERP 订单，分仓和物流变更不会影响合作商身份。</small>
             </div>
-            <strong>模板 1 · 一行一个 SKU</strong>
-            <p>同一个来源订单号的多行 SKU 归为一张订单；首行填写收件信息，后续行重复订单号、SKU、数量、单价即可。黄色表头为必填。XLSX 最多 200 单、2000 个 SKU 行。</p>
+            <template v-if="canAmazon && isCollaboration">
+              <label for="oms-source-format"><strong>文件格式</strong></label>
+              <select id="oms-source-format" v-model="sourceFormat" :disabled="busy || partnerBusy" @change="changeFormat">
+                <option value="standard">ERP 标准模板 XLSX</option><option value="amazon_fbm">Amazon FBM 待发货报表（开发版）</option>
+              </select>
+            </template>
+            <strong>{{ amazonMode ? 'Amazon 原始待发货报表' : '模板 1 · 一行一个 SKU' }}</strong>
+            <p v-if="amazonMode">上传原始 TXT、TSV、CSV 或 XLSX，无需调整列名。以待发货数量为准；合作结算价格需人工确认，不使用 Amazon 零售价。</p>
+            <p v-else>同一个来源订单号的多行 SKU 归为一张订单；首行填写收件信息，后续行重复订单号、SKU、数量、单价即可。黄色表头为必填。XLSX 最多 200 单、2000 个 SKU 行。</p>
             <div class="oms-import-file">
               <label class="oms-file-button" for="oms-grid-import-file">选择文件</label>
-              <input id="oms-grid-import-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" :disabled="busy" @change="chooseFile" />
-              <a href="/orders/oms/import/template" class="oms-template-link">下载导入模板 XLSX</a>
+              <input id="oms-grid-import-file" type="file" :accept="amazonMode ? '.txt,.tsv,.csv,.xlsx' : '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'" :disabled="busy" @change="chooseFile" />
+              <a v-if="!amazonMode" href="/orders/oms/import/template" class="oms-template-link">下载导入模板 XLSX</a>
             </div>
             <small v-if="file">{{ file.name }} · {{ Math.ceil(file.size / 1024) }} KB</small>
+            <template v-if="amazonMode">
+              <button type="button" :disabled="busy || partnerBusy || !file || !partnerReady" @click="readAmazon">读取 Amazon SKU</button>
+              <div v-if="amazonMapping.length" class="oms-preview-table-wrap">
+                <table class="oms-preview-table">
+                  <thead><tr><th>Amazon SKU</th><th>ERP SKU</th><th>合作单价</th><th>币种</th></tr></thead>
+                  <tbody><tr v-for="m in amazonMapping" :key="m.source_sku"><td>{{ m.source_sku }}</td>
+                    <td><input v-model.trim="m.erp_sku" :aria-label="'ERP SKU '+m.source_sku" :disabled="busy" @input="changeAmazonMapping"></td>
+                    <td><input v-model.trim="m.unit_price" :aria-label="'结算单价 '+m.source_sku" inputmode="decimal" placeholder="必填" :disabled="busy" @input="changeAmazonMapping"></td>
+                    <td><input v-model.trim="m.currency" :aria-label="'币种 '+m.source_sku" maxlength="3" placeholder="USD" :disabled="busy" @input="changeAmazonMapping"></td></tr></tbody>
+                </table>
+              </div>
+            </template>
           </div>
           <p class="oms-import-disclaimer">上传后先预检：SKU 是否存在、商品数量、价格、地址、重复来源订单号均由 ERP 校验。<strong>预检不会创建订单。</strong></p>
           <div v-if="message" role="status" class="oms-import-status">{{ message }}</div>
@@ -219,7 +270,7 @@ async function confirm() {
         </main>
         <footer class="oms-import-footer">
           <button type="button" :disabled="busy" @click="close">关闭</button>
-          <button type="button" :disabled="!file || !importType || !partnerReady || busy || partnerBusy" @click="inspect">{{ busy ? '处理中...' : '上传并预检' }}</button>
+          <button type="button" :disabled="!file || !importType || !partnerReady || !mappingReady || busy || partnerBusy" @click="inspect">{{ busy ? '处理中...' : '上传并预检' }}</button>
           <span v-if="!canConfirmImport" class="oms-import-readonly" role="status">预检模式：创建订单未开放</span>
           <button v-else type="button" class="oms-import-commit" :disabled="!canConfirm" @click="confirm">确认创建 {{ preview?.count ?? 0 }} 单</button>
         </footer>

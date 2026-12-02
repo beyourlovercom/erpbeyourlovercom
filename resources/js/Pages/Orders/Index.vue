@@ -40,6 +40,7 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   collaborationUnnotifiedCount?: number | null
   canManageShipmentNotifications?: boolean
   savedViews: SavedView[]
+  canAmazonFbm?: boolean
   canExport: boolean
   omsGridAvailable?: boolean
   omsGridEnabled?: boolean
@@ -218,6 +219,30 @@ watch(() => props.orders.data, rows => {
   const visible = new Set(rows.map(row => row.id))
   selectedCollaborationIds.value = selectedCollaborationIds.value.filter(id => visible.has(id))
 })
+const amazonExportBusy = ref(false)
+async function exportAmazonShipment() {
+  if (amazonExportBusy.value || !selectedCollaborationIds.value.length) return
+  if (!window.confirm('仅生成开发版发货文件。请勿上传真实 Amazon 账号，重复下载可能包含相同发货行。继续？')) return
+  amazonExportBusy.value = true
+  try {
+    const params = new URLSearchParams()
+    for (const id of selectedCollaborationIds.value) params.append('order_ids[]', String(id))
+    const response = await axios.get('/orders/collaboration/amazon-shipment-export?' + params.toString(), { responseType: 'blob' })
+    const url = URL.createObjectURL(response.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'Amazon-Shipment-Confirmation-DEV.txt'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    publishGlobalFeedback({state:'SUCCESS',title:'Amazon 开发版发货文件',message:'已下载文件。尚未上传 Amazon，也未标记已通知。'})
+  } catch (error) {
+    let message = '请核对订单、实际发货记录及操作权限。'
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      try { const data = JSON.parse(await error.response.data.text()); message = String(data.errors?.order_ids?.[0] ?? data.message ?? message) } catch { /* keep safe message */ }
+    }
+    publishGlobalFeedback({state:'BLOCKED',title:'Amazon 发货文件未生成',message})
+  } finally { amazonExportBusy.value = false }
+}
 const selectedCollaborationExportUrl = computed(() => {
   const params = new URLSearchParams(filters)
   for (const id of selectedCollaborationIds.value) params.append('order_ids[]', String(id))
@@ -335,10 +360,11 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
         <div class="mvp-actions page-header-actions">
           <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
-          <OrderOmsTransfer v-if="orderScope === 'collaboration'" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
+          <OrderOmsTransfer v-if="orderScope === 'collaboration'" :can-amazon="canAmazonFbm" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>
+          <button v-if="canAmazonFbm && canExport && selectedCollaborationIds.length" type="button" class="mvp-button" :disabled="amazonExportBusy" @click="exportAmazonShipment">Amazon 发货反馈（开发版）</button>
           <a v-if="canExport && collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-button mvp-button-primary" :href="selectedCollaborationExportUrl" data-testid="download-collaboration-selected">下载已选 {{ selectedCollaborationIds.length }} 单</a>
           <Link v-if="orderKind === 'kol_fulfillment' && canPreviewKolLinks" class="mvp-button" href="/kol/orders/link-preview" data-testid="kol-order-link-preview">历史关联预览</Link>
           <template v-if="orderKind === 'all' && orderScope !== 'external_warehouse'">
