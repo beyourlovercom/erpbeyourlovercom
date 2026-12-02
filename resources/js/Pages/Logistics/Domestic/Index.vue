@@ -4,6 +4,7 @@ import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
+import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../../lib/withManualBusinessRisk'
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
@@ -19,7 +20,7 @@ import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../..
 import { useAccountGridPreferences } from '../../../Composables/useAccountGridPreferences'
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
 import { publishGlobalFeedback } from '../../../lib/globalFeedback'
-import { downloadLogisticsExport } from '../../../lib/downloadLogisticsExport'
+import { downloadLogisticsExport, downloadConfirmedStockout } from '../../../lib/downloadLogisticsExport'
 import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
@@ -48,7 +49,7 @@ type Row = {
 }
 type PageRows = { data:Row[]; current_page:number; last_page:number; per_page?:number; total:number }
 type PreviewRow = { row:number; order_id:number|null; order_number:string; erp_order_id?:string|null; tracking_number:string; carrier:string; provider_status:string|null; status:string; message:string }
-type Preview = { token:string; rows:PreviewRow[]; apply_count:number; noop_count:number; blocked_count:number }
+type Preview = { token:string; rows:PreviewRow[]; apply_count:number; noop_count:number; blocked_count:number; risk_count?:number }
 type ProviderStatus = Record<'4px'|'weship',{export_ready:boolean;return_ready:boolean;label:string;note?:string;reason?:string}>
 type CarrierOption = {value:string;label:string;default_service_value?:string|null;services:{value:string;label:string;name_zh?:string|null}[]}
 
@@ -97,9 +98,9 @@ async function resolveWarehouseException(row:Row) {
   if(!props.canOperate||exceptionBusy.value!==null)return
   exceptionBusy.value=row.order_id
   try {
-    const response=await axios.post('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',{
-      expected_workflow_revision:row.workflow_revision??0,
-    },{headers:currentCsrfHeaders()})
+    const response=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{expected_workflow_revision:row.workflow_revision??0,risk_protocol:true},
+      data=>axios.post('/logistics/orders/'+row.order_id+'/resolve-workbench-exception',data,{headers:currentCsrfHeaders()}))
+    if(!response)return
     publishGlobalFeedback({state:'SUCCESS',title:'解除异常',message:response.data.message})
     router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
   } catch(error) {
@@ -112,6 +113,13 @@ const selectedExportQuery = computed(() => new URLSearchParams(
   selectedBulkOrderIds.value.map(id => ['order_ids[]', String(id)]),
 ).toString())
 const bulkBusy = ref(false)
+const stockoutExportBusy=ref(false)
+const exportStockout=async(ids:number[],merged=false)=>{
+  if(!props.canOperate||props.view!=='stockout'||!ids.length||stockoutExportBusy.value)return
+  stockoutExportBusy.value=true
+  try{await downloadConfirmedStockout([...ids],merged)}finally{stockoutExportBusy.value=false}
+}
+
 const isDailyProviderView = (view:string)=>['today','today-4px','today-weship'].includes(view)
 const isAllDomesticView = (view:string)=>view==='all'
 const isProviderWorkView = (view:string)=>isDailyProviderView(view)||isAllDomesticView(view)
@@ -415,6 +423,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       view:props.view, canReview:props.canReview, canOperate:props.canOperate,
       get busy(){return reviewBusy.value},
       native:(row:GridListRow)=>openNativeOperation(Number(row.id)),
+      canRiskTracking:(id:number)=>{const row=props.rows.data.find(item=>item.order_id===id);return !!row&&canQuickShip(row)},
       approve:(row:GridListRow)=>sourceAction(row,source=>decide(source,'approve')),
       stockout:(row:GridListRow)=>sourceAction(row,source=>decide(source,'stockout')),
       restock:(row:GridListRow)=>sourceAction(row,source=>restock(source)),
@@ -442,17 +451,34 @@ const domesticPager = computed(()=>({
 const trackingSelection = ref<number[]>([])
 const trackingBusy = ref(false)
 const trackingFeedback = ref('')
-const eligibleForTracking = (row:Row) => !isHeld(row) && !!row.tracking_number?.trim() && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
+const recoverySync = (row:Row) => row.shipment_status==='shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
+  && ['failed','conflict','retry_wait'].includes(row.tracking_sync_status??'')
+const eligibleForTracking = (row:Row) => !isHeld(row) && !!row.tracking_number?.trim() && (row.tracking_sync_status!=='conflict'||recoverySync(row)) && !['completed'].includes(row.tracking_sync_status ?? '')
 const eligibleForBatchTracking = (row:Row) => !isHeld(row) && row.source_type === 'woocommerce'
   && row.shipment_status === 'shipped' && !!row.tracking_number && !!row.carrier && !!row.shipped_at
   && !['completed','conflict'].includes(row.tracking_sync_status ?? '')
 const chooseTracking = (id:number, checked:boolean) => {
   trackingSelection.value = checked ? [...new Set([...trackingSelection.value, id])] : trackingSelection.value.filter(v=>v!==id)
 }
-const pushTracking = (ids:number[], manualOverride = false) => {
+const pushTracking = async (ids:number[], manualOverride = false) => {
   if (!props.canTrackingSync || !ids.length || trackingBusy.value) return
   trackingBusy.value = true
   trackingFeedback.value = ''
+  const recoveryRow=ids.length===1?props.rows.data.find(row=>row.order_id===ids[0]&&recoverySync(row)):undefined
+  if(recoveryRow){
+    try{
+      const result=await withManualBusinessRisk('订单 '+(recoveryRow.erp_order_id??recoveryRow.order_id),
+        {order_ids:ids,recover_failure:true},payload=>axios.post('/logistics/tracking-outbound/selected',payload,{headers:{Accept:'application/json'}}))
+      if(!result)return
+      trackingFeedback.value=String(result.data?.message??'请核对实际同步结果')
+      publishGlobalFeedback({state:result.data?.status==='completed'?'SUCCESS':'BLOCKED',title:result.data?.status==='completed'?'官网同步已验证':'官网同步尚未完成',message:trackingFeedback.value})
+      router.reload({only:['rows','viewCounts']})
+    }catch(error){
+      trackingFeedback.value=axios.isAxiosError(error)?String(error.response?.data?.message??'同步未完成，请核对。'):'同步结果未确认，请核对。'
+      publishGlobalFeedback({state:'ERROR',title:'官网同步未完成',message:trackingFeedback.value})
+    }finally{trackingBusy.value=false}
+    return
+  }
   router.post('/logistics/tracking-outbound/selected', { order_ids:ids, manual_override:manualOverride }, {
     preserveScroll:true,
     onSuccess:(page)=>{
@@ -482,7 +508,7 @@ const inlineBusy = ref<Record<number,boolean>>({})
 const inlineErrors = ref<Record<number,string>>({})
 const inlineSaved = ref<Record<number,string>>({})
 const trackingDraft = (row:Row):string => inlineTracking.value[row.order_id] ??= row.tracking_number ?? ''
-const canQuickShip = (row:Row):boolean => !isHeld(row) && props.canOperate && ['approved','pending'].includes(row.review_status)
+const canQuickShip = (row:Row):boolean => !isHeld(row) && props.canOperate && ['approved','pending','stockout'].includes(row.review_status)
   && row.shipment_status === 'pending'
 type CarrierDraft = {carrier:string;service:string}
 const carrierDrafts = ref<Record<number,CarrierDraft>>({})
@@ -536,30 +562,41 @@ const inlineTrackingInput = (row:Row, event:Event) => {
   inlineErrors.value[row.order_id] = ''
   inlineSaved.value[row.order_id] = ''
 }
-const saveInlineTracking = (row:Row) => {
+const saveInlineTracking = async (row:Row) => {
   if (!canQuickShip(row) || inlineBusy.value[row.order_id] || !trackingTextChanged(row)) return
   inlineBusy.value[row.order_id] = true
   inlineErrors.value[row.order_id] = ''
   const tracking = trackingDraft(row).trim()
-  router.post('/logistics/china/orders/' + row.order_id + '/tracking-draft', {tracking_number:tracking || null}, {
-    preserveScroll:true, preserveState:true,
-    onSuccess:()=>{ inlineSaved.value[row.order_id] = tracking ? '已暂存' : '已清空' },
-    onError:(errors)=>{ inlineErrors.value[row.order_id] = errors.tracking_number ?? '保存失败，请核对单号和审核状态。' },
-    onFinish:()=>{ inlineBusy.value[row.order_id] = false },
-  })
+  try {
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{tracking_number:tracking||null},
+      payload=>axios.post('/logistics/china/orders/'+row.order_id+'/tracking-draft',payload,{headers:{Accept:'application/json'}}))
+    if(!result)return
+    if(result.data?.status!=='saved')throw Error('未确认保存结果，请核对订单。')
+    row.tracking_number=result.data.tracking_number??null
+    inlineSaved.value[row.order_id]=tracking?'已暂存':'已清空'
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    inlineErrors.value[row.order_id]=axios.isAxiosError(error)?String(error.response?.data?.errors?.tracking_number?.[0]??error.response?.data?.message??'保存失败，请核对订单。'):'保存结果未确认，请核对订单。'
+  }finally{inlineBusy.value[row.order_id]=false}
 }
-const confirmInlineShip = (row:Row) => {
+const confirmInlineShip = async (row:Row) => {
   if (!canQuickShip(row) || inlineBusy.value[row.order_id]) return
   const tracking = trackingDraft(row).trim()
   if (!carrierReady(row)) { inlineErrors.value[row.order_id] = '请先人工确认物流商及服务类型。'; return }
   if (!tracking) { inlineErrors.value[row.order_id] = '请先填写真实发货单号。'; return }
   inlineBusy.value[row.order_id] = true
   inlineErrors.value[row.order_id] = ''
-  router.post('/logistics/china/orders/' + row.order_id + '/quick-ship', {tracking_number:tracking}, {
-    preserveScroll:true, preserveState:true,
-    onError:(errors)=>{ inlineErrors.value[row.order_id] = errors.tracking_number ?? '确认发货失败，请核对审核状态。' },
-    onFinish:()=>{ inlineBusy.value[row.order_id] = false },
-  })
+  try {
+    const result=await withManualBusinessRisk('订单 '+(row.erp_order_id??row.order_id),{tracking_number:tracking},
+      payload=>axios.post('/logistics/china/orders/'+row.order_id+'/quick-ship',payload,{headers:{Accept:'application/json'}}))
+    if(!result)return
+    if(result.data?.status!=='shipped')throw Error('未确认发货结果，请核对订单。')
+    publishGlobalFeedback({state:result.data.sync_status==='handoff_failed'?'ERROR':'SUCCESS',title:'ERP 已确认真实发货',
+      message:result.data.sync_status==='handoff_failed'?'发货已保存，官网同步任务登记失败，请核对。':'发货已保存，请查看实际官网同步状态。'})
+    router.reload({only:['rows','viewCounts']})
+  }catch(error){
+    inlineErrors.value[row.order_id]=axios.isAxiosError(error)?String(error.response?.data?.errors?.tracking_number?.[0]??error.response?.data?.message??'确认发货失败，请核对订单。'):'发货结果未确认，请核对订单。'
+  }finally{inlineBusy.value[row.order_id]=false}
 }
 const uploadInput = ref<HTMLInputElement|null>(null)
 const uploadBusy = ref(false)
@@ -768,6 +805,7 @@ const importPost = async (url:string, body:BodyInit, isJson = false):Promise<Rec
   let data:Record<string,any> = {}
   try { data = await response.json() } catch { /* 500 HTML / session expiration */ }
   if (!response.ok) {
+    if(response.status===409 && data.error_code==='MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')throw new ManualBusinessRiskChallenge(data)
     // Never retry a write automatically: the session may have rotated and
     // we must not duplicate a partially completed batch operation.
     if (response.status === 419) {
@@ -813,7 +851,9 @@ const applyPreview = async () => {
     ? '/logistics/china/pending-batch/tracking-import/apply'
     : '/logistics/china/' + props.trackingImportProvider + '/tracking-import/apply'
   try {
-    const result=await importPost(url,JSON.stringify({token:props.trackingImportPreview.token}),true)
+    const result=await withManualBusinessRisk('批量真实发货登记',{token:props.trackingImportPreview.token},
+      payload=>importPost(url,JSON.stringify(payload),true))
+    if(!result)return
     router.reload({ only:['trackingImportPreview','trackingImportProvider','rows','viewCounts'] })
     const failed=Number(result.failed_count ?? 0)
     const queued=Number(result.sync_pending_count ?? 0)
@@ -869,6 +909,13 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </div>
       </section>
 
+      <section v-if="view==='stockout' && canOperate && selectedBulkOrderIds.length" class="pending-batch-card">
+        <div class="actions">
+          <button type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout(selectedBulkOrderIds)">风险确认并导出已选 {{ selectedBulkOrderIds.length }} 单</button>
+          <button type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout(selectedBulkOrderIds,true)">导出已选SKU合并版</button>
+        </div>
+      </section>
+
       <section v-if="view==='today'" class="today-shortcuts" aria-label="今日订单操作">
         <article class="today-shortcut today-shortcut-order">
           <a @click.prevent="downloadLogisticsExport" href="/logistics/china/today/export" data-testid="download-today-orders" title="下载这批订单 XLSX">⬇️这批订单</a>
@@ -904,7 +951,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
 
       <section v-if="view==='pending' && trackingImportPreview && trackingImportProvider" class="preview">
         <div class="preview-head">
-          <div><strong>{{ previewLabel }} · 回传预览</strong><span>可应用 {{ trackingImportPreview.apply_count }} · 重复 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}</span></div>
+          <div><strong>{{ previewLabel }} · 回传预览</strong><span>可应用 {{ trackingImportPreview.apply_count }} · 重复 {{ trackingImportPreview.noop_count }} · 阻断 {{ trackingImportPreview.blocked_count }}<template v-if="trackingImportPreview.risk_count"> · 风险待确认 {{ trackingImportPreview.risk_count }}</template></span></div>
           <button v-if="canOperate && trackingImportPreview.apply_count>0" class="primary" type="button" :disabled="applyBusy || uploadBusy" @click="applyPreview">{{ applyBusy ? '登记中…' : '确认发货（仅可应用订单）' }}</button>
         </div>
         <p>阻断订单不参与发货。可应用订单逐单登记 ERP Shipment；官网物流由同步模块每 30 分钟处理一次，最终状态以官网回读为准。</p>
@@ -1074,7 +1121,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
             @click="activeOperationId=null">收起单笔操作</button>
         </div>
       </div>
-      <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
+      <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view==='stockout' && activeOperationId!==null) || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
         <table>
           <thead><tr><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th>Tracking</th><th>收件人</th><th>电话</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
           <tbody>
@@ -1099,6 +1146,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 </div>
                 <div v-else-if="row.review_status==='approved'" class="approved">已通过 <button v-if="canReview && row.shipment_status==='pending'" type="button" @click="reopen(row)">重新审核</button></div>
                 <span v-else :class="row.review_status==='conflict' ? 'danger' : ''">{{ row.review_status==='conflict' ? '状态待对账' : row.review_status==='stockout' ? '缺货' : '待审核' }}</span>
+                <button v-if="view==='stockout' && canOperate && row.review_status==='stockout' && row.shipment_status==='pending'" type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout([row.order_id])">风险确认并导出</button>
               </td>
               <td><a :href="row.order_url">{{ row.erp_order_id ?? '—' }}</a><span v-if="view==='pending' && row.has_liquid" class="domestic-liquid-inline" role="note" :title="'含液体 SKU：'+(row.liquid_skus??[]).join('、')">⚠ 含液体</span></td><td>{{ row.contact_user_name ?? '未分配' }}</td><td><OrderWorkflowStatusPill v-if="row.workflow_status_projection" :order-id="row.order_id" :projection="row.workflow_status_projection" :revision="row.workflow_revision" :can-edit="Boolean(row.can_edit_workflow_status)" :options="row.workflow_status_options ?? workflowStatusOptions ?? []" /><span v-else>—</span></td>
               <td><OrderWarehouseRouteSelect v-if="row.routing_warehouse" :order-id="row.order_id"
@@ -1107,7 +1155,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
               <td v-if="view==='review'" :title="row.paid_date_source ?? ''">{{ row.paid_date ?? '—' }}</td><td v-if="view==='review'"><div v-for="(item,index) in row.items" :key="item.sku+'-'+index">{{ orderSkuLabel(item) }}</div><button v-if="europeanCountries.has((row.country ?? '').toUpperCase())" type="button" class="secondary" :disabled="barcodeLoading" @click="showBarcode(row)">69条码</button><div v-if="barcodePreview?.orderId===row.order_id" class="barcode-preview"><div v-for="item in barcodePreview.items" :key="item.sku">{{ item.sku }} × {{ item.quantity }}：{{ item.barcode_69 }}</div></div><small v-if="barcodeError && barcodeErrorOrderId===row.order_id && !barcodeLoading" class="danger">{{ barcodeError }}</small></td><td v-if="view==='review'"><div v-for="(item,index) in row.items" :key="item.sku+'-'+index">{{ item.quantity }}</div></td><td v-if="view==='review'" :title="row.amount_source ?? ''">{{ row.amount !== null && row.amount !== undefined ? `${row.amount} ${row.amount_currency ?? 'USD'}` : '—' }}</td>
               <td><span v-if="row.export_blockers.length" class="danger">{{ row.export_blockers.join(' / ') }}</span><span v-else class="ready">可导出</span></td>
               <td class="domestic-carrier-cell">
-                <select v-if="view==='pending' && canQuickShip(row)" :value="carrierDraft(row).carrier"
+                <select v-if="['pending','stockout'].includes(view) && canQuickShip(row)" :value="carrierDraft(row).carrier"
                   :aria-label="'选择物流商 '+(row.erp_order_id??row.order_id)" :disabled="!!carrierBusy[row.order_id]"
                   @change="chooseCarrier(row,$event)">
                   <option value="">请选择物流商</option>
@@ -1117,7 +1165,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 <span v-else>{{ row.shipment_status==='pending' && row.carrier_selection_source!=='manual' ? '—' : displayCarrier(row.carrier) }}</span>
               </td>
               <td class="domestic-service-cell">
-                <template v-if="view==='pending' && canQuickShip(row)">
+                <template v-if="['pending','stockout'].includes(view) && canQuickShip(row)">
                   <div class="domestic-service-entry">
                     <select :value="carrierDraft(row).service" :aria-label="'选择服务类型 '+(row.erp_order_id??row.order_id)"
                       :disabled="!!carrierBusy[row.order_id] || !carrierDraft(row).carrier" @change="chooseService(row,$event)">

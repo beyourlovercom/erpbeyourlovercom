@@ -22,6 +22,7 @@ use App\Modules\Orders\Application\DomesticReviewAmountResolver;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderBusinessDateResolver;
 use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
@@ -37,6 +38,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use InvalidArgumentException;
@@ -143,7 +145,7 @@ final class DomesticLogisticsController
         $fallbackProducts = $itemMetadata->fallbackProductsForOrders($rows->getCollection());
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments($rows->getCollection()
             ->map(fn (Order $order): int => (int) $order->shipment?->id)->all());
-        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
         $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts));
 
         // Inertia partial row reloads do not need nine independent view counts.
@@ -164,7 +166,7 @@ final class DomesticLogisticsController
 
         return Inertia::render('Logistics/Domestic/Index', [
             'orderFields' => $orderFields,
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'view' => $view,
             'rows' => $rows,
             'globalGridPilotAvailable' => $gridAvailable,
@@ -189,6 +191,7 @@ final class DomesticLogisticsController
                 'token' => $preview['token'],
                 'rows' => $preview['rows'],
                 'apply_count' => $preview['apply_count'],
+                'risk_count' => $preview['risk_count'] ?? 0,
                 'noop_count' => $preview['noop_count'],
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
@@ -365,7 +368,7 @@ final class DomesticLogisticsController
         $partition = $this->pendingBatch->partition($orders);
         $blocked = $partition['blocked'];
         $orders = $partition['ready'];
-        abort_if(($selectedIds !== null && $blocked !== []) || $orders->isEmpty(), 422,
+        abort_if($orders->isEmpty(), 422,
             '存在不可导出的国内待发货订单。'.implode('；', array_slice($blocked, 0, 10)));
 
         try {
@@ -404,7 +407,7 @@ final class DomesticLogisticsController
         $partition = $this->pendingBatch->partition($orders);
         $blocked = $partition['blocked'];
         $orders = $partition['ready'];
-        abort_if(($selectedIds !== null && $blocked !== []) || $orders->isEmpty(), 422,
+        abort_if($orders->isEmpty(), 422,
             '存在不可导出的国内待发货订单。'.implode('；', array_slice($blocked, 0, 10)));
 
         try {
@@ -421,6 +424,45 @@ final class DomesticLogisticsController
             'X-BYL-Blocked-Orders' => (string) count($blocked),
             'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($blocked, 0, 5))),
         ]);
+    }
+
+    /** Risk confirmation is an authenticated POST, never a side effect of a read-only download. */
+    public function exportStockoutSelected(Request $request): HttpResponse
+    {
+        $data = $request->validate([
+            'order_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'merged' => ['sometimes', 'boolean'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
+        ]);
+        $ids = array_map('intval', $data['order_ids']);
+        $merged = (bool) ($data['merged'] ?? false);
+
+        return DB::transaction(function () use ($request, $data, $ids, $merged): HttpResponse {
+            $query = $this->baseQuery((int) $this->factory()->id)->whereIn('orders.id', $ids);
+            $this->applyView($query, 'stockout');
+            $orders = $query->orderBy('id')->lockForUpdate()->get();
+            abort_unless($orders->count() === count($ids), 422, '所选订单不属于当前国内缺货列表，请刷新后重选。');
+            foreach ($orders as $order) {
+                $order->setRelation('shipment', $order->shipment()->lockForUpdate()->firstOrFail());
+                $order->setRelation('items', $order->items()->orderBy('id')->lockForUpdate()->get());
+                $order->setRelation('address', $order->address()->lockForUpdate()->first());
+            }
+            try {
+                $result = $this->pendingBatch->exportConfirmedStockout($orders, $merged, $request->user(), $data['risk_confirmation'] ?? null);
+            } catch (\DomainException $error) {
+                abort(422, $error->getMessage());
+            }
+
+            return response($result['bytes'], 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="007-domestic-stockout-'.($merged ? 'merged-' : '').now()->format('ymd').'.xlsx"',
+                'Cache-Control' => 'no-store, private',
+                'X-BYL-Exported-Orders' => (string) $result['exported_count'],
+                'X-BYL-Blocked-Orders' => (string) count($result['blocked']),
+                'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($result['blocked'], 0, 5))),
+            ]);
+        });
     }
 
     public function previewUnifiedTrackingReturn(Request $request): RedirectResponse|JsonResponse
@@ -467,12 +509,12 @@ final class DomesticLogisticsController
     public function applyTrackingReturn(Request $request, string $provider): RedirectResponse|JsonResponse
     {
         $provider = $this->provider($provider);
-        $data = $request->validate(['token' => ['required', 'string', 'size:64']]);
+        $data = $request->validate(['token' => ['required', 'string', 'size:64'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
         $key = "domestic_tracking_preview_{$provider}";
         $stored = session($key);
         abort_unless(is_array($stored), 409, '没有可应用的国内物流回传预览。');
 
-        $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user());
+        $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
         session()->forget([$key, 'domestic_tracking_preview_provider']);
 
         $message = sprintf(

@@ -18,8 +18,10 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -60,6 +62,114 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame('unknown', $snapshot['stock_exception_reallocations'][0]['warnings'][0]['reason']);
         $this->assertSame($user->id, $snapshot['stock_exception_reallocations'][0]['actor_id']);
         $this->assertStringStartsWith('partial:', $allocation->selected_plan_key);
+    }
+
+    public function test_staff_unsubmitted_transfer_preserves_identity_across_six_warehouse_sources_and_targets(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        Http::preventStrayRequests();
+        Http::fake();
+        $codes = ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA', 'FACTORY'];
+        foreach ($codes as $index => $sourceCode) {
+            [$parent, $a, $b] = $this->splitScenario();
+            $source = Warehouse::query()->firstOrCreate(['code' => $sourceCode], ['slug' => strtolower($sourceCode), 'name' => $sourceCode, 'is_active' => true]);
+            $targetCode = $codes[($index + 1) % count($codes)];
+            $target = Warehouse::query()->firstOrCreate(['code' => $targetCode], ['slug' => strtolower($targetCode), 'name' => $targetCode, 'is_active' => true]);
+            $b->shipment()->update(['warehouse_id' => $source->id]);
+            $b->forceFill(['routing_warehouse_code' => $sourceCode, 'workflow_status' => 'sending'])->save();
+            $allocation = $parent->fulfillmentAllocation;
+            $snapshot = $allocation->plan_snapshot;
+            $snapshot['segments'][1]['source_code'] = $sourceCode;
+            $snapshot['segments'][1]['warehouse_id'] = $source->id;
+            $snapshot['derived_orders'][1]['warehouse_id'] = $source->id;
+            $snapshot['derived_orders'][1]['warehouse_code'] = $sourceCode;
+            $allocation->update(['plan_snapshot' => $snapshot]);
+            if ($sourceCode === 'US-LA') {
+                $bid = $this->historicalSkippedBatch($b, $operator);
+            }
+            $before = $a->shipment()->firstOrFail()->getAttributes();
+            $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+                'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实未建单，员工调整发货仓'];
+            $url = '/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment';
+            $this->actingAs($viewer)->postJson($url, $payload)->assertForbidden();
+            $this->actingAs($operator)->postJson($url, $payload)->assertOk()
+                ->assertJsonPath('status', 'reallocated')->assertJsonPath('order_id', $b->id)
+                ->assertJsonPath('warehouse_id', $target->id)->assertJsonPath('provider_post', false);
+            $this->assertSame($parent->id, $b->fresh()->fulfillment_parent_id);
+            $this->assertSame('B', $b->fresh()->fulfillment_suffix);
+            $this->assertSame('pending_review', $b->fresh()->workflow_status);
+            $this->assertSame($targetCode, $b->fresh()->routing_warehouse_code);
+            $this->assertSame($before, $a->shipment()->firstOrFail()->getAttributes());
+            $this->assertSame($targetCode, $parent->fresh()->fulfillmentAllocation->plan_snapshot['segments'][1]['source_code']);
+            if ($sourceCode === 'US-LA') {
+                $this->assertDatabaseHas('shipout_production_batch_items', ['batch_id' => $bid, 'status' => 'skipped']);
+            }
+        }
+        $this->assertDatabaseCount('xlwms_dispatch_attempts', 0);
+        $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_staff_transfer_cannot_use_historical_unknown_attempt_or_bypass_cost_review(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $b, $target] = $this->splitScenario();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        $url = '/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment';
+        $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+            'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实后申请改仓'];
+        $original = $b->shipment()->value('warehouse_id');
+        Http::fake();
+        $this->actingAs($operator)->postJson($url, $payload)->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $this->assertSame($original, $b->shipment()->value('warehouse_id'));
+        $this->assertTrue(AllocationCostReviewHold::blocks($b));
+        $record = $b->fresh()->fulfillmentAllocation;
+        $fingerprint = $record->plan_snapshot['cost_review']['fingerprint'];
+        $this->assertTrue($record->plan_snapshot['cost_review']['unsubmitted_staff_transfer']);
+        DB::table('xlwms_dispatch_attempts')->insert(['order_id' => $b->id, 'warehouse_id' => $original,
+            'third_order_no' => 'UNKNOWN-'.$b->id, 'state' => 'uncertain_manual_reconcile',
+            'request_fingerprint' => str_repeat('f', 64), 'created_at' => now(), 'updated_at' => now()]);
+        $this->actingAs($admin)->postJson('/logistics/allocation-cost-review/'.$b->id.'/decide', [
+            'decision' => 'approve', 'note' => '审批', 'fingerprint' => $fingerprint,
+        ])->assertConflict();
+        $this->assertSame($original, $b->shipment()->value('warehouse_id'));
+        $this->assertTrue(AllocationCostReviewHold::blocks($b));
+        $this->assertDatabaseHas('xlwms_dispatch_attempts', ['order_id' => $b->id, 'state' => 'uncertain_manual_reconcile']);
+        // Cost quote may fetch a reference FX rate; no provider write is allowed.
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
+    }
+
+    public function test_staff_transfer_cost_approval_applies_original_child_once(): void
+    {
+        $operator = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $b, $target] = $this->splitScenario();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        Http::fake();
+        $old = $b->shipment()->value('warehouse_id');
+        $before = UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes());
+        $payload = ['warehouse_id' => $target->id, 'expected_workflow_revision' => (int) $b->workflow_revision,
+            'expected_routing_revision' => (int) $b->routing_revision, 'confirmed' => true, 'note' => '核实未建单后改仓'];
+        $this->actingAs($operator)->postJson('/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment', $payload)
+            ->assertOk()->assertJsonPath('status', 'cost_review_pending');
+        $this->assertSame($old, $b->shipment()->value('warehouse_id'));
+        $fingerprint = $b->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+        $decide = '/logistics/allocation-cost-review/'.$b->id.'/decide';
+        $this->actingAs($admin)->postJson($decide, ['decision' => 'approve', 'note' => '同意原单改仓', 'fingerprint' => $fingerprint])
+            ->assertOk()->assertJsonPath('status', 'submitted');
+        $this->assertSame($target->id, $b->shipment()->value('warehouse_id'));
+        $this->assertSame($parent->id, $b->fresh()->fulfillment_parent_id);
+        $this->assertSame('B', $b->fresh()->fulfillment_suffix);
+        $this->assertSame($before, UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes()));
+        $this->assertFalse(AllocationCostReviewHold::blocks($b));
+        $this->postJson($decide, ['decision' => 'approve', 'note' => '重复', 'fingerprint' => $fingerprint])->assertConflict();
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
     }
 
     public function test_cost_review_child_change_is_held_reject_preserves_sibling_and_approval_applies_once(): void
@@ -324,11 +434,60 @@ final class PendingFulfillmentReallocationTest extends TestCase
         Http::fake(['https://open.shipout.com/api/*' => $sequence]);
     }
 
+    private function historicalSkippedBatch(Order $order, User $user, string $batchStatus = 'completed_partial', ?string $providerId = null): string
+    {
+        $batchId = (string) Str::uuid();
+        DB::table('shipout_production_batches')->insert([
+            'id' => $batchId, 'operator_user_id' => $user->id, 'status' => $batchStatus,
+            'dry_run' => false, 'total' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('shipout_production_batch_items')->insert([
+            'batch_id' => $batchId, 'order_id' => $order->id, 'order_no' => $order->erp_order_id,
+            'status' => 'skipped', 'result_code' => 'SHIPOUT_R10_US_ADDRESS_INVALID',
+            'provider_order_id' => $providerId, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return $batchId;
+    }
+
+    public function test_old_skip_with_unresolved_batch_or_provider_id_does_not_authorize_transfer(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $bid = $this->historicalSkippedBatch($parent, $user, 'running');
+        $original = $a->shipment()->firstOrFail()->getAttributes();
+        Http::preventStrayRequests();
+        Http::fake();
+        $service = app(PendingFulfillmentReallocationService::class);
+        foreach (['running', 'provider_id', 'orphan_batch'] as $condition) {
+            if ($condition === 'provider_id') {
+                DB::table('shipout_production_batches')->where('id', $bid)->update(['status' => 'completed_partial']);
+                DB::table('shipout_production_batch_items')->where('batch_id', $bid)->update(['provider_order_id' => 'UNRESOLVED-OMS']);
+            } elseif ($condition === 'orphan_batch') {
+                DB::table('shipout_production_batches')->where('id', $bid)->delete();
+                DB::table('shipout_production_batch_items')->where('batch_id', $bid)->update(['provider_order_id' => null]);
+            }
+            try {
+                $service->reallocateCancelledMorePlusToNy($a, $user, (int) $a->routing_revision, (int) $a->workflow_revision, 'Test verified transfer');
+                $this->fail('Unresolved batch cannot authorize transfer');
+            } catch (HttpException $e) {
+                $this->assertSame(409, $e->getStatusCode());
+                $this->assertStringContainsString('原仓仍有未核实的批次', $e->getMessage());
+            }
+        }
+        $this->assertSame($original, $a->shipment()->firstOrFail()->getAttributes());
+        $this->assertDatabaseCount('inventory_reservations', 0);
+        $this->assertSame(2, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
+        Http::assertNothingSent();
+    }
+
     public function test_cancelled_moreplus_only_child_moves_to_ny_without_replacing_order_or_erasing_oms(): void
     {
         $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
         [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
         $a->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $user->id, 'marked_at' => now()]);
+        $bid = $this->historicalSkippedBatch($parent, $user);
+        $batchBefore = (array) DB::table('shipout_production_batch_items')->where('batch_id', $bid)->first();
         $before = DB::table('shipout_dispatch_attempts')->orderBy('id')->get();
         $old = $this->app['env'];
         try {
@@ -348,6 +507,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame($ny->id, $parent->fresh()->fulfillmentAllocation->plan_snapshot['derived_orders'][0]['warehouse_id']);
         $this->assertSame(1, $parent->activeFulfillmentChildren()->count());
         $this->assertDatabaseCount('shipout_dispatch_attempts', 2);
+        $this->assertSame($batchBefore, (array) DB::table('shipout_production_batch_items')->where('batch_id', $bid)->first());
         foreach ($before as $attempt) {
             $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attempt->id, 'provider_order_id' => $attempt->provider_order_id,
                 'payload_hash' => $attempt->payload_hash, 'status' => 'acknowledged', 'active_slot' => null]);
@@ -355,6 +515,39 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
         $this->assertFalse($a->operationalMarkers()->where('marker', 'warehouse_manual_takeover')->exists());
         $this->assertDatabaseCount('shipout_retry_preparations', 0);
+        Http::assertSentCount(4);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+    }
+
+    public function test_staff_can_request_verified_cancelled_transfer_from_exception_workbench(): void
+    {
+        $user = $this->userWith(['orders.view', 'logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['orders.view', 'logistics.view']);
+        [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $this->historicalSkippedBatch($parent, $user);
+        $url = '/logistics/orders/'.$a->id.'/transfer-cancelled-moreplus-to-ny';
+        $data = ['expected_workflow_revision' => (int) $a->workflow_revision,
+            'expected_routing_revision' => (int) $a->routing_revision, 'confirmed' => true];
+        Http::fake();
+        $this->actingAs($viewer)->postJson($url, $data)->assertForbidden();
+        $this->actingAs($user)->postJson($url, array_replace($data, ['confirmed' => false]))->assertUnprocessable();
+        $this->actingAs($user)->postJson($url, array_replace($data, ['expected_routing_revision' => (int) $a->routing_revision + 1]))->assertConflict();
+        Http::assertNothingSent();
+        $old = $this->app['env'];
+        // Reset the HTTP fake before registering the deterministic signed GET sequence.
+        Http::swap(new Factory);
+        try {
+            $this->fakeCancelledOnlyChildOms($parent, $a, $wh);
+            $token = Str::random(40);
+            $this->actingAs($user)->withSession(['_token' => $token])->withHeader('X-CSRF-TOKEN', $token)
+                ->postJson($url, $data)->assertOk()
+                ->assertJsonPath('status', 'reallocated')->assertJsonPath('order_id', $a->id)
+                ->assertJsonPath('warehouse_id', $ny->id)->assertJsonPath('provider_post', false);
+        } finally {
+            $this->app->instance('env', $old);
+        }
+        $this->assertSame('A', $a->fresh()->fulfillment_suffix);
+        $this->assertSame($parent->id, $a->fresh()->fulfillment_parent_id);
         Http::assertSentCount(4);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
@@ -418,15 +611,15 @@ final class PendingFulfillmentReallocationTest extends TestCase
 
     private function splitScenario(): array
     {
-        $productA = Product::query()->create(['sku' => 'PARTIAL-A', 'name' => 'Partial A', 'product_type' => 'simple']);
-        $productB = Product::query()->create(['sku' => 'PARTIAL-B', 'name' => 'Partial B', 'product_type' => 'simple']);
+        $productA = Product::query()->firstOrCreate(['sku' => 'PARTIAL-A'], ['name' => 'Partial A', 'product_type' => 'simple']);
+        $productB = Product::query()->firstOrCreate(['sku' => 'PARTIAL-B'], ['name' => 'Partial B', 'product_type' => 'simple']);
         $la = Warehouse::query()->updateOrCreate(['code' => 'US-LA'], ['slug' => 'partial-la', 'name' => '美西 MorePlus 仓', 'country_code' => 'US', 'is_active' => true]);
         $factory = Warehouse::query()->updateOrCreate(['code' => 'FACTORY'], ['slug' => 'partial-factory', 'name' => '国内工厂', 'country_code' => 'CN', 'is_active' => true]);
         $ny = Warehouse::query()->updateOrCreate(['code' => 'US-NY'], ['slug' => 'partial-ny', 'name' => '美东纽约仓', 'country_code' => 'US', 'is_active' => true]);
 
         $parent = Order::query()->create([
             'internal_order_number' => 'PARTIAL-ROOT-'.uniqid(),
-            'erp_order_id' => '007-0919-cPARTIAL'.random_int(100, 999),
+            'erp_order_id' => '007-0919-cPARTIAL'.uniqid(),
             'source_type' => 'manual', 'order_kind' => 'customer', 'external_order_number' => 'PARTIAL-BIZ-'.uniqid(),
             'order_date' => '2026-09-19', 'order_status' => 'pending_shipment', 'currency' => 'USD',
         ]);

@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\LogisticsReviewAccess;
@@ -345,6 +346,9 @@ final class OverseaWarehouseController
             // count subqueries for counts the browser did not request.
             'viewCounts' => fn () => $this->viewCounts($warehouseMap, $selectedWarehouse),
             'canResolveException' => $this->executionAccess->allows($request->user()),
+            'manualTransferWarehouses' => fn () => Warehouse::query()->where('is_active', true)
+                ->whereIn(DB::raw('UPPER(code)'), [...array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 'FACTORY'])
+                ->orderBy('name')->get(['id', 'code', 'name']),
             'canReview' => $this->reviewAccess->allows($request->user()),
             'canArchive' => $view !== 'exceptions' && (bool) ($request->user()?->can('orders.view') && $request->user()?->can('orders.archive')),
             'canOperate' => ($warehouseKey !== 'all' || $view === 'pending')
@@ -424,11 +428,12 @@ final class OverseaWarehouseController
 
                 return true;
             })->values();
-            abort_if(($selectedIds !== null && $blocked !== []) || ($blocked !== [] && $exportShipments->isEmpty()), 422,
+            abort_if($blocked !== [] && $exportShipments->isEmpty(), 422,
                 '存在不可导出的海外仓订单。'.implode('；', array_slice($blocked, 0, 10)));
         }
         try {
-            $file = $this->outboundFiles->export($warehouse, $exportShipments);
+            $file = $this->outboundFiles->exportReady($warehouse, $exportShipments);
+            $blocked = [...$blocked, ...$file['blocked']];
         } catch (DomainException|InvalidArgumentException $e) {
             abort(422, $e->getMessage());
         }
@@ -438,7 +443,7 @@ final class OverseaWarehouseController
             'Content-Disposition' => 'attachment; filename="'.$file['filename'].'"',
             'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',
-            'X-BYL-Exported-Orders' => (string) $exportShipments->count(),
+            'X-BYL-Exported-Orders' => (string) $file['exported_count'],
             'X-BYL-Blocked-Orders' => (string) count($blocked),
             'X-BYL-Blocked-Details' => rawurlencode(implode('；', array_slice($blocked, 0, 5))),
         ]);
@@ -456,24 +461,33 @@ final class OverseaWarehouseController
             ->with('success', sprintf('单号表预览完成：可应用 %d，重复/已应用 %d，阻断 %d。', $preview['apply_count'], $preview['noop_count'], $preview['blocked_count']));
     }
 
-    public function applyTrackingReturn(Request $request, string $warehouse): RedirectResponse
+    public function applyTrackingReturn(Request $request, string $warehouse): RedirectResponse|JsonResponse
     {
         $warehouse = in_array($warehouse, ['us-sm', 'us-sj', 'usa-sj'], true) ? 'us-3sm' : $warehouse;
         abort_unless(array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
-        $data = $request->validate(['token' => ['required', 'string', 'size:64']]);
+        $data = $request->validate(['token' => ['required', 'string', 'size:64'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
         $key = $this->trackingSessionKey($warehouse);
         $stored = $request->session()->get($key);
         abort_unless(is_array($stored), 409, '没有有效的单号表预览，请重新上传。');
-        $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user());
+        $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
         $request->session()->forget($key);
         $pending = collect($result['sync'])->where('status', 'pending')->count();
         $handoffFailed = collect($result['sync'])->where('status', 'handoff_failed')->count();
 
-        return redirect("/logistics/oversea/{$warehouse}?view=shipped")
-            ->with($handoffFailed ? 'warning' : 'success', sprintf(
-                'ERP 发货已登记 %d 单，重复跳过 %d 单；官网待同步 %d 单，任务登记异常 %d 单。官网由同步模块每 30 分钟处理，登记异常请管理员核对。',
-                $result['applied_count'], $result['noop_count'], $pending, $handoffFailed
-            ));
+        $issues = collect($result['rows'])->whereIn('status', ['blocked', 'failed']);
+        $details = $issues->take(5)->map(fn ($row) => $row['order_number'].'：'.$row['message'])->implode('；');
+        $message = sprintf('ERP 发货已登记 %d 单，重复跳过 %d 单，阻断 %d 单，执行失败 %d 单；官网待同步 %d 单，任务登记异常 %d 单。',
+            $result['applied_count'], $result['noop_count'], $result['blocked_count'], $result['failed_count'], $pending, $handoffFailed);
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $message, 'applied_count' => $result['applied_count'],
+                'blocked_count' => $result['blocked_count'], 'failed_count' => $result['failed_count'],
+                'sync_handoff_failed_count' => $handoffFailed]);
+        }
+
+        return redirect("/logistics/oversea/{$warehouse}?view=".($result['applied_count'] > 0 ? 'shipped' : 'pending'))
+            ->with($handoffFailed || $issues->isNotEmpty() ? 'warning' : 'success',
+                $message.($details !== '' ? ' '.$details.($issues->count() > 5 ? '（仅显示前5条，请核对原文件）' : '') : ''));
     }
 
     public function updateDraft(Request $request, Order $order): RedirectResponse|JsonResponse
@@ -486,9 +500,11 @@ final class OverseaWarehouseController
             'service' => ['sometimes', 'nullable', 'string', 'max:191'],
             'tracking_number' => ['sometimes', 'nullable', 'string', 'max:128'],
             'confirm_shipped' => ['sometimes', 'boolean'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ]);
         $confirmShipped = (bool) ($data['confirm_shipped'] ?? false);
-        unset($data['confirm_shipped']);
+        $riskConfirmation = $data['risk_confirmation'] ?? null;
+        unset($data['confirm_shipped'], $data['risk_confirmation']);
         $movedTracking = false;
         $remark = trim((string) ($data['note'] ?? ''));
         // MorePlus: a strict USPS 22-digit tracking value belongs to Tracking,
@@ -527,7 +543,9 @@ final class OverseaWarehouseController
         if (array_key_exists('warehouse_id', $data)) {
             abort_unless($this->reviewAccess->allows($request->user()), 403, '当前账号没有审核改仓权限');
         }
-        $updated = $this->reviews->updateDraft($order, $data, $request->user());
+        $manualRisk = $request->expectsJson() && array_keys($data) === ['tracking_number'] && $this->executionAccess->allows($request->user())
+            ? ['confirmation' => $riskConfirmation, 'intent' => $confirmShipped ? 'confirm_shipped' : 'save_tracking'] : null;
+        $updated = $this->reviews->updateDraft($order, $data, $request->user(), $manualRisk);
 
         $completion = null;
         if (filled($data['tracking_number'] ?? null)
@@ -792,6 +810,21 @@ final class OverseaWarehouseController
             'workflow_status_projection' => $order ? $this->workflowStatusProjection->for($order) : null,
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,
             'workflow_revision' => (int) ($order?->workflow_revision ?? 0),
+            'routing_revision' => (int) ($order?->routing_revision ?? 0),
+            'can_request_unsubmitted_transfer' => $order && ($order->fulfillment_parent_id === null || $order->fulfillment_role === 'original') && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && $shipment->shipped_at === null
+                && ! $manualTakeover && ! $shipOutAttempt && ! $xlwms && ! $webDraft
+                && ! $order?->allocation_frozen
+                && ! in_array($order?->fulfillmentAllocation?->status, [AllocationCostReviewSettings::PENDING], true),
+            // Visibility only: the transfer service repeats all family, stock, OMS and review gates.
+            'can_request_cancelled_moreplus_ny_transfer' => strtoupper((string) $shipment->warehouse?->code) === 'US-LA'
+                && $order?->fulfillment_parent_id !== null && $order?->fulfillment_role === 'original'
+                && $order?->fulfillment_suffix === 'A' && $shipment->shipment_status === 'pending'
+                && blank($shipment->tracking_number) && $shipment->shipped_at === null
+                && ($shipOutReadback->state ?? null) === 'cancelled'
+                && (int) ($shipOutReadback->provider_status ?? 0) === 6
+                && ($shipOutReadback->reason_code ?? null) !== 'PROVIDER_DUPLICATE_ORDER'
+                && filled($shipOutAttempt->provider_order_id ?? null),
             'order_kind' => $order?->order_kind?->value,
             'warehouse_dispatch' => $dispatch,
             'manual_takeover' => $manualTakeover,

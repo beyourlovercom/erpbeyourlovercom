@@ -4,6 +4,7 @@ import CountrySelect from '../../Components/CountrySelect.vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
+import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { orderAuditAction, orderAuditActor, orderAuditTime } from '../../lib/orderAuditDisplay'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
@@ -32,7 +33,7 @@ type Availability = { warehouse_id: number; warehouse_slug: string; warehouse_na
 type Warehouse = { id: number; slug: string; name: string; code: string; country_code: string | null; can_auto_allocate?: boolean }
 type CarrierServiceOption = { id:number; key:string; value:string; label:string; name_en:string|null; name_zh:string|null }
 type CarrierOption = { value:string; label:string; default_service_id:number|null; default_service_value:string|null; services:CarrierServiceOption[] }
-type AllocationUi = { status: 'pending' | 'submitted' | 'locked'; can_operate: boolean; can_reallocate?: boolean; can_partial_reallocate?: boolean; reallocation_token?: string | null; logistics_started?: boolean; requires_full_flow: boolean; selectable_warehouse_ids: number[]; recommended_warehouse_ids: Record<number, number | null>; selected_warehouse_ids: Record<number, number | null>; recommended_plan_key: string | null; can_use_recommendation: boolean; full_allocation_url: string }
+type AllocationUi = { status: 'pending' | 'submitted' | 'locked'; can_operate: boolean; can_reallocate?: boolean; can_partial_reallocate?: boolean; can_staff_transfer?:boolean; reallocation_token?: string | null; logistics_started?: boolean; requires_full_flow: boolean; selectable_warehouse_ids: number[]; recommended_warehouse_ids: Record<number, number | null>; selected_warehouse_ids: Record<number, number | null>; recommended_plan_key: string | null; can_use_recommendation: boolean; full_allocation_url: string }
 
 type OrderItem = {
   id: number
@@ -55,6 +56,9 @@ type FulfillmentSegment = {
   origin_fulfillment_id: number | null
   origin_erp_order_id: string | null
   can_reallocate?: boolean
+  can_request_unsubmitted_transfer?:boolean
+  routing_revision?:number
+  workflow_revision?:number
   cost_review_status?:string|null
   cost_review_note?:string|null
   items: { id: number; sku: string | null; product_summary: string | null; quantity: number }[]
@@ -707,7 +711,12 @@ const partialStockWarnings = computed(() => {
   }))
 })
 
-const partialReallocationWarehouses = computed(() => (props.warehouses ?? []).filter(warehouse => props.allocationUi?.selectable_warehouse_ids?.includes(warehouse.id)))
+const partialReallocationWarehouses = computed(() => {
+  const staffTransfer=props.allocationUi?.can_staff_transfer && partialReallocationSegment.value?.can_request_unsubmitted_transfer
+  return (props.warehouses??[]).filter(w=>staffTransfer
+    ? ['US-LA','US-NY','US-SM','DE','CA','FACTORY'].includes(w.code.toUpperCase())
+    : props.allocationUi?.selectable_warehouse_ids?.includes(w.id))
+})
 const openPartialReallocation = (segment: FulfillmentSegment) => {
   partialReallocationSegment.value = segment
   partialReallocationWarehouseId.value = segment.shipment.warehouse_id
@@ -722,6 +731,7 @@ const closePartialReallocation = () => {
   partialReallocationSegment.value = null
 }
 const submitPartialReallocation = () => {
+  if(props.allocationUi?.can_staff_transfer && partialReallocationSegment.value?.can_request_unsubmitted_transfer && !isSplitFulfillment.value){void postPartialReallocation(false);return}
   if (partialStockWarnings.value.length) {
     partialStockServerWarning.value = ''
     partialStockConfirmOpen.value = true
@@ -733,15 +743,36 @@ const confirmPartialStockException = () => {
   partialStockConfirmOpen.value = false
   postPartialReallocation(true)
 }
-const postPartialReallocation = (stockExceptionAcknowledged: boolean) => {
+const postPartialReallocation = async (stockExceptionAcknowledged: boolean) => {
   const segment = partialReallocationSegment.value
   const warehouseId = partialReallocationWarehouseId.value
   if (!segment || !warehouseId || (warehouseId === segment.shipment.warehouse_id && segment.cost_review_status!=='cost_review_child_returned') || partialReallocationSaving.value) return
+  const staffTransfer=Boolean(props.allocationUi?.can_staff_transfer && segment.can_request_unsubmitted_transfer)
+  if(staffTransfer && !partialReallocationNote.value.trim()){
+    partialReallocationError.value='请填写原仓核对及改仓原因'
+    return
+  }
+  if(staffTransfer && !isSplitFulfillment.value){
+    partialReallocationSaving.value=true
+    try{
+      const result=await withManualBusinessRisk('订单 '+(segment.erp_order_id??segment.order_id),
+        {warehouse_id:warehouseId,note:partialReallocationNote.value.trim(),confirmed:true,expected_workflow_revision:segment.workflow_revision??0,expected_routing_revision:segment.routing_revision??0},
+        payload=>axios.post('/logistics/orders/'+segment.order_id+'/transfer-unsubmitted-fulfillment',payload,{headers:currentCsrfHeaders()}))
+      if(!result)return
+      if(!['cost_review_pending','reallocated'].includes(result.data?.status))throw Error('改仓结果未确认')
+      partialReallocationOpen.value=false;partialReallocationSegment.value=null
+      router.reload()
+    }catch(error){partialReallocationError.value=axios.isAxiosError(error)?String(error.response?.data?.message??'请核对原仓及费用审核。'):'改仓结果未确认，请刷新核对。'}
+    finally{partialReallocationSaving.value=false}
+    return
+  }
+  if(staffTransfer && !window.confirm('请确认原仓未实际建单或人工下发。保留原履约单及全部历史，按现有费用审核流程申请改仓。'))return
   partialReallocationSaving.value = true
-  router.post(`/logistics/orders/${segment.order_id}/reallocate-pending-fulfillment`, {
+  router.post(`/logistics/orders/${segment.order_id}/${staffTransfer?'transfer-unsubmitted-fulfillment':'reallocate-pending-fulfillment'}`, {
     warehouse_id: warehouseId,
     note: partialReallocationNote.value || null,
-    stock_exception_acknowledged: stockExceptionAcknowledged,
+    ...(staffTransfer?{confirmed:true,expected_workflow_revision:segment.workflow_revision??0,expected_routing_revision:segment.routing_revision??0}
+      :{stock_exception_acknowledged: stockExceptionAcknowledged}),
   }, {
     preserveScroll: true,
     onSuccess: () => { partialReallocationOpen.value = false; partialReallocationSegment.value = null },
@@ -1259,6 +1290,7 @@ onBeforeUnmount(() => {
                 <button v-for="segment in reopenFulfillmentSegments" v-if="canReopenShipment" :key="`reopen-${segment.order_id}`" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="reopenFulfillment(segment.order_id)">{{ segment.suffix ? `${segment.suffix} · ` : '' }}重新发货</button>
               </template>
               <template v-else>
+                <button v-if="allocationUi?.can_staff_transfer && order.fulfillment?.segments?.[0]?.can_request_unsubmitted_transfer" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="openPartialReallocation(order.fulfillment.segments[0])">原单改仓</button>
                 <button v-if="singleShipmentPending" type="button" class="erp-btn erp-btn-primary ord-fulfillment-cta" @click="openShipmentEditor({ order_id: order.id, erp_order_id: order.erp_order_id, shipment: order.shipment ?? undefined })">{{ canOperateLogistics ? '履约发货' : '查看履约' }}</button>
                 <button v-else-if="canReopenShipment && ['shipped', 'completed'].includes(order.shipment?.shipment_status ?? '')" type="button" class="erp-btn erp-btn-secondary ord-fulfillment-cta" @click="reopenFulfillment(order.id)">重新发货</button>
               </template>
@@ -1320,7 +1352,7 @@ onBeforeUnmount(() => {
                     <td><span class="ord-tracking-number">{{ segment.shipment.tracking_number ?? '—' }}</span></td>
                     <td>
                       <div class="ord-fulfillment-row-actions">
-                        <button v-if="allocationUi?.can_partial_reallocate && segment.can_reallocate" type="button" class="erp-btn erp-btn-secondary ord-ship-action" @click="openPartialReallocation(segment)">调整分仓</button>
+                        <button v-if="(allocationUi?.can_partial_reallocate && segment.can_reallocate)||(allocationUi?.can_staff_transfer && segment.can_request_unsubmitted_transfer)" type="button" class="erp-btn erp-btn-secondary ord-ship-action" @click="openPartialReallocation(segment)">调整分仓</button>
                         <span v-else>—</span>
                       </div>
                     </td>

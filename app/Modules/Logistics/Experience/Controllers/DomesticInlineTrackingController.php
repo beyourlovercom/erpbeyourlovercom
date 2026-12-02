@@ -4,12 +4,14 @@ namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\AssistedFulfillmentService;
-use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
-use App\Modules\Logistics\Application\ShipmentWebsiteSyncHandoff;
+use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
 use App\Modules\Logistics\Application\ShipmentService;
+use App\Modules\Logistics\Application\ShipmentWebsiteSyncHandoff;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -31,7 +33,7 @@ final class DomesticInlineTrackingController
             'carrier' => ['required', 'string', 'max:120'],
             'service' => ['required', 'string', 'max:255'],
         ]);
-        $this->assertDomesticPendingOrder($order);
+        $this->assertDomesticPendingOrder($order, true);
         $services = $this->carrierServices->activeServices($data['carrier']);
         abort_unless($services->contains('service_value', $data['service']), 422, '请选择启用的物流商及对应服务类型。');
         $this->shipments->saveDraft($order, [
@@ -44,26 +46,31 @@ final class DomesticInlineTrackingController
     }
 
     /** Persist a Tracking draft only; never mark shipped or contact a provider/Woo. */
-    public function save(Request $request, Order $order): RedirectResponse
+    public function save(Request $request, Order $order): RedirectResponse|JsonResponse
     {
         $data = $request->validate([
             'tracking_number' => ['nullable', 'string', 'max:128', 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:\/+\-]*\z/'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ], ['tracking_number.regex' => '发货单号不能包含空格、中文或备注，请只输入单号本体。']);
-        $this->assertDomesticPendingOrder($order);
+        $this->assertDomesticPendingOrder($order, $request->expectsJson());
         $tracking = trim((string) ($data['tracking_number'] ?? ''));
         $this->assertNotDuplicate($order, $tracking);
-        $this->shipments->saveDraft($order, ['tracking_number' => $tracking ?: null], $request->user());
+        $this->shipments->saveDraft($order, ['tracking_number' => $tracking ?: null], $request->user(), false, false, $request->expectsJson() ? ['intent' => 'save_tracking', 'confirmation' => $data['risk_confirmation'] ?? null] : null);
+        if ($request->expectsJson()) {
+            return response()->json(['status' => 'saved', 'tracking_number' => $tracking ?: null]);
+        }
 
         return back()->with('success', '发货单号草稿已保存，尚未确认发货。');
     }
 
     /** Explicit action after actual physical dispatch; reuses the canonical shipping gate. */
-    public function ship(Request $request, Order $order): RedirectResponse
+    public function ship(Request $request, Order $order): RedirectResponse|JsonResponse
     {
         $data = $request->validate([
             'tracking_number' => ['required', 'string', 'max:128', 'regex:/\A[A-Za-z0-9][A-Za-z0-9._:\/+\-]*\z/'],
+            'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ], ['tracking_number.regex' => '发货单号不能包含空格、中文或备注，请只输入单号本体。']);
-        $shipment = $this->assertDomesticPendingOrder($order);
+        $shipment = $this->assertDomesticPendingOrder($order, $request->expectsJson());
         $tracking = trim($data['tracking_number']);
         $this->assertNotDuplicate($order, $tracking);
         abort_unless(
@@ -78,15 +85,19 @@ final class DomesticInlineTrackingController
             'tracking_number' => $tracking,
             'shipped_at' => now()->utc()->toIso8601String(),
             'logistics_note' => $shipment->logistics_note,
-        ], $request->user());
+        ], $request->user(), $request->expectsJson() ? ['confirmation' => $data['risk_confirmation'] ?? null] : null);
         $sync = $this->syncHandoff->afterShipmentSaved($shipped);
+
+        if ($request->expectsJson()) {
+            return response()->json(['status' => 'shipped', 'sync_status' => $sync['status']]);
+        }
 
         return back()->with('success', $sync['status'] === 'handoff_failed'
             ? '已确认 ERP 发货，但未能登记官网待同步任务，请管理员核对后处理。'
             : '已确认 ERP 发货，官网物流由同步模块每 30 分钟处理，请查看同步状态。');
     }
 
-    private function assertDomesticPendingOrder(Order $order): Shipment
+    private function assertDomesticPendingOrder(Order $order, bool $riskProtocol = false): Shipment
     {
         $order->refresh()->load(['shipment', 'operationalMarkers', 'externalReferences']);
         $shipment = $order->shipment;
@@ -100,11 +111,11 @@ final class DomesticInlineTrackingController
         if ($order->order_status?->value !== 'pending_shipment' || $shipment->shipment_status !== 'pending') {
             throw ValidationException::withMessages(['tracking_number' => '只有尚未发货的订单可以在列表录入发货单号。']);
         }
-        if (\App\Modules\Orders\Application\DomesticShippingHold::isHeld($order->workflow_status)) {
+        if (DomesticShippingHold::isHeld($order->workflow_status)) {
             throw ValidationException::withMessages(['tracking_number' => '冻结发货订单请先恢复待发货。']);
         }
-        if ($order->operationalMarkers->contains('marker', 'domestic_stockout')
-            || $order->workflow_status === 'out_of_stock') {
+        if (! $riskProtocol && ($order->operationalMarkers->contains('marker', 'domestic_stockout')
+            || $order->workflow_status === 'out_of_stock')) {
             throw ValidationException::withMessages(['tracking_number' => '缺货订单不能录入或确认发货，请先解除缺货状态。']);
         }
 

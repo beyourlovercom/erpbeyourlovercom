@@ -5,16 +5,23 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Finance\Application\FxReferenceSettingsService;
+use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
+use App\Modules\Orders\Application\KolOrderAccessScope;
+use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Procurement\Application\ExternalProcurementWorkflow;
 use App\Modules\Procurement\Infrastructure\Models\ProcurementOrder;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class FulfillmentAllocationSubmissionService
 {
@@ -130,12 +137,19 @@ final class FulfillmentAllocationSubmissionService
     public function assessAutomatic(Order $order, string $warehouseCode, ?Authenticatable $actor, array $configuration): array
     {
         abort_unless(DB::transactionLevel() > 0 && $configuration['enabled'], 409, '自动分仓费用审核必须处于启用事务。');
+        if (isset($plan['staff_root_transfer'])) {
+            $this->assertCostReviewRoot($order, $plan['staff_root_transfer']);
+
+            return ['selected_estimated_usd' => $review['estimated_total_usd'] ?? null, 'alternatives' => [],
+                'unverified_count' => 0, 'unexamined_count' => 0, 'estimate_only' => true,
+                'message' => '员工确认的原单改仓方案，批准时重新核验原仓与费用。'];
+        }
         $this->assertCostReviewRoot($order);
         $this->paymentGate->assertAllowed($order);
         $this->entryPolicy->assertAllowed($order);
         $this->assertExternalProcurementMayReallocate($order);
         $order->load(['address', 'items.product', 'fulfillmentAllocation']);
-        $assignments = $order->items->map(fn ($item) => ['order_item_id'=>(int) $item->id,'source_code'=>$warehouseCode])->all();
+        $assignments = $order->items->map(fn ($item) => ['order_item_id' => (int) $item->id, 'source_code' => $warehouseCode])->all();
         [$plan] = $this->buildManualPlan($order, $assignments, $actor, static fn (string $stage) => null, strictPhysical: true);
         abort_if(! empty($plan['stock_exception_acknowledgement']) || ! empty($plan['gift_stock_exception_acknowledgement']) || ! empty($plan['sku_mapping_warnings']), 409, '自动分仓库存未核实，请人工处理。');
         $snapshot = $this->costConfirmation->quote($order, $plan, $actor);
@@ -143,27 +157,29 @@ final class FulfillmentAllocationSubmissionService
         $snapshot['confirmation_status'] = 'system_estimated';
         $snapshot['confirmed_by'] = null;
         $snapshot['confirmed_at'] = null;
-        $fx = app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->convertToCny([['currency'=>'USD','revenue'=>1]]);
+        $fx = app(FxReferenceSettingsService::class)->convertToCny([['currency' => 'USD', 'revenue' => 1]]);
         $rate = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
         $assessment = app(AllocationCostReviewPolicy::class)->assess(true, $configuration['threshold_usd'], $snapshot, $rate);
         $plan['cost_confirmation'] = $snapshot;
         $auditActor = $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem);
         if (! $assessment['requires_review']) {
             app(AuditRecorder::class)->record($auditActor, 'order.automatic_allocation_cost_checked', Order::class, $order->id,
-                null, ['assessment'=>$assessment,'cost_confirmation'=>$snapshot], 'automatic_low_cost_plan');
-            return ['pending'=>false,'plan'=>$plan,'assessment'=>$assessment];
+                null, ['assessment' => $assessment, 'cost_confirmation' => $snapshot], 'automatic_low_cost_plan');
+
+            return ['pending' => false, 'plan' => $plan, 'assessment' => $assessment];
         }
-        $plan['cost_review'] = [...$assessment,'configuration_revision'=>$configuration['revision'],
-            'fx'=>$fx,'order_fingerprint'=>$this->costReviewFingerprint($order),
-            'fingerprint'=>hash('sha256',(string) \Illuminate\Support\Str::uuid()),'state'=>'pending',
-            'submitted_by'=>$actor?->getAuthIdentifier(),'submission_source'=>'automatic'];
+        $plan['cost_review'] = [...$assessment, 'configuration_revision' => $configuration['revision'],
+            'fx' => $fx, 'order_fingerprint' => $this->costReviewFingerprint($order),
+            'fingerprint' => hash('sha256', (string) Str::uuid()), 'state' => 'pending',
+            'submitted_by' => $actor?->getAuthIdentifier(), 'submission_source' => 'automatic'];
         $allocation = $this->persist($order, [
-            'decision_source'=>'automatic','recommended_plan_key'=>null,'selected_plan_key'=>$plan['plan_key'],
-            'plan_snapshot'=>$plan,'manual_assignments'=>$assignments,'decision_note'=>'系统自动分仓费用待审核',
+            'decision_source' => 'automatic', 'recommended_plan_key' => null, 'selected_plan_key' => $plan['plan_key'],
+            'plan_snapshot' => $plan, 'manual_assignments' => $assignments, 'decision_note' => '系统自动分仓费用待审核',
         ], $actor, AllocationCostReviewSettings::PENDING);
         app(AuditRecorder::class)->record($auditActor, 'order.allocation_cost_review_submitted', Order::class,
-            $order->id,null,$allocation->plan_snapshot,'administrator_cost_review_required');
-        return ['pending'=>true,'plan'=>$plan,'assessment'=>$assessment,'allocation_id'=>$allocation->id];
+            $order->id, null, $allocation->plan_snapshot, 'administrator_cost_review_required');
+
+        return ['pending' => true, 'plan' => $plan, 'assessment' => $assessment, 'allocation_id' => $allocation->id];
     }
 
     public function previewRecommendedPlan(Order $order, string $planKey): array
@@ -190,6 +206,96 @@ final class FulfillmentAllocationSubmissionService
         [$plan] = $this->buildManualPlan($locked, $assignments, $actor, static fn (string $stage) => null);
 
         return $plan;
+    }
+
+    /** Reuse canonical single-leg allocation, preserving the existing root identity. */
+    public function transferUnsubmittedRoot(Order $order, int $warehouseId, Authenticatable $actor, int $routingRevision, int $workflowRevision, string $note, ?string $confirmation): FulfillmentAllocation
+    {
+        abort_unless(app(LogisticsExecutionAccess::class)->allows($actor), 403, '无履约操作权限');
+        abort_unless(trim($note) !== '', 422, '请记录改仓原因');
+
+        return DB::transaction(function () use ($order, $warehouseId, $actor, $routingRevision, $workflowRevision, $note, $confirmation): FulfillmentAllocation {
+            $locked = Order::query()->eligibleForOperations()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            KolOrderAccessScope::authorize($actor, $locked);
+            $shipment = $locked->shipment()->lockForUpdate()->firstOrFail();
+            $source = (int) $shipment->warehouse_id;
+            abort_unless((int) $locked->routing_revision === $routingRevision && (int) $locked->workflow_revision === $workflowRevision, 409, '订单状态已变化，请刷新。');
+            abort_if($locked->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING, 409, '费用审核已存在，请勿重复提交。');
+            $target = Warehouse::query()->whereKey($warehouseId)->where('is_active', true)->firstOrFail();
+            $code = strtoupper((string) $target->code);
+            $facts = ['source_warehouse_id' => $source, 'target_warehouse_id' => $warehouseId,
+                'shipment_fingerprint' => hash('sha256', json_encode($shipment->getAttributes(), JSON_THROW_ON_ERROR))];
+            $this->assertUnsubmittedRootTransfer($locked, $facts);
+            $this->entryPolicy->assertAllowed($locked);
+            $assignments = $locked->items->map(fn ($item) => ['order_item_id' => (int) $item->id, 'source_code' => $code])->all();
+            [$plan, $resolved] = $this->buildManualPlan($locked, $assignments, $actor, static fn (string $stage) => null);
+            abort_unless(count($plan['segments'] ?? []) === 1 && (int) ($plan['segments'][0]['warehouse_id'] ?? 0) === $warehouseId, 422, '请使用单仓方案。');
+            foreach ($resolved as $row) {
+                $item = $locked->items->firstWhere('id', $row['order_item_id']);
+                abort_unless((int) $item->product_id === (int) ($row['resolution']['resolved_product_id'] ?? 0),
+                    409, '改仓将改变实际商品身份，请先通过商品分仓界面明确确认 SKU。');
+            }
+            $quote = $this->costConfirmation->quote($locked, $plan, $actor);
+            $warnings = ['确认原仓尚未实际建单，保留原订单号及全部历史，仅变更实际发货仓和目标仓审核。'];
+            if (! empty($plan['stock_exception_acknowledgement']['warnings'])) {
+                $warnings[] = '目标仓有库存不足或未核实记录；本次只调整分仓，不虚构实际库存。';
+            }
+            $warnings[] = $quote['total_cny'] !== null ? '当前预估运费人民币 '.$quote['total_cny'].' 元，实际费用以账单为准。' : '当前运费尚不完整，按现有费用审核设置执行。';
+            ManualBusinessRisk::confirm($locked, $actor, 'root_warehouse_transfer',
+                ['target_warehouse_id' => $warehouseId, 'note' => trim($note)],
+                ['routing_revision' => $routingRevision, 'workflow_revision' => $workflowRevision, 'shipment' => $facts,
+                    'items' => $locked->items->sortBy('id')->map(fn ($item) => $item->getAttributes())->values()->all(),
+                    'segments' => $plan['segments'], 'cost_token' => $quote['confirmation_token'],
+                    'stock_warnings' => $plan['stock_exception_acknowledgement']['warnings'] ?? [],
+                    'prior_allocation' => $locked->fulfillmentAllocation?->getAttributes()],
+                $warnings, $confirmation);
+            // Retain the complete former plan in the immutable audit history before replacing it.
+            app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web), 'fulfillment.root_transfer_requested',
+                Order::class, $locked->id, ['shipment' => $shipment->getAttributes(), 'allocation' => $locked->fulfillmentAllocation?->toArray()],
+                ['target_warehouse_id' => $warehouseId, 'provider_post' => false], 'confirmed_unsubmitted_root_transfer');
+            $plan['staff_root_transfer'] = $facts;
+
+            return $this->persistAndMaterialize($locked, [
+                'decision_source' => 'manual', 'recommended_plan_key' => $locked->fulfillmentAllocation?->recommended_plan_key,
+                'selected_plan_key' => $plan['plan_key'], 'plan_snapshot' => $plan,
+                'manual_assignments' => $resolved->map(fn (array $row) => [
+                    'order_item_id' => $row['order_item_id'], 'source_code' => $row['source_code'],
+                    'replacement_product_id' => $row['replacement_product_id'], 'gift_mapping_id' => $row['gift_mapping_id'],
+                    'carrier' => $row['carrier'], 'service' => $row['service'],
+                    'carrier_selection_source' => $row['carrier_selection_source'],
+                ])->values()->all(),
+                'decision_note' => trim($note),
+            ], $actor, $quote['confirmation_token']);
+        });
+    }
+
+    private function assertUnsubmittedRootTransfer(Order $order, array $facts): void
+    {
+        $shipment = $order->shipment()->lockForUpdate()->firstOrFail();
+        $source = strtoupper((string) $shipment->warehouse?->code);
+        $target = Warehouse::query()->whereKey((int) ($facts['target_warehouse_id'] ?? 0))->where('is_active', true)->firstOrFail();
+        $codes = ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA', 'FACTORY'];
+        abort_unless($order->fulfillment_parent_id === null && ! $order->activeFulfillmentChildren()->exists()
+            && ! $order->isOperationallyArchived() && ! $order->allocation_frozen
+            && $order->order_status?->value === 'pending_shipment' && $shipment->shipment_status === 'pending'
+            && (int) $shipment->warehouse_id === (int) ($facts['source_warehouse_id'] ?? 0)
+            && (int) $shipment->warehouse_id !== (int) $target->id
+            && in_array($source, $codes, true) && in_array(strtoupper((string) $target->code), $codes, true)
+            && (blank($order->routing_warehouse_code) || strtoupper((string) $order->routing_warehouse_code) === $source)
+            && hash_equals((string) ($facts['shipment_fingerprint'] ?? ''), hash('sha256', json_encode($shipment->getAttributes(), JSON_THROW_ON_ERROR))),
+            409, '原单实际仓库、履约状态或方案已变化，请刷新。');
+        abort_if(in_array($order->workflow_status, OrderManualHoldStatus::CODES, true)
+            || $order->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists(),
+            409, '请先处理员工主动设置的冻结或异常状态。');
+        $this->paymentGate->assertAllowed($order);
+        $this->assertExternalProcurementMayReallocate($order);
+        abort_if($order->procurementOrder()->where('origin', 'external')->whereNull('released_at')->exists(), 409, '请先核实外采履约。');
+        abort_unless(UnsubmittedFulfillmentEvidence::hasNoExternalClaim($order), 409, '存在真实或待核实的原仓提交证据，请先核对仓库原单。');
+        $reservation = app(InventoryReservationRepository::class)->activeForOrder((int) $order->id);
+        abort_if($reservation && ((int) $reservation['warehouse_id'] !== (int) $shipment->warehouse_id
+            || ! in_array($source, ['US-NY', 'CA'], true)
+            || ($source === 'US-NY' && ! config('xlwms.us_ny_inventory_physical_apply_enabled'))
+            || ($source === 'CA' && ! config('wlwy.ca_inventory_apply_enabled'))), 409, '原仓库存预留需先核实。');
     }
 
     private function buildManualPlan(Order $locked, array $assignments, ?Authenticatable $actor, callable $measure, bool $strictPhysical = false): array
@@ -425,17 +531,23 @@ final class FulfillmentAllocationSubmissionService
         $configuration = app(AllocationCostReviewSettings::class)->current(true);
         abort_if($order->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING, 409, '订单已进入分仓费用审核，请勿重复提交。');
         if ($configuration['enabled']) {
-            $fx = app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->convertToCny([
+            $fx = app(FxReferenceSettingsService::class)->convertToCny([
                 ['currency' => 'USD', 'revenue' => 1],
             ]);
             $usdToCny = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
             $assessment = app(AllocationCostReviewPolicy::class)->assess(true, $configuration['threshold_usd'], $attributes['plan_snapshot']['cost_confirmation'], $usdToCny);
             if ($assessment['requires_review']) {
-                $this->assertCostReviewRoot($order);
+                $this->assertCostReviewRoot($order, $attributes['plan_snapshot']['staff_root_transfer'] ?? null);
+                if (isset($attributes['plan_snapshot']['staff_root_transfer'])) {
+                    $attributes['plan_snapshot']['staff_root_transfer']['prior_allocation'] = $order->fulfillmentAllocation?->only([
+                        'status', 'decision_source', 'selected_plan_key', 'recommended_plan_key', 'plan_snapshot',
+                        'manual_assignments', 'decision_note', 'submitted_by', 'submitted_at',
+                    ]);
+                }
                 $attributes['plan_snapshot']['cost_review'] = [...$assessment,
                     'configuration_revision' => $configuration['revision'],
                     'fx' => $fx, 'order_fingerprint' => $this->costReviewFingerprint($order),
-                    'fingerprint' => hash('sha256', (string) \Illuminate\Support\Str::uuid()),
+                    'fingerprint' => hash('sha256', (string) Str::uuid()),
                     'state' => 'pending', 'submitted_by' => $actor->getAuthIdentifier()];
                 if ($order->allocation_frozen) {
                     $order->forceFill(['allocation_frozen' => false])->save();
@@ -447,10 +559,12 @@ final class FulfillmentAllocationSubmissionService
                 app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web),
                     'order.allocation_cost_review_submitted', Order::class, $order->id, null,
                     $allocation->plan_snapshot, 'administrator_cost_review_required');
+
                 return $allocation;
             }
         }
         $allocation = $this->persist($order, $attributes, $actor);
+
         return $this->materializeSubmitted($order, $allocation, $actor);
     }
 
@@ -482,6 +596,7 @@ final class FulfillmentAllocationSubmissionService
             $allocation->decision_source === 'manual',
         );
         $plan['derived_orders'] = $resultOrders;
+        unset($plan['staff_root_transfer']['prior_allocation']);
         // Create procurement tasks against the actual outbound order, not the
         // Woo source parent. A/B/C child lines therefore remain independent.
         $activeExternalIds = [];
@@ -585,8 +700,13 @@ final class FulfillmentAllocationSubmissionService
         ])->fresh();
     }
 
-    private function assertCostReviewRoot(Order $order): void
+    private function assertCostReviewRoot(Order $order, ?array $rootTransfer = null): void
     {
+        if ($rootTransfer !== null) {
+            $this->assertUnsubmittedRootTransfer($order, $rootTransfer);
+
+            return;
+        }
         abort_if($order->fulfillment_parent_id !== null || $order->isOperationallyArchived()
             || $order->originalFulfillmentChildren()->exists()
             || $order->shipment()->where(fn ($s) => $s->whereNotNull('warehouse_id')
@@ -597,6 +717,7 @@ final class FulfillmentAllocationSubmissionService
     private function costReviewFingerprint(Order $order): string
     {
         $order->load(['address', 'items']);
+
         return hash('sha256', json_encode([
             (int) $order->workflow_revision, (int) $order->routing_revision,
             $order->address?->getAttributes(), $order->items->sortBy('id')->map(fn ($item) => $item->getAttributes())->values()->all(),
@@ -607,7 +728,7 @@ final class FulfillmentAllocationSubmissionService
     public function costReviewAlternatives(Order $order, Authenticatable $actor, string $fingerprint): array
     {
         app(AllocationCostReviewSettings::class)->assertAdministrator($actor);
-        $order = Order::query()->with(['address','items.product','fulfillmentAllocation'])->findOrFail($order->id);
+        $order = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->findOrFail($order->id);
         $allocation = $order->fulfillmentAllocation;
         abort_unless($allocation?->status === AllocationCostReviewSettings::PENDING, 409, '该审核已处理。');
         $plan = $allocation->plan_snapshot;
@@ -616,7 +737,7 @@ final class FulfillmentAllocationSubmissionService
             && ($allocation->decision_source === 'child_reallocation' || (is_string($review['order_fingerprint'] ?? null) && hash_equals($review['order_fingerprint'], $this->costReviewFingerprint($order)))),
             409, '审核订单已变化，请驳回后重新分仓。');
         if ($allocation->decision_source === 'child_reallocation') {
-            return app(PendingFulfillmentReallocationService::class)->alternativesStaged($order,$allocation,$actor);
+            return app(PendingFulfillmentReallocationService::class)->alternativesStaged($order, $allocation, $actor);
         }
         $this->assertCostReviewRoot($order);
         $this->paymentGate->assertAllowed($order);
@@ -627,7 +748,7 @@ final class FulfillmentAllocationSubmissionService
                 (int) ($item['quantity'] ?? 0), (string) ($item['resolved_fulfillment_sku'] ?? ''),
             ]))->sortBy(fn (array $item) => $item[0])->values()->all();
         $selectedCost = $this->costConfirmation->quote($order, $plan, $actor);
-        $fx = app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->convertToCny([['currency'=>'USD','revenue'=>1]]);
+        $fx = app(FxReferenceSettingsService::class)->convertToCny([['currency' => 'USD', 'revenue' => 1]]);
         $rate = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
         $policy = app(AllocationCostReviewPolicy::class);
         $baseline = $policy->assess(true, (float) $review['threshold_usd'], $selectedCost, $rate)['estimated_total_usd'];
@@ -640,32 +761,36 @@ final class FulfillmentAllocationSubmissionService
                 $resolved = $this->resolveRecommendedPlan($order, $candidate);
                 if ($identity($resolved) !== $identity($plan)) {
                     $unverified++;
+
                     continue;
                 }
                 $assignments = collect($resolved['segments'] ?? [])->flatMap(fn ($segment) => collect($segment['items'] ?? [])->map(fn ($item) => [
                     'order_item_id' => $item['order_item_id'], 'source_code' => $segment['source_code'],
                 ]))->values()->all();
-                if (! $assignments || collect($assignments)->contains(fn ($a) => in_array($a['source_code'], ['US-AMZ','OUTSOURCE','TINGON'], true))
+                if (! $assignments || collect($assignments)->contains(fn ($a) => in_array($a['source_code'], ['US-AMZ', 'OUTSOURCE', 'TINGON'], true))
                     || $this->stockGate->warnings($order, $assignments) !== []) {
                     $unverified++;
+
                     continue;
                 }
                 $cost = $this->costConfirmation->quote($order, $resolved, $actor);
                 $amount = $policy->assess(true, (float) $review['threshold_usd'], $cost, $rate)['estimated_total_usd'];
                 if ($amount === null) {
                     $unverified++;
+
                     continue;
                 }
-                $rows[] = ['plan_key'=>$resolved['plan_key'], 'label'=>$resolved['label'],
-                    'warehouses'=>collect($resolved['segments'])->pluck('warehouse_name')->values()->all(),
-                    'estimated_usd'=>$amount, 'estimated_savings_usd'=>$baseline === null ? null : round($baseline-$amount,2)];
-            } catch (\Symfony\Component\HttpKernel\Exception\HttpException | \Illuminate\Validation\ValidationException $exception) {
+                $rows[] = ['plan_key' => $resolved['plan_key'], 'label' => $resolved['label'],
+                    'warehouses' => collect($resolved['segments'])->pluck('warehouse_name')->values()->all(),
+                    'estimated_usd' => $amount, 'estimated_savings_usd' => $baseline === null ? null : round($baseline - $amount, 2)];
+            } catch (HttpException|ValidationException $exception) {
                 $unverified++;
             }
         }
-        return ['selected_estimated_usd'=>$baseline, 'alternatives'=>collect($rows)->sortBy('estimated_usd')->values()->all(),
-            'unverified_count'=>$unverified, 'unexamined_count'=>max(0,count($candidates)-12),
-            'estimate_only'=>true, 'message'=>'仅展示同 SKU 数量、已核实库存与完整费率的候选方案；不代表实际账单。'];
+
+        return ['selected_estimated_usd' => $baseline, 'alternatives' => collect($rows)->sortBy('estimated_usd')->values()->all(),
+            'unverified_count' => $unverified, 'unexamined_count' => max(0, count($candidates) - 12),
+            'estimate_only' => true, 'message' => '仅展示同 SKU 数量、已核实库存与完整费率的候选方案；不代表实际账单。'];
     }
 
     public function decideCostReview(Order $order, Authenticatable $actor, string $decision, string $note, string $expectedFingerprint, ?float $actualUsd): FulfillmentAllocation
@@ -674,8 +799,9 @@ final class FulfillmentAllocationSubmissionService
         $settings->assertAdministrator($actor);
         abort_unless(in_array($decision, ['approve', 'reject'], true) && trim($note) !== '', 422, '请填写审核原因。');
         abort_if($actualUsd !== null && (! is_finite($actualUsd) || $actualUsd < 0 || $actualUsd > 999999), 422, '实际费用无效。');
+
         return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings): FulfillmentAllocation {
-            $locked = Order::query()->with(['address','items.product','fulfillmentAllocation'])->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $locked = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $configuration = $settings->current(true);
             $allocation = $locked->fulfillmentAllocation()->lockForUpdate()->first();
             abort_unless($allocation?->status === AllocationCostReviewSettings::PENDING, 409, '该审核已处理，请刷新。');
@@ -683,18 +809,18 @@ final class FulfillmentAllocationSubmissionService
             $review = $plan['cost_review'] ?? [];
             abort_unless(is_string($review['fingerprint'] ?? null) && hash_equals($review['fingerprint'], $expectedFingerprint), 409, '审核方案已变化，请刷新。');
             if ($allocation->decision_source === 'child_reallocation') {
-                return app(PendingFulfillmentReallocationService::class)->decideStaged($locked,$allocation,$actor,$decision,$note,$actualUsd);
+                return app(PendingFulfillmentReallocationService::class)->decideStaged($locked, $allocation, $actor, $decision, $note, $actualUsd);
             }
             $before = $review;
             if ($decision === 'approve') {
                 abort_unless($configuration['enabled'], 409, '费用审核未开启。');
-                $this->assertCostReviewRoot($locked);
+                $this->assertCostReviewRoot($locked, $plan['staff_root_transfer'] ?? null);
                 $this->paymentGate->assertAllowed($locked);
                 $this->entryPolicy->assertAllowed($locked);
                 abort_unless($locked->order_status?->value === 'pending_shipment'
                     && is_string($review['order_fingerprint'] ?? null) && hash_equals($review['order_fingerprint'], $this->costReviewFingerprint($locked)), 409, '订单已变化，请驳回并重新分仓。');
                 $this->assertExternalProcurementMayReallocate($locked);
-                if (in_array($allocation->decision_source, ['manual','automatic'], true)) {
+                if (in_array($allocation->decision_source, ['manual', 'automatic'], true)) {
                     [$freshPlan] = $this->buildManualPlan($locked, $allocation->manual_assignments ?? [], $actor, static fn (string $stage) => null, strictPhysical: $allocation->decision_source === 'automatic');
                 } else {
                     $presented = $this->decisionFor($locked);
@@ -704,7 +830,7 @@ final class FulfillmentAllocationSubmissionService
                 abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
                 $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
                 $oldCost = $plan['cost_confirmation'] ?? [];
-                foreach (['groups','total_cny','unknown_group_count','partial_group_count','factory_default_reference'] as $field) {
+                foreach (['groups', 'total_cny', 'unknown_group_count', 'partial_group_count', 'factory_default_reference'] as $field) {
                     abort_unless(($freshCost[$field] ?? null) == ($oldCost[$field] ?? null), 409, '运费或报价依据已变化，请驳回并重新分仓。');
                 }
                 foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
@@ -720,8 +846,16 @@ final class FulfillmentAllocationSubmissionService
             app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web),
                 'order.allocation_cost_review_'.$review['state'], Order::class, $locked->id, $before, $review, 'administrator_cost_review_decision');
             if ($decision === 'reject') {
+                $prior = $plan['staff_root_transfer']['prior_allocation'] ?? null;
+                if (is_array($prior) && ($prior['status'] ?? null) === 'submitted') {
+                    // Rejection applies to the requested new warehouse, not the
+                    // previous valid allocation. Keep its actual plan authoritative.
+                    $allocation->forceFill($prior)->save();
+                }
+
                 return $allocation->fresh();
             }
+
             return $this->materializeSubmitted($locked, $allocation, $actor);
         });
     }

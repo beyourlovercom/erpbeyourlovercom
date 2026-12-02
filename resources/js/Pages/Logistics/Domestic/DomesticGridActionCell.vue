@@ -24,6 +24,11 @@ type Params = {
   confirmTakeoverShip?:(id:number)=>void
   canManualTakeover?:(id:number)=>boolean
   manualTakeover?:(id:number)=>void
+  canRiskTracking?:(id:number)=>boolean
+  canTransferUnsubmitted?:(id:number)=>boolean
+  transferUnsubmitted?:(id:number)=>void
+  canTransferCancelledMorePlus?:(id:number)=>boolean
+  transferCancelledMorePlus?:(id:number)=>void
   canPrepareCancelledRetry?:(id:number)=>boolean
   prepareCancelledRetry?:(id:number)=>void
   cancelledRetryBusy?:(id:number)=>boolean
@@ -115,15 +120,19 @@ onBeforeUnmount(removeListeners)
       <template v-if="params.view==='exceptions' && params.canResolveException && params.canConfirmTakeoverShip?.(row.id)">
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">点击发货</button>
         <button v-if="params.canRetryShipOut?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.retryShipOut?.(row.id)">API 重推</button>
+        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
         <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">人工接管</button>
+        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
+        <button v-if="params.canTransferUnsubmitted?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferUnsubmitted?.(row.id)">原单改仓</button>
         <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.resolveException(row)">解除异常</button>
         <button v-if="params.canManualTakeover?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.manualTakeover?.(row.id)">人工接管</button>
+        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
         <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
       </template>
       <template v-else-if="params.view==='frozen'">
@@ -140,7 +149,9 @@ onBeforeUnmount(removeListeners)
       <template v-else-if="stockout">
         <button type="button" class="approve" :disabled="params.busy" @click.stop="params.restock(row)">已到货-可发货</button>
         <button type="button" :disabled="params.busy" @click.stop="params.returnAllocation(row)">进待分仓</button>
+        <button v-if="params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
       </template>
+      <button v-else-if="params.view==='stockout' && params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
       <button v-else-if="reopened" type="button" :disabled="params.busy" @click.stop="params.reopen(row)">重新审核</button>
       <template v-else-if="dailyProvider">
         <button v-if="todayReopen" type="button" :disabled="params.busy"
