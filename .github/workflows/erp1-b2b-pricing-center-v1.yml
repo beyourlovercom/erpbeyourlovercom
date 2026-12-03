@@ -38,10 +38,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
-      - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck && npm run build
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
+      - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
       - name: Pinned isolated Chromium
         run: |
           browser_path="$RUNNER_TEMP/byl-playwright/1.62.1"
