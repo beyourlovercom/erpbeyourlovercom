@@ -1,7 +1,7 @@
 export type Channel = '海运' | '空运' | '快递' | '铁路'
 export type Node = { id: string; label: string; protected?: boolean }
 export type Workflow = { version: number; channel: Channel; nodes: Node[] }
-export type Milestone = { date: string; actor: string; note: string; source: string }
+export type Milestone = { date: string; actor: string; note: string; source: string; recordedAt?: string }
 export type Events = Record<string, Milestone>
 const node = (id: string, label: string, locked = false): Node => ({ id, label, protected: locked })
 const start = [node('demand','缺货预警'),node('purchase','采购确认'),node('label','蓝标箱唛'),node('pack','工厂装箱'),node('pickup','物流提货')]
@@ -16,9 +16,9 @@ export const channels: Channel[] = ['海运','空运','快递','铁路']
 export function defaultWorkflow(channel: Channel): Workflow {
   return {version:1,channel,nodes:[...start,...middle[channel],...end].map(n=>({...n}))}
 }
-export function nodeStates(workflow: Workflow, events: Events) {
+export function nodeStates(workflow: Workflow, events: Events, historicallyCompleted = false) {
   const frontier = workflow.nodes.reduce((last,n,i)=>events[n.id] ? i : last,-1)
-  return workflow.nodes.map((n,i)=>({...n,state: events[n.id] ? 'verified' : i<frontier ? 'inferred' : i===frontier+1 ? 'current' : 'pending',event:events[n.id]}))
+  return workflow.nodes.map((n,i)=>({...n,state: events[n.id] ? 'verified' : (historicallyCompleted || i<frontier) ? 'inferred' : i===frontier+1 ? 'current' : 'pending',event:events[n.id]}))
 }
 export function workflowError(w: Workflow): string {
   if(w.nodes.some(n=>!n.id || !n.label.trim()) || new Set(w.nodes.map(n=>n.id)).size!==w.nodes.length) return '节点 ID 必须唯一，名称不能为空'

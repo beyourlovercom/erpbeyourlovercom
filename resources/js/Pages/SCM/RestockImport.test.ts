@@ -42,4 +42,25 @@ describe('SCM P2 import UI',()=>{
   expect(button(w,'确认导入并保存').attributes('disabled')).toBeDefined()
   w.unmount()
  })
+
+ it('historical records leave overdue queue and each missing milestone can be confirmed',async()=>{
+  const old={...record,ship:'2026-03-01',arrived:'2026-04-08',historicallyCompleted:true,lastActivityOn:'2026-04-08'}
+  const w=mount(Restock,{props:{importedBatches:[old],canImport:true}})
+  expect(w.text()).toContain('历史推定完成')
+  expect(w.text()).toContain('100%')
+  await button(w,'待催办').trigger('click')
+  expect(w.text()).toContain('暂无匹配记录')
+  await button(w,'已完成').trigger('click')
+  await button(w,'SCM-12345678').trigger('click')
+  expect(w.text()).toContain('无需催办')
+  const row=w.findAll('.timeline').find(x=>x.text().includes('清关完成'))!
+  await row.get('button').trigger('click')
+  expect(w.get('.dialog').text()).toContain('清关完成')
+  await w.get('.dialog input[type=checkbox]').setValue(true)
+  vi.mocked(axios.post).mockResolvedValueOnce({data:{records:[{...old,historicallyCompleted:false,manualEvents:{customs:{date:'',actor:'UAT',source:'人工确认',note:'',recordedAt:'2026-12-03 12:00:00'}}}]}})
+  await w.get('.dialog button.primary').trigger('click');await flushPromises()
+  expect(w.findAll('.timeline').find(x=>x.text().includes('清关完成'))!.text()).toContain('已确认')
+  expect(w.text()).toContain('确认时间：2026-12-03 12:00:00')
+  w.unmount()
+ })
 })

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {nodeStates,type Workflow,type Events} from './restockWorkflow'
-const props=defineProps<{workflow:Workflow; events:Events; compact?:boolean; selected?:string}>()
+const props=defineProps<{workflow:Workflow; events:Events; compact?:boolean; selected?:string; historicallyCompleted?:boolean}>()
 const emit=defineEmits<{select:[id:string]}>()
-const states=computed(()=>nodeStates(props.workflow,props.events))
+const states=computed(()=>nodeStates(props.workflow,props.events,props.historicallyCompleted))
 const done=computed(()=>states.value.filter(n=>n.state==='verified'||n.state==='inferred').length)
 const names:Record<string,string>={verified:'凭证完成',inferred:'推定完成',current:'待处理',pending:'待完成'}
 </script>

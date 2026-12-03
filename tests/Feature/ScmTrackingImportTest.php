@@ -74,4 +74,31 @@ class ScmTrackingImportTest extends TestCase
         $this->postJson('/logistics/restock/import/apply',['token'=>'11111111-1111-4111-8111-111111111111'])->assertUnprocessable();
         $this->assertDatabaseCount('scm_tracking_batches',0);
     }
+
+    public function test_historical_completion_and_manual_milestone_are_independent_of_stock(): void
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-03 12:00:00'));
+        $u=$this->operator();$this->actingAs($u);
+        $p=$this->preview($this->workbook('2026-11-25'));
+        $r=$this->postJson('/logistics/restock/import/apply',['token'=>$p['token']])->assertOk()->json('records.0');
+        $id=$r['id'];$this->assertFalse($r['historicallyCompleted']);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2027-02-25 12:00:00'));
+        $svc=app(\App\Modules\Logistics\Application\Restock\TrackingImport::class);
+        $this->assertFalse($svc->records()[0]['historicallyCompleted']);
+        $this->travel(1)->days();
+        $this->assertTrue($svc->records()[0]['historicallyCompleted']);
+        $p=$this->preview($this->workbook('2026-11-25'));
+        if(!$p['duplicate'])$this->postJson('/logistics/restock/import/apply',['token'=>$p['token']])->assertOk();
+        $this->assertTrue($svc->records()[0]['historicallyCompleted']);
+        $url='/logistics/restock/'.$id.'/milestone';
+        $this->postJson($url,['node'=>'putaway','acknowledged'=>true])->assertUnprocessable();
+        $stock=DB::table('warehouse_inventory')->get()->toJson();
+        $this->postJson($url,['node'=>'customs','acknowledged'=>true])->assertOk()->assertJsonPath('records.0.manualEvents.customs.date','')->assertJsonPath('records.0.manualEvents.customs.source','人工确认');
+        $this->postJson($url,['node'=>'customs','acknowledged'=>true])->assertOk();
+        $this->assertDatabaseCount('scm_tracking_milestones',1);
+        $this->postJson($url,['node'=>'closed','note'=>'仓库书面确认','acknowledged'=>true])->assertOk()->assertJsonPath('records.0.manualEvents.closed.note','仓库书面确认');
+        $this->assertSame($stock,DB::table('warehouse_inventory')->get()->toJson());
+        $this->actingAs($this->operator(false))->postJson($url,['node'=>'pack','acknowledged'=>true])->assertForbidden();
+        $this->travelBack();
+    }
 }

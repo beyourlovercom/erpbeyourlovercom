@@ -30,4 +30,22 @@ final class TrackingController
         $r->session()->forget('scm_tracking_preview');
         return response()->json(['result'=>$result,'records'=>$imports->records()]);
     }
+
+    public function confirmMilestone(Request $r,string $batch,TrackingImport $imports) {
+        $v=$r->validate(['node'=>'required|string|in:demand,purchase,label,pack,pickup,depart,port,customs,delivered,received,putaway,closed','date'=>'nullable|date_format:Y-m-d|before_or_equal:today','note'=>'nullable|string|max:2000','acknowledged'=>'accepted']);
+        $node=$v['node'];$note=trim($v['note']??'');$date=$v['date']??null;
+        if(in_array($node,['delivered','received','putaway','closed'],true)&&$note==='')throw ValidationException::withMessages(['note'=>'请填写签收、仓库或人工确认依据']);
+        if($node==='delivered'&&!$date)throw ValidationException::withMessages(['date'=>'请填写实际到仓日期']);
+        \Illuminate\Support\Facades\DB::transaction(function()use($r,$batch,$node,$note,$date){
+            $row=\Illuminate\Support\Facades\DB::table('scm_tracking_batches')->where('id',$batch)->lockForUpdate()->first();
+            abort_unless($row,404);
+            $raw=json_decode($row->evidence,true,512,JSON_THROW_ON_ERROR);
+            if($node==='port'&&!preg_match('/海|空|铁/u',$raw['channelRaw']))throw ValidationException::withMessages(['node'=>'该运输模板没有此节点']);
+            if($date&&in_array($node,['depart','port','customs','delivered','received','putaway','closed'],true)&&$date<$raw['ship'])throw ValidationException::withMessages(['date'=>'实际日期不得早于提货日期']);
+            if($node==='delivered'&&$raw['arrived']&&$date!==$raw['arrived'])throw ValidationException::withMessages(['date'=>'原表已有不同到仓日期，请通过原表复核']);
+            $now=now();
+            \Illuminate\Support\Facades\DB::table('scm_tracking_milestones')->insertOrIgnore(['batch_id'=>$batch,'node'=>$node,'actual_on'=>$date,'confirmed_by'=>$r->user()->id,'actor'=>$r->user()->name,'note'=>$note,'created_at'=>$now,'updated_at'=>$now]);
+        });
+        return response()->json(['records'=>$imports->records()]);
+    }
 }

@@ -10,7 +10,19 @@ final class TrackingImport
 {
     public function records(): array
     {
-        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(fn($r)=>['id'=>$r->id,...json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR),'filename'=>$r->filename,'versionId'=>$r->version_id])->all();
+        $manual=DB::table('scm_tracking_milestones')->orderBy('id')->get()->groupBy('batch_id');
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual){
+            $evidence=json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR);
+            $activity=$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??'');
+            $events=[];
+            foreach($manual->get($r->id,collect()) as $event){
+                $events[$event->node]=['date'=>$event->actual_on??'','actor'=>$event->actor,'note'=>$event->note,'source'=>'人工确认','recordedAt'=>(string)$event->created_at];
+            }
+            $lastManual=$manual->get($r->id,collect())->max('created_at');
+            $activity=max($activity,$lastManual?substr((string)$lastManual,0,10):'');
+            return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,
+                'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$activity < now()->subMonthsNoOverflow(3)->toDateString()];
+        })->all();
     }
     private function tokens(string $s): array {
         return array_values(array_unique(array_filter(preg_split('/\s+/u',strtoupper(trim($s))),fn($x)=>strlen($x)>=6)));
@@ -37,6 +49,13 @@ final class TrackingImport
                     if($b['arrived']==='')$b['arrived']=$old['arrived'];
                     if($b['remark']==='')$b['remark']=$old['remark'];
                     $b['tracking']=implode("\n",array_values(array_unique(array_merge(preg_split('/\R/u',$old['tracking']),preg_split('/\R/u',$b['tracking'])))));
+                    // A full workbook re-upload is not a new business event. Only changed evidence resets the inactivity clock.
+                    $changed=false;
+                    foreach(['arrived','remark','tracking','channelRaw','country','site','department'] as $field){
+                        if(($b[$field]??'')!==($old[$field]??''))$changed=true;
+                    }
+                    $b['lastActivityOn']=$changed?now()->toDateString():($old['sourceActivityOn']??max($old['ship'],$old['arrived']??''));
+
                     $action='update';$matched[$id]=true;
                 }
             }elseif($near){$action='conflict';$reason='同日同仓存在其他批次但追踪号不同，须人工复核';}
