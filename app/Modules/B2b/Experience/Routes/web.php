@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\B2b\Experience\Controllers\PricingController as C;
+use App\Modules\B2b\Experience\Controllers\SourceWorkbookController as W;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->group(function () {
@@ -9,6 +10,15 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/b2b/quotes', [C::class, 'page'])->name('b2b.quotes')->defaults('mode', 'quotes')->middleware('can:b2b.view');
     Route::get('/b2b/approvals', [C::class, 'page'])->name('b2b.approvals')->defaults('mode', 'approvals')->middleware(['can:b2b.view', 'can:b2b.approve']);
     Route::get('/orders/collaboration/pricing', [C::class, 'page'])->name('b2b.partner')->defaults('mode', 'partner')->middleware('any.permission:b2b.partner.view,b2b.approve');
+    Route::get('/b2b/data/source-workbooks', [W::class, 'index'])->name('b2b.sources.index');
+    Route::post('/b2b/data/source-workbooks', [W::class, 'store'])->middleware('throttle:8,1,b2b-source-upload')->name('b2b.sources.store');
+    Route::get('/b2b/data/source-workbooks/{version}', [W::class, 'show'])->whereNumber('version')->name('b2b.sources.show');
+    Route::get('/b2b/data/source-workbooks/{version}/image/{image}', [W::class, 'image'])->whereNumber(['version', 'image'])->name('b2b.sources.image');
+    Route::get('/b2b/data/source-workbooks/{version}/download', [W::class, 'download'])->whereNumber('version')->name('b2b.sources.download');
+    Route::get('/b2b/data/source-workbooks/{version}/updated-download', [W::class, 'downloadUpdated'])->whereNumber('version')->name('b2b.sources.updated-download');
+    Route::post('/b2b/data/source-workbooks/{version}/mapping', [W::class, 'map'])->whereNumber('version')->middleware('throttle:30,1,b2b-map')->name('b2b.sources.mapping');
+    Route::post('/b2b/data/source-workbooks/{version}/mapping-review', [W::class, 'reviewMapping'])->whereNumber('version')->middleware('throttle:30,1,b2b-map-review')->name('b2b.sources.mapping-review');
+    Route::post('/b2b/data/source-workbooks/{version}/submit', [W::class, 'submit'])->whereNumber('version')->middleware('throttle:10,1,b2b-source-submit')->name('b2b.sources.submit');
     Route::get('/b2b/data/books', [C::class, 'books'])->name('b2b.books');
     Route::get('/b2b/data/entities', [C::class, 'entities'])->name('b2b.entities');
     Route::get('/b2b/data/products', [C::class, 'products'])->name('b2b.products');
@@ -20,6 +30,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::post('/b2b/data/books/{book}/share-expiry', [C::class, 'updateShareExpiry'])->whereNumber('book')->middleware('throttle:30,1,b2b-link-expiry')->name('b2b.book.share.expiry');
     Route::post('/b2b/data/books/{book}/existing-share', [C::class, 'existingShare'])->whereNumber('book')->middleware('throttle:60,1,b2b-link-read')->name('b2b.book.share.existing');
     Route::post('/b2b/data/books/{book}/share', [C::class, 'share'])->whereNumber('book')->middleware('throttle:10,1,b2b-link')->name('b2b.book.share');
+    Route::post('/b2b/data/product/{product}/submit', [C::class, 'submitProduct'])->whereNumber('product')->middleware(['can:products.operate', 'throttle:20,1,b2b-product-price'])->name('b2b.product.submit');
     Route::post('/b2b/data/import-preview', [C::class, 'importPreview'])->middleware('throttle:5,1,b2b-import')->name('b2b.import.preview');
 });
 Route::middleware(['web', 'throttle:30,1,b2b-shared-data'])->group(function () {

@@ -150,6 +150,10 @@ final class PriceBookService
         foreach ($book->kind === 'standard' ? ['msrp', 'wholesale_price', 'distributor_price'] : ['unit_price'] as $field) {
             $rules['rows.*.'.$field] = $money;
         }
+        if ($book->kind === 'standard') {
+            $rules['rows.*.msrp_source'] = ['sometimes', 'in:manual,www'];
+            $rules['rows.*.refresh_www'] = ['sometimes', 'boolean'];
+        }
         if ($book->kind === 'partner') {
             $rules['fees'] = ['required', 'array'];
             foreach (['operation_cost', 'estimated_shipping', 'tier_1', 'tier_2', 'tier_3', 'tier_4', 'promotion_price'] as $field) {
@@ -180,6 +184,12 @@ final class PriceBookService
         $standardRevision = $standardBook ? $this->revision($standardBook) : null;
         $standardRows = collect($standardRevision?->payload['rows'] ?? [])->keyBy('product_id');
 
+        if ($book->kind === 'standard') {
+            $refreshCount = collect($data['rows'])->filter(fn ($r) => ($r['msrp_source'] ?? $previous->get((int) $r['product_id'])['msrp_source'] ?? 'manual') === 'www' && (! empty($r['refresh_www']) || ($previous->get((int) $r['product_id'])['msrp_source'] ?? 'manual') !== 'www'))->count();
+            if ($refreshCount > 1) {
+                throw ValidationException::withMessages(['rows' => '每次提交最多核验一个官网商品，其他商品保留已审核快照。']);
+            }
+        }
         $rows = [];
         foreach ($data['rows'] as $index => $r) {
             $p = $products->get((int) $r['product_id']);
@@ -190,6 +200,23 @@ final class PriceBookService
                 'specifications' => $r['specifications'] ?? '', 'features' => $r['features'] ?? ''];
             foreach ($book->kind === 'standard' ? ['msrp', 'wholesale_price', 'distributor_price'] : ['unit_price'] as $field) {
                 $row[$field] = number_format((float) $r[$field], 2, '.', '');
+            }
+            if ($book->kind === 'standard') {
+                $old = $previous->get((int) $p->id);
+                $mode = $r['msrp_source'] ?? $old['msrp_source'] ?? 'manual';
+                $row['msrp_source'] = $mode;
+                if ($mode === 'www') {
+                    if (! empty($r['refresh_www']) || ($old['msrp_source'] ?? 'manual') !== 'www') {
+                        $evidence = app(WwwMsrpReader::class)->read($p);
+                        $row['msrp'] = $evidence['msrp'];
+                        $row['www_msrp_evidence'] = $evidence;
+                    } else {
+                        if ($row['msrp'] !== $old['msrp']) {
+                            throw ValidationException::withMessages(['rows' => "SKU {$p->sku} 的 MSRP 跟随 WWW；请先同步官网原价，或改为独立维护。"]);
+                        }
+                        $row['www_msrp_evidence'] = $old['www_msrp_evidence'];
+                    }
+                }
             }
             if ($book->kind !== 'standard' && isset($r['reference_revision_id'])) {
                 $ref = $refs[(string) $p->id] ?? null;

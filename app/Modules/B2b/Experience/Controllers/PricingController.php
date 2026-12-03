@@ -4,6 +4,7 @@ namespace App\Modules\B2b\Experience\Controllers;
 
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\PriceListReader;
+use App\Modules\B2b\Application\ProductStandardPrice;
 use App\Modules\Customers\Application\CompanyService;
 use App\Modules\Customers\Domain\Exceptions\InvalidCompanyAttributeException;
 use App\Modules\Customers\Infrastructure\Models\Company;
@@ -31,7 +32,7 @@ final class PricingController
 
         return Inertia::render('B2b/Index', ['mode' => $mode, 'partnerId' => $partner ? (int) $r->query('partner_id') : null,
             'canB2bOperate' => $user->can('b2b.operate'), 'canPartnerOperate' => $user->can('b2b.partner.operate'),
-            'canApprove' => $user->can('b2b.approve')]);
+            'canApprove' => $user->can('b2b.approve'), 'canProductOperate' => $user->can('products.operate')]);
     }
 
     public function books(Request $r)
@@ -122,6 +123,13 @@ final class PricingController
         $refs = $this->service->references($products->pluck('id')->all());
 
         return response()->json(['products' => $products->map(fn ($p) => [...$p->only(['id', 'sku', 'name', 'brand']), 'reference' => $refs[(string) $p->id] ?? null])]);
+    }
+
+    public function submitProduct(Request $r, int $product)
+    {
+        $p = Product::query()->businessCatalog()->where('is_active', true)->findOrFail($product);
+
+        return response()->json(['revision_id' => app(ProductStandardPrice::class)->submit($r->user(), $p, $r->all())], 201);
     }
 
     public function importPreview(Request $r, PriceListReader $reader)
