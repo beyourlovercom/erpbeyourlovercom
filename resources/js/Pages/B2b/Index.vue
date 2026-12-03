@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Head, Link, usePage } from '@inertiajs/vue3'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
@@ -10,7 +10,7 @@ const PageLayout = pilotPageLayout(AuthenticatedLayout)
 type Book={id:number;entity_id:number|null;kind:string;title:string;published_revision_id:number|null;pending_revision_id:number|null;share_active:boolean;share_expires_at:string|null}
 type Row={moq?:number|null;public_tiers?:{msrp?:string;wholesale_price?:string;distributor_price?:string};product_id:number;sku:string;name:string;brand?:string|null;msrp?:string;wholesale_price?:string;distributor_price?:string;unit_price?:string;reference_revision_id?:number;reference_price?:string;specifications?:string;features?:string}
 type Fees={operation_cost:string;estimated_shipping:string;tier_1:string;tier_2:string;tier_3:string;tier_4:string;promotion_price:string;promotion_enabled:boolean;effective_month:string}
-type Terms={show_standard_prices:boolean;sample_moq:number|null;wholesale_moq:number|null;distributor_moq:number|null;lead_time:string;payment:string;shipping:string;notes:string}
+type Terms={msrp_description?:string;wholesale_description?:string;distributor_description?:string;your_price_description?:string;show_standard_prices:boolean;sample_moq:number|null;wholesale_moq:number|null;distributor_moq:number|null;lead_time:string;payment:string;shipping:string;notes:string}
 type Payload={terms?:Terms;currency:string;rows:Row[];warehouse_ids:number[];fees?:Fees}
 type Revision={id:number;payload:Payload;submitted_by:number;reviewed_at:string|null}
 type Detail={book:Book;published:Revision|null;pending:Revision|null;can_edit:boolean;warehouses:{id:number;name:string}[]}
@@ -23,11 +23,12 @@ const kind=computed(()=>props.mode==='quotes'||props.mode==='dealer'?'dealer':pr
 const mayCreate=computed(()=>kind.value==='partner'?props.canPartnerOperate:props.canB2bOperate)
 const books=ref<Book[]>([]), entities=ref<Entity[]>([]), selected=ref<number|null>(null), detail=ref<Detail|null>(null)
 const editing=ref(false), busy=ref(false), error=ref(''), notice=ref(''), reviewNote=ref(''), shareLink=ref('')
+const bookSearch=ref(''), rowSearch=ref('')
 const query=ref(''), products=ref<Product[]>([]), entityQuery=ref(''), entityId=ref<number|null>(null), companyName=ref(''), country=ref('')
 const rows=ref<Row[]>([]), warehouses=ref<number[]>([])
 const defaultFees=():Fees=>({operation_cost:'1.00',estimated_shipping:'12.00',tier_1:'8.00',tier_2:'7.00',tier_3:'6.00',tier_4:'5.00',promotion_price:'1.00',promotion_enabled:true,effective_month:new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Asia/Shanghai'}).format(new Date())})
 const fees=ref<Fees>(defaultFees())
-const defaultTerms=():Terms=>({show_standard_prices:true,sample_moq:null,wholesale_moq:null,distributor_moq:null,lead_time:'',payment:'',shipping:'',notes:''})
+const defaultTerms=():Terms=>({show_standard_prices:true,msrp_description:'',wholesale_description:'',distributor_description:'',your_price_description:'',sample_moq:null,wholesale_moq:null,distributor_moq:null,lead_time:'',payment:'',shipping:'',notes:''})
 const terms=ref<Terms>(defaultTerms())
 const file=ref<File|null>(null), importRows=ref<ImportRow[]>([]), importIssues=ref<{sheet:string;row:number;sku:string;reason:string}[]>([])
 const importSelected=ref<number[]>([]), importOpen=ref(false)
@@ -37,17 +38,27 @@ const visibleRevision=computed(()=>props.mode==='approvals'?detail.value?.pendin
 const publishedRows=computed(()=>visibleRevision.value?.payload.rows??[])
 const pending=computed(()=>detail.value?.pending)
 const hasChanges=computed(()=>editing.value)
+const isDealerPage=computed(()=>kind.value==='dealer')
+const filteredBooks=computed(()=>books.value.filter(b=>b.title.toLowerCase().includes(bookSearch.value.trim().toLowerCase())))
+const filteredRows=computed(()=>rows.value.filter(r=>[r.sku,r.name,r.brand].join(' ').toLowerCase().includes(rowSearch.value.trim().toLowerCase())))
+const publishedTerms=computed(()=>detail.value?.published?.payload.terms)
+const ruleLabels={msrp_description:'MSRP 说明',wholesale_description:'Wholesale Price 说明',distributor_description:'Distributor Price 说明',your_price_description:'Your Price 说明'} as const
+function mayLeave(){return !hasChanges.value||window.confirm('放弃尚未提交的修改？')}
+function backToBooks(){if(busy.value||!mayLeave())return;selected.value=null;detail.value=null;resetEditing()}
+async function focusEditor(section:'sku'|'rules'){if(busy.value)return;if(!editing.value)edit();await nextTick();document.getElementById(section==='sku'?'dealer-sku-editor':'dealer-rule-editor')?.scrollIntoView({block:'start',behavior:'smooth'})}
+function selectExisting(event:Event){const control=event.target as HTMLSelectElement;const id=Number(control.value);control.value=String(selected.value??'');void openBook(id)}
+
 function showError(e:unknown){const data=axios.isAxiosError(e)?e.response?.data:null;error.value=String(data?.errors?Object.values(data.errors).flat()[0]:data?.message??'操作失败，请核对网络、权限或重新加载。')}
 async function act(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';notice.value='';try{await fn()}catch(e){showError(e)}finally{busy.value=false}}
-function resetEditing(){editing.value=false;shareLink.value='';importOpen.value=false;importRows.value=[];importIssues.value=[];importSelected.value=[];query.value='';products.value=[]}
+function resetEditing(){editing.value=false;rowSearch.value='';shareLink.value='';importOpen.value=false;importRows.value=[];importIssues.value=[];importSelected.value=[];query.value='';products.value=[]}
 async function loadBooks(){const {data}=await axios.get('/b2b/data/books',{params:{kind:kind.value}});books.value=data.books}
 async function fetchEntities(){const {data}=await axios.get('/b2b/data/entities',{params:{kind:kind.value,search:entityQuery.value}});entities.value=data.entities}
-async function openBook(id:number){if(hasChanges.value&&!window.confirm('放弃尚未提交的修改？'))return;await act(async()=>{selected.value=id;await readBook()})}
+async function openBook(id:number){if(busy.value||!mayLeave())return;await act(async()=>{const {data}=await axios.get('/b2b/data/books/'+id);selected.value=id;detail.value=data;resetEditing()})}
 async function readBook(){if(!selected.value){detail.value=null;return}const {data}=await axios.get('/b2b/data/books/'+selected.value);detail.value=data;resetEditing()}
 async function load(){await act(async()=>{await loadBooks();if(kind.value==='standard'){selected.value=books.value[0]?.id??null;await readBook()}else if(kind.value==='dealer'||kind.value==='partner'){await fetchEntities();if(kind.value==='partner'&&props.partnerId){entityId.value=props.partnerId;const existing=books.value.find(b=>b.entity_id===props.partnerId);if(existing){selected.value=existing.id;await readBook()}}}})}
-async function createCompany(){if(!companyName.value.trim())return;await act(async()=>{const {data}=await axios.post('/b2b/data/companies',{name:companyName.value,country_code:country.value||null});companyName.value='';country.value='';await fetchEntities();entityId.value=data.entity.id;notice.value='公司档案已创建。'})}
-async function ensureBook(){if(!entityId.value)return;await act(async()=>{const {data}=await axios.post('/b2b/data/books',{kind:kind.value,entity_id:entityId.value});await loadBooks();selected.value=data.book.id;await readBook();notice.value='已打开专属价表。'})}
-function edit(){if(!detail.value?.can_edit||pending.value)return;rows.value=(detail.value.published?.payload.rows??[]).map(r=>({...r}));warehouses.value=[...(detail.value.published?.payload.warehouse_ids??[])];fees.value=detail.value.published?.payload.fees?{...detail.value.published.payload.fees}:defaultFees();terms.value=detail.value.published?.payload.terms?{...defaultTerms(),...detail.value.published.payload.terms}:defaultTerms();editing.value=true;notice.value='';error.value=''}
+async function createCompany(){if(!companyName.value.trim()||busy.value||!mayLeave())return;await act(async()=>{const {data}=await axios.post('/b2b/data/companies',{name:companyName.value,country_code:country.value||null});companyName.value='';country.value='';await fetchEntities();entityId.value=data.entity.id;notice.value='公司档案已创建。'})}
+async function ensureBook(){if(!entityId.value||busy.value||!mayLeave())return;await act(async()=>{const {data}=await axios.post('/b2b/data/books',{kind:kind.value,entity_id:entityId.value});await loadBooks();selected.value=data.book.id;await readBook();notice.value='已打开专属价表。'})}
+function edit(){if(busy.value||!detail.value?.can_edit||pending.value)return;rowSearch.value='';rows.value=(detail.value.published?.payload.rows??[]).map(r=>({...r}));warehouses.value=[...(detail.value.published?.payload.warehouse_ids??[])];fees.value=detail.value.published?.payload.fees?{...detail.value.published.payload.fees}:defaultFees();terms.value=detail.value.published?.payload.terms?{...defaultTerms(),...detail.value.published.payload.terms}:defaultTerms();editing.value=true;notice.value='';error.value=''}
 async function searchProducts(){if(!query.value.trim())return;await act(async()=>{const {data}=await axios.get('/b2b/data/products',{params:{search:query.value,kind:currentKind.value}});products.value=data.products})}
 function addProduct(p:Product){if(rows.value.some(r=>r.product_id===p.id))return;const row:Row={product_id:p.id,sku:p.sku,name:p.name,brand:p.brand,specifications:'',features:''};if(standard.value)Object.assign(row,{msrp:'',wholesale_price:'',distributor_price:''});else Object.assign(row,{unit_price:p.reference?.distributor_price??'',reference_revision_id:p.reference?.revision_id,reference_price:p.reference?.distributor_price});rows.value.push(row);products.value=[];query.value=''}
 function removeRow(id:number){rows.value=rows.value.filter(r=>r.product_id!==id)}
@@ -77,7 +88,8 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
         <div class="pricing-heading"><h2>{{ title }}</h2><span v-if="detail">{{ detail.book.title }} · {{ detail.published ? '已发布 V'+detail.published.id : '尚未发布' }}</span><span v-if="pending" class="pending">待审核 V{{pending.id}}</span></div>
         <div class="mvp-actions page-header-actions">
           <Link v-if="mode==='partner'" class="mvp-button" href="/orders/collaboration">返回合作订单</Link>
-          <template v-if="detail?.can_edit&&!editing&&!pending"><button class="mvp-button mvp-button-primary" @click="edit">编辑 / 添加商品</button></template>
+          <button v-if="isDealerPage&&detail" class="mvp-button" :disabled="busy" @click="backToBooks">全部客户</button>
+          <template v-if="detail?.can_edit&&!editing&&!pending"><button class="mvp-button mvp-button-primary" :disabled="busy" @click="edit">编辑 / 添加商品</button><button v-if="currentKind==='dealer'" class="mvp-button" :disabled="busy" @click="focusEditor('rules')">编辑订购规则</button></template>
           <template v-if="editing"><button v-if="standard" class="mvp-button" @click="importOpen=!importOpen">导入原始价表 XLS/XLSX</button><button class="mvp-button" @click="resetEditing">取消</button><button class="mvp-button mvp-button-primary" :disabled="busy||!rows.length" @click="submit">提交管理员审核</button></template>
           <template v-if="detail&&detail.book.kind!=='standard'&&detail.published&&!editing&&detail.can_edit"><button class="mvp-button" :disabled="busy" @click="share(false)">生成共享链接</button><button v-if="detail.book.share_active" class="mvp-button" :disabled="busy" @click="share(true)">撤销链接</button></template>
         </div>
@@ -85,26 +97,37 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
       <div v-if="error" role="alert" class="price-error">{{error}}</div><div v-if="notice" role="status" class="price-notice">{{notice}}</div>
       <div v-if="kind!=='standard'" class="pricing-toolbar">
         <template v-if="kind==='dealer'||kind==='partner'"><input v-model="entityQuery" placeholder="搜索已有公司 / 合作商" aria-label="搜索公司或合作商" @keyup.enter="act(fetchEntities)"><button class="mvp-button" @click="act(fetchEntities)">搜索</button><select v-model="entityId" aria-label="选择公司或合作商"><option :value="null">请选择</option><option v-for="e in entities" :key="e.id" :value="e.id">{{e.name}}</option></select><button v-if="mayCreate" class="mvp-button" :disabled="!entityId||busy" @click="ensureBook">打开专属价表</button></template>
-        <select :disabled="busy" :value="selected??''" aria-label="选择已有价表" @change="openBook(Number(($event.target as HTMLSelectElement).value))"><option value="" disabled>选择已有价表</option><option v-for="b in books" :key="b.id" :value="b.id">{{b.title}}{{b.pending_revision_id?' · 待审核':''}}</option></select>
+        <select :disabled="busy" :value="selected??''" aria-label="选择已有价表" @change="selectExisting"><option value="" disabled>选择已有价表</option><option v-for="b in books" :key="b.id" :value="b.id">{{b.title}}{{b.pending_revision_id?' · 待审核':''}}</option></select>
       </div>
       <form v-if="mode==='dealer'&&canB2bOperate" class="pricing-toolbar" @submit.prevent="createCompany"><input v-model="companyName" maxlength="255" placeholder="新增经销商公司名称" aria-label="公司名称"><input v-model="country" maxlength="2" placeholder="国家代码" aria-label="国家代码"><button class="mvp-button" :disabled="busy||!companyName.trim()">新增公司档案</button></form>
       <div v-if="shareLink" class="pricing-toolbar"><label for="share-link">30天只读链接</label><input id="share-link" :value="shareLink" readonly class="share-input" @focus="($event.target as HTMLInputElement).select()"><button class="mvp-button" @click="copyLink">复制链接</button></div>
+      <section v-if="isDealerPage&&!detail" class="price-panel">
+        <div class="pricing-toolbar"><h3>客户专属共享价表</h3><input v-model="bookSearch" aria-label="筛选客户价表" placeholder="搜索客户名称"></div>
+        <div class="price-scroll"><table><thead><tr><th>客户</th><th>发布版本</th><th>审核状态</th><th>共享授权</th><th>操作</th></tr></thead><tbody>
+          <tr v-for="b in filteredBooks" :key="b.id"><td>{{b.title}}</td><td>{{b.published_revision_id?'V'+b.published_revision_id:'未发布'}}</td><td>{{b.pending_revision_id?'待审核 V'+b.pending_revision_id:'—'}}</td><td>{{b.share_active?'有效 · '+b.share_expires_at:'未启用 / 已失效'}}</td><td><button class="mvp-button" :disabled="busy" @click="openBook(b.id)">打开 / 管理</button></td></tr>
+          <tr v-if="!filteredBooks.length"><td colspan="5">暂无符合条件的价表。选择已有公司后可创建专属价表。</td></tr>
+        </tbody></table></div>
+      </section>
       <template v-if="detail">
         <template v-if="editing">
-          <div class="pricing-toolbar"><input v-model="query" placeholder="搜索 ERP SKU 或产品名称，例如 SF036C" aria-label="搜索ERP商品" @keyup.enter="searchProducts"><button class="mvp-button" :disabled="busy" @click="searchProducts">从商品库添加</button></div>
+          <div v-if="currentKind==='dealer'" class="pricing-toolbar"><strong>{{detail.book.title}} · 编辑专属共享页面</strong><button class="mvp-button" @click="focusEditor('sku')">SKU 清单（{{rows.length}}）</button><button class="mvp-button" @click="focusEditor('rules')">订购规则</button></div>
+          <div id="dealer-sku-editor" class="pricing-toolbar"><input v-model="query" placeholder="搜索 ERP SKU 或产品名称，例如 SF036C" aria-label="搜索ERP商品" @keyup.enter="searchProducts"><button class="mvp-button" :disabled="busy" @click="searchProducts">从商品库添加</button></div>
           <div v-if="products.length" class="price-pick"><button v-for="p in products" :key="p.id" class="mvp-button" :disabled="rows.some(r=>r.product_id===p.id)" @click="addProduct(p)">{{p.sku}} · {{p.name}}<span v-if="!standard"> · 参考价 {{p.reference?.distributor_price??'待确认'}}</span></button></div>
           <section v-if="importOpen" class="price-panel">
             <h3>原始价表导入预检</h3><div class="pricing-toolbar"><input type="file" accept=".xls,.xlsx" aria-label="原始价表文件" @change="file=($event.target as HTMLInputElement).files?.[0]??null"><button class="mvp-button" :disabled="!file||busy" @click="previewImport">读取文件</button><button class="mvp-button mvp-button-primary" :disabled="!importSelected.length" @click="applyImport">加入已勾选候选价</button></div>
             <div class="price-scroll"><table><thead><tr><th>选择</th><th>来源</th><th>SKU</th><th>MSRP</th><th>批发价</th><th>经销商价</th><th>匹配</th></tr></thead><tbody><tr v-for="(r,i) in importRows" :key="i"><td><input v-if="r.product_id" v-model="importSelected" type="checkbox" :value="r.product_id"></td><td>{{r.source_sheet}} #{{r.source_row}}</td><td>{{r.sku}}</td><td>{{r.msrp}}</td><td>{{r.wholesale_price}}</td><td>{{r.distributor_price}}</td><td>{{r.product_id?'已匹配':'未匹配'}}</td></tr></tbody></table></div>
             <p v-for="(i,n) in importIssues" :key="n" class="price-error">{{i.sheet}} 第{{i.row}}行 {{i.sku}}：{{i.reason}}</p>
           </section>
-          <div class="price-scroll"><table class="price-edit"><thead><tr><th>SKU</th><th>产品</th><template v-if="standard"><th>MSRP</th><th>批发价</th><th>经销商价</th></template><template v-else><th>已审核参考价</th><th>拟合作 / 报价 USD</th></template><th v-if="currentKind==='dealer'">SKU MOQ</th><th>规格</th><th>特点</th><th>操作</th></tr></thead><tbody>
-            <tr v-for="r in rows" :key="r.product_id"><td>{{r.sku}}</td><td>{{r.name}}</td><template v-if="standard"><td><input v-model="r.msrp" :aria-label="r.sku+' MSRP'" inputmode="decimal"></td><td><input v-model="r.wholesale_price" :aria-label="r.sku+' 批发价'" inputmode="decimal"></td><td><input v-model="r.distributor_price" :aria-label="r.sku+' 经销商价'" inputmode="decimal"></td></template><template v-else><td>{{r.reference_price??'待确认'}} <button class="mvp-button" @click="refreshReference(r)">读取</button></td><td><input v-model="r.unit_price" :aria-label="r.sku+' 专属报价'" inputmode="decimal"></td></template><td v-if="currentKind==='dealer'"><input v-model.number="r.moq" type="number" min="1" :aria-label="r.sku+' MOQ'"></td><td><textarea v-model="r.specifications" rows="2" maxlength="4000"></textarea></td><td><textarea v-model="r.features" rows="2" maxlength="4000"></textarea></td><td><button class="mvp-button" @click="removeRow(r.product_id)">移除</button></td></tr>
-            <tr v-if="!rows.length"><td colspan="8">请从 ERP 商品库添加商品，或导入标准价表。</td></tr></tbody></table></div>
+          <div v-if="currentKind==='dealer'" class="pricing-toolbar"><input v-model="rowSearch" aria-label="筛选已选SKU" placeholder="筛选本客户已选 SKU"><span>{{filteredRows.length}} / {{rows.length}} 款商品</span></div><div class="price-scroll"><table class="price-edit"><thead><tr><th>SKU</th><th>产品</th><template v-if="standard"><th>MSRP</th><th>批发价</th><th>经销商价</th></template><template v-else><th>已审核参考价</th><th>拟合作 / 报价 USD</th></template><th v-if="currentKind==='dealer'">SKU MOQ</th><th>规格</th><th>特点</th><th>操作</th></tr></thead><tbody>
+            <tr v-for="r in (currentKind==='dealer'?filteredRows:rows)" :key="r.product_id"><td>{{r.sku}}</td><td>{{r.name}}</td><template v-if="standard"><td><input v-model="r.msrp" :aria-label="r.sku+' MSRP'" inputmode="decimal"></td><td><input v-model="r.wholesale_price" :aria-label="r.sku+' 批发价'" inputmode="decimal"></td><td><input v-model="r.distributor_price" :aria-label="r.sku+' 经销商价'" inputmode="decimal"></td></template><template v-else><td>{{r.reference_price??'待确认'}} <button class="mvp-button" @click="refreshReference(r)">读取</button></td><td><input v-model="r.unit_price" :aria-label="r.sku+' 专属报价'" inputmode="decimal"></td></template><td v-if="currentKind==='dealer'"><input v-model.number="r.moq" type="number" min="1" :aria-label="r.sku+' MOQ'"></td><td><textarea v-model="r.specifications" rows="2" maxlength="4000"></textarea></td><td><textarea v-model="r.features" rows="2" maxlength="4000"></textarea></td><td><button class="mvp-button" @click="removeRow(r.product_id)">移除</button></td></tr>
+            <tr v-if="!rows.length"><td colspan="8">请从 ERP 商品库添加商品，或导入标准价表。</td></tr><tr v-else-if="currentKind==='dealer'&&!filteredRows.length"><td colspan="8">没有匹配的已选 SKU。</td></tr></tbody></table></div>
           <section v-if="!standard" class="price-panel"><h3>授权共享库存</h3><label v-for="w in detail.warehouses" :key="w.id" class="warehouse-choice"><input v-model="warehouses" type="checkbox" :value="w.id">{{w.name}}</label><p>不选仓库则不对外展示库存；未确认数量显示 —。</p></section>
-          <section v-if="currentKind==='dealer'" class="price-panel">
-            <h3>经销商公开价表与订购规则</h3>
+          <section v-if="currentKind==='dealer'" id="dealer-rule-editor" class="price-panel">
+            <h3>{{detail.book.title}} · 经销商公开价表与订购规则</h3>
             <label><input v-model="terms.show_standard_prices" type="checkbox"> 对此经销商展示已审核的 MSRP / Wholesale / Distributor 标准价快照</label>
+            <div class="fees-grid rule-description-grid">
+              <label v-for="(label,key) in ruleLabels" :key="key">{{label}}<textarea v-model="terms[key]" :aria-label="label" rows="3" maxlength="1000" placeholder="留空使用标准说明"></textarea></label>
+            </div>
             <div class="fees-grid">
               <label>Sample MOQ（件）<input v-model.number="terms.sample_moq" type="number" min="1" placeholder="待确认"></label>
               <label>Wholesale MOQ（件）<input v-model.number="terms.wholesale_moq" type="number" min="1" placeholder="待确认"></label>
@@ -120,10 +143,17 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
         <template v-else>
           <GlobalGrid v-if="visibleRevision" :key="detail.book.id+'-'+visibleRevision.id" :namespace="'grid.b2b.'+currentKind+'.v1'" :title="props.mode==='approvals'?'待审核完整快照':'已发布价表'" :rows="gridRows" :columns="gridColumns" :required-column-ids="['sku','name']" :show-search="true" :client-csv-export="false" />
           <div v-else class="price-panel">尚未发布价表。员工提交后由管理员审核。</div>
+          <section v-if="isDealerPage&&detail.published" class="price-panel" aria-label="当前已发布订购规则">
+            <div class="pricing-toolbar"><h3>当前已发布订购规则 · V{{detail.published.id}}</h3><button v-if="detail.can_edit&&!pending" class="mvp-button" @click="focusEditor('rules')">修改本客户规则</button></div>
+            <p>公开标准价：{{publishedTerms?.show_standard_prices?'是':'否'}} · Sample MOQ {{publishedTerms?.sample_moq??'待确认'}} · Wholesale MOQ {{publishedTerms?.wholesale_moq??'待确认'}} · Distributor MOQ {{publishedTerms?.distributor_moq??'待确认'}}</p>
+            <div class="rule-summary" v-for="(label,key) in ruleLabels" :key="key"><template v-if="publishedTerms?.[key]"><strong>{{label}}</strong><p>{{publishedTerms[key]}}</p></template></div>
+            <p>Lead time：{{publishedTerms?.lead_time||'待确认'}} · Payment：{{publishedTerms?.payment||'待确认'}} · Shipping：{{publishedTerms?.shipping||'待确认'}}</p><p v-if="publishedTerms?.notes" class="rule-summary">{{publishedTerms.notes}}</p>
+          </section>
           <section v-if="pending" class="price-panel"><h3>待审版本 V{{pending.id}} · {{pending.payload.rows.length}} 项</h3><div v-if="mode!=='approvals'" class="price-scroll"><table><thead><tr><th>SKU</th><th>产品</th><th>拟发布价 USD</th></tr></thead><tbody><tr v-for="r in pending.payload.rows" :key="r.product_id"><td>{{r.sku}}</td><td>{{r.name}}</td><td>{{standard?r.distributor_price:r.unit_price}}</td></tr></tbody></table></div>
             <div v-if="pending.payload.terms" class="fee-summary">
               公开标准价：{{pending.payload.terms.show_standard_prices?'是':'否'}} · Sample MOQ {{pending.payload.terms.sample_moq??'待确认'}} · Wholesale MOQ {{pending.payload.terms.wholesale_moq??'待确认'}} · Distributor MOQ {{pending.payload.terms.distributor_moq??'待确认'}}<br>
               Lead time: {{pending.payload.terms.lead_time||'待确认'}} · Payment: {{pending.payload.terms.payment||'待确认'}} · Shipping: {{pending.payload.terms.shipping||'待确认'}} · {{pending.payload.terms.notes}}
+              <div v-for="(label,key) in ruleLabels" :key="key" class="rule-summary"><template v-if="pending.payload.terms[key]"><strong>{{label}}</strong><p>{{pending.payload.terms[key]}}</p></template></div>
             </div>
             <div v-if="pending.payload.fees" class="fee-summary">待审收费：{{pending.payload.fees.effective_month}} · 暂估 {{pending.payload.fees.estimated_shipping}} · 标准 {{pending.payload.fees.tier_1}}/{{pending.payload.fees.tier_2}}/{{pending.payload.fees.tier_3}}/{{pending.payload.fees.tier_4}} · 优惠 {{pending.payload.fees.promotion_enabled?pending.payload.fees.promotion_price:'关闭'}} · 内部操作成本 {{pending.payload.fees.operation_cost}}</div>
             <div v-if="canApprove" class="pricing-toolbar"><input v-model="reviewNote" maxlength="500" placeholder="审核意见" aria-label="审核意见"><button class="mvp-button" :disabled="busy||selfReview||!reviewNote.trim()" @click="review(false)">驳回</button><button class="mvp-button mvp-button-primary" :disabled="busy||selfReview||!reviewNote.trim()" @click="review(true)">批准并发布</button><span v-if="selfReview">提交人不能审核自己的版本。</span></div>
@@ -135,5 +165,5 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
   </PageLayout>
 </template>
 <style scoped>
-.pricing-heading,.pricing-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pricing-heading h2{margin:0}.pricing-heading span{font-size:12px;color:#64748b}.pricing-heading .pending{color:#a16207}.pricing-toolbar{margin:8px 0}.pricing-toolbar input,.pricing-toolbar select,.price-edit input,.price-edit textarea,.fees-grid input:not([type=checkbox]){border:1px solid #cbd5e1;border-radius:4px;padding:6px 8px;background:var(--erp-surface,#fff);color:inherit}.pricing-toolbar input{min-width:160px}.share-input{flex:1}.price-panel{border:1px solid #e2e8f0;border-radius:6px;padding:10px;margin:10px 0}.price-panel h3{font-size:14px;margin:0 0 8px}.price-scroll{overflow:auto;max-height:62vh}.price-scroll table{width:100%;border-collapse:collapse;font-size:12px}.price-scroll th,.price-scroll td{border-bottom:1px solid #e2e8f0;text-align:left;padding:6px;vertical-align:middle}.price-scroll th{position:sticky;top:0;background:#f1f5f9;color:#334155}.price-edit input{width:105px}.price-edit textarea{min-width:160px;width:100%}.price-edit td:first-child{white-space:nowrap}.price-pick{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}.price-error{color:#b91c1c;font-size:13px}.price-notice{color:#166534;font-size:13px}.warehouse-choice{display:inline-flex;gap:4px;margin-right:10px}.fees-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}.fees-grid label{display:flex;gap:4px;flex-direction:column;font-size:12px}.price-help,.fee-summary{color:#64748b;font-size:12px;margin:12px 0}
+.pricing-heading,.pricing-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pricing-heading h2{margin:0}.pricing-heading span{font-size:12px;color:#64748b}.pricing-heading .pending{color:#a16207}.pricing-toolbar{margin:8px 0}.pricing-toolbar input,.pricing-toolbar select,.price-edit input,.price-edit textarea,.fees-grid input:not([type=checkbox]){border:1px solid #cbd5e1;border-radius:4px;padding:6px 8px;background:var(--erp-surface,#fff);color:inherit}.pricing-toolbar input{min-width:160px}.share-input{flex:1}.price-panel{border:1px solid #e2e8f0;border-radius:6px;padding:10px;margin:10px 0}.price-panel h3{font-size:14px;margin:0 0 8px}.price-scroll{overflow:auto;max-height:62vh}.price-scroll table{width:100%;border-collapse:collapse;font-size:12px}.price-scroll th,.price-scroll td{border-bottom:1px solid #e2e8f0;text-align:left;padding:6px;vertical-align:middle}.price-scroll th{position:sticky;top:0;background:#f1f5f9;color:#334155}.price-edit input{width:105px}.price-edit textarea{min-width:160px;width:100%}.price-edit td:first-child{white-space:nowrap}.price-pick{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}.price-error{color:#b91c1c;font-size:13px}.price-notice{color:#166534;font-size:13px}.warehouse-choice{display:inline-flex;gap:4px;margin-right:10px}.fees-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}.fees-grid label{display:flex;gap:4px;flex-direction:column;font-size:12px}.rule-description-grid{margin:10px 0;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.rule-description-grid textarea{width:100%;resize:vertical;border:1px solid #cbd5e1;border-radius:4px;padding:6px 8px;color:inherit;background:var(--erp-surface,#fff)}.rule-summary{white-space:pre-wrap;overflow-wrap:anywhere}.rule-summary p{margin:3px 0 8px}#dealer-sku-editor,#dealer-rule-editor{scroll-margin-top:15px}.price-help,.fee-summary{color:#64748b;font-size:12px;margin:12px 0}
 </style>

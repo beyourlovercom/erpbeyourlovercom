@@ -29,6 +29,7 @@ DB::transaction(function()use($pw){
         $user=User::query()->create(['email'=>$email,'name'=>$email,'password'=>Hash::make($pw),'is_active'=>true]);
         $user->roles()->attach($role);
     }
+    Product::query()->create(['sku'=>'UAT-B2B-SECOND','name'=>'Synthetic second B2B product','brand'=>'UAT only','is_active'=>true]);
     $product=Product::query()->create(['sku'=>'UAT-B2B-SF036C','name'=>'Synthetic B2B test product','brand'=>'UAT only','is_active'=>true]);
     $root=realpath((string)getenv('BYL_E2E_RUN_ROOT'));
     if(realpath(storage_path())===realpath($root.'/storage') && is_dir($root.'/storage/app/private')){

@@ -158,7 +158,7 @@ final class PriceBookService
             foreach (['sample_moq', 'wholesale_moq', 'distributor_moq'] as $field) {
                 $rules['terms.'.$field] = ['nullable', 'integer', 'min:1', 'max:1000000'];
             }
-            foreach (['lead_time', 'payment', 'shipping', 'notes'] as $field) {
+            foreach (['lead_time', 'payment', 'shipping', 'notes', 'msrp_description', 'wholesale_description', 'distributor_description', 'your_price_description'] as $field) {
                 $rules['terms.'.$field] = ['nullable', 'string', 'max:1000'];
             }
             $rules['rows.*.moq'] = ['nullable', 'integer', 'min:1', 'max:1000000'];
@@ -233,7 +233,7 @@ final class PriceBookService
             foreach (['sample_moq', 'wholesale_moq', 'distributor_moq'] as $field) {
                 $payload['terms'][$field] = isset($terms[$field]) ? (int) $terms[$field] : null;
             }
-            foreach (['lead_time', 'payment', 'shipping', 'notes'] as $field) {
+            foreach (['lead_time', 'payment', 'shipping', 'notes', 'msrp_description', 'wholesale_description', 'distributor_description', 'your_price_description'] as $field) {
                 $payload['terms'][$field] = $terms[$field] ?? null;
             }
         }
