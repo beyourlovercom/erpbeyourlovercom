@@ -69,6 +69,24 @@ try{
  await page.getByText('核销预览已锁定',{exact:true}).waitFor({state:'detached'})
 
  console.log('R5_SHIPMENT_BRIDGE_BROWSER_PASS')
+ const monthly=page.locator('details').filter({has:page.getByText('历史订单实际费用 · 批量核对',{exact:true})})
+ await monthly.locator('summary').click()
+ const mq=page.waitForResponse(r=>r.url().endsWith('/costs/historical-review'))
+ await monthly.getByRole('button',{name:'读取已导入账单'}).click()
+ const mrows=(await (await mq).json()).rows
+ expect(mrows.some(r=>r.match_status==='shipment_match'&&r.eligible_for_preview)).toBeTruthy()
+ await monthly.getByRole('button',{name:'选中当前前100组'}).click()
+ const mp=page.waitForResponse(r=>r.url().includes('/historical-review/preview')&&r.request().method()==='POST')
+ await monthly.getByRole('button',{name:'批量核销预览'}).click()
+ const mplans=(await (await mp).json()).rows
+ expect(mplans.filter(r=>r.can_apply)).toHaveLength(1)
+ expect(mplans.filter(r=>r.can_apply)[0].domestic_shipment).toBeTruthy()
+ await monthly.getByText('已核对所选订单的全部运输费用范围、包裹及汇率；不把未列明费用视为零。').click()
+ const ma=page.waitForResponse(r=>r.url().includes('/historical-review/apply')&&r.request().method()==='POST')
+ await monthly.getByRole('button',{name:'确认批量入账（1）'}).click()
+ expect((await (await ma).json()).rows[0].status).toBe('applied')
+ console.log('R6_DOMESTIC_MONTHLY_SYNC_BROWSER_PASS')
+
  if(external||errors.length)throw new Error('browser guard external='+external+' errors='+JSON.stringify(errors))
  console.log('R5_STAFF_BROWSER_PASS')
 }finally{

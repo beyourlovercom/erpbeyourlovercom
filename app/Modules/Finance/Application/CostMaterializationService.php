@@ -287,11 +287,14 @@ final class CostMaterializationService
     }
 
     /** @return array<string, mixed> */
-    public function applyCarrierBillingGate(Model $order): array
+    public function applyCarrierBillingGate(Model $order, ?string $expectedCandidate = null, ?\Illuminate\Contracts\Auth\Authenticatable $actor = null): array
     {
-        return DB::transaction(function () use ($order): array {
+        return DB::transaction(function () use ($order, $expectedCandidate, $actor): array {
             $locked = $order->newQuery()->lockForUpdate()->findOrFail($order->getKey());
             $preview = $this->previewCarrierBillingGate($locked);
+            if ($expectedCandidate !== null && !hash_equals($expectedCandidate, hash('sha256', json_encode($preview['candidates'], JSON_THROW_ON_ERROR)))) {
+                throw new \RuntimeException('historical_bill_preflight_mismatch');
+            }
             $result = $preview + ['applied' => [], 'noop' => [], 'blocked' => []];
             $candidate = $preview['candidates'][0];
             $disposition = $candidate['materialization_status'];
@@ -305,7 +308,7 @@ final class CostMaterializationService
             if ($result['applied'] !== []) {
                 $this->analysis->refreshCompleteness($locked, preserveReconciled: false);
                 $this->audit->record(
-                    AuditActor::system(AuditSource::InternalSystem),
+                    $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem),
                     'finance.actual_last_mile_materialization.applied',
                     $locked::class, $locked->getKey(),
                     after: ['applied' => $result['applied'], 'blocked' => $result['blocked']],

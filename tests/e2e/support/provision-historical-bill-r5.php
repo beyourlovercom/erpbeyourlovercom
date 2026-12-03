@@ -22,6 +22,10 @@ if(in_array('--verify',$argv,true)){
     if(DB::table('warehouse_bill_import_batches')->where('provider','domestic-b007')->where('applied_by',$actor->id)->count()!==2)throw new RuntimeException('batch import actor mismatch');
     if(DB::table('audit_records')->where('action','finance.historical_warehouse_bill_materialization.applied')->count()!==2)throw new RuntimeException('historical bill audit mismatch');
     if(DB::table('shipment_carrier_billing')->where('data_source','warehouse_bill_bridge:domestic-b007')->count()!==1)throw new RuntimeException('exact shipment bridge mismatch');
+    $monthly=Order::query()->where('internal_order_number','C55003-007')->firstOrFail();
+    if(DB::table('order_cost_entries')->where('order_id',$monthly->id)->where('cost_type','last_mile_cost')->where('provenance','provider_import')->where('status','confirmed')->where('amount',10)->count()!==1)throw new RuntimeException('monthly shipment order cost mismatch');
+    if(DB::table('audit_records')->where('action','finance.actual_last_mile_materialization.applied')->count()!==1)throw new RuntimeException('monthly cost audit missing');
+
     $before=json_decode(file_get_contents($root.'/shipment-before.json'),true,512,JSON_THROW_ON_ERROR);
     $after=DB::table('shipments')->orderBy('id')->get(['id','order_id','warehouse_id','tracking_number','shipment_status'])->map(fn($r)=>(array)$r)->all();
     if($before!==$after)throw new RuntimeException('shipment identities or state mutated');

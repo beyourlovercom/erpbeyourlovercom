@@ -73,6 +73,13 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
         $file=$this->workbook(['万宇运通'=>$make('速达',12.34,'TRACK12345','C123-007'),'纬狮'=>$make('纬狮',6,'TRACK67890','KOL26090501-007'),'跨越'=>['A1'=>'纳入月份：2026-09']]);
         $order=Order::query()->create(['internal_order_number'=>'C123-007','erp_order_id'=>'007-0905-c123','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
         $shipment=$order->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK12345']);
+        config(['erp_accounting.multi_shipment.enabled'=>true]);
+        $order->financials()->create(['currency'=>'USD']);
+        $order->items()->create(['product_summary'=>'Fixture','sku'=>'R6-FIXTURE','quantity'=>1,'unit_price'=>'10.00','line_revenue'=>'10.00']);
+        $actor=\App\Modules\Identity\Infrastructure\Models\User::query()->create(['name'=>'Monthly Finance Fixture','email'=>'monthly-finance@local.test','password'=>bcrypt('local-test-only'),'is_active'=>true]);
+        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7.5],['USD'=>false],$actor->id);
+        $review=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class);
+
         $kol=Order::query()->create(['internal_order_number'=>'KOL26090501-007','erp_order_id'=>'KOL26090501-007','source_type'=>'manual','order_kind'=>'kol_fulfillment','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
         $kol->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK67890']);
         try{
@@ -85,6 +92,11 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             try{$bridge->applyExact($w,$batch,$p['source_checksum'],str_repeat('b',64));$this->fail('stale plan accepted');}
             catch(\RuntimeException $e){$this->assertSame('warehouse_bill_reconciliation_preflight_mismatch',$e->getMessage());}
             $this->assertDatabaseCount('shipment_carrier_billing',0);
+            $row=collect($review->queue($w)['rows'])->firstWhere('order_id',$order->id);
+            $this->assertFalse($row['eligible_for_preview']);
+            $selection=['order_id'=>$order->id,'evidence_key'=>$row['evidence_key']];
+            $before=$review->preview($w,[$selection])['rows'][0];
+            $this->assertFalse($before['can_apply']);
             $applied=$bridge->applyExact($w,$batch,$p['source_checksum'],$p['plan_checksum']);
             $this->assertSame(1,$applied['shipping_created']);$this->assertSame('historical_r6_review_required',$applied['accounting_delta']['gate']);
             $this->assertDatabaseHas('shipment_carrier_billing',['shipment_id'=>$shipment->id,'actual_cost'=>12.34,'currency'=>'CNY','data_source'=>'warehouse_bill_bridge:domestic-b007']);
@@ -93,6 +105,36 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $this->assertDatabaseCount('shipments',2);
             $again=$bridge->preview($w,$batch);$this->assertSame(1,$again['shipping']['skip']);
             $this->assertSame(0,$bridge->applyExact($w,$batch,$again['source_checksum'],$again['plan_checksum'])['shipping_created']);
+            $row=collect($review->queue($w)['rows'])->firstWhere('order_id',$order->id);
+            $this->assertTrue($row['eligible_for_preview']);
+            $plan=$review->preview($w,[$selection])['rows'][0];
+            $this->assertTrue($plan['can_apply']);
+            $this->assertSame('12.3400',$plan['candidates'][0]['source_amount']);
+            $this->assertSame('1.65',$plan['candidates'][0]['amount']);
+            $stale=$review->apply($w,[$selection+['plan_checksum'=>str_repeat('a',64)]],$actor);
+            $this->assertSame('review',$stale['rows'][0]['status']);
+            $this->assertDatabaseCount('order_cost_entries',0);
+            $result=$review->apply($w,[$selection+['plan_checksum'=>$plan['plan_checksum']]],$actor);
+            $this->assertSame('applied',$result['rows'][0]['status']);
+            $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>1.65,'currency'=>'USD','provenance'=>'provider_import','status'=>'confirmed']);
+            $this->assertDatabaseCount('order_cost_entries',1);
+            $this->assertDatabaseHas('audit_records',['action'=>'finance.actual_last_mile_materialization.applied','actor_id'=>$actor->id]);
+            $this->assertFalse($review->preview($w,[$selection])['rows'][0]['can_apply']);
+            $this->assertSame('review',$review->apply($w,[$selection+['plan_checksum'=>$plan['plan_checksum']]],$actor)['rows'][0]['status']);
+            $this->assertDatabaseCount('order_cost_entries',1);
+            $this->assertSame('shipped',$order->fresh()->order_status->value);
+            $this->assertSame('shipped',$shipment->fresh()->shipment_status);
+            // A later manually confirmed accounting fact must not be overwritten.
+            $order->costEntries()->where('cost_type','last_mile_cost')->firstOrFail()->update([
+                'provenance'=>'confirmed_manual','source_reference'=>'manual-confirmation','amount'=>'9.99',
+            ]);
+            $protected=$review->preview($w,[$selection])['rows'][0];
+            $this->assertFalse($protected['can_apply']);
+            $this->assertSame('stronger_or_different_existing_fact',$protected['candidates'][0]['blocker']);
+            $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>9.99,'provenance'=>'confirmed_manual']);
+            $this->assertDatabaseCount('order_cost_entries',1);
+
+
         }finally{unlink($file);}
     }
 

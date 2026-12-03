@@ -22,6 +22,7 @@ const reasonLabels:Record<string,string>={
  invoice_source_conflict:'相同账单编号来源不同',multiple_bill_groups_same_tracking:'跨账单重复运单',prior_bill_tracking_conflict:'已有其他账单记录同运单',
  tracking_missing:'缺物流单号',order_deleted_or_missing:'订单已删除或不存在',
  historical_bill_fx_review_required:'汇率快照缺失或过期，请核对 ERP 汇率',
+ historical_bill_domestic_shipment_scope_unverified:'先确认本批全部运单核销及费用归属',
  historical_bill_existing_fx_snapshot_review_required:'已有汇率快照，需核对后处理',
  multiple_order_bill_groups_require_review:'多个费用组存在范围或仓库差异',stronger_or_different_existing_fact:'已有人工确认或实际费用，请核对',
  historical_order_evidence_unverified:'订单费用归属未确认',existing_order_financials_required:'缺少财务记录',
@@ -29,7 +30,7 @@ const reasonLabels:Record<string,string>={
  historical_bill_selection_scope_mismatch:'所选订单与仓库或费用证据不一致',historical_bill_apply_failed:'本订单核销失败，请重新预览'
 }
 const reason=(v?:string|null)=>v?(reasonLabels[v]||v):'—'
-const status=(r:BillRow)=>r.accounting_scope==='historical_or_collaboration'?'合作/历史费用（独立展示）':({order_only:'订单级匹配',shipment_match:'运单匹配',review:'待复核',unmatched:'未匹配'}[r.match_status]||r.match_status)
+const status=(r:BillRow)=>r.accounting_scope==='historical_or_collaboration'?'合作/历史费用（独立展示）':({order_only:'订单级匹配',shipment_match:r.eligible_for_preview?'运单已核销，可同步成本':'运单匹配',review:'待复核',unmatched:'未匹配'}[r.match_status]||r.match_status)
 const displayRows=computed(()=>rows.value.filter(r=>scope.value==='all'||(scope.value==='collaboration'?r.accounting_scope==='historical_or_collaboration':scope.value==='eligible'?r.eligible_for_preview:!r.eligible_for_preview)))
 const cols:ColDef<TemplateRow>[]=[
  {colId:'choose',headerName:'选择',width:68,sortable:false,filter:false},
@@ -72,7 +73,7 @@ async function apply(){if(!accepted.value||!enabled.value||!applyPlans.value.len
     <small v-if="!enabled">正式核销授权未开启，可继续预览，不会写入财务。</small>
    </div>
    <div v-if="results.length" class="historical-bill-detail" role="status"><strong>执行结果：{{results.length}} 个订单</strong><div v-for="r in results" :key="r.order_id">ERP #{{r.order_id}} · {{({applied:'已入账',applied_with_review:'部分入账 / 需复核',noop:'无须重复入账',review:'待复核'} as Record<string,string>)[r.status]||r.status}} · {{r.reason?reason(r.reason):'入账 '+(r.applied_count||0)+' 项 / 待核 '+(r.blocked_count||0)+' 项'}}</div></div>
-   <small>此处不会创建物流记录、改变发货状态或覆盖已有人工确认费用。现有运单核销仍使用原入口。</small>
+   <small>此处不会创建物流记录、改变发货状态或覆盖已有人工确认费用。国内已核销运单可在此同步实际运费；其他仓库运单仍使用原核销入口。</small>
   </div>
  </details>
 </template>
