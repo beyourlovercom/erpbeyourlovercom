@@ -45,6 +45,8 @@ try {
   const select=p.getByLabel('选择已有价表')
   await select.locator('option').filter({hasText:bookTitle}).waitFor({state:'attached'})
   await select.selectOption({label:await select.locator('option').filter({hasText:bookTitle}).innerText()})
+  await p.locator('.review-panel').waitFor()
+  assert.equal(await p.locator('.review-panel').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(255, 255, 255)')
   await p.getByRole('textbox',{name:'审核意见'}).fill('Synthetic UAT approval')
   p.once('dialog',d=>d.accept());await button(p,'批准并发布')
   await p.getByText('已发布。',{exact:true}).waitFor()
@@ -198,12 +200,30 @@ try {
  await external.reload();await external.getByRole('cell',{name:'22.00',exact:true}).waitFor()
  assert.equal(await external.locator('#table tbody tr').count(),2)
  console.log('CUSTOMER_EDITOR_PASS two dealers, separate rule revisions, SKU add/filter/remove, existing link preserved, rejected edit unchanged')
+ // Visual smoke check of every internal route; real Owner UAT remains separate.
+ for(const route of ['/b2b','/b2b/dealers','/b2b/quotes','/b2b/approvals','/orders/collaboration/pricing']){
+   const v=await adminCtx.newPage();await v.goto(route);await v.locator('.pricing-page').waitFor()
+   const target=route==='/b2b'?'.file-card':route==='/b2b/dealers'||route==='/b2b/quotes'?'.price-panel':'.selection-panel'
+   await v.locator(target).first().waitFor()
+   assert.equal(await v.locator(target).first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(255, 255, 255)')
+   for(const width of [1500,1024]){
+     await v.setViewportSize({width,height:930})
+     const dimensions=await v.locator('.pricing-page').evaluate(e=>({width:e.clientWidth,scroll:e.scrollWidth}))
+     assert(dimensions.scroll<=dimensions.width+2,route+' overflow '+JSON.stringify(dimensions))
+     if(hold)await v.screenshot({path:path.join(runRoot,'vi-'+route.replaceAll('/','-')+'-'+width+'.png')})
+   }
+   console.log('ERP1_VI_ROUTE_PASS '+route+' desktop/narrow')
+   await v.close()
+ }
  assert.deepEqual(errors,[])
  console.log('B2B_BROWSER_PASS standard-review,partner-reference,partner-share-revoke,dealer-create,quote-review,dealer-share,price-isolation')
  if(hold){
    const standard=await adminCtx.newPage();await standard.goto('/b2b');await standard.getByRole('button',{name:'编辑 / 添加商品'}).waitFor()
    const dealers=await adminCtx.newPage();await dealers.goto('/b2b/dealers')
    const quotes=await adminCtx.newPage();await quotes.goto('/b2b/quotes')
+   await quotes.getByRole('row').filter({hasText:'Synthetic Dealer UAT'}).getByRole('button',{name:'打开 / 管理',exact:true}).click()
+   await quotes.getByRole('button',{name:'编辑 / 添加商品',exact:true}).waitFor()
+
    const shared=await adminCtx.newPage();await shared.goto(dealerLink)
    const partnerPage=await adminCtx.newPage();await partnerPage.goto('/orders/collaboration/pricing');await partnerPage.getByLabel('选择已有价表').locator('option').filter({hasText:'春意'}).waitFor({state:'attached'})
    await partnerPage.getByLabel('选择已有价表').selectOption({label:await partnerPage.getByLabel('选择已有价表').locator('option').filter({hasText:'春意'}).innerText()})

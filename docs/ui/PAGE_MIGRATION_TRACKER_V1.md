@@ -184,3 +184,17 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | 2026-11-16 | PR #764 双击选中文字与复制，Owner 缩限至国内发货 `pending` 新表、各海外仓 `pending` 新表；共享 Grid 默认关闭，仅两处显式启用 | Dev 隔离 Chrome 两处复制/剪贴板回读 PASS、零物流写入；Owner 真实 Dev 页面 UAT 待验收；不得据此合并或发布 Production |
 | 2026-11-17 | 国内发货 `pending` 操作列新增商务「驳回」；沿用理由弹窗与权限，允许尚未实际发货订单撤销 ERP 暂存 Tracking；拆单需全段未发货 | Owner 预览 PASS，独立分支实施与自动测试中；007windows 真实 Dev UAT 待验收；Production 未授权 |
 | 2026-11-19 | ERP 合作订单导入 /orders/collaboration：按合作商动态归属、筛选、列表展示；保留原 15 列模板与历史 TINGON 订单 | Owner 方案 PASS、真实 Local/UAT PASS（2026-11-19）；PR #807 已提交并通过自动回归，待合并；Production 未授权 |
+
+
+## ERP1 统一 VI V1 — B2B 首批（2026-12-03）
+规范：ERP1_GLOBAL_VI_V1.md；PR #1045。已获 Owner 方案授权；以下页面须在同一候选版本逐一核验，不因规范生效即视为生产已上线。
+
+| 路由 | 范围 | Owner 真实 UAT | Production |
+| --- | --- | --- | --- |
+| /b2b | 原件、标准价表、编辑 | 待最终验收 | 待发布 |
+| /b2b/dealers | 客户列表、编辑、授权弹窗 | 待最终验收 | 待发布 |
+| /b2b/quotes | 专属报价、规则、链接 | 待最终验收 | 待发布 |
+| /b2b/approvals | 审核列表、快照、审核操作 | 待最终验收 | 待发布 |
+| /orders/collaboration/pricing | 共用内部界面回归 | 待最终验收 | 待发布 |
+
+Dev evidence: isolated Chrome 1500px / 1024px, all five internal routes passed surface and overflow checks; route screenshots captured in private disposable run directory. Existing B2B standard/dealer/partner review, customer-specific SKU/rules, existing share URL and revocation browser regression PASS. Typecheck/build and 30-tab guard PASS. Synthetic UAT data only; actual Owner live inspection and production release remain pending.
