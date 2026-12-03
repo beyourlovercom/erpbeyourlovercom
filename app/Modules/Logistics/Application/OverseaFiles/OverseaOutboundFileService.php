@@ -66,6 +66,7 @@ final class OverseaOutboundFileService
     {
         $ready = collect();
         $blocked = [];
+        $blockedIds = [];
         foreach ($shipments as $shipment) {
             try {
                 $this->assertExportable($shipment);
@@ -81,12 +82,13 @@ final class OverseaOutboundFileService
                     && ! in_array($error->getStatusCode(), [409, 422], true)) {
                     throw $error;
                 }
+                $blockedIds[] = (int) $shipment->order_id;
                 $blocked[] = ($shipment->order?->erp_order_id ?: '#'.$shipment->order_id).'：'.$error->getMessage();
             }
         }
         abort_if($ready->isEmpty() && $blocked !== [], 422, '没有可导出的订单。'.implode('；', array_slice($blocked, 0, 10)));
 
-        return [...$this->export($warehouseKey, $ready), 'exported_count' => $ready->count(), 'blocked' => $blocked];
+        return [...$this->export($warehouseKey, $ready), 'exported_count' => $ready->count(), 'blocked' => $blocked, 'exported_order_ids' => $ready->pluck('order_id')->map(fn ($id) => (int) $id)->all(), 'blocked_order_ids' => $blockedIds];
     }
 
     private function assertExportable(Shipment $shipment): void

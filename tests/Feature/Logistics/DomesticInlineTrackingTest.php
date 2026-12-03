@@ -310,6 +310,14 @@ final class DomesticInlineTrackingTest extends TestCase
         $actor = $this->userWith(['logistics.view', 'logistics.operate']);
         $this->actingAs($actor)->post($ship, ['tracking_number' => ''])->assertSessionHasErrors('tracking_number');
         $this->actingAs($actor)->post($url, ['tracking_number' => '中文备注 含空格'])->assertSessionHasErrors('tracking_number');
+        $records = \App\Modules\Audit\Infrastructure\Models\AuditRecord::query()
+            ->where('action', 'order.operation_not_completed')
+            ->where('entity_type', Order::class)->where('entity_id', (string) $order->id)->get();
+        self::assertCount(2, $records);
+        self::assertSame([$actor->id], $records->pluck('actor_id')->unique()->values()->all());
+        self::assertSame([422], $records->map(fn ($record) => $record->after['http_status'])->unique()->values()->all());
+        self::assertSame(['not_completed'], $records->map(fn ($record) => $record->after['outcome'])->unique()->values()->all());
+
         self::assertNull($order->fresh()->shipment->tracking_number);
         self::assertSame('pending', $order->fresh()->shipment->shipment_status);
     }
