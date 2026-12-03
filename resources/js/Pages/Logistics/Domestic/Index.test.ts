@@ -60,6 +60,15 @@ describe('Domestic logistics production workbench', () => {
       wrapper.unmount()
     }
   })
+  it('projects the order customs identifier in the shared grid and legacy list', () => {
+    const rows={...baseProps.rows,data:[{...baseProps.rows.data[0],recipient_customs_id:'001-SYNTHETIC-TAX'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,globalGridPilotEnabled:false}})
+    const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
+    expect(state.domesticGridColumns.find((c:{colId:string})=>c.colId==='recipient_customs_id')?.headerName).toBe('收件税号')
+    expect(state.domesticGridRows[0].recipient_customs_id).toBe('001-SYNTHETIC-TAX')
+    expect(wrapper.text()).toContain('001-SYNTHETIC-TAX')
+    wrapper.unmount()
+  })
   it('keeps ERP order as the sole displayed order identifier in every domestic grid and legacy list', () => {
     for (const view of ['review','stockout','outsource','pending','today','today-4px','today-weship','exceptions','all']) {
       for (const globalGridPilotEnabled of [true,false]) {
@@ -406,7 +415,7 @@ describe('Domestic logistics production workbench', () => {
   })
 
   it('uses the correct table span in pending, review, and history empty states', () => {
-    for (const [view, expected] of [['pending','16'], ['review','17'], ['today','14']]) {
+    for (const [view, expected] of [['pending','17'], ['review','18'], ['today','15']]) {
       const wrapper = mount(Index,{props:{...baseProps,view,rows:{...baseProps.rows,data:[]}}})
       expect(wrapper.get('.orders tbody td.empty').attributes('colspan')).toBe(expected)
     }

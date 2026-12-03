@@ -147,7 +147,7 @@ final class DomesticLogisticsController
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments($rows->getCollection()
             ->map(fn (Order $order): int => (int) $order->shipment?->id)->all());
         $orderFields = app(OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
-        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts));
+        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts, $canLogisticsView && $view !== 'outsource'));
 
         // Inertia partial row reloads do not need nine independent view counts.
         // Keep every count identical on full loads and when viewCounts is requested.
@@ -695,7 +695,7 @@ final class DomesticLogisticsController
         }
     }
 
-    private function row(Order $order, int $line, ?array $tracking, bool $includeException, ProductOrderItemMetadata $metadata, array $fallbackProducts): array
+    private function row(Order $order, int $line, ?array $tracking, bool $includeException, ProductOrderItemMetadata $metadata, array $fallbackProducts, bool $includeRecipientCustomsId): array
     {
         $shipment = $order->shipment;
         $trackingState = app(LogisticsTrackingListStatus::class)->currentStatus($tracking, $order->manualSync?->website_sync_status);
@@ -754,6 +754,7 @@ final class DomesticLogisticsController
             'order_url' => '/orders/'.$order->id,
             'recipient_name' => $order->address?->recipient_name,
             'phone' => $order->address?->phone,
+            ...($includeRecipientCustomsId ? ['recipient_customs_id' => $order->address?->recipient_customs_id] : []),
             'country' => $order->address?->country,
             'state' => $order->address?->province_state,
             'city' => $order->address?->city,

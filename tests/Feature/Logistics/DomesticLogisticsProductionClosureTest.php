@@ -66,6 +66,21 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         $this->actingAs($user)->get('/logistics/wait-stock')->assertInertia(fn ($page) => $page->component('Logistics/FulfillmentAllocation'));
     }
 
+    public function test_domestic_grid_reads_order_recipient_customs_id_and_preserves_empty_values(): void
+    {
+        $order = $this->domesticOrder('007-TAX-FIXTURE', '4PX', false, '13800138011', 1);
+        $order->address()->update(['country' => 'BR']);
+        $order->address->update(['recipient_customs_id' => '001-SYNTHETIC-TAX']);
+        $this->actingAs($this->logisticsViewer())
+            ->get('/logistics/china?view=review')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->where('rows.data.0.recipient_customs_id', '001-SYNTHETIC-TAX'));
+        $order->address->update(['recipient_customs_id' => null]);
+        $this->get('/logistics/china?view=review&global_grid=0')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->where('rows.data.0.recipient_customs_id', null));
+    }
+
     public function test_r4_l1_domestic_grid_uses_real_backend_search_and_bounded_pagination(): void
     {
         $order = $this->domesticOrder('007-GRID-L1-ANCHOR', '4PX', false, '13800138011', 2);
