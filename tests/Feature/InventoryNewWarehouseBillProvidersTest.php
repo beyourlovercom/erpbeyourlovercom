@@ -86,6 +86,14 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $a=app(WarehouseBillImportService::class)->apply($file,$w,null,'domestic-b007');
             $batch=WarehouseBillImportBatch::query()->findOrFail($a['batch_id']);
             $bridge=app(WarehouseBillReconciliationService::class);
+            $monthly=$bridge->domesticMonthlyHistory($w);
+            $this->assertSame('2026-09',$monthly[0]['month']);
+            $this->assertSame(2,$monthly[0]['row_count']);
+            $this->assertSame(0,bccomp('18.3400',$monthly[0]['amount'],4));
+            $carriers=collect($monthly[0]['carriers'])->keyBy('carrier');
+            $this->assertSame('12.3400',$carriers['速达']['amount']);
+            $this->assertSame('6.0000',$carriers['纬狮']['amount']);
+            $this->assertSame(1,$carriers['速达']['row_count']);
             $p=$bridge->preview($w,$batch);
             $this->assertSame(1,$p['shipping']['ready']);$this->assertSame(1,$p['shipping']['excluded']);
             $this->assertSame(0,$p['parcel_outbound']['ready']);

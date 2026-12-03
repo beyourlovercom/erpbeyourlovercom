@@ -67,6 +67,29 @@ final class WarehouseBillReconciliationService
         return $result;
     }
 
+    /** Domestic settlement month comes from the validated invoice, not shipment date. */
+    public function domesticMonthlyHistory(Warehouse $warehouse): array
+    {
+        if ($warehouse->code !== 'FACTORY') return [];
+        $batches=WarehouseBillImportBatch::query()->where('warehouse_id',$warehouse->id)
+            ->where('provider','domestic-b007')->where('status','applied')->orderByDesc('id')->get();
+        $result=[];
+        foreach($batches as $batch){
+            if(!preg_match('/^settlement:B007:domestic-parcel:(\d{4}-(?:0[1-9]|1[0-2]))$/D',(string)$batch->invoice_number,$m))continue;
+            $rows=$batch->rows()->where('category','shipping')->selectRaw('source_sheet, count(*) as row_count, sum(charge_amount) as amount')->groupBy('source_sheet')->get();
+            $carriers=[];
+            foreach($rows as $row){
+                $carrier=match($row->source_sheet){'万宇运通'=>'速达','纬狮'=>'纬狮','唐歌'=>'唐歌','易境通','佰事达通'=>'佰事达',default=>'待核对物流商'};
+                $carriers[$carrier]??=['carrier'=>$carrier,'amount'=>'0.0000','row_count'=>0];
+                $carriers[$carrier]['amount']=bcadd($carriers[$carrier]['amount'],(string)$row->amount,4);
+                $carriers[$carrier]['row_count']+=(int)$row->row_count;
+            }
+            $result[]=['id'=>(int)$batch->id,'month'=>$m[1],'filename'=>$batch->original_filename,'currency'=>$batch->currency,
+                'amount'=>(string)$batch->shipping_total,'row_count'=>(int)$batch->shipping_rows,'carriers'=>array_values($carriers)];
+        }
+        return $result;
+    }
+
     /** @return list<array<string,mixed>> */
     public function history(Warehouse $warehouse, int $limit = 6): array
     {

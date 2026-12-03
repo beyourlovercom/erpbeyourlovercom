@@ -39,7 +39,9 @@ final class HistoricalBillBatchReviewService
                 'packages'=>$legs->count(),'invoice'=>implode(', ',$legs->pluck('invoice')->unique()->sort()->values()->all()),
                 'native_total'=>implode(' / ',array_map(fn($c)=>$c.' '.$native[$c],$currencies)),
                 'order_currency'=>$first['order_currency'],'eligible_for_preview'=>$eligible,
-                'legs'=>$legs->map(fn($g)=>array_intersect_key($g,array_flip(['tracking','invoice','currency','shipping','handling','other','fee_categories','known_charge_total','match_status','reason','evidence_key'])))->values()->all()];
+                'legs'=>$legs->map(fn($g)=>array_intersect_key($g,array_flip(['tracking','invoice','currency','shipping','handling','other','fee_categories','known_charge_total','match_status','reason','evidence_key']))+[
+                    'carriers'=>collect($g['source_rows'])->pluck('source_sheet')->map(fn($sheet)=>match($sheet){'万宇运通'=>'速达','纬狮'=>'纬狮','唐歌'=>'唐歌','易境通','佰事达通'=>'佰事达',default=>'待核对物流商'})->unique()->values()->all()
+                ])->values()->all()];
         }
         return ['rows'=>$rows,'production_apply_enabled'=>$this->applyEnabled()];
     }
