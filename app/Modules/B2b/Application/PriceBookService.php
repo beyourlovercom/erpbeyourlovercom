@@ -10,7 +10,9 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -150,11 +152,28 @@ final class PriceBookService
             $rules['fees.promotion_enabled'] = ['required', 'boolean'];
             $rules['fees.effective_month'] = ['required', 'date_format:Y-m'];
         }
+        if ($book->kind === 'dealer') {
+            $rules['terms'] = ['sometimes', 'array'];
+            $rules['terms.show_standard_prices'] = ['sometimes', 'boolean'];
+            foreach (['sample_moq', 'wholesale_moq', 'distributor_moq'] as $field) {
+                $rules['terms.'.$field] = ['nullable', 'integer', 'min:1', 'max:1000000'];
+            }
+            foreach (['lead_time', 'payment', 'shipping', 'notes'] as $field) {
+                $rules['terms.'.$field] = ['nullable', 'string', 'max:1000'];
+            }
+            $rules['rows.*.moq'] = ['nullable', 'integer', 'min:1', 'max:1000000'];
+        }
         $data = Validator::make($input, $rules)->validate();
         $ids = array_column($data['rows'], 'product_id');
         $products = Product::query()->businessCatalog()->whereIn('id', $ids)->get(['id', 'sku', 'name', 'brand', 'is_active'])->keyBy('id');
         $refs = $this->references($ids);
         $previous = collect($this->revision($book)?->payload['rows'] ?? [])->keyBy('product_id');
+        $terms = $book->kind === 'dealer' ? ($data['terms'] ?? []) : [];
+        $standardBook = $book->kind === 'dealer'
+            ? DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail() : null;
+        $standardRevision = $standardBook ? $this->revision($standardBook) : null;
+        $standardRows = collect($standardRevision?->payload['rows'] ?? [])->keyBy('product_id');
+
         $rows = [];
         foreach ($data['rows'] as $index => $r) {
             $p = $products->get((int) $r['product_id']);
@@ -180,6 +199,22 @@ final class PriceBookService
                     $row['reference_price'] = $ref['distributor_price'];
                 }
             }
+            if ($book->kind === 'dealer') {
+                $row['moq'] = isset($r['moq']) ? (int) $r['moq'] : null;
+                $source = $standardRows->get((int) $p->id);
+                if ($source && $source['sku'] === $p->sku) {
+                    if ($row['specifications'] === '') {
+                        $row['specifications'] = $source['specifications'] ?? '';
+                    }
+                    if ($row['features'] === '') {
+                        $row['features'] = $source['features'] ?? '';
+                    }
+                }
+                if (! empty($terms['show_standard_prices']) && $source && $source['sku'] === $p->sku) {
+                    $row['public_tiers'] = array_intersect_key($source, array_flip(['msrp', 'wholesale_price', 'distributor_price']));
+                    $row['tier_revision_id'] = (int) $standardRevision->id;
+                }
+            }
             $rows[] = $row;
         }
         $warehouses = array_map('intval', $data['warehouse_ids'] ?? []);
@@ -193,6 +228,15 @@ final class PriceBookService
             }
         }
         $payload = ['currency' => 'USD', 'rows' => $rows, 'warehouse_ids' => $warehouses];
+        if ($book->kind === 'dealer') {
+            $payload['terms'] = ['show_standard_prices' => (bool) ($terms['show_standard_prices'] ?? false)];
+            foreach (['sample_moq', 'wholesale_moq', 'distributor_moq'] as $field) {
+                $payload['terms'][$field] = isset($terms[$field]) ? (int) $terms[$field] : null;
+            }
+            foreach (['lead_time', 'payment', 'shipping', 'notes'] as $field) {
+                $payload['terms'][$field] = $terms[$field] ?? null;
+            }
+        }
         if ($book->kind === 'partner') {
             $fees = array_intersect_key($data['fees'], array_flip(['operation_cost', 'estimated_shipping', 'tier_1', 'tier_2', 'tier_3', 'tier_4', 'promotion_price', 'promotion_enabled', 'effective_month']));
             if ((float) $fees['tier_1'] < (float) $fees['tier_2'] || (float) $fees['tier_2'] < (float) $fees['tier_3'] || (float) $fees['tier_3'] < (float) $fees['tier_4']) {
@@ -269,13 +313,60 @@ final class PriceBookService
         });
     }
 
-    public function shared(string $token): array
+    private function sharedRevision(string $token, ?string $shareId = null): array
     {
         abort_unless(preg_match('/^[0-9a-f]{64}$/D', $token), 404);
-        $book = DB::table('b2b_price_books')->where('share_digest', hash('sha256', $token))->where('share_expires_at', '>', now())->first();
+        $digest = hash('sha256', $token);
+        abort_unless($shareId === null || hash_equals(substr($digest, 0, 24), $shareId), 404);
+        $book = DB::table('b2b_price_books')->where('share_digest', $digest)->where('share_expires_at', '>', now())->first();
         abort_unless($book && in_array($book->kind, ['dealer', 'partner'], true) && $this->available($book), 404);
         $revision = $this->revision($book);
         abort_unless($revision, 404);
+
+        return [$book, $revision];
+    }
+
+    // Never expose storage paths or authenticated ERP image URLs.
+    private function localImage(ProductMedia $media): bool
+    {
+        $path = (string) $media->storage_path;
+
+        return in_array($media->mime_type, ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)
+            && str_starts_with($path, 'products/'.$media->product_id.'/')
+            && ! str_contains($path, '..') && ! str_contains($path, chr(92))
+            && Storage::disk('local')->exists($path)
+            && Storage::disk('local')->size($path) <= 8 * 1024 * 1024;
+    }
+
+    private function publicImage(ProductMedia $media): ?string
+    {
+        $url = trim((string) $media->source_url);
+        $parts = parse_url($url);
+        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
+            || ! in_array(strtolower($parts['host'] ?? ''), ['beyourlover.com', 'www.beyourlover.com'], true)
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['port']) || isset($parts['query'])
+            || ! preg_match('~^/wp-content/uploads/[^?#]+\.(?:png|jpe?g|webp|gif)$~iD', $parts['path'] ?? '')) {
+            return null;
+        }
+
+        return $url;
+    }
+
+    public function sharedImage(string $token, string $sku, ?string $shareId = null): ProductMedia
+    {
+        [, $revision] = $this->sharedRevision($token, $shareId);
+        $row = collect($revision->payload['rows'])->first(fn ($r) => $r['sku'] === $sku);
+        abort_unless($row, 404);
+        abort_unless(Product::query()->businessCatalog()->whereKey($row['product_id'])->where('sku', $sku)->where('is_active', true)->exists(), 404);
+        $media = ProductMedia::query()->where('product_id', $row['product_id'])->orderByDesc('is_primary')->orderBy('position')->get()->first(fn ($m) => $this->localImage($m));
+        abort_unless($media, 404);
+
+        return $media;
+    }
+
+    public function shared(string $token, ?string $shareId = null): array
+    {
+        [$book, $revision] = $this->sharedRevision($token, $shareId);
         $payload = $revision->payload;
         $rows = collect($payload['rows']);
         // Published price snapshot; live inventory only for explicitly approved warehouses.
@@ -288,8 +379,19 @@ final class PriceBookService
             $warehouses = collect($reader->activeWarehouses())->whereIn('id', $payload['warehouse_ids'])->map(fn ($w) => ['id' => (int) $w['id'], 'name' => $w['name']])->values()->all();
             $stock = $reader->forProductIds($rows->pluck('product_id')->all());
         }
-        $publicRows = $rows->map(function ($r) use ($warehouses, $stock) {
+        $images = ProductMedia::query()->whereIn('product_id', $rows->pluck('product_id'))->orderByDesc('is_primary')->orderBy('position')->get()->groupBy('product_id');
+        $terms = $book->kind === 'dealer' ? ($payload['terms'] ?? []) : [];
+        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book) {
             $result = array_intersect_key($r, array_flip(['sku', 'name', 'brand', 'unit_price', 'specifications', 'features']));
+            $media = $images->get($r['product_id'], collect());
+            $result['has_image'] = $media->contains(fn ($m) => $this->localImage($m));
+            $result['image_url'] = $media->map(fn ($m) => $this->publicImage($m))->filter()->first();
+            if ($book->kind === 'dealer') {
+                $result['moq'] = $r['moq'] ?? null;
+                if (! empty($terms['show_standard_prices'])) {
+                    $result['tiers'] = array_intersect_key($r['public_tiers'] ?? [], array_flip(['msrp', 'wholesale_price', 'distributor_price']));
+                }
+            }
             $perWarehouse = collect($stock[$r['product_id']] ?? [])->keyBy('warehouse_id');
             $result['stock'] = collect($warehouses)->mapWithKeys(fn ($w) => [(string) $w['id'] => $perWarehouse->get($w['id'])['quantity_available'] ?? null])->all();
 
@@ -301,7 +403,7 @@ final class PriceBookService
         }
 
         return ['title' => $this->title($book), 'currency' => $payload['currency'], 'version' => (int) $revision->id,
-            'published_at' => $revision->reviewed_at, 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
+            'published_at' => $revision->reviewed_at, 'terms' => $terms, 'kind' => $book->kind, 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
     }
 
     public function record(User $actor, string $event, int $bookId, ?array $before, ?array $after): void

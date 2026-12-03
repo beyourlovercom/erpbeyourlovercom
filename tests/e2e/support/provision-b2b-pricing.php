@@ -29,6 +29,13 @@ DB::transaction(function()use($pw){
         $user=User::query()->create(['email'=>$email,'name'=>$email,'password'=>Hash::make($pw),'is_active'=>true]);
         $user->roles()->attach($role);
     }
-    Product::query()->create(['sku'=>'UAT-B2B-SF036C','name'=>'Synthetic B2B test product','brand'=>'UAT only','is_active'=>true]);
+    $product=Product::query()->create(['sku'=>'UAT-B2B-SF036C','name'=>'Synthetic B2B test product','brand'=>'UAT only','is_active'=>true]);
+    $root=realpath((string)getenv('BYL_E2E_RUN_ROOT'));
+    if(realpath(storage_path())===realpath($root.'/storage') && is_dir($root.'/storage/app/private')){
+        $image=base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==');
+        $path='products/'.$product->id.'/b2b-fixture.png';
+        \Illuminate\Support\Facades\Storage::disk('local')->put($path,$image);
+        \App\Modules\Products\Infrastructure\Models\ProductMedia::query()->create(['product_id'=>$product->id,'provider'=>'erp_manual','connection_key'=>'local','provider_media_key'=>'e2e-fixture','source_url'=>'local://fixture','storage_path'=>$path,'mime_type'=>'image/png','size_bytes'=>strlen($image),'sha256'=>hash('sha256',$image),'position'=>1,'is_primary'=>true]);
+    }
 });
 echo "B2B_SYNTHETIC_PROVISION_PASS\n";

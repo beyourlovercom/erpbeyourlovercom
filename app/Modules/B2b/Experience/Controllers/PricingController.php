@@ -12,6 +12,7 @@ use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -149,16 +150,16 @@ final class PricingController
         $d = $r->validate(['revoke' => 'required|boolean']);
         $token = $this->service->share($r->user(), $book, (bool) $d['revoke']);
 
-        return response()->json(['path' => $token ? '/b2b/shared#'.$token : null])->header('Cache-Control', 'private, no-store');
+        return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
     }
 
-    public function sharedPage()
+    public function sharedPage(?string $shareId = null)
     {
         $nonce = Str::random(40);
 
-        return response()->view('b2b.shared', ['nonce' => $nonce])->withHeaders([
+        return response()->view('b2b.shared', ['nonce' => $nonce, 'shareId' => $shareId])->withHeaders([
             'Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow, noarchive',
-            'Content-Security-Policy' => "default-src 'none'; script-src 'nonce-{$nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            'Content-Security-Policy' => "default-src 'none'; script-src 'nonce-{$nonce}'; style-src 'unsafe-inline'; img-src 'self' blob: https://beyourlover.com https://www.beyourlover.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }
@@ -170,11 +171,24 @@ final class PricingController
             return response()->json(['message' => '链接无效或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
         }
         try {
-            $data = $this->service->shared($token);
+            $shareId = $r->input('share_id');
+            abort_unless($shareId === null || (is_string($shareId) && preg_match('/^[0-9a-f]{24}$/D', $shareId)), 404);
+            $data = $this->service->shared($token, $shareId);
         } catch (NotFoundHttpException) {
             return response()->json(['message' => '链接无效、过期或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
         }
 
         return response()->json($data)->withHeaders(['Cache-Control' => 'private, no-store', 'X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function sharedImage(Request $r)
+    {
+        $data = $r->validate(['token' => 'required|string|regex:/^[0-9a-f]{64}$/D', 'sku' => 'required|string|max:100', 'share_id' => 'nullable|string|regex:/^[0-9a-f]{24}$/D']);
+        $media = $this->service->sharedImage($data['token'], $data['sku'], $data['share_id'] ?? null);
+
+        return Storage::disk('local')->response($media->storage_path, null, [
+            'Content-Type' => $media->mime_type, 'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff', 'X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer',
+        ]);
     }
 }

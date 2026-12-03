@@ -12,15 +12,18 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/b2b/data/books', [C::class, 'books'])->name('b2b.books');
     Route::get('/b2b/data/entities', [C::class, 'entities'])->name('b2b.entities');
     Route::get('/b2b/data/products', [C::class, 'products'])->name('b2b.products');
-    Route::post('/b2b/data/companies', [C::class, 'createCompany'])->middleware('throttle:30,1')->name('b2b.company.store');
-    Route::post('/b2b/data/books', [C::class, 'createBook'])->middleware('throttle:30,1')->name('b2b.book.store');
+    Route::post('/b2b/data/companies', [C::class, 'createCompany'])->middleware('throttle:30,1,b2b-company')->name('b2b.company.store');
+    Route::post('/b2b/data/books', [C::class, 'createBook'])->middleware('throttle:30,1,b2b-book')->name('b2b.book.store');
     Route::get('/b2b/data/books/{book}', [C::class, 'show'])->whereNumber('book')->name('b2b.book.show');
-    Route::post('/b2b/data/books/{book}/submit', [C::class, 'submit'])->whereNumber('book')->middleware('throttle:20,1')->name('b2b.book.submit');
-    Route::post('/b2b/data/books/{book}/review', [C::class, 'review'])->whereNumber('book')->middleware('throttle:30,1')->name('b2b.book.review');
-    Route::post('/b2b/data/books/{book}/share', [C::class, 'share'])->whereNumber('book')->middleware('throttle:10,1')->name('b2b.book.share');
-    Route::post('/b2b/data/import-preview', [C::class, 'importPreview'])->middleware('throttle:5,1')->name('b2b.import.preview');
+    Route::post('/b2b/data/books/{book}/submit', [C::class, 'submit'])->whereNumber('book')->middleware('throttle:20,1,b2b-submit')->name('b2b.book.submit');
+    Route::post('/b2b/data/books/{book}/review', [C::class, 'review'])->whereNumber('book')->middleware('throttle:30,1,b2b-review')->name('b2b.book.review');
+    Route::post('/b2b/data/books/{book}/share', [C::class, 'share'])->whereNumber('book')->middleware('throttle:10,1,b2b-link')->name('b2b.book.share');
+    Route::post('/b2b/data/import-preview', [C::class, 'importPreview'])->middleware('throttle:5,1,b2b-import')->name('b2b.import.preview');
 });
-Route::middleware(['web', 'throttle:30,1'])->group(function () {
+Route::middleware(['web', 'throttle:30,1,b2b-shared-data'])->group(function () {
+    Route::get('/b2b/share/{shareId}', [C::class, 'sharedPage'])->where('shareId', '[0-9a-f]{24}')->name('b2b.share.page');
     Route::get('/b2b/shared', [C::class, 'sharedPage'])->name('b2b.shared');
     Route::post('/b2b/shared/data', [C::class, 'sharedData'])->name('b2b.shared.data');
 });
+
+Route::post('/b2b/shared/image', [C::class, 'sharedImage'])->middleware(['web', 'throttle:180,1,b2b-shared-image'])->name('b2b.shared.image');

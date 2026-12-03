@@ -3,11 +3,14 @@ import {chromium} from '@playwright/test'
 import {spawn} from 'node:child_process'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import {mkdir} from 'node:fs/promises'
 const hold=process.env.BYL_B2B_OWNER_UAT==='1'
 let run,server,browser
 try {
  run=await createDisposableRun()
  const {env,runRoot}=run
+ env.LARAVEL_STORAGE_PATH=path.join(runRoot,'storage')
+ for(const sub of ['app/private','app/public','framework/cache/data','framework/sessions','framework/views','logs'])await mkdir(path.join(env.LARAVEL_STORAGE_PATH,sub),{recursive:true,mode:0o700})
  for(const args of [
   ['tests/e2e/support/provision-users.php','--runtime-preflight'],
   ['artisan','migrate','--force','--quiet'],
@@ -15,7 +18,7 @@ try {
   ['tests/e2e/support/provision-b2b-pricing.php'],
  ]) await runManagedChild('php',args,{env,timeout:30000})
  assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true})
- server=spawn('php',['-d','upload_max_filesize=42M','-d','post_max_size=48M','-S','127.0.0.1:'+run.port,path.resolve('vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php')],{env,cwd:path.resolve('public'),stdio:'ignore'})
+ server=spawn('php',['-d','variables_order=EGPCS','-d','upload_max_filesize=42M','-d','post_max_size=48M','-S','127.0.0.1:'+run.port,path.resolve('vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php')],{env,cwd:path.resolve('public'),stdio:'ignore'})
  const base=env.BYL_E2E_BASE_URL
  let ready=false
  for(let i=0;i<80;i++){try{if((await fetch(base+'/login')).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
@@ -79,13 +82,28 @@ try {
  await button(sales,'打开专属价表');await button(sales,'编辑 / 添加商品');await chooseProduct(sales)
  assert.equal(await sales.getByLabel('UAT-B2B-SF036C 专属报价').inputValue(),'17.00')
  await sales.getByLabel('UAT-B2B-SF036C 专属报价').fill('16')
+ await sales.getByLabel('UAT-B2B-SF036C MOQ').fill('12')
+ await sales.getByLabel('Sample MOQ（件）').fill('2')
+ await sales.getByLabel('Wholesale MOQ（件）').fill('10')
+ await sales.getByLabel('Distributor MOQ（件）').fill('50')
  await submit(sales);await approve(admin,'Synthetic Dealer UAT');console.log('B2B_BROWSER_STEP dealer approved')
  await sales.goto('/b2b/quotes')
  await sales.getByLabel('选择已有价表').locator('option').filter({hasText:'Synthetic Dealer UAT'}).waitFor({state:'attached'})
  await sales.getByLabel('选择已有价表').selectOption({label:await sales.getByLabel('选择已有价表').locator('option').filter({hasText:'Synthetic Dealer UAT'}).innerText()})
  sales.once('dialog',d=>d.accept());await button(sales,'生成共享链接')
  const dealerLink=await sales.getByLabel('30天只读链接').inputValue()
+ assert.match(dealerLink,/\/b2b\/share\/[a-f0-9]{24}#[a-f0-9]{64}$/)
+ assert.notEqual(link.split('#')[0],dealerLink.split('#')[0])
  await external.goto(dealerLink);await external.getByRole('cell',{name:'16.00',exact:true}).waitFor()
+ await external.getByRole('cell',{name:'69.00',exact:true}).waitFor()
+ await external.getByRole('cell',{name:'25.00',exact:true}).waitFor()
+ await external.getByRole('cell',{name:'17.00',exact:true}).waitFor()
+ await external.getByText('MOQ: 12 units',{exact:true}).waitFor()
+ await external.locator('#table tbody img:not([hidden])').waitFor()
+ await external.getByLabel('Search SKU or product').fill('NO-MATCH')
+ await external.getByText('No products match your filters.').waitFor()
+ await external.getByLabel('Search SKU or product').fill('')
+ await external.getByRole('cell',{name:'16.00',exact:true}).waitFor()
  assert(!(await external.locator('body').innerText()).includes('18.00'))
  assert.deepEqual(errors,[])
  console.log('B2B_BROWSER_PASS standard-review,partner-reference,partner-share-revoke,dealer-create,quote-review,dealer-share,price-isolation')

@@ -7,9 +7,11 @@ use App\Models\User;
 use App\Modules\Customers\Infrastructure\Models\Company;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -146,5 +148,46 @@ final class PricingCenterTest extends TestCase
                 $sheet->disconnectWorksheets();
             }
         }
+    }
+
+    public function test_dealer_public_tiers_terms_image_and_share_identity_are_scoped(): void
+    {
+        Storage::fake('local');
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $p = Product::query()->create(['sku' => 'VISUAL-01', 'name' => 'Synthetic catalogue product', 'is_active' => true, 'brand' => 'Example']);
+        $other = Product::query()->create(['sku' => 'VISUAL-02', 'name' => 'Not in quote', 'is_active' => true]);
+        foreach ([$p, $other] as $item) {
+            $path = 'products/'.$item->id.'/catalogue.png';
+            Storage::disk('local')->put($path, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='));
+            ProductMedia::query()->create(['product_id' => $item->id, 'provider' => 'erp_manual', 'connection_key' => 'local', 'provider_media_key' => 'fixture-'.$item->id, 'source_url' => 'local://fixture', 'storage_path' => $path, 'mime_type' => 'image/png', 'size_bytes' => 70, 'sha256' => hash('sha256', 'fixture-'.$item->id), 'position' => 1, 'is_primary' => true]);
+        }
+        $standard = $this->book();
+        $v = $this->submit($sales, $standard, [$this->row($p, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17', 'specifications' => 'Synthetic spec'])]);
+        $this->approve($admin, $standard, $v);
+        $company = Company::query()->create(['name' => 'Visual Dealer A', 'owner_id' => $sales->id, 'status' => 'prospect']);
+        $book = $this->actingAs($sales)->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        $terms = ['show_standard_prices' => true, 'sample_moq' => 2, 'wholesale_moq' => 10, 'distributor_moq' => 50, 'lead_time' => 'Test only', 'payment' => 'Synthetic terms'];
+        $revision = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '16', 'moq' => 12])], null, ['terms' => $terms]);
+        $this->approve($admin, $book, $revision);
+        $path = $this->actingAs($sales)->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        [$url,$token] = explode('#', $path);
+        $id = basename($url);
+        $this->assertSame('/b2b/share/'.substr(hash('sha256', $token), 0, 24), $url);
+        $this->get($url)->assertOk()->assertHeader('Referrer-Policy', 'no-referrer')->assertSee('Pricing Standards &amp; MOQ Rules', false);
+        $payload = ['token' => $token, 'share_id' => $id];
+        $this->postJson('/b2b/shared/data', $payload)->assertOk()->assertJsonPath('rows.0.tiers.msrp', '69.00')->assertJsonPath('rows.0.tiers.wholesale_price', '25.00')->assertJsonPath('rows.0.tiers.distributor_price', '17.00')->assertJsonPath('rows.0.unit_price', '16.00')->assertJsonPath('rows.0.moq', 12)->assertJsonPath('terms.sample_moq', 2)->assertJsonPath('rows.0.specifications', 'Synthetic spec')->assertJsonPath('rows.0.has_image', true)->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('rows.0.storage_path');
+        $this->postJson('/b2b/shared/data', ['token' => $token, 'share_id' => str_repeat('a', 24)])->assertNotFound();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $other->sku])->assertNotFound();
+        $next = $this->submit($sales, $standard, [$this->row($p, ['msrp' => '70', 'wholesale_price' => '26', 'distributor_price' => '19'])], $v);
+        $this->approve($admin, $standard, $next);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
+        $draft = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '18'])], $revision, ['terms' => ['show_standard_prices' => false]]);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
+        $this->approve($admin, $book, $draft);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.unit_price', '18.00')->assertJsonMissingPath('rows.0.tiers');
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertNotFound();
     }
 }
