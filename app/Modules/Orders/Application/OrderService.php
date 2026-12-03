@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 final class OrderService
 {
@@ -160,6 +161,30 @@ final class OrderService
                 fn ($value, string $key): bool => ! isset($protected['address.'.$key]) && ! $allocated,
                 ARRAY_FILTER_USE_BOTH,
             );
+            if (! $created && array_key_exists('recipient_customs_id', $safeAddress)) {
+                $existingAddress = $order->address()->lockForUpdate()->first();
+                $identityFields = ['recipient_name', 'country', 'address_line_1', 'address_line_2', 'city', 'postal_code'];
+                if ($existingAddress && (filled($existingAddress->recipient_customs_id)
+                    || collect($identityFields)->contains(fn ($key): bool => isset($protected['address.'.$key])
+                        && trim((string) $existingAddress->{$key}) !== trim((string) ($data->address[$key] ?? ''))))) {
+                    unset($safeAddress['recipient_customs_id']);
+                }
+            }
+            // A pending domestic shipment may already be allocated before the
+            // previously omitted checkout tax ID is imported. Fill only an empty
+            // ID for the exact same recipient snapshot; do not reopen address edits.
+            if ($allocated && filled($data->address['recipient_customs_id'] ?? null)
+                && ! isset($protected['address.recipient_customs_id'])
+                && $localStatus === OrderStatus::PendingShipment->value
+                && $order->shipment?->shipment_status === 'pending'
+                && $order->shipment?->warehouse?->code === 'FACTORY') {
+                $address = $order->address()->lockForUpdate()->first();
+                $sameRecipient = $address !== null && collect(['recipient_name', 'country', 'address_line_1', 'address_line_2', 'city', 'postal_code'])
+                    ->every(fn ($key): bool => trim((string) $address->{$key}) === trim((string) ($data->address[$key] ?? '')));
+                if ($sameRecipient && blank($address->recipient_customs_id)) {
+                    $safeAddress['recipient_customs_id'] = $data->address['recipient_customs_id'];
+                }
+            }
             if ($safeAddress !== []) {
                 $order->address()->updateOrCreate(['order_id' => $order->getKey()], $safeAddress);
             }
@@ -414,26 +439,29 @@ final class OrderService
     public function setShipmentNotifications(Authenticatable $actor, array $ids, bool $notified): int
     {
         abort_unless(self::canManageShipmentNotifications($actor), 403, '没有合作订单发货通知操作权限。');
+
         return DB::transaction(function () use ($actor, $ids, $notified): int {
             $orders = $this->filteredQuery(KolOrderAccessScope::scopeFilters($actor, [
                 'collaboration_scope' => true, 'oms_selected_ids' => $ids,
             ]))->reorder('id')->lockForUpdate()->get();
             if ($orders->count() !== count($ids)) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['order_ids' => '部分订单已归档或不在可操作的合作订单范围，请重新勾选。']);
+                throw ValidationException::withMessages(['order_ids' => '部分订单已归档或不在可操作的合作订单范围，请重新勾选。']);
             }
             // Lock and validate every current shipment before changing any order.
             foreach ($orders as $order) {
                 $tracking = CollaborationShipmentTracking::lockedForOrder($order);
                 if ($order->order_status === OrderStatus::Cancelled ||
                     ($notified && $tracking['tracking_numbers'] === [])) {
-                    throw \Illuminate\Validation\ValidationException::withMessages([
-                        'order_ids' => '订单 '.$order->erp_order_id.' 已取消或没有有效物流单号，未修改任何订单。'
+                    throw ValidationException::withMessages([
+                        'order_ids' => '订单 '.$order->erp_order_id.' 已取消或没有有效物流单号，未修改任何订单。',
                     ]);
                 }
             }
             $changed = 0;
             foreach ($orders as $order) {
-                if (($order->shipment_notified_at !== null) === $notified) continue;
+                if (($order->shipment_notified_at !== null) === $notified) {
+                    continue;
+                }
                 $before = $order->only(['shipment_notified_at', 'shipment_notified_by']);
                 $order->forceFill([
                     'shipment_notified_at' => $notified ? now() : null,
@@ -444,6 +472,7 @@ final class OrderService
                     null, AuditSource::Web);
                 $changed++;
             }
+
             return $changed;
         });
     }
@@ -953,6 +982,9 @@ final class OrderService
         $data = $this->auditData($order);
         $data['currency'] = $order->currency;
         $data['address'] = $order->address?->toArray();
+        if (is_array($data['address']) && array_key_exists('recipient_customs_id', $data['address'])) {
+            $data['address']['recipient_customs_id'] = filled($data['address']['recipient_customs_id']) ? '[present]' : null;
+        }
         $data['items'] = $order->items()->get()->toArray();
         $data['external_references'] = $order->externalReferences()->get(['provider', 'connection_key', 'reference', 'provider_modified_at'])->toArray();
         $financials = $order->financials()->first();
