@@ -99,6 +99,13 @@ try {
  await external.getByRole('cell',{name:'25.00',exact:true}).waitFor()
  await external.getByRole('cell',{name:'17.00',exact:true}).waitFor()
  await external.getByText('MOQ: 12 units',{exact:true}).waitFor()
+ const vertical=await external.evaluate(()=>{const catalog=document.querySelector('.catalog').getBoundingClientRect(),rules=document.querySelector('#ordering-rules').getBoundingClientRect(),blocks=[...document.querySelectorAll('.policy-block')].map(x=>x.getBoundingClientRect());return rules.top>=catalog.bottom&&Math.abs(rules.width-catalog.width)<2&&blocks.length===3&&blocks.every((b,i)=>i===0||b.top>=blocks[i-1].bottom)&&!document.querySelector('aside,.hero,.info')})
+ assert(vertical)
+ const originalShare=external.url()
+ await external.getByRole('button',{name:'Ordering rules ↓',exact:true}).click()
+ assert.equal(external.url(),originalShare)
+ await external.waitForFunction(()=>document.querySelector('#ordering-rules').getBoundingClientRect().top<innerHeight)
+
  await external.locator('#table tbody img:not([hidden])').waitFor()
  await external.getByLabel('Search SKU or product').fill('NO-MATCH')
  await external.getByText('No products match your filters.').waitFor()
