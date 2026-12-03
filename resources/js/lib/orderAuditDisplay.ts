@@ -1,4 +1,16 @@
 const labels: Record<string, string> = {
+  'order.operation_not_completed': '订单操作未完成',
+  'order.batch_domestic_review': '国内批量审核',
+  'order.batch_oversea_review': '海外批量审核',
+  'order.batch_return_allocation': '批量退回分仓',
+  'order.batch_shipment_confirmation': '批量确认发货',
+  'order.tracking_import_result': '物流单号回传结果',
+  'order.dispatch_export_result': '物流发货文件生成',
+  'logistics.provider_batch_state.moreplus': '美西仓 API 批次当前状态',
+  'logistics.provider_batch_state.de': '德国仓 API 批次当前状态',
+  'logistics.provider_batch_state.ny': '美东仓 API 批次当前状态',
+  'logistics.provider_batch_state.ca': '加拿大仓 API 批次当前状态',
+  'sync.order_result': '订单同步结果',
   created: '创建订单',
   'order.created': '创建订单',
   'order.inbound_created': '同步并创建订单',
@@ -101,4 +113,14 @@ export function orderAuditTime(value: string | null): string {
   if (!Number.isFinite(date.getTime())) return '时间未知'
   const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]))
   return parts.year + '-' + parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute + ':' + parts.second
+}
+
+export function orderAuditOutcome(outcome?: string | null): string {
+  const outcomes: Record<string,string> = { generated:'文件已生成（非下单）', completed:'已处理', succeeded:'成功', not_completed:'未完成', failed:'失败', skipped:'跳过', conflict:'冲突', retrying:'待重试', unconfirmed:'结果待核实' }
+  if (outcome?.startsWith('provider_')) {
+    const status = outcome.slice(9)
+    const provider: Record<string,string> = {queued:'待提交', processing:'处理中', in_flight:'处理中', acknowledged:'已应答，待核实', oms_visible:'OMS 已查到订单（非出库确认）', accepted:'已受理（非出库确认）', submitted:'已提交（非出库确认）', skipped:'跳过', failed:'失败', needs_review:'待核实', uncertain:'结果不确定', cancelled:'已取消', simulated:'模拟结果'}
+    return provider[status] ?? '状态待核实'
+  }
+  return outcome ? (outcomes[outcome] ?? '结果待核实') : ''
 }

@@ -6,7 +6,7 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
 import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
-import { orderAuditAction, orderAuditActor, orderAuditTime } from '../../lib/orderAuditDisplay'
+import { orderAuditAction, orderAuditActor, orderAuditTime, orderAuditOutcome } from '../../lib/orderAuditDisplay'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 
 const commonCurrencyOptions = [
@@ -166,7 +166,7 @@ const props = withDefaults(defineProps<{
   warehouseRouting?: Record<number,{ carrier:string|null; service:string|null; carrier_service_id:number|null; automatic:boolean }>
   carrierOptions?: CarrierOption[]
   allocationUi?: AllocationUi
-  audit: { id?: number; action: string; actor_id: number | null; actor_name?: string | null; created_at: string | null; reason?: string }[]
+  audit: { id?: number | string; action: string; actor_id: number | null; actor_name?: string | null; created_at: string | null; reason?: string; order_number?: string | null; source?: string; outcome?: string | null; diagnostic_id?: string | null; time_basis?: string; initiator_name?: string | null }[]
   orderNotes?: { id: number; author_name: string; body: string; created_at: string | null }[]
   canAppendOrderNote?: boolean
   isCollaborationOrder?: boolean
@@ -199,6 +199,10 @@ const props = withDefaults(defineProps<{
 
 }>(), { canAppendOrderNote: false, canMarkOperational: false, isDomesticFactory:false, canMarkDomesticStockout:false, canEditOrder: false, canSyncChildAddresses: false, canEditWorkflowStatus: false, canManageAuxiliary: false, canArchiveOrder: false, operationallyArchived: false, directlyArchived: false, canManageProductPackaging: false, canViewPackagingEvidence: false, canCreateProcurement: false, canCreateReplacement: false, canForceTrackingSync: false, canOperateLogistics: false, canReopenFulfillment: false, canViewProfit: false })
 
+
+const auditVisibleCount = ref(30)
+const visibleAudit = computed(() => props.audit.slice(0, auditVisibleCount.value))
+watch(() => props.order.id, () => { auditVisibleCount.value = 30 })
 
 const notificationBusy = ref(false)
 async function setShipmentNotification(notified:boolean) {
@@ -1842,11 +1846,12 @@ onBeforeUnmount(() => {
           </div>
           </div>
           <ul class="ord-audit-list">
-            <li v-for="(event, index) in audit" :key="event.id ?? index" class="ord-audit-item">
-              <span class="ord-audit-action">{{ orderAuditAction(event.action) }}</span>
-              <small class="ord-audit-meta">{{ orderAuditActor(event) }} · {{ orderAuditTime(event.created_at) }}</small>
+            <li v-for="(event, index) in visibleAudit" :key="event.id ?? index" class="ord-audit-item">
+              <span class="ord-audit-action" :title="event.diagnostic_id ? '诊断编号：'+event.diagnostic_id : undefined">{{ orderAuditAction(event.action) }}<template v-if="event.outcome"> · {{ orderAuditOutcome(event.outcome) }}</template><template v-if="event.order_number && event.order_number !== order.erp_order_id"> · {{ event.order_number }}</template></span>
+              <small class="ord-audit-meta" :title="event.time_basis === 'legacy_unverified' ? '历史时间按原记录展示，实际时区未经独立核实' : undefined">{{ event.initiator_name ? '提交人：'+event.initiator_name : orderAuditActor(event) }} · {{ orderAuditTime(event.created_at) }}</small>
             </li>
           </ul>
+          <button v-if="auditVisibleCount < audit.length" type="button" class="erp-btn" @click="auditVisibleCount += 30">查看更多操作记录（{{ Math.min(auditVisibleCount, audit.length) }}/{{ audit.length }}）</button>
         </div>
 
       </div>

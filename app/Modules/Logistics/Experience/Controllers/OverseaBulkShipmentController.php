@@ -136,6 +136,8 @@ final class OverseaBulkShipmentController extends Controller
             }
         }
 
+        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_shipment_confirmation');
+
         return response()->json([
             'total' => count($ids),
             'success_count' => count(array_filter($results, static fn (array $r): bool => $r['ok'])),

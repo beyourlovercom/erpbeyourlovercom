@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
+use App\Modules\Audit\Application\OrderOperationOutcome;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
@@ -381,6 +382,7 @@ final class OverseaWarehouseController
             422, '已取消的 ERP 订单不能导出。');
         abort_if($shipment->order->isOperationallyArchived(), 409, '运营归档订单不可导出发货文件。');
         $file = $this->outboundFiles->exportManualUsSmOrder($shipment);
+        app(OrderOperationOutcome::class)->record(request(), $shipment->order, 'order.dispatch_export_result', 'generated');
 
         return response($file['bytes'], 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -434,6 +436,14 @@ final class OverseaWarehouseController
         try {
             $file = $this->outboundFiles->exportReady($warehouse, $exportShipments);
             $blocked = [...$blocked, ...$file['blocked']];
+            foreach ($exportShipments as $shipment) {
+                if ($shipment->order && in_array((int) $shipment->order_id, $file['exported_order_ids'], true)) {
+                    app(OrderOperationOutcome::class)->record($request, $shipment->order, 'order.dispatch_export_result', 'generated');
+                } elseif ($shipment->order && in_array((int) $shipment->order_id, $file['blocked_order_ids'], true)) {
+                    app(OrderOperationOutcome::class)->record($request, $shipment->order, 'order.dispatch_export_result', 'not_completed');
+                }
+            }
+
         } catch (DomainException|InvalidArgumentException $e) {
             abort(422, $e->getMessage());
         }
@@ -470,6 +480,22 @@ final class OverseaWarehouseController
         $stored = $request->session()->get($key);
         abort_unless(is_array($stored), 409, '没有有效的单号表预览，请重新上传。');
         $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
+        $auditOutcomes = app(OrderOperationOutcome::class);
+        foreach ($result['rows'] as $row) {
+            if (empty($row['order_id'])) {
+                continue;
+            }
+            $order = Order::query()->find((int) $row['order_id']);
+            if ($order) {
+                $auditOutcomes->record($request, $order, 'order.tracking_import_result', match ($row['status']) {
+                    'applied' => 'completed',
+                    'noop' => 'skipped',
+                    'blocked' => 'not_completed',
+                    default => 'unconfirmed',
+                });
+            }
+        }
+
         $request->session()->forget($key);
         $pending = collect($result['sync'])->where('status', 'pending')->count();
         $handoffFailed = collect($result['sync'])->where('status', 'handoff_failed')->count();
@@ -641,6 +667,8 @@ final class OverseaWarehouseController
                 $results[] = ['order_id' => $id, 'ok' => false, 'message' => '业务状态不允许操作'];
             }
         }
+
+        app(OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_oversea_review');
 
         return response()->json([
             'results' => $results,
