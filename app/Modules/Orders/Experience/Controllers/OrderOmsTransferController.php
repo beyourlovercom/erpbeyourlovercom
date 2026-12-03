@@ -4,12 +4,15 @@ namespace App\Modules\Orders\Experience\Controllers;
 
 use App\Modules\Logistics\Application\OverseaFiles\ProviderXlsxWriter;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
+use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -39,6 +42,16 @@ final class OrderOmsTransferController
         KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
         $this->pilot($request, 'preview');
 
+        if ($request->query('source_format') === 'amazon_fbm') {
+            abort_unless(AmazonFbmAdapter::enabled(), 404);
+
+            return response(app(\App\Modules\Orders\Application\Amazon\AmazonFbmReport::class)->template(), 200, [
+                'Content-Type' => 'text/tab-separated-values; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="Amazon-FBM-Unshipped-Orders-Template.txt"',
+                'Cache-Control' => 'no-store, private',
+            ]);
+        }
+
         return response($this->import->template(), 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Content-Disposition' => 'attachment; filename="BYL-ERP-Order-Import-Template-V2.xlsx"',
@@ -52,12 +65,15 @@ final class OrderOmsTransferController
         $this->pilot($request, 'preview');
         try {
             $payload = $request->validate([
-                'file' => ['required', 'file', 'extensions:xlsx', 'max:5120'],
+                'file' => ['required', 'file', $request->input('source_format') === 'amazon_fbm' ? 'extensions:txt,tsv,csv,xlsx' : 'extensions:xlsx', 'max:5120'],
+                'source_format' => ['nullable', Rule::in(['standard', 'amazon_fbm'])],
+                'amazon_mapping' => ['nullable', 'string', 'max:524288'],
                 'import_type' => ['required', Rule::in(OrderOmsBatchImport::IMPORT_TYPES)],
                 'partner_id' => ['nullable', 'integer', 'min:1'],
             ]);
             KolOrderAccessScope::authorizeCreate($request->user(), OrderOmsBatchImport::importKind($payload['import_type']));
-            $result = $this->import->inspect($payload['file'], $request->user(), $payload['import_type'], isset($payload['partner_id']) ? (int) $payload['partner_id'] : null);
+            [$format, $mapping] = $this->importContext($payload);
+            $result = $this->import->inspect($payload['file'], $request->user(), $payload['import_type'], isset($payload['partner_id']) ? (int) $payload['partner_id'] : null, $format, $mapping);
             unset($result['orders']);
 
             return response()->json($result);
@@ -72,7 +88,9 @@ final class OrderOmsTransferController
         $this->pilot($request, 'commit');
         try {
             $payload = $request->validate([
-                'file' => ['required', 'file', 'extensions:xlsx', 'max:5120'],
+                'file' => ['required', 'file', $request->input('source_format') === 'amazon_fbm' ? 'extensions:txt,tsv,csv,xlsx' : 'extensions:xlsx', 'max:5120'],
+                'source_format' => ['nullable', Rule::in(['standard', 'amazon_fbm'])],
+                'amazon_mapping' => ['nullable', 'string', 'max:524288'],
                 'token' => ['required', 'string', 'max:8000'],
                 'import_type' => ['required', Rule::in(OrderOmsBatchImport::IMPORT_TYPES)],
                 'confirm' => ['required', 'accepted'],
@@ -81,10 +99,60 @@ final class OrderOmsTransferController
 
             KolOrderAccessScope::authorizeCreate($request->user(), OrderOmsBatchImport::importKind($payload['import_type']));
 
-            return response()->json($this->import->commit($payload['file'], $payload['token'], $request->user(), $payload['import_type'], isset($payload['partner_id']) ? (int) $payload['partner_id'] : null));
+            [$format, $mapping] = $this->importContext($payload);
+
+            return response()->json($this->import->commit($payload['file'], $payload['token'], $request->user(), $payload['import_type'], isset($payload['partner_id']) ? (int) $payload['partner_id'] : null, $format, $mapping));
         } catch (ValidationException $e) {
             return response()->json(['message' => '批量创建失败，请重新预检', 'errors' => $e->errors()], 422);
         }
+    }
+
+    private function importContext(array $payload): array
+    {
+        $format = $payload['source_format'] ?? 'standard';
+        if ($format !== 'amazon_fbm') {
+            return ['standard', []];
+        }
+        abort_unless(AmazonFbmAdapter::enabled(), 404);
+        if ($payload['import_type'] !== 'collaboration') {
+            throw ValidationException::withMessages(['import_type' => 'Amazon FBM 仅支持合作订单。']);
+        }
+        $mapping = json_decode($payload['amazon_mapping'] ?? '', true);
+        if (! is_array($mapping) || ! array_is_list($mapping) || count($mapping) > 2000) {
+            throw ValidationException::withMessages(['amazon_mapping' => '请读取文件并确认 SKU 映射及结算价格。']);
+        }
+
+        return [$format, $mapping];
+    }
+
+    public function amazonFields(Request $request, AmazonFbmAdapter $adapter): JsonResponse
+    {
+        abort_unless(AmazonFbmAdapter::enabled(), 404);
+        KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
+        $this->pilot($request, 'preview');
+        $data = $request->validate([
+            'file' => ['required', 'file', 'extensions:txt,tsv,csv,xlsx', 'max:5120'],
+            'partner_id' => ['required', 'integer', 'min:1'],
+        ]);
+        if (! OrderCollaborationPartner::query()->whereKey($data['partner_id'])->where('is_active', true)->whereNotNull('identity_prefix')->exists()) {
+            throw ValidationException::withMessages(['partner_id' => '请选择启用且有编号缩写的合作商。']);
+        }
+        try {
+            $orders = $adapter->read($data['file']);
+        } catch (\Throwable) {
+            throw ValidationException::withMessages(['file' => '无法读取 Amazon 待发货报表，请核对原始文件格式和字段。']);
+        }
+        $skus = collect($orders)->flatMap(fn ($order) => array_column($order['items'], 'source_sku'))->unique()->values();
+        $products = Product::query()->whereIn(\Illuminate\Support\Facades\DB::raw('LOWER(sku)'), $skus->map(fn ($sku) => mb_strtolower($sku))->all())
+            ->get(['sku'])->groupBy(fn ($product) => mb_strtolower($product->sku));
+        $mapping = $skus->map(function ($sku) use ($products) {
+            $matches = $products->get(mb_strtolower($sku));
+
+            return ['source_sku' => $sku, 'erp_sku' => $matches?->count() === 1 ? $matches->first()->sku : '',
+                'unit_price' => '', 'currency' => ''];
+        })->all();
+
+        return response()->json(['mapping' => $mapping, 'order_count' => count($orders)]);
     }
 
     public function export(Request $request): Response

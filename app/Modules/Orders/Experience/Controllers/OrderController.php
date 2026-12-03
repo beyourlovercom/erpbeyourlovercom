@@ -182,6 +182,7 @@ final class OrderController
             ])->values()->all(),
             'savedViews' => $this->views->forUser('orders', (int) $request->user()->getAuthIdentifier(), false),
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
+            'canAmazonFbm' => $scope === 'collaboration' && \App\Modules\Orders\Application\Amazon\AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
             'canManageShipmentNotifications' => $scope === 'collaboration' && OrderService::canManageShipmentNotifications($request->user()),

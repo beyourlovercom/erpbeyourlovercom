@@ -39,6 +39,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::delete('/orders/{order}/trash', [OrderTrashController::class, 'destroy'])->middleware(['can:orders.view', 'can:orders.edit'])->whereNumber('order')->name('orders.trash.destroy');
     Route::get('/orders/oms/export', [OrderOmsTransferController::class, 'export'])->middleware('can:orders.view')->name('orders.oms.export');
     Route::get('/orders/oms/import/template', [OrderOmsTransferController::class, 'template'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.template');
+    Route::post('/orders/oms/import/amazon-fields', [OrderOmsTransferController::class, 'amazonFields'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.amazon-fields');
     Route::post('/orders/oms/import/preview', [OrderOmsTransferController::class, 'preview'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.preview');
     Route::post('/orders/oms/import/confirm', [OrderOmsTransferController::class, 'confirm'])->middleware(['can:orders.view', 'can:orders.create', 'can:orders.import'])->name('orders.oms.import.confirm');
     Route::get('/orders', [OrderMasterController::class, 'index'])->middleware('can:orders.view')->name('orders.index');
@@ -59,6 +60,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.partners');
     Route::post('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'store'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.store');
     Route::patch('/orders/collaboration/partners/{partner}', [OrderCollaborationPartnerController::class, 'update'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.update');
+    Route::get('/orders/collaboration/amazon-shipment-export', [\App\Modules\Orders\Experience\Controllers\OrderAmazonShipmentController::class, 'export'])->middleware('can:orders.view')->name('orders.collaboration.amazon-shipment-export');
     Route::get('/orders/collaboration/export', [OrderController::class, 'export'])->middleware('can:orders.view')->name('orders.export.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
     Route::get('/orders/procurement', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.procurement')->defaults('order_kind', 'all')->defaults('order_scope', 'external_warehouse');
     Route::patch('/orders/{order}/address', [OrderAddressController::class, 'updateDerived'])
