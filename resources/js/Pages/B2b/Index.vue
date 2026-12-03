@@ -7,7 +7,7 @@ import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
 import type { ColDef } from 'ag-grid-community'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
-type Book={id:number;entity_id:number|null;kind:string;title:string;published_revision_id:number|null;pending_revision_id:number|null;share_active:boolean;share_recoverable:boolean;share_expires_at:string|null}
+type Book={id:number;entity_id:number|null;kind:string;title:string;published_revision_id:number|null;pending_revision_id:number|null;share_issued:boolean;share_expires_label:string|null;share_active:boolean;share_recoverable:boolean;share_expires_at:string|null}
 type Row={moq?:number|null;public_tiers?:{msrp?:string;wholesale_price?:string;distributor_price?:string};product_id:number;sku:string;name:string;brand?:string|null;msrp?:string;wholesale_price?:string;distributor_price?:string;unit_price?:string;reference_revision_id?:number;reference_price?:string;specifications?:string;features?:string}
 type Fees={operation_cost:string;estimated_shipping:string;tier_1:string;tier_2:string;tier_3:string;tier_4:string;promotion_price:string;promotion_enabled:boolean;effective_month:string}
 type Terms={msrp_description?:string;wholesale_description?:string;distributor_description?:string;your_price_description?:string;show_standard_prices:boolean;sample_moq:number|null;wholesale_moq:number|null;distributor_moq:number|null;lead_time:string;payment:string;shipping:string;notes:string}
@@ -23,6 +23,19 @@ const kind=computed(()=>props.mode==='quotes'||props.mode==='dealer'?'dealer':pr
 const mayCreate=computed(()=>kind.value==='partner'?props.canPartnerOperate:props.canB2bOperate)
 const books=ref<Book[]>([]), entities=ref<Entity[]>([]), selected=ref<number|null>(null), detail=ref<Detail|null>(null)
 const editing=ref(false), busy=ref(false), error=ref(''), notice=ref(''), reviewNote=ref(''), shareLink=ref('')
+const expiryOptions=[{value:'forever',label:'永久有效'},{value:'7',label:'7天'},{value:'30',label:'30天'},{value:'90',label:'90天'},{value:'365',label:'365天'},{value:'custom',label:'自定义截止日期'}]
+const issuePeriod=ref('forever'),issueDate=ref('')
+const expiryDialog=ref<HTMLDialogElement|null>(null),expiryTarget=ref<Book|null>(null),expiryPeriod=ref(''),expiryDate=ref('')
+const todayCN=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())
+function shareStatus(b:Book){return !b.share_issued?'未启用':!b.share_active?'已过期 · '+b.share_expires_label:b.share_expires_at===null?'永久有效':'有效至 '+b.share_expires_label}
+function expiryPayload(period:string,date:string){return {period,expires_on:period==='custom'?date:null}}
+function showExpiry(b:Book){if(busy.value)return;expiryTarget.value=b;expiryPeriod.value='';expiryDate.value='';error.value='';expiryDialog.value?.showModal()}
+async function saveExpiry(){const b=expiryTarget.value;if(!b||!expiryPeriod.value||busy.value)return;if(!b.share_active&&!window.confirm('恢复已过期的原共享链接？原持有人将重新获得访问权限。'))return;await act(async()=>{
+ const {data}=await axios.post('/b2b/data/books/'+b.id+'/share-expiry',expiryPayload(expiryPeriod.value,expiryDate.value))
+ books.value=books.value.map(x=>x.id===b.id?data.book:x)
+ if(detail.value?.book.id===b.id)detail.value={...detail.value,book:data.book}
+ expiryDialog.value?.close();notice.value='有效期已更新，原共享链接保持不变。'
+})}
 const bookSearch=ref(''), rowSearch=ref(''), addDialog=ref<HTMLDialogElement|null>(null), addMode=ref<'existing'|'new'>('existing')
 const query=ref(''), products=ref<Product[]>([]), entityQuery=ref(''), entityId=ref<number|null>(null), companyName=ref(''), country=ref('')
 const rows=ref<Row[]>([]), warehouses=ref<number[]>([])
@@ -50,7 +63,7 @@ function selectExisting(event:Event){const control=event.target as HTMLSelectEle
 
 function showError(e:unknown){const data=axios.isAxiosError(e)?e.response?.data:null;error.value=String(data?.errors?Object.values(data.errors).flat()[0]:data?.message??'操作失败，请核对网络、权限或重新加载。')}
 async function act(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';notice.value='';try{await fn()}catch(e){showError(e)}finally{busy.value=false}}
-function resetEditing(){editing.value=false;rowSearch.value='';shareLink.value='';importOpen.value=false;importRows.value=[];importIssues.value=[];importSelected.value=[];query.value='';products.value=[]}
+function resetEditing(){editing.value=false;issuePeriod.value='forever';issueDate.value='';rowSearch.value='';shareLink.value='';importOpen.value=false;importRows.value=[];importIssues.value=[];importSelected.value=[];query.value='';products.value=[]}
 async function loadBooks(){const {data}=await axios.get('/b2b/data/books',{params:{kind:kind.value}});books.value=data.books}
 async function fetchEntities(){const {data}=await axios.get('/b2b/data/entities',{params:{kind:kind.value,search:entityQuery.value}});entities.value=data.entities}
 async function openBook(id:number,section?:'sku'|'rules'){if(busy.value||!mayLeave())return;await act(async()=>{const {data}=await axios.get('/b2b/data/books/'+id);selected.value=id;detail.value=data;resetEditing()});if(section&&selected.value===id&&!error.value)await focusEditor(section)}
@@ -72,7 +85,7 @@ async function previewImport(){if(!file.value)return;await act(async()=>{const d
 function applyImport(){for(const item of importRows.value){if(!item.product_id||!importSelected.value.includes(item.product_id))continue;const r:Row={product_id:item.product_id,sku:item.sku,name:item.name??item.source_name,brand:item.brand,msrp:item.msrp,wholesale_price:item.wholesale_price,distributor_price:item.distributor_price,specifications:item.specifications??'',features:item.features??''};const index=rows.value.findIndex(x=>x.product_id===r.product_id);if(index>=0)rows.value[index]=r;else rows.value.push(r)}importOpen.value=false;notice.value='已加入编辑区，提交后仍需独立审核。'}
 async function submit(){if(!detail.value||!rows.value.length)return;if(!window.confirm('提交当前完整价表审核？审核前不会修改已发布价格。'))return;await act(async()=>{await axios.post('/b2b/data/books/'+detail.value!.book.id+'/submit',{base_revision_id:detail.value!.published?.id??null,currency:'USD',rows:rows.value.map(r=>({...r,moq:r.moq==null||String(r.moq)===''?null:r.moq})),warehouse_ids:warehouses.value,...(currentKind.value==='partner'?{fees:fees.value}:currentKind.value==='dealer'?{terms:{...terms.value,sample_moq:terms.value.sample_moq==null||String(terms.value.sample_moq)===''?null:terms.value.sample_moq,wholesale_moq:terms.value.wholesale_moq==null||String(terms.value.wholesale_moq)===''?null:terms.value.wholesale_moq,distributor_moq:terms.value.distributor_moq==null||String(terms.value.distributor_moq)===''?null:terms.value.distributor_moq}}:{})});await loadBooks();await readBook();notice.value='待管理员审核，已发布版本保持不变。'})}
 async function review(approve:boolean){if(!detail.value?.pending||!reviewNote.value.trim())return;if(!window.confirm(approve?'批准并发布此版本？':'驳回此版本？'))return;await act(async()=>{await axios.post('/b2b/data/books/'+detail.value!.book.id+'/review',{revision_id:detail.value!.pending!.id,approve,note:reviewNote.value});reviewNote.value='';await loadBooks();await readBook();notice.value=approve?'已发布。':'已驳回，原发布版本不变。'})}
-async function share(revoke:boolean){if(!detail.value)return;if(!window.confirm(revoke?'撤销现有共享链接？':'生成新的30天授权链接？旧链接将失效。'))return;await act(async()=>{const {data}=await axios.post('/b2b/data/books/'+detail.value!.book.id+'/share',{revoke});await loadBooks();await readBook();shareLink.value=data.path?window.location.origin+data.path:'';notice.value=revoke?'链接已撤销。':'共享链接已生成，可随时从后台查看或复制。'})}
+async function share(revoke:boolean){if(!detail.value)return;if(!window.confirm(revoke?'撤销现有共享链接？':('生成共享链接（'+expiryOptions.find(o=>o.value===issuePeriod.value)?.label+'）？旧链接将失效。')))return;await act(async()=>{const {data}=await axios.post('/b2b/data/books/'+detail.value!.book.id+'/share',{revoke,...(revoke?{}:expiryPayload(issuePeriod.value,issueDate.value))});await loadBooks();await readBook();shareLink.value=data.path?window.location.origin+data.path:'';notice.value=revoke?'链接已撤销。':'共享链接已生成，可随时从后台查看或复制。'})}
 async function accessExisting(b:Book,action:'view'|'copy'){
   if(busy.value)return
   shareLink.value=''
@@ -110,7 +123,7 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
           <button v-if="isDealerPage&&detail" class="mvp-button" :disabled="busy" @click="backToBooks">全部客户</button>
           <template v-if="detail?.can_edit&&!editing&&!pending"><button class="mvp-button mvp-button-primary" :disabled="busy" @click="edit">编辑 / 添加商品</button><button v-if="currentKind==='dealer'" class="mvp-button" :disabled="busy" @click="focusEditor('rules')">编辑订购规则</button></template>
           <template v-if="editing"><button v-if="standard" class="mvp-button" @click="importOpen=!importOpen">导入原始价表 XLS/XLSX</button><button class="mvp-button" @click="resetEditing">取消</button><button class="mvp-button mvp-button-primary" :disabled="busy||!rows.length" @click="submit">提交管理员审核</button></template>
-          <template v-if="detail&&detail.book.kind!=='standard'&&detail.published&&!editing&&detail.can_edit"><button v-if="detail.book.share_active&&detail.book.share_recoverable" class="mvp-button" :disabled="busy" @click="accessExisting(detail.book,'view')">查看 Share 页面</button><button v-if="detail.book.share_active&&detail.book.share_recoverable" class="mvp-button" :disabled="busy" @click="accessExisting(detail.book,'copy')">复制共享链接</button><button class="mvp-button" :disabled="busy" @click="share(false)">{{detail.book.share_active?'重新生成共享链接':'生成共享链接'}}</button><button v-if="detail.book.share_active" class="mvp-button" :disabled="busy" @click="share(true)">撤销链接</button></template>
+          <template v-if="detail&&detail.book.kind!=='standard'&&detail.published&&!editing&&detail.can_edit"><button v-if="detail.book.share_active&&detail.book.share_recoverable" class="mvp-button" :disabled="busy" @click="accessExisting(detail.book,'view')">查看 Share 页面</button><button v-if="detail.book.share_active&&detail.book.share_recoverable" class="mvp-button" :disabled="busy" @click="accessExisting(detail.book,'copy')">复制共享链接</button><button class="mvp-button" :disabled="busy||(issuePeriod==='custom'&&!issueDate)" @click="share(false)">{{detail.book.share_issued?'重新生成共享链接':'生成共享链接'}}</button><button v-if="detail.book.share_issued" class="mvp-button" :disabled="busy" @click="showExpiry(detail.book)">修改有效期</button><button v-if="detail.book.share_issued" class="mvp-button" :disabled="busy" @click="share(true)">撤销链接</button></template>
         </div>
       </div>
       <div v-if="error" role="alert" class="price-error">{{error}}</div><div v-if="notice" role="status" class="price-notice">{{notice}}</div>
@@ -127,11 +140,26 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
         <button class="mvp-button mvp-button-primary" :disabled="busy||(addMode==='new'?!companyName.trim():!entityId)" @click="addDealer">创建 / 打开专属价表</button>
         <p class="price-help">创建后直接进入 SKU 及规则编辑；已有专属价表不会重复建立。</p>
       </dialog>
-      <div v-if="shareLink" class="pricing-toolbar"><label for="share-link">30天只读链接</label><input id="share-link" :value="shareLink" readonly class="share-input" @focus="($event.target as HTMLInputElement).select()"><button class="mvp-button" @click="copyLink">复制链接</button><a :href="shareLink" target="_blank" rel="noopener noreferrer">打开当前链接</a></div>
+      <div v-if="detail&&detail.book.kind!=='standard'&&detail.published&&!editing&&detail.can_edit" class="pricing-toolbar">
+        <span>当前共享：{{shareStatus(detail.book)}}</span>
+        <label>生成链接有效期 <select v-model="issuePeriod" aria-label="生成链接有效期"><option v-for="o in expiryOptions" :key="o.value" :value="o.value">{{o.label}}</option></select></label>
+        <input v-if="issuePeriod==='custom'" v-model="issueDate" type="date" :min="todayCN()" max="2037-12-31" aria-label="生成链接截止日期">
+        <span class="price-help">修改现有链接请选择「修改有效期」，无需重新生成。</span>
+      </div>
+      <dialog ref="expiryDialog" class="dealer-add-dialog" aria-label="修改共享有效期">
+        <div class="pricing-toolbar"><h3>{{expiryTarget?.title}} · 修改共享有效期</h3><button class="mvp-button" :disabled="busy" @click="expiryDialog?.close()">关闭</button></div>
+        <p v-if="expiryTarget">当前：{{shareStatus(expiryTarget)}}</p>
+        <div v-if="error" role="alert" class="price-error">{{error}}</div>
+        <label>新有效期 <select v-model="expiryPeriod" aria-label="新有效期"><option value="" disabled>请选择</option><option v-for="o in expiryOptions" :key="o.value" :value="o.value">{{o.label}}</option></select></label>
+        <input v-if="expiryPeriod==='custom'" v-model="expiryDate" type="date" :min="todayCN()" max="2037-12-31" aria-label="自定义截止日期">
+        <p class="price-help">天数从保存时起算；自定义日期含当日（北京时间）。链接及已发布报价不变，仍然可以随时撤销。</p>
+        <button class="mvp-button mvp-button-primary" :disabled="busy||!expiryPeriod||(expiryPeriod==='custom'&&!expiryDate)" @click="saveExpiry">保存有效期</button>
+      </dialog>
+      <div v-if="shareLink" class="pricing-toolbar"><label for="share-link">只读共享链接</label><input id="share-link" :value="shareLink" readonly class="share-input" @focus="($event.target as HTMLInputElement).select()"><button class="mvp-button" @click="copyLink">复制链接</button><a :href="shareLink" target="_blank" rel="noopener noreferrer">打开当前链接</a></div>
       <section v-if="isDealerPage&&!detail" class="price-panel">
         <div class="pricing-toolbar"><h3>客户专属共享价表</h3><input v-model="bookSearch" aria-label="筛选客户价表" placeholder="搜索客户名称"></div>
         <div class="price-scroll"><table><thead><tr><th>客户</th><th>发布版本</th><th>审核状态</th><th>共享授权</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="b in filteredBooks" :key="b.id"><td>{{b.title}}</td><td>{{b.published_revision_id?'V'+b.published_revision_id:'未发布'}}</td><td>{{b.pending_revision_id?'待审核 V'+b.pending_revision_id:'—'}}</td><td>{{b.share_active?'有效 · '+b.share_expires_at:'未启用 / 已失效'}}</td><td><div class="dealer-actions"><button class="mvp-button" :disabled="busy" @click="openBook(b.id)">打开 / 管理</button><button v-if="mayCreate" class="mvp-button" :disabled="busy||!!b.pending_revision_id" @click="openBook(b.id,'sku')">编辑 SKU</button><button v-if="mayCreate" class="mvp-button" :disabled="busy||!!b.pending_revision_id" @click="openBook(b.id,'rules')">编辑规则</button><template v-if="mayCreate||canApprove"><button class="mvp-button mvp-button-primary" :disabled="busy||!b.share_active||!b.share_recoverable" @click="accessExisting(b,'view')">查看 Share 页面</button><button class="mvp-button" :disabled="busy||!b.share_active||!b.share_recoverable" @click="accessExisting(b,'copy')">复制共享链接</button></template></div><span v-if="b.share_active&&!b.share_recoverable" class="price-help">历史链接仍有效，无法取回；可进入管理页明确确认重新生成。</span></td></tr>
+          <tr v-for="b in filteredBooks" :key="b.id"><td>{{b.title}}</td><td>{{b.published_revision_id?'V'+b.published_revision_id:'未发布'}}</td><td>{{b.pending_revision_id?'待审核 V'+b.pending_revision_id:'—'}}</td><td>{{shareStatus(b)}}</td><td><div class="dealer-actions"><button class="mvp-button" :disabled="busy" @click="openBook(b.id)">打开 / 管理</button><button v-if="mayCreate" class="mvp-button" :disabled="busy||!!b.pending_revision_id" @click="openBook(b.id,'sku')">编辑 SKU</button><button v-if="mayCreate" class="mvp-button" :disabled="busy||!!b.pending_revision_id" @click="openBook(b.id,'rules')">编辑规则</button><template v-if="mayCreate||canApprove"><button v-if="b.share_issued" class="mvp-button" :disabled="busy" @click="showExpiry(b)">修改有效期</button><button class="mvp-button mvp-button-primary" :disabled="busy||!b.share_active||!b.share_recoverable" @click="accessExisting(b,'view')">查看 Share 页面</button><button class="mvp-button" :disabled="busy||!b.share_active||!b.share_recoverable" @click="accessExisting(b,'copy')">复制共享链接</button></template></div><span v-if="b.share_active&&!b.share_recoverable" class="price-help">历史链接仍有效，无法取回；可进入管理页明确确认重新生成。</span></td></tr>
           <tr v-if="!filteredBooks.length"><td colspan="5">暂无符合条件的价表。选择已有公司后可创建专属价表。</td></tr>
         </tbody></table></div>
       </section>

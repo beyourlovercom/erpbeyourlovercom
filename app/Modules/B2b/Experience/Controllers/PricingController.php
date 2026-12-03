@@ -150,9 +150,15 @@ final class PricingController
     public function share(Request $r, int $book)
     {
         $d = $r->validate(['revoke' => 'required|boolean']);
-        $token = $this->service->share($r->user(), $book, (bool) $d['revoke']);
+        $token = $this->service->share($r->user(), $book, (bool) $d['revoke'], ['period' => $r->input('period', 'forever'), 'expires_on' => $r->input('expires_on')]);
 
         return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function updateShareExpiry(Request $r, int $book)
+    {
+        return response()->json(['book' => $this->service->updateShareExpiry($r->user(), $book, $r->only(['period', 'expires_on']))])
+            ->header('Cache-Control', 'private, no-store');
     }
 
     public function existingShare(Request $r, int $book)

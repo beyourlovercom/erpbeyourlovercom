@@ -17,6 +17,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/b2b/data/books/{book}', [C::class, 'show'])->whereNumber('book')->name('b2b.book.show');
     Route::post('/b2b/data/books/{book}/submit', [C::class, 'submit'])->whereNumber('book')->middleware('throttle:20,1,b2b-submit')->name('b2b.book.submit');
     Route::post('/b2b/data/books/{book}/review', [C::class, 'review'])->whereNumber('book')->middleware('throttle:30,1,b2b-review')->name('b2b.book.review');
+    Route::post('/b2b/data/books/{book}/share-expiry', [C::class, 'updateShareExpiry'])->whereNumber('book')->middleware('throttle:30,1,b2b-link-expiry')->name('b2b.book.share.expiry');
     Route::post('/b2b/data/books/{book}/existing-share', [C::class, 'existingShare'])->whereNumber('book')->middleware('throttle:60,1,b2b-link-read')->name('b2b.book.share.existing');
     Route::post('/b2b/data/books/{book}/share', [C::class, 'share'])->whereNumber('book')->middleware('throttle:10,1,b2b-link')->name('b2b.book.share');
     Route::post('/b2b/data/import-preview', [C::class, 'importPreview'])->middleware('throttle:5,1,b2b-import')->name('b2b.import.preview');

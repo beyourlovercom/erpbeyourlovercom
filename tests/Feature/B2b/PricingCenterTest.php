@@ -10,6 +10,7 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -181,6 +182,12 @@ final class PricingCenterTest extends TestCase
         $this->postJson('/b2b/shared/data', ['token' => $token, 'share_id' => str_repeat('a', 24)])->assertNotFound();
         $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff');
         $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $other->sku])->assertNotFound();
+        $this->postJson("/b2b/data/books/$book/share-expiry", ['period' => '7'])->assertOk();
+        $this->travel(8)->days();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertNotFound();
+        $this->postJson("/b2b/data/books/$book/share-expiry", ['period' => 'forever'])->assertOk();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertOk();
+        $this->travelBack();
         $next = $this->submit($sales, $standard, [$this->row($p, ['msrp' => '70', 'wholesale_price' => '26', 'distributor_price' => '19'])], $v);
         $this->approve($admin, $standard, $next);
         $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
@@ -219,5 +226,54 @@ final class PricingCenterTest extends TestCase
         $this->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
         $this->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+    }
+
+    public function test_share_expiry_presets_custom_date_and_permanent_preserve_original_link(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-03 12:00:00', 'UTC'));
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $other = $this->user(['module.b2b']);
+        $p = Product::query()->create(['sku' => 'SHARE-EXPIRY-01', 'name' => 'Synthetic expiry', 'is_active' => true]);
+        $book = $this->actingAs($sales)->postJson('/b2b/data/companies', ['name' => 'Synthetic expiry dealer', 'country_code' => 'US', 'initialize_book' => true])->assertCreated()->json('book.id');
+        $rev = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '16'])]);
+        $this->approve($admin, $book, $rev);
+        $this->actingAs($sales);
+        $endpoint = "/b2b/data/books/$book/share-expiry";
+        $this->postJson($endpoint, ['period' => 'forever'])->assertConflict();
+        $path = $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $path)[1];
+        $before = DB::table('b2b_price_books')->where('id', $book)->first();
+        $this->assertNull($before->share_expires_at);
+        $this->getJson("/b2b/data/books/$book")->assertJsonPath('book.share_active', true)->assertJsonPath('book.share_issued', true);
+        foreach ([7, 30, 90, 365] as $days) {
+            $this->postJson($endpoint, ['period' => (string) $days])->assertOk()->assertJsonPath('book.share_expires_at', now()->addDays($days)->toDateTimeString());
+            $this->postJson("/b2b/data/books/$book/existing-share")->assertJsonPath('path', $path);
+        }
+        $this->postJson($endpoint, ['period' => 'custom'])->assertUnprocessable();
+        $this->postJson($endpoint, ['period' => 'custom', 'expires_on' => '2026-02-30'])->assertUnprocessable();
+        $this->postJson($endpoint, ['period' => 'custom', 'expires_on' => '2026-12-02'])->assertUnprocessable();
+        $this->postJson($endpoint, ['period' => 'custom', 'expires_on' => '2038-12-31'])->assertUnprocessable();
+        $this->postJson($endpoint, ['period' => '999'])->assertUnprocessable();
+        $this->postJson($endpoint, ['period' => 'forever', 'expires_on' => '2026-12-03'])->assertUnprocessable();
+        $this->actingAs($other)->postJson($endpoint, ['period' => 'forever'])->assertForbidden();
+        $this->actingAs($sales)->postJson($endpoint, ['period' => 'custom', 'expires_on' => '2026-12-03'])->assertOk()->assertJsonPath('book.share_expires_at', '2026-12-03 16:00:00');
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk();
+        $this->travelTo(Carbon::parse('2026-12-03 16:00:00', 'UTC'));
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+        $this->getJson("/b2b/data/books/$book")->assertJsonPath('book.share_active', false)->assertJsonPath('book.share_issued', true);
+        $this->postJson($endpoint, ['period' => 'forever'])->assertOk()->assertJsonPath('book.share_expires_at', null)->assertJsonPath('book.share_active', true);
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertJsonPath('path', $path);
+        $this->travelTo(Carbon::parse('2030-01-01 00:00:00', 'UTC'));
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('rows.0.unit_price', '16.00');
+        $after = DB::table('b2b_price_books')->where('id', $book)->first();
+        $this->assertSame($before->share_digest, $after->share_digest);
+        $this->assertSame($before->share_ciphertext, $after->share_ciphertext);
+        $this->assertSame($before->published_revision_id, $after->published_revision_id);
+        $this->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson($endpoint, ['period' => 'forever'])->assertConflict();
+        $this->postJson('/b2b/shared/data',['token' => $token])->assertNotFound();
+        $this->travelBack();
     }
 }

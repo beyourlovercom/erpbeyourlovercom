@@ -12,6 +12,7 @@ use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -83,7 +84,9 @@ final class PriceBookService
         return ['id' => (int) $book->id, 'kind' => $book->kind, 'entity_id' => $book->company_id ? (int) $book->company_id : ($book->partner_id ? (int) $book->partner_id : null), 'title' => $this->title($book),
             'published_revision_id' => $book->published_revision_id ? (int) $book->published_revision_id : null,
             'pending_revision_id' => $book->pending_revision_id ? (int) $book->pending_revision_id : null,
-            'share_active' => ! empty($book->share_digest) && $book->share_expires_at && now()->lt($book->share_expires_at),
+            'share_issued' => ! empty($book->share_digest),
+            'share_active' => $this->shareActive($book),
+            'share_expires_label' => $book->share_expires_at ? Carbon::parse($book->share_expires_at, 'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d H:i:s').' (北京时间)' : null,
             'share_recoverable' => ! empty($book->share_ciphertext),
             'share_expires_at' => $book->share_expires_at];
     }
@@ -301,18 +304,61 @@ final class PriceBookService
         });
     }
 
-    public function share(User $actor, int $id, bool $revoke): ?string
+    private function shareActive(object $book): bool
     {
-        return DB::transaction(function () use ($actor, $id, $revoke) {
+        return ! empty($book->share_digest) && ($book->share_expires_at === null || now()->lt($book->share_expires_at));
+    }
+
+    private function shareExpiry(array $settings): ?Carbon
+    {
+        $data = Validator::make($settings, [
+            'period' => ['required', 'in:forever,7,30,90,365,custom'],
+            'expires_on' => ['nullable', 'required_if:period,custom', 'prohibited_unless:period,custom', 'date_format:Y-m-d'],
+        ])->validate();
+        if ($data['period'] === 'forever') {
+            return null;
+        }
+        if ($data['period'] !== 'custom') {
+            return now()->addDays((int) $data['period']);
+        }
+        // The chosen date is inclusive in the ERP business timezone; store the exclusive boundary in UTC.
+        // MySQL TIMESTAMP has a 2038 limit. Permanent links use NULL, never a sentinel date.
+        $date = Carbon::createFromFormat('!Y-m-d', $data['expires_on'], 'Asia/Shanghai')->addDay()->utc();
+        if ($date->lte(now()) || $data['expires_on'] > '2037-12-31') {
+            throw ValidationException::withMessages(['expires_on' => '截止日期不能早于今天（北京时间），最晚为2037-12-31；更长期请选永久有效。']);
+        }
+
+        return $date;
+    }
+
+    public function share(User $actor, int $id, bool $revoke, array $settings = ['period' => 'forever']): ?string
+    {
+        return DB::transaction(function () use ($actor, $id, $revoke, $settings) {
             $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
             abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
             abort_unless($book->kind !== 'standard', 422, '标准内部价表禁止直接对外共享。');
             abort_unless($revoke || $this->revision($book), 422, '请先审核并发布价表。');
+            $expiry = $revoke ? null : $this->shareExpiry($settings);
             $token = $revoke ? null : bin2hex(random_bytes(32));
-            DB::table('b2b_price_books')->where('id', $id)->update(['share_digest' => $token ? hash('sha256', $token) : null, 'share_ciphertext' => $token ? Crypt::encryptString($token) : null, 'share_expires_at' => $token ? now()->addDays(30) : null, 'updated_at' => now()]);
-            $this->record($actor, $revoke ? 'share_revoked' : 'share_issued', $id, null, ['expires_in_days' => $revoke ? null : 30]);
+            DB::table('b2b_price_books')->where('id', $id)->update(['share_digest' => $token ? hash('sha256', $token) : null, 'share_ciphertext' => $token ? Crypt::encryptString($token) : null, 'share_expires_at' => $expiry, 'updated_at' => now()]);
+            $this->record($actor, $revoke ? 'share_revoked' : 'share_issued', $id, ['share_expires_at' => $book->share_expires_at], ['share_expires_at' => $expiry?->toDateTimeString(), 'permanent' => ! $revoke && $expiry === null]);
 
             return $token;
+        });
+    }
+
+    public function updateShareExpiry(User $actor, int $id, array $settings): array
+    {
+        return DB::transaction(function () use ($actor, $id, $settings) {
+            $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
+            abort_unless(in_array($book->kind, ['dealer', 'partner'], true), 422);
+            abort_unless($book->share_digest && $this->revision($book), 409, '链接尚未生成或已撤销，请重新生成。');
+            $expiry = $this->shareExpiry($settings);
+            DB::table('b2b_price_books')->where('id', $id)->update(['share_expires_at' => $expiry, 'updated_at' => now()]);
+            $this->record($actor, 'share_expiry_changed', $id, ['share_expires_at' => $book->share_expires_at], ['share_expires_at' => $expiry?->toDateTimeString(), 'permanent' => $expiry === null]);
+
+            return $this->summary($this->book($id));
         });
     }
 
@@ -322,7 +368,7 @@ final class PriceBookService
         $book = $this->book($id);
         abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
         abort_unless(in_array($book->kind, ['dealer', 'partner'], true), 422);
-        abort_unless($book->share_digest && $book->share_expires_at && now()->lt($book->share_expires_at) && $this->revision($book), 409, '共享链接尚未启用或已经过期。');
+        abort_unless($this->shareActive($book) && $this->revision($book), 409, '共享链接尚未启用或已经过期。');
         abort_unless($book->share_ciphertext, 409, '历史链接仅保存摘要，无法取回原文。原链接仍有效；如需重新获取，请明确确认重新生成。');
         try {
             $token = Crypt::decryptString($book->share_ciphertext);
@@ -339,7 +385,7 @@ final class PriceBookService
         abort_unless(preg_match('/^[0-9a-f]{64}$/D', $token), 404);
         $digest = hash('sha256', $token);
         abort_unless($shareId === null || hash_equals(substr($digest, 0, 24), $shareId), 404);
-        $book = DB::table('b2b_price_books')->where('share_digest', $digest)->where('share_expires_at', '>', now())->first();
+        $book = DB::table('b2b_price_books')->where('share_digest', $digest)->where(fn ($q) => $q->whereNull('share_expires_at')->orWhere('share_expires_at', '>', now()))->first();
         abort_unless($book && in_array($book->kind, ['dealer', 'partner'], true) && $this->available($book), 404);
         $revision = $this->revision($book);
         abort_unless($revision, 404);
