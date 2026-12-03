@@ -35,6 +35,12 @@ return [
         ['key' => 'customers-orders', 'label' => '客户订单', 'path' => '/customers/orders', 'route' => 'customers.orders', 'permission' => 'orders.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'customers-import', 'label' => '客户导入', 'path' => '/customers/import', 'route' => 'customers.import', 'permission' => 'customers.import', 'permissions_all' => ['system.permissions.manage'], 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
     ]],
+    ['key' => 'b2b', 'label' => 'B2B 业务', 'emoji' => '💼', 'path' => '/b2b', 'route' => 'b2b.index', 'permission' => 'b2b.view', 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false, 'children' => [
+        ['key' => 'b2b-prices', 'label' => 'B2B 产品价表', 'path' => '/b2b', 'route' => 'b2b.index', 'permission' => 'b2b.view', 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
+        ['key' => 'b2b-dealers', 'label' => '经销商管理', 'path' => '/b2b/dealers', 'route' => 'b2b.dealers', 'permission' => 'b2b.view', 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
+        ['key' => 'b2b-quotes', 'label' => '专属报价单', 'path' => '/b2b/quotes', 'route' => 'b2b.quotes', 'permission' => 'b2b.view', 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
+        ['key' => 'b2b-approvals', 'label' => '价格审核', 'path' => '/b2b/approvals', 'route' => 'b2b.approvals', 'permission' => 'b2b.approve', 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
+    ]],
     ['key' => 'marketing', 'label' => '营销', 'emoji' => '📣', 'path' => '/marketing', 'route' => 'shell.marketing', 'permission' => 'marketing.view', 'status' => 'in_progress', 'progress' => 20, 'placeholder' => false, 'children' => [
         ['key' => 'marketing-traffic', 'label' => '流量总览', 'path' => '/marketing/traffic', 'route' => 'traffic.boss-dashboard', 'permission' => 'marketing.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'marketing-subscribers', 'label' => '邮件订阅', 'path' => '/marketing/subscribers', 'route' => 'marketing.subscribers', 'permission' => 'marketing.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],

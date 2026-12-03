@@ -221,3 +221,59 @@ describe('OMS P3 preview and confirm production gates', () => {
     expect(axios.post).toHaveBeenCalledWith('/orders/oms/import/preview', expect.any(FormData))
   })
 })
+
+describe('Amazon FBM development import', () => {
+  it('requires confirmed SKU settlement terms and invalidates preview after a mapping edit', async () => {
+    const wrapper = mount(OrderOmsTransfer, {
+      props: { ...props, canAmazon: true, canConfirmImport: true },
+      global: { stubs: { Teleport: true } },
+    })
+    await wrapper.get('.oms-transfer-actions button').trigger('click')
+    await flushPromises()
+    await wrapper.get('#oms-import-type').setValue('collaboration')
+    await wrapper.get('#oms-import-partner').setValue('2')
+    await wrapper.get('#oms-source-format').setValue('amazon_fbm')
+    const fileInput = wrapper.get('input[type="file"]')
+    expect(fileInput.attributes('accept')).toContain('.txt')
+    Object.defineProperty(fileInput.element, 'files', { configurable: true, value: [new File(['synthetic report'], 'orders.txt')] })
+    await fileInput.trigger('change')
+    const upload = () => wrapper.findAll('button').find(b => b.text().includes('上传并预检'))!
+    expect(upload().attributes('disabled')).toBeDefined()
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { mapping: [{ source_sku: 'SELLER-A', erp_sku: 'MF414A', unit_price: '', currency: '' }], order_count: 1 } } as never)
+    await wrapper.findAll('button').find(b => b.text() === '读取 Amazon SKU')!.trigger('click')
+    await flushPromises()
+    expect(upload().attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="结算单价 SELLER-A"]').setValue('20.50')
+    await wrapper.get('input[aria-label="币种 SELLER-A"]').setValue('USD')
+    expect(upload().attributes('disabled')).toBeUndefined()
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { count: 1, row_count: 1, valid_count: 1, errors: [], preview: [], token: 'amazon-token' } } as never)
+    await upload().trigger('click')
+    await flushPromises()
+    const payload = vi.mocked(axios.post).mock.calls[1]?.[1] as FormData
+    expect(payload.get('source_format')).toBe('amazon_fbm')
+    expect(payload.get('partner_id')).toBe('2')
+    expect(JSON.parse(String(payload.get('amazon_mapping')))[0].unit_price).toBe('20.50')
+    expect(wrapper.get('button.oms-import-commit').attributes('disabled')).toBeUndefined()
+    await wrapper.get('input[aria-label="结算单价 SELLER-A"]').setValue('21')
+    expect(wrapper.get('button.oms-import-commit').attributes('disabled')).toBeDefined()
+  })
+})
+
+
+describe('Partner workspace defaults and template download', () => {
+  it.each([
+    { id: '1', code: 'CHUNYI', format: 'standard', link: '/orders/oms/import/template' },
+    { id: '2', code: 'AMAZON_JENNY', format: 'amazon_fbm', link: '/orders/oms/import/template?source_format=amazon_fbm' },
+  ])('selects partner and appropriate template for $code', async ({id,code,format,link}) => {
+    const wrapper = mount(OrderOmsTransfer, {
+      props: { ...props, canAmazon: true, defaultPartnerId: id, defaultPartnerCode: code },
+      global: { stubs: { Teleport: true } },
+    })
+    await wrapper.get('.oms-transfer-actions button').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('#oms-import-type').element as HTMLSelectElement).value).toBe('collaboration')
+    expect((wrapper.get('#oms-import-partner').element as HTMLSelectElement).value).toBe(id)
+    expect((wrapper.get('#oms-source-format').element as HTMLSelectElement).value).toBe(format)
+    expect(wrapper.get('a.oms-template-link').attributes('href')).toBe(link)
+  })
+})

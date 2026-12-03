@@ -25,6 +25,16 @@ final class PermissionCatalog
                     ['key' => 'orders.restore', 'label' => '恢复运营归档（不含回收站）'],
                 ],
             ],
+            'B2B 与合作价表' => [
+                'label' => 'B2B 与合作价表',
+                'permissions' => [
+                    ['key' => 'b2b.view', 'label' => '查看 B2B 价表和经销商'],
+                    ['key' => 'b2b.operate', 'label' => '维护 B2B 标准价和本人报价'],
+                    ['key' => 'b2b.approve', 'label' => '独立审核及发布价格（不包含在模块完整授权）'],
+                    ['key' => 'b2b.partner.view', 'label' => '查看合作商价表'],
+                    ['key' => 'b2b.partner.operate', 'label' => '维护合作商选品和价格'],
+                ],
+            ],
             '客户' => [
                 'label' => '客户',
                 'permissions' => [

@@ -51,6 +51,7 @@ final class ModuleManifest
             DashboardServiceProvider::class,
             CustomersServiceProvider::class,
             ProductsServiceProvider::class,
+            \App\Modules\B2b\Providers\B2bServiceProvider::class,
             ProcurementServiceProvider::class,
             InventoryServiceProvider::class,
             MarketingServiceProvider::class,
