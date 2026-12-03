@@ -1,0 +1,204 @@
+<?php
+
+namespace App\Modules\B2b\Experience\Controllers;
+
+use App\Modules\B2b\Application\PriceBookService;
+use App\Modules\B2b\Application\PriceListReader;
+use App\Modules\Customers\Application\CompanyService;
+use App\Modules\Customers\Domain\Exceptions\InvalidCompanyAttributeException;
+use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
+use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
+use App\Modules\Products\Infrastructure\Models\Product;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+final class PricingController
+{
+    public function __construct(private readonly PriceBookService $service) {}
+
+    public function page(Request $r)
+    {
+        $mode = (string) $r->route('mode', 'standard');
+        $user = $r->user();
+        $partner = $mode === 'partner';
+        abort_unless($partner ? ($user->can('b2b.partner.view') || $user->can('b2b.approve')) : ($user->can('b2b.view') && ($mode !== 'approvals' || $user->can('b2b.approve'))), 403);
+
+        return Inertia::render('B2b/Index', ['mode' => $mode, 'partnerId' => $partner ? (int) $r->query('partner_id') : null,
+            'canB2bOperate' => $user->can('b2b.operate'), 'canPartnerOperate' => $user->can('b2b.partner.operate'),
+            'canApprove' => $user->can('b2b.approve')]);
+    }
+
+    public function books(Request $r)
+    {
+        $user = $r->user();
+        abort_unless($user->can('b2b.view') || $user->can('b2b.partner.view') || $user->can('b2b.approve'), 403);
+        $kind = $r->validate(['kind' => 'required|in:standard,dealer,partner,approvals'])['kind'];
+        $q = DB::table('b2b_price_books');
+        if ($kind === 'approvals') {
+            abort_unless($user->can('b2b.approve'), 403);
+            $q->whereNotNull('pending_revision_id');
+        } else {
+            $q->where('kind', $kind);
+        }
+        // Restrict dealer reads to canonical company owner, except independent reviewers.
+        if (! $user->can('b2b.approve') && $kind === 'dealer') {
+            $q->whereIn('company_id', Company::query()->where('owner_id', $user->id)->whereNull('archived_at')->select('id'));
+        }
+        $rows = $q->orderBy('id')->limit(500)->get()->filter(fn ($b) => $this->service->canView($user, $b))->map(fn ($b) => $this->service->summary($b))->values();
+
+        return response()->json(['books' => $rows]);
+    }
+
+    public function entities(Request $r)
+    {
+        $data = $r->validate(['kind' => 'required|in:dealer,partner', 'search' => 'nullable|string|max:100']);
+        $user = $r->user();
+        $search = $data['search'] ?? '';
+        if ($data['kind'] === 'dealer') {
+            abort_unless($user->can('b2b.view'), 403);
+            $q = Company::query()->whereNull('archived_at')->when(! $user->can('b2b.approve'), fn ($q) => $q->where('owner_id', $user->id));
+            $rows = $q->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))->orderBy('name')->limit(100)->get(['id', 'name', 'country_code', 'owner_id']);
+        } else {
+            abort_unless($user->can('b2b.partner.view') || $user->can('b2b.approve'), 403);
+            $rows = OrderCollaborationPartner::query()->where('is_active', true)->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))->orderBy('name')->limit(100)->get(['id', 'name', 'code']);
+        }
+
+        return response()->json(['entities' => $rows]);
+    }
+
+    public function createCompany(Request $r)
+    {
+        abort_unless($r->user()->can('b2b.view') && $r->user()->can('b2b.operate'), 403);
+        $d = $r->validate(['name' => 'required|string|max:255', 'country_code' => 'nullable|string|size:2', 'website_url' => 'nullable|url:http,https|max:500']);
+        $initialize = $r->boolean('initialize_book');
+        $result = DB::transaction(function () use ($d, $r, $initialize) {
+            abort_if(Company::query()->whereNull('archived_at')->whereRaw('LOWER(name) = ?', [mb_strtolower($d['name'])])->exists(), 422, '已有同名公司，请使用现有档案。');
+            try {
+                $c = app(CompanyService::class)->create([...$d, 'owner_id' => $r->user()->id], $r->user());
+            } catch (InvalidCompanyAttributeException) {
+                throw ValidationException::withMessages(['company' => '国家或网站格式无效，请核对公司档案。']);
+            }
+
+            return ['entity' => $c->only(['id', 'name', 'country_code', 'owner_id']),
+                'book' => $initialize ? $this->service->summary($this->service->createBook($r->user(), 'dealer', $c->id)) : null];
+        });
+
+        return response()->json($result, 201);
+    }
+
+    public function createBook(Request $r)
+    {
+        $d = $r->validate(['kind' => 'required|in:dealer,partner', 'entity_id' => 'required|integer|min:1']);
+
+        return response()->json(['book' => $this->service->summary($this->service->createBook($r->user(), $d['kind'], (int) $d['entity_id']))], 201);
+    }
+
+    public function show(Request $r, int $book)
+    {
+        $b = $this->service->book($book);
+        abort_unless($this->service->canView($r->user(), $b), 403);
+        $published = $this->service->revision($b);
+        $pending = $this->service->revision($b, 'pending');
+        $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $v->payload, 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
+
+        return response()->json(['book' => $this->service->summary($b), 'published' => $format($published), 'pending' => $format($pending), 'can_edit' => $this->service->canEdit($r->user(), $b),
+            'warehouses' => $b->kind === 'standard' ? [] : collect(app(InventoryAvailabilityReader::class)->activeWarehouses())->map(fn ($w) => ['id' => $w['id'], 'name' => $w['name']])->values()]);
+    }
+
+    public function products(Request $r)
+    {
+        abort_unless($r->user()->can('b2b.view') || $r->user()->can('b2b.partner.view'), 403);
+        $d = $r->validate(['search' => 'required|string|min:1|max:100', 'kind' => 'required|in:standard,dealer,partner']);
+        abort_unless($d['kind'] === 'partner' ? $r->user()->can('b2b.partner.view') : $r->user()->can('b2b.view'), 403);
+        $products = Product::query()->businessCatalog()->where('is_active', true)->whereNotNull('sku')
+            ->where(fn ($q) => $q->where('sku', 'like', '%'.$d['search'].'%')->orWhere('name', 'like', '%'.$d['search'].'%'))
+            ->orderBy('sku')->limit(50)->get(['id', 'sku', 'name', 'brand']);
+        $refs = $this->service->references($products->pluck('id')->all());
+
+        return response()->json(['products' => $products->map(fn ($p) => [...$p->only(['id', 'sku', 'name', 'brand']), 'reference' => $refs[(string) $p->id] ?? null])]);
+    }
+
+    public function importPreview(Request $r, PriceListReader $reader)
+    {
+        abort_unless($r->user()->can('b2b.view') && $r->user()->can('b2b.operate'), 403);
+        $d = $r->validate(['file' => 'required|file|extensions:xls,xlsx|max:40960']);
+
+        return response()->json($reader->read($d['file']));
+    }
+
+    public function submit(Request $r, int $book)
+    {
+        $r->validate(['base_revision_id' => 'nullable|integer|min:1']);
+
+        return response()->json(['revision_id' => $this->service->submit($r->user(), $book, $r->all())], 201);
+    }
+
+    public function review(Request $r, int $book)
+    {
+        $d = $r->validate(['revision_id' => 'required|integer|min:1', 'approve' => 'required|boolean', 'note' => 'required|string|max:500']);
+        $this->service->review($r->user(), $book, (int) $d['revision_id'], (bool) $d['approve'], $d['note']);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function share(Request $r, int $book)
+    {
+        $d = $r->validate(['revoke' => 'required|boolean']);
+        $token = $this->service->share($r->user(), $book, (bool) $d['revoke']);
+
+        return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function existingShare(Request $r, int $book)
+    {
+        $token = $this->service->existingShare($r->user(), $book);
+
+        return response()->json(['path' => '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token])
+            ->withHeaders(['Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer']);
+    }
+
+    public function sharedPage(?string $shareId = null)
+    {
+        $nonce = Str::random(40);
+
+        return response()->view('b2b.shared', ['nonce' => $nonce, 'shareId' => $shareId])->withHeaders([
+            'Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow, noarchive',
+            'Content-Security-Policy' => "default-src 'none'; script-src 'nonce-{$nonce}'; style-src 'unsafe-inline'; img-src 'self' blob: https://beyourlover.com https://www.beyourlover.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    public function sharedData(Request $r)
+    {
+        $token = $r->input('token');
+        if (! is_string($token) || ! preg_match('/^[0-9a-f]{64}$/D', $token)) {
+            return response()->json(['message' => '链接无效或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
+        }
+        try {
+            $shareId = $r->input('share_id');
+            abort_unless($shareId === null || (is_string($shareId) && preg_match('/^[0-9a-f]{24}$/D', $shareId)), 404);
+            $data = $this->service->shared($token, $shareId);
+        } catch (NotFoundHttpException) {
+            return response()->json(['message' => '链接无效、过期或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
+        }
+
+        return response()->json($data)->withHeaders(['Cache-Control' => 'private, no-store', 'X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function sharedImage(Request $r)
+    {
+        $data = $r->validate(['token' => 'required|string|regex:/^[0-9a-f]{64}$/D', 'sku' => 'required|string|max:100', 'share_id' => 'nullable|string|regex:/^[0-9a-f]{24}$/D']);
+        $media = $this->service->sharedImage($data['token'], $data['sku'], $data['share_id'] ?? null);
+
+        return Storage::disk('local')->response($media->storage_path, null, [
+            'Content-Type' => $media->mime_type, 'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff', 'X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer',
+        ]);
+    }
+}

@@ -14,6 +14,7 @@ test('Amazon FBM development browser import and shipment file download', async (
   await page.setViewportSize({ width: 1440, height: 900 })
   await loginThroughUi(page, syntheticUsers().authorized)
   await page.goto('/orders/collaboration?legacy_grid=1', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('link', { name: '合作资料', exact: true })).toHaveAttribute('href', '/orders/collaboration/pricing')
   await page.getByRole('button', { name: '导入', exact: true }).click()
   const modal = page.getByRole('dialog', { name: '导入订单' })
   await modal.locator('#oms-import-type').selectOption('collaboration')

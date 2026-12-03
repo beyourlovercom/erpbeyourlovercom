@@ -185,6 +185,7 @@ final class OrderController
             'canAmazonFbm' => $scope === 'collaboration' && \App\Modules\Orders\Application\Amazon\AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
+            'canPartnerPricing' => $scope === 'collaboration' && $request->user()->can('b2b.partner.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'canManageShipmentNotifications' => $scope === 'collaboration' && OrderService::canManageShipmentNotifications($request->user()),
             'canExport' => $canExport,
             'canResolveException' => app(LogisticsExecutionAccess::class)->allows($request->user()),

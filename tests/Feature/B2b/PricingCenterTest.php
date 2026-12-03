@@ -1,0 +1,223 @@
+<?php
+
+namespace Tests\Feature\B2b;
+
+use App\Models\Role;
+use App\Models\User;
+use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
+use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductMedia;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xls;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use Tests\TestCase;
+
+final class PricingCenterTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+    }
+
+    private function user(array $keys): User
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        $role = Role::query()->create(['key' => 'b2b-'.uniqid(), 'label' => 'B2B test']);
+        foreach ($keys as $key) {
+            $role->permissions()->firstOrCreate(['key' => $key], ['label' => $key]);
+        }
+        $user->roles()->attach($role);
+
+        return $user;
+    }
+
+    private function book(string $kind = 'standard'): int
+    {
+        return (int) DB::table('b2b_price_books')->where('kind', $kind)->value('id');
+    }
+
+    private function row(Product $p, array $prices): array
+    {
+        return ['product_id' => $p->id, ...$prices];
+    }
+
+    private function submit(User $user, int $book, array $rows, ?int $base = null, array $other = []): int
+    {
+        return $this->actingAs($user)->postJson("/b2b/data/books/$book/submit", [
+            'base_revision_id' => $base, 'currency' => 'USD', 'rows' => $rows, 'warehouse_ids' => [], ...$other,
+        ])->assertCreated()->json('revision_id');
+    }
+
+    private function approve(User $user, int $book, int $rev): void
+    {
+        $this->actingAs($user)->postJson("/b2b/data/books/$book/review", ['revision_id' => $rev, 'approve' => true, 'note' => 'Confirmed synthetic prices'])->assertOk();
+    }
+
+    public function test_standard_approval_partner_reference_and_public_version_isolation(): void
+    {
+        $staff = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve', 'b2b.partner.view', 'b2b.partner.operate']);
+        $ops = $this->user(['b2b.partner.view', 'b2b.partner.operate']);
+        $stranger = $this->user(['orders.view']);
+        $product = Product::query()->create(['sku' => 'TEST-B2B-SF036C', 'name' => 'Synthetic product', 'brand' => 'Example', 'standard_purchase_cost' => 1.23, 'is_active' => true]);
+        $book = $this->book();
+        $draft = $this->submit($staff, $book, [$this->row($product, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17'])]);
+        $this->actingAs($staff)->postJson("/b2b/data/books/$book/review", ['revision_id' => $draft, 'approve' => true, 'note' => 'not authorized'])->assertForbidden();
+        $this->actingAs($ops)->getJson('/b2b/data/products?kind=partner&search=TEST-B2B-SF036C')->assertOk()->assertJsonPath('products.0.reference', null);
+        $this->approve($admin, $book, $draft);
+        $this->actingAs($ops)->getJson('/b2b/data/products?kind=partner&search=TEST-B2B-SF036C')->assertOk()->assertJsonPath('products.0.reference.distributor_price', '17.00')->assertJsonMissingPath('products.0.wholesale_price');
+        $this->getJson("/b2b/data/books/$book")->assertForbidden();
+        $this->get('/b2b')->assertForbidden();
+        $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
+        $pid = $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $partner->id])->assertCreated()->json('book.id');
+        $fees = ['operation_cost' => '1', 'estimated_shipping' => '12', 'tier_1' => '8', 'tier_2' => '7', 'tier_3' => '6', 'tier_4' => '5', 'promotion_price' => '1', 'promotion_enabled' => true, 'effective_month' => now('Asia/Shanghai')->format('Y-m')];
+        $pRev = $this->submit($ops, $pid, [$this->row($product, ['unit_price' => '18', 'reference_revision_id' => $draft])], null, ['fees' => $fees]);
+        $this->actingAs($ops)->postJson("/b2b/data/books/$pid/share", ['revoke' => false])->assertUnprocessable();
+        $this->approve($admin, $pid, $pRev);
+        $path = $this->actingAs($ops)->postJson("/b2b/data/books/$pid/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $path)[1];
+        $this->assertSame(hash('sha256', $token), DB::table('b2b_price_books')->where('id', $pid)->value('share_digest'));
+        $this->actingAs($stranger)->getJson("/b2b/data/books/$pid")->assertForbidden();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('rows.0.unit_price', '18.00')->assertJsonMissingPath('rows.0.reference_price')->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('fees.operation_cost')->assertJsonMissingPath('rows.0.standard_purchase_cost');
+        $new = $this->submit($staff, $book, [$this->row($product, ['msrp' => '70', 'wholesale_price' => '26', 'distributor_price' => '19'])], $draft);
+        $this->approve($admin, $book, $new);
+        $this->actingAs($ops)->getJson('/b2b/data/products?kind=partner&search=TEST-B2B-SF036C')->assertJsonPath('products.0.reference.distributor_price', '19.00');
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.unit_price', '18.00');
+        $pNew = $this->submit($ops, $pid, [$this->row($product, ['unit_price' => '21', 'reference_revision_id' => $new])], $pRev, ['fees' => $fees]);
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.unit_price', '18.00');
+        $this->approve($admin, $pid, $pNew);
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.unit_price', '21.00');
+        $this->actingAs($ops)->postJson("/b2b/data/books/$pid/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+        $this->assertDatabaseCount('b2b_price_revisions', 4);
+    }
+
+    public function test_dealer_scope_review_race_and_no_public_standard_book(): void
+    {
+        $a = $this->user(['module.b2b']);
+        $b = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $company = Company::query()->create(['name' => 'Synthetic Dealer A', 'owner_id' => $a->id, 'status' => 'prospect']);
+        $id = $this->actingAs($a)->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        $this->actingAs($b)->getJson('/b2b/data/books?kind=dealer')->assertJsonCount(0, 'books');
+        $this->getJson("/b2b/data/books/$id")->assertForbidden();
+        $this->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertForbidden();
+        $p = Product::query()->create(['sku' => 'TEST-B2B-2', 'name' => 'Synthetic 2', 'is_active' => true]);
+        $rev = $this->submit($a, $id, [$this->row($p, ['unit_price' => '10'])]);
+        $this->postJson("/b2b/data/books/$id/submit", ['currency' => 'USD', 'rows' => [$this->row($p, ['unit_price' => '15'])]])->assertConflict();
+        $this->approve($admin, $id, $rev);
+        $this->actingAs($a)->postJson("/b2b/data/books/$id/submit", ['currency' => 'USD', 'rows' => [$this->row($p, ['unit_price' => '15'])]])->assertConflict();
+        $this->postJson('/b2b/data/books/'.$this->book().'/share', ['revoke' => false])->assertUnprocessable();
+        $company->update(['owner_id' => $b->id]);
+        $this->getJson("/b2b/data/books/$id")->assertForbidden();
+        $this->actingAs($b)->getJson("/b2b/data/books/$id")->assertOk();
+        $this->get('/b2b/shared')->assertOk()->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive')->assertHeader('Referrer-Policy', 'no-referrer');
+    }
+
+    public function test_xls_and_xlsx_original_layout_preview_never_publishes(): void
+    {
+        $user = $this->user(['module.b2b']);
+        Product::query()->create(['sku' => 'MATCH-01', 'name' => 'Canonical match', 'is_active' => true]);
+        $this->actingAs($user);
+        foreach (['xls', 'xlsx'] as $ext) {
+            $sheet = new Spreadsheet;
+            $sheet->getActiveSheet()->fromArray([
+                ['Synthetic Price List 2026'],
+                ['Name', 'Model', 'Image', 'Specifications', 'Key Features', "Recommend\nMSRP (US$)", 'Wholesale Price (US$)', 'Distributor Price (US$)'],
+                ['Source', ' MATCH-01 ', '', 'Synthetic spec', 'Synthetic feature', 69, 25.49, 16.99],
+                ['Unknown', 'MISSING-01', '', '', '', 69, 25.49, 16.99],
+                ['Name', 'Model', 'Image', 'Specifications', 'Key Features', 'MSRP (US$)', 'Wholesale Price (US$)', 'Distributor Price (US$)'],
+                ['Dup', 'DUP-01', '', '', '', 10, 5, 3], ['Dup', 'DUP-01', '', '', '', 11, 6, 4],
+            ]);
+            $path = tempnam(sys_get_temp_dir(), 'b2b-test-');
+            try {
+                ($ext === 'xls' ? new Xls($sheet) : new Xlsx($sheet))->save($path);
+                $response = $this->post('/b2b/data/import-preview', ['file' => new UploadedFile($path, "synthetic.$ext", null, null, true)], ['Accept' => 'application/json']);
+                $response->assertOk()->assertJsonCount(2, 'rows')->assertJsonPath('rows.0.sku', 'MATCH-01')->assertJsonPath('rows.0.distributor_price', '16.99')->assertJsonPath('rows.1.product_id', null)->assertJsonCount(2, 'issues');
+                $this->assertDatabaseCount('b2b_price_revisions', 0);
+            } finally {
+                @unlink($path);
+                $sheet->disconnectWorksheets();
+            }
+        }
+    }
+
+    public function test_dealer_public_tiers_terms_image_and_share_identity_are_scoped(): void
+    {
+        Storage::fake('local');
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $p = Product::query()->create(['sku' => 'VISUAL-01', 'name' => 'Synthetic catalogue product', 'is_active' => true, 'brand' => 'Example']);
+        $other = Product::query()->create(['sku' => 'VISUAL-02', 'name' => 'Not in quote', 'is_active' => true]);
+        foreach ([$p, $other] as $item) {
+            $path = 'products/'.$item->id.'/catalogue.png';
+            Storage::disk('local')->put($path, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='));
+            ProductMedia::query()->create(['product_id' => $item->id, 'provider' => 'erp_manual', 'connection_key' => 'local', 'provider_media_key' => 'fixture-'.$item->id, 'source_url' => 'local://fixture', 'storage_path' => $path, 'mime_type' => 'image/png', 'size_bytes' => 70, 'sha256' => hash('sha256', 'fixture-'.$item->id), 'position' => 1, 'is_primary' => true]);
+        }
+        $standard = $this->book();
+        $v = $this->submit($sales, $standard, [$this->row($p, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17', 'specifications' => 'Synthetic spec'])]);
+        $this->approve($admin, $standard, $v);
+        $company = Company::query()->create(['name' => 'Visual Dealer A', 'owner_id' => $sales->id, 'status' => 'prospect']);
+        $book = $this->actingAs($sales)->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        $terms = ['show_standard_prices' => true, 'sample_moq' => 2, 'wholesale_moq' => 10, 'distributor_moq' => 50, 'lead_time' => 'Test only', 'payment' => 'Synthetic terms'];
+        $revision = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '16', 'moq' => 12])], null, ['terms' => $terms]);
+        $this->approve($admin, $book, $revision);
+        $path = $this->actingAs($sales)->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        [$url,$token] = explode('#', $path);
+        $id = basename($url);
+        $this->assertSame('/b2b/share/'.substr(hash('sha256', $token), 0, 24), $url);
+        $this->get($url)->assertOk()->assertHeader('Referrer-Policy', 'no-referrer')->assertSee('Pricing Standards &amp; MOQ Rules', false);
+        $payload = ['token' => $token, 'share_id' => $id];
+        $this->postJson('/b2b/shared/data', $payload)->assertOk()->assertJsonPath('rows.0.tiers.msrp', '69.00')->assertJsonPath('rows.0.tiers.wholesale_price', '25.00')->assertJsonPath('rows.0.tiers.distributor_price', '17.00')->assertJsonPath('rows.0.unit_price', '16.00')->assertJsonPath('rows.0.moq', 12)->assertJsonPath('terms.sample_moq', 2)->assertJsonPath('rows.0.specifications', 'Synthetic spec')->assertJsonPath('rows.0.has_image', true)->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('rows.0.storage_path');
+        $this->postJson('/b2b/shared/data', ['token' => $token, 'share_id' => str_repeat('a', 24)])->assertNotFound();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $other->sku])->assertNotFound();
+        $next = $this->submit($sales, $standard, [$this->row($p, ['msrp' => '70', 'wholesale_price' => '26', 'distributor_price' => '19'])], $v);
+        $this->approve($admin, $standard, $next);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
+        $draft = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '18'])], $revision, ['terms' => ['show_standard_prices' => false]]);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
+        $this->approve($admin, $book, $draft);
+        $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.unit_price', '18.00')->assertJsonMissingPath('rows.0.tiers');
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertNotFound();
+    }
+
+    public function test_existing_share_is_recoverable_without_rotation_and_legacy_is_not_changed(): void
+    {
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $other = $this->user(['module.b2b']);
+        $p = Product::query()->create(['sku' => 'SHARE-RECOVERY-01', 'name' => 'Synthetic', 'is_active' => true]);
+        $result = $this->actingAs($sales)->postJson('/b2b/data/companies', ['name' => 'Synthetic recovery dealer', 'country_code' => 'US', 'initialize_book' => true])->assertCreated();
+        $book = $result->json('book.id');
+        $rev = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '16'])]);
+        $this->approve($admin, $book, $rev);
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+        $path = $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $path)[1];
+        $before = DB::table('b2b_price_books')->where('id', $book)->first();
+        $this->assertNotSame($token, $before->share_ciphertext);
+        $this->assertSame($token, Crypt::decryptString($before->share_ciphertext));
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertOk()->assertJsonPath('path', $path)->assertHeader('Cache-Control', 'no-store, private');
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertOk()->assertJsonPath('path', $path);
+        $this->assertEquals($before, DB::table('b2b_price_books')->where('id', $book)->first());
+        $this->getJson('/b2b/data/books?kind=dealer')->assertJsonMissingPath('books.0.share_ciphertext')->assertJsonMissingPath('books.0.share_digest');
+        $this->actingAs($other)->postJson("/b2b/data/books/$book/existing-share")->assertForbidden();
+        DB::table('b2b_price_books')->where('id', $book)->update(['share_ciphertext' => null]);
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('rows.0.unit_price', '16.00');
+        $this->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+    }
+}

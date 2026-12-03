@@ -1,0 +1,107 @@
+name: ERP1 B2B Pricing Center V1
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/B2b/**'
+      - 'app/Modules/Identity/**'
+      - 'app/Modules/ModuleManifest.php'
+      - 'database/migrations/**b2b**'
+      - 'tests/e2e/orders/amazon-fbm-browser.spec.ts'
+      - 'resources/js/Pages/B2b/**'
+      - 'resources/views/b2b/**'
+      - 'tests/Feature/B2b/**'
+      - 'tests/e2e/support/*b2b*'
+      - 'config/erp_shell_navigation.php'
+      - 'menu/APPROVED_MENU.json'
+      - '.github/workflows/erp1-b2b-pricing-center-v1.yml'
+permissions:
+  contents: read
+jobs:
+  pricing-sqlite-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      APP_ENV: testing
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ':memory:'
+      DB_URL: ''
+      ERP_LOCAL_ADMIN_BYPASS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3, gd, zip, dom, xml
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm run build
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
+      - run: vendor/bin/phpunit tests/Feature/Orders/AmazonFbmBridgeTest.php tests/Unit/Orders/AmazonFbmCodecTest.php tests/Feature/Orders/OrderCollaborationPartnerImportTest.php tests/Feature/Orders/OrderOmsBatchImportTest.php tests/Feature/Orders/ShipmentNotificationTest.php
+      - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
+      - name: Pinned isolated Chromium
+        run: |
+          browser_path="$RUNNER_TEMP/byl-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Pricing browser workflow
+        env:
+          BYL_E2E_BROWSER: ''
+        run: node tests/e2e/support/run-b2b-pricing-owner-uat.mjs
+      - name: Joint Amazon collaboration browser preflight
+        env:
+          ERP_AMAZON_FBM_DEV_ENABLED: 'true'
+          BYL_E2E_SUITE: oms-import
+        run: |
+          node --input-type=module <<'JS'
+          import {createDisposableRun,cleanupDisposableRun,runManagedChild,resolveLocalPlaywrightCli} from './tests/e2e/support/e2e-environment.mjs'
+          const run=await createDisposableRun()
+          try {
+            const {env}=run
+            await runManagedChild('php',['tests/e2e/support/provision-users.php','--runtime-preflight'],{env})
+            await runManagedChild('php',['artisan','migrate','--force'],{env})
+            await runManagedChild('php',['tests/e2e/support/provision-users.php'],{env})
+            await runManagedChild(process.execPath,[resolveLocalPlaywrightCli(),'test','tests/e2e/orders/amazon-fbm-browser.spec.ts','--project=chromium','--timeout=45000'],{env,timeout:90000})
+          } finally { await cleanupDisposableRun(run.runRoot) }
+          JS
+  pricing-mysql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_b2b_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, gd, zip, dom, xml
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_b2b_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
