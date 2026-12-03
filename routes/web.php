@@ -14,3 +14,10 @@ if (in_array(app()->environment(), ['local', 'staging', 'development', 'testing'
     Route::get('/_uat/oms-grid', fn () => Inertia::render('Architecture/OmsGridPreview'))
         ->middleware(['auth'])->name('architecture.oms-grid-uat');
 }
+
+// SCM P1: authenticated, isolated UI preview only. No production route or writes.
+if (app()->environment(['local', 'staging', 'development', 'testing'])) {
+    Route::get('/logistics/restock', fn () => Inertia::render('SCM/Restock'))
+        ->middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])
+        ->name('logistics.restock');
+}

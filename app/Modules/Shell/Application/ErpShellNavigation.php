@@ -16,6 +16,16 @@ final class ErpShellNavigation
             ->filter(fn (array $item) => $this->allowed($user, $item))
             ->map(function (array $item) use ($user): array {
                 $serialized = $this->serialize($user, $item);
+                // P1 Dev only: keep the frozen production menu manifest untouched.
+                if ($item['key'] === 'logistics' && app()->environment(['local', 'staging', 'development'])
+                    && Gate::forUser($user)->allows('logistics.view')) {
+                    $serialized['children'][] = [
+                        'key' => 'logistics-restock', 'label' => '备货（Dev）', 'emoji' => null,
+                        'path' => '/logistics/restock', 'route' => 'logistics.restock',
+                        'placeholder' => false, 'group' => false, 'children' => [],
+                    ];
+                }
+
                 if ($item['key'] === 'inventory') {
                     $serialized['children'] = $this->withWarehouseShortcuts($serialized['children']);
                 }
