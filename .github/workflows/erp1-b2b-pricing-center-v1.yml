@@ -1,0 +1,89 @@
+name: ERP1 B2B Pricing Center V1
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/B2b/**'
+      - 'app/Modules/Identity/**'
+      - 'app/Modules/ModuleManifest.php'
+      - 'database/migrations/**b2b_pricing**'
+      - 'resources/js/Pages/B2b/**'
+      - 'resources/views/b2b/**'
+      - 'tests/Feature/B2b/**'
+      - 'tests/e2e/support/*b2b*'
+      - 'config/erp_shell_navigation.php'
+      - 'menu/APPROVED_MENU.json'
+      - '.github/workflows/erp1-b2b-pricing-center-v1.yml'
+permissions:
+  contents: read
+jobs:
+  pricing-sqlite-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      APP_ENV: testing
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ':memory:'
+      DB_URL: ''
+      ERP_LOCAL_ADMIN_BYPASS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3, gd, zip, dom, xml
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
+      - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm run build
+      - name: Pinned isolated Chromium
+        run: |
+          browser_path="$RUNNER_TEMP/byl-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Pricing browser workflow
+        env:
+          BYL_E2E_BROWSER: ''
+        run: node tests/e2e/support/run-b2b-pricing-owner-uat.mjs
+  pricing-mysql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_b2b_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, gd, zip, dom, xml
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_b2b_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'

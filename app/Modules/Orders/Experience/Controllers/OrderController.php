@@ -184,6 +184,7 @@ final class OrderController
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
+            'canPartnerPricing' => $scope === 'collaboration' && $request->user()->can('b2b.partner.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'canManageShipmentNotifications' => $scope === 'collaboration' && OrderService::canManageShipmentNotifications($request->user()),
             'canExport' => $canExport,
             'canResolveException' => app(LogisticsExecutionAccess::class)->allows($request->user()),

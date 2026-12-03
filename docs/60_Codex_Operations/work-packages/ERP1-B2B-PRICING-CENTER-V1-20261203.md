@@ -1,0 +1,19 @@
+# ERP1 B2B Pricing Center V1 — B1–B5
+
+Owner-authorized scope: product standard price, dealer company and quote, independent approval, restricted sharing, Chunyi/other partner reference price. ERP1 only. B6 orders/B7 finance excluded.
+
+## Contracts
+- B2B adds one primary menu and four children. Canonical product, company, partner, warehouse availability records reused; no duplicated product or inventory store.
+- Standard MSRP/wholesale/distributor prices in USD. Dealer/partner prices independently approved. A pending revision cannot change the published version. Submitter cannot approve own revision. Audit captures actor and review reason.
+- B2B staff manage own company quotes; administrator reviews; operations can maintain partner books and read approved distributor reference, not the full internal standard book.
+- Partner fees are versioned quotation metadata: operation cost internal, estimated freight, four dropshipping tiers, promotion, month. No finance settlement writes. Inventory visibility is opt-in by warehouse; unknown remains unknown.
+- Share bearer tokens are hashed at rest, scoped to one approved book, expire after 30 days, rotate/revoke. Anyone who possesses the URL may view that book until expiry/revocation. No public indexing, no customer login in V1. Token fragment avoids including the secret in the request URL; data fetched via POST.
+- Import previews XLS/XLSX price columns and maps existing SKU only; duplicate and unmatched rows require intervention. No original workbook copied to Git. Source image/package artwork and formatted Excel/PDF exports are not implemented.
+
+## Evidence, 2026-12-03
+- Base main 177e4564. Independent worktree. Existing Amazon FBM PR #1034 remains separate; integration of the order-header entry with that branch must be checked before release.
+- PHP focused tests: 52 passed, 860 assertions. New B2B menu baseline: 2 passed, 9 assertions. Full historical menu baseline has pre-existing unrelated mismatches (including accounting-loss slug, carrier label, marketing entry); not silently altered.
+- Typecheck and build PASS. Real Chromium disposable SQLite: standard-review, partner-reference, partner-share-revoke, dealer-create, quote-review, dealer-share, price-isolation PASS. Hash-only token navigation bug repaired and rerun successfully.
+- Local owner review: synthetic data only, US Mac mini loopback, 60-minute temporary session. No production price or account changes. Owner acceptance not yet recorded.
+- Both uploaded private price sheets need exact-file import preview and verification against the actual ERP SKU catalog; generated XLS/XLSX fixture tests are not evidence of real-price migration. No production price publication authorized or performed.
+- Hosted SQLite/Chromium and MySQL checks requested by dedicated workflow. Release remains gated by CI, owner UAT, source-file reconciliation, and controlled ERP1 release.

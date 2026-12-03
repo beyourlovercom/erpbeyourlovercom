@@ -39,6 +39,7 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   collaborationPartners?: { id: number; code: string; name: string }[]
   collaborationUnnotifiedCount?: number | null
   canManageShipmentNotifications?: boolean
+  canPartnerPricing?: boolean
   savedViews: SavedView[]
   canExport: boolean
   omsGridAvailable?: boolean
@@ -340,6 +341,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
           <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
           <OrderOmsTransfer v-if="orderScope === 'collaboration'" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
+          <Link v-if="canPartnerPricing && orderScope === 'collaboration'" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>
