@@ -11,6 +11,8 @@ use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -82,6 +84,7 @@ final class PriceBookService
             'published_revision_id' => $book->published_revision_id ? (int) $book->published_revision_id : null,
             'pending_revision_id' => $book->pending_revision_id ? (int) $book->pending_revision_id : null,
             'share_active' => ! empty($book->share_digest) && $book->share_expires_at && now()->lt($book->share_expires_at),
+            'share_recoverable' => ! empty($book->share_ciphertext),
             'share_expires_at' => $book->share_expires_at];
     }
 
@@ -306,11 +309,29 @@ final class PriceBookService
             abort_unless($book->kind !== 'standard', 422, '标准内部价表禁止直接对外共享。');
             abort_unless($revoke || $this->revision($book), 422, '请先审核并发布价表。');
             $token = $revoke ? null : bin2hex(random_bytes(32));
-            DB::table('b2b_price_books')->where('id', $id)->update(['share_digest' => $token ? hash('sha256', $token) : null, 'share_expires_at' => $token ? now()->addDays(30) : null, 'updated_at' => now()]);
+            DB::table('b2b_price_books')->where('id', $id)->update(['share_digest' => $token ? hash('sha256', $token) : null, 'share_ciphertext' => $token ? Crypt::encryptString($token) : null, 'share_expires_at' => $token ? now()->addDays(30) : null, 'updated_at' => now()]);
             $this->record($actor, $revoke ? 'share_revoked' : 'share_issued', $id, null, ['expires_in_days' => $revoke ? null : 30]);
 
             return $token;
         });
+    }
+
+    // Read the existing capability without rotating or extending its expiry.
+    public function existingShare(User $actor, int $id): string
+    {
+        $book = $this->book($id);
+        abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
+        abort_unless(in_array($book->kind, ['dealer', 'partner'], true), 422);
+        abort_unless($book->share_digest && $book->share_expires_at && now()->lt($book->share_expires_at) && $this->revision($book), 409, '共享链接尚未启用或已经过期。');
+        abort_unless($book->share_ciphertext, 409, '历史链接仅保存摘要，无法取回原文。原链接仍有效；如需重新获取，请明确确认重新生成。');
+        try {
+            $token = Crypt::decryptString($book->share_ciphertext);
+        } catch (DecryptException) {
+            abort(409, '无法恢复共享链接，请联系管理员。原链接未被修改。');
+        }
+        abort_unless(preg_match('/^[0-9a-f]{64}$/D', $token) && hash_equals($book->share_digest, hash('sha256', $token)), 409, '共享凭证不一致，请联系管理员。');
+
+        return $token;
     }
 
     private function sharedRevision(string $token, ?string $shareId = null): array

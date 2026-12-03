@@ -76,7 +76,8 @@ final class PricingController
     {
         abort_unless($r->user()->can('b2b.view') && $r->user()->can('b2b.operate'), 403);
         $d = $r->validate(['name' => 'required|string|max:255', 'country_code' => 'nullable|string|size:2', 'website_url' => 'nullable|url:http,https|max:500']);
-        $company = DB::transaction(function () use ($d, $r) {
+        $initialize = $r->boolean('initialize_book');
+        $result = DB::transaction(function () use ($d, $r, $initialize) {
             abort_if(Company::query()->whereNull('archived_at')->whereRaw('LOWER(name) = ?', [mb_strtolower($d['name'])])->exists(), 422, '已有同名公司，请使用现有档案。');
             try {
                 $c = app(CompanyService::class)->create([...$d, 'owner_id' => $r->user()->id], $r->user());
@@ -84,10 +85,11 @@ final class PricingController
                 throw ValidationException::withMessages(['company' => '国家或网站格式无效，请核对公司档案。']);
             }
 
-            return $c;
+            return ['entity' => $c->only(['id', 'name', 'country_code', 'owner_id']),
+                'book' => $initialize ? $this->service->summary($this->service->createBook($r->user(), 'dealer', $c->id)) : null];
         });
 
-        return response()->json(['entity' => $company->only(['id', 'name', 'country_code', 'owner_id'])], 201);
+        return response()->json($result, 201);
     }
 
     public function createBook(Request $r)
@@ -151,6 +153,14 @@ final class PricingController
         $token = $this->service->share($r->user(), $book, (bool) $d['revoke']);
 
         return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function existingShare(Request $r, int $book)
+    {
+        $token = $this->service->existingShare($r->user(), $book);
+
+        return response()->json(['path' => '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token])
+            ->withHeaders(['Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer']);
     }
 
     public function sharedPage(?string $shareId = null)

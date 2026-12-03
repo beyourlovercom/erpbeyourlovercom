@@ -10,6 +10,7 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -189,5 +190,34 @@ final class PricingCenterTest extends TestCase
         $this->postJson('/b2b/shared/data', $payload)->assertJsonPath('rows.0.unit_price', '18.00')->assertJsonMissingPath('rows.0.tiers');
         $this->actingAs($sales)->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
         $this->postJson('/b2b/shared/image', [...$payload, 'sku' => $p->sku])->assertNotFound();
+    }
+
+    public function test_existing_share_is_recoverable_without_rotation_and_legacy_is_not_changed(): void
+    {
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $other = $this->user(['module.b2b']);
+        $p = Product::query()->create(['sku' => 'SHARE-RECOVERY-01', 'name' => 'Synthetic', 'is_active' => true]);
+        $result = $this->actingAs($sales)->postJson('/b2b/data/companies', ['name' => 'Synthetic recovery dealer', 'country_code' => 'US', 'initialize_book' => true])->assertCreated();
+        $book = $result->json('book.id');
+        $rev = $this->submit($sales, $book, [$this->row($p, ['unit_price' => '16'])]);
+        $this->approve($admin, $book, $rev);
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+        $path = $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $path)[1];
+        $before = DB::table('b2b_price_books')->where('id', $book)->first();
+        $this->assertNotSame($token, $before->share_ciphertext);
+        $this->assertSame($token, Crypt::decryptString($before->share_ciphertext));
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertOk()->assertJsonPath('path', $path)->assertHeader('Cache-Control', 'no-store, private');
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertOk()->assertJsonPath('path', $path);
+        $this->assertEquals($before, DB::table('b2b_price_books')->where('id', $book)->first());
+        $this->getJson('/b2b/data/books?kind=dealer')->assertJsonMissingPath('books.0.share_ciphertext')->assertJsonMissingPath('books.0.share_digest');
+        $this->actingAs($other)->postJson("/b2b/data/books/$book/existing-share")->assertForbidden();
+        DB::table('b2b_price_books')->where('id', $book)->update(['share_ciphertext' => null]);
+        $this->actingAs($sales)->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('rows.0.unit_price', '16.00');
+        $this->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+        $this->postJson("/b2b/data/books/$book/existing-share")->assertConflict();
     }
 }
