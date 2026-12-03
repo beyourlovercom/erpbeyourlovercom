@@ -13,6 +13,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/b2b/data/source-workbooks', [W::class, 'index'])->name('b2b.sources.index');
     Route::post('/b2b/data/source-workbooks', [W::class, 'store'])->middleware('throttle:8,1,b2b-source-upload')->name('b2b.sources.store');
     Route::get('/b2b/data/source-workbooks/{version}', [W::class, 'show'])->whereNumber('version')->name('b2b.sources.show');
+    Route::get('/b2b/data/source-workbooks/{version}/image/{image}', [W::class, 'image'])->whereNumber(['version', 'image'])->name('b2b.sources.image');
     Route::get('/b2b/data/source-workbooks/{version}/download', [W::class, 'download'])->whereNumber('version')->name('b2b.sources.download');
     Route::get('/b2b/data/source-workbooks/{version}/updated-download', [W::class, 'downloadUpdated'])->whereNumber('version')->name('b2b.sources.updated-download');
     Route::post('/b2b/data/source-workbooks/{version}/mapping', [W::class, 'map'])->whereNumber('version')->middleware('throttle:30,1,b2b-map')->name('b2b.sources.mapping');

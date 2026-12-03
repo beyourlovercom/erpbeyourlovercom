@@ -9,6 +9,7 @@ use App\Modules\B2b\Application\OriginalXlsPriceExport;
 use App\Modules\B2b\Application\OriginalXlsxPriceExport;
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\PriceListReader;
+use App\Modules\B2b\Application\SourceWorkbookImages;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use Illuminate\Http\Request;
@@ -174,6 +175,11 @@ final class SourceWorkbookController
             }
         }
         try {
+            $images = app(SourceWorkbookImages::class)->extract($file->getRealPath(), $extension, $path.'.images', $preview['rows']);
+            foreach ($preview['rows'] as &$row) {
+                $row['images'] = $images[$row['source_sheet']][$row['source_row']] ?? [];
+            }
+            unset($row);
             $id = DB::transaction(function () use ($r, $d, $file, $preview, $extension, $filename, $path, $prices) {
                 $id = DB::table('b2b_source_workbooks')->insertGetId(['brand' => $d['brand'], 'filename' => $filename, 'extension' => $extension,
                     'sha256' => $preview['sha256'], 'size_bytes' => $file->getSize(), 'storage_path' => $path,
@@ -185,6 +191,7 @@ final class SourceWorkbookController
             });
         } catch (\Throwable $e) {
             $disk->delete($path);
+            $disk->deleteDirectory($path.'.images');
             throw $e;
         }
 
@@ -197,6 +204,20 @@ final class SourceWorkbookController
         $v = $this->row($version);
 
         return response()->json(['version' => $this->summary($v), 'preview' => $this->resolvedPreview($v)])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function image(Request $r, int $version, int $image)
+    {
+        $this->guard($r);
+        $v = $this->row($version);
+        $preview = json_decode($v->preview, true, flags: JSON_THROW_ON_ERROR);
+        $known = collect($preview['rows'])->flatMap(fn ($row) => $row['images'] ?? [])->contains(fn ($item) => (string) $item['id'] === (string) $image);
+        abort_unless($known, 404);
+        $disk = Storage::disk('local');
+        $path = $v->storage_path.'.images/'.$image.'.jpg';
+        abort_unless($disk->exists($path), 404);
+
+        return response($disk->get($path), 200, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }
 
     public function download(Request $r, int $version)

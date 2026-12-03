@@ -26,7 +26,7 @@ final class WwwMsrpReader
             throw ValidationException::withMessages(['msrp_source' => '官网商品身份不唯一或属于变体，请独立维护 MSRP。']);
         }
         try {
-            $client = Http::acceptJson()->withBasicAuth($key, $secret)->withoutRedirecting()->connectTimeout(5)->timeout(12);
+            $client = Http::acceptJson()->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; BYL-ERP-WooCommerce-Inbound/1.0; +https://www.beyourlover.com/)'])->withBasicAuth($key, $secret)->withoutRedirecting()->connectTimeout(5)->timeout(12);
             $currency = $client->get($url.'/wp-json/wc/v3/settings/general/woocommerce_currency')->throw()->json();
             $remote = $client->get($url.'/wp-json/wc/v3/products/'.$products[0]->reference)->throw()->json();
         } catch (\Throwable) {

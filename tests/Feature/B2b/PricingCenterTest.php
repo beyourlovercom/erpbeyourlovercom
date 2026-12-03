@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Worksheet\MemoryDrawing;
 use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
@@ -487,6 +488,37 @@ final class PricingCenterTest extends TestCase
         } finally {
             @unlink($src);
             @unlink($dst);
+            $w->disconnectWorksheets();
+        }
+    }
+
+    public function test_workbook_thumbnail_is_private_and_bound_to_version(): void
+    {
+        Storage::fake('local');
+        $sales = $this->user(['module.b2b']);
+        $viewer = $this->user(['products.view']);
+        $p = Product::query()->create(['sku' => 'IMAGE-01', 'name' => 'Synthetic', 'is_active' => true]);
+        $w = new Spreadsheet;
+        $sheet = $w->getActiveSheet();
+        $sheet->fromArray([['SKU', 'Name', 'Product Image', 'MSRP (US$)', 'Wholesale Price (US$)', 'Distributor Price (US$)'], [$p->sku, 'Synthetic', null, 30, 20, 10]]);
+        $img = imagecreatetruecolor(500, 250);
+        imagefill($img, 0, 0, imagecolorallocate($img, 30, 90, 100));
+        $drawing = new MemoryDrawing;
+        $drawing->setImageResource($img)->setRenderingFunction(MemoryDrawing::RENDERING_PNG)->setMimeType(MemoryDrawing::MIMETYPE_PNG)->setCoordinates('C2')->setWorksheet($sheet);
+        $path = tempnam(sys_get_temp_dir(), 'source-image-test-');
+        try {
+            (new Xlsx($w))->save($path);
+            $id = $this->actingAs($sales)->post('/b2b/data/source-workbooks', ['brand' => 'BYL', 'file' => new UploadedFile($path, 'source.xlsx', null, null, true)], ['Accept' => 'application/json'])->assertCreated()->json('version.id');
+            $url = "/b2b/data/source-workbooks/$id";
+            $this->getJson($url)->assertJsonPath('preview.rows.0.images.0.cell', 'C2')->assertJsonPath('preview.rows.0.images.0.id', '1')->assertJsonMissingPath('version.storage_path');
+            $response = $this->get("$url/image/1")->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+            $size = getimagesizefromstring($response->getContent());
+            $this->assertSame(320, $size[0]);
+            $this->assertSame(160, $size[1]);
+            $this->get("$url/image/2")->assertNotFound();
+            $this->actingAs($viewer)->get("$url/image/1")->assertForbidden();
+        } finally {
+            @unlink($path);
             $w->disconnectWorksheets();
         }
     }

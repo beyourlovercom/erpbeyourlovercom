@@ -214,11 +214,11 @@ final class OriginalXlsPriceExport
         foreach ($patches as $offset => $value) {
             for ($i = 0; $i < strlen($value); $i++) {
                 $pos = $offset + $i;
-                $physical = ($blocks[intdiv($pos,512)] + 1) * 512 + $pos % 512;
+                $physical = ($blocks[intdiv($pos, 512)] + 1) * 512 + $pos % 512;
                 $raw[$physical] = $value[$i];
             }
         }
-        if (file_put_contents($target,$raw,LOCK_EX) !== strlen($raw)) {
+        if (file_put_contents($target, $raw, LOCK_EX) !== strlen($raw)) {
             $this->fail();
         }
     }
