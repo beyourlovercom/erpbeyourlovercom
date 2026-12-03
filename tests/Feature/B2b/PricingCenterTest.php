@@ -273,7 +273,35 @@ final class PricingCenterTest extends TestCase
         $this->assertSame($before->published_revision_id, $after->published_revision_id);
         $this->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
         $this->postJson($endpoint, ['period' => 'forever'])->assertConflict();
-        $this->postJson('/b2b/shared/data',['token' => $token])->assertNotFound();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
         $this->travelBack();
+    }
+
+    public function test_import_matches_layout_whitespace_without_merging_distinct_variants(): void
+    {
+        $user = $this->user(['module.b2b']);
+        $p = Product::query()->create(['sku' => 'MODEL-01 shining version', 'name' => 'Variant', 'is_active' => true]);
+        Product::query()->create(['sku' => 'MODEL-01', 'name' => 'Original', 'is_active' => true]);
+        $this->actingAs($user);
+        foreach (['xls', 'xlsx'] as $ext) {
+            $book = new Spreadsheet;
+            $book->getActiveSheet()->fromArray([
+                ['Name', 'SKU', 'MSRP (US$)', 'Wholesale Price (US$)', 'Distributor Price (US$)'],
+                ['Variant', "MODEL-01\nshining version", 45.99, 25.99, 17.99],
+                ['Other', 'MODEL-01-G', 69, 25, 18],
+            ]);
+            $path = tempnam(sys_get_temp_dir(), 'b2b-source-test-');
+            try {
+                ($ext === 'xls' ? new Xls($book) : new Xlsx($book))->save($path);
+                $this->post('/b2b/data/import-preview', ['file' => new UploadedFile($path, "synthetic.$ext", null, null, true)], ['Accept' => 'application/json'])
+                    ->assertOk()->assertJsonPath('rows.0.product_id', $p->id)->assertJsonPath('rows.0.sku', 'MODEL-01 shining version')
+                    ->assertJsonPath('rows.0.source_sku', "MODEL-01\nshining version")->assertJsonPath('rows.1.product_id', null)
+                    ->assertJsonCount(1, 'issues');
+                $this->assertDatabaseCount('b2b_price_revisions', 0);
+            } finally {
+                @unlink($path);
+                $book->disconnectWorksheets();
+            }
+        }
     }
 }

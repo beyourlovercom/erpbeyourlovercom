@@ -89,7 +89,10 @@ final class PriceListReader
                         if (! $headers) {
                             continue;
                         }
-                        $sku = trim($cells[$headers['sku']] ?? '');
+                        $sourceSku = trim($cells[$headers['sku']] ?? '');
+                        // Layout-only whitespace in original spreadsheets is not a SKU suffix.
+                        // Keep punctuation, variant labels and all other identity characters.
+                        $sku = trim(preg_replace('/\s+/u', ' ', $sourceSku) ?? $sourceSku);
                         $priceValues = array_map(fn ($f) => trim($cells[$headers[$f]] ?? ''), ['msrp', 'wholesale_price', 'distributor_price']);
                         if ($sku === '' && count(array_filter($priceValues, fn ($v) => $v !== '')) === 0) {
                             continue;
@@ -124,7 +127,7 @@ final class PriceListReader
                         }
                         $rows[] = ['sku' => $sku, 'source_name' => mb_substr($cells[$headers['name'] ?? -1] ?? '', 0, 255), 'msrp' => $prices[0], 'wholesale_price' => $prices[1], 'distributor_price' => $prices[2],
                             'specifications' => mb_substr($cells[$headers['specifications'] ?? -1] ?? '', 0, 4000), 'features' => mb_substr($cells[$headers['features'] ?? -1] ?? '', 0, 4000),
-                            'source_sheet' => $sheet->getTitle(), 'source_row' => $number];
+                            'source_sheet' => $sheet->getTitle(), 'source_row' => $number, 'source_sku' => $sourceSku];
                         if (count($rows) + count($issues) > 1000) {
                             $this->invalid('单次导入最多1000个候选行。');
                         }
