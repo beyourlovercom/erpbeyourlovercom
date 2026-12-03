@@ -4,10 +4,12 @@ namespace Tests\Feature\B2b;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\B2b\Application\OriginalXlsPriceExport;
 use App\Modules\B2b\Application\ProductStandardPrice;
 use App\Modules\Customers\Infrastructure\Models\Company;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductExternalReference;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
 use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -15,6 +17,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -386,6 +389,105 @@ final class PricingCenterTest extends TestCase
         } finally {
             @unlink($path);
             $spreadsheet->disconnectWorksheets();
+        }
+    }
+
+    public function test_approved_manual_mapping_is_version_scoped_and_does_not_rename_product(): void
+    {
+        Storage::fake('local');
+        $sales = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $p = Product::query()->create(['sku' => 'ERP-01', 'name' => 'Synthetic', 'is_active' => true]);
+        $book = new Spreadsheet;
+        $book->getActiveSheet()->fromArray([['Name', 'SKU', 'MSRP (US$)', 'Wholesale Price (US$)', 'Distributor Price (US$)'], ['Synthetic', 'SRC-01', 30, 20, 10]]);
+        $path = tempnam(sys_get_temp_dir(), 'mapping-test-');
+        try {
+            (new Xlsx($book))->save($path);
+            $id = $this->actingAs($sales)->post('/b2b/data/source-workbooks', ['brand' => 'BYL', 'file' => new UploadedFile($path, 'source.xlsx', null, null, true)], ['Accept' => 'application/json'])->assertCreated()->json('version.id');
+            $url = "/b2b/data/source-workbooks/$id";
+            $this->postJson("$url/mapping", ['index' => 0, 'product_id' => $p->id, 'reason' => 'Verified synthetic variant identity'])->assertCreated();
+            $this->getJson($url)->assertJsonPath('preview.rows.0.product_id', null)->assertJsonPath('preview.rows.0.mapping.state', 'pending');
+            $input = ['base_revision_id' => null, 'rows' => [['index' => 0, 'product_id' => $p->id]]];
+            $this->postJson("$url/submit", $input)->assertUnprocessable();
+            $this->postJson("$url/mapping-review", ['index' => 0, 'approve' => true, 'note' => 'Synthetic approval'])->assertForbidden();
+            $this->actingAs($admin)->postJson("$url/mapping-review", ['index' => 0, 'approve' => true, 'note' => 'Synthetic approval'])->assertOk();
+            $this->actingAs($sales)->getJson($url)->assertJsonPath('preview.rows.0.product_id', $p->id)->assertJsonPath('preview.rows.0.resolved_sku', 'ERP-01')->assertJsonCount(0, 'preview.issues');
+            $rev = $this->postJson("$url/submit", $input)->assertCreated()->json('revision_id');
+            $this->approve($admin, $this->book(), $rev);
+            $this->assertSame('ERP-01', $p->fresh()->sku);
+            $this->assertSame('30.00', app(ProductStandardPrice::class)->read($sales, $p)['published']['msrp']);
+        } finally {
+            @unlink($path);
+            $book->disconnectWorksheets();
+        }
+    }
+
+    public function test_www_msrp_verified_usd_regular_price_preserves_approval_and_rejects_currency_mismatch(): void
+    {
+        $sales = $this->user(['module.b2b', 'products.operate']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $p = Product::query()->create(['sku' => 'WWW-01', 'name' => 'Synthetic', 'is_active' => true]);
+        ProductExternalReference::query()->create(['product_id' => $p->id, 'provider' => 'woocommerce', 'connection_key' => 'beyourlover.com', 'reference' => '501', 'reference_type' => 'product']);
+        config(['services.woocommerce.url' => 'https://www.beyourlover.com', 'services.woocommerce.connection_key' => 'beyourlover.com', 'services.woocommerce.consumer_key' => 'test', 'services.woocommerce.consumer_secret' => 'test']);
+        $currency = 'USD';
+        $remotePrice = '79.00';
+        Http::fake(function ($request) use (&$currency, &$remotePrice) {
+            if (str_ends_with($request->url(), '/woocommerce_currency')) {
+                return Http::response(['id' => 'woocommerce_currency', 'value' => $currency]);
+            }
+            if (str_ends_with($request->url(), '/products/501')) {
+                return Http::response(['id' => 501, 'sku' => 'WWW-01', 'type' => 'simple', 'regular_price' => $remotePrice, 'sale_price' => '9.99']);
+            }
+
+            return Http::response([], 404);
+        });
+        $input = ['base_revision_id' => null, 'msrp' => '0', 'wholesale_price' => '30', 'distributor_price' => '20', 'msrp_source' => 'www', 'refresh_www' => true];
+        $url = "/b2b/data/product/$p->id/submit";
+        $rev = $this->actingAs($sales)->postJson($url, $input)->assertCreated()->json('revision_id');
+        $service = app(ProductStandardPrice::class);
+        $this->assertNull($service->read($sales, $p)['published']);
+        $this->approve($admin, $this->book(), $rev);
+        $this->assertSame('79.00', $service->read($sales, $p)['published']['msrp']);
+        $this->assertSame('www', $service->read($sales, $p)['published']['msrp_source']);
+        $input['base_revision_id'] = $rev;
+        $currency = 'EUR';
+        $this->actingAs($sales)->postJson($url, $input)->assertUnprocessable();
+        $this->assertSame('79.00', $service->read($sales, $p)['published']['msrp']);
+        $currency = 'USD';
+        $remotePrice = '89.00';
+        $next = $this->postJson($url, $input)->assertCreated()->json('revision_id');
+        $this->approve($admin, $this->book(), $next);
+        $this->assertSame('89.00', $service->read($sales, $p)['published']['msrp']);
+        Http::assertSent(fn ($request) => $request->method() === 'GET');
+    }
+
+    public function test_xls_regular_stream_patch_keeps_nonprice_cells_and_original_length(): void
+    {
+        $w = new Spreadsheet;
+        $s = $w->getActiveSheet();
+        $s->setCellValue('A1', 'Preserve layout');
+        $s->setCellValue('F3', 69.99);
+        $s->setCellValue('G3', 29.00);
+        $s->getStyle('F3')->getFont()->setBold(true);
+        for ($i = 10; $i < 100; $i++) {
+            $s->setCellValue('A'.$i, str_repeat('keep-', 40).$i);
+        }
+        $src = tempnam(sys_get_temp_dir(), 'xls-src-');
+        $dst = tempnam(sys_get_temp_dir(), 'xls-dst-');
+        try {
+            (new Xls($w))->save($src);
+            (new OriginalXlsPriceExport)->write($src, $dst, [$s->getTitle() => ['F3' => '70.01', 'G3' => '28.99']]);
+            $this->assertSame(filesize($src), filesize($dst));
+            $r = IOFactory::createReader('Xls')->load($dst);
+            $this->assertSame(70.01, (float) $r->getActiveSheet()->getCell('F3')->getValue());
+            $this->assertSame(28.99, (float) $r->getActiveSheet()->getCell('G3')->getValue());
+            $this->assertTrue($r->getActiveSheet()->getStyle('F3')->getFont()->getBold());
+            $this->assertSame('Preserve layout', $r->getActiveSheet()->getCell('A1')->getValue());
+            $r->disconnectWorksheets();
+        } finally {
+            @unlink($src);
+            @unlink($dst);
+            $w->disconnectWorksheets();
         }
     }
 }

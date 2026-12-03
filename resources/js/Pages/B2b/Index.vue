@@ -164,7 +164,7 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
           <tr v-if="!filteredBooks.length"><td colspan="5">暂无符合条件的价表。选择已有公司后可创建专属价表。</td></tr>
         </tbody></table></div>
       </section>
-      <B2bSourceWorkbooks v-if="mode==='standard'&&detail&&!editing" :can-edit="detail.can_edit" :can-product-operate="!!canProductOperate" :base-revision="detail.published?.id??null" :pending="!!detail.pending" @submitted="act(readBook)" />
+      <B2bSourceWorkbooks v-if="mode==='standard'&&detail&&!editing" :can-edit="detail.can_edit" :can-product-operate="!!canProductOperate" :can-approve="canApprove" :base-revision="detail.published?.id??null" :pending="!!detail.pending" @submitted="act(readBook)" />
       <template v-if="detail">
         <template v-if="editing">
           <div v-if="currentKind==='dealer'" class="pricing-toolbar"><strong>{{detail.book.title}} · 编辑专属共享页面</strong><button class="mvp-button" @click="focusEditor('sku')">SKU 清单（{{rows.length}}）</button><button class="mvp-button" @click="focusEditor('rules')">订购规则</button></div>

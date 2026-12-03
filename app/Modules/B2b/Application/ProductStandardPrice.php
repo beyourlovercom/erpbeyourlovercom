@@ -43,6 +43,8 @@ final class ProductStandardPrice
         $data = Validator::make($input, [
             'base_revision_id' => 'present|nullable|integer|min:1',
             'msrp' => 'required|string',
+            'msrp_source' => 'sometimes|in:manual,www',
+            'refresh_www' => 'sometimes|boolean',
             'wholesale_price' => 'required|string',
             'distributor_price' => 'required|string',
             'specifications' => 'nullable|string|max:4000',
