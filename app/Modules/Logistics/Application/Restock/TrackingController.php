@@ -54,4 +54,12 @@ final class TrackingController
         $matcher->confirm($v['key'],(int)$v['product_id'],trim($v['note']),$r->user()->id);
         return response()->json(['records'=>$imports->records()]);
     }
+
+    public function warehouseEvidence(string $batch,TrackingImport $imports) {
+        $record=collect($imports->records())->firstWhere('id',$batch);
+        abort_unless($record,404);
+        // This isolated Dev route has no production credentials. It returns the
+        // last real read-only observation, never represents a local read as a live API call.
+        return response()->json(['evidence'=>$record['warehouseEvidence'],'live'=>false,'message'=>'隔离 Dev：展示最近一次真实仓库 API / ERP 只读核验凭证，未在本次点击发出新的生产 API 请求。']);
+    }
 }

@@ -10,7 +10,7 @@ use RuntimeException;
 final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
 {
     private const BASE_URL = 'https://api.xlwms.com/openapi/v1';
-    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list'];
+    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list', 'inboundOrder/pageList'];
 
     public function productPage(WarehouseOpenApiConnection $connection, array $data): array
     {
@@ -20,6 +20,13 @@ final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
     public function integratedInventoryPage(WarehouseOpenApiConnection $connection, array $data): array
     {
         return $this->signedPost($connection, 'integratedInventory/pageOpen', $data);
+    }
+
+    /** Exact reference read only; returned row identity must be independently verified. */
+    public function inboundByReference(WarehouseOpenApiConnection $connection,string $reference): array
+    {
+        if($connection->provider!=='xlwms'||!preg_match('/^[A-Za-z0-9-]{1,80}$/D',$reference))throw new RuntimeException('OMS_INBOUND_SCOPE_INVALID');
+        return $this->signedPost($connection,'inboundOrder/pageList',['page'=>1,'pageSize'=>10,'referOrderNo'=>$reference]);
     }
 
     /** @return array<string,mixed> */

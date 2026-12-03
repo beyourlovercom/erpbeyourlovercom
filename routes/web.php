@@ -30,4 +30,6 @@ if (app()->environment(['local', 'staging', 'development', 'testing'])) {
 
     Route::post('/logistics/restock/sku/confirm', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'confirmSku'])
         ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:60,1'])->name('logistics.restock.sku.confirm');
+    Route::get('/logistics/restock/{batch}/warehouse-evidence', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'warehouseEvidence'])
+        ->whereUuid('batch')->middleware(['auth','can:logistics.view','throttle:60,1'])->name('logistics.restock.warehouse-evidence');
 }

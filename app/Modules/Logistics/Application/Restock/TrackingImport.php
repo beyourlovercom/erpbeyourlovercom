@@ -12,7 +12,8 @@ final class TrackingImport
     {
         $manual=DB::table('scm_tracking_milestones')->orderBy('id')->get()->groupBy('batch_id');
         $skuMatches=app(TrackingSkuMatcher::class)->projections();
-        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches){
+        $warehouseEvidence=app(WarehouseReceiptEvidence::class)->projections();
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches,$warehouseEvidence){
             $evidence=json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR);
             foreach($evidence['items'] as &$item)$item['skuMatch']=$skuMatches[TrackingSkuMatcher::key($item['name'])]??null;
             unset($item);
@@ -24,7 +25,7 @@ final class TrackingImport
             $lastManual=$manual->get($r->id,collect())->max('created_at');
             $activity=max($activity,$lastManual?substr((string)$lastManual,0,10):'');
             return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,
-                'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$activity < now()->subMonthsNoOverflow(3)->toDateString()];
+                'warehouseEvidence'=>app(WarehouseReceiptEvidence::class)->forBatch($evidence,$warehouseEvidence[$r->id]??[]),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$activity < now()->subMonthsNoOverflow(3)->toDateString()];
         })->all();
     }
     private function tokens(string $s): array {
