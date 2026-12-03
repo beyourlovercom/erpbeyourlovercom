@@ -1,0 +1,71 @@
+<?php
+namespace App\Modules\Logistics\Application\Restock;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+final class TrackingImport
+{
+    public function records(): array
+    {
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(fn($r)=>['id'=>$r->id,...json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR),'filename'=>$r->filename,'versionId'=>$r->version_id])->all();
+    }
+    private function tokens(string $s): array {
+        return array_values(array_unique(array_filter(preg_split('/\s+/u',strtoupper(trim($s))),fn($x)=>strlen($x)>=6)));
+    }
+    public function plan(array $incoming,array $existing): array
+    {
+        $out=[];$seen=[];$matched=[];
+        foreach($incoming as $b){
+            $tokens=$this->tokens($b['tracking']);$hits=[];$near=[];
+            foreach($existing as $old){
+                if(array_intersect($tokens,$this->tokens($old['tracking'])))$hits[]=$old;
+                elseif($b['ship']===$old['ship']&&$b['warehouse']===$old['warehouse'])$near[]=$old;
+            }
+            $action='new';$reason='';$id=null;$previous=null;
+            if(!$tokens||array_intersect($tokens,$seen)){$action='conflict';$reason='追踪号缺失或在本文件多个批次重复';}
+            elseif(count($hits)>1){$action='conflict';$reason='追踪号匹配多个既有批次';}
+            elseif(count($hits)===1){
+                $old=$hits[0];$id=$old['id'];$previous=['arrived'=>$old['arrived'],'remark'=>$old['remark'],'tracking'=>$old['tracking'],'filename'=>$old['filename']??''];
+                $identity=fn($v)=>array_map(fn($i)=>[$i['name'],$i['qty'],$i['boxes']],$v['items']);
+                $a=$identity($b);$c=$identity($old);sort($a);sort($c);
+                if(isset($matched[$id])||$b['ship']!==$old['ship']||$b['warehouse']!==$old['warehouse']||$b['qty']!==$old['qty']||$b['boxes']!==$old['boxes']||$a!==$c||($old['arrived']!==''&&$b['arrived']!==''&&$old['arrived']!==$b['arrived'])){
+                    $action='conflict';$reason='批次仓库、日期或数量有变更，须人工复核';
+                }else{
+                    if($b['arrived']==='')$b['arrived']=$old['arrived'];
+                    if($b['remark']==='')$b['remark']=$old['remark'];
+                    $b['tracking']=implode("\n",array_values(array_unique(array_merge(preg_split('/\R/u',$old['tracking']),preg_split('/\R/u',$b['tracking'])))));
+                    $action='update';$matched[$id]=true;
+                }
+            }elseif($near){$action='conflict';$reason='同日同仓存在其他批次但追踪号不同，须人工复核';}
+            $seen=array_merge($seen,$tokens);
+            $out[]=['action'=>$action,'reason'=>$reason,'id'=>$id,'batch'=>$b,'previous'=>$previous];
+        }
+        return $out;
+    }
+    public function preview(array $incoming,string $hash): array
+    {
+        $duplicate=DB::table('scm_tracking_imports')->where('sha256',$hash)->exists();
+        $plan=$duplicate?[]:$this->plan($incoming,$this->records());
+        return ['duplicate'=>$duplicate,'plan'=>$plan,'revision'=>(int)DB::table('scm_tracking_imports')->max('id')];
+    }
+    public function apply(array $incoming,string $hash,string $name,string $original,int $user,int $revision): array
+    {
+        return Cache::lock('scm-tracking-import',30)->block(5,fn()=>DB::transaction(function()use($incoming,$hash,$name,$original,$user,$revision){
+            $p=$this->preview($incoming,$hash);
+            if($p['duplicate'])return ['duplicate'=>true,'count'=>0];
+            if($p['revision']!==$revision)throw new RuntimeException('已有新版本导入，请重新预览');
+            if(collect($p['plan'])->contains(fn($x)=>$x['action']==='conflict'))throw new RuntimeException('存在冲突，未保存任何记录');
+            $now=now();
+            $version=DB::table('scm_tracking_imports')->insertGetId(['sha256'=>$hash,'filename'=>$name,'uploaded_by'=>$user,'original_base64'=>$original,'snapshot'=>json_encode($incoming,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'created_at'=>$now,'updated_at'=>$now]);
+            foreach($p['plan'] as $x){
+                $values=['evidence'=>json_encode($x['batch'],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'import_id'=>$version,'updated_at'=>$now];
+                if($x['action']==='new')DB::table('scm_tracking_batches')->insert(['id'=>(string)Str::uuid(),'created_at'=>$now,...$values]);
+                else DB::table('scm_tracking_batches')->where('id',$x['id'])->update($values);
+            }
+            return ['duplicate'=>false,'count'=>count($p['plan'])];
+        }));
+    }
+}

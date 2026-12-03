@@ -17,7 +17,12 @@ if (in_array(app()->environment(), ['local', 'staging', 'development', 'testing'
 
 // SCM P1: authenticated, isolated UI preview only. No production route or writes.
 if (app()->environment(['local', 'staging', 'development', 'testing'])) {
-    Route::get('/logistics/restock', fn () => Inertia::render('SCM/Restock'))
+    Route::get('/logistics/restock', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'index'])
         ->middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])
         ->name('logistics.restock');
+    Route::post('/logistics/restock/import/preview', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'preview'])
+        ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:10,1'])->name('logistics.restock.preview');
+    Route::post('/logistics/restock/import/apply', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'apply'])
+        ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:10,1'])->name('logistics.restock.apply');
+
 }
