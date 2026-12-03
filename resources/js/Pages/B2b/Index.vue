@@ -2,6 +2,7 @@
 import { Head, Link, usePage } from '@inertiajs/vue3'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import axios from 'axios'
+import B2bSourceWorkbooks from '../../Components/Products/B2bSourceWorkbooks.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
@@ -17,7 +18,7 @@ type Detail={book:Book;published:Revision|null;pending:Revision|null;can_edit:bo
 type Product={id:number;sku:string;name:string;brand?:string;reference:null|{distributor_price:string;currency:string;revision_id:number}}
 type Entity={id:number;name:string;country_code?:string}
 type ImportRow=Partial<Row>&{product_id:number|null;sku:string;source_name:string;source_sheet:string;source_row:number}
-const props=defineProps<{mode:string;partnerId?:number|null;canB2bOperate:boolean;canPartnerOperate:boolean;canApprove:boolean}>()
+const props=defineProps<{mode:string;partnerId?:number|null;canB2bOperate:boolean;canPartnerOperate:boolean;canApprove:boolean;canProductOperate?:boolean}>()
 const title=computed(()=>({standard:'B2B 产品价表',dealer:'经销商管理',quotes:'专属报价单',approvals:'价格审核',partner:'合作资料'} as Record<string,string>)[props.mode]??'B2B')
 const kind=computed(()=>props.mode==='quotes'||props.mode==='dealer'?'dealer':props.mode)
 const mayCreate=computed(()=>kind.value==='partner'?props.canPartnerOperate:props.canB2bOperate)
@@ -163,6 +164,7 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
           <tr v-if="!filteredBooks.length"><td colspan="5">暂无符合条件的价表。选择已有公司后可创建专属价表。</td></tr>
         </tbody></table></div>
       </section>
+      <B2bSourceWorkbooks v-if="mode==='standard'&&detail&&!editing" :can-edit="detail.can_edit" :can-product-operate="!!canProductOperate" :base-revision="detail.published?.id??null" :pending="!!detail.pending" @submitted="act(readBook)" />
       <template v-if="detail">
         <template v-if="editing">
           <div v-if="currentKind==='dealer'" class="pricing-toolbar"><strong>{{detail.book.title}} · 编辑专属共享页面</strong><button class="mvp-button" @click="focusEditor('sku')">SKU 清单（{{rows.length}}）</button><button class="mvp-button" @click="focusEditor('rules')">订购规则</button></div>

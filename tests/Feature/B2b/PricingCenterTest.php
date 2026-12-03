@@ -4,16 +4,19 @@ namespace Tests\Feature\B2b;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\B2b\Application\ProductStandardPrice;
 use App\Modules\Customers\Infrastructure\Models\Company;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductMedia;
+use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -302,6 +305,87 @@ final class PricingCenterTest extends TestCase
                 @unlink($path);
                 $book->disconnectWorksheets();
             }
+        }
+    }
+
+    public function test_product_detail_and_standard_book_share_one_approval_source(): void
+    {
+        $sales = $this->user(['module.b2b', 'products.view', 'products.operate']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $viewer = $this->user(['products.view']);
+        $p = Product::query()->create(['sku' => 'MASTER-01', 'name' => 'Synthetic master', 'is_active' => true, 'regular_price' => '29.00']);
+        $other = Product::query()->create(['sku' => 'MASTER-02', 'name' => 'Other', 'is_active' => true]);
+        $book = $this->book();
+        $rev = $this->submit($sales, $book, [$this->row($p, ['msrp' => '30', 'wholesale_price' => '20', 'distributor_price' => '10']), $this->row($other, ['msrp' => '40', 'wholesale_price' => '25', 'distributor_price' => '15'])]);
+        $this->approve($admin, $book, $rev);
+        $service = app(ProductStandardPrice::class);
+        $this->assertNull($service->read($viewer, $p));
+        $this->assertSame('30.00', $service->read($sales, $p)['published']['msrp']);
+        $input = ['base_revision_id' => $rev, 'msrp' => '31', 'wholesale_price' => '20', 'distributor_price' => '10', 'specifications' => 'Verified text', 'features' => ''];
+        $this->actingAs($viewer)->postJson("/b2b/data/product/$p->id/submit", $input)->assertForbidden();
+        $next = $this->actingAs($sales)->postJson("/b2b/data/product/$p->id/submit", $input)->assertCreated()->json('revision_id');
+        $this->assertSame('30.00', $service->read($sales, $p)['published']['msrp']);
+        $this->approve($admin, $book, $next);
+        $this->assertSame('31.00', $service->read($sales, $p)['published']['msrp']);
+        $this->assertSame('40.00', $service->read($sales, $other)['published']['msrp']);
+        $this->assertSame('29.00', $p->fresh()->regular_price);
+        $this->actingAs($sales)->postJson("/b2b/data/product/$p->id/submit", $input)->assertConflict();
+    }
+
+    public function test_source_workbooks_keep_original_bytes_and_merge_only_exact_matches_for_review(): void
+    {
+        Storage::fake('local');
+        $sales = $this->user(['module.b2b', 'products.operate']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $viewer = $this->user(['products.view']);
+        $p = Product::query()->create(['sku' => 'SOURCE-01', 'name' => 'Synthetic', 'is_active' => true]);
+        $spreadsheet = new Spreadsheet;
+        $spreadsheet->getActiveSheet()->fromArray([
+            ['Name', 'SKU', 'MSRP (US$)', 'Wholesale Price (US$)', 'Distributor Price (US$)', 'Specifications', 'Package Info'],
+            ['Source', 'SOURCE-01', 30, 20, 10, "Material: ABS\nWeight: 500g", '59*26*33cm 60pcs/ctn 14.8kgs/ctn'],
+            ['Unknown', 'UNMATCHED-01', 40, 25, 15],
+        ]);
+        $path = tempnam(sys_get_temp_dir(), 'source-test-');
+        try {
+            foreach (['xls', 'xlsx'] as $ext) {
+                ($ext === 'xls' ? new Xls($spreadsheet) : new Xlsx($spreadsheet))->save($path);
+                $brand = $ext === 'xls' ? 'BYL' : 'MOMONII';
+                $hash = hash_file('sha256', $path);
+                $response = $this->actingAs($sales)->post('/b2b/data/source-workbooks', ['brand' => $brand, 'file' => new UploadedFile($path, "source.$ext", null, null, true)], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('version.sha256', $hash)->assertJsonPath('version.matched', 1);
+                $id = $response->json('version.id');
+                $stored = DB::table('b2b_source_workbooks')->find($id);
+                $this->assertSame($hash, hash_file('sha256', Storage::disk('local')->path($stored->storage_path)));
+                $this->get("/b2b/data/source-workbooks/$id/download")->assertOk();
+                $this->getJson("/b2b/data/source-workbooks/$id")->assertJsonMissingPath('version.storage_path')->assertJsonPath('preview.rows.0.product_id', $p->id)->assertJsonPath('preview.rows.0.measurement_candidates.material', 'ABS')->assertJsonPath('preview.rows.0.measurement_candidates.units_per_carton', 60);
+                $this->actingAs($viewer)->get("/b2b/data/source-workbooks/$id/download")->assertForbidden();
+                $this->actingAs($sales)->postJson("/b2b/data/source-workbooks/$id/submit", ['base_revision_id' => null, 'rows' => [['index' => 1, 'product_id' => $p->id]]])->assertUnprocessable();
+            }
+            $this->assertDatabaseCount('b2b_source_workbooks', 2);
+            $this->assertDatabaseCount('b2b_price_revisions', 0);
+            $rev = $this->actingAs($sales)->postJson("/b2b/data/source-workbooks/$id/submit", ['base_revision_id' => null, 'include_parameters' => true, 'rows' => [['index' => 0, 'product_id' => $p->id]]])->assertCreated()->json('revision_id');
+            $this->assertNull(app(ProductStandardPrice::class)->read($sales, $p)['published']);
+            $this->approve($admin, $this->book(), $rev);
+            $this->assertSame('30.00', app(ProductStandardPrice::class)->read($sales, $p)['published']['msrp']);
+            $measurement = ProductParameterSubmission::query()->where('product_id', $p->id)->sole();
+            $this->assertSame('submitted', $measurement->status);
+            $this->assertSame('ABS', $measurement->measurements['material']);
+            $this->assertSame(60, $measurement->measurements['units_per_carton']);
+            $this->assertArrayNotHasKey('net_weight_kg', $measurement->measurements);
+            $next = $this->submit($sales, $this->book(), [$this->row($p, ['msrp' => '31', 'wholesale_price' => '20', 'distributor_price' => '10'])], $rev);
+            $this->approve($admin, $this->book(), $next);
+            $response = $this->actingAs($sales)->get("/b2b/data/source-workbooks/$id/updated-download")->assertOk();
+            $exported = $response->baseResponse->getFile()->getPathname();
+            $w = IOFactory::createReader('Xlsx')->load($exported);
+            $this->assertSame(31.0, (float) $w->getActiveSheet()->getCell('C2')->getValue());
+            $this->assertSame(40.0, (float) $w->getActiveSheet()->getCell('C3')->getValue());
+            $w->disconnectWorksheets();
+            @unlink($exported);
+            $xls = DB::table('b2b_source_workbooks')->where('extension', 'xls')->value('id');
+            $this->getJson("/b2b/data/source-workbooks/$xls/updated-download")->assertUnprocessable();
+
+        } finally {
+            @unlink($path);
+            $spreadsheet->disconnectWorksheets();
         }
     }
 }

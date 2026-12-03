@@ -564,6 +564,7 @@ final class ProductController
                     ? $this->packagingPresentation->serialize($packaging) : null)
                 : null,
             'packagingPresets' => $canManageProduct ? $this->packagingPresentation->presets() : [],
+            'b2bStandard' => $request->user()->can('b2b.view') ? app(\App\Modules\B2b\Application\ProductStandardPrice::class)->read($request->user(), $product) : null,
             'approvedParameterMeasurements' => $approvedParameterMeasurements,
             'approvedAccessories' => ProductParameterAccessory::query()->where('product_id', $id)
                 ->orderBy('id')->get(['name', 'quantity', 'unit', 'notes'])->toArray(),

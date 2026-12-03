@@ -127,7 +127,14 @@ final class PriceListReader
                         }
                         $rows[] = ['sku' => $sku, 'source_name' => mb_substr($cells[$headers['name'] ?? -1] ?? '', 0, 255), 'msrp' => $prices[0], 'wholesale_price' => $prices[1], 'distributor_price' => $prices[2],
                             'specifications' => mb_substr($cells[$headers['specifications'] ?? -1] ?? '', 0, 4000), 'features' => mb_substr($cells[$headers['features'] ?? -1] ?? '', 0, 4000),
-                            'source_sheet' => $sheet->getTitle(), 'source_row' => $number, 'source_sku' => $sourceSku];
+                            'source_sheet' => $sheet->getTitle(), 'source_row' => $number, 'source_sku' => $sourceSku, 'price_cells' => array_map(fn ($field) => Coordinate::stringFromColumnIndex($headers[$field]).$number, array_combine(['msrp', 'wholesale_price', 'distributor_price'], ['msrp', 'wholesale_price', 'distributor_price']))];
+                        $last = count($rows) - 1;
+                        $raw = [];
+                        foreach (['package_info', 'unit_weight', 'barcode', 'unit_dimensions', 'link'] as $field) {
+                            $raw[$field] = mb_substr($cells[$headers[$field] ?? -1] ?? '', 0, 4000);
+                        }
+                        $rows[$last]['source_parameters'] = $raw;
+                        $rows[$last]['measurement_candidates'] = $this->measurements($rows[$last]['specifications'], $raw['package_info']);
                         if (count($rows) + count($issues) > 1000) {
                             $this->invalid('单次导入最多1000个候选行。');
                         }
@@ -179,12 +186,48 @@ final class PriceListReader
                 $out['name'] = $i;
             } elseif (in_array($v, ['specifications', 'product specifications', '规格'], true)) {
                 $out['specifications'] = $i;
+            } elseif ($v === 'package info') {
+                $out['package_info'] = $i;
+            } elseif ($v === 'weight of 1 unit of goods kgs') {
+                $out['unit_weight'] = $i;
+            } elseif ($v === 'barcode') {
+                $out['barcode'] = $i;
+            } elseif ($v === 'dimensions of 1 unit of goods mm') {
+                $out['unit_dimensions'] = $i;
+            } elseif ($v === 'link') {
+                $out['link'] = $i;
             } elseif (in_array($v, ['features', 'key features', '产品特点'], true)) {
                 $out['features'] = $i;
             }
         }
 
         return count(array_intersect(['sku', 'msrp', 'wholesale_price', 'distributor_price'], array_keys($out))) === 4 ? $out : null;
+    }
+
+    private function measurements(string $specifications, string $packageInfo): array
+    {
+        $result = [];
+        // Only parse explicitly labelled, unambiguous values. Do not infer shipping
+        // weight, unit packaging dimensions or variant-specific values from merged cells.
+        if (preg_match('/(?:^|\R)Material\s*[:：]\s*([^\r\n]{1,200})(?:\R|$)/iu', $specifications, $m)) {
+            $material = trim($m[1]);
+            if (! preg_match('/\b(?:size|weight|dimensions|battery)\s*[:：]/iu', $material)) {
+                $result['material'] = $material;
+            }
+        }
+        $text = trim(preg_replace('/\s+/u', ' ', $packageInfo));
+        if (preg_match('~^(\d+(?:\.\d+)?)\s*[*×x]\s*(\d+(?:\.\d+)?)\s*[*×x]\s*(\d+(?:\.\d+)?)\s*cm\s+(\d+)\s*pcs\s*/\s*ctn\s+(\d+(?:\.\d+)?)\s*kgs?\s*/\s*ctn$~iuD', $text, $m)) {
+            $fields = ['carton_length_cm', 'carton_width_cm', 'carton_height_cm', 'units_per_carton', 'carton_gross_weight_kg'];
+            foreach ($fields as $i => $key) {
+                $n = (float) $m[$i + 1];
+                if ($n <= 0 || $n > 1000000) {
+                    return array_intersect_key($result, ['material' => true]);
+                }
+                $result[$key] = $key === 'units_per_carton' ? (int) $n : $n;
+            }
+        }
+
+        return $result;
     }
 
     private function invalid(string $message): never
