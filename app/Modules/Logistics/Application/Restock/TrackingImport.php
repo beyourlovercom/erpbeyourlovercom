@@ -11,8 +11,11 @@ final class TrackingImport
     public function records(): array
     {
         $manual=DB::table('scm_tracking_milestones')->orderBy('id')->get()->groupBy('batch_id');
-        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual){
+        $skuMatches=app(TrackingSkuMatcher::class)->projections();
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches){
             $evidence=json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR);
+            foreach($evidence['items'] as &$item)$item['skuMatch']=$skuMatches[TrackingSkuMatcher::key($item['name'])]??null;
+            unset($item);
             $activity=$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??'');
             $events=[];
             foreach($manual->get($r->id,collect()) as $event){
@@ -84,6 +87,7 @@ final class TrackingImport
                 if($x['action']==='new')DB::table('scm_tracking_batches')->insert(['id'=>(string)Str::uuid(),'created_at'=>$now,...$values]);
                 else DB::table('scm_tracking_batches')->where('id',$x['id'])->update($values);
             }
+            app(TrackingSkuMatcher::class)->refresh();
             return ['duplicate'=>false,'count'=>count($p['plan'])];
         }));
     }

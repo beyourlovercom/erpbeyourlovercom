@@ -28,4 +28,6 @@ if (app()->environment(['local', 'staging', 'development', 'testing'])) {
         ->whereUuid('batch')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:60,1'])->name('logistics.restock.milestone');
 
 
+    Route::post('/logistics/restock/sku/confirm', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'confirmSku'])
+        ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:60,1'])->name('logistics.restock.sku.confirm');
 }

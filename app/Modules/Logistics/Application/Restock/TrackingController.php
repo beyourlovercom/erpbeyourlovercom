@@ -10,7 +10,7 @@ use Inertia\Inertia;
 final class TrackingController
 {
     public function index(TrackingImport $imports) {
-        return Inertia::render('SCM/Restock',['importedBatches'=>$imports->records(),'canImport'=>Gate::allows('logistics.operate')]);
+        return Inertia::render('SCM/Restock',['importedBatches'=>$imports->records(),'canImport'=>Gate::allows('logistics.operate'),'skuOptions'=>Gate::allows('logistics.operate')?app(TrackingSkuMatcher::class)->options():[]]);
     }
     public function preview(Request $r,TrackingWorkbook $parser,TrackingImport $imports) {
         $r->validate(['file'=>'required|file|mimes:xlsx|max:2048']);
@@ -46,6 +46,12 @@ final class TrackingController
             $now=now();
             \Illuminate\Support\Facades\DB::table('scm_tracking_milestones')->insertOrIgnore(['batch_id'=>$batch,'node'=>$node,'actual_on'=>$date,'confirmed_by'=>$r->user()->id,'actor'=>$r->user()->name,'note'=>$note,'created_at'=>$now,'updated_at'=>$now]);
         });
+        return response()->json(['records'=>$imports->records()]);
+    }
+
+    public function confirmSku(Request $r,TrackingImport $imports,TrackingSkuMatcher $matcher) {
+        $v=$r->validate(['key'=>'required|string|size:64','product_id'=>'required|integer','note'=>'required|string|max:2000','acknowledged'=>'accepted']);
+        $matcher->confirm($v['key'],(int)$v['product_id'],trim($v['note']),$r->user()->id);
         return response()->json(['records'=>$imports->records()]);
     }
 }
