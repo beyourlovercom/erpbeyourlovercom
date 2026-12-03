@@ -56,6 +56,8 @@ final class WarehouseBatchReturnAllocationController
             }
         }
 
+        app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->recordBatch($request, $results, 'order.batch_return_allocation');
+
         return response()->json([
             'results' => $results,
             'success_count' => count(array_filter($results, fn (array $item): bool => $item['ok'])),

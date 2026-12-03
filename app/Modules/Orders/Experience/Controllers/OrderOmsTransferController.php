@@ -44,7 +44,7 @@ final class OrderOmsTransferController
 
         return response($this->import->template(), 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition' => 'attachment; filename="BYL-ERP-Order-Import-Template-V1.xlsx"',
+            'Content-Disposition' => 'attachment; filename="BYL-ERP-Order-Import-Template-V2.xlsx"',
             'Cache-Control' => 'no-store, private',
         ]);
     }

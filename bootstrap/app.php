@@ -59,6 +59,24 @@ return Application::configure(basePath: dirname(__DIR__))
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
         $exceptions->render(function (\Throwable $exception, Request $request) {
+            $order = $request->route('order');
+            $route = (string) $request->route()?->getName();
+            $failureStatus = $exception instanceof \Illuminate\Validation\ValidationException ? 422
+                : ($exception instanceof HttpExceptionInterface ? $exception->getStatusCode() : 500);
+            if ($order instanceof \App\Modules\Orders\Infrastructure\Models\Order
+                && $request->user() && in_array($request->method(), ['POST', 'PATCH', 'PUT', 'DELETE'], true)
+                && preg_match('/^(customers\.orders\.|kol\.orders\.|logistics\.)/', $route)
+                && ($failureStatus === 422 || $failureStatus === 409 || $failureStatus >= 500)
+                && ! ($exception instanceof \Illuminate\Auth\Access\AuthorizationException
+                    || $exception instanceof \Illuminate\Auth\AuthenticationException
+                    || $exception instanceof \Illuminate\Database\Eloquent\ModelNotFoundException)
+                && ! $request->attributes->get('order_outcome_recorded')) {
+                $request->attributes->set('order_outcome_recorded', true);
+                app(\App\Modules\Audit\Application\OrderOperationOutcome::class)->record(
+                    $request, $order, 'order.operation_not_completed',
+                    $failureStatus >= 500 ? 'unconfirmed' : 'not_completed', $failureStatus);
+            }
+
             // Keep Laravel's native validation, authentication and authorization
             // responses. These are expected client errors, not server outages.
             // In particular, Inertia validation failures must redirect back with

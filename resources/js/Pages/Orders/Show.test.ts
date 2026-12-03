@@ -1412,3 +1412,26 @@ describe('withdraw allocation from order detail', () => {
     expect(wrapper.find('[data-testid="revoke-allocation"]').exists()).toBe(false)
   })
 })
+
+
+describe('ERP1 unified order audit', () => {
+  it('shows actual actors, failures, child identity, and history beyond the first 30 rows', async () => {
+    const history = Array.from({ length: 31 }, (_, i) => ({
+      id: i + 1, action: 'shipment.fulfillment_draft_saved', actor_id: 17,
+      actor_name: 'Liang', created_at: '2026-12-02T07:07:01Z',
+      order_number: 'K26112808-007-A',
+    }))
+    const events = [{ id: 'sync-item-1', action: 'sync.order_result', actor_id: 17,
+      actor_name: 'Liang', created_at: '2026-12-02T07:07:01Z', outcome: 'failed' }, ...history]
+    const wrapper = mount(Show, { props: { order: baseOrder, audit: events } })
+    const section = wrapper.get('#order-section-audit')
+    expect(section.text()).toContain('订单同步结果 · 失败')
+    expect(section.text()).toContain('Liang')
+    expect(section.text()).toContain('2026-12-02 15:07:01')
+    expect(section.findAll('.ord-audit-item')).toHaveLength(30)
+    await section.findAll('button').find(b => b.text().includes('查看更多操作记录'))!.trigger('click')
+    expect(section.findAll('.ord-audit-item')).toHaveLength(32)
+    expect(section.text()).toContain('K26112808-007-A')
+    wrapper.unmount()
+  })
+})
