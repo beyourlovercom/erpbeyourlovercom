@@ -39,7 +39,9 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   collaborationPartners?: { id: number; code: string; name: string }[]
   collaborationUnnotifiedCount?: number | null
   canManageShipmentNotifications?: boolean
+  canPartnerPricing?: boolean
   savedViews: SavedView[]
+  canAmazonFbm?: boolean
   canExport: boolean
   omsGridAvailable?: boolean
   omsGridEnabled?: boolean
@@ -86,6 +88,10 @@ const showNewView = ref(false)
 const newViewName = ref('')
 
 const basePath = computed(() => props.orderScope === 'collaboration' ? '/orders/collaboration' : (props.orderScope === 'external_warehouse' ? '/orders/procurement' : (props.orderKind === 'all' ? '/orders' : (props.orderKind === 'kol_fulfillment' ? '/kol/orders' : '/customers/orders'))))
+const activePartner = computed(() => props.collaborationPartners?.find(p => String(p.id) === String(props.filters.partner_id ?? '')))
+const pinnedCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => ['CHUNYI','AMAZON_JENNY'].includes(p.code)).sort((a,b) => ['CHUNYI','AMAZON_JENNY'].indexOf(a.code) - ['CHUNYI','AMAZON_JENNY'].indexOf(b.code)))
+const otherCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => !['CHUNYI','AMAZON_JENNY'].includes(p.code)))
+const partnerWorkspaceUrl = (id: string) => '/orders/collaboration' + (id ? '?partner_id=' + encodeURIComponent(id) : '')
 const heading = computed(() => props.orderScope === 'collaboration' ? '合作订单' : (props.orderScope === 'external_warehouse' ? '外采订单' : (props.orderKind === 'all' ? '全部订单' : (props.orderKind === 'kol_fulfillment' ? '网红履约订单' : '客户订单'))))
 const systemViews = computed(() => [
   { key: 'all', label: '全部订单' },
@@ -218,6 +224,30 @@ watch(() => props.orders.data, rows => {
   const visible = new Set(rows.map(row => row.id))
   selectedCollaborationIds.value = selectedCollaborationIds.value.filter(id => visible.has(id))
 })
+const amazonExportBusy = ref(false)
+async function exportAmazonShipment() {
+  if (amazonExportBusy.value || !selectedCollaborationIds.value.length) return
+  if (!window.confirm('仅生成开发版发货文件。请勿上传真实 Amazon 账号，重复下载可能包含相同发货行。继续？')) return
+  amazonExportBusy.value = true
+  try {
+    const params = new URLSearchParams()
+    for (const id of selectedCollaborationIds.value) params.append('order_ids[]', String(id))
+    const response = await axios.get('/orders/collaboration/amazon-shipment-export?' + params.toString(), { responseType: 'blob' })
+    const url = URL.createObjectURL(response.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'Amazon-Shipment-Confirmation-DEV.txt'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    publishGlobalFeedback({state:'SUCCESS',title:'Amazon 开发版发货文件',message:'已下载文件。尚未上传 Amazon，也未标记已通知。'})
+  } catch (error) {
+    let message = '请核对订单、实际发货记录及操作权限。'
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      try { const data = JSON.parse(await error.response.data.text()); message = String(data.errors?.order_ids?.[0] ?? data.message ?? message) } catch { /* keep safe message */ }
+    }
+    publishGlobalFeedback({state:'BLOCKED',title:'Amazon 发货文件未生成',message})
+  } finally { amazonExportBusy.value = false }
+}
 const selectedCollaborationExportUrl = computed(() => {
   const params = new URLSearchParams(filters)
   for (const id of selectedCollaborationIds.value) params.append('order_ids[]', String(id))
@@ -335,14 +365,29 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
   <PageLayout :title="heading" :breadcrumbs="['BYL ERP', heading]">
     <section class="mvp-page orders-page">
       <div class="mvp-page-heading">
-        <div><p v-if="orderKind !== 'customer'" class="mvp-kicker">订单核心</p><h2>{{ heading }}</h2><p v-if="orderKind !== 'customer'">统一维护 Website、KOL 和 Manual Other 订单。</p></div>
+        <div>
+          <template v-if="orderScope === 'collaboration'">
+            <div class="collaboration-workspaces"><h2>{{ heading }}</h2>
+              <nav aria-label="合作商工作台" class="collaboration-partner-tabs">
+                <Link :href="partnerWorkspaceUrl('')" class="view-tab" :class="{active: !props.filters.partner_id}">全部合作商</Link>
+                <Link v-for="partner in pinnedCollaborationPartners" :key="partner.id" :href="partnerWorkspaceUrl(String(partner.id))" class="view-tab" :class="{active: String(props.filters.partner_id ?? '') === String(partner.id)}">{{ partner.name }}</Link>
+                <select aria-label="更多合作商" :value="activePartner && otherCollaborationPartners.some(p=>p.id===activePartner?.id) ? filters.partner_id : filters.partner_id === 'unassigned' ? 'unassigned' : ''" @change="router.get(partnerWorkspaceUrl(($event.target as HTMLSelectElement).value))">
+                  <option value="">更多合作商</option><option v-for="p in otherCollaborationPartners" :key="p.id" :value="String(p.id)">{{ p.name }}</option><option value="unassigned">待确认（历史）</option>
+                </select>
+              </nav>
+            </div>
+          </template>
+          <template v-else><p v-if="orderKind !== 'customer'" class="mvp-kicker">订单核心</p><h2>{{ heading }}</h2><p v-if="orderKind !== 'customer'">统一维护 Website、KOL 和 Manual Other 订单。</p></template>
+        </div>
         <div class="mvp-actions page-header-actions">
           <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
-          <OrderOmsTransfer v-if="orderScope === 'collaboration'" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
+          <OrderOmsTransfer v-if="orderScope === 'collaboration'" :can-amazon="canAmazonFbm" :default-partner-id="activePartner ? String(activePartner.id) : undefined" :default-partner-code="activePartner?.code" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
+          <Link v-if="canPartnerPricing && orderScope === 'collaboration'" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>
+          <button v-if="canAmazonFbm && canExport && selectedCollaborationIds.length" type="button" class="mvp-button" :disabled="amazonExportBusy" @click="exportAmazonShipment">Amazon 发货反馈（开发版）</button>
           <a v-if="canExport && collaborationSelectionEnabled && selectedCollaborationIds.length" class="mvp-button mvp-button-primary" :href="selectedCollaborationExportUrl" data-testid="download-collaboration-selected">下载已选 {{ selectedCollaborationIds.length }} 单</a>
           <Link v-if="orderKind === 'kol_fulfillment' && canPreviewKolLinks" class="mvp-button" href="/kol/orders/link-preview" data-testid="kol-order-link-preview">历史关联预览</Link>
           <template v-if="orderKind === 'all' && orderScope !== 'external_warehouse'">
@@ -371,7 +416,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
       <form class="mvp-toolbar" @submit.prevent="submit">
         <input v-if="!modernGridEnabled" v-model="filters.search" aria-label="搜索订单" placeholder="ERP订单号 / 客户邮箱 / 来源单号 / 收件人；数据库ID请用 dbid:7008">
         <input v-if="!modernGridEnabled" v-model="filters.grid_contact" aria-label="订单联络人" placeholder="订单联络人">
-        <select v-if="orderScope === 'collaboration'" v-model="filters.partner_id" aria-label="合作商"><option value="">全部合作商</option><option v-for="partner in collaborationPartners ?? []" :key="partner.id" :value="String(partner.id)">{{ partner.name }}</option><option value="unassigned">待确认（历史）</option></select>
+
         <select v-model="filters.source_type" aria-label="来源"><option value="">全部来源</option><option v-for="source in sourceTypes" :key="source.value" :value="source.value">{{ source.label }}</option></select>
           <select v-model="filters.order_status" aria-label="真实订单状态"><option value="">全部真实状态</option><option value="pending_shipment">待发货</option><option value="shipped">已发货</option><option value="completed">已完结</option><option value="completed_delivered">完结&送达</option><option value="cancelled">已取消</option></select><select v-model="filters.workflow_status" aria-label="员工工作进度"><option value="">全部工作进度</option><option v-for="option in workflowStatusOptions" :key="option.code" :value="option.code">{{ option.zh }}</option></select>
         <button class="mvp-button" type="submit">筛选</button>
@@ -435,6 +480,11 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
 </template>
 
 <style scoped>
+.collaboration-workspaces,.collaboration-partner-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.collaboration-workspaces h2{margin:0}
+.collaboration-partner-tabs .view-tab{text-decoration:none;white-space:nowrap}
+.collaboration-partner-tabs select{max-width:150px;font-size:12px}
+
 .order-source-reference{display:block;font-size:11px;color:var(--byl-text-muted);margin-top:2px}
 .orders-latest-note{display:block;color:#c62828;font-weight:600;max-width:265px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .orders-grid-loading{display:flex;align-items:center;justify-content:center;min-height:140px;margin:8px 0;padding:20px;border:1px dashed #ccd5dc;background:white;border-radius:8px;font-size:13px;color:#475569}.orders-grid-loading a{margin-left:4px;color:#116b57;text-decoration:underline}

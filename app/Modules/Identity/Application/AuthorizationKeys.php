@@ -75,4 +75,10 @@ enum AuthorizationKeys: string
     case ModuleProducts = 'module.products';
     case ModuleGuides = 'module.guides';
     case ModuleAccounting = 'module.accounting';
+    case ModuleB2b = 'module.b2b';
+    case B2bView = 'b2b.view';
+    case B2bOperate = 'b2b.operate';
+    case B2bApprove = 'b2b.approve';
+    case PartnerPricingView = 'b2b.partner.view';
+    case PartnerPricingOperate = 'b2b.partner.operate';
 }
