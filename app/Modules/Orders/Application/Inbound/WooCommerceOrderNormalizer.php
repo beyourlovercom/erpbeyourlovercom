@@ -2,7 +2,9 @@
 
 namespace App\Modules\Orders\Application\Inbound;
 
+use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Orders\Application\OrderStatus;
+use App\Support\Countries\CountryStandard;
 use InvalidArgumentException;
 
 final class WooCommerceOrderNormalizer
@@ -263,18 +265,58 @@ final class WooCommerceOrderNormalizer
         $shippingCompany = trim((string) ($shipping['company'] ?? ''));
         $billingCompany = trim((string) ($billing['company'] ?? ''));
 
+        $customsId = $this->recipientCustomsId($payload, $source, $billing);
+
         return [
+            ...($customsId !== null ? ['recipient_customs_id' => $customsId] : []),
             'recipient_name' => $name,
             'phone' => $shippingPhone !== '' ? $shippingPhone : $billingPhone,
             'email' => $shippingEmail !== '' ? $shippingEmail : $billingEmail,
             'company' => $shippingCompany !== '' ? $shippingCompany : $billingCompany,
-            'country' => (\App\Support\Countries\CountryStandard::forWrite((string) ($source['country'] ?? ''), 'country') ?? ''),
+            'country' => (CountryStandard::forWrite((string) ($source['country'] ?? ''), 'country') ?? ''),
             'province_state' => trim((string) ($source['state'] ?? '')),
             'city' => trim((string) ($source['city'] ?? '')),
             'address_line_1' => trim((string) ($source['address_1'] ?? '')),
             'address_line_2' => trim((string) ($source['address_2'] ?? '')),
             'postal_code' => trim((string) ($source['postcode'] ?? '')),
         ];
+    }
+
+    /** BYL Woo REST checkout field, verified against live order payloads. */
+    private function recipientCustomsId(array $payload, array $recipient, array $billing): ?string
+    {
+        $country = RecipientCustomsPolicy::code($recipient['country'] ?? null);
+        if (! RecipientCustomsPolicy::requiresRecipientId($country)
+            || $country !== RecipientCustomsPolicy::code($billing['country'] ?? null)) {
+            return null;
+        }
+        $name = static fn (array $address): string => mb_strtolower(trim(($address['first_name'] ?? '').' '.($address['last_name'] ?? '')));
+        if ($name($recipient) === '' || $name($recipient) !== $name($billing)) {
+            return null;
+        }
+
+        $values = [$billing['billing_tax'] ?? null];
+        foreach (($payload['meta_data'] ?? []) as $meta) {
+            if (is_array($meta) && ($meta['key'] ?? null) === '_billing_tax') {
+                $values[] = $meta['value'] ?? null;
+            }
+        }
+        $nonEmpty = [];
+        foreach ($values as $value) {
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (! is_string($value) || mb_strlen(trim($value)) > 128) {
+                return null;
+            }
+            if (trim($value) !== '') {
+                $nonEmpty[] = trim($value);
+            }
+        }
+        $nonEmpty = array_values(array_unique($nonEmpty));
+
+        // Do not guess when checkout field and order meta disagree.
+        return count($nonEmpty) === 1 ? $nonEmpty[0] : null;
     }
 
     private function hasAddress(array $address): bool
@@ -328,6 +370,7 @@ final class WooCommerceOrderNormalizer
             ];
             if (! str_contains($item['sku'], '&')) {
                 $result[] = $item;
+
                 continue;
             }
 

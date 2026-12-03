@@ -21,7 +21,7 @@ final class OrderManualFieldProtection
     private const ADDRESS_FIELDS = [
         'recipient_name', 'phone', 'email', 'company', 'country',
         'province_state', 'city', 'address_line_1', 'address_line_2',
-        'postal_code',
+        'postal_code', 'recipient_customs_id',
     ];
 
     /** @return array<string,bool> */

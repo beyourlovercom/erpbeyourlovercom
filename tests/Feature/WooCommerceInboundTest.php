@@ -5,12 +5,16 @@ namespace Tests\Feature;
 use App\Modules\Identity\Application\RolePreset;
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\FulfillmentPlanPreviewService;
+use App\Modules\Orders\Application\Inbound\WooCommerceOrderNormalizer;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderExternalReference;
 use App\Modules\Products\Application\SkuAliasService;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductSkuReconciliation;
+use App\Modules\Sync\Application\WooCompositeTrackingBindings;
 use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -111,6 +115,51 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertSame('+49123456', $order->address->phone);
         $this->assertSame('ada.billing@example.test', $order->address->email);
         $this->assertSame('Analytical Engines Ltd', $order->address->company);
+    }
+
+    public function test_verified_woo_recipient_tax_fields_fill_new_and_pending_domestic_orders_without_overwrite(): void
+    {
+        $user = $this->userWith(['sync.operate', 'logistics.view']);
+        $this->withoutVite();
+        $payload = $this->wooOrder(7101, '7101');
+        $payload['shipping']['country'] = 'MX';
+        $payload['billing'] = ['country' => 'MX', 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'billing_tax' => '001-SYNTHETIC-MX'];
+        $payload['meta_data'] = [['key' => '_billing_tax', 'value' => '001-SYNTHETIC-MX']];
+        $normalizer = app(WooCommerceOrderNormalizer::class);
+        $this->assertSame('001-SYNTHETIC-MX', $normalizer->normalize($payload, 'shop-a')->address['recipient_customs_id']);
+        $metaOnly = $payload;
+        unset($metaOnly['billing']['billing_tax']);
+        $this->assertSame('001-SYNTHETIC-MX', $normalizer->normalize($metaOnly, 'shop-a')->address['recipient_customs_id']);
+        $conflict = $payload;
+        $conflict['meta_data'][0]['value'] = 'DIFFERENT';
+        $this->assertArrayNotHasKey('recipient_customs_id', $normalizer->normalize($conflict, 'shop-a')->address);
+        $different = $payload;
+        $different['billing']['country'] = 'US';
+        $this->assertArrayNotHasKey('recipient_customs_id', $normalizer->normalize($different, 'shop-a')->address);
+        $different = $payload;
+        $different['billing']['first_name'] = 'Other';
+        $this->assertArrayNotHasKey('recipient_customs_id', $normalizer->normalize($different, 'shop-a')->address);
+        $empty = $payload;
+        $empty['billing']['billing_tax'] = '';
+        $empty['meta_data'] = [];
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/7101')->push($empty)->push($payload)->push($empty)->push($conflict);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 7101])->assertSessionHasNoErrors();
+        $order = Order::firstOrFail();
+        $this->assertNull($order->address->recipient_customs_id);
+        $factory = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
+        $order->shipment()->create(['warehouse_id' => $factory->id, 'shipment_status' => 'pending', 'warehouse_selection_source' => 'manual', 'carrier' => '4PX', 'service' => 'SD经济挂号-带电', 'carrier_selection_source' => 'manual']);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 7101])->assertSessionHasNoErrors();
+        $this->assertSame('001-SYNTHETIC-MX', $order->fresh()->address->recipient_customs_id);
+        $this->assertNotSame('001-SYNTHETIC-MX', $order->fresh()->address->getRawOriginal('recipient_customs_id'));
+        $this->get('/logistics/china?view=review')->assertOk()->assertInertia(fn ($page) => $page->where('rows.data.0.recipient_customs_id', '001-SYNTHETIC-MX'));
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 7101])->assertSessionHasNoErrors();
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 7101])->assertSessionHasNoErrors();
+        $this->assertSame('001-SYNTHETIC-MX', $order->fresh()->address->recipient_customs_id);
+        $new = $payload;
+        $new['id'] = 7102;
+        $new['number'] = '7102';
+        $created = app(OrderService::class)->upsertInbound($normalizer->normalize($new, 'shop-a'), $user)['order'];
+        $this->assertSame('001-SYNTHETIC-MX', $created->address->recipient_customs_id);
     }
 
     public function test_single_import_preserves_long_woo_address_line_2_snapshot(): void
@@ -539,7 +588,7 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertSame([100880, 100880, 100880], $items->pluck('woocommerce_line_item_id')->all());
         $this->assertSame(2001, $items->sum(fn ($item) => (int) round((float) $item->line_revenue * 100)));
         $this->assertSame('6.67', $items[0]->line_revenue);
-        $this->assertSame([['id' => 100880, 'quantity' => 2]], \App\Modules\Sync\Application\WooCompositeTrackingBindings::forPackage($order, $order));
+        $this->assertSame([['id' => 100880, 'quantity' => 2]], WooCompositeTrackingBindings::forPackage($order, $order));
         $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 880])->assertSessionHasNoErrors();
         $this->assertSame($items->pluck('id')->all(), $order->items()->orderBy('woocommerce_component_index')->pluck('id')->all());
         $this->assertSame(3, $order->items()->count());
@@ -559,7 +608,7 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertSame('MISSING', $items[1]->sku);
         $this->assertNull($items[1]->product_id);
         $this->assertSame(2, Product::count());
-        $preview = app(\App\Modules\Logistics\Application\FulfillmentPlanPreviewService::class)
+        $preview = app(FulfillmentPlanPreviewService::class)
             ->preview('DE', $items->toArray());
         $this->assertSame('blocked', $preview['status']);
         $this->assertSame('unresolved_or_empty_items', $preview['reason_code']);
@@ -597,7 +646,7 @@ final class WooCommerceInboundTest extends TestCase
     {
         $payload = $this->wooOrder(882, '882', 'processing', '10.00', 0, 'M1 && A1');
         $this->expectExceptionMessage('WOO_INVALID_COMPOSITE_SKU');
-        app(\App\Modules\Orders\Application\Inbound\WooCommerceOrderNormalizer::class)->normalize($payload, 'shop-a');
+        app(WooCommerceOrderNormalizer::class)->normalize($payload, 'shop-a');
     }
 
     private function userWith(array $permissions): User

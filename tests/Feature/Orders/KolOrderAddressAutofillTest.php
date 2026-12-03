@@ -5,16 +5,18 @@ namespace Tests\Feature\Orders;
 use App\Modules\Identity\Infrastructure\Models\Permission;
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\OrderContactFixture;
 use Tests\TestCase;
 
 final class KolOrderAddressAutofillTest extends TestCase
 {
+    use OrderContactFixture;
     use RefreshDatabase;
-    use \Tests\Support\OrderContactFixture;
 
     protected function setUp(): void
     {
@@ -30,6 +32,7 @@ final class KolOrderAddressAutofillTest extends TestCase
             $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
         }
         $actor->roles()->attach($role);
+
         return $actor;
     }
 
@@ -55,12 +58,12 @@ final class KolOrderAddressAutofillTest extends TestCase
         $kol = $this->kol($actor);
         $this->actingAs($actor)->get('/kol/orders/create?kol_id='.$kol->id)
             ->assertOk()->assertInertia(fn ($page) => $page
-                ->where('selectedKolId', $kol->id)
-                ->where('selectedKolAddress.recipient_name', 'Saved Person')
-                ->where('selectedKolAddress.phone', '+64000123')
-                ->where('selectedKolAddress.email', 'creator@example.test')
-                ->where('selectedKolAddress.country', 'NZ')
-                ->where('selectedKolAddress.address_line_1', '100 Saved Rd'));
+            ->where('selectedKolId', $kol->id)
+            ->where('selectedKolAddress.recipient_name', 'Saved Person')
+            ->where('selectedKolAddress.phone', '+64000123')
+            ->where('selectedKolAddress.email', 'creator@example.test')
+            ->where('selectedKolAddress.country', 'NZ')
+            ->where('selectedKolAddress.address_line_1', '100 Saved Rd'));
         $this->actingAs($actor)->getJson('/kol/orders/kol-address?kol_id='.$kol->id)
             ->assertOk()->assertJsonPath('address.city', 'Auckland');
 
@@ -92,6 +95,11 @@ final class KolOrderAddressAutofillTest extends TestCase
         self::assertNotSame($address->recipient_customs_id, $address->getRawOriginal('recipient_customs_id'));
         $kol->update(['shipping_customs_id' => 'SYNTHETIC-CHANGED']);
         self::assertSame('SYNTHETIC-CUSTOMS-ID-098', $address->fresh()->recipient_customs_id);
+        $factory = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
+        $address->order->shipment()->create(['warehouse_id' => $factory->id, 'shipment_status' => 'pending', 'warehouse_selection_source' => 'manual', 'carrier' => '4PX', 'service' => 'SD经济挂号-带电', 'carrier_selection_source' => 'manual']);
+        $actor->roles()->firstOrFail()->permissions()->attach(Permission::firstOrCreate(['key' => 'logistics.view'], ['label' => 'logistics.view']));
+        $this->actingAs($actor->fresh())->get('/logistics/china?view=review')->assertOk()
+            ->assertInertia(fn ($page) => $page->where('rows.data.0.recipient_customs_id', 'SYNTHETIC-CUSTOMS-ID-098'));
     }
 
     public function test_missing_mexico_customs_id_blocks_order_without_writing_and_customs_id_never_crosses_countries(): void
