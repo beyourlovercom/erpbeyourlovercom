@@ -7,7 +7,7 @@ import { router } from '@inertiajs/vue3'
 type PreviewRow = { row: number; order_number: string; customer: string; country: string; sku_detail: string; total_quantity: number; email?: string | null; owner?: string; unit_price?: string }
 type Problem = { row: number; message: string }
 type Preview = { count: number; row_count: number; valid_count: number; errors: Problem[]; preview: PreviewRow[]; token: string | null }
-const props = defineProps<{ exportUrl: string; canImport: boolean; canConfirmImport?: boolean; canAmazon?: boolean; canExport: boolean; total: number; selectedOrderIds: number[] }>()
+const props = defineProps<{ exportUrl: string; canImport: boolean; canConfirmImport?: boolean; canAmazon?: boolean; defaultPartnerId?: string; defaultPartnerCode?: string; canExport: boolean; total: number; selectedOrderIds: number[] }>()
 const emit = defineEmits<{ (event: 'clear-selection'): void }>()
 const selectedCount = computed(() => props.selectedOrderIds.length)
 const selectionMode = computed(() => selectedCount.value > 0)
@@ -93,6 +93,12 @@ async function loadPartners() {
 async function openDialog() {
   open.value = true
   await loadPartners()
+  if (props.defaultPartnerId && partners.value.some(p => String(p.id) === props.defaultPartnerId)) {
+    importType.value = 'collaboration'
+    partnerId.value = props.defaultPartnerId
+    sourceFormat.value = props.canAmazon && props.defaultPartnerCode === 'AMAZON_JENNY' ? 'amazon_fbm' : 'standard'
+    changeFormat()
+  }
 }
 function editPartner(partner?: Partner) {
   editingPartnerId.value = partner?.id ?? null
@@ -227,13 +233,14 @@ async function confirm() {
               </select>
             </template>
             <strong>{{ amazonMode ? 'Amazon 原始待发货报表' : '模板 2 · 一行一个 SKU' }}</strong>
-            <p v-if="amazonMode">上传原始 TXT、TSV、CSV 或 XLSX，无需调整列名。以待发货数量为准；合作结算价格需人工确认，不使用 Amazon 零售价。</p>
+            <p v-if="amazonMode">上传原始 TXT、TSV、CSV 或 XLSX，无需调整列名或顺序，兼容官方可选字段。以待发货数量为准；合作结算价格需人工确认，不使用 Amazon 零售价。空白模板仅用于字段参考，优先上传 Seller Central 原始报表。</p>
             <p v-if="importType === 'kol'">email 填写收件邮箱；owner 填写网红负责人姓名或登录邮箱，留空归当前上传人。免费样品单价可填写 0 或留空。</p>
             <p v-if="!amazonMode">同一个来源订单号的多行 SKU 归为一张订单；首行填写收件信息，后续行重复订单号、SKU、数量、单价即可。黄色表头为必填。XLSX 最多 200 单、2000 个 SKU 行。</p>
             <div class="oms-import-file">
               <label class="oms-file-button" for="oms-grid-import-file">选择文件</label>
               <input id="oms-grid-import-file" type="file" :accept="amazonMode ? '.txt,.tsv,.csv,.xlsx' : '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'" :disabled="busy" @change="chooseFile" />
               <a v-if="!amazonMode" href="/orders/oms/import/template" class="oms-template-link">下载导入模板 XLSX</a>
+              <a v-else href="/orders/oms/import/template?source_format=amazon_fbm" class="oms-template-link">下载 Amazon 导入模板 TXT</a>
             </div>
             <small v-if="file">{{ file.name }} · {{ Math.ceil(file.size / 1024) }} KB</small>
             <template v-if="amazonMode">

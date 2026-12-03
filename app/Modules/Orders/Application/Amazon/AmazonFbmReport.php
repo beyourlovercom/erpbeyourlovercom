@@ -10,6 +10,22 @@ use InvalidArgumentException;
  */
 final class AmazonFbmReport
 {
+    // Amazon SP-API Unshipped Orders Report, (optional sales-channel column is accepted on import).
+    public const TEMPLATE_HEADERS = [
+        'order-id', 'order-item-id', 'purchase-date', 'payments-date', 'reporting-date',
+        'promise-date', 'days-past-promise', 'buyer-email', 'buyer-phone-number', 'sku',
+        'product-name', 'quantity-purchased', 'quantity-shipped', 'quantity-to-ship',
+        'ship-service-level', 'recipient-name', 'recipient-company-name', 'ship-address-1',
+        'ship-address-2', 'ship-address-3', 'ship-city', 'ship-state', 'ship-postal-code',
+        'ship-country', 'is-business-order', 'purchase-order-number', 'price-designation',
+        'is-prime',
+    ];
+
+    public function template(): string
+    {
+        return implode("\t", self::TEMPLATE_HEADERS)."\r\n";
+    }
+
     public const REQUIRED = [
         'order-id', 'order-item-id', 'purchase-date', 'sku', 'quantity-to-ship',
         'recipient-name', 'ship-address-1', 'ship-city', 'ship-country',
@@ -108,6 +124,14 @@ final class AmazonFbmReport
             $qty = $entry['quantity-to-ship'];
             if (! preg_match('/^[1-9][0-9]{0,4}$/D', $qty)) {
                 throw new InvalidArgumentException("第 {$row} 行 quantity-to-ship 必须为正整数。");
+            }
+            $purchased = $entry['quantity-purchased'] ?? '';
+            $shipped = $entry['quantity-shipped'] ?? '';
+            if (($purchased !== '' && ! preg_match('/^[1-9][0-9]{0,4}$/D', $purchased))
+                || ($shipped !== '' && ! preg_match('/^(?:0|[1-9][0-9]{0,4})$/D', $shipped))
+                || ($purchased !== '' && (int) $qty > (int) $purchased)
+                || ($purchased !== '' && $shipped !== '' && (int) $purchased - (int) $shipped !== (int) $qty)) {
+                throw new InvalidArgumentException("第 {$row} 行购买、已发和待发数量不一致，请核对 Amazon 原始报表。");
             }
             $date = $entry['purchase-date'];
             if (! preg_match('/^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ].*)?$/D', $date, $parts)

@@ -123,4 +123,27 @@ final class AmazonFbmCodecTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         (new AmazonShipmentConfirmation)->encode([[...$this->shipment(), 'tracking-number' => '=1+1']]);
     }
+
+    public function test_owner_supplied_23_column_sample_and_current_official_columns(): void
+    {
+        $file = dirname(__DIR__, 2).'/Fixtures/Amazon/amazon-orders-sample.txt';
+        self::assertSame('1fac34b2fa39b22c3b799a08760c5067d2e59ee0d06e89756207e3d9cdebb96f', hash_file('sha256', $file));
+        $codec = new AmazonFbmReport;
+        $orders = $codec->parseText(file_get_contents($file), 'txt');
+        self::assertCount(2, $orders);
+        self::assertCount(2, $orders[0]['items']);
+        self::assertCount(1, $orders[1]['items']);
+        self::assertSame(4, array_sum(array_merge(...array_map(fn ($o) => array_column($o['items'], 'quantity'), $orders))));
+        self::assertSame('10000000000001', $orders[0]['items'][0]['amazon_order_item_id']);
+        self::assertSame('00000', $orders[0]['address']['postal_code']);
+        self::assertCount(28, explode("\t", trim($codec->template())));
+        $lines = explode("\n", trim(file_get_contents($file)));
+        $headers = explode("\t", array_shift($lines));
+        $extended = [implode("\t", [...AmazonFbmReport::TEMPLATE_HEADERS, 'sales-channel'])];
+        foreach ($lines as $line) {
+            $record = array_combine($headers, explode("\t", $line));
+            $extended[] = implode("\t", array_map(fn ($key) => $record[$key] ?? '', [...AmazonFbmReport::TEMPLATE_HEADERS, 'sales-channel']));
+        }
+        self::assertSame($orders, $codec->parseText(implode("\n", $extended), 'tsv'));
+    }
 }

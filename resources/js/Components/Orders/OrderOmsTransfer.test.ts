@@ -258,3 +258,22 @@ describe('Amazon FBM development import', () => {
     expect(wrapper.get('button.oms-import-commit').attributes('disabled')).toBeDefined()
   })
 })
+
+
+describe('Partner workspace defaults and template download', () => {
+  it.each([
+    { id: '1', code: 'CHUNYI', format: 'standard', link: '/orders/oms/import/template' },
+    { id: '2', code: 'AMAZON_JENNY', format: 'amazon_fbm', link: '/orders/oms/import/template?source_format=amazon_fbm' },
+  ])('selects partner and appropriate template for $code', async ({id,code,format,link}) => {
+    const wrapper = mount(OrderOmsTransfer, {
+      props: { ...props, canAmazon: true, defaultPartnerId: id, defaultPartnerCode: code },
+      global: { stubs: { Teleport: true } },
+    })
+    await wrapper.get('.oms-transfer-actions button').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('#oms-import-type').element as HTMLSelectElement).value).toBe('collaboration')
+    expect((wrapper.get('#oms-import-partner').element as HTMLSelectElement).value).toBe(id)
+    expect((wrapper.get('#oms-source-format').element as HTMLSelectElement).value).toBe(format)
+    expect(wrapper.get('a.oms-template-link').attributes('href')).toBe(link)
+  })
+})

@@ -115,4 +115,15 @@ final class AmazonFbmBridgeTest extends TestCase
         $this->assertNull($preview['token']);
         $this->assertDatabaseCount('orders', 0);
     }
+
+    public function test_amazon_template_download_and_development_gate(): void
+    {
+        $this->actingAs($this->actor(['orders.view', 'orders.create', 'orders.import']));
+        $response = $this->get('/orders/oms/import/template?source_format=amazon_fbm')->assertOk();
+        $response->assertHeader('Content-Disposition', 'attachment; filename="Amazon-FBM-Unshipped-Orders-Template.txt"');
+        $this->assertCount(28, explode("\t", trim($response->getContent())));
+        $this->assertStringContainsString("quantity-to-ship\t", $response->getContent());
+        config(['amazon_fbm.dev_enabled' => false]);
+        $this->get('/orders/oms/import/template?source_format=amazon_fbm')->assertNotFound();
+    }
 }

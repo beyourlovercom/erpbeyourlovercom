@@ -42,6 +42,16 @@ final class OrderOmsTransferController
         KolOrderAccessScope::authorizeCreate($request->user(), OrderKind::Customer);
         $this->pilot($request, 'preview');
 
+        if ($request->query('source_format') === 'amazon_fbm') {
+            abort_unless(AmazonFbmAdapter::enabled(), 404);
+
+            return response(app(\App\Modules\Orders\Application\Amazon\AmazonFbmReport::class)->template(), 200, [
+                'Content-Type' => 'text/tab-separated-values; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="Amazon-FBM-Unshipped-Orders-Template.txt"',
+                'Cache-Control' => 'no-store, private',
+            ]);
+        }
+
         return response($this->import->template(), 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Content-Disposition' => 'attachment; filename="BYL-ERP-Order-Import-Template-V2.xlsx"',
