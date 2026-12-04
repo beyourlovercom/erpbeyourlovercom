@@ -696,16 +696,68 @@ final class PriceBookService
         return $url;
     }
 
-    public function sharedImage(string $token, string $sku, ?string $shareId = null): ProductMedia
+    /**
+     * Original workbook thumbnails are a private image fallback, not an additional price source.
+     * Only exact identity/brand matches of rows already included in the authorized publication
+     * are eligible. Never expose the archive, source workbook path or other source rows.
+     */
+    private function sourceImagePaths(iterable $rows): array
+    {
+        $wanted = [];
+        foreach ($rows as $row) {
+            $brand = self::catalogueBrand($row);
+            if ($brand !== null) {
+                $wanted[$brand][(int) $row['product_id']] = $row['sku'];
+            }
+        }
+        if (! $wanted) {
+            return [];
+        }
+        $paths = [];
+        $disk = Storage::disk('local');
+        $sources = DB::table('b2b_source_workbooks')->whereIn('brand', array_keys($wanted))
+            ->orderByDesc('id')->get(['brand', 'storage_path', 'preview']);
+        foreach ($sources as $source) {
+            if (! preg_match('~^b2b-source-workbooks/[0-9a-f-]{36}\.xlsx?$~D', $source->storage_path)) {
+                continue;
+            }
+            foreach (json_decode($source->preview, true, flags: JSON_THROW_ON_ERROR)['rows'] as $row) {
+                $id = (int) ($row['product_id'] ?? 0);
+                if (isset($paths[$id]) || ! isset($wanted[$source->brand][$id])
+                    || $row['sku'] !== $wanted[$source->brand][$id]) {
+                    continue;
+                }
+                foreach ($row['images'] ?? [] as $image) {
+                    if (! preg_match('/^[0-9]{1,8}$/D', (string) ($image['id'] ?? ''))) {
+                        continue;
+                    }
+                    $path = $source->storage_path.'.images/'.$image['id'].'.jpg';
+                    if ($disk->exists($path) && $disk->size($path) <= 8 * 1024 * 1024
+                        && (@getimagesize($disk->path($path))['mime'] ?? null) === 'image/jpeg') {
+                        $paths[$id] = $path;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $paths;
+    }
+
+    public function sharedImage(string $token, string $sku, ?string $shareId = null): object
     {
         [$book, $revision] = $this->sharedRevision($token, $shareId);
         $row = collect($this->effectivePayload($book, $revision)['rows'])->first(fn ($r) => $r['sku'] === $sku);
         abort_unless($row, 404);
         abort_unless(Product::query()->businessCatalog()->whereKey($row['product_id'])->where('sku', $sku)->where('is_active', true)->exists(), 404);
         $media = ProductMedia::query()->where('product_id', $row['product_id'])->orderByDesc('is_primary')->orderBy('position')->get()->first(fn ($m) => $this->localImage($m));
-        abort_unless($media, 404);
+        if ($media) {
+            return $media;
+        }
+        $path = $book->kind === 'partner' ? null : ($this->sourceImagePaths([$row])[$row['product_id']] ?? null);
+        abort_unless($path, 404);
 
-        return $media;
+        return (object) ['storage_path' => $path, 'mime_type' => 'image/jpeg'];
     }
 
     public function shared(string $token, ?string $shareId = null): array
@@ -729,14 +781,15 @@ final class PriceBookService
             $terms['show_standard_prices'] = true;
             unset($terms['your_price_description']);
         }
-        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book) {
+        $sourceImages = $book->kind === 'partner' ? [] : $this->sourceImagePaths($rows->filter(fn ($row) => ! $images->get($row['product_id'], collect())->contains(fn ($m) => $this->localImage($m))));
+        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book, $sourceImages) {
             $result = array_intersect_key($r, array_flip(['sku', 'name', 'brand', 'unit_price', 'specifications', 'features']));
             $catalogueBrand = self::catalogueBrand($r);
             if ($catalogueBrand && $book->kind !== 'partner') {
                 $result['brand'] = $catalogueBrand === 'BYL' ? 'BeYourLover' : 'MOMONII';
             }
             $media = $images->get($r['product_id'], collect());
-            $result['has_image'] = $media->contains(fn ($m) => $this->localImage($m));
+            $result['has_image'] = $media->contains(fn ($m) => $this->localImage($m)) || isset($sourceImages[$r['product_id']]);
             $result['image_url'] = $media->map(fn ($m) => $this->publicImage($m))->filter()->first();
             if (in_array($book->kind, ['standard', 'brand_share'], true)) {
                 unset($result['unit_price']);
