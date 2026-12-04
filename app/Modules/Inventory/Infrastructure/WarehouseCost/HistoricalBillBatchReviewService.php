@@ -43,7 +43,103 @@ final class HistoricalBillBatchReviewService
                     'carriers'=>collect($g['source_rows'])->pluck('source_sheet')->map(fn($sheet)=>match($sheet){'万宇运通'=>'速达','纬狮'=>'纬狮','唐歌'=>'唐歌','易境通','佰事达通'=>'佰事达',default=>'待核对物流商'})->unique()->values()->all()
                 ])->values()->all()];
         }
-        return ['rows'=>$rows,'production_apply_enabled'=>$this->applyEnabled()];
+        return ['rows'=>$rows,'shipment_rows'=>$this->shipmentRows($warehouse,$snapshot['groups']),'production_apply_enabled'=>$this->applyEnabled()];
+    }
+
+    /** Read-only bill detail, one row per immutable bill tracking group.
+     * Order-only references are deliberately not labeled real shipments.
+     */
+    public function shipmentRows(Warehouse $warehouse, array $groups): array
+    {
+        $local=collect($groups)->where('warehouse_id',(int)$warehouse->id)->values();
+        $orders=DB::table('orders')->whereIn('id',$local->pluck('order_id')->filter()->unique())
+            ->get(['id','erp_order_id','internal_order_number','fulfillment_parent_id'])->keyBy('id');
+        $parents=DB::table('orders')->whereIn('id',$orders->pluck('fulfillment_parent_id')->filter()->unique())
+            ->get(['id','erp_order_id','internal_order_number'])->keyBy('id');
+        $shipments=Shipment::query()->with(['billingEvidence','overseasHandlingEvidence'])->whereKey($local->pluck('shipment_id')->filter()->unique()->all())->get()->keyBy('id');
+        $number=fn($order)=>$order?->erp_order_id??$order?->internal_order_number;
+        return $local->map(function($g)use($orders,$parents,$shipments,$number){
+            $order=$orders->get($g['order_id']);$parent=$parents->get($order?->fulfillment_parent_id);
+            $shipment=$shipments->get($g['shipment_id']);
+            $matched=$g['match_status']==='shipment_match'&&$shipment!==null&&$order!==null
+                &&(int)$shipment->order_id===(int)$order->id;
+            $months=collect($g['source_rows'])->pluck('charged_on')->filter()
+                ->map(fn($date)=>substr((string)$date,0,7))->filter(fn($month)=>preg_match('/^\d{4}-\d{2}$/D',$month))->unique()->sort()->values()->all();
+            $settlementMonth=preg_match('/:(\d{4}-\d{2})$/D',$g['invoice'],$m)?$m[1]:null;
+            $feeStates=[];
+            if($matched)foreach(['shipping'=>$shipment->billingEvidence,'parcel_outbound'=>$shipment->overseasHandlingEvidence] as $cat=>$bill){
+                if(!in_array($cat,$g['fee_categories'],true))continue;
+                $hashes=collect($g['source_rows'])->where('category',$cat)->pluck('row_hash')->sort()->values()->all();
+                $raw=(array)($bill?->raw_evidence??[]);$existingHashes=$raw['row_hashes']??[];sort($existingHashes);
+                $amount=$cat==='shipping'?$g['shipping']:$g['handling'];
+                $feeStates[$cat]=!$bill?'ready':(
+                    $bill->data_source==='warehouse_bill_bridge:'.$g['provider']&&$bill->currency===$g['currency']
+                    &&$bill->actual_cost!==null&&bccomp((string)$bill->actual_cost,$amount,4)===0&&($raw['source_checksum']??null)===$g['source_checksum']
+                    &&($raw['category']??null)===$cat&&$hashes===$existingHashes?'recorded':'review');
+            }
+            return [
+                'id'=>$g['evidence_key'],'invoice'=>$g['invoice'],'months'=>$settlementMonth?[$settlementMonth]:$months,
+                'charge_months'=>$months,'tracking'=>$g['tracking'],'source_order_reference'=>implode(', ',$g['order_references']),
+                'shipment_id'=>$matched?$shipment->id:null,'order_id'=>$matched?$order->id:null,'order_number'=>$matched?$number($order):null,
+                'parent_order_id'=>$matched?$parent?->id:null,'parent_order_number'=>$matched?$number($parent):null,
+                'shipped_at'=>$matched?$shipment->shipped_at?->toDateString():null,
+                'shipment_confirmed'=>$matched&&($shipment->shipped_at!==null||in_array((string)$shipment->shipment_status,['shipped','delivered'],true)),
+                'currency'=>$g['currency'],'shipping'=>in_array('shipping',$g['fee_categories'],true)?$g['shipping']:null,
+                'handling'=>in_array('parcel_outbound',$g['fee_categories'],true)?$g['handling']:null,
+                'other'=>in_array('other',$g['fee_categories'],true)?$g['other']:null,
+                'known_charge_total'=>$g['known_charge_total'],'match_status'=>$matched?'shipment_match':$g['match_status'],'reason'=>$g['reason'],
+                'accounting_scope'=>$g['accounting_scope'],'fee_state'=>!$matched?'unmatched':(in_array('review',$feeStates,true)?'review':($feeStates&&count(array_unique($feeStates))===1&&reset($feeStates)==='recorded'?'recorded':'ready')),
+            ];
+        })->all();
+    }
+
+    /** The new monthly view selects actual shipment IDs, never historical order-only matches. */
+    public function previewShipments(Warehouse $warehouse, array $selected): array
+    {
+        $snapshot=collect($this->matcher->applied()['groups'])->keyBy('evidence_key');
+        $batches=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch::query()
+            ->where('warehouse_id',$warehouse->id)->where('status','applied')->get()->keyBy('source_checksum');
+        $selections=collect($selected)->map(function($item)use($snapshot,$batches,$warehouse){
+            $g=$snapshot->get($item['evidence_key']);
+            if(!$g||$g['match_status']!=='shipment_match'||$g['shipment_id']!==(int)$item['shipment_id']
+                ||$g['warehouse_id']!==(int)$warehouse->id||!$batches->has($g['source_checksum'])) {
+                throw new RuntimeException('historical_bill_selection_scope_mismatch');
+            }
+            return $item+['batch_id'=>$batches->get($g['source_checksum'])->id];
+        });
+        $bridge=app(ExactShipmentBillBridgeService::class);
+        $plans=[];
+        foreach($selections->groupBy('batch_id') as $id=>$items){
+            $ids=$items->pluck('shipment_id')->map(fn($id)=>(int)$id)->sort()->values()->all();
+            $p=$bridge->preview((int)$id,$ids);
+            $plans[]=['batch_id'=>(int)$id,'source_checksum'=>$p['source_checksum'],'plan_checksum'=>$p['plan_checksum'],
+                'apply_enabled'=>$p['apply_enabled'],'selected'=>$items->values()->all(),
+                'ready'=>$p['shipping']['ready']+$p['parcel_outbound']['ready'],
+                'review'=>$p['shipping']['review']+$p['parcel_outbound']['review']+$p['other']['review'],
+                'skip'=>$p['shipping']['skip']+$p['parcel_outbound']['skip'],'groups'=>$p['groups']];
+        }
+        return ['plans'=>$plans];
+    }
+
+    public function applyShipments(Warehouse $warehouse,array $selected,Authenticatable $actor):array
+    {
+        $fresh=$this->previewShipments($warehouse,$selected);
+        $bridge=app(ExactShipmentBillBridgeService::class);$results=[];
+        foreach($fresh['plans'] as $p){
+            $valid=collect($p['selected'])->every(fn($item)=>isset($item['plan_checksum'])&&hash_equals($p['plan_checksum'],$item['plan_checksum']));
+            if(!$valid||!$p['apply_enabled']){
+                $results[]=['batch_id'=>$p['batch_id'],'status'=>'review','reason'=>'historical_bill_preflight_mismatch_or_not_applicable'];continue;
+            }
+            try{
+                $r=$bridge->applyExact($p['batch_id'],$p['source_checksum'],$p['plan_checksum'],$actor,
+                    collect($p['selected'])->pluck('shipment_id')->all());
+                $created=$r['shipping_created']+$r['handling_created'];
+                $results[]=['batch_id'=>$p['batch_id'],'status'=>$created?($p['review']?'applied_with_review':'applied'):($p['review']?'review':'noop'),'shipping_created'=>$r['shipping_created'],'handling_created'=>$r['handling_created']];
+            }catch(RuntimeException $e){
+                $results[]=['batch_id'=>$p['batch_id'],'status'=>'review','reason'=>'historical_bill_apply_failed'];
+            }
+        }
+        return ['rows'=>$results];
     }
 
     public function preview(Warehouse $warehouse, array $selected): array

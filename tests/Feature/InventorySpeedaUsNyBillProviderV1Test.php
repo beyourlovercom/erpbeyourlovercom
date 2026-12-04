@@ -198,6 +198,30 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $this->assertDatabaseCount('warehouse_bill_import_batches',1);
     }
 
+    public function test_monthly_shipment_preview_requires_finance_permission_and_explicit_confirmation(): void
+    {
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'R7-HTTP-1','erp_order_id'=>'007-0213-c33822','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-02-13','order_status'=>'shipped','currency'=>'USD']);
+        $shipment=new Shipment(['shipment_status'=>'shipped','warehouse_id'=>$warehouse->id,'tracking_number'=>'9235990407314800998017','shipped_at'=>'2026-02-18']);
+        $order->shipment()->save($shipment);
+        app(WarehouseBillImportService::class)->apply($this->xlsx(),$warehouse,null,'speeda-us-ny');
+        $url='/inventory/us-ny/costs/historical-review';
+        $this->actingAs($this->userWith(['inventory.view','inventory.warehouses.manage']))
+            ->postJson($url.'/shipments/preview',['selected'=>[['shipment_id'=>$shipment->id,'evidence_key'=>str_repeat('a',64)]]])->assertForbidden();
+        $this->actingAs($this->userWith(['inventory.view','inventory.warehouses.manage','analysis.view']));
+        $rows=$this->getJson($url)->assertOk()->json('shipment_rows');
+        $row=collect($rows)->firstWhere('shipment_id',$shipment->id);
+        $this->assertNotNull($row);
+        $this->assertTrue($row['shipment_confirmed']);
+        $selected=[['shipment_id'=>$shipment->id,'evidence_key'=>$row['id']]];
+        $plan=$this->postJson($url.'/shipments/preview',['selected'=>$selected])->assertOk()->json('plans.0');
+        $this->assertSame(2,$plan['ready']);
+        $selected[0]['plan_checksum']=$plan['plan_checksum'];
+        $this->postJson($url.'/shipments/apply',['selected'=>$selected])->assertUnprocessable();
+        $this->assertDatabaseCount('shipment_carrier_billing',0);
+        $this->assertDatabaseCount('order_cost_entries',0);
+    }
+
     private function userWith(array $permissions): \App\Modules\Identity\Infrastructure\Models\User
     {
         $user=\App\Modules\Identity\Infrastructure\Models\User::factory()->create(['is_active'=>true]);

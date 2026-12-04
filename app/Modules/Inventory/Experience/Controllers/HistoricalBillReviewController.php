@@ -31,6 +31,28 @@ final class HistoricalBillReviewController
         catch(RuntimeException $e){return $this->error($e);}
     }
 
+    public function shipmentPreview(Request $request,string $warehouse): JsonResponse
+    {
+        $data=$request->validate($this->shipmentRules(false));
+        try{return response()->json($this->review->previewShipments($this->inventory->warehouse($warehouse),$data['selected']));}
+        catch(RuntimeException $e){return $this->error($e);}
+    }
+
+    public function shipmentApply(Request $request,string $warehouse): JsonResponse
+    {
+        $data=$request->validate($this->shipmentRules(true));
+        try{return response()->json($this->review->applyShipments($this->inventory->warehouse($warehouse),$data['selected'],$request->user()));}
+        catch(RuntimeException $e){return $this->error($e);}
+    }
+
+    private function shipmentRules(bool $apply):array
+    {
+        $rules=['selected'=>'required|array|min:1|max:100','selected.*.shipment_id'=>'required|integer|distinct|min:1',
+            'selected.*.evidence_key'=>'required|string|regex:/^[a-f0-9]{64}$/D'];
+        if($apply)$rules+=['selected.*.plan_checksum'=>'required|string|regex:/^[a-f0-9]{64}$/D','confirm_complete_fee_scope'=>'required|accepted'];
+        return $rules;
+    }
+
     private function rules(bool $apply): array
     {
         $rules=['selected'=>'required|array|min:1|max:100','selected.*.order_id'=>'required|integer|distinct|min:1','selected.*.evidence_key'=>'required|string|regex:/^[a-f0-9]{64}$/D'];

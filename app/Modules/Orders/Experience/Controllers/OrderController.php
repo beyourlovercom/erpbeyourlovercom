@@ -496,6 +496,8 @@ final class OrderController
             })->all(),
             'carrierOptions' => $this->carrierServices->options(),
             'canViewProfit' => ! $isDerived && ($request->user()?->can('analysis.view') ?? false),
+            'actualShipmentCosts' => ($request->user()?->can('analysis.view') ?? false)
+                ? app(\App\Modules\Finance\Application\ActualShipmentCostSummary::class)->forOrder($order) : null,
             'kolProfile' => $this->kolProfileForOrder($request, $order),
             'canMarkOperational' => ! $isDerived && ! $order->isOperationallyArchived() && ($request->user()?->can('orders.edit') ?? false),
             'isDomesticFactory' => strtoupper(trim((string) $order->shipment?->warehouse?->code)) === 'FACTORY',

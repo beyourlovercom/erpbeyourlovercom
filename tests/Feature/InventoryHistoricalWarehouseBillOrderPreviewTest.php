@@ -57,6 +57,36 @@ final class InventoryHistoricalWarehouseBillOrderPreviewTest extends TestCase
         $this->assertDatabaseCount('order_cost_entries',0);
     }
 
+    public function test_exact_tracking_resolves_child_when_bill_names_parent_but_not_sibling(): void
+    {
+        $root=$this->order('007-0901-c34567');
+        $a=$this->order('007-0901-c34567A','fulfillment_derived');
+        $b=$this->order('007-0901-c34567B','fulfillment_derived');
+        $a->update(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'A','fulfillment_role'=>'original']);
+        $b->update(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'B','fulfillment_role'=>'original']);
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $sa=$a->shipment()->save(new Shipment(['shipment_status'=>'shipped','warehouse_id'=>$warehouse->id,'tracking_number'=>'TRACK-A','shipped_at'=>'2026-09-02']));
+        $b->shipment()->save(new Shipment(['shipment_status'=>'shipped','warehouse_id'=>$warehouse->id,'tracking_number'=>'TRACK-B','shipped_at'=>'2026-09-02']));
+        $bill=$this->bill([['C34567-007','TRACK-A','shipping','8.2500'],['C34567-007A','TRACK-B','shipping','7.0000']]);
+        $groups=collect(app(HistoricalWarehouseBillOrderPreview::class)->preview([$bill])['groups'])->keyBy('tracking');
+        $this->assertSame('shipment_match',$groups['TRACK-A']['match_status']);
+        $this->assertSame('customer_accounting',$groups['TRACK-A']['accounting_scope']);
+        $this->assertSame($a->id,$groups['TRACK-A']['order_id']);
+        $this->assertSame($sa->id,$groups['TRACK-A']['shipment_id']);
+        $this->assertSame('reference_tracking_conflict',$groups['TRACK-B']['reason']);
+        $rows=collect(app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class)
+            ->shipmentRows($warehouse,$groups->values()->all()))->keyBy('tracking');
+        $this->assertSame($a->id,$rows['TRACK-A']['order_id']);
+        $this->assertSame($root->id,$rows['TRACK-A']['parent_order_id']);
+        $this->assertSame('8.2500',$rows['TRACK-A']['shipping']);
+        $this->assertNull($rows['TRACK-A']['handling']);
+        $this->assertSame(['2026-09'],$rows['TRACK-A']['months']);
+        $this->assertTrue($rows['TRACK-A']['shipment_confirmed']);
+        $this->assertNull($rows['TRACK-B']['order_id']);
+        $this->assertFalse($rows['TRACK-B']['shipment_confirmed']);
+        $this->assertDatabaseCount('order_cost_entries',0);
+    }
+
     public function test_same_invoice_different_source_and_duplicate_tracking_are_review_only(): void
     {
         $this->order('007-0901-c12345');

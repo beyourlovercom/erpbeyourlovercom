@@ -83,13 +83,14 @@ final class HistoricalWarehouseBillOrderPreview
                 usort($evidence,fn($a,$b)=>strcmp($a['row_hash'],$b['row_hash']));
                 $orderId=null;$shipmentId=null;$status='unmatched';$reason='order_reference_missing_or_unmatched';
                 if ($tracking==='') {$status='review';$reason='tracking_missing';if(count($orderIds)===1)$orderId=(int)$orderIds[0];}
-                elseif (count($sourceRefs)>1||count($orderIds)>1||$ts->count()>1) {$status='review';$reason='ambiguous_identity';}
+                elseif ($ts->count()>1) {$status='review';$reason='ambiguous_identity';}
                 elseif ($ts->count()===1) {
                     $shipment=$ts->first();$shipmentId=(int)$shipment->id;$orderId=(int)$shipment->order_id;
                     if ((int)$shipment->warehouse_id!==$warehouseId) {$status='review';$reason='warehouse_mismatch';}
-                    elseif (count($sourceRefs)===1 && (count($orderIds)!==1 || $orderIds[0]!==$orderId)) {$status='review';$reason='reference_tracking_conflict';}
+                    elseif (!$this->referencesAgreeWithShipment($sourceRefs,$refs,$orders,$orderId)) {$status='review';$reason='reference_tracking_conflict';}
                     else {$status='shipment_match';$reason='tracking_and_warehouse_match';}
-                } elseif (count($orderIds)===1) {
+                } elseif (count($sourceRefs)>1||count($orderIds)>1) {$status='review';$reason='ambiguous_identity';}
+                elseif (count($orderIds)===1) {
                     $orderId=(int)$orderIds[0];$order=$orders[$orderId];$existing=$byOrder->get($orderId,collect());
                     $route=strtoupper(trim((string)$order->routing_warehouse_code));
                     if ($existing->isNotEmpty()) {$status='review';$reason='existing_shipment_without_matching_tracking';}
@@ -105,7 +106,13 @@ final class HistoricalWarehouseBillOrderPreview
                 if (!isset($transactions['shipping']) || bccomp($amounts['other'],'0',4)!==0 || count($hashes)!==count(array_unique($hashes))||collect($transactions)->contains(fn($tx)=>count($tx)!==1||$tx[0]==='')||bccomp($amounts['shipping'],'0',4)<0||bccomp($amounts['parcel_outbound'],'0',4)<0) {
                     $status='review';$reason='bill_charge_scope_unverified';
                 }
-                $scope=$order===null?'unresolved':($order->order_kind==='customer'&&!$historical->has($orderId)?'customer_accounting':'historical_or_collaboration');
+                $accountingRoot=$order;
+                if ($order&&$order->order_kind==='fulfillment_derived'&&$order->fulfillment_parent_id!==null) {
+                    $accountingRoot=$orders->get($order->fulfillment_parent_id);
+                }
+                $scope=$order===null?'unresolved':($accountingRoot&&$accountingRoot->order_kind==='customer'
+                    &&$accountingRoot->deleted_at===null&&!$historical->has($orderId)&&!$historical->has($accountingRoot->id)
+                    ?'customer_accounting':'historical_or_collaboration');
                 $existingCosts=$orderId!==null?$costs->get($orderId,collect())->map(fn($c)=>(array)$c)->values()->all():[];
                 $record=['provider'=>$provider,'warehouse_code'=>$warehouseCode,'warehouse_id'=>$warehouseId,'invoice'=>$invoice,'source_checksum'=>$checksum,'currency'=>$currency,'tracking'=>$tracking,'order_references'=>$sourceRefs,'order_id'=>$orderId,'shipment_id'=>$shipmentId,'match_status'=>$status,'reason'=>$reason,'accounting_scope'=>$scope,'order_currency'=>$order->currency??null,'shipping'=>$amounts['shipping'],'handling'=>$amounts['parcel_outbound'],'other'=>$amounts['other'],'fee_categories'=>array_keys($transactions),'known_charge_total'=>bcadd(bcadd($amounts['shipping'],$amounts['parcel_outbound'],4),$amounts['other'],4),'existing_costs'=>$existingCosts,'source_rows'=>$evidence,'eligible_for_posting'=>false,'posting_blocker'=>'requires_complete_fee_scope_and_exact_approval','evidence_key'=>hash('sha256',json_encode([$provider,$warehouseId,$invoice,$checksum,$hashes],JSON_THROW_ON_ERROR))];
                 $index=count($results);$results[]=$record;
@@ -156,6 +163,27 @@ final class HistoricalWarehouseBillOrderPreview
                 'source_checksum'=>$batch->source_checksum,'currency'=>$batch->currency,'rows'=>$rows];
         }
         return $this->preview($bills);
+    }
+
+    /** An exact, unique tracking number identifies the shipment owner. A bill
+     * may name that child or its actual parent, never a different sibling.
+     * Shared external references are permitted only within this same family.
+     */
+    private function referencesAgreeWithShipment(array $sourceRefs, array $refs, $orders, int $orderId): bool
+    {
+        $owner=$orders->get($orderId);
+        if (!$owner) return false;
+        $parentId=$owner->fulfillment_parent_id===null?$orderId:(int)$owner->fulfillment_parent_id;
+        foreach ($sourceRefs as $ref) {
+            $matches=[];
+            foreach ($this->keys($ref) as $key) $matches+=$refs[$key]??[];
+            if (!isset($matches[$orderId])&&!isset($matches[$parentId])) return false;
+            foreach (array_keys($matches) as $id) {
+                $candidate=$orders->get($id);
+                if (!$candidate||((int)$id!==$parentId&&(int)$candidate->fulfillment_parent_id!==$parentId)) return false;
+            }
+        }
+        return true;
     }
 
     private function tracking(?string $value): string

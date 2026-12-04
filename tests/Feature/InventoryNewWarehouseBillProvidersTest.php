@@ -146,6 +146,68 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
         }finally{unlink($file);}
     }
 
+    public function test_selected_real_child_shipments_own_fee_evidence_and_parent_sums_once():void
+    {
+        $w=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $de=Warehouse::query()->where('code','DE')->firstOrFail();
+        $root=Order::query()->create(['internal_order_number'=>'C456-007','erp_order_id'=>'007-0905-c456','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
+        $child=function($suffix,$role,$warehouse,$tracking)use($root){
+            $o=Order::query()->create(['internal_order_number'=>'FULF-FIXTURE-'.$suffix,'erp_order_id'=>$root->erp_order_id.$suffix,
+                'fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>$suffix,'fulfillment_role'=>$role,
+                'source_type'=>'manual','order_kind'=>'fulfillment_derived','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
+            $o->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','tracking_number'=>$tracking]);
+            return $o;
+        };
+        $a=$child('A','original',$w,'TRACKCHILDA');
+        $b=$child('B','original',$w,'TRACKCHILDB');
+        $replacement=$child('R1','replacement',$de,'TRACKREPLACE');
+        $direct=$root->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACKROOT']);
+        $direct->billingEvidence()->create(['actual_cost'=>'7.0000','currency'=>'CNY','data_source'=>'manual','billing_document_number'=>'ROOT-REAL']);
+        $replacement->shipment->billingEvidence()->create(['actual_cost'=>'4.0000','currency'=>'EUR','data_source'=>'manual','billing_document_number'=>'REPL-REAL']);
+        $replacement->shipment->overseasHandlingEvidence()->create(['actual_cost'=>'1.0000','currency'=>'EUR','data_source'=>'manual','billing_document_number'=>'REPL-REAL']);
+        $header=['A1'=>'9月份账单','A2'=>'发货日期','C2'=>'订单号','E2'=>'部门','G2'=>'出货数量','H2'=>'货代名称','I2'=>'走货渠道','J2'=>'单据编号','K2'=>'追踪单号','L2'=>'计费重','M2'=>'金额'];
+        $make=fn($carrier,$fee,$tracking)=>$header+['A3'=>'2026-09-05','C3'=>'C456-007','E3'=>'B站007','G3'=>1,'H3'=>$carrier,'I3'=>'小包','J3'=>'DOC-'.$carrier,'K3'=>$tracking,'L3'=>1.2,'M3'=>$fee,'M4'=>$fee];
+        $file=$this->workbook(['万宇运通'=>$make('速达',12.34,'TRACKCHILDA'),'纬狮'=>$make('纬狮',6,'TRACKCHILDB'),'跨越'=>['A1'=>'纳入月份：2026-09']]);
+        $actor=\App\Modules\Identity\Infrastructure\Models\User::query()->create(['name'=>'Monthly Child Fixture','email'=>'monthly-child@local.test','password'=>bcrypt('local-test-only'),'is_active'=>true]);
+        try{
+            app(WarehouseBillImportService::class)->apply($file,$w,null,'domestic-b007');
+            $review=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class);
+            $rows=collect($review->queue($w)['shipment_rows'])->keyBy('tracking');
+            $this->assertSame($a->id,$rows['TRACKCHILDA']['order_id']);
+            $this->assertSame($root->id,$rows['TRACKCHILDA']['parent_order_id']);
+            $this->assertSame($b->id,$rows['TRACKCHILDB']['order_id']);
+            $summary=app(\App\Modules\Finance\Application\ActualShipmentCostSummary::class);
+            $before=$summary->forOrder($root);
+            $this->assertSame(4,$before['shipment_count']);
+            $this->assertSame(2,$before['missing_freight_count']);
+            $selected=[['shipment_id'=>$rows['TRACKCHILDA']['shipment_id'],'evidence_key'=>$rows['TRACKCHILDA']['id']]];
+            $plan=$review->previewShipments($w,$selected)['plans'][0];
+            $this->assertSame(1,$plan['ready']);
+            $this->assertSame('review',$review->applyShipments($w,[$selected[0]+['plan_checksum'=>str_repeat('a',64)]],$actor)['rows'][0]['status']);
+            $this->assertNull($a->shipment->billingEvidence()->first());
+            $this->assertSame('applied',$review->applyShipments($w,[$selected[0]+['plan_checksum'=>$plan['plan_checksum']]],$actor)['rows'][0]['status']);
+            $this->assertSame('12.3400',$a->shipment->billingEvidence()->firstOrFail()->actual_cost);
+            $this->assertNull($b->shipment->billingEvidence()->first());
+            $this->assertSame('19.3400',$summary->forOrder($root)['native_totals']['CNY']['shipping']);
+            $this->assertSame('12.3400',$summary->forOrder($a)['native_totals']['CNY']['shipping']);
+            $again=$review->previewShipments($w,$selected)['plans'][0];
+            $this->assertSame(1,$again['skip']);
+            $this->assertSame('noop',$review->applyShipments($w,[$selected[0]+['plan_checksum'=>$again['plan_checksum']]],$actor)['rows'][0]['status']);
+            $second=[['shipment_id'=>$rows['TRACKCHILDB']['shipment_id'],'evidence_key'=>$rows['TRACKCHILDB']['id']]];
+            $planB=$review->previewShipments($w,$second)['plans'][0];
+            $review->applyShipments($w,[$second[0]+['plan_checksum'=>$planB['plan_checksum']]],$actor);
+            $final=$summary->forOrder($root);
+            $this->assertSame('25.3400',$final['native_totals']['CNY']['shipping']);
+            $this->assertSame('5.0000',$final['native_totals']['EUR']['total']);
+            $this->assertTrue($final['complete_freight']);
+            $this->assertDatabaseCount('shipment_carrier_billing',4);
+            $this->assertDatabaseCount('order_cost_entries',0);
+            $this->assertDatabaseCount('shipments',4);
+            $this->assertSame('shipped',$root->fresh()->order_status->value);
+            $this->assertDatabaseHas('audit_records',['action'=>'inventory.exact_shipment_bill_bridge.applied','actor_id'=>$actor->id]);
+        }finally{unlink($file);}
+    }
+
     public function test_germany_bridge_fixture_and_existing_fee_conflict():void
     {
         // CI uses a small generated fixture with the same original format.

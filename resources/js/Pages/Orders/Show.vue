@@ -193,6 +193,11 @@ const props = withDefaults(defineProps<{
   canOperateLogistics?: boolean
   canReopenFulfillment?: boolean
   canViewProfit?: boolean
+  actualShipmentCosts?: {
+    shipment_count:number; missing_freight_count:number; complete_freight:boolean; is_parent:boolean
+    native_totals:Record<string,{shipping:string;handling:string;total:string}>
+    rows:{shipment_id:number;order_id:number;order_number:string|null;warehouse:string|null;tracking:string|null;role:string|null;shipping:{amount:string;currency:string}|null;handling:{amount:string;currency:string}|null;freight_complete:boolean}[]
+  } | null
   workflowStatusOptions?: { code: string; en: string; zh: string; color: string; mutable: boolean }[]
   wooAdminEditUrl?: string | null
   kolProfile?: { id: number; display_name: string; url: string } | null
@@ -1407,6 +1412,27 @@ onBeforeUnmount(() => {
 
 
           </template>
+          <div v-if="actualShipmentCosts && actualShipmentCosts.shipment_count" class="ord-fulfillment-table-wrap" data-testid="actual-shipment-cost-summary" style="margin-top:12px">
+            <h3 class="erp-form-card-title">{{actualShipmentCosts.is_parent?'实际物流费用汇总':'本子订单实际物流费用'}}</h3>
+            <div class="ord-fulfillment-grid">
+              <div v-for="(cost,currency) in actualShipmentCosts.native_totals" :key="currency" class="ord-fulfillment-item">
+                <small class="ord-fulfillment-label">{{currency}} 已记录费用</small>
+                <strong class="ord-fulfillment-value">{{cost.total}}</strong>
+                <small>运费 {{cost.shipping}} · 已记录出库费 {{cost.handling}}</small>
+              </div>
+            </div>
+            <small v-if="actualShipmentCosts.missing_freight_count" class="ord-inventory-help">仍有 {{actualShipmentCosts.missing_freight_count}} 笔实际发货未匹配完整运费；以上仅为已记录费用，不是最终总成本。</small>
+            <table class="ord-fulfillment-table">
+              <thead><tr><th>发货订单</th><th>仓库</th><th>物流单号</th><th>实际运费</th><th>实际出库费</th></tr></thead>
+              <tbody><tr v-for="r in actualShipmentCosts.rows" :key="r.shipment_id">
+                <td><a :href="'/orders/'+r.order_id">{{r.order_number||'—'}}</a><small v-if="r.role==='replacement'"> · 补发</small></td>
+                <td>{{r.warehouse||'—'}}</td><td>{{r.tracking||'待核对'}}</td>
+                <td>{{r.shipping?r.shipping.currency+' '+r.shipping.amount:'待核对'}}</td>
+                <td>{{r.handling?r.handling.currency+' '+r.handling.amount:'未记录'}}</td>
+              </tr></tbody>
+            </table>
+            <small class="ord-inventory-help">按真实运单汇总原币金额，不重复入账；不同币种分别列出。</small>
+          </div>
         </div>
 
         <!-- Operational markers: explicit human marks, not a second Order status -->
