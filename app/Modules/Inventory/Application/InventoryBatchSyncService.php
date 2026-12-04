@@ -54,7 +54,7 @@ final class InventoryBatchSyncService
                 'creator_user_id'   => $actor?->getAuthIdentifier(),
             ]);
 
-            $resolveMap = $this->buildResolveMap(array_filter(array_map(fn ($r) => $r->sku, $rows)));
+            $resolveMap = $this->buildResolveMap(array_filter(array_map(fn ($r) => $r->sku, $rows)), $warehouse);
             $stats = ['total' => 0, 'unique_skus' => [], 'sku_counts' => [], 'sellable' => 0, 'defective' => 0, 'unmatched' => 0, 'warnings' => 0, 'errors' => 0];
             $matchedProductIds = [];
 
@@ -144,6 +144,16 @@ final class InventoryBatchSyncService
             $rows = $this->sync->confirmedRows($batch);
             if ($rows->isEmpty()) {
                 abort(422, '没有可导入的有效 SKU；已跳过错误行，库存未修改');
+            }
+
+            // Confirm the exact mapping again under the warehouse lock; never apply stale previews.
+            if ($this->strictWarehouseIdentity($warehouse)) {
+                $identities = $this->buildResolveMap($rows->pluck('raw_sku')->filter()->all(), $warehouse);
+                foreach ($rows as $row) {
+                    $identity = $identities[$row->raw_sku] ?? null;
+                    abort_unless($identity?->isResolved() && (int) $identity->product->getKey() === (int) $row->product_id,
+                        422, '仓库 SKU 映射已变化，请重新预览库存文件。');
+                }
             }
 
             // Group valid rows by SKU → collect lots per SKU+status+putaway_date
@@ -261,12 +271,26 @@ final class InventoryBatchSyncService
         return ['ok', null, (int) $result->product->getKey(), $result->canonicalSku];
     }
 
+    private function strictWarehouseIdentity(Model $warehouse): bool
+    {
+        return (bool) config('warehouse_final_sku.require_verified_mapping')
+            && in_array(strtoupper((string) $warehouse->code), (array) config('warehouse_master.fulfillment_codes', []), true);
+    }
+
     /** @return array<string, SkuResolveResult> raw_sku => resolve result */
-    private function buildResolveMap(array $skus): array
+    private function buildResolveMap(array $skus, Model $warehouse): array
     {
         $map = [];
         foreach (array_unique($skus) as $sku) {
-            $map[(string) $sku] = $this->resolver->resolve((string) $sku);
+            if ($this->strictWarehouseIdentity($warehouse)) {
+                $identity = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)
+                    ->identityForWarehouse((int) $warehouse->getKey(), (string) $sku, true);
+                $product = ($identity['status'] ?? '') === 'resolved'
+                    ? \App\Modules\Products\Infrastructure\Models\Product::query()->find($identity['product_id']) : null;
+                $map[(string) $sku] = $product ? SkuResolveResult::alias($product) : SkuResolveResult::unmatched();
+            } else {
+                $map[(string) $sku] = $this->resolver->resolve((string) $sku);
+            }
         }
         return $map;
     }

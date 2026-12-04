@@ -187,18 +187,11 @@ final class XlwmsInventorySyncService
         return $this->result($snapshot);
     }
 
-    /** NY must use an active, verified warehouse mapping, never a global alias. */
+    /** Every external warehouse uses the same reverse identity contract. */
     public function resolveWarehouseSku(Warehouse $warehouse, string $sku): array
     {
-        if ($warehouse->code !== 'US-NY') return $this->resolver->resolve($sku);
-        $matches = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()
-            ->where('warehouse_id', $warehouse->id)->where('is_active', true)
-            ->whereNotNull('verified_at')->whereRaw('LOWER(sku) = ?', [mb_strtolower($sku)])
-            ->whereHas('product')
-            ->get()->filter(fn ($mapping) => strcasecmp(trim((string) $mapping->sku), $sku) === 0);
-        return $matches->count() === 1
-            ? ['status' => 'resolved', 'product_id' => (int) $matches->first()->product_id]
-            : ['status' => 'blocked', 'product_id' => null];
+        return app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)
+            ->identityForWarehouse((int) $warehouse->id, $sku, $warehouse->code === 'US-NY');
     }
 
     /** @return list<array<string,mixed>> */

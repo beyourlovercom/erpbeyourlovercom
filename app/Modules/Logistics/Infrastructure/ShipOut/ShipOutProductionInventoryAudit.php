@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use RuntimeException;
 
@@ -49,12 +51,14 @@ final class ShipOutProductionInventoryAudit
         foreach ($products as $product) {
             $catalog[$product['omsSku']] = $product;
         }
+        $erpWarehouseId = (int) Warehouse::query()->whereRaw('UPPER(code) = ?', ['US-LA'])->where('is_active', true)->value('id');
+        $warehouseSkus = app(WarehouseFinalSkuResolver::class);
         $records = [];
         $verified = 0;
         $unresolved = 0;
         foreach ($stocks as $stock) {
             $sku = $stock['omsSku'];
-            $identity = $this->identity->resolve($sku);
+            $identity = $warehouseSkus->identityForWarehouse($erpWarehouseId, $sku);
             $mapped = isset($catalog[$sku]) && ($identity['status'] ?? '') === 'resolved';
             if ($mapped) {
                 $verified++;

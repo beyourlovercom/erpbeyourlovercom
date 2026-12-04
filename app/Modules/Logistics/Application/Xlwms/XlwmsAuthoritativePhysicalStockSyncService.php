@@ -134,7 +134,7 @@ final class XlwmsAuthoritativePhysicalStockSyncService
                 if (in_array($row->resolution_status, ['matched', 'blocked'], true) && (int) $row->product_id > 0) {
                     $mappedRows++;
                 }
-                $resolved = $this->identity->resolve($sku);
+                $resolved = $this->source->resolveWarehouseSku($warehouse, $sku);
                 $id = (int) $row->product_id;
                 $reason = match (true) {
                     ! in_array($row->resolution_status, ['matched', 'blocked'], true) || $id <= 0 => 'OMS_SKU_NOT_VERIFIED_ERP_IDENTITY',

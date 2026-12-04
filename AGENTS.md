@@ -73,6 +73,10 @@ An authorized, explicitly confirmed withdrawal of an allocated root order must r
 
 ---
 
+# ERP1 仓库 SKU 唯一事实来源原则（P0，Owner 2026-12-04）
+
+Use the existing verified `product_warehouse_skus` and shared `WarehouseFinalSkuResolver` for physical warehouse identity: product ID + warehouse -> physical SKU; warehouse + exact physical SKU -> product ID. In strict production, inventory reads and applies, allocation, preflight, API and Excel must not infer identity from global aliases, stale order snapshots or fuzzy spelling. Preserve canonical product IDs/SKUs, historical shipments and actual provider attempts; never sum superseded and current physical SKU rows or let an old zero overwrite a verified current SKU. Updating one mapping applies to all unsent existing and future orders without editing their product identity. Reuse existing bulk restock/review for historical local stockouts; actual provider attempts and unresolved order facts remain independently protected. Physical quantities come from signed warehouse reads, never fabricated. Keep P0 manual authority for recording real shipment facts, and exact provider validation for new external creates.
+
 # OWNER-FROZEN ERP1 MANUAL FULFILLMENT PRODUCT STATUS (2026-11-30)
 
 Product catalogue activation, storefront visibility and SKU matrix hiding are not fulfillment authorization. For explicitly selected existing products, ERP1 must allow allocation, replacement, gift selection, export and shipment regardless of product is_active. Factory uses the selected canonical physical SKU (or verified factory override) and staff determine actual stock/dispatch. Do not reactivate products to make orders eligible. Retain actual SKU identity, warehouse-specific verified mapping for external providers, permissions, duplicate-dispatch safeguards and independent provider/stock checks. Do not fabricate mappings or provider stock. ERP1 only; production release gates remain in force.

@@ -86,6 +86,13 @@ final class WarehouseLastReadStockService
         DB::transaction(function () use ($warehouse, $verified, $readAt, $source, $snapshot): void {
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             foreach ($verified as $record) {
+                if (config('warehouse_final_sku.require_verified_mapping') && $record['product_id'] !== null) {
+                    $identity = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)
+                        ->identityForWarehouse((int) $warehouse->id, $record['provider_sku'], true);
+                    if ((int) ($identity['product_id'] ?? 0) !== (int) $record['product_id']) {
+                        throw new RuntimeException('MOREPLUS_WAREHOUSE_MAPPING_CHANGED_PREVIEW_AGAIN');
+                    }
+                }
                 $query = DB::table('warehouse_stock_read_references')
                     ->where('warehouse_id', $warehouse->id)
                     ->where('provider_sku', $record['provider_sku']);

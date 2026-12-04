@@ -99,6 +99,30 @@ final class WarehouseFinalSkuContractTest extends TestCase
         self::assertSame('CN-BY489A', $resolver->resolve($product->id, 'FACTORY', 'BY489A-Lubes'));
     }
 
+    public function test_reverse_warehouse_mapping_is_exact_scoped_and_never_uses_old_canonical_sku(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $product = $this->product('MF414A');
+        $other = $this->product('OTHER');
+        $la = $this->warehouse('US-LA');
+        $sm = $this->warehouse('US-SM');
+        $ny = $this->warehouse('US-NY');
+        $this->verified($product, $la, 'MF414');
+        $this->verified($product, $sm, 'MF414');
+        $this->verified($other, $ny, 'MF414');
+        $resolver = app(WarehouseFinalSkuResolver::class);
+        self::assertSame($product->id, $resolver->identityForWarehouse($la->id, 'MF414')['product_id']);
+        self::assertSame($product->id, $resolver->identityForWarehouse($sm->id, 'MF414')['product_id']);
+        self::assertSame($other->id, $resolver->identityForWarehouse($ny->id, 'MF414')['product_id']);
+        self::assertSame('blocked', $resolver->identityForWarehouse($la->id, 'MF414A')['status']);
+        self::assertSame('blocked', $resolver->identityForWarehouse($la->id, 'MF41')['status']);
+        $order = $this->order($product, $la);
+        $item = $order->items->sole();
+        $item->update(['sku' => 'MF414A', 'source_sku' => 'MF414A', 'final_sku' => 'MF414A']);
+        self::assertSame('MF414', $resolver->forShipment($order->shipment, $item));
+        self::assertSame('MF414A', $item->fresh()->final_sku);
+    }
+
     public function test_strict_dispatch_resolves_missing_and_stale_final_sku_without_rewriting_source(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);
