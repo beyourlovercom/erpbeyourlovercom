@@ -50,6 +50,7 @@ class AuthHomeContractTest extends TestCase
 
     public function test_login_without_a_dashboard_grant_reaches_the_universal_dashboard(): void
     {
+        $this->withoutVite();
         $user = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
         $user->update(['password' => Hash::make('dashboard-contract-test-password')]);
         $this->post('/login', ['email' => $user->email, 'password' => 'dashboard-contract-test-password'])->assertRedirect('/dashboard');

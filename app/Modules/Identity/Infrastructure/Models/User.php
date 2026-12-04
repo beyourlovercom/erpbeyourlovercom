@@ -38,7 +38,7 @@ class User extends Authenticatable
     {
         // Dashboard is the mandatory home of every active ERP account.
         if ($permission === 'dashboard.view') {
-            return $this->is_active;
+            return (bool) $this->is_active;
         }
 
         $state = $this->permissionState();
