@@ -1,3 +1,7 @@
+# OWNER-FROZEN ERP1 B2B DIRECT PUBLISH (2026-12-04)
+
+**Rule ID: ERP1_B2B_DIRECT_PUBLISH_V1.** Authorized B2B operators are final business owners for standard product price books, dealer-specific quotations, workbook SKU mapping and price import, and product-detail B2B prices. Explicit confirmation publishes a validated version atomically without administrator or second-person approval. Keep permissions, SKU identity, stale-base/concurrency checks, immutable version history, actor audit, private share scope and revocation. No automatic publication of uploaded originals or existing pending drafts. Authorized book editors can confirm or discard legacy B2B pending versions. Partner dropshipping fee review, factory measurement/parameter approval, finance, and other modules remain unchanged. No ERP2 changes.
+
 # OWNER-FROZEN ERP1 UNIVERSAL DASHBOARD ENTRY (2026-12-04)
 
 **Rule ID: ERP1_UNIVERSAL_DASHBOARD_P0_V1.** Every authenticated active ERP1 account, including role-mode, custom-mode, roleless, existing and future users, must have access to `/dashboard` and the existing dashboard navigation item regardless of stored grants. Dashboard access cannot be revoked by editing a role or custom permissions. Default login lands on the dashboard; preserve authorized workspace resume and intended URLs. Guests and disabled accounts remain blocked. Dashboard data and business actions remain scoped to their existing module permissions; never grant finance, orders or other business rights through this rule. No ERP2 change or mass user updates.

@@ -99,14 +99,14 @@ final class SourceWorkbookController
             $existing = DB::table('b2b_source_mappings')->where('source_version_id', $version)->where('row_index', $d['index'])->first();
             abort_if($existing && $existing->state !== 'rejected', 409, '该行已有待审或已批准映射。');
             abort_if(DB::table('b2b_source_mappings')->where('source_version_id', $version)->where('product_id', $p->id)->where('row_index', '!=', $d['index'])->exists(), 409, '该产品已有其他原件行映射。');
-            $values = ['product_id' => $p->id, 'product_sku' => $p->sku, 'state' => 'pending', 'reason' => $d['reason'], 'submitted_by' => $r->user()->id, 'reviewed_by' => null, 'review_note' => null, 'updated_at' => now()];
+            $values = ['product_id' => $p->id, 'product_sku' => $p->sku, 'state' => 'approved', 'reason' => $d['reason'], 'submitted_by' => $r->user()->id, 'reviewed_by' => $r->user()->id, 'review_note' => 'B2B 负责人直接确认', 'updated_at' => now()];
             if ($existing) {
                 DB::table('b2b_source_mappings')->where('id', $existing->id)->update($values);
             } else {
                 DB::table('b2b_source_mappings')->insert([...$values, 'source_version_id' => $version, 'row_index' => $d['index'], 'created_at' => now()]);
             }
             $book = DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail();
-            $prices->record($r->user(), 'source_mapping_submitted', $book->id, null, ['source_version_id' => $version, 'index' => $d['index'], 'product_id' => $p->id, 'reason' => $d['reason']]);
+            $prices->record($r->user(), 'source_mapping_confirmed', $book->id, null, ['source_version_id' => $version, 'index' => $d['index'], 'product_id' => $p->id, 'reason' => $d['reason']]);
 
             return response()->json(['ok' => true], 201);
         });
@@ -114,15 +114,13 @@ final class SourceWorkbookController
 
     public function reviewMapping(Request $r, int $version, PriceBookService $prices)
     {
-        $this->guard($r);
-        abort_unless($r->user()->can('b2b.approve'), 403);
+        $this->guard($r, true);
         $d = $r->validate(['index' => 'required|integer|min:0', 'approve' => 'required|boolean', 'note' => 'required|string|max:1000']);
 
         return DB::transaction(function () use ($r, $version, $d, $prices) {
             DB::table('b2b_source_workbooks')->where('id', $version)->lockForUpdate()->firstOrFail();
             $m = DB::table('b2b_source_mappings')->where('source_version_id', $version)->where('row_index', $d['index'])->lockForUpdate()->first() ?? abort(404);
             abort_unless($m->state === 'pending', 409);
-            abort_if((int) $m->submitted_by === (int) $r->user()->id, 403, '提交人与审核人必须分离。');
             if ($d['approve']) {
                 abort_unless(Product::query()->businessCatalog()->where('is_active', true)->whereKey($m->product_id)->where('sku', $m->product_sku)->exists(), 409, '商品身份已变化。');
             }
@@ -295,7 +293,7 @@ final class SourceWorkbookController
         foreach ($input['rows'] as $selection) {
             $source = $preview['rows'][$selection['index']] ?? abort(422, '原件行不存在。');
             $p = Product::query()->businessCatalog()->where('is_active', true)->findOrFail($selection['product_id']);
-            abort_unless($source['product_id'] === (int) $p->id && $source['resolved_sku'] === $p->sku, 422, '仅允许当前精确匹配或已独立审核的映射。');
+            abort_unless($source['product_id'] === (int) $p->id && $source['resolved_sku'] === $p->sku, 422, '仅允许当前精确匹配或已确认的映射。');
             $previous = $rows->get($p->id, []);
             $row = array_intersect_key($source, array_flip(['msrp', 'wholesale_price', 'distributor_price', 'specifications', 'features']));
             foreach (['specifications', 'features'] as $field) {
@@ -314,13 +312,13 @@ final class SourceWorkbookController
         }
         $revision = DB::transaction(function () use ($r, $prices, $book, $input, $rows, $version, $measurements) {
             $rev = $prices->submit($r->user(), $book->id, ['base_revision_id' => $input['base_revision_id'], 'currency' => 'USD', 'rows' => $rows->values()->all(), 'warehouse_ids' => []]);
-            $prices->record($r->user(), 'source_workbook_submitted', $book->id, null, ['source_version_id' => $version, 'revision_id' => $rev, 'selections' => $input['rows']]);
+            $prices->record($r->user(), 'source_workbook_published', $book->id, null, ['source_version_id' => $version, 'revision_id' => $rev, 'selections' => $input['rows']]);
 
             foreach ($measurements as $productId => $fields) {
                 $record = ProductParameterSubmission::query()->create([
                     'product_id' => $productId, 'task_id' => null, 'created_by' => $r->user()->id,
                     'status' => 'submitted', 'measurements' => $fields, 'accessories' => [],
-                    'notes' => 'B2B 原件参数候选 · 文件版本 '.$version.' · 价表审核版本 '.$rev,
+                    'notes' => 'B2B 原件参数候选 · 文件版本 '.$version.' · 价表发布版本 '.$rev,
                     'submitted_at' => now(),
                 ]);
                 app(AuditRecorder::class)->record(AuditActor::user($r->user(), AuditSource::Web),

@@ -319,11 +319,13 @@ final class PriceBookService
             abort_unless(($book->published_revision_id === null ? null : (int) $book->published_revision_id) === ($base === null ? null : (int) $base), 409, '价表已更新，请重新加载。');
             $payload = $this->validatePayload($book, $data);
             abort_if(empty($payload['rows']), 422, '至少选择一个有效商品。');
+            $direct = in_array($book->kind, ['standard', 'dealer'], true);
             $rev = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'base_revision_id' => $book->published_revision_id,
-                'state' => 'pending', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'submitted_by' => $actor->id,
+                'state' => $direct ? 'published' : 'pending', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'submitted_by' => $actor->id,
+                ...($direct ? ['reviewed_by' => $actor->id, 'reviewed_at' => now(), 'review_note' => 'B2B 负责人直接确认发布'] : []),
                 'created_at' => now(), 'updated_at' => now()]);
-            DB::table('b2b_price_books')->where('id', $id)->update(['pending_revision_id' => $rev, 'updated_at' => now()]);
-            $this->record($actor, 'submitted', $id, ['published_revision_id' => $book->published_revision_id], ['revision_id' => $rev, 'rows' => count($payload['rows'])]);
+            DB::table('b2b_price_books')->where('id', $id)->update(['pending_revision_id' => $direct ? null : $rev, ...($direct ? ['published_revision_id' => $rev] : []), 'updated_at' => now()]);
+            $this->record($actor, $direct ? 'published' : 'submitted', $id, ['published_revision_id' => $book->published_revision_id], ['revision_id' => $rev, 'rows' => count($payload['rows'])]);
 
             return $rev;
         });
@@ -331,13 +333,14 @@ final class PriceBookService
 
     public function review(User $actor, int $id, int $revisionId, bool $approve, string $note): void
     {
-        abort_unless($actor->can('b2b.approve'), 403);
         DB::transaction(function () use ($actor, $id, $revisionId, $approve, $note) {
             $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
             abort_unless($this->available($book), 404);
+            $direct = in_array($book->kind, ['standard', 'dealer'], true);
+            abort_unless($direct ? $this->canEdit($actor, $book) : $actor->can('b2b.approve'), 403);
             $rev = $this->revision($book, 'pending');
             abort_unless($rev && (int) $rev->id === $revisionId, 409, '待审核版本已变化。');
-            abort_if((int) $rev->submitted_by === (int) $actor->id, 403, '提交人与审核人必须分离。');
+            abort_if(! $direct && (int) $rev->submitted_by === (int) $actor->id, 403, '提交人与审核人必须分离。');
             abort_unless((string) $rev->base_revision_id === (string) $book->published_revision_id, 409, '基础版本已变化。');
             if ($approve) {
                 // Recheck active SKU identities, not reprice an already submitted snapshot.

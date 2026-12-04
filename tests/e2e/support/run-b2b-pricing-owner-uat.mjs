@@ -39,7 +39,7 @@ try {
  }
  async function button(p,name){await p.getByRole('button',{name,exact:true}).click()}
  async function chooseProduct(p){await p.getByRole('textbox',{name:'搜索ERP商品'}).fill('UAT-B2B-SF036C');await button(p,'从商品库添加');await p.getByRole('button',{name:/UAT-B2B-SF036C · Synthetic B2B/}).click()}
- async function submit(p){p.once('dialog',d=>d.accept());await button(p,'提交管理员审核');await p.getByText('待管理员审核，已发布版本保持不变。',{exact:true}).waitFor()}
+ async function submit(p){const partner=new URL(p.url()).pathname==='/orders/collaboration/pricing';p.once('dialog',d=>d.accept());await button(p,partner?'提交管理员审核':'保存并发布');await p.getByText(partner?'待管理员审核，已发布版本保持不变。':'已保存并发布。',{exact:true}).waitFor()}
  async function approve(p,bookTitle){
   await p.goto('/b2b/approvals')
   const select=p.getByLabel('选择已有价表')
@@ -58,7 +58,7 @@ try {
  await sales.getByLabel('UAT-B2B-SF036C 经销商价').fill('17')
  await submit(sales);console.log('B2B_BROWSER_STEP standard submitted')
  const [adminCtx,admin]=await login('admin@local.test','password','/b2b/approvals')
- await approve(admin,'B2B 标准产品价表');console.log('B2B_BROWSER_STEP standard approved')
+ console.log('B2B_BROWSER_STEP standard directly published')
  await sales.reload()
  await sales.getByRole('button',{name:'复制通用报价链接',exact:true}).waitFor()
  sales.once('dialog',d=>d.accept());await button(sales,'复制通用报价链接')
@@ -119,7 +119,7 @@ try {
  await sales.getByLabel('Sample MOQ（件）').fill('2')
  await sales.getByLabel('Wholesale MOQ（件）').fill('10')
  await sales.getByLabel('Distributor MOQ（件）').fill('50')
- await submit(sales);await approve(admin,'Synthetic Dealer UAT');console.log('B2B_BROWSER_STEP dealer approved')
+ await submit(sales);console.log('B2B_BROWSER_STEP dealer approved')
  await sales.goto('/b2b/quotes')
  await sales.getByRole('row').filter({hasText:'Synthetic Dealer UAT'}).getByRole('button',{name:'打开 / 管理'}).click()
  sales.once('dialog',d=>d.accept());await button(sales,'生成共享链接')
@@ -156,7 +156,7 @@ try {
  await sales.getByLabel('UAT-B2B-SF036C 专属报价').fill('15')
  await sales.getByLabel('Wholesale MOQ（件）').fill('30')
  await sales.getByLabel('Wholesale Price 说明').fill('Dealer B only: separate wholesale terms')
- await submit(sales);await approve(admin,'Synthetic Dealer B')
+ await submit(sales)
  await sales.goto('/b2b/quotes')
  await sales.getByRole('row').filter({hasText:'Synthetic Dealer B'}).getByRole('button',{name:'打开 / 管理'}).click()
  await sales.getByRole('button',{name:'生成共享链接'}).waitFor()
@@ -201,10 +201,6 @@ try {
  await sales.getByLabel('筛选已选SKU').fill('')
  assert.equal(await sales.locator('table.price-edit tbody tr').count(),2)
  await submit(sales)
- await external.reload();await external.getByRole('cell',{name:'16.00',exact:true}).waitFor()
- assert.equal(await external.locator('#table tbody tr').count(),1)
- assert(!(await external.locator('#policy').innerText()).includes('Dealer A only'))
- await approve(admin,'Synthetic Dealer UAT')
  await external.reload();await external.getByRole('cell',{name:'22.00',exact:true}).waitFor()
  assert.equal(external.url(),dealerLink)
  await external.getByText('Dealer A only: updated wholesale terms',{exact:true}).waitFor()
@@ -213,21 +209,14 @@ try {
  await externalB.getByText('Dealer B only: separate wholesale terms',{exact:true}).waitFor()
  assert.equal(await externalB.locator('#table tbody tr').count(),1)
  assert(!(await externalB.locator('#policy').innerText()).includes('Dealer A only'))
- // Remove an SKU, then reject the edit: prior approved list and link remain unchanged.
+ // Remove an SKU and cancel; the previous published version and URL remain unchanged.
  await sales.reload()
  await sales.getByRole('row').filter({hasText:'Synthetic Dealer UAT'}).getByRole('button',{name:'编辑 SKU',exact:true}).click()
  await sales.locator('table.price-edit tbody tr').filter({hasText:'UAT-B2B-SECOND'}).getByRole('button',{name:'移除',exact:true}).click()
- await submit(sales)
- await admin.goto('/b2b/approvals')
- const pendingSelect=admin.getByLabel('选择已有价表')
- await pendingSelect.locator('option').filter({hasText:'Synthetic Dealer UAT'}).waitFor({state:'attached'})
- await pendingSelect.selectOption({label:await pendingSelect.locator('option').filter({hasText:'Synthetic Dealer UAT'}).innerText()})
- await admin.getByLabel('审核意见').fill('Reject synthetic removal')
- admin.once('dialog',d=>d.accept());await button(admin,'驳回')
- await admin.getByText('已驳回，原发布版本不变。',{exact:true}).waitFor()
+ await button(sales,'取消')
  await external.reload();await external.getByRole('cell',{name:'22.00',exact:true}).waitFor()
  assert.equal(await external.locator('#table tbody tr').count(),2)
- console.log('CUSTOMER_EDITOR_PASS two dealers, separate rule revisions, SKU add/filter/remove, existing link preserved, rejected edit unchanged')
+ console.log('CUSTOMER_EDITOR_PASS direct publish, separate rules, SKU add/filter/remove, stable link, cancelled edits unchanged')
  // Visual smoke check of every internal route; real Owner UAT remains separate.
  for(const route of ['/b2b','/b2b/dealers','/b2b/quotes','/b2b/approvals','/orders/collaboration/pricing']){
    const v=await adminCtx.newPage();await v.goto(route);await v.locator('.pricing-page').waitFor()
@@ -244,7 +233,7 @@ try {
    await v.close()
  }
  assert.deepEqual(errors,[])
- console.log('B2B_BROWSER_PASS standard-review,partner-reference,partner-share-revoke,dealer-create,quote-review,dealer-share,price-isolation')
+ console.log('B2B_BROWSER_PASS standard-direct-publish,partner-reference,partner-share-revoke,dealer-create,dealer-direct-publish,dealer-share,price-isolation')
  if(hold){
    const standard=await adminCtx.newPage();await standard.goto('/b2b');await standard.getByRole('button',{name:'编辑 / 添加商品'}).waitFor()
    const dealers=await adminCtx.newPage();await dealers.goto('/b2b/dealers')
