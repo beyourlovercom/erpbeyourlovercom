@@ -281,6 +281,21 @@ final class InventoryWarehouseStorageAgingP9OperationalTest extends TestCase
         self::assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
     }
 
+    public function test_invalid_shipment_identity_is_not_classified_as_deferrable_financial_evidence(): void
+    {
+        $product = $this->product('P9-MISSING-WAREHOUSE');
+        $order = $this->order($product, 1, 'USD');
+        $shipment = $order->shipment()->create(['shipment_status' => 'shipped', 'shipped_at' => '2026-06-01 08:00:00']);
+        try {
+            $this->app->make(WarehouseLotConsumptionService::class)->captureForShipment($shipment);
+            self::fail('Expected shipment integrity error.');
+        } catch (RuntimeException $exception) {
+            self::assertNotInstanceOf(\App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired::class, $exception);
+            self::assertStringContainsString('shipment_order_or_warehouse_missing', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+    }
+
     public function test_manual_shipment_defers_aging_gap_and_can_reconcile_independently(): void
     {
         config(['warehouse_storage_aging.fifo_consumption_enabled' => true]);

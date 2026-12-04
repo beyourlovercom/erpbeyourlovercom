@@ -299,6 +299,15 @@ final class WarehouseLotConsumptionService implements WarehouseLotConsumptionCap
                 return $preview;
             }
             if ($preview['status'] !== 'ready') {
+                // Actual shipment identity/date are integrity constraints, not missing cost evidence.
+                // Only known financial reconciliation gaps can be deferred by manual fulfillment.
+                $financialReasons = ['sellable_fifo_lot_missing', 'fifo_sellable_quantity_insufficient',
+                    'storage_aging_accrual_not_current', 'fulfillment_product_unresolved'];
+                if ($preview['blocked'] === [] || collect($preview['blocked'])->contains(
+                    fn (array $blocker) => ! in_array($blocker['reason'] ?? null, $financialReasons, true),
+                )) {
+                    throw new RuntimeException('warehouse_fifo_consumption_blocked:'.json_encode($preview['blocked'], JSON_UNESCAPED_SLASHES));
+                }
                 throw new WarehouseLotReconciliationRequired('warehouse_fifo_consumption_blocked', $preview['blocked']);
             }
 
