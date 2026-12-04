@@ -105,4 +105,33 @@ class ScmTrackingImportTest extends TestCase
         $this->actingAs($this->operator(false))->postJson($url,['node'=>'pack','note'=>'已完成','acknowledged'=>true])->assertForbidden();
         $this->travelBack();
     }
+
+    public function test_transport_notes_append_to_activity_without_mutating_source_or_status(): void
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-04 10:00:00'));
+        $u=$this->operator();$this->actingAs($u);
+        $p=$this->preview($this->workbook('','原始物流备注'));
+        $record=$this->postJson('/logistics/restock/import/apply',['token'=>$p['token']])->assertOk()->json('records.0');
+        $id=$record['id'];$url='/logistics/restock/'.$id.'/note';
+        $raw=DB::table('scm_tracking_batches')->where('id',$id)->value('evidence');
+        $this->postJson($url,['note'=>'   '])->assertUnprocessable();
+        $this->postJson($url,['note'=>str_repeat('a',2001)])->assertUnprocessable();
+        $this->actingAs($this->operator(false))->postJson($url,['note'=>'无权限'])->assertForbidden();
+        $this->actingAs($u);
+        $this->postJson($url,['note'=>'要求修改仓库地址'])->assertOk()->assertJsonPath('record.activityLog.0.note','要求修改仓库地址')->assertJsonPath('record.activityLog.0.actor',$u->name);
+        $this->travel(1)->seconds();
+        $this->postJson($url,['note'=>"要求加钱送货\n已经实际到货"])->assertOk()->assertJsonPath('record.activityLog.0.note',"要求加钱送货\n已经实际到货")->assertJsonPath('record.activityLog.0.createdAt','2026-12-04T10:00:01+00:00')->assertJsonPath('record.arrived','')->assertJsonPath('record.remark','原始物流备注')->assertJsonPath('record.historicallyCompleted',false);
+        $this->assertSame($raw,DB::table('scm_tracking_batches')->where('id',$id)->value('evidence'));
+        $this->assertDatabaseCount('scm_tracking_milestones',0);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+        $this->assertDatabaseCount('scm_tracking_activity',3);
+        $this->travel(1)->seconds();
+        $p=$this->preview($this->workbook('','更新原表备注'));
+        $updated=$this->postJson('/logistics/restock/import/apply',['token'=>$p['token']])->assertOk()->json('records.0');
+        $this->assertSame($id,$updated['id']);
+        $this->assertCount(4,$updated['activityLog']);
+        $this->assertSame('更新备货运单',$updated['activityLog'][0]['action']);
+        $this->assertSame('要求修改仓库地址',$updated['activityLog'][2]['note']);
+        $this->travelBack();
+    }
 }

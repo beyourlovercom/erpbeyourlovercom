@@ -24,6 +24,8 @@ if (app()->environment(['local', 'staging', 'development', 'testing'])) {
         ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:10,1'])->name('logistics.restock.preview');
     Route::post('/logistics/restock/import/apply', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'apply'])
         ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:10,1'])->name('logistics.restock.apply');
+    Route::post('/logistics/restock/{batch}/note', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'appendNote'])
+        ->whereUuid('batch')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:30,1']);
     Route::post('/logistics/restock/{batch}/milestone', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'confirmMilestone'])
         ->whereUuid('batch')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:60,1'])->name('logistics.restock.milestone');
 

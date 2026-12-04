@@ -14,7 +14,8 @@ final class TrackingImport
         $skuMatches=app(TrackingSkuMatcher::class)->projections();
         $warehouseEvidence=app(WarehouseReceiptEvidence::class)->projections();
         $inboundLinks=app(InboundReadSync::class)->links();
-        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches,$warehouseEvidence,$inboundLinks){
+        $activityLog=app(TrackingActivity::class)->projections();
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches,$warehouseEvidence,$inboundLinks,$activityLog){
             $evidence=json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR);
             foreach($evidence['items'] as &$item)$item['skuMatch']=$skuMatches[TrackingSkuMatcher::key($item['name'])]??null;
             unset($item);
@@ -31,7 +32,7 @@ final class TrackingImport
             $verified=count($matches)===1?$matches[0]:null;
             $canClose=$link!==null&&$verified!==null&&$evidence['qty']>0&&$verified['received']===$evidence['qty']&&$verified['putaway']===$evidence['qty']&&($verified['damaged']??null)===0&&$verified['reference']===$link['reference'];
             $historical=$activity < now()->subMonthsNoOverflow(3)->toDateString();
-            return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,
+            return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,'activityLog'=>$activityLog[$r->id]??[],
                 'inboundLink'=>$inboundLinks[$r->id]??null,'inboundWarehouseOptions'=>app(InboundReadSync::class)->warehouseOptions($evidence),'warehouseEvidence'=>$observations,'canClose'=>$canClose&&!$historical&&!isset($events['closed']),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$historical];
         })->all();
     }
@@ -92,8 +93,10 @@ final class TrackingImport
             $version=DB::table('scm_tracking_imports')->insertGetId(['sha256'=>$hash,'filename'=>$name,'uploaded_by'=>$user,'original_base64'=>$original,'snapshot'=>json_encode($incoming,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'created_at'=>$now,'updated_at'=>$now]);
             foreach($p['plan'] as $x){
                 $values=['evidence'=>json_encode($x['batch'],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'import_id'=>$version,'updated_at'=>$now];
-                if($x['action']==='new')DB::table('scm_tracking_batches')->insert(['id'=>(string)Str::uuid(),'created_at'=>$now,...$values]);
-                else DB::table('scm_tracking_batches')->where('id',$x['id'])->update($values);
+                $batchId=$x['id']??(string)Str::uuid();
+                if($x['action']==='new')DB::table('scm_tracking_batches')->insert(['id'=>$batchId,'created_at'=>$now,...$values]);
+                else DB::table('scm_tracking_batches')->where('id',$batchId)->update($values);
+                app(TrackingActivity::class)->append($batchId,$x['action']==='new'?'import_new':'import_update',$user,$name);
             }
             app(TrackingSkuMatcher::class)->refresh();
             return ['duplicate'=>false,'count'=>count($p['plan'])];

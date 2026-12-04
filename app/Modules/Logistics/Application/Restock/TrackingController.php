@@ -99,4 +99,15 @@ final class TrackingController
         $sync->finish($v['id'],$v['claim'],$v['row']??null,(bool)$v['ok'],$imports,$evidence);
         return response()->json(['ok'=>true]);
     }
+
+    public function appendNote(Request $r,string $batch,TrackingImport $imports,TrackingActivity $activity) {
+        $v=$r->validate(['note'=>'required|string|max:2000']);
+        $note=trim($v['note']);
+        if($note==='')throw ValidationException::withMessages(['note'=>'请输入运输备注']);
+        \Illuminate\Support\Facades\DB::transaction(function()use($r,$batch,$note,$activity){
+            abort_unless(\Illuminate\Support\Facades\DB::table('scm_tracking_batches')->where('id',$batch)->lockForUpdate()->first(),404);
+            $activity->append($batch,'note',$r->user()->id,$note);
+        });
+        return response()->json(['record'=>collect($imports->records())->firstWhere('id',$batch)]);
+    }
 }

@@ -29,7 +29,9 @@ final class InboundReadSync
         DB::transaction(function()use($batch,$warehouse,$reference,$note,$actor,$source){
             $old=DB::table('scm_inbound_read_links')->where('warehouse_code',$warehouse)->where('reference',$reference)->first();
             if($old&&$old->batch_id!==$batch['id'])throw ValidationException::withMessages(['reference'=>'此仓库入库号已经关联其他备货批次']);
+            $prior=DB::table('scm_inbound_read_links')->where('batch_id',$batch['id'])->first();
             DB::table('scm_inbound_read_links')->upsert([['batch_id'=>$batch['id'],'warehouse_code'=>$warehouse,'reference'=>$reference,'source'=>$source,'note'=>$note,'confirmed_by'=>$actor,'created_at'=>now(),'updated_at'=>now()]],['batch_id'],['warehouse_code','reference','source','note','confirmed_by','updated_at']);
+            app(TrackingActivity::class)->append($batch['id'],'link',$actor,($prior?$prior->warehouse_code.' · '.$prior->reference.' → ':'').$warehouse.' · '.$reference.'；'.$note);
         });
     }
     public function enabled(): bool {
