@@ -3,6 +3,7 @@
 namespace App\Modules\Audit\Application;
 
 use App\Modules\Audit\Infrastructure\Models\AuditRecord;
+use App\Modules\Backup\Application\DataLifecycleArchiveStore;
 use App\Modules\Identity\Application\UserDirectory;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Carbon\CarbonImmutable;
@@ -88,6 +89,23 @@ final class OrderAuditProjection
             ->whereIn('sync_run_items.order_id', $orderIds)->whereNotNull('sync_run_items.completed_at')
             ->get(['sync_run_items.id', 'sync_run_items.order_id', 'sync_run_items.status', 'sync_run_items.completed_at',
                 'sync_run_items.operation', 'sync_runs.initiated_by']);
+        $archiveUnavailable = false;
+        try {
+            $archive = app(DataLifecycleArchiveStore::class);
+            foreach ($orderIds as $orderId) {
+                foreach ($archive->readScope('audit_records', (string) $orderId) as $row) {
+                    $records->push((new AuditRecord)->newFromBuilder($row));
+                }
+            }
+            $records = $records->unique('id')->values();
+            foreach ($archive->readOrderSyncItems($orderIds) as $row) {
+                $syncItems->push((object) [...$row, 'initiated_by' => null]);
+            }
+            $syncItems = $syncItems->unique('id')->values();
+        } catch (\Throwable $exception) {
+            report($exception);
+            $archiveUnavailable = true;
+        }
         // Existing provider ledgers are authoritative for the latest batch-item state.
         // Do not represent provider ACK as actual shipment, or the submitting employee as the worker.
         $providerItems = collect();
@@ -155,6 +173,14 @@ final class OrderAuditProjection
                 'source' => 'provider_ledger',
                 'time_basis' => 'legacy_unverified',
             ]);
+        }
+
+        if ($archiveUnavailable) {
+            $events->push(['id' => 'archive-unavailable', 'action' => 'audit.archive_unavailable',
+                'actor_id' => null, 'actor_name' => null, 'created_at' => null,
+                'time_basis' => 'legacy_unverified', 'outcome' => 'unavailable',
+                'diagnostic_id' => null, 'reason' => '历史归档暂不可读取，请联系管理员；当前业务及在线审计未受影响。',
+                'source' => 'archive', 'order_id' => $order->id, 'order_number' => $order->erp_order_id]);
         }
 
         return $events->sortByDesc(fn (array $event) => [$event['created_at'] ? strtotime($event['created_at']) : 0, is_numeric($event['id']) ? (int) $event['id'] : 0])->values()->all();

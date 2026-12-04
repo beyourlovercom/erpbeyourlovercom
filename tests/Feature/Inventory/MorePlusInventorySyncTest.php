@@ -6,11 +6,10 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Identity\Infrastructure\Models\Permission;
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Inventory\Application\MorePlusFifoReconciliationService;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Application\WarehouseLastReadStockService;
-use Illuminate\Support\Facades\DB;
-use Carbon\CarbonImmutable;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventoryLot;
@@ -18,8 +17,11 @@ use App\Modules\Inventory\Infrastructure\Models\WarehouseStorageAgingAccrual;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionInventoryAudit;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductSkuAlias;
+use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 use RuntimeException;
@@ -104,7 +106,7 @@ final class MorePlusInventorySyncTest extends TestCase
         config()->set('warehouse_final_sku.require_verified_mapping', true);
         $product = $this->product('MF414A', 0, 2);
         $other = $this->product('OTHER-SKU', 7);
-        $mapping = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()->create([
+        $mapping = ProductWarehouseSku::query()->create([
             'warehouse_id' => $this->warehouse->id, 'product_id' => $product->id,
             'sku' => 'MF414', 'is_active' => true, 'verified_at' => now(),
         ]);
@@ -164,23 +166,23 @@ final class MorePlusInventorySyncTest extends TestCase
         $p = $this->product('MP-ALLOCATION-UI', 12, 3);
         $this->provider = ['MP-ALLOCATION-UI' => [12, 11]];
         app(MorePlusInventorySyncService::class)->syncProvider($this->warehouse, null);
-        $allocation = app(\App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader::class)->forProductIds([$p->id]);
+        $allocation = app(InventoryAvailabilityReader::class)->forProductIds([$p->id]);
         $available = collect($allocation[$p->id])->firstWhere('warehouse_id', $this->warehouse->id)['quantity_available'];
         self::assertSame(8, $available);
         $operator = $this->userWith(['inventory.view']);
         $this->actingAs($operator)->get('/inventory/products?search=MP-ALLOCATION-UI&stock_status=low_stock')
             ->assertOk()->assertInertia(fn (Assert $page) => $page
-                ->component('Inventory/Products')->has('rows.data', 1)
-                ->where('rows.data.0.quantity_on_hand', 12)
-                ->where('rows.data.0.quantity_available', $available)
-                ->etc());
+            ->component('Inventory/Products')->has('rows.data', 1)
+            ->where('rows.data.0.quantity_on_hand', 12)
+            ->where('rows.data.0.quantity_available', $available)
+            ->etc());
         $this->actingAs($operator)->get('/inventory/products?search=MP-ALLOCATION-UI&stock_status=in_stock')
             ->assertOk()->assertInertia(fn (Assert $page) => $page->has('rows.data', 0)->etc());
         $this->actingAs($operator)->get('/inventory/us-la')
             ->assertOk()->assertInertia(fn (Assert $page) => $page
-                ->component('Inventory/WarehouseShow')
-                ->where('warehouse.inventories.0.quantity_on_hand', 12)
-                ->where('warehouse.inventories.0.quantity_available', $available)->etc());
+            ->component('Inventory/WarehouseShow')
+            ->where('warehouse.inventories.0.quantity_on_hand', 12)
+            ->where('warehouse.inventories.0.quantity_available', $available)->etc());
     }
 
     public function test_readonly_preview_does_not_modify_stock_and_write_flag_is_off(): void
@@ -406,13 +408,34 @@ final class MorePlusInventorySyncTest extends TestCase
         self::assertSame(1, $result['ready']);
         $ref = DB::table('warehouse_stock_read_references')->where('warehouse_id', $this->warehouse->id)
             ->where('product_id', $p->id)->first();
-        self::assertSame(80, (int)$ref->last_read_raw_qty);
-        self::assertSame(80, (int)$ref->last_read_stock_qty);
+        self::assertSame(80, (int) $ref->last_read_raw_qty);
+        self::assertSame(80, (int) $ref->last_read_stock_qty);
         self::assertSame('api_read', $ref->last_read_stock_source);
         self::assertSame('read_success', $ref->last_read_stock_status);
-        self::assertSame(35, WarehouseInventory::query()->where('product_id',$p->id)->value('quantity_on_hand'));
+        self::assertSame(35, WarehouseInventory::query()->where('product_id', $p->id)->value('quantity_on_hand'));
         Http::assertSentCount(3);
-        Http::assertSent(fn ($request)=>$request->method()==='GET');
+        Http::assertSent(fn ($request) => $request->method() === 'GET');
+    }
+
+    public function test_identical_inventory_reads_keep_daily_checkpoint_and_refresh_reference(): void
+    {
+        $product = $this->product('MP-BOUNDED-READ', 35);
+        $this->provider = ['MP-BOUNDED-READ' => [80, 78]];
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-20 01:00:00', 'UTC'));
+        $service = app(MorePlusInventorySyncService::class);
+        $service->previewWithLastRead($this->warehouse);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-20 02:00:00', 'UTC'));
+        for ($i = 0; $i < 20; $i++) {
+            $service->previewWithLastRead($this->warehouse);
+        }
+        self::assertSame(1, DB::table('warehouse_stock_read_events')->where('product_id', $product->id)->where('event_type', 'source_read')->count());
+        self::assertStringContainsString('02:00:00', DB::table('warehouse_stock_read_references')->where('product_id', $product->id)->value('last_read_stock_at'));
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-21 01:00:00', 'UTC'));
+        $service->previewWithLastRead($this->warehouse);
+        self::assertSame(2, DB::table('warehouse_stock_read_events')->where('product_id', $product->id)->where('event_type', 'source_read')->count());
+        $this->provider = ['MP-BOUNDED-READ' => [81, 79]];
+        $service->previewWithLastRead($this->warehouse);
+        self::assertSame(3, DB::table('warehouse_stock_read_events')->where('product_id', $product->id)->where('event_type', 'source_read')->count());
     }
 
     public function test_read_is_persisted_when_main_erp_transaction_fails_and_next_read_error_preserves_it(): void
@@ -432,9 +455,9 @@ final class MorePlusInventorySyncTest extends TestCase
             self::assertSame('SYNTHETIC_ERP_TRANSACTION_ERROR', $e->getMessage());
         }
         $ref = DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->first();
-        self::assertSame(80, (int)$ref->last_read_stock_qty);
+        self::assertSame(80, (int) $ref->last_read_stock_qty);
         self::assertSame('read_success_apply_failed', $ref->last_read_stock_status);
-        self::assertSame(35, WarehouseInventory::query()->where('product_id',$p->id)->value('quantity_on_hand'));
+        self::assertSame(35, WarehouseInventory::query()->where('product_id', $p->id)->value('quantity_on_hand'));
         $this->provider = [];
         try {
             app(MorePlusInventorySyncService::class)->syncProvider($this->warehouse, null);
@@ -443,8 +466,8 @@ final class MorePlusInventorySyncTest extends TestCase
             self::assertSame('MOREPLUS_PROVIDER_STOCK_EMPTY_REVIEW_REQUIRED', $e->getMessage());
         }
         $last = DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->first();
-        self::assertSame(80, (int)$last->last_read_raw_qty);
-        self::assertSame(80, (int)$last->last_read_stock_qty);
+        self::assertSame(80, (int) $last->last_read_raw_qty);
+        self::assertSame(80, (int) $last->last_read_stock_qty);
         self::assertNotNull($last->last_read_stock_at);
         self::assertSame('read_failed_last_known', $last->last_read_stock_status);
         self::assertSame(['source_read', 'erp_mirror_result', 'source_read_failed'],
@@ -458,28 +481,28 @@ final class MorePlusInventorySyncTest extends TestCase
         $originalTime = CarbonImmutable::getTestNow();
         try {
             CarbonImmutable::setTestNow('2026-11-14 10:00:00');
-            $this->provider = ['MP-REFERENCE-SHIP' => [80,80]];
+            $this->provider = ['MP-REFERENCE-SHIP' => [80, 80]];
             app(MorePlusInventorySyncService::class)->previewWithLastRead($this->warehouse);
-            $proofAt = CarbonImmutable::parse('2026-11-14 10:01:00','UTC');
-            $lines = [$p->id=>['product_id'=>$p->id,'provider_sku'=>'MP-REFERENCE-SHIP','quantity'=>3]];
-            $first = $lastRead->recordVerifiedLines($this->warehouse,$lines,'OMS-123','OUT-123',$proofAt);
-            self::assertSame(1,$first['applied']);
-            self::assertSame(77, (int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('last_read_stock_qty'));
-            $again = $lastRead->recordVerifiedLines($this->warehouse,$lines,'OMS-123','OUT-123',$proofAt);
-            self::assertSame(1,$again['skipped']);
-            self::assertSame(77, (int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('last_read_stock_qty'));
+            $proofAt = CarbonImmutable::parse('2026-11-14 10:01:00', 'UTC');
+            $lines = [$p->id => ['product_id' => $p->id, 'provider_sku' => 'MP-REFERENCE-SHIP', 'quantity' => 3]];
+            $first = $lastRead->recordVerifiedLines($this->warehouse, $lines, 'OMS-123', 'OUT-123', $proofAt);
+            self::assertSame(1, $first['applied']);
+            self::assertSame(77, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('last_read_stock_qty'));
+            $again = $lastRead->recordVerifiedLines($this->warehouse, $lines, 'OMS-123', 'OUT-123', $proofAt);
+            self::assertSame(1, $again['skipped']);
+            self::assertSame(77, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('last_read_stock_qty'));
             CarbonImmutable::setTestNow('2026-11-14 10:05:00');
-            $this->provider = ['MP-REFERENCE-SHIP' => [75,75]];
+            $this->provider = ['MP-REFERENCE-SHIP' => [75, 75]];
             app(MorePlusInventorySyncService::class)->previewWithLastRead($this->warehouse);
-            self::assertSame(75,(int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('last_read_stock_qty'));
-            self::assertSame(0,(int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('post_read_adjustment_qty'));
-            self::assertSame(15,WarehouseInventory::where('product_id',$p->id)->value('quantity_on_hand'));
+            self::assertSame(75, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('last_read_stock_qty'));
+            self::assertSame(0, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('post_read_adjustment_qty'));
+            self::assertSame(15, WarehouseInventory::where('product_id', $p->id)->value('quantity_on_hand'));
             $late = $lastRead->recordVerifiedLines($this->warehouse,
-                [$p->id=>['product_id'=>$p->id,'provider_sku'=>'MP-REFERENCE-SHIP','quantity'=>2]],
-                'OMS-OLDER','OUT-OLDER',CarbonImmutable::parse('2026-11-14 10:03:00','UTC'));
-            self::assertSame(1,$late['review']);
-            self::assertSame(75,(int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('last_read_stock_qty'));
-            self::assertSame(2,DB::table('warehouse_stock_read_adjustments')->count());
+                [$p->id => ['product_id' => $p->id, 'provider_sku' => 'MP-REFERENCE-SHIP', 'quantity' => 2]],
+                'OMS-OLDER', 'OUT-OLDER', CarbonImmutable::parse('2026-11-14 10:03:00', 'UTC'));
+            self::assertSame(1, $late['review']);
+            self::assertSame(75, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('last_read_stock_qty'));
+            self::assertSame(2, DB::table('warehouse_stock_read_adjustments')->count());
         } finally {
             CarbonImmutable::setTestNow($originalTime);
         }
@@ -490,14 +513,14 @@ final class MorePlusInventorySyncTest extends TestCase
         $p = $this->product('MP-REFERENCE-LOW', 10);
         $this->provider = ['MP-REFERENCE-LOW' => [2, 2]];
         app(MorePlusInventorySyncService::class)->previewWithLastRead($this->warehouse);
-        $ref = DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->first();
-        $proofAt = CarbonImmutable::parse($ref->last_read_stock_at,'UTC')->addMinute();
+        $ref = DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->first();
+        $proofAt = CarbonImmutable::parse($ref->last_read_stock_at, 'UTC')->addMinute();
         $result = app(WarehouseLastReadStockService::class)->recordVerifiedLines($this->warehouse,
-            [$p->id=>['product_id'=>$p->id,'provider_sku'=>'MP-REFERENCE-LOW','quantity'=>3]],
-            'OMS-OVER','OUT-OVER',$proofAt);
-        self::assertSame(1,$result['review']);
-        self::assertSame(2,(int)DB::table('warehouse_stock_read_references')->where('product_id',$p->id)->value('last_read_stock_qty'));
-        self::assertSame('needs_review',DB::table('warehouse_stock_read_adjustments')->value('outcome'));
+            [$p->id => ['product_id' => $p->id, 'provider_sku' => 'MP-REFERENCE-LOW', 'quantity' => 3]],
+            'OMS-OVER', 'OUT-OVER', $proofAt);
+        self::assertSame(1, $result['review']);
+        self::assertSame(2, (int) DB::table('warehouse_stock_read_references')->where('product_id', $p->id)->value('last_read_stock_qty'));
+        self::assertSame('needs_review', DB::table('warehouse_stock_read_adjustments')->value('outcome'));
     }
 
     public function test_last_read_column_payload_stays_separate_from_standard_qoh(): void
@@ -505,13 +528,13 @@ final class MorePlusInventorySyncTest extends TestCase
         $p = $this->product('MP-REFERENCE-DISPLAY', 12);
         $this->provider = ['MP-REFERENCE-DISPLAY' => [28, 26]];
         app(MorePlusInventorySyncService::class)->previewWithLastRead($this->warehouse);
-        $operator=$this->userWith(['inventory.view']);
+        $operator = $this->userWith(['inventory.view']);
         $this->actingAs($operator)->get('/inventory/us-la')
-            ->assertOk()->assertInertia(fn(Assert $page)=>$page
-                ->component('Inventory/WarehouseShow')
-                ->where('warehouse.inventories.0.last_read.quantity', 28)
-                ->where('warehouse.inventories.0.quantity_on_hand',12)
-                ->etc());
+            ->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->component('Inventory/WarehouseShow')
+            ->where('warehouse.inventories.0.last_read.quantity', 28)
+            ->where('warehouse.inventories.0.quantity_on_hand', 12)
+            ->etc());
     }
 
     public function test_ambiguous_provider_aliases_keep_raw_read_evidence_without_associating_wrong_product(): void
@@ -519,17 +542,17 @@ final class MorePlusInventorySyncTest extends TestCase
         $p = $this->product('MP-DUPLICATE-CANONICAL', 17);
         app(WarehouseLastReadStockService::class)->captureMorePlus($this->warehouse, [
             'stock_rows' => [
-                ['provider_sku'=>'MP-ALIAS-A', 'canonical_sku'=>'MP-DUPLICATE-CANONICAL',
-                    'sku_alias_status'=>'verified', 'standard_quantity'=>22,'available_quantity'=>22],
-                ['provider_sku'=>'MP-ALIAS-B', 'canonical_sku'=>'MP-DUPLICATE-CANONICAL',
-                    'sku_alias_status'=>'verified', 'standard_quantity'=>12,'available_quantity'=>12],
+                ['provider_sku' => 'MP-ALIAS-A', 'canonical_sku' => 'MP-DUPLICATE-CANONICAL',
+                    'sku_alias_status' => 'verified', 'standard_quantity' => 22, 'available_quantity' => 22],
+                ['provider_sku' => 'MP-ALIAS-B', 'canonical_sku' => 'MP-DUPLICATE-CANONICAL',
+                    'sku_alias_status' => 'verified', 'standard_quantity' => 12, 'available_quantity' => 12],
             ],
         ], CarbonImmutable::now('UTC'));
         self::assertSame(2, DB::table('warehouse_stock_read_references')->count());
         self::assertSame(0, DB::table('warehouse_stock_read_references')->whereNotNull('product_id')->count());
-        self::assertSame(34, (int)DB::table('warehouse_stock_read_references')->sum('last_read_raw_qty'));
-        self::assertSame(17, WarehouseInventory::where('product_id',$p->id)->value('quantity_on_hand'));
-        self::assertSame(2, DB::table('warehouse_stock_read_events')->where('status','sku_unverified')->count());
+        self::assertSame(34, (int) DB::table('warehouse_stock_read_references')->sum('last_read_raw_qty'));
+        self::assertSame(17, WarehouseInventory::where('product_id', $p->id)->value('quantity_on_hand'));
+        self::assertSame(2, DB::table('warehouse_stock_read_events')->where('status', 'sku_unverified')->count());
     }
 
     private function userWith(array $permissions): User

@@ -190,7 +190,7 @@ final class OverseaWarehouseController
                 ->where('a.active_slot', 1)
                 ->where(fn ($q) => ShipOutAttemptLedger::matchReadback($q, 'r', 'a'))
                 ->whereIn('r.order_id', $shipments->getCollection()->pluck('order_id')->all())
-                ->orderByDesc('r.id')->get(['r.order_id', 'r.provider_order_id', 'r.provider_status', 'r.state', 'r.reason_code', 'r.checked_at'])
+                ->orderByDesc('r.id')->get(['r.order_id', 'r.provider_order_id', 'r.provider_status', 'r.state', 'r.reason_code', 'r.checked_at', 'r.last_observed_at'])
                 ->unique('order_id')->keyBy('order_id')
             : collect();
         $caAttempts = in_array($warehouseKey, ['ca', 'all'], true)

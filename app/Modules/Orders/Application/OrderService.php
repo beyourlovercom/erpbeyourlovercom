@@ -229,15 +229,23 @@ final class OrderService
                 }
             }
             $order = $order->fresh(['items', 'owner', 'address', 'externalReferences']);
-            $this->record(
-                $actor,
-                $created ? 'order.inbound_created' : 'order.inbound_updated',
-                $order,
-                before: $before,
-                after: $this->inboundAuditData($order),
-                reason: 'woocommerce_inbound',
-                source: AuditSource::WooCommerceInbound,
-            );
+            $after = $this->inboundAuditData($order);
+            // Automatic imports retain business deltas, not another complete
+            // copy of the order. Staff actions and initial imports stay intact.
+            if (! $created && $actor === null) {
+                [$before, $after] = InboundAuditDelta::between($before, $after);
+            }
+            if ($created || $actor !== null || $after !== []) {
+                $this->record(
+                    $actor,
+                    $created ? 'order.inbound_created' : 'order.inbound_updated',
+                    $order,
+                    before: $before,
+                    after: $after,
+                    reason: 'woocommerce_inbound',
+                    source: AuditSource::WooCommerceInbound,
+                );
+            }
 
             return ['order' => $order, 'created' => $created];
         });
@@ -969,6 +977,8 @@ final class OrderService
     {
         $data = $this->auditData($order);
         $data['currency'] = $order->currency;
+        $data['order_date'] = $order->getRawOriginal('order_date');
+        $data['order_note'] = $order->order_note;
         $data['address'] = $order->address?->toArray();
         if (is_array($data['address']) && array_key_exists('recipient_customs_id', $data['address'])) {
             $data['address']['recipient_customs_id'] = filled($data['address']['recipient_customs_id']) ? '[present]' : null;

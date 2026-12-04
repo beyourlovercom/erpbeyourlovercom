@@ -2,8 +2,10 @@
 
 namespace App\Modules\Sync\Infrastructure;
 
+use App\Modules\Backup\Application\DataLifecycleArchiveStore;
 use App\Modules\Sync\Application\Contracts\SyncRunRepository;
 use App\Modules\Sync\Infrastructure\Models\SyncRun;
+use App\Modules\Sync\Infrastructure\Models\SyncRunItem;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 
@@ -28,6 +30,7 @@ final class EloquentSyncRunRepository implements SyncRunRepository
     {
         return $run->items()->create($attributes);
     }
+
     public function updateRun(Model $run, array $attributes): Model
     {
         $run->forceFill($attributes)->save();
@@ -56,6 +59,7 @@ final class EloquentSyncRunRepository implements SyncRunRepository
     {
         return $item->fresh();
     }
+
     public function recent(int $limit): Collection
     {
         return SyncRun::query()
@@ -78,8 +82,20 @@ final class EloquentSyncRunRepository implements SyncRunRepository
 
     public function detail(int $id): Model
     {
-        return SyncRun::query()
-            ->with(['initiator', 'items'])
-            ->findOrFail($id);
+        $run = SyncRun::query()->with(['initiator', 'items'])->findOrFail($id);
+        if ($run->initiated_by === null && $run->completed_at !== null
+            && $run->items->count() < $run->processed_items) {
+            $archived = app(DataLifecycleArchiveStore::class)
+                ->readScope('sync_run_items', (string) $id);
+            $items = $run->items->concat(array_map(
+                fn (array $row) => (new SyncRunItem)->newFromBuilder($row),
+                $archived))->unique('id')->sortBy('sequence')->values();
+            if ($items->count() !== $run->processed_items) {
+                throw new \RuntimeException('Historical sync detail is incomplete; verify lifecycle archive.');
+            }
+            $run->setRelation('items', $items);
+        }
+
+        return $run;
     }
 }

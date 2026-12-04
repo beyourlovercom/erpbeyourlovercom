@@ -62,6 +62,7 @@ final class EloquentSyncOrchestrationRepository implements SyncOrchestrationRepo
             ->where('operation', 'woocommerce.tracking_outbound')
             ->when($minOutboxId !== null, fn ($q) => $q->where('id', '>', $minOutboxId))
             ->where('status', SyncOutboxStatus::Pending)
+            ->where(fn ($q) => $q->whereNull('last_error_code')->orWhere('last_error_code', '<>', 'legacy_timezone_hold'))
             ->where('available_at', '<=', now())
             ->whereColumn('attempts', '<', 'max_attempts')
             ->orderBy('id')
@@ -75,17 +76,20 @@ final class EloquentSyncOrchestrationRepository implements SyncOrchestrationRepo
             ->with(['order.externalReferences', 'order.manualSync'])
             ->find($shipmentId);
     }
+
     public function queueSummary(string $operation): array
     {
         $base = SyncOutbox::query()->where('operation', $operation);
 
         return [
             'retry_due' => (clone $base)->where('status', SyncOutboxStatus::Pending)
+                ->where(fn ($q) => $q->whereNull('last_error_code')->orWhere('last_error_code', '<>', 'legacy_timezone_hold'))
                 ->where('available_at', '<=', now())->whereColumn('attempts', '<', 'max_attempts')->count(),
             'retry_waiting' => (clone $base)->where('status', SyncOutboxStatus::Pending)
                 ->where('available_at', '>', now())->count(),
             'processing' => (clone $base)->where('status', SyncOutboxStatus::Processing)->count(),
-            'failed' => (clone $base)->where('status', SyncOutboxStatus::Failed)->count(),
+            'failed' => (clone $base)->where(fn ($q) => $q->where('status', SyncOutboxStatus::Failed)
+                ->orWhere(fn ($held) => $held->where('status', SyncOutboxStatus::Pending)->where('last_error_code', 'legacy_timezone_hold')))->count(),
             'conflicts' => (clone $base)->where('status', SyncOutboxStatus::Failed)
                 ->where('last_error_code', 'remote_tracking_conflict')->count(),
         ];
