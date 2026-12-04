@@ -255,6 +255,33 @@ final class PricingCenterTest extends TestCase
         $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk();
     }
 
+    public function test_published_brand_share_uses_private_exact_workbook_thumbnail_fallback(): void
+    {
+        Storage::fake('local');
+        $staff = $this->user(['module.b2b']);
+        $a = Product::query()->create(['sku' => 'WB-FALLBACK-A', 'name' => 'Synthetic A', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $b = Product::query()->create(['sku' => 'WB-FALLBACK-B', 'name' => 'Synthetic B', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $path = 'b2b-source-workbooks/12345678-1234-1234-1234-123456789abc.xls';
+        $im = imagecreatetruecolor(2, 2);
+        ob_start(); imagejpeg($im); $jpeg = ob_get_clean();
+        Storage::disk('local')->put($path.'.images/1.jpg', $jpeg);
+        Storage::disk('local')->put($path.'.images/2.jpg', $jpeg);
+        DB::table('b2b_source_workbooks')->insert(['brand' => 'BYL', 'filename' => 'test.xls', 'extension' => 'xls',
+            'sha256' => str_repeat('a',64), 'size_bytes' => 1, 'storage_path' => $path, 'uploaded_by' => $staff->id,
+            'preview' => json_encode(['rows' => [
+                ['product_id' => $a->id, 'sku' => $a->sku, 'images' => [['id' => '1']]],
+                ['product_id' => $b->id, 'sku' => $b->sku, 'images' => [['id' => '2']]],
+            ]]), 'created_at' => now(), 'updated_at' => now()]);
+        $this->submit($staff, $this->book(), [$this->row($a, ['catalogue_brand' => 'BYL','msrp' => '69','wholesale_price' => '25','distributor_price' => '17']), $this->row($b, ['catalogue_brand' => 'MOMONII','msrp' => '99','wholesale_price' => '35','distributor_price' => '27'])]);
+        $this->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertOk();
+        $this->postJson('/b2b/data/brand-shares', ['brand' => 'MOMONII'])->assertOk();
+        $this->postJson('/b2b/shared/data', ['slug' => 'global'])->assertOk()->assertJsonPath('rows.0.has_image', true)->assertJsonMissingPath('rows.0.storage_path');
+        $this->postJson('/b2b/shared/image', ['slug' => 'global', 'sku' => $a->sku])->assertOk()->assertHeader('Content-Type','image/jpeg');
+        $this->postJson('/b2b/shared/image', ['slug' => 'global', 'sku' => $b->sku])->assertNotFound();
+        $this->postJson('/b2b/shared/data', ['slug' => 'm'])->assertOk()->assertJsonPath('rows.0.has_image', false);
+        $this->postJson('/b2b/shared/image', ['slug' => 'm', 'sku' => $b->sku])->assertNotFound();
+    }
+
     public function test_short_share_password_alias_collision_and_legacy_protection(): void
     {
         $staff = $this->user(['module.b2b']);
