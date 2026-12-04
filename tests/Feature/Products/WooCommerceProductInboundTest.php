@@ -118,6 +118,23 @@ final class WooCommerceProductInboundTest extends TestCase
         $this->assertDatabaseCount('product_media', 1);
     }
 
+    public function test_official_www_permalink_is_preserved_with_apex_connection_without_expanding_media_hosts(): void
+    {
+        config(['services.woocommerce.url' => 'https://beyourlover.com', 'services.woocommerce.connection_key' => 'beyourlover.com']);
+        $payload = $this->payload(9010, 'WWW-PERMALINK', [], ['permalink' => 'https://www.beyourlover.com/product/synthetic/']);
+        Http::fake(['https://beyourlover.com/wp-json/wc/v3/products/9010' => Http::response($payload, 200)]);
+        app(WooCommerceProductInboundService::class)->sync(null, false, 9010);
+        $this->assertSame($payload['permalink'], ProductProviderSnapshot::query()->value('permalink'));
+        $this->assertSame('', config('services.woocommerce.media_allowed_hosts'));
+        $payload['permalink'] = 'https://dev.beyourlover.com/product/synthetic/';
+        // Separate remote ID ensures a distinct fake request sequence.
+        $payload['id'] = 9011;
+        $payload['sku'] = 'DEV-PERMALINK';
+        Http::fake(['https://beyourlover.com/wp-json/wc/v3/products/9011' => Http::response($payload, 200)]);
+        app(WooCommerceProductInboundService::class)->sync(null, false, 9011);
+        $this->assertNull(ProductProviderSnapshot::query()->where('remote_product_id', '9011')->value('permalink'));
+    }
+
     public function test_storefront_visibility_does_not_overwrite_erp_lifecycle(): void
     {
         $active = Product::create(['sku' => 'PRIVATE-SKU', 'name' => 'Active', 'is_active' => true]);

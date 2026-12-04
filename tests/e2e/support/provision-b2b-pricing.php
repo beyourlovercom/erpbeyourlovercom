@@ -31,6 +31,8 @@ DB::transaction(function()use($pw){
     }
     Product::query()->create(['sku'=>'UAT-B2B-SECOND','name'=>'Synthetic second B2B product','brand'=>'UAT only','is_active'=>true]);
     $product=Product::query()->create(['sku'=>'UAT-B2B-SF036C','name'=>'Synthetic B2B test product','brand'=>'UAT only','is_active'=>true]);
+    DB::table('product_external_references')->insert(['product_id'=>$product->id,'provider'=>'woocommerce','connection_key'=>'beyourlover.com','reference'=>'9118','reference_type'=>'product','created_at'=>now(),'updated_at'=>now()]);
+    DB::table('product_provider_snapshots')->insert(['product_id'=>$product->id,'provider'=>'woocommerce','connection_key'=>'beyourlover.com','remote_product_id'=>'9118','provider_sku'=>$product->sku,'provider_status'=>'publish','permalink'=>'https://www.beyourlover.com/product/synthetic-discover/','payload_hash'=>str_repeat('a',64),'created_at'=>now(),'updated_at'=>now()]);
     $root=realpath((string)getenv('BYL_E2E_RUN_ROOT'));
     if(realpath(storage_path())===realpath($root.'/storage') && is_dir($root.'/storage/app/private')){
         $image=base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==');

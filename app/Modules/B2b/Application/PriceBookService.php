@@ -788,7 +788,7 @@ final class PriceBookService
             }
             $snapshot = $items->first();
             if ((string) $snapshot->remote_product_id !== (string) $refs->first()->reference
-                || $snapshot->provider_sku !== $wanted[$id]['sku']) {
+                || ($snapshot->provider_sku !== null && $snapshot->provider_sku !== $wanted[$id]['sku'])) {
                 continue;
             }
             $url = $snapshot->permalink;

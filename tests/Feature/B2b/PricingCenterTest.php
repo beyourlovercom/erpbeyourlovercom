@@ -267,6 +267,9 @@ final class PricingCenterTest extends TestCase
         DB::table('product_external_references')->insert(['product_id' => $p->id, 'provider' => 'woocommerce', 'connection_key' => 'beyourlover.com', 'reference_type' => 'product', 'reference' => '9118', 'created_at' => now(), 'updated_at' => now()]);
         $snapshot = \App\Modules\Products\Infrastructure\Models\ProductProviderSnapshot::create(['product_id' => $p->id, 'provider' => 'woocommerce', 'connection_key' => 'beyourlover.com', 'remote_product_id' => '9118', 'provider_sku' => $p->sku, 'provider_status' => 'publish', 'permalink' => 'https://www.beyourlover.com/product/synthetic-discover/', 'payload_hash' => str_repeat('a',64), 'last_synced_at' => now()]);
         $request()->assertJsonPath('rows.0.product_url', 'https://www.beyourlover.com/product/synthetic-discover/');
+        $snapshot->update(['provider_sku' => null]);
+        $request()->assertJsonPath('rows.0.product_url', 'https://www.beyourlover.com/product/synthetic-discover/');
+        $snapshot->update(['provider_sku' => $p->sku]);
         foreach ([
             ['provider_status' => 'draft'],
             ['provider_status' => 'private'],
