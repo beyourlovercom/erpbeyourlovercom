@@ -23,13 +23,34 @@ class AuthorizationFoundationTest extends TestCase
         return $user;
     }
 
-    public function test_guests_and_unauthorized_users_are_blocked(): void
+    public function test_dashboard_is_universal_but_other_unauthorized_routes_are_blocked(): void
     {
         $this->get('/dashboard')->assertRedirect('/login');
         $user = $this->userWith(['prototype.view']);
-        $this->actingAs($user)->get('/dashboard')->assertForbidden();
+        $this->actingAs($user)->get('/dashboard')->assertOk();
         $this->actingAs($user)->get('/logistics/pending')->assertForbidden();
         $this->actingAs($user)->get('/architecture/foundation')->assertForbidden();
+    }
+
+    public function test_dashboard_is_available_to_custom_empty_and_roleless_accounts_but_not_disabled_users(): void
+    {
+        foreach (['role', 'custom'] as $mode) {
+            $user = User::factory()->create(['is_active' => true, 'permission_mode' => $mode]);
+            $this->assertTrue($user->can('dashboard.view'));
+            $this->actingAs($user)->get('/dashboard')->assertOk()
+                ->assertInertia(fn (\Inertia\Testing\AssertableInertia $page) => $page
+                    ->component('Dashboard/Index')
+                    ->where('visibility.operations', false)
+                    ->where('visibility.inventory', false)
+                    ->where('visibility.sync', false)
+                    ->where('visibility.finance', false)
+                    ->where('visibility.procurement', false)
+                    ->where('roleSnapshot', null));
+            $this->get('/settings/users')->assertForbidden();
+        }
+        $disabled = User::factory()->create(['is_active' => false, 'permission_mode' => 'custom']);
+        $this->assertFalse($disabled->hasPermission('dashboard.view'));
+        $this->actingAs($disabled)->get('/dashboard')->assertRedirect('/login');
     }
 
     public function test_super_admin_bypasses_named_permissions(): void

@@ -1,3 +1,7 @@
+# OWNER-FROZEN ERP1 UNIVERSAL DASHBOARD ENTRY (2026-12-04)
+
+**Rule ID: ERP1_UNIVERSAL_DASHBOARD_P0_V1.** Every authenticated active ERP1 account, including role-mode, custom-mode, roleless, existing and future users, must have access to `/dashboard` and the existing dashboard navigation item regardless of stored grants. Dashboard access cannot be revoked by editing a role or custom permissions. Default login lands on the dashboard; preserve authorized workspace resume and intended URLs. Guests and disabled accounts remain blocked. Dashboard data and business actions remain scoped to their existing module permissions; never grant finance, orders or other business rights through this rule. No ERP2 change or mass user updates.
+
 # OWNER-APPROVED ERP1 MANUAL FIRST V3 — HIGHEST BUSINESS DESIGN P0 (2026-12-01)
 
 ## ERP1 最高业务原则（永久冻结，Owner 2026-12-04）

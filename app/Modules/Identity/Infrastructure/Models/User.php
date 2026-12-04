@@ -36,6 +36,11 @@ class User extends Authenticatable
 
     public function hasPermission(string $permission): bool
     {
+        // Dashboard is the mandatory home of every active ERP account.
+        if ($permission === 'dashboard.view') {
+            return (bool) $this->is_active;
+        }
+
         $state = $this->permissionState();
 
         return $state['super_admin'] || isset($state['permissions'][$permission]);

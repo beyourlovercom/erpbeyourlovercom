@@ -107,9 +107,10 @@ final class PermissionMatrixTest extends TestCase
         $user = $this->userWithPreset($preset);
         $expected = \App\Modules\Identity\Application\ModulePermissionCatalog::expand($preset->permissions());
         foreach (PermissionCatalog::allKeys() as $key) {
-            $this->assertSame(in_array($key, $expected, true), $user->hasPermission($key), $key);
+            $this->assertSame(($key === 'dashboard.view' || in_array($key, $expected, true)), $user->hasPermission($key), $key);
         }
         $this->assertSame(['b2b.view', 'b2b.operate', 'b2b.approve'], array_column(PermissionCatalog::groups()['B2B']['permissions'], 'key'));
+        $this->actingAs($user)->get('/dashboard')->assertOk();
         $this->actingAs($user)->get('/b2b')->assertOk();
         $this->get('/b2b/dealers')->assertOk();
         $this->get('/b2b/quotes')->assertOk();
@@ -220,7 +221,8 @@ final class PermissionMatrixTest extends TestCase
         $customUser->refresh();
 
         $this->assertTrue($roleUser->hasPermission('dashboard.view'));
-        $this->assertFalse($customUser->hasPermission('dashboard.view'));
+        $this->assertTrue($customUser->hasPermission('dashboard.view'));
+        $this->assertFalse($customUser->customPermissions()->where('key', 'dashboard.view')->exists());
     }
 
     // G: all eight presets display and are editable through roles-permissions
