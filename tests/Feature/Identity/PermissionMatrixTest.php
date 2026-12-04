@@ -88,7 +88,7 @@ final class PermissionMatrixTest extends TestCase
 
             $this->assertTrue($user->hasPermission('products.view'), $preset->value.' must view products');
             $this->assertTrue($user->hasPermission('inventory.view'), $preset->value.' must view inventory');
-            if (in_array($preset, [RolePreset::Administrator, RolePreset::Operations], true)) {
+            if (in_array($preset, [RolePreset::Administrator, RolePreset::Operations, RolePreset::B2bSales], true)) {
                 $this->assertTrue($user->hasPermission('products.operate'));
                 $this->assertTrue($user->hasPermission('inventory.operate'));
             } else {
@@ -97,6 +97,28 @@ final class PermissionMatrixTest extends TestCase
                 $this->assertFalse($user->hasPermission('inventory.warehouses.manage'), $preset->value.' must not manage warehouses');
             }
         }
+    }
+
+    public function test_b2b_sales_preset_grants_only_approved_modules_and_independent_review(): void
+    {
+        $preset = RolePreset::B2bSales;
+        $this->assertSame('B2B 业务员', $preset->label());
+        $this->assertSame(['module.b2b', 'module.inventory', 'module.products', 'b2b.approve'], $preset->permissions());
+        $user = $this->userWithPreset($preset);
+        $expected = \App\Modules\Identity\Application\ModulePermissionCatalog::expand($preset->permissions());
+        foreach (PermissionCatalog::allKeys() as $key) {
+            $this->assertSame(in_array($key, $expected, true), $user->hasPermission($key), $key);
+        }
+        $this->assertSame(['b2b.view', 'b2b.operate', 'b2b.approve'], array_column(PermissionCatalog::groups()['B2B']['permissions'], 'key'));
+        $this->actingAs($user)->get('/b2b')->assertOk();
+        $this->get('/b2b/dealers')->assertOk();
+        $this->get('/b2b/quotes')->assertOk();
+        $this->get('/b2b/approvals')->assertOk();
+        $this->get('/inventory')->assertOk();
+        $this->get('/products')->assertOk();
+        $this->get('/settings/users')->assertForbidden();
+        $this->get('/orders')->assertForbidden();
+        $this->get('/accounting')->assertForbidden();
     }
 
     // B: custom mode exact allow set overrides role permissions
