@@ -109,7 +109,14 @@ final class PricingController
         $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $v->payload, 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
 
         return response()->json(['book' => $this->service->summary($b), 'published' => $format($published), 'pending' => $format($pending), 'can_edit' => $this->service->canEdit($r->user(), $b),
+            'default_terms' => $b->kind === 'dealer' && ! $published ? $this->service->approvedCatalogue()['terms'] : [],
             'warehouses' => $b->kind === 'standard' ? [] : collect(app(InventoryAvailabilityReader::class)->activeWarehouses())->map(fn ($w) => ['id' => $w['id'], 'name' => $w['name']])->values()]);
+    }
+
+    public function approvedCatalogue(Request $r)
+    {
+        abort_unless($r->user()->can('b2b.view'), 403);
+        return response()->json($this->service->approvedCatalogue());
     }
 
     public function products(Request $r)

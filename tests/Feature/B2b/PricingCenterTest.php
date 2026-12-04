@@ -131,6 +131,54 @@ final class PricingCenterTest extends TestCase
         $this->get('/b2b/shared')->assertOk()->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive')->assertHeader('Referrer-Policy', 'no-referrer');
     }
 
+    public function test_general_catalogue_all_approved_products_and_stable_share_are_isolated(): void
+    {
+        $staff = $this->user(['module.b2b']);
+        $admin = $this->user(['module.b2b', 'b2b.approve']);
+        $outsider = $this->user(['orders.view']);
+        $book = $this->book();
+        $rows = [];
+        for ($i = 1; $i <= 55; $i++) {
+            $p = Product::query()->create(['sku' => 'GENERAL-'.str_pad((string) $i, 3, '0', STR_PAD_LEFT), 'name' => 'Catalogue product '.$i, 'brand' => 'Example', 'is_active' => true, 'standard_purchase_cost' => 1.23]);
+            $rows[] = $this->row($p, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17']);
+        }
+        $this->actingAs($outsider)->getJson('/b2b/data/approved-catalogue')->assertForbidden();
+        $draft = $this->submit($staff, $book, $rows, null, ['terms' => ['wholesale_moq' => 20, 'payment' => 'Approved terms']]);
+        $this->getJson('/b2b/data/approved-catalogue')->assertJsonCount(0, 'products');
+        $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertUnprocessable();
+        $this->approve($admin, $book, $draft);
+        $catalogue = $this->actingAs($staff)->getJson('/b2b/data/approved-catalogue')->assertOk()->assertJsonCount(55, 'products')->assertJsonPath('terms.wholesale_moq', 20)->json();
+        $this->assertSame($draft, $catalogue['revision_id']);
+        $link = $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $link)[1];
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('kind', 'standard')
+            ->assertJsonCount(55, 'rows')->assertJsonPath('rows.0.tiers.distributor_price', '17.00')
+            ->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('rows.0.unit_price')
+            ->assertJsonMissingPath('rows.0.standard_purchase_cost')->assertJsonMissingPath('rows.0.reference_price')
+            ->assertJsonPath('terms.wholesale_moq', 20)->assertJsonCount(0, 'warehouses')->assertJsonPath('fees', null);
+        $company = Company::query()->create(['name' => 'General test dealer', 'owner_id' => $staff->id, 'status' => 'prospect']);
+        $dealer = $this->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        $this->getJson("/b2b/data/books/$dealer")->assertJsonPath('default_terms.wholesale_moq', 20);
+        $selected = array_map(fn ($p) => ['product_id' => $p['id'], 'unit_price' => $p['reference']['distributor_price'], 'reference_revision_id' => $p['reference']['revision_id']], $catalogue['products']);
+        $selected[0]['unit_price'] = '15';
+        $dealerRevision = $this->submit($staff, $dealer, $selected);
+        $this->approve($admin, $dealer, $dealerRevision);
+        $this->actingAs($staff)->getJson("/b2b/data/books/$dealer")->assertJsonCount(55, 'published.payload.rows')->assertJsonPath('published.payload.terms.wholesale_moq', 20)->assertJsonPath('published.payload.rows.0.unit_price', '15.00');
+        $rows[0]['distributor_price'] = '19';
+        $next = $this->submit($staff, $book, $rows, $draft);
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.tiers.distributor_price', '17.00');
+        $this->approve($admin, $book, $next);
+        $this->actingAs($staff)->postJson("/b2b/data/books/$book/existing-share")->assertJsonPath('path', $link);
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.tiers.distributor_price', '19.00')->assertJsonPath('terms.wholesale_moq', 20);
+        $this->getJson("/b2b/data/books/$dealer")->assertJsonPath('published.payload.rows.0.unit_price', '15.00');
+        Product::query()->whereKey($rows[54]['product_id'])->update(['is_active' => false]);
+        $this->getJson('/b2b/data/approved-catalogue')->assertJsonCount(54, 'products');
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonCount(54, 'rows');
+        $this->actingAs($outsider)->postJson("/b2b/data/books/$book/existing-share")->assertForbidden();
+        $this->actingAs($staff)->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+    }
+
     public function test_xls_and_xlsx_original_layout_preview_never_publishes(): void
     {
         $user = $this->user(['module.b2b']);
