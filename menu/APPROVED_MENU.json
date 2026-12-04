@@ -477,7 +477,7 @@
       "code": "b2b",
       "parent_code": null,
       "level": 1,
-      "label_zh": "B2B 业务",
+      "label_zh": "B2B",
       "slug": "b2b",
       "url": "/b2b",
       "route": "b2b.index",
