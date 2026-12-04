@@ -2,9 +2,9 @@
 
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
-use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
-use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
+use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use RuntimeException;
 
 /** R9 audit-only production snapshot. Never reserves or modifies inventory. */
