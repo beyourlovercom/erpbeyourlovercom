@@ -307,6 +307,15 @@ Mandatory rules:
 
 This gate remains a mandatory Owner UAT stop where applicable, but commit/push/PR/merge after the required Owner PASS follows `BYL_ERP_CONTINUOUS_OWNER_AUTHORIZATION_V1` without an additional delivery-authorization prompt. Production formal release/deployment remains a separate explicit Owner gate, and this rule does not weaken security, canonical data-truth, migration, accounting, menu, or exact-revision verification requirements. Local browser/domain/SSL bypass in this rule means only authorized Local/UAT environment setup; it never authorizes bypassing application permissions, authentication policy, or Production security controls.
 
+# ERP1 GLOBAL VI — OWNER MANDATORY V1
+
+**Rule ID: ERP1_GLOBAL_VI_P0_V1 · OWNER APPROVED · LONG-TERM · MANDATORY.** All new and modified ERP1 backend pages and components, including list, detail, edit, review, dialog, empty and error states, must inherit the same global VI. Canonical standard: \`docs/ui/ERP1_GLOBAL_VI_V1.md\`.
+
+- Use existing \`resources/css/tokens.css\`, \`shell.css\`, shared layouts, controls and GlobalGrid. Do not invent a separate palette, typography, spacing, button, card or table system for an individual module; no unstyled raw HTML business interface.
+- Keep all sibling pages of an affected module visually consistent. On legacy changes migrate the touched scope progressively; do not mass-redesign unrelated modules. Respect approved grid, form, compact workspace and page-header contracts.
+- Before closure verify every affected real Local/UAT route and relevant interaction state in a browser at desktop and narrow viewport, record route-level evidence, and obtain Owner visual PASS under the existing gate. Functional CI alone is not visual acceptance. Production deployment remains separately authorized.
+- ERP1 internal backend only; do not alter ERP2, public customer Share pages, external sites, permission or business/data contracts through this rule.
+
 # OWNER-APPROVED GLOBAL COMPACT WORKSPACE UI GATE V1
 
 **Rule ID: `BYL_COMPACT_WORKSPACE_V1`. OWNER APPROVED 2026-11-11 / LONG-TERM / MANDATORY.** This governs the default visual density and content hierarchy for **every newly created or materially modified BYL ERP page, view, and UI component**. Existing pages are migrated in scoped batches; this rule's activation does **not** claim that existing pages are already migrated or Production-ready.

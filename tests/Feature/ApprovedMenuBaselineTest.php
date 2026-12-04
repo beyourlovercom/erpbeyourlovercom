@@ -146,6 +146,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $runtime = array_values(array_filter($this->flattenRuntime(config('erp_shell_navigation')), fn (array $item) => $item['code'] === 'b2b' || $item['parent_code'] === 'b2b'));
         $this->assertSame(array_map(fn ($item) => $this->comparableApprovedItem($item), $approved), $runtime);
         $this->assertSame(['b2b','b2b-prices','b2b-dealers','b2b-quotes','b2b-approvals'], array_column($runtime, 'code'));
+        $this->assertSame('B2B', $approved[0]['label_zh']);
     }
 
     /** @throws JsonException */
