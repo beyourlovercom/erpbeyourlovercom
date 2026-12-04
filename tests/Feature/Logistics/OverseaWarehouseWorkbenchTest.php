@@ -1154,7 +1154,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         self::assertSame('approved', $order->shipment->overseaReview->status);
         self::assertSame('pending', $order->shipment->shipment_status);
         self::assertNull($order->shipment->tracking_number);
-        self::assertSame('pending', app(\App\Modules\Logistics\Application\OverseaWarehouseQueueQuery::class)->destination($order->id));
+        self::assertSame('pending', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
     }
 
     public function test_approval_moves_order_from_review_to_pending_and_persists_default_carrier(): void

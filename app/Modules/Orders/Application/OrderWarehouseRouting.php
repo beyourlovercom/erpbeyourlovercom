@@ -7,13 +7,17 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
-use App\Modules\Logistics\Application\CarrierRoutingPolicy;
+use App\Modules\Logistics\Application\AllocationCostReviewHold;
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
 use App\Modules\Logistics\Application\AssistedFulfillmentService;
-use App\Modules\Logistics\Application\AllocationDispatchFence;
-use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
+use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
+use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
+use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
+use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -204,9 +208,9 @@ final class OrderWarehouseRouting
                 && ($shipment?->warehouse_id === null ? null : (int) $shipment->warehouse_id) === $targetWarehouseId) {
                 return $this->project($locked);
             }
-            \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($locked);
+            AllocationCostReviewHold::assertReleased($locked);
             abort_if($locked->fulfillment_parent_id === null && $targetWarehouseId !== null
-                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                && app(AllocationCostReviewSettings::class)->current(true)['enabled'],
                 409, '费用审核已开启，请在待分仓提交完整方案；已有分仓请先撤销后重新提交。');
             $reactivatedUnassignedChild = $locked->fulfillment_parent_id !== null
                 && ($locked->workflow_status === 'pending_allocation'
@@ -221,10 +225,10 @@ final class OrderWarehouseRouting
                 );
 
                 return [...$this->project($updated->fresh(['shipment.warehouse'])),
-                    'cost_review_pending'=>$updated->fulfillmentAllocation?->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING];
+                    'cost_review_pending' => $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING];
             }
             abort_if($locked->fulfillment_parent_id !== null && $targetWarehouseId !== null
-                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                && app(AllocationCostReviewSettings::class)->current(true)['enabled'],
                 409, '费用审核已开启，请在原订单的履约发货中提交子单分仓变更。');
             $this->assertSafeToReassign($locked, $shipment);
             $this->syncSubmittedAllocation($locked, $warehouse, $code, $actor);
@@ -302,8 +306,8 @@ final class OrderWarehouseRouting
     public function reassignForReview(Order $order, Warehouse $warehouse, Authenticatable $actor): Order
     {
         abort_unless(DB::transactionLevel() > 0, 500, '改仓必须处于事务内');
-        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($order);
-        abort_if(app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+        AllocationCostReviewHold::assertReleased($order);
+        abort_if(app(AllocationCostReviewSettings::class)->current(true)['enabled'],
             409, '费用审核已开启，请先撤销原分仓并提交完整新方案，不能绕过费用审核直接改仓。');
         $this->assertSafeToReassign($order, $order->shipment, true);
         AllocationDispatchFence::assertAutomaticAllowed($order);
@@ -359,8 +363,8 @@ final class OrderWarehouseRouting
         abort_if($shipment && ($shipment->shipment_status !== 'pending'
             || filled($shipment->tracking_number) || $shipment->shipped_at !== null), 409,
             '已有真实物流或追踪单号，禁止直接修改发货仓。');
-        abort_if(\App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch::guarded((int) $order->id), 409, '加拿大仓已有推送或待核实记录，禁止改仓。');
-        abort_if(\App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch::guarded((int)$order->id),409,'美东仓订单正在推送或待核实，禁止改仓。');
+        abort_if(CanadaOutboundBatch::guarded((int) $order->id), 409, '加拿大仓已有推送或待核实记录，禁止改仓。');
+        abort_if(UsNyOutboundBatch::guarded((int) $order->id), 409, '美东仓订单正在推送或待核实，禁止改仓。');
         abort_if($order->shipmentAttempts()->exists()
             || DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->exists(), 409,
             '存在已提交仓库或历史物流尝试，禁止通过所属分仓直接改仓。');
@@ -464,7 +468,7 @@ final class OrderWarehouseRouting
             ->put(self::OUTSOURCE, '外采 → 中国工厂发货');
         $codes = $names->filter(fn ($name, $code) => str_contains(mb_strtolower($name), $needle)
             || str_contains(mb_strtolower($code), $needle))->keys()->all();
-        $pattern = '%'.strtr($needle, ['!'=>'!!', '%'=>'!%', '_'=>'!_']).'%';
+        $pattern = '%'.strtr($needle, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
 
         return $orders->where(function (Builder $current) use ($codes, $pattern): void {
             $current->whereIn(DB::raw('UPPER(orders.routing_warehouse_code)'), $codes)

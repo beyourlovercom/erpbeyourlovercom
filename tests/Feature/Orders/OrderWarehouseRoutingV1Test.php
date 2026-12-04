@@ -5,13 +5,18 @@ namespace Tests\Feature\Orders;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Inventory\Application\InventoryService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Orders\Application\OrderProgressQuery;
+use App\Modules\Orders\Application\OrderProgressResolver;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -97,8 +102,8 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         self::assertSame('pending_review', $order->workflow_status);
         self::assertSame(2, (int) $order->workflow_revision);
         self::assertSame((int) $warehouses['US-SM']->id, (int) $order->shipment->warehouse_id);
-        self::assertSame('pending_review', app(\App\Modules\Orders\Application\OrderProgressResolver::class)->resolve($order));
-        self::assertSame(0, app(\App\Modules\Orders\Application\OrderProgressQuery::class)
+        self::assertSame('pending_review', app(OrderProgressResolver::class)->resolve($order));
+        self::assertSame(0, app(OrderProgressQuery::class)
             ->pendingAllocation(Order::query())->whereKey($order->id)->count());
         $this->assertDatabaseHas('order_workflow_status_histories', [
             'order_id' => $order->id, 'actor_id' => $actor->id,
@@ -148,7 +153,7 @@ final class OrderWarehouseRoutingV1Test extends TestCase
             'actor_id' => $actor->id, 'from_status' => 'allocated', 'to_status' => 'pending_allocation',
             'revision' => 1, 'created_at' => '2026-11-20 08:00:00',
         ]);
-        \Illuminate\Support\Facades\DB::table('order_warehouse_route_histories')->insert([
+        DB::table('order_warehouse_route_histories')->insert([
             'order_id' => $order->id, 'actor_id' => $actor->id,
             'from_code' => 'UNASSIGNED', 'to_code' => 'US-SM', 'revision' => 2,
             'created_at' => '2026-11-20 09:00:00',
@@ -190,10 +195,9 @@ final class OrderWarehouseRoutingV1Test extends TestCase
             'warehouse_id' => $warehouses['US-SM']->id,
             'shipment_status' => 'pending',
         ]);
-        $claim = fn () => \Illuminate\Support\Facades\DB::transaction(fn () =>
-            \App\Modules\Logistics\Application\AllocationDispatchFence::lock(
-                $order->id, [(int) $order->workflow_revision, (int) $order->routing_revision]
-            ));
+        $claim = fn () => DB::transaction(fn () => AllocationDispatchFence::lock(
+            $order->id, [(int) $order->workflow_revision, (int) $order->routing_revision]
+        ));
         try {
             $claim();
             self::fail('The stale warehouse cannot be used for dispatch.');
@@ -260,7 +264,7 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         self::assertSame($beforeOrder, $order->fresh()->getAttributes());
         self::assertSame($beforeShipment, $order->fresh()->shipment->getAttributes());
         self::assertSame('美西 MorePlus 仓', app(OrderWarehouseRouting::class)->project($order->fresh())['name']);
-        app(\App\Modules\Inventory\Application\InventoryService::class)->updateWarehouse(
+        app(InventoryService::class)->updateWarehouse(
             $warehouse->fresh(), ['code' => 'us-la'], $actor
         );
         self::assertSame('US-LA', $warehouse->fresh()->code);
