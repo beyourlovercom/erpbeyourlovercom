@@ -235,7 +235,7 @@ final class OrderMasterController
                     'can_edit_workflow_status' => $workflowPolicy['can_edit'],
                     'workflow_status_options' => $workflowPolicy['options'],
                     'archive_state' => $isTrash ? 'trash' : ($isOperational ? 'operational' : 'normal'),
-                    'warehouse' => $order->routing_warehouse_code ?: $order->shipment?->warehouse?->name,
+                    'warehouse' => app(\App\Modules\Orders\Application\OrderWarehouseRouting::class)->project($order)['name'],
                     'recipient' => $order->address?->recipient_name,
                     'email' => $order->address?->email,
                     'skus' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->unique()->implode(' / '),
@@ -307,9 +307,8 @@ final class OrderMasterController
                 'recipient' => $query->whereHas('address', fn (Builder $address) => $address->where('recipient_name', 'like', $like)),
                 'sku' => $query->whereHas('items', fn (Builder $item) => $item->where('sku', 'like', $like)
                     ->orWhere('source_sku', 'like', $like)->orWhere('final_sku', 'like', $like)),
-                'warehouse' => $query->where(fn (Builder $warehouse) => $warehouse
-                    ->where('orders.routing_warehouse_code', 'like', $like)
-                    ->orWhereHas('shipment.warehouse', fn (Builder $actual) => $actual->where('name', 'like', $like))),
+                'warehouse' => app(\App\Modules\Orders\Application\OrderWarehouseRouting::class)
+                    ->filterCurrentWarehouse($query, $filters['grid_warehouse']),
                 'status' => $query->where('orders.order_status', 'like', $like),
                 'date' => $query->where('orders.order_date', 'like', $like),
                 'source' => $query->where('orders.source_type', 'like', $like),
