@@ -32,4 +32,14 @@ if (app()->environment(['local', 'staging', 'development', 'testing'])) {
         ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:60,1'])->name('logistics.restock.sku.confirm');
     Route::get('/logistics/restock/{batch}/warehouse-evidence', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'warehouseEvidence'])
         ->whereUuid('batch')->middleware(['auth','can:logistics.view','throttle:60,1'])->name('logistics.restock.warehouse-evidence');
+    Route::post('/logistics/restock/{batch}/inbound-link', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'bindInbound'])
+        ->whereUuid('batch')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:30,1']);
+    Route::post('/logistics/restock/{batch}/inbound-sync', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'syncInbound'])
+        ->whereUuid('batch')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:20,1']);
+    Route::get('/logistics/restock/{batch}/inbound-sync/{job}', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'syncInboundState'])
+        ->whereUuid('batch')->whereUuid('job')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:120,1']);
+    Route::post('/_scm-read-worker/claim', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'claimInbound'])
+        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->middleware('throttle:60,1');
+    Route::post('/_scm-read-worker/finish', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'finishInbound'])
+        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->middleware('throttle:30,1');
 }

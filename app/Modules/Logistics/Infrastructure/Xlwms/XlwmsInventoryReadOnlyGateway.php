@@ -10,7 +10,7 @@ use RuntimeException;
 final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
 {
     private const BASE_URL = 'https://api.xlwms.com/openapi/v1';
-    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list', 'inboundOrder/pageList'];
+    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list', 'inboundOrder/pageList', 'inboundOrder/detail'];
 
     public function productPage(WarehouseOpenApiConnection $connection, array $data): array
     {
@@ -27,6 +27,18 @@ final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
     {
         if($connection->provider!=='xlwms'||!preg_match('/^[A-Za-z0-9-]{1,80}$/D',$reference))throw new RuntimeException('OMS_INBOUND_SCOPE_INVALID');
         return $this->signedPost($connection,'inboundOrder/pageList',['page'=>1,'pageSize'=>10,'referOrderNo'=>$reference]);
+    }
+
+    /** Exact OMS inbound number, not referOrderNo; verified with production read-only response. */
+    public function inboundDetail(WarehouseOpenApiConnection $connection,string $reference): ?array
+    {
+        if($connection->provider!=='xlwms'||!preg_match('/^[A-Za-z0-9-]{1,80}$/D',$reference))throw new RuntimeException('OMS_INBOUND_SCOPE_INVALID');
+        $rows=$this->signedPost($connection,'inboundOrder/detail',['inboundOrderNoList'=>[$reference]])['data']??null;
+        if(!is_array($rows)||!array_is_list($rows)||count($rows)>1)throw new RuntimeException('OMS_INBOUND_RESPONSE_INVALID');
+        if(!$rows)return null;
+        $r=$rows[0];
+        if(($r['inboundOrderNo']??null)!==$reference||($r['whCode']??null)!==$connection->oms_warehouse_code)throw new RuntimeException('OMS_INBOUND_IDENTITY_MISMATCH');
+        return $r;
     }
 
     /** @return array<string,mixed> */

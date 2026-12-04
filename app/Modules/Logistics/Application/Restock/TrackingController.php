@@ -10,7 +10,7 @@ use Inertia\Inertia;
 final class TrackingController
 {
     public function index(TrackingImport $imports) {
-        return Inertia::render('SCM/Restock',['importedBatches'=>$imports->records(),'canImport'=>Gate::allows('logistics.operate'),'skuOptions'=>Gate::allows('logistics.operate')?app(TrackingSkuMatcher::class)->options():[]]);
+        return Inertia::render('SCM/Restock',['importedBatches'=>$imports->records(),'canImport'=>Gate::allows('logistics.operate'),'skuOptions'=>Gate::allows('logistics.operate')?app(TrackingSkuMatcher::class)->options():[],'warehouseLiveEnabled'=>app(InboundReadSync::class)->enabled()]);
     }
     public function preview(Request $r,TrackingWorkbook $parser,TrackingImport $imports) {
         $r->validate(['file'=>'required|file|mimes:xlsx|max:2048']);
@@ -61,5 +61,30 @@ final class TrackingController
         // This isolated Dev route has no production credentials. It returns the
         // last real read-only observation, never represents a local read as a live API call.
         return response()->json(['evidence'=>$record['warehouseEvidence'],'live'=>false,'message'=>'隔离 Dev：展示最近一次真实仓库 API / ERP 只读核验凭证，未在本次点击发出新的生产 API 请求。']);
+    }
+
+    public function bindInbound(Request $r,string $batch,TrackingImport $imports,InboundReadSync $sync) {
+        $v=$r->validate(['warehouse'=>'required|in:US-LA,US-SM,DE,US-NY','reference'=>'required|string|max:80','note'=>'required|string|max:1000','acknowledged'=>'accepted']);
+        $record=collect($imports->records())->firstWhere('id',$batch);abort_unless($record,404);
+        $sync->bind($record,$v['warehouse'],trim($v['reference']),trim($v['note']),$r->user()->id);
+        return response()->json(['record'=>collect($imports->records())->firstWhere('id',$batch)]);
+    }
+    public function syncInbound(Request $r,string $batch,TrackingImport $imports,InboundReadSync $sync) {
+        $record=collect($imports->records())->firstWhere('id',$batch);abort_unless($record,404);
+        return response()->json(['job'=>$sync->enqueue($record,$r->user()->id)],202);
+    }
+    public function syncInboundState(string $batch,string $job,TrackingImport $imports,InboundReadSync $sync) {
+        return response()->json([...$sync->state($job,$batch),'record'=>collect($imports->records())->firstWhere('id',$batch)]);
+    }
+    public function claimInbound(Request $r,InboundReadSync $sync) {
+        $sync->authorizeWorker($r);
+        return response()->json(['job'=>$sync->claim()]);
+    }
+    public function finishInbound(Request $r,InboundReadSync $sync,TrackingImport $imports,WarehouseReceiptEvidence $evidence) {
+        $sync->authorizeWorker($r);
+        if(strlen($r->getContent())>250000)abort(413);
+        $v=$r->validate(['id'=>'required|uuid','claim'=>'required|string|size:48','ok'=>'required|boolean','row'=>'nullable|array']);
+        $sync->finish($v['id'],$v['claim'],$v['row']??null,(bool)$v['ok'],$imports,$evidence);
+        return response()->json(['ok'=>true]);
     }
 }
