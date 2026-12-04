@@ -47,11 +47,11 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
     {
         $formal = collect(config('erp_shell_navigation'))->firstWhere('key', 'logistics');
         self::assertSame(
-            ['待分仓', '国内发货', '海外仓发货', 'Tingon发货', '已发待单号', '运输中', '异常订单', '物流商', '运费测算'],
+            ['待分仓', '国内发货', '海外仓发货', 'Tingon发货', '已发待单号', '运输中', '异常订单', '物流商', '运费测算', '备货'],
             collect($formal['children'])->pluck('label')->all(),
         );
         self::assertSame(
-            ['/logistics/wait-stock', '/logistics/china', '/logistics/oversea', '/logistics/tingon', '/logistics/awaiting-tracking', '/logistics/in-transit', '/logistics/exceptions', '/logistics/carriers', '/logistics/rates'],
+            ['/logistics/wait-stock', '/logistics/china', '/logistics/oversea', '/logistics/tingon', '/logistics/awaiting-tracking', '/logistics/in-transit', '/logistics/exceptions', '/logistics/carriers', '/logistics/rates', '/logistics/restock'],
             collect($formal['children'])->pluck('path')->all(),
         );
         self::assertNotContains('/logistics/pending', collect($formal['children'])->pluck('path')->all());
