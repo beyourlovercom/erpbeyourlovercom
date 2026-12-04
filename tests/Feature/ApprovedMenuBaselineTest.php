@@ -72,23 +72,23 @@ class ApprovedMenuBaselineTest extends TestCase
     }
 
     /** @throws JsonException */
-    public function test_current_approval_contains_exactly_the_thirteen_owner_approved_level_one_items(): void
+    public function test_current_approval_contains_exactly_the_fourteen_owner_approved_level_one_items(): void
     {
         $items = $this->baseline()['items'];
         $levelOne = collect($items)->where('level', 1)->values();
         $levelTwo = collect($items)->where('level', 2)->values();
 
-        $this->assertCount(13, $levelOne, self::MISMATCH.': level-1 count');
-        $this->assertCount(71, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
+        $this->assertCount(14, $levelOne, self::MISMATCH.': level-1 count');
+        $this->assertCount(75, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
         $this->assertSame(['settings-backup'], $levelTwo->where('code', 'settings-backup')->pluck('code')->all(), self::MISMATCH.': backup child approval');
         $this->assertSame(['settings-fx'], $levelTwo->where('code', 'settings-fx')->pluck('code')->all(), self::MISMATCH.': FX child approval');
         $this->assertSame(
-            ['dashboard', 'orders', 'logistics', 'sync', 'customers', 'marketing', 'kol', 'inventory', 'procurement', 'products', 'guides', 'accounting', 'settings'],
+            ['dashboard', 'orders', 'logistics', 'sync', 'customers', 'b2b', 'marketing', 'kol', 'inventory', 'procurement', 'products', 'guides', 'accounting', 'settings'],
             $levelOne->pluck('code')->all(),
             self::MISMATCH.': level-1 order',
         );
         $this->assertSame(
-            ['📊', '📋', '🚚', '🔄', '👥', '📣', '⭐', '📦', '🛒', '🏷️', '📖', '🧾', '⚙️'],
+            ['📊', '📋', '🚚', '🔄', '👥', '💼', '📣', '⭐', '📦', '🛒', '🏷️', '📖', '🧾', '⚙️'],
             $levelOne->pluck('emoji')->all(),
             self::MISMATCH.': Emoji approval',
         );
@@ -137,6 +137,14 @@ class ApprovedMenuBaselineTest extends TestCase
             self::MISMATCH.': Customer level-2 workspace closure',
         );
         $this->assertFalse(app('router')->has('customers.orders.mine'), self::MISMATCH.': stale customers.orders.mine route must not exist');
+    }
+
+    public function test_b2b_menu_matches_approved_b1_b5_scope(): void
+    {
+        $approved = array_values(array_filter($this->baseline()['items'], fn (array $item) => $item['code'] === 'b2b' || $item['parent_code'] === 'b2b'));
+        $runtime = array_values(array_filter($this->flattenRuntime(config('erp_shell_navigation')), fn (array $item) => $item['code'] === 'b2b' || $item['parent_code'] === 'b2b'));
+        $this->assertSame(array_map(fn ($item) => $this->comparableApprovedItem($item), $approved), $runtime);
+        $this->assertSame(['b2b','b2b-prices','b2b-dealers','b2b-quotes','b2b-approvals'], array_column($runtime, 'code'));
     }
 
     /** @throws JsonException */

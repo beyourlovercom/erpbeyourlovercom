@@ -67,6 +67,7 @@ final class ModuleProviderTest extends TestCase
             DashboardServiceProvider::class,
             CustomersServiceProvider::class,
             ProductsServiceProvider::class,
+            \App\Modules\B2b\Providers\B2bServiceProvider::class,
             ProcurementServiceProvider::class,
             InventoryServiceProvider::class,
             MarketingServiceProvider::class,
@@ -119,6 +120,7 @@ final class ModuleProviderTest extends TestCase
             DashboardServiceProvider::class,
             CustomersServiceProvider::class,
             ProductsServiceProvider::class,
+            \App\Modules\B2b\Providers\B2bServiceProvider::class,
             InventoryServiceProvider::class,
             BackupServiceProvider::class,
         ], ModuleManifest::validate([
@@ -136,6 +138,7 @@ final class ModuleProviderTest extends TestCase
             DashboardServiceProvider::class,
             CustomersServiceProvider::class,
             ProductsServiceProvider::class,
+            \App\Modules\B2b\Providers\B2bServiceProvider::class,
             InventoryServiceProvider::class,
             BackupServiceProvider::class,
         ]));

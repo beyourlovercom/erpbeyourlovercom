@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotConsumptionCapture;
+use App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired;
 use App\Modules\Inventory\Application\ProductPackagingStandardReader;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
@@ -300,7 +301,23 @@ final class ShipmentService
                 $lockedOrder->forceFill(['order_status' => 'shipped'])->save();
             }
             if ((bool) config('warehouse_storage_aging.fifo_consumption_enabled', false)) {
-                $this->lotConsumptions->captureForShipment($shipment);
+                try {
+                    // A nested transaction isolates all ancillary cost writes, including aging accruals.
+                    DB::transaction(fn () => $this->lotConsumptions->captureForShipment($shipment));
+                } catch (WarehouseLotReconciliationRequired $exception) {
+                    // Only an authorized manual operation may record actual shipment despite missing
+                    // financial evidence. Never bypass provider/physical/permission/integrity errors.
+                    if ($actor === null || $verifiedShipOutAttemptId !== null) {
+                        throw $exception;
+                    }
+                    $this->record($actor, 'shipment.warehouse_cost_reconciliation_pending', $shipment, [], [
+                        'warehouse_id' => (int) $shipment->warehouse_id,
+                        'status' => 'pending_reconciliation',
+                        'outcome' => 'pending_reconciliation',
+                        'reason_code' => $exception->reasonCode,
+                        'blockers' => $exception->blockers,
+                    ], 'warehouse_cost_reconciliation_pending');
+                }
             }
             if ($trackingNumber) {
                 $this->manualSync->ensurePending($lockedOrder, $actor);

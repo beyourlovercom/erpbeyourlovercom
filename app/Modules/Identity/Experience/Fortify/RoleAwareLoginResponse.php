@@ -31,6 +31,14 @@ final class RoleAwareLoginResponse implements LoginResponseContract
             return redirect()->intended(route('procurement.index'));
         }
 
+        if (! $hasDashboard && $user?->can('b2b.view')) {
+            return redirect()->intended(route('b2b.index'));
+        }
+
+        if (! $hasDashboard && $user?->can('b2b.partner.view')) {
+            return redirect()->intended(route('b2b.partner'));
+        }
+
         return redirect()->intended(Fortify::redirects('login'));
     }
 }

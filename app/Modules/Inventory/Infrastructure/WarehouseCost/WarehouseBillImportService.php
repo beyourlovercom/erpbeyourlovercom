@@ -66,12 +66,26 @@ final class WarehouseBillImportService
     }
 
     /** @return array<string,mixed> */
-    public function apply(string $path, Warehouse $warehouse, ?Authenticatable $actor, string $provider = 'moreplus'): array
+    public function apply(string $path, Warehouse $warehouse, ?Authenticatable $actor, string $provider = 'moreplus', bool $strictInvoice = false): array
     {
         $preview = $this->preview($path, $warehouse, $provider);
+        if (app()->environment('production') && $preview['provider']==='tianyun-de' &&
+            !filter_var(getenv('ERP_TIANYUN_DE_WAREHOUSE_BILL_IMPORT_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)) {
+            throw new RuntimeException('tianyun_de_production_bill_import_disabled');
+        }
+        if(app()->environment('production') && $preview['provider']==='domestic-b007' &&
+            !filter_var(getenv('ERP_DOMESTIC_B007_BILL_IMPORT_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)) {
+            throw new RuntimeException('domestic_b007_production_bill_import_disabled');
+        }
         if ($preview['already_applied']) return [...$preview, 'mode'=>'apply'];
 
-        return DB::transaction(function () use ($preview, $warehouse, $actor): array {
+        return DB::transaction(function () use ($preview, $warehouse, $actor, $strictInvoice): array {
+            Warehouse::query()->lockForUpdate()->findOrFail($warehouse->id);
+            if (($strictInvoice||in_array($preview['provider'],['tianyun-de','domestic-b007'],true)) && !blank($preview['invoice_number']) && WarehouseBillImportBatch::query()
+                ->where('provider',$preview['provider'])->where('warehouse_id',$warehouse->id)
+                ->where('invoice_number',$preview['invoice_number'])->where('source_checksum','!=',$preview['source_checksum'])->exists()) {
+                throw new RuntimeException('warehouse_bill_invoice_source_conflict');
+            }
             $duplicate = WarehouseBillImportBatch::query()->where('provider',$preview['provider'])->where('source_checksum',$preview['source_checksum'])->lockForUpdate()->first();
             if ($duplicate) throw new RuntimeException('warehouse_bill_import_concurrent_duplicate');
             $batch = WarehouseBillImportBatch::query()->create([
@@ -128,7 +142,7 @@ final class WarehouseBillImportService
         return $out;
     }
 
-    private function providerLabel(string $provider): string { return ['moreplus'=>'MorePlus','speeda-us-ny'=>'速达美东仓'][$provider] ?? $provider; }
+    private function providerLabel(string $provider): string { return ['moreplus'=>'MorePlus','speeda-us-ny'=>'速达美东仓','tianyun-de'=>'德国天运仓 B站007','domestic-b007'=>'B站007 国内小包直发'][$provider] ?? $provider; }
     private function categoryLabel(string $category): string { return ['shipping'=>'Shipping','parcel_outbound'=>'Parcel Outbound','storage'=>'Storage','other'=>'Other'][$category] ?? $category; }
     private function round2(string $value): string
     {

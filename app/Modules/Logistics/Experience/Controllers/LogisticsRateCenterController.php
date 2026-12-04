@@ -69,6 +69,9 @@ final class LogisticsRateCenterController
             'uspsWarehouses' => DB::table('warehouses')->where('country_code', 'US')->where('is_active', true)
                 ->orderBy('priority')->orderBy('code')->get(['code', 'name', 'postal_code']),
             'canImport' => (bool) ($request->user()?->can('logistics.operate') && ($request->user()?->can('logistics.rates.import') || $request->user()?->can('system.permissions.manage'))),
+            'billWarehouses' => $request->user()?->can('inventory.warehouses.manage')
+                ? DB::table('warehouses')->whereIn('code',['US-NY','US-LA','DE','FACTORY'])->orderBy('code')->get(['code','name','slug']) : [],
+            'canReviewHistoricalBills' => (bool) ($request->user()?->can('inventory.warehouses.manage') && $request->user()?->can('analysis.view')),
             'canApprove' => (bool) ($request->user()?->can('logistics.operate') && $request->user()?->can('system.permissions.manage')),
         ]);
     }

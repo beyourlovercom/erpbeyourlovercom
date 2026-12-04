@@ -45,6 +45,6 @@ final class InventoryServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
-        if ($this->app->runningInConsole()) $this->commands([PackagingScanPreviewCommand::class, ImportWarehouseStorageCostCommand::class, BridgeMorePlusCostsCommand::class, AccrueWarehouseStorageAgingCostCommand::class, RunWarehouseStorageAgingMonthlyCommand::class, SyncXlwmsInventoryCommand::class, ConfigureXlwmsInventoryApiCommand::class, InspectXlwmsDeChannelsCommand::class]);
+        if ($this->app->runningInConsole()) $this->commands([PackagingScanPreviewCommand::class, ImportWarehouseStorageCostCommand::class, BridgeMorePlusCostsCommand::class, \App\Modules\Inventory\Experience\Console\PreviewHistoricalWarehouseBillOrdersCommand::class, AccrueWarehouseStorageAgingCostCommand::class, RunWarehouseStorageAgingMonthlyCommand::class, SyncXlwmsInventoryCommand::class, ConfigureXlwmsInventoryApiCommand::class, InspectXlwmsDeChannelsCommand::class]);
     }
 }

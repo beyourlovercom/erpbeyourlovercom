@@ -9,9 +9,9 @@ final class WarehouseBillProviderRegistry
 {
     /** @var array<string,WarehouseBillProviderAdapter> */
     private array $adapters;
-    public function __construct(MorePlusWarehouseBillProviderAdapter $morePlus, SpeedaUsNyWarehouseBillProviderAdapter $speedaUsNy)
+    public function __construct(MorePlusWarehouseBillProviderAdapter $morePlus, SpeedaUsNyWarehouseBillProviderAdapter $speedaUsNy, TianyunDeWarehouseBillProviderAdapter $tianyunDe, DomesticB007WarehouseBillProviderAdapter $domestic)
     {
-        $this->adapters = [$morePlus->key() => $morePlus, $speedaUsNy->key() => $speedaUsNy];
+        $this->adapters = [$morePlus->key() => $morePlus, $speedaUsNy->key() => $speedaUsNy, $tianyunDe->key()=>$tianyunDe, $domestic->key()=>$domestic];
     }
     public function get(string $provider): WarehouseBillProviderAdapter
     {

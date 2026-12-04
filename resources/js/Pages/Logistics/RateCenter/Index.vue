@@ -8,6 +8,8 @@ import { pilotPageLayout } from '../../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
+import WarehouseBillBatchImport from '../../Inventory/components/WarehouseBillBatchImport.vue'
+import HistoricalBillReview from '../../Inventory/components/HistoricalBillReview.vue'
 
 const GlobalGrid = defineAsyncComponent(() => import('../../../Components/DataGrid/GlobalGrid.vue'))
 type Row = Record<string, unknown>
@@ -15,8 +17,11 @@ type Version = {id:number; book_key?:string; display_name:string; supplier_name:
 type Pager = {data:Row[];current_page:number;last_page:number;per_page:number;total:number}
 type Preview = {book_key:string;sha256:string;previous_version_id:number|null;sheets:string[];parsed_sheets:string[];warnings:string[];component_count:number;band_count:number;zone_count:number;counts:Record<string,number>;changes:{id:string;kind:string;old:Row|null;new:Row|null}[];change_sample_limit:number;approval_allowed:boolean;source_only:boolean}
 type Quote = {status:string;reason:string|null;zone?:string|null;package_zones?:Record<string,string>;origin_zip?:string|null;native_totals:Record<string,number>|null;total_cny:number|null;reference_native_totals?:Record<string,number>|null;reference_total_cny?:number|null;components:Row[]}
-const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean;canApprove?:boolean}>()
+const props = defineProps<{versions:Version[];selectedVersion:Version|null;view:'books'|'bands'|'zones';search:string;rows:Pager|null;uspsWarehouses:{code:string;name:string;postal_code:string|null}[];canImport:boolean;canApprove?:boolean;billWarehouses?:{code:string;name:string;slug:string}[];canReviewHistoricalBills?:boolean}>()
 const route = '/logistics/rates'
+const billOpen=ref(false)
+const billWarehouse=ref(props.billWarehouses?.[0]?.code??'')
+const billTarget=computed(()=>props.billWarehouses?.find(w=>w.code===billWarehouse.value))
 const file = ref<File|null>(null)
 const preview = ref<Preview|null>(null)
 const effective = ref('')
@@ -101,9 +106,18 @@ watch(()=>props.selectedVersion?.book_key,(key)=>{if(key==='usps_public_20261004
             <option v-for="v in versions" :key="v.id" :value="v.id">{{v.display_name}} V{{v.version_number}} · {{statusLabels[v.status]??v.status}}</option>
           </select>
           <button class="mvp-button" type="button" :disabled="!selectedVersion" @click="trialOpen=!trialOpen">运费试算</button><button v-if="reviewAvailable" class="mvp-button" type="button" @click="reviewOpen=!reviewOpen">审核德国本地报价</button>
+          <button v-if="billWarehouses?.length" type="button" class="mvp-button" @click="billOpen=!billOpen">实际结算账单</button>
           <button v-if="canImport" class="mvp-button mvp-button-primary" type="button" @click="importOpen=!importOpen">＋ 导入报价</button>
         </div>
       </div>
+      <section v-if="billOpen&&billWarehouses?.length" class="rate-panel">
+        <div class="rate-tabs"><strong>实际结算账单</strong><select v-model="billWarehouse" aria-label="账单所属仓库"><option v-for="w in billWarehouses" :key="w.code" :value="w.code">{{w.name}}</option></select></div>
+        <template v-if="billTarget">
+          <WarehouseBillBatchImport :key="'upload:'+billTarget.code" :warehouse-path="'/inventory/'+billTarget.slug" :warehouse-code="billTarget.code" />
+          <HistoricalBillReview v-if="canReviewHistoricalBills" :key="'review:'+billTarget.code" :warehouse-path="'/inventory/'+billTarget.slug" :warehouse-code="billTarget.code" />
+        </template>
+      </section>
+
       <p v-if="notice" role="status" class="rate-notice">{{notice}}</p>
       <p v-if="error" role="alert" class="mvp-error">{{error}}</p>
       <form v-if="canImport&&importOpen" class="mvp-card rate-form" @submit.prevent="inspect">

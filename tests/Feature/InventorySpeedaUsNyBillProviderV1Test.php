@@ -100,6 +100,112 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         $this->assertSame('source_marked_kol', $kolPreview['groups']['shipping'][0]['reason_code']);
     }
 
+    public function test_order_only_actual_bill_posting_reuses_accounting_and_preserves_manual_fact(): void
+    {
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'HIST-BILL-1','erp_order_id'=>'007-0213-c33822','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-02-13','order_status'=>'pending_shipment','currency'=>'USD']);
+        $order->financials()->create(['currency'=>'USD']);
+        $order->costEntries()->create(['cost_type'=>'last_mile_cost','amount'=>'11.25','currency'=>'USD','provenance'=>'estimated_reference','status'=>'estimated','source_reference'=>'test-estimate']);
+        $order->costEntries()->create(['cost_type'=>'overseas_handling_cost','amount'=>'1.00','currency'=>'USD','provenance'=>'confirmed_manual','status'=>'confirmed','source_reference'=>'test-manual']);
+        $matcher=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class);
+        $finance=app(\App\Modules\Finance\Application\CostMaterializationService::class);
+        $import=app(WarehouseBillImportService::class);
+        $file=$this->xlsx();
+        $pre=$matcher->preview([$import->preview($file,$warehouse,'speeda-us-ny')]);
+        $key=$pre['groups'][0]['evidence_key'];
+        $this->assertSame('historical_order_evidence_unverified',$finance->previewHistoricalWarehouseBillGate($order,$key)['blocker']);
+        $import->apply($file,$warehouse,null,'speeda-us-ny');
+        $plan=$finance->previewHistoricalWarehouseBillGate($order,$key);
+        $this->assertSame('apply',$plan['candidates'][0]['materialization_status'],json_encode($plan['candidates'][0]));
+        $this->assertSame('blocked',$plan['candidates'][1]['materialization_status']);
+        $this->assertSame('10.00',$plan['candidates'][0]['amount']);
+        $this->assertTrue($plan['requires_complete_fee_scope_confirmation']);
+        try { $finance->applyHistoricalWarehouseBillGate($order,$key,$plan['plan_checksum'],false);$this->fail('Expected scope gate.'); }
+        catch (\RuntimeException $e) { $this->assertSame('historical_bill_exact_scope_confirmation_required',$e->getMessage()); }
+        try { $finance->applyHistoricalWarehouseBillGate($order,$key,str_repeat('b',64),true);$this->fail('Expected exact plan gate.'); }
+        catch (\RuntimeException $e) { $this->assertSame('historical_bill_preflight_mismatch',$e->getMessage()); }
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>'11.25','provenance'=>'estimated_reference']);
+        $result=$finance->applyHistoricalWarehouseBillGate($order,$key,$plan['plan_checksum'],true);
+        $this->assertCount(1,$result['applied']);
+        $this->assertCount(1,$result['blocked']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>'10.00','provenance'=>'provider_import']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'overseas_handling_cost','amount'=>'1.00','provenance'=>'confirmed_manual']);
+        $this->assertDatabaseHas('audit_records',['action'=>'finance.estimate_to_actual_restatement']);
+        $this->assertDatabaseHas('audit_records',['action'=>'finance.historical_warehouse_bill_materialization.applied']);
+        $again=$finance->previewHistoricalWarehouseBillGate($order->fresh(),$key);
+        $this->assertSame('noop',$again['candidates'][0]['materialization_status']);
+        $this->assertCount(0,$finance->applyHistoricalWarehouseBillGate($order->fresh(),$key,$again['plan_checksum'],true)['applied']);
+        $this->assertDatabaseCount('shipments',0);
+        $this->assertDatabaseHas('orders',['id'=>$order->id,'order_status'=>'pending_shipment']);
+    }
+
+    public function test_batch_review_applies_multiple_parcels_and_cross_currency_with_exact_confirmation(): void
+    {
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'HIST-BATCH-1','erp_order_id'=>'007-0213-c33822','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-02-13','order_status'=>'pending_shipment','currency'=>'EUR']);
+        $order->financials()->create(['currency'=>'EUR']);
+        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8.25],['USD'=>false,'EUR'=>false],null);
+        $import=app(WarehouseBillImportService::class);
+        $import->apply($this->xlsx(),$warehouse,null,'speeda-us-ny');
+        $import->apply($this->xlsx(tracking:'9235990407314800998018',invoice:'BL#TEST2'),$warehouse,null,'speeda-us-ny');
+        $service=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class);
+        $queue=collect($service->queue($warehouse)['rows'])->firstWhere('order_id',$order->id);
+        $this->assertSame(2,$queue['packages']);
+        $this->assertSame('USD 27.4000',$queue['native_total']);
+        $this->assertTrue($queue['eligible_for_preview']);
+        $selected=[['order_id'=>$order->id,'evidence_key'=>$queue['evidence_key']]];
+        $plan=$service->preview($warehouse,$selected)['rows'][0];
+        $this->assertTrue($plan['can_apply'],json_encode($plan));
+        $this->assertSame('18.18',$plan['candidates'][0]['amount']);
+        $this->assertSame('6.73',$plan['candidates'][1]['amount']);
+        $this->assertSame('USD',$plan['candidates'][0]['source_currency']);
+        $manager=$this->userWith(['inventory.view','inventory.warehouses.manage','analysis.view']);
+        $viewer=$this->userWith(['inventory.view','inventory.warehouses.manage']);
+        $url='/inventory/us-ny/costs/historical-review';
+        $this->actingAs($viewer)->getJson($url)->assertForbidden();
+        $this->actingAs($manager)->getJson($url)->assertOk();
+        $this->postJson($url.'/preview',['selected'=>$selected])->assertOk()->assertJsonPath('rows.0.plan_checksum',$plan['plan_checksum']);
+        $this->postJson($url.'/apply',['selected'=>[$selected[0]+['plan_checksum'=>$plan['plan_checksum']]]])->assertUnprocessable();
+        $this->postJson($url.'/apply',['selected'=>[$selected[0]+['plan_checksum'=>str_repeat('b',64)]],'confirm_complete_fee_scope'=>true])->assertOk()->assertJsonPath('rows.0.status','review');
+        $this->assertDatabaseCount('order_cost_entries',0);
+        $this->postJson($url.'/apply',['selected'=>[$selected[0]+['plan_checksum'=>$plan['plan_checksum']]] ,'confirm_complete_fee_scope'=>true])->assertOk()->assertJsonPath('rows.0.status','applied')->assertJsonPath('rows.0.applied_count',2);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>'18.18','currency'=>'EUR','provenance'=>'provider_import']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'overseas_handling_cost','amount'=>'6.73','currency'=>'EUR','provenance'=>'provider_import']);
+        $this->assertDatabaseCount('shipments',0);
+        $this->assertDatabaseHas('orders',['id'=>$order->id,'order_status'=>'pending_shipment']);
+        $this->assertFalse($service->preview($warehouse,$selected)['rows'][0]['can_apply']);
+    }
+
+    public function test_multi_file_upload_preserves_original_and_holds_duplicate_and_bad_invoice(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $manager=$this->userWith(['inventory.view','inventory.warehouses.manage']);
+        $url='/inventory/us-ny/costs/batch-import';
+        $file=$this->xlsx();
+        $upload=fn($p,$name)=>new \Illuminate\Http\UploadedFile($p,$name,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true);
+        $bad=$this->xlsx(invoice:'BL#TEST2');
+        $zip=new ZipArchive;$zip->open($bad);$xml=$zip->getFromName('xl/worksheets/sheet1.xml');$zip->addFromString('xl/worksheets/sheet1.xml',str_replace('16.2000','99.2000',$xml));$zip->close();
+        $this->actingAs($manager);
+        $r=$this->postJson($url.'/preview',['bills'=>[$upload($file,'actual.xlsx'),$upload($file,'same.xlsx'),$upload($bad,'bad.xlsx')]])->assertOk()->json('rows');
+        $this->assertSame(['ready','duplicate','review'],array_column($r,'status'));
+        $this->assertDatabaseCount('warehouse_bill_import_batches',0);
+        $row=collect($r)->firstWhere('status','ready');$selected=[collect($row)->only(['id','source_checksum','plan_checksum'])->all()];
+        $this->postJson($url.'/apply',['selected'=>$selected,'confirm'=>true])->assertOk()->assertJsonPath('rows.0.status','applied');
+        $this->assertDatabaseCount('warehouse_bill_import_batches',1);
+        \Illuminate\Support\Facades\Storage::disk('local')->assertExists('warehouse-bill-originals/speeda-us-ny/'.$row['source_checksum'].'/actual.xlsx');
+        $this->assertDatabaseCount('order_cost_entries',0);
+        $this->postJson($url.'/apply',['selected'=>$selected,'confirm'=>true])->assertOk()->assertJsonPath('rows.0.status','review');
+        $this->assertDatabaseCount('warehouse_bill_import_batches',1);
+    }
+
+    private function userWith(array $permissions): \App\Modules\Identity\Infrastructure\Models\User
+    {
+        $user=\App\Modules\Identity\Infrastructure\Models\User::factory()->create(['is_active'=>true]);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::create(['key'=>'hist-batch-'.uniqid(),'label'=>'Historical bill test']);
+        foreach($permissions as $key){$permission=\App\Modules\Identity\Infrastructure\Models\Permission::firstOrCreate(['key'=>$key],['label'=>$key]);$role->permissions()->syncWithoutDetaching([$permission->id]);}
+        $user->roles()->attach($role);return $user;
+    }
+
     public function test_speeda_provider_rejects_non_us_ny_warehouse(): void
     {
         $wrong = Warehouse::query()->where('slug', 'us-la')->firstOrFail();
@@ -108,10 +214,10 @@ final class InventorySpeedaUsNyBillProviderV1Test extends TestCase
         app(WarehouseBillImportService::class)->preview($this->xlsx(), $wrong, 'speeda-us-ny');
     }
 
-    private function xlsx(string $reference='C33822', string $tracking='9235990407314800998017', string $outboundDate='2026-02-18 07:42:43', string $storageName='仓租费用(Bill Modify)'): string
+    private function xlsx(string $reference='C33822', string $tracking='9235990407314800998017', string $outboundDate='2026-02-18 07:42:43', string $storageName='仓租费用(Bill Modify)',string $invoice='BL#TEST'): string
     {
         $summary = [
-            1 => ['账单编号(Bill No)：','BL#TEST','仓库(Warehouse):','美东-NJ-01 (US01)'],
+            1 => ['账单编号(Bill No)：',$invoice,'仓库(Warehouse):','美东-NJ-01 (US01)'],
             2 => ['客户ID(Client ID):','LRKJ (2881012)','费用账期(Billing Period):','2026-03-01至2026-03-31'],
             3 => ['账单创建时间(Statement Date):','2026-04-14 14:57:49'],
             5 => ['入库费用(Inbound Charges)','0'],

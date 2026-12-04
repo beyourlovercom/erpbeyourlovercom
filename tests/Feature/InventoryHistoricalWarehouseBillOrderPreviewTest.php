@@ -1,0 +1,70 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+final class InventoryHistoricalWarehouseBillOrderPreviewTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function order(string $ref, string $kind='customer'): Order
+    {
+        return Order::query()->create(['internal_order_number'=>$ref,'erp_order_id'=>$ref,'source_type'=>'manual','order_kind'=>$kind,'order_date'=>'2026-09-01','order_status'=>'shipped','currency'=>'USD']);
+    }
+
+    private function bill(array $lines,string $checksum='a',string $invoice='BL#TEST'): array
+    {
+        $rows=[];
+        foreach($lines as $i=>[$ref,$tracking,$category,$amount]){
+            $rows[]=['source_order_reference'=>$ref,'tracking_number'=>$tracking,'category'=>$category,'charge_amount'=>$amount,'transaction_number'=>'TR#'.$i,'source_sheet'=>'Original','source_row_number'=>$i+2,'charged_on'=>'2026-09-02','row_hash'=>hash('sha256',$checksum.':'.$i)];
+        }
+        return ['provider'=>'speeda-us-ny','warehouse_id'=>Warehouse::query()->where('code','US-NY')->firstOrFail()->id,'source_checksum'=>str_repeat($checksum,64),'invoice_number'=>$invoice,'currency'=>'USD','rows'=>$rows];
+    }
+
+    public function test_unique_order_reference_without_shipment_is_evidence_only(): void
+    {
+        $order=$this->order('007-0901-c12345');
+        $bill=$this->bill([['C12345-007','T12345','shipping','8.2500'],['C12345-007','T12345','parcel_outbound','1.2500']]);
+        $service=app(HistoricalWarehouseBillOrderPreview::class);
+        $result=$service->preview([$bill]);$g=$result['groups'][0];
+        $this->assertSame('order_only',$g['match_status']);
+        $this->assertSame($order->id,$g['order_id']);
+        $this->assertNull($g['shipment_id']);
+        $this->assertSame('9.5000',$g['known_charge_total']);
+        $this->assertFalse($g['eligible_for_posting']);
+        $this->assertSame($result['plan_checksum'],$service->preview([$bill])['plan_checksum']);
+        $this->assertDatabaseCount('shipments',0);
+        $this->assertDatabaseCount('order_cost_entries',0);
+        $this->assertDatabaseCount('warehouse_bill_import_batches',0);
+    }
+
+    public function test_suffix_does_not_fall_back_to_root_and_conflicts_are_reviewed(): void
+    {
+        $order=$this->order('007-0901-c12345');
+        $other=$this->order('007-0901-c23456');
+        $other->shipment()->save(new Shipment(['shipment_status'=>'shipped','warehouse_id'=>Warehouse::query()->where('code','US-NY')->firstOrFail()->id,'tracking_number'=>'T23456','shipped_at'=>'2026-09-02']));
+        $bill=$this->bill([['C12345-007A','T99999','shipping','8.2500'],['C12345-007','T23456','shipping','8.2500']]);
+        $result=collect(app(HistoricalWarehouseBillOrderPreview::class)->preview([$bill])['groups'])->keyBy('tracking');
+        $this->assertSame('unmatched',$result['T99999']['match_status']);
+        $this->assertSame('reference_tracking_conflict',$result['T23456']['reason']);
+        $this->assertFalse($result['T23456']['eligible_for_posting']);
+        $this->assertDatabaseCount('order_cost_entries',0);
+    }
+
+    public function test_same_invoice_different_source_and_duplicate_tracking_are_review_only(): void
+    {
+        $this->order('007-0901-c12345');
+        $a=$this->bill([['C12345-007','T11111','shipping','8.2500']]);
+        $b=$this->bill([['C12345-007','T11111','shipping','8.2500'],['C12345-007','T22222','shipping','8.2500']],'b');
+        $result=app(HistoricalWarehouseBillOrderPreview::class)->preview([$a,$b]);
+        $this->assertCount(3,$result['groups']);
+        foreach($result['groups'] as $g){$this->assertSame('review',$g['match_status']);$this->assertFalse($g['eligible_for_posting']);}
+        $this->assertDatabaseCount('order_cost_entries',0);
+    }
+}
