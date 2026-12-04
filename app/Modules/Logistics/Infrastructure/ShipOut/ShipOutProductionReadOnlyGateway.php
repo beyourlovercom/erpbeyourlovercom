@@ -23,6 +23,7 @@ final class ShipOutProductionReadOnlyGateway
     private const ORDER_LIST = '/open-api/oms/order/queryListV2';
 
     private const ORDER_DETAIL = '/open-api/oms/order/query';
+
     private const INBOUND_LIST = '/open-api/oms/inbound/list';
 
     /** @return list<array{warehouseId:string,warehouseName:string}> */
@@ -49,11 +50,20 @@ final class ShipOutProductionReadOnlyGateway
     /** Read only; exact inbound number and configured production warehouse. */
     public function inboundByReference(string $reference): array
     {
-        $warehouseId=trim((string)config('shipout.production_warehouse_id'));
-        if($warehouseId===''||!preg_match('/^[A-Za-z0-9-]{1,80}$/D',$reference))throw new RuntimeException('SHIPOUT_INBOUND_SCOPE_INVALID');
-        $page=$this->page(self::INBOUND_LIST,['warehouseId'=>$warehouseId,'inboundOrderNO'=>$reference,'curPageNo'=>1,'pageSize'=>10],1,10);
-        if($page['total']!==count($page['records'])||$page['total']>1)throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_AMBIGUOUS');
-        foreach($page['records'] as $row)if((string)($row['warehouseId']??'')!==$warehouseId||(string)($row['inboundOrderNO']??'')!==$reference)throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_MISMATCH');
+        $warehouseId = trim((string) config('shipout.production_warehouse_id'));
+        if ($warehouseId === '' || ! preg_match('/^[A-Za-z0-9-]{1,80}$/D', $reference)) {
+            throw new RuntimeException('SHIPOUT_INBOUND_SCOPE_INVALID');
+        }
+        $page = $this->page(self::INBOUND_LIST, ['warehouseId' => $warehouseId, 'inboundOrderNO' => $reference, 'curPageNo' => 1, 'pageSize' => 10], 1, 10);
+        if ($page['total'] !== count($page['records']) || $page['total'] > 1) {
+            throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_AMBIGUOUS');
+        }
+        foreach ($page['records'] as $row) {
+            if ((string) ($row['warehouseId'] ?? '') !== $warehouseId || (string) ($row['inboundOrderNO'] ?? '') !== $reference) {
+                throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_MISMATCH');
+            }
+        }
+
         return $page;
     }
 

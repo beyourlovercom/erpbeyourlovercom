@@ -133,7 +133,7 @@ class AppShellNavigationTest extends TestCase
     {
         $user = $this->userWith(['dashboard.view', 'logistics.view'], 'operator-without-prototype');
         $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation.1.children', 9)
+            ->has('shellNavigation.1.children', 10)
             ->where('shellNavigation.1.children.0.label', '待分仓')
             ->where('shellNavigation.1.children.1.label', '国内发货')
             ->where('shellNavigation.1.children.1.path', '/logistics/china')
@@ -145,11 +145,13 @@ class AppShellNavigationTest extends TestCase
             ->where('shellNavigation.1.children.6.label', '异常订单')
             ->where('shellNavigation.1.children.7.label', '物流商')
             ->where('shellNavigation.1.children.8.label', '运费测算')
-            ->where('shellNavigation.1.children.8.path', '/logistics/rates'));
+            ->where('shellNavigation.1.children.8.path', '/logistics/rates')
+            ->where('shellNavigation.1.children.9.label', '备货')
+            ->where('shellNavigation.1.children.9.path', '/logistics/restock'));
 
         $withPrototype = $this->userWith(['dashboard.view', 'logistics.view', 'prototype.view'], 'operator-with-prototype');
         $this->actingAs($withPrototype)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation.1.children', 9)
+            ->has('shellNavigation.1.children', 10)
             ->where('shellNavigation.1.children.0.label', '待分仓')
             ->where('shellNavigation.1.children.1.label', '国内发货')
             ->where('shellNavigation.1.children.2.label', '海外仓发货')
@@ -159,7 +161,9 @@ class AppShellNavigationTest extends TestCase
             ->where('shellNavigation.1.children.6.label', '异常订单')
             ->where('shellNavigation.1.children.7.label', '物流商')
             ->where('shellNavigation.1.children.8.label', '运费测算')
-            ->where('shellNavigation.1.children.8.path', '/logistics/rates'));
+            ->where('shellNavigation.1.children.8.path', '/logistics/rates')
+            ->where('shellNavigation.1.children.9.label', '备货')
+            ->where('shellNavigation.1.children.9.path', '/logistics/restock'));
     }
 
     public function test_owner_approved_kol_logistics_entry_is_visible_only_with_kol_permission(): void

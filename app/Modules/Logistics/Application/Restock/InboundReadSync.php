@@ -35,10 +35,10 @@ final class InboundReadSync
         });
     }
     public function enabled(): bool {
-        return app()->environment(['local','testing'])&&preg_match('/^[a-f0-9]{64}$/D',config('scm.read_worker_token_hash',''))===1&&config('scm.read_worker_ip','')!=='';
+        return app()->environment('production') || (app()->environment(['local','testing'])&&preg_match('/^[a-f0-9]{64}$/D',config('scm.read_worker_token_hash',''))===1&&config('scm.read_worker_ip','')!=='');
     }
     public function authorizeWorker(\Illuminate\Http\Request $r): void {
-        abort_unless($this->enabled()&&$r->ip()===config('scm.read_worker_ip')&&hash_equals(config('scm.read_worker_token_hash'),hash('sha256',(string)$r->bearerToken())),403);
+        abort_unless(app()->environment(['local','testing'])&&$this->enabled()&&$r->ip()===config('scm.read_worker_ip')&&hash_equals(config('scm.read_worker_token_hash'),hash('sha256',(string)$r->bearerToken())),403);
     }
     private function expire(): void {
         DB::table('scm_inbound_read_jobs')->whereIn('status',['queued','running'])->where('created_at','<',now()->subSeconds(90))->update(['status'=>'failed','message'=>'实时查询超时；保留上次凭证，请重新查询。','finished_at'=>now(),'updated_at'=>now()]);
@@ -56,10 +56,10 @@ final class InboundReadSync
             return $id;
         });
     }
-    public function claim(): ?array {
-        return Cache::lock('scm-inbound-read-jobs',10)->block(3,function(){
+    public function claim(?string $jobId=null): ?array {
+        return Cache::lock('scm-inbound-read-jobs',10)->block(3,function()use($jobId){
             $this->expire();
-            $r=DB::table('scm_inbound_read_jobs')->where('status','queued')->orderBy('created_at')->first();
+            $r=DB::table('scm_inbound_read_jobs')->where('status','queued')->when($jobId,fn($q)=>$q->where('id',$jobId))->orderBy('created_at')->first();
             if(!$r)return null;
             $claim=bin2hex(random_bytes(24));
             DB::table('scm_inbound_read_jobs')->where('id',$r->id)->update(['status'=>'running','claim_hash'=>hash('sha256',$claim),'claimed_at'=>now(),'updated_at'=>now()]);

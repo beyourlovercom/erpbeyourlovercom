@@ -279,6 +279,21 @@
       "sort": 90
     },
     {
+      "code": "logistics-restock",
+      "parent_code": "logistics",
+      "level": 2,
+      "label_zh": "备货",
+      "slug": "restock",
+      "url": "/logistics/restock",
+      "route": "logistics.restock",
+      "permission": "logistics.view",
+      "emoji": null,
+      "function_zh": "运输记录、海外仓只读核验、SKU数量校对及人工结案；库存由现有仓库同步独立维护。",
+      "status": "implemented",
+      "progress": 100,
+      "sort": 100
+    },
+    {
       "code": "sync",
       "parent_code": null,
       "level": 1,

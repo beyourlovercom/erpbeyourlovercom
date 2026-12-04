@@ -72,7 +72,7 @@ final class TrackingController
         abort_unless($record,404);
         // This isolated Dev route has no production credentials. It returns the
         // last real read-only observation, never represents a local read as a live API call.
-        return response()->json(['evidence'=>$record['warehouseEvidence'],'live'=>false,'message'=>'隔离 Dev：展示最近一次真实仓库 API / ERP 只读核验凭证，未在本次点击发出新的生产 API 请求。']);
+        return response()->json(['evidence'=>$record['warehouseEvidence'],'live'=>false,'message'=>'展示最近一次仓库 API / ERP 只读核验凭证，本次未发出新的 API 请求。']);
     }
 
     public function bindInbound(Request $r,string $batch,TrackingImport $imports,InboundReadSync $sync) {
@@ -83,7 +83,9 @@ final class TrackingController
     }
     public function syncInbound(Request $r,string $batch,TrackingImport $imports,InboundReadSync $sync) {
         $record=collect($imports->records())->firstWhere('id',$batch);abort_unless($record,404);
-        return response()->json(['job'=>$sync->enqueue($record,$r->user()->id)],202);
+        $id=$sync->enqueue($record,$r->user()->id);
+        if(app()->environment('production'))\App\Modules\Logistics\Experience\Jobs\ProcessScmInboundRead::dispatch($id);
+        return response()->json(['job'=>$id],202);
     }
     public function syncInboundState(string $batch,string $job,TrackingImport $imports,InboundReadSync $sync) {
         return response()->json([...$sync->state($job,$batch),'record'=>collect($imports->records())->firstWhere('id',$batch)]);

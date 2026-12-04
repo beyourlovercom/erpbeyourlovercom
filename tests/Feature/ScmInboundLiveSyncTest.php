@@ -90,4 +90,37 @@ class ScmInboundLiveSyncTest extends TestCase {
   $this->assertDatabaseCount('warehouse_inbound_batches',0);
   $this->travelBack();
  }
+
+ public function test_production_queue_uses_exact_read_only_job(): void {
+  $u=User::factory()->create(['is_active'=>true]);$r=Role::create(['key'=>'scm-test','label'=>'SCM']);
+  foreach(['logistics.view','logistics.operate'] as $k)$r->permissions()->attach(Permission::firstOrCreate(['key'=>$k],['label'=>$k]));
+  $u->roles()->attach($r);
+  DB::table('products')->insert(['sku'=>'A','name'=>'A','is_active'=>true]);
+  $version=DB::table('scm_tracking_imports')->insertGetId(['sha256'=>str_repeat('b',64),'filename'=>'fixture.xlsx','uploaded_by'=>$u->id,'original_base64'=>'','snapshot'=>'[]','created_at'=>now(),'updated_at'=>now()]);
+  $id=(string)Str::uuid();
+  $raw=['row'=>2,'ship'=>'2026-11-20','warehouse'=>'MOREPLUS美西仓','channelRaw'=>'海运','tracking'=>'IB001','arrived'=>'2026-11-27','remark'=>'','items'=>[['row'=>2,'name'=>'A','qty'=>10,'boxes'=>1]],'qty'=>10,'boxes'=>1,'country'=>'美国','site'=>'B站','department'=>'007'];
+  DB::table('scm_tracking_batches')->insert(['id'=>$id,'import_id'=>$version,'evidence'=>json_encode($raw),'created_at'=>now(),'updated_at'=>now()]);
+  app(TrackingSkuMatcher::class)->refresh();
+  $base='/logistics/restock/'.$id;
+  $this->actingAs($u);
+
+  $this->postJson($base.'/inbound-link',['warehouse'=>'US-LA','reference'=>'IB001','note'=>'confirmed','acknowledged'=>true])->assertOk();
+  $this->app->detectEnvironment(fn()=> 'production');
+  config(['shipout.production_read_enabled'=>true,'shipout.production_warehouse_id'=>'1265864414750314497','shipout.production_app_key'=>'test','shipout.production_app_secret'=>'test','shipout.production_bearer'=>'test']);
+  \Illuminate\Support\Facades\Queue::fake();
+  $csrf=Str::random(40);
+  $job=$this->withSession(['_token'=>$csrf])->postJson($base.'/inbound-sync',['_token'=>$csrf])->assertStatus(202)->json('job');
+  \Illuminate\Support\Facades\Queue::assertPushed(\App\Modules\Logistics\Experience\Jobs\ProcessScmInboundRead::class,fn($j)=>$j->jobId===$job);
+  $row=['inboundOrderNO'=>'IB001','inboundingId'=>'123','warehouseId'=>'1265864414750314497','inboundingType'=>1,'status'=>'4','putStatus'=>3,'lastReceiveTime'=>'2026-11-28 10:00:00','receiveCount'=>[['totalCount'=>1,'receivedCount'=>1]],'inboundItemCount'=>[['inboundingId'=>'123','omsSku'=>'A','quantity'=>10,'receivedQuantity'=>10,'receivedStandardQty'=>10,'receivedBrokenQty'=>0]]];
+  \Illuminate\Support\Facades\Http::fake(['https://open.shipout.com/api/open-api/oms/inbound/list*'=>\Illuminate\Support\Facades\Http::response(['result'=>'OK','data'=>['total'=>'1','records'=>[$row]]],200)]);
+  $worker=new \App\Modules\Logistics\Experience\Jobs\ProcessScmInboundRead($job);
+  $worker->handle(app(InboundReadSync::class),app(TrackingImport::class),app(WarehouseReceiptEvidence::class));
+  $worker->handle(app(InboundReadSync::class),app(TrackingImport::class),app(WarehouseReceiptEvidence::class));
+  \Illuminate\Support\Facades\Http::assertSentCount(1);
+  \Illuminate\Support\Facades\Http::assertSent(fn($r)=>$r->method()==='GET'&&str_contains($r->url(),'inboundOrderNO=IB001'));
+  $this->getJson($base.'/inbound-sync/'.$job)->assertOk()->assertJsonPath('status','done')->assertJsonPath('record.warehouseEvidence.0.putaway',10);
+  $this->assertDatabaseCount('warehouse_inventory',0);
+  $this->assertDatabaseCount('warehouse_inbound_batches',0);
+  $this->app->detectEnvironment(fn()=> 'testing');
+ }
 }
