@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotConsumptionCapture;
+use App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired;
 use App\Modules\Inventory\Application\WarehouseMasterRegistry;
 use App\Modules\Inventory\Application\WarehouseStorageAgingPolicy;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventoryLot;
@@ -281,7 +282,7 @@ final class WarehouseLotConsumptionService implements WarehouseLotConsumptionCap
                     false,
                 );
                 if ((int) ($agingPreview['blocked_total'] ?? 0) > 0) {
-                    throw new RuntimeException('warehouse_storage_aging_reconciliation_blocked:'.json_encode($agingPreview['blocked'], JSON_UNESCAPED_SLASHES));
+                    throw new WarehouseLotReconciliationRequired('warehouse_storage_aging_reconciliation_blocked', $agingPreview['blocked']);
                 }
                 if ((int) ($agingPreview['new_accrual_rows'] ?? 0) > 0) {
                     $this->agingAccruals->apply(
@@ -298,7 +299,16 @@ final class WarehouseLotConsumptionService implements WarehouseLotConsumptionCap
                 return $preview;
             }
             if ($preview['status'] !== 'ready') {
-                throw new RuntimeException('warehouse_fifo_consumption_blocked:'.json_encode($preview['blocked'], JSON_UNESCAPED_SLASHES));
+                // Actual shipment identity/date are integrity constraints, not missing cost evidence.
+                // Only known financial reconciliation gaps can be deferred by manual fulfillment.
+                $financialReasons = ['sellable_fifo_lot_missing', 'fifo_sellable_quantity_insufficient',
+                    'storage_aging_accrual_not_current', 'fulfillment_product_unresolved'];
+                if ($preview['blocked'] === [] || collect($preview['blocked'])->contains(
+                    fn (array $blocker) => ! in_array($blocker['reason'] ?? null, $financialReasons, true),
+                )) {
+                    throw new RuntimeException('warehouse_fifo_consumption_blocked:'.json_encode($preview['blocked'], JSON_UNESCAPED_SLASHES));
+                }
+                throw new WarehouseLotReconciliationRequired('warehouse_fifo_consumption_blocked', $preview['blocked']);
             }
 
             $ids = [];

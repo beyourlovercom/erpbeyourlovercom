@@ -214,6 +214,7 @@ final class InventoryWarehouseStorageAgingP9OperationalTest extends TestCase
             'warehouse_id' => $warehouse->id,
             'shipment_status' => 'pending',
         ]);
+        $this->approveWarehouse($order, $warehouse);
 
         $this->app->make(ShipmentService::class)->markShipped($order, [
             'warehouse_id' => $warehouse->id,
@@ -261,6 +262,7 @@ final class InventoryWarehouseStorageAgingP9OperationalTest extends TestCase
             'warehouse_id' => $warehouse->id,
             'shipment_status' => 'pending',
         ]);
+        $this->approveWarehouse($order, $warehouse);
 
         try {
             $this->app->make(ShipmentService::class)->markShipped($order, [
@@ -277,6 +279,55 @@ final class InventoryWarehouseStorageAgingP9OperationalTest extends TestCase
         self::assertSame('pending_shipment', $order->fresh()->order_status->value);
         self::assertSame('pending', $order->shipment()->firstOrFail()->shipment_status);
         self::assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+    }
+
+    public function test_invalid_shipment_identity_is_not_classified_as_deferrable_financial_evidence(): void
+    {
+        $product = $this->product('P9-MISSING-WAREHOUSE');
+        $order = $this->order($product, 1, 'USD');
+        $shipment = $order->shipment()->create(['shipment_status' => 'shipped', 'shipped_at' => '2026-06-01 08:00:00']);
+        try {
+            $this->app->make(WarehouseLotConsumptionService::class)->captureForShipment($shipment);
+            self::fail('Expected shipment integrity error.');
+        } catch (RuntimeException $exception) {
+            self::assertNotInstanceOf(\App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired::class, $exception);
+            self::assertStringContainsString('shipment_order_or_warehouse_missing', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+    }
+
+    public function test_manual_shipment_defers_aging_gap_and_can_reconcile_independently(): void
+    {
+        config(['warehouse_storage_aging.fifo_consumption_enabled' => true]);
+        $warehouse = $this->warehouse('us-la', 'US-LA', 'US');
+        $product = $this->product('P9-MANUAL-AGING');
+        $lot = WarehouseInventoryLot::query()->create([
+            'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
+            'stock_status' => 'sellable', 'putaway_date' => '2026-01-01', 'quantity' => 3,
+        ]);
+        $order = $this->order($product, 1, 'USD');
+        $shipment = $order->shipment()->create(['warehouse_id' => $warehouse->id, 'shipment_status' => 'pending']);
+        $this->approveWarehouse($order, $warehouse);
+        $actor = \App\Models\User::factory()->create();
+        $this->app->make(ShipmentService::class)->markShipped($order, [
+            'warehouse_id' => $warehouse->id, 'carrier' => 'USPS', 'service' => 'Ground',
+            'tracking_number' => 'TEST-P9-AGING', 'shipped_at' => '2026-06-01 08:00:00',
+        ], $actor);
+        $this->assertDatabaseHas('shipments', ['id' => $shipment->id, 'shipment_status' => 'shipped', 'tracking_number' => 'TEST-P9-AGING']);
+        $this->assertDatabaseHas('audit_records', ['entity_id' => $shipment->id, 'actor_id' => $actor->id, 'action' => 'shipment.warehouse_cost_reconciliation_pending']);
+        $audit = \App\Modules\Audit\Infrastructure\Models\AuditRecord::query()->where('action', 'shipment.warehouse_cost_reconciliation_pending')->sole();
+        self::assertSame('warehouse_storage_aging_reconciliation_blocked', $audit->after['reason_code']);
+        $this->assertDatabaseCount('warehouse_storage_aging_accruals', 0);
+        $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+        self::assertSame(3, $lot->fresh()->quantity);
+
+        // The authorized finance reconciliation is independent of shipping and replay-safe.
+        $this->app->make(WarehouseStorageAgingAccrualService::class)->apply('2026-06-01', 'us-la', true);
+        $service = $this->app->make(WarehouseLotConsumptionService::class);
+        self::assertSame('captured', $service->captureForShipment($shipment->fresh())['status']);
+        self::assertSame('noop', $service->captureForShipment($shipment->fresh())['status']);
+        $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 1);
+        $this->assertDatabaseHas('shipments', ['id' => $shipment->id, 'tracking_number' => 'TEST-P9-AGING', 'shipment_status' => 'shipped']);
     }
 
     public function test_p9_consumption_materializes_confirmed_warehouse_cost_in_order_currency(): void
@@ -392,6 +443,16 @@ final class InventoryWarehouseStorageAgingP9OperationalTest extends TestCase
         self::assertContains($shipment->id, $candidate['shipment_ids']);
         self::assertCount(1, $candidate['consumption_ids']);
         self::assertSame($childItem->id, WarehouseInventoryLotConsumption::query()->sole()->order_item_id);
+    }
+
+    private function approveWarehouse(Order $order, Warehouse $warehouse): void
+    {
+        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
+        $carrier->services()->firstOrCreate(['service_value' => 'Ground'], ['service_key' => 'p9-test-ground', 'is_active' => true, 'sort_order' => 1]);
+        \App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview::query()->create([
+            'order_id' => $order->id, 'submitted_warehouse_id' => $warehouse->id,
+            'reviewed_warehouse_id' => $warehouse->id, 'status' => 'approved', 'progress' => 'pending',
+        ]);
     }
 
     private function warehouse(string $slug, string $code, string $country): Warehouse

@@ -81,6 +81,7 @@ const labels: Record<string, string> = {
   'logistics.historical_shipment_attempt_projection.applied': '补录历史发货记录',
   'shipment.fulfillment_draft_saved': '保存发货草稿',
   'shipment.marked_shipped': '确认发货',
+  'shipment.warehouse_cost_reconciliation_pending': '库存成本待核算（发货已记录）',
   'shipment.tracking_updated': '更新物流单号',
   'shipment.exception_marked': '标记物流异常',
   'shipment.exception_resolved': '处理物流异常',
