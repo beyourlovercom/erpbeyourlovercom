@@ -290,7 +290,8 @@ class AppShellNavigationTest extends TestCase
         $user = $this->userWith(['sync.view']);
         $this->actingAs($user)->get('/sync')->assertInertia(fn (Assert $page) => $page
             ->component('Sync/Index')
-            ->where('shellNavigation.0.path', '/sync'));
+            ->where('shellNavigation.0.path', '/dashboard')
+            ->where('shellNavigation.1.path', '/sync'));
     }
 
     public function test_settings_fx_child_menu_is_implemented_with_settings_permission(): void

@@ -11,7 +11,7 @@ final class PermissionCatalog
             '通用' => [
                 'label' => '通用',
                 'permissions' => [
-                    ['key' => 'dashboard.view', 'label' => '查看仪表盘'],
+                    ['key' => 'dashboard.view', 'label' => '查看仪表盘（所有启用账号默认拥有）'],
                 ],
             ],
             '订单' => [

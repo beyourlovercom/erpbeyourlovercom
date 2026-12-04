@@ -23,7 +23,7 @@ final class DashboardRoleWorkspaceService
     {
         return match ($role) {
             'kol_specialist', 'kol_manager' => $user->can('kol.view') ? $this->kol($user) : null,
-            'sales_representative' => $user->can('customers.view') ? $this->sales($user) : null,
+            'sales_representative' => $user->can('customers.view') && $user->can('orders.view') ? $this->sales($user) : null,
             'writer' => $user->can('guides.view') ? $this->writer($user) : null,
             'custom' => $this->custom($user),
             default => null,
@@ -36,7 +36,7 @@ final class DashboardRoleWorkspaceService
         if ($user->can('kol.view')) {
             return $this->kol($user);
         }
-        if ($user->can('customers.view')) {
+        if ($user->can('customers.view') && $user->can('orders.view')) {
             return $this->sales($user);
         }
         if ($user->can('guides.view')) {
