@@ -34,12 +34,24 @@ final class TrackingController
     public function confirmMilestone(Request $r,string $batch,TrackingImport $imports) {
         $v=$r->validate(['node'=>'required|string|in:demand,purchase,label,pack,pickup,depart,port,customs,delivered,received,putaway,closed','date'=>'nullable|date_format:Y-m-d|before_or_equal:today','note'=>'nullable|string|max:2000','acknowledged'=>'accepted']);
         $node=$v['node'];$note=trim($v['note']??'');$date=$v['date']??null;
-        if(in_array($node,['delivered','received','putaway','closed'],true)&&$note==='')throw ValidationException::withMessages(['note'=>'请填写签收、仓库或人工确认依据']);
+        if(in_array($node,['received','putaway'],true))throw ValidationException::withMessages(['node'=>'实际收货和上架只能由仓库 OpenAPI 核验']);
+        if($node==='closed')$note='人工确认：已核对本批运输 SKU 与仓库实际上架数量一致。';
+        elseif($note==='')throw ValidationException::withMessages(['note'=>'请填写物流凭证或确认备注']);
         if($node==='delivered'&&!$date)throw ValidationException::withMessages(['date'=>'请填写实际到仓日期']);
-        \Illuminate\Support\Facades\DB::transaction(function()use($r,$batch,$node,$note,$date){
+        \Illuminate\Support\Facades\DB::transaction(function()use($r,$batch,$node,$note,$date,$imports){
             $row=\Illuminate\Support\Facades\DB::table('scm_tracking_batches')->where('id',$batch)->lockForUpdate()->first();
             abort_unless($row,404);
             $raw=json_decode($row->evidence,true,512,JSON_THROW_ON_ERROR);
+            $record=collect($imports->records())->firstWhere('id',$batch);
+            if(isset($record['manualEvents'][$node]))return;
+            if($record['historicallyCompleted']||isset($record['manualEvents']['closed']))throw ValidationException::withMessages(['node'=>'该备货已完成，不再修改进度']);
+            if($node==='closed'&&!$record['canClose'])throw ValidationException::withMessages(['node'=>'须确认关联入库单、全部实收及上架、逐 SKU 数量一致且无破损后才能结案']);
+            if($node==='closed'){
+                $proof=collect($record['warehouseEvidence'])->firstWhere('kind','provider_match');
+                $note.=' 入库单：'.$proof['reference'].'；数量：'.$proof['putaway'].'；仓库核验时间：'.$proof['checkedAt'];
+                $date=now()->toDateString();
+            }
+
             if($node==='port'&&!preg_match('/海|空|铁/u',$raw['channelRaw']))throw ValidationException::withMessages(['node'=>'该运输模板没有此节点']);
             if($date&&in_array($node,['depart','port','customs','delivered','received','putaway','closed'],true)&&$date<$raw['ship'])throw ValidationException::withMessages(['date'=>'实际日期不得早于提货日期']);
             if($node==='delivered'&&$raw['arrived']&&$date!==$raw['arrived'])throw ValidationException::withMessages(['date'=>'原表已有不同到仓日期，请通过原表复核']);

@@ -12,8 +12,8 @@ const button=(w:ReturnType<typeof mount>,name:string)=>{const b=w.findAll('butto
 describe('SCM SKU review',()=>{
  it('filters unmatched batches and saves a reviewed SKU with confirmation',async()=>{
  const w=mount(Restock,{props:{importedBatches:[record],canImport:true,skuOptions:[candidate]}})
- expect(w.text()).toContain('SKU 匹配：0 / 1 行')
- await button(w,'SKU待复核').trigger('click')
+ expect(w.text()).toContain('待核验')
+ await w.findAll('.tabs button').find(b=>b.text().startsWith('待核验 / 差异'))!.trigger('click')
  await button(w,'SCM-12345678').trigger('click')
  expect(w.text()).toContain('候选：TESTA')
  await button(w,'确认 SKU').trigger('click')
@@ -26,7 +26,7 @@ describe('SCM SKU review',()=>{
  expect(axios.post).toHaveBeenCalledWith('/logistics/restock/sku/confirm',expect.objectContaining({key:match.key,product_id:20,acknowledged:true}),expect.anything())
  expect(w.text()).toContain('人工确认（仅 SCM）')
  await button(w,'‹ 返回备货列表').trigger('click')
- expect(w.text()).toContain('暂无匹配记录')
+ expect(w.text()).toContain('SCM-12345678')
  w.unmount()
  })
 })

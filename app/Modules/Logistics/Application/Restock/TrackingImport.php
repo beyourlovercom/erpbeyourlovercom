@@ -25,8 +25,14 @@ final class TrackingImport
             }
             $lastManual=$manual->get($r->id,collect())->max('created_at');
             $activity=max($activity,$lastManual?substr((string)$lastManual,0,10):'');
+            $link=$inboundLinks[$r->id]??null;
+            $observations=app(WarehouseReceiptEvidence::class)->forBatch($evidence,$warehouseEvidence[$r->id]??[],$link);
+            $matches=array_values(array_filter($observations,fn($e)=>$e['kind']==='provider_match'));
+            $verified=count($matches)===1?$matches[0]:null;
+            $canClose=$link!==null&&$verified!==null&&$evidence['qty']>0&&$verified['received']===$evidence['qty']&&$verified['putaway']===$evidence['qty']&&($verified['damaged']??null)===0&&$verified['reference']===$link['reference'];
+            $historical=$activity < now()->subMonthsNoOverflow(3)->toDateString();
             return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,
-                'inboundLink'=>$inboundLinks[$r->id]??null,'inboundWarehouseOptions'=>app(InboundReadSync::class)->warehouseOptions($evidence),'warehouseEvidence'=>app(WarehouseReceiptEvidence::class)->forBatch($evidence,$warehouseEvidence[$r->id]??[],$inboundLinks[$r->id]??null),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$activity < now()->subMonthsNoOverflow(3)->toDateString()];
+                'inboundLink'=>$inboundLinks[$r->id]??null,'inboundWarehouseOptions'=>app(InboundReadSync::class)->warehouseOptions($evidence),'warehouseEvidence'=>$observations,'canClose'=>$canClose&&!$historical&&!isset($events['closed']),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$historical];
         })->all();
     }
     private function tokens(string $s): array {

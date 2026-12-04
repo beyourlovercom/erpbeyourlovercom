@@ -91,14 +91,18 @@ class ScmTrackingImportTest extends TestCase
         if(!$p['duplicate'])$this->postJson('/logistics/restock/import/apply',['token'=>$p['token']])->assertOk();
         $this->assertTrue($svc->records()[0]['historicallyCompleted']);
         $url='/logistics/restock/'.$id.'/milestone';
-        $this->postJson($url,['node'=>'putaway','acknowledged'=>true])->assertUnprocessable();
         $stock=DB::table('warehouse_inventory')->get()->toJson();
-        $this->postJson($url,['node'=>'customs','acknowledged'=>true])->assertOk()->assertJsonPath('records.0.manualEvents.customs.date','')->assertJsonPath('records.0.manualEvents.customs.source','人工确认');
-        $this->postJson($url,['node'=>'customs','acknowledged'=>true])->assertOk();
+        $this->postJson($url,['node'=>'putaway','note'=>'不能人工确认上架','acknowledged'=>true])->assertUnprocessable();
+        $this->postJson($url,['node'=>'customs','note'=>'历史记录','acknowledged'=>true])->assertUnprocessable();
+        $this->postJson($url,['node'=>'closed','acknowledged'=>true])->assertUnprocessable();
+        $this->assertDatabaseCount('scm_tracking_milestones',0);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-03 12:00:00'));
+        $this->postJson($url,['node'=>'customs','note'=>'已核对物流凭证','acknowledged'=>true])->assertOk()->assertJsonPath('records.0.manualEvents.customs.date','')->assertJsonPath('records.0.manualEvents.customs.source','人工确认');
+        $this->postJson($url,['node'=>'customs','note'=>'重复请求','acknowledged'=>true])->assertOk();
         $this->assertDatabaseCount('scm_tracking_milestones',1);
-        $this->postJson($url,['node'=>'closed','note'=>'仓库书面确认','acknowledged'=>true])->assertOk()->assertJsonPath('records.0.manualEvents.closed.note','仓库书面确认');
+        $this->postJson($url,['node'=>'closed','acknowledged'=>true])->assertUnprocessable();
         $this->assertSame($stock,DB::table('warehouse_inventory')->get()->toJson());
-        $this->actingAs($this->operator(false))->postJson($url,['node'=>'pack','acknowledged'=>true])->assertForbidden();
+        $this->actingAs($this->operator(false))->postJson($url,['node'=>'pack','note'=>'已完成','acknowledged'=>true])->assertForbidden();
         $this->travelBack();
     }
 }
