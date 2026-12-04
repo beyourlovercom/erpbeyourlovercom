@@ -657,19 +657,7 @@ final class OrderService
                 }
             }
             if (! empty($grid['grid_warehouse'])) {
-                $needle = mb_strtolower((string) $grid['grid_warehouse']);
-                $codes = collect(app(OrderWarehouseRouting::class)->options())
-                    ->filter(fn (array $row) => str_contains(mb_strtolower($row['name']), $needle)
-                        || str_contains(mb_strtolower($row['code']), $needle))
-                    ->pluck('code')->all();
-                $query->where(function (Builder $warehouses) use ($codes, $needle): void {
-                    $warehouses->whereIn('routing_warehouse_code', $codes)
-                        ->orWhere(function (Builder $physical) use ($needle): void {
-                            $physical->whereNull('routing_warehouse_code')
-                                ->whereHas('shipment.warehouse', fn ($w) => $w
-                                    ->where('name', 'like', '%'.$needle.'%'));
-                        });
-                });
+                app(OrderWarehouseRouting::class)->filterCurrentWarehouse($query, (string) $grid['grid_warehouse']);
             }
             // A single SKU item must satisfy *all* item-column filters.
             // Separate whereHas clauses could falsely match different lines

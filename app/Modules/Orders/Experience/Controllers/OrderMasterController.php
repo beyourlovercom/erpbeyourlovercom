@@ -7,16 +7,20 @@ use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderSourceType;
+use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\ProductOrderItemMetadata;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -38,39 +42,41 @@ final class OrderMasterController
     ];
 
     private const REGISTRY_RELATION_QUERY_COLUMNS = [
-        'of__order_addresses__country' => ['order_addresses','country','orders.view'],
-        'of__order_addresses__province_state' => ['order_addresses','province_state','orders.view'],
-        'of__order_addresses__city' => ['order_addresses','city','orders.view'],
-        'of__order_addresses__postal_code' => ['order_addresses','postal_code','orders.view'],
-        'of__shipments__shipment_status' => ['shipments','shipment_status','orders.view'],
-        'of__shipments__carrier' => ['shipments','carrier','orders.view'],
-        'of__shipments__service' => ['shipments','service','orders.view'],
-        'of__shipments__tracking_number' => ['shipments','tracking_number','orders.view'],
-        'of__order_financials__payment_method' => ['order_financials','payment_method','analysis.view'],
-        'of__order_financials__reconciliation_status' => ['order_financials','reconciliation_status','analysis.view'],
+        'of__order_addresses__country' => ['order_addresses', 'country', 'orders.view'],
+        'of__order_addresses__province_state' => ['order_addresses', 'province_state', 'orders.view'],
+        'of__order_addresses__city' => ['order_addresses', 'city', 'orders.view'],
+        'of__order_addresses__postal_code' => ['order_addresses', 'postal_code', 'orders.view'],
+        'of__shipments__shipment_status' => ['shipments', 'shipment_status', 'orders.view'],
+        'of__shipments__carrier' => ['shipments', 'carrier', 'orders.view'],
+        'of__shipments__service' => ['shipments', 'service', 'orders.view'],
+        'of__shipments__tracking_number' => ['shipments', 'tracking_number', 'orders.view'],
+        'of__order_financials__payment_method' => ['order_financials', 'payment_method', 'analysis.view'],
+        'of__order_financials__reconciliation_status' => ['order_financials', 'reconciliation_status', 'analysis.view'],
     ];
 
     public function index(Request $request, ProductOrderItemMetadata $metadata): Response
     {
         abort_unless($request->user()?->can('orders.view'), 403);
-        $registryColumns = \App\Modules\Orders\Application\OrderFieldRegistry::enabled()
+        $registryColumns = OrderFieldRegistry::enabled()
             ? self::REGISTRY_QUERY_COLUMNS : [];
         // Every query field uses the same field authority as its projected value.
         // Unique order_id on these tables permits a scalar subquery without
         // multiplying rows, including null relations. Derived finance is hidden.
-        $relationColumns = \App\Modules\Orders\Application\OrderFieldRegistry::enabled()
+        $relationColumns = OrderFieldRegistry::enabled()
             ? array_filter(self::REGISTRY_RELATION_QUERY_COLUMNS, fn ($f) => $request->user()->can($f[2])) : [];
         foreach ($relationColumns as $id => [$table,$attribute,$permission]) {
-            $column = \Illuminate\Support\Facades\DB::table($table)->select($attribute)->whereColumn($table.'.order_id','orders.id');
-            if ($permission === 'analysis.view') $column->where('orders.order_kind','!=',OrderKind::FulfillmentDerived->value);
+            $column = DB::table($table)->select($attribute)->whereColumn($table.'.order_id', 'orders.id');
+            if ($permission === 'analysis.view') {
+                $column->where('orders.order_kind', '!=', OrderKind::FulfillmentDerived->value);
+            }
             $registryColumns[$id] = $column;
         }
-        $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable','string','max:120']);
+        $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable', 'string', 'max:120']);
         // Reject invented or unsupported registry filters, rather than
         // silently returning a misleading unfiltered page.
         foreach (array_keys($request->query()) as $key) {
-            if (str_starts_with($key,'grid_of__') && ! array_key_exists($key,$registryFilterRules)) {
-                throw \Illuminate\Validation\ValidationException::withMessages([$key=>'Unsupported registry query field.']);
+            if (str_starts_with($key, 'grid_of__') && ! array_key_exists($key, $registryFilterRules)) {
+                throw ValidationException::withMessages([$key => 'Unsupported registry query field.']);
             }
         }
         $data = $request->validate([
@@ -125,12 +131,16 @@ final class OrderMasterController
             $base->where(function (Builder $scope) use ($ownerId): void {
                 $scope->where(function (Builder $root) use ($ownerId): void {
                     $root->where('orders.order_kind', OrderKind::KolFulfillment->value);
-                    if ($ownerId !== null) $root->where('orders.owner_id', $ownerId);
+                    if ($ownerId !== null) {
+                        $root->where('orders.owner_id', $ownerId);
+                    }
                 })->orWhere(function (Builder $child) use ($ownerId): void {
                     $child->where('orders.order_kind', OrderKind::FulfillmentDerived->value)
                         ->whereHas('fulfillmentParent', function (Builder $parent) use ($ownerId): void {
                             $parent->withTrashed()->where('order_kind', OrderKind::KolFulfillment->value);
-                            if ($ownerId !== null) $parent->where('owner_id', $ownerId);
+                            if ($ownerId !== null) {
+                                $parent->where('owner_id', $ownerId);
+                            }
                         });
                 });
             });
@@ -170,15 +180,14 @@ final class OrderMasterController
             if ($filters[$key] !== '') {
                 // Explicit ESCAPE works in both MySQL and SQLite; user-entered
                 // percent / underscore remain literal rather than wildcards.
-                $pattern='%'.strtr($filters[$key],['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
+                $pattern = '%'.strtr($filters[$key], ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
                 if ($column instanceof \Illuminate\Database\Query\Builder) {
-                    $base->whereRaw('('.$column->toSql().") LIKE ? ESCAPE '!'",[...$column->getBindings(),$pattern]);
+                    $base->whereRaw('('.$column->toSql().") LIKE ? ESCAPE '!'", [...$column->getBindings(), $pattern]);
                 } else {
-                    $base->whereRaw($column." LIKE ? ESCAPE '!'",[$pattern]);
+                    $base->whereRaw($column." LIKE ? ESCAPE '!'", [$pattern]);
                 }
             }
         }
-
 
         $counts = [];
         foreach (['all', 'normal', 'operational', 'trash', 'pending', 'exception'] as $view) {
@@ -200,9 +209,9 @@ final class OrderMasterController
             'owner:id,name', 'address', 'items.product', 'shipment.warehouse', 'collaborationPartner:id,name',
             'fulfillmentParent' => fn ($parent) => $parent->withTrashed()->select('id', 'operational_archived_at', 'archived_at', 'deleted_at', 'workflow_status', 'order_kind', 'owner_id', 'routing_warehouse_code'),
             'fulfillmentParent.operationalMarkers',
-            'operationalMarkers','fulfillmentAllocation','shipment.overseaReview','procurementOrder','externalReferences',
-            'originalFulfillmentChildren.shipment.warehouse','originalFulfillmentChildren.shipment.overseaReview',
-            'originalFulfillmentChildren.operationalMarkers','originalFulfillmentChildren.fulfillmentParent.operationalMarkers',
+            'operationalMarkers', 'fulfillmentAllocation', 'shipment.overseaReview', 'procurementOrder', 'externalReferences',
+            'originalFulfillmentChildren.shipment.warehouse', 'originalFulfillmentChildren.shipment.overseaReview',
+            'originalFulfillmentChildren.operationalMarkers', 'originalFulfillmentChildren.fulfillmentParent.operationalMarkers',
             'activeFulfillmentChildren',
         ])->orderBy($sortColumn, $filters['direction'])->orderBy('orders.id', 'desc')
             ->paginate((int) $filters['per_page'])->withQueryString();
@@ -210,7 +219,7 @@ final class OrderMasterController
         $fallback = $metadata->fallbackProductsForOrders($orders->getCollection());
         app(OrderContactProjection::class)->prime($orders->getCollection());
 
-        $orderFields = app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.master.v1');
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.master.v1');
 
         return Inertia::render('Orders/Master', [
             'orderFields' => $orderFields,
@@ -235,7 +244,7 @@ final class OrderMasterController
                     'can_edit_workflow_status' => $workflowPolicy['can_edit'],
                     'workflow_status_options' => $workflowPolicy['options'],
                     'archive_state' => $isTrash ? 'trash' : ($isOperational ? 'operational' : 'normal'),
-                    'warehouse' => $order->routing_warehouse_code ?: $order->shipment?->warehouse?->name,
+                    'warehouse' => app(OrderWarehouseRouting::class)->project($order)['name'],
                     'recipient' => $order->address?->recipient_name,
                     'email' => $order->address?->email,
                     'skus' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->unique()->implode(' / '),
@@ -307,9 +316,8 @@ final class OrderMasterController
                 'recipient' => $query->whereHas('address', fn (Builder $address) => $address->where('recipient_name', 'like', $like)),
                 'sku' => $query->whereHas('items', fn (Builder $item) => $item->where('sku', 'like', $like)
                     ->orWhere('source_sku', 'like', $like)->orWhere('final_sku', 'like', $like)),
-                'warehouse' => $query->where(fn (Builder $warehouse) => $warehouse
-                    ->where('orders.routing_warehouse_code', 'like', $like)
-                    ->orWhereHas('shipment.warehouse', fn (Builder $actual) => $actual->where('name', 'like', $like))),
+                'warehouse' => app(OrderWarehouseRouting::class)
+                    ->filterCurrentWarehouse($query, $filters['grid_warehouse']),
                 'status' => $query->where('orders.order_status', 'like', $like),
                 'date' => $query->where('orders.order_date', 'like', $like),
                 'source' => $query->where('orders.source_type', 'like', $like),

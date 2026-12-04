@@ -7,13 +7,17 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
-use App\Modules\Logistics\Application\CarrierRoutingPolicy;
+use App\Modules\Logistics\Application\AllocationCostReviewHold;
+use App\Modules\Logistics\Application\AllocationCostReviewSettings;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
 use App\Modules\Logistics\Application\AssistedFulfillmentService;
-use App\Modules\Logistics\Application\AllocationDispatchFence;
-use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
+use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
+use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\PendingFulfillmentReallocationService;
+use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
+use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Infrastructure\Models\FulfillmentAllocation;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -64,11 +68,10 @@ final class OrderWarehouseRouting
         if (! $manual) {
             $order->loadMissing('shipment.warehouse');
             $code = $order->shipment?->warehouse?->code;
-            if ($code === null && $order->fulfillment_parent_id !== null) {
-                $order->loadMissing('fulfillmentParent');
-                $code = $order->fulfillmentParent?->routing_warehouse_code;
-            }
+            // Each executable child owns its own warehouse. Its parent's route
+            // is never a substitute for a missing physical allocation.
         }
+        $code = $code === null ? null : strtoupper(trim((string) $code));
         $names = collect((array) config('warehouse_master.warehouses'))
             ->mapWithKeys(fn (array $item, string $key) => [$key => $item['name_zh'] ?? $key]);
         $name = match ($code) {
@@ -205,9 +208,9 @@ final class OrderWarehouseRouting
                 && ($shipment?->warehouse_id === null ? null : (int) $shipment->warehouse_id) === $targetWarehouseId) {
                 return $this->project($locked);
             }
-            \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($locked);
+            AllocationCostReviewHold::assertReleased($locked);
             abort_if($locked->fulfillment_parent_id === null && $targetWarehouseId !== null
-                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                && app(AllocationCostReviewSettings::class)->current(true)['enabled'],
                 409, '费用审核已开启，请在待分仓提交完整方案；已有分仓请先撤销后重新提交。');
             $reactivatedUnassignedChild = $locked->fulfillment_parent_id !== null
                 && ($locked->workflow_status === 'pending_allocation'
@@ -222,10 +225,10 @@ final class OrderWarehouseRouting
                 );
 
                 return [...$this->project($updated->fresh(['shipment.warehouse'])),
-                    'cost_review_pending'=>$updated->fulfillmentAllocation?->status === \App\Modules\Logistics\Application\AllocationCostReviewSettings::PENDING];
+                    'cost_review_pending' => $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING];
             }
             abort_if($locked->fulfillment_parent_id !== null && $targetWarehouseId !== null
-                && app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+                && app(AllocationCostReviewSettings::class)->current(true)['enabled'],
                 409, '费用审核已开启，请在原订单的履约发货中提交子单分仓变更。');
             $this->assertSafeToReassign($locked, $shipment);
             $this->syncSubmittedAllocation($locked, $warehouse, $code, $actor);
@@ -270,6 +273,14 @@ final class OrderWarehouseRouting
             $locked->routing_revision = $revision + 1;
             $locked->save();
             if ($targetWarehouseId !== null) {
+                // A new physical assignment supersedes a prior return to allocation.
+                // Keep explicit staff holds and independent warehouse approval intact.
+                if ($locked->workflow_status === 'pending_allocation') {
+                    app(OrderWorkflowStatusService::class)->set(
+                        $locked, 'pending_review', (int) $locked->workflow_revision, $actor
+                    );
+                    $locked->refresh();
+                }
                 AllocationFreezeLifecycle::release($locked, $actor, 'manual_physical_warehouse_allocation');
             }
             DB::table('order_warehouse_route_histories')->insert([
@@ -295,8 +306,8 @@ final class OrderWarehouseRouting
     public function reassignForReview(Order $order, Warehouse $warehouse, Authenticatable $actor): Order
     {
         abort_unless(DB::transactionLevel() > 0, 500, '改仓必须处于事务内');
-        \App\Modules\Logistics\Application\AllocationCostReviewHold::assertReleased($order);
-        abort_if(app(\App\Modules\Logistics\Application\AllocationCostReviewSettings::class)->current(true)['enabled'],
+        AllocationCostReviewHold::assertReleased($order);
+        abort_if(app(AllocationCostReviewSettings::class)->current(true)['enabled'],
             409, '费用审核已开启，请先撤销原分仓并提交完整新方案，不能绕过费用审核直接改仓。');
         $this->assertSafeToReassign($order, $order->shipment, true);
         AllocationDispatchFence::assertAutomaticAllowed($order);
@@ -352,8 +363,8 @@ final class OrderWarehouseRouting
         abort_if($shipment && ($shipment->shipment_status !== 'pending'
             || filled($shipment->tracking_number) || $shipment->shipped_at !== null), 409,
             '已有真实物流或追踪单号，禁止直接修改发货仓。');
-        abort_if(\App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch::guarded((int) $order->id), 409, '加拿大仓已有推送或待核实记录，禁止改仓。');
-        abort_if(\App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch::guarded((int)$order->id),409,'美东仓订单正在推送或待核实，禁止改仓。');
+        abort_if(CanadaOutboundBatch::guarded((int) $order->id), 409, '加拿大仓已有推送或待核实记录，禁止改仓。');
+        abort_if(UsNyOutboundBatch::guarded((int) $order->id), 409, '美东仓订单正在推送或待核实，禁止改仓。');
         abort_if($order->shipmentAttempts()->exists()
             || DB::table('shipout_dispatch_attempts')->where('order_id', $order->id)->exists(), 409,
             '存在已提交仓库或历史物流尝试，禁止通过所属分仓直接改仓。');
@@ -440,6 +451,62 @@ final class OrderWarehouseRouting
             'reviewed_by' => null,
             'reviewed_at' => null,
         ])->save();
+    }
+
+    /** Shared warehouse search: only an explicit current route, or a legacy
+     * physical warehouse when no explicit route exists. Never match old routes.
+     */
+    public function filterCurrentWarehouse(Builder $orders, string $input): Builder
+    {
+        $needle = mb_strtolower(trim($input));
+        if ($needle === '') {
+            return $orders;
+        }
+        $names = collect((array) config('warehouse_master.warehouses'))
+            ->mapWithKeys(fn (array $row, string $code) => [$code => $row['name_zh'] ?? $code])
+            ->put(self::UNASSIGNED, '未分仓')
+            ->put(self::OUTSOURCE, '外采 → 中国工厂发货');
+        $codes = $names->filter(fn ($name, $code) => str_contains(mb_strtolower($name), $needle)
+            || str_contains(mb_strtolower($code), $needle))->keys()->all();
+        $pattern = '%'.strtr($needle, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+
+        return $orders->where(function (Builder $current) use ($codes, $pattern): void {
+            $current->whereIn(DB::raw('UPPER(orders.routing_warehouse_code)'), $codes)
+                ->orWhere(function (Builder $legacy) use ($codes, $pattern): void {
+                    $legacy->whereNull('orders.routing_warehouse_code')
+                        ->where(function (Builder $physical) use ($codes, $pattern): void {
+                            $physical->whereHas('shipment.warehouse', fn (Builder $warehouse) => $warehouse
+                                ->where(fn (Builder $match) => $match
+                                    ->whereIn(DB::raw('UPPER(code)'), $codes)
+                                    ->orWhereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$pattern])
+                                    ->orWhereRaw("LOWER(code) LIKE ? ESCAPE '!'", [$pattern])));
+                            if (in_array(self::UNASSIGNED, $codes, true)) {
+                                $physical->orWhereDoesntHave('shipment.warehouse');
+                            }
+                        });
+                });
+        });
+    }
+
+    /** Real dispatch requires the current logical route and physical warehouse
+     * to agree. A null legacy route may use the physical warehouse; an explicit
+     * UNASSIGNED route never inherits old shipment evidence.
+     */
+    public static function matchesPhysicalWarehouse(Order $order, string $physicalCode): bool
+    {
+        $physicalCode = strtoupper(trim($physicalCode));
+        if ($physicalCode === '') {
+            return false;
+        }
+        if ($order->routing_warehouse_code === null) {
+            return true;
+        }
+        $route = strtoupper(trim((string) $order->routing_warehouse_code));
+        if ($route === self::UNASSIGNED || $route === '') {
+            return false;
+        }
+
+        return ($route === self::OUTSOURCE ? 'FACTORY' : $route) === $physicalCode;
     }
 
     /** Order-based workbench scope: logical route wins over legacy Shipment warehouse. */
