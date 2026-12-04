@@ -198,3 +198,5 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | /orders/collaboration/pricing | 共用内部界面回归 | 待最终验收 | 待发布 |
 
 Dev evidence: isolated Chrome 1500px / 1024px, all five internal routes passed surface and overflow checks; route screenshots captured in private disposable run directory. Existing B2B standard/dealer/partner review, customer-specific SKU/rules, existing share URL and revocation browser regression PASS. Typecheck/build and 30-tab guard PASS. Synthetic UAT data only; actual Owner live inspection and production release remain pending.
+
+Owner-approved menu label adjustment (PR #1045): level-1 code b2b label B2B 业务 → B2B. Runtime and approved baseline updated together; code, URL, route, permission, emoji, order and all children unchanged. MENU_IMPACT: YES; explicit Owner authorization.
