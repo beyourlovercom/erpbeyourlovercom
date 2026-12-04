@@ -24,6 +24,8 @@ final class ShipOutProductionReadOnlyGateway
 
     private const ORDER_DETAIL = '/open-api/oms/order/query';
 
+    private const INBOUND_LIST = '/open-api/oms/inbound/list';
+
     /** @return list<array{warehouseId:string,warehouseName:string}> */
     public function warehouses(): array
     {
@@ -43,6 +45,26 @@ final class ShipOutProductionReadOnlyGateway
         }
 
         return $result;
+    }
+
+    /** Read only; exact inbound number and configured production warehouse. */
+    public function inboundByReference(string $reference): array
+    {
+        $warehouseId = trim((string) config('shipout.production_warehouse_id'));
+        if ($warehouseId === '' || ! preg_match('/^[A-Za-z0-9-]{1,80}$/D', $reference)) {
+            throw new RuntimeException('SHIPOUT_INBOUND_SCOPE_INVALID');
+        }
+        $page = $this->page(self::INBOUND_LIST, ['warehouseId' => $warehouseId, 'inboundOrderNO' => $reference, 'curPageNo' => 1, 'pageSize' => 10], 1, 10);
+        if ($page['total'] !== count($page['records']) || $page['total'] > 1) {
+            throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_AMBIGUOUS');
+        }
+        foreach ($page['records'] as $row) {
+            if ((string) ($row['warehouseId'] ?? '') !== $warehouseId || (string) ($row['inboundOrderNO'] ?? '') !== $reference) {
+                throw new RuntimeException('SHIPOUT_INBOUND_IDENTITY_MISMATCH');
+            }
+        }
+
+        return $page;
     }
 
     /** @return array{records:list<array<string,mixed>>,total:int} */
@@ -337,7 +359,7 @@ final class ShipOutProductionReadOnlyGateway
         if (! (bool) config('shipout.production_read_enabled', false)) {
             throw new RuntimeException('SHIPOUT_PROD_READ_DISABLED');
         }
-        if (! in_array($path, [self::WAREHOUSES, self::PRODUCTS, self::STOCK, self::ORDER_LIST, self::ORDER_DETAIL], true)) {
+        if (! in_array($path, [self::WAREHOUSES, self::PRODUCTS, self::STOCK, self::ORDER_LIST, self::ORDER_DETAIL, self::INBOUND_LIST], true)) {
             throw new RuntimeException('SHIPOUT_PROD_PATH_DENIED');
         }
         $key = trim((string) config('shipout.production_app_key', ''));

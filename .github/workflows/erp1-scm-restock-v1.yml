@@ -1,0 +1,39 @@
+name: ERP1 SCM Restock V1 CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Logistics/Application/Restock/**'
+      - 'app/Modules/Logistics/Experience/Jobs/ProcessScmInboundRead.php'
+      - 'resources/js/Pages/SCM/**'
+      - 'resources/js/Components/SCM/**'
+      - 'tests/Feature/Scm*'
+      - '.github/workflows/erp1-scm-restock-v1.yml'
+permissions:
+  contents: read
+jobs:
+  scm-exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3, zip
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci --no-audit --no-fund
+      - run: ln -s Pages resources/js/pages
+      - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php
+      - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Production route scope
+        run: |
+          APP_ENV=production php artisan route:list --path=logistics/restock | grep 'logistics/restock'
+          ! APP_ENV=production php artisan route:list --path=_scm-read-worker | grep '_scm-read-worker'

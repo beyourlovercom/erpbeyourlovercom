@@ -79,7 +79,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $levelTwo = collect($items)->where('level', 2)->values();
 
         $this->assertCount(14, $levelOne, self::MISMATCH.': level-1 count');
-        $this->assertCount(75, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
+        $this->assertCount(76, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
         $this->assertSame(['settings-backup'], $levelTwo->where('code', 'settings-backup')->pluck('code')->all(), self::MISMATCH.': backup child approval');
         $this->assertSame(['settings-fx'], $levelTwo->where('code', 'settings-fx')->pluck('code')->all(), self::MISMATCH.': FX child approval');
         $this->assertSame(
@@ -106,9 +106,10 @@ class ApprovedMenuBaselineTest extends TestCase
         $this->assertSame([
             'logistics-wait-stock', 'logistics-china', 'logistics-oversea', 'logistics-tingon',
             'logistics-awaiting-tracking', 'logistics-in-transit', 'logistics-exceptions',
-            'logistics-carriers', 'logistics-rates',
+            'logistics-carriers', 'logistics-rates', 'logistics-restock',
         ], $items->pluck('code')->all());
-        $rate = $items->last();
+        $rate = $items->firstWhere('code', 'logistics-rates');
+        $this->assertSame('/logistics/restock', $items->last()['url']);
         $this->assertSame('运费测算', $rate['label_zh']);
         $this->assertSame('/logistics/rates', $rate['url']);
         $this->assertSame('logistics.rates', $rate['route']);
