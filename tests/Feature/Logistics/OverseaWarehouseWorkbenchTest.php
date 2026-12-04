@@ -922,6 +922,45 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_authorized_manual_shipment_persists_without_fifo_lots_in_both_entrypoints(): void
+    {
+        config(['warehouse_storage_aging.fifo_consumption_enabled' => true]);
+        $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $viewer = $this->userWith(['logistics.view', 'orders.view']);
+        $warehouses = $this->warehouses();
+        Http::fake();
+        foreach (['DE', 'US-NY', 'US-SM', 'US-LA', 'CA'] as $i => $code) {
+            foreach ([false, true] as $takeover) {
+                $o = $this->orderAt($warehouses[$code], 'FIFO-MANUAL-'.$code.'-'.(int) $takeover);
+                $this->actingAs($actor)->post('/logistics/oversea/orders/'.$o->id.'/approve')->assertRedirect();
+                $carrier = Carrier::query()->firstOrCreate(['name' => 'FifoCarrier'], ['name_en' => 'FifoCarrier', 'is_active' => true]);
+                $carrier->services()->firstOrCreate(['service_value' => 'FifoService'], ['service_key' => 'fifo-service', 'is_active' => true, 'sort_order' => 1]);
+                $o->shipment()->update(['carrier' => 'FifoCarrier', 'service' => 'FifoService']);
+                $tracking = 'FIFO-TRACK-'.$i.'-'.(int) $takeover;
+                if ($takeover) {
+                    $o->operationalMarkers()->create(['marker' => 'warehouse_manual_takeover', 'marked_by' => $actor->id, 'marked_at' => now()]);
+                    $url = '/logistics/oversea/orders/'.$o->id.'/manual-takeover-ship';
+                    $body = ['tracking_number' => $tracking, 'outbound_reference' => 'FIFO-OUT-'.$i, 'confirmed' => true, 'expected_workflow_revision' => $o->fresh()->workflow_revision];
+                    $this->actingAs($viewer)->postJson($url, $body)->assertForbidden();
+                    $this->actingAs($actor)->postJson($url, $body)->assertOk()->assertJsonPath('provider_post', false);
+                } else {
+                    $url = '/logistics/orders/'.$o->id.'/ship';
+                    $body = ['warehouse_id' => $warehouses[$code]->id, 'carrier' => 'FifoCarrier', 'service' => 'FifoService', 'tracking_number' => $tracking, 'shipped_at' => '2026-12-04T01:40:00Z'];
+                    $this->actingAs($viewer)->post($url, $body)->assertForbidden();
+                    $this->actingAs($actor)->post($url, $body)->assertRedirect();
+                }
+                $this->assertDatabaseHas('orders', ['id' => $o->id, 'order_status' => 'shipped']);
+                $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'shipment_status' => 'shipped', 'tracking_number' => $tracking]);
+                $audit = AuditRecord::query()->where('action', 'shipment.warehouse_cost_reconciliation_pending')->where('entity_id', $o->shipment->id)->sole();
+                $this->assertStringContainsString('sellable_fifo_lot_missing', json_encode($audit));
+            }
+        }
+        $this->assertDatabaseCount('warehouse_inventory_lots', 0);
+        $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+        $this->assertDatabaseCount('warehouse_storage_aging_accruals', 0);
+        Http::assertNothingSent();
+    }
+
     public function test_us_sm_proven_local_precreate_exception_can_be_restored_by_employee(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);

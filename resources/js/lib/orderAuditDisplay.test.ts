@@ -12,6 +12,7 @@ describe('order audit display', () => {
       'order.inbound_created': '同步并创建订单',
       'domestic.review_approve': '国内物流审核通过',
       'oversea.review_reject': '海外仓审核驳回',
+      'shipment.warehouse_cost_reconciliation_pending': '库存成本待核算（发货已记录）',
     }
     for (const [action, label] of Object.entries(actions)) expect(orderAuditAction(action)).toBe(label)
     expect(orderAuditAction('new.event')).toBe('其他操作（new.event）')

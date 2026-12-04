@@ -62,7 +62,7 @@ jobs:
       - name: Order mutation frontend types (same PR head)
         run: npm run typecheck
       - name: Order editor buttons and interaction regression (same PR head)
-        run: npx vitest run resources/js/Pages/Orders/Show.test.ts resources/js/Pages/Orders/Index.test.ts
+        run: npx vitest run resources/js/Pages/Orders/Show.test.ts resources/js/Pages/Orders/Index.test.ts resources/js/lib/orderAuditDisplay.test.ts
       - name: OMS P3 preview and confirm interaction (same PR head)
         run: npx vitest run resources/js/Components/Orders/OrderOmsTransfer.test.ts
       - name: Overseas review UI, column filters and bulk action contract (same PR head)
@@ -83,6 +83,8 @@ jobs:
         run: php artisan test tests/Feature/Orders/OrderItemAmendmentPreflightTest.php
       - name: Overseas review HTTP, permissions, batch and audit readback contract (same PR head)
         run: php artisan test tests/Feature/Logistics/OverseaWarehouseWorkbenchTest.php
+      - name: Warehouse FIFO accounting evidence and manual fulfillment isolation
+        run: php artisan test tests/Feature/InventoryWarehouseStorageAgingP9OperationalTest.php
       - name: Six-grid force return HTTP, permissions, warehouse clear and audit readback (same PR head)
         run: php artisan test tests/Feature/Logistics/WarehouseBatchReturnAllocationTest.php tests/Feature/Logistics/DomesticBusinessReviewTest.php tests/Feature/Logistics/PendingAllocationEntryPolicyTest.php
       - name: Domestic tracking draft and shipping freeze lifecycle (same PR head)
