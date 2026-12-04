@@ -760,6 +760,53 @@ final class PriceBookService
         return (object) ['storage_path' => $path, 'mime_type' => 'image/jpeg'];
     }
 
+    /** Only expose a published, exact SKU permalink on the configured production store. */
+    private function publicProductLinks(iterable $rows): array
+    {
+        $wanted = collect($rows)->keyBy('product_id');
+        $connection = (string) config('services.woocommerce.connection_key', 'beyourlover.com');
+        $base = parse_url((string) config('services.woocommerce.url'));
+        if (($base['scheme'] ?? '') !== 'https'
+            || ! in_array(strtolower($base['host'] ?? ''), ['beyourlover.com', 'www.beyourlover.com'], true)) {
+            return [];
+        }
+
+        $snapshots = DB::table('product_provider_snapshots')
+            ->whereIn('product_id', $wanted->keys())
+            ->where('provider', 'woocommerce')->where('connection_key', $connection)
+            ->where('provider_status', 'publish')->whereNotNull('permalink')->get()->groupBy('product_id');
+        $references = DB::table('product_external_references')
+            ->whereIn('product_id', $wanted->keys())
+            ->where('provider', 'woocommerce')->where('connection_key', $connection)
+            ->get()->groupBy('product_id');
+
+        $links = [];
+        foreach ($snapshots as $id => $items) {
+            $refs = $references->get($id, collect());
+            if ($items->count() !== 1 || $refs->count() !== 1 || $refs->first()->reference_type !== 'product') {
+                continue;
+            }
+            $snapshot = $items->first();
+            if ((string) $snapshot->remote_product_id !== (string) $refs->first()->reference
+                || $snapshot->provider_sku !== $wanted[$id]['sku']) {
+                continue;
+            }
+            $url = $snapshot->permalink;
+            $parts = parse_url($url);
+            if (! filter_var($url, FILTER_VALIDATE_URL) || preg_match('/[[:cntrl:][:space:]]/', $url) || str_contains($url, chr(92))
+                || ($parts['scheme'] ?? '') !== 'https'
+                || ! in_array(strtolower($parts['host'] ?? ''), ['beyourlover.com', 'www.beyourlover.com'], true)
+                || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])
+                || isset($parts['query']) || isset($parts['fragment'])
+                || in_array($parts['path'] ?? '', ['', '/'], true)) {
+                continue;
+            }
+            $links[$id] = $url;
+        }
+
+        return $links;
+    }
+
     public function shared(string $token, ?string $shareId = null): array
     {
         [$book, $revision] = $this->sharedRevision($token, $shareId);
@@ -782,7 +829,8 @@ final class PriceBookService
             unset($terms['your_price_description']);
         }
         $sourceImages = $book->kind === 'partner' ? [] : $this->sourceImagePaths($rows->filter(fn ($row) => ! $images->get($row['product_id'], collect())->contains(fn ($m) => $this->localImage($m))));
-        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book, $sourceImages) {
+        $productLinks = $book->kind === 'partner' ? [] : $this->publicProductLinks($rows);
+        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book, $sourceImages, $productLinks) {
             $result = array_intersect_key($r, array_flip(['sku', 'name', 'brand', 'unit_price', 'specifications', 'features']));
             $catalogueBrand = self::catalogueBrand($r);
             if ($catalogueBrand && $book->kind !== 'partner') {
@@ -791,6 +839,9 @@ final class PriceBookService
             $media = $images->get($r['product_id'], collect());
             $result['has_image'] = $media->contains(fn ($m) => $this->localImage($m)) || isset($sourceImages[$r['product_id']]);
             $result['image_url'] = $media->map(fn ($m) => $this->publicImage($m))->filter()->first();
+            if (isset($productLinks[$r['product_id']])) {
+                $result['product_url'] = $productLinks[$r['product_id']];
+            }
             if (in_array($book->kind, ['standard', 'brand_share'], true)) {
                 unset($result['unit_price']);
                 if ($book->kind === 'brand_share') {

@@ -255,6 +255,33 @@ final class PricingCenterTest extends TestCase
         $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk();
     }
 
+    public function test_public_discover_only_uses_exact_published_production_product_permalink(): void
+    {
+        config(['services.woocommerce.url' => 'https://www.beyourlover.com', 'services.woocommerce.connection_key' => 'beyourlover.com']);
+        $staff = $this->user(['module.b2b']);
+        $p = Product::query()->create(['sku' => 'DISCOVER-PROBE', 'name' => 'Synthetic', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $this->submit($staff, $this->book(), [$this->row($p, ['catalogue_brand' => 'BYL', 'msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17'])]);
+        $this->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertOk();
+        $request = fn () => $this->postJson('/b2b/shared/data', ['slug' => 'global'])->assertOk();
+        $request()->assertJsonMissingPath('rows.0.product_url');
+        DB::table('product_external_references')->insert(['product_id' => $p->id, 'provider' => 'woocommerce', 'connection_key' => 'beyourlover.com', 'reference_type' => 'product', 'reference' => '9118', 'created_at' => now(), 'updated_at' => now()]);
+        $snapshot = \App\Modules\Products\Infrastructure\Models\ProductProviderSnapshot::create(['product_id' => $p->id, 'provider' => 'woocommerce', 'connection_key' => 'beyourlover.com', 'remote_product_id' => '9118', 'provider_sku' => $p->sku, 'provider_status' => 'publish', 'permalink' => 'https://www.beyourlover.com/product/synthetic-discover/', 'payload_hash' => str_repeat('a',64), 'last_synced_at' => now()]);
+        $request()->assertJsonPath('rows.0.product_url', 'https://www.beyourlover.com/product/synthetic-discover/');
+        foreach ([
+            ['provider_status' => 'draft'],
+            ['provider_status' => 'private'],
+            ['provider_status' => 'publish', 'provider_sku' => 'OTHER-SKU'],
+            ['provider_sku' => $p->sku, 'remote_product_id' => '9999'],
+            ['remote_product_id' => '9118', 'permalink' => 'https://dev.beyourlover.com/product/test/'],
+            ['permalink' => 'https://www.beyourlover.com.evil.example/product/test/'],
+            ['permalink' => 'javascript:alert(1)'],
+            ['permalink' => null],
+        ] as $change) {
+            $snapshot->update($change);
+            $request()->assertJsonMissingPath('rows.0.product_url');
+        }
+    }
+
     public function test_published_brand_share_uses_private_exact_workbook_thumbnail_fallback(): void
     {
         Storage::fake('local');
