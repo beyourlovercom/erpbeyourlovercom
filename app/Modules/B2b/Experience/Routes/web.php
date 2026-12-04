@@ -21,6 +21,8 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::post('/b2b/data/source-workbooks/{version}/submit', [W::class, 'submit'])->whereNumber('version')->middleware('throttle:10,1,b2b-source-submit')->name('b2b.sources.submit');
     Route::get('/b2b/data/books', [C::class, 'books'])->name('b2b.books');
     Route::get('/b2b/data/entities', [C::class, 'entities'])->name('b2b.entities');
+    Route::get('/b2b/data/brand-shares', [C::class, 'brandShares']);
+    Route::post('/b2b/data/brand-shares', [C::class, 'issueBrandShare'])->middleware('throttle:20,1,b2b-brand-share');
     Route::get('/b2b/data/approved-catalogue', [C::class, 'approvedCatalogue'])->name('b2b.approved-catalogue');
     Route::get('/b2b/data/products', [C::class, 'products'])->name('b2b.products');
     Route::post('/b2b/data/companies', [C::class, 'createCompany'])->middleware('throttle:30,1,b2b-company')->name('b2b.company.store');

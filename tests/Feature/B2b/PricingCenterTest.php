@@ -140,7 +140,7 @@ final class PricingCenterTest extends TestCase
         $book = $this->book();
         $rows = [];
         for ($i = 1; $i <= 55; $i++) {
-            $p = Product::query()->create(['sku' => 'GENERAL-'.str_pad((string) $i, 3, '0', STR_PAD_LEFT), 'name' => 'Catalogue product '.$i, 'brand' => 'Example', 'is_active' => true, 'standard_purchase_cost' => 1.23]);
+            $p = Product::query()->create(['sku' => 'GENERAL-'.str_pad((string) $i, 3, '0', STR_PAD_LEFT), 'name' => 'Catalogue product '.$i, 'brand' => 'BeYourLover', 'is_active' => true, 'standard_purchase_cost' => 1.23]);
             $rows[] = $this->row($p, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17']);
         }
         $this->actingAs($outsider)->getJson('/b2b/data/approved-catalogue')->assertForbidden();
@@ -152,7 +152,9 @@ final class PricingCenterTest extends TestCase
 
         $catalogue = $this->actingAs($staff)->getJson('/b2b/data/approved-catalogue')->assertOk()->assertJsonCount(55, 'products')->assertJsonPath('terms.wholesale_moq', 20)->json();
         $this->assertSame($draft, $catalogue['revision_id']);
-        $link = $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertOk()->json('path');
+        $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertUnprocessable();
+        $link = $this->postJson("/b2b/data/brand-shares", ['brand' => 'BYL'])->assertOk()->json('path');
+        $shareBook = (int) DB::table('b2b_price_books')->where('identity_key', 'brand-share:BYL')->value('id');
         $token = explode('#', $link)[1];
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('kind', 'standard')
             ->assertJsonCount(55, 'rows')->assertJsonPath('rows.0.tiers.distributor_price', '17.00')
@@ -170,15 +172,82 @@ final class PricingCenterTest extends TestCase
         $rows[0]['distributor_price'] = '19';
         $next = $this->submit($staff, $book, $rows, $draft);
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.tiers.distributor_price', '19.00');
-        $this->actingAs($staff)->postJson("/b2b/data/books/$book/existing-share")->assertJsonPath('path', $link);
+        $this->actingAs($staff)->postJson("/b2b/data/books/$shareBook/existing-share")->assertJsonPath('path', $link);
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonPath('rows.0.tiers.distributor_price', '19.00')->assertJsonPath('terms.wholesale_moq', 20);
         $this->getJson("/b2b/data/books/$dealer")->assertJsonPath('published.payload.rows.0.unit_price', '15.00');
         Product::query()->whereKey($rows[54]['product_id'])->update(['is_active' => false]);
         $this->getJson('/b2b/data/approved-catalogue')->assertJsonCount(54, 'products');
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertJsonCount(54, 'rows');
-        $this->actingAs($outsider)->postJson("/b2b/data/books/$book/existing-share")->assertForbidden();
-        $this->actingAs($staff)->postJson("/b2b/data/books/$book/share", ['revoke' => true])->assertOk();
+        $this->actingAs($outsider)->postJson("/b2b/data/books/$shareBook/existing-share")->assertForbidden();
+        $this->actingAs($staff)->postJson("/b2b/data/books/$shareBook/share", ['revoke' => true])->assertOk();
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
+    }
+
+    public function test_v3_brand_links_dynamic_all_custom_and_sparse_override_isolation(): void
+    {
+        $staff = $this->user(['module.b2b']);
+        $outsider = $this->user(['orders.view']);
+        $book = $this->book();
+        $a = Product::query()->create(['sku' => 'V3-BYL', 'name' => 'Brand A', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $b = Product::query()->create(['sku' => 'V3-M', 'name' => 'Brand M', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $c = Product::query()->create(['sku' => 'V3-NEW', 'name' => 'New M', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $rows = [
+            $this->row($a, ['catalogue_brand' => 'BYL', 'msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17']),
+            $this->row($b, ['catalogue_brand' => 'MOMONII', 'msrp' => '99', 'wholesale_price' => '35', 'distributor_price' => '27']),
+        ];
+        $rev = $this->submit($staff, $book, $rows, null, ['terms' => ['wholesale_moq' => 20]]);
+        $this->actingAs($outsider)->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertForbidden();
+        $byl = $this->actingAs($staff)->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertOk()->json('path');
+        $m = $this->postJson('/b2b/data/brand-shares', ['brand' => 'MOMONII'])->assertOk()->json('path');
+        $this->assertNotSame($byl, $m);
+        $this->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertJsonPath('path', $byl);
+        $tokenA = explode('#', $byl)[1];
+        $tokenM = explode('#', $m)[1];
+        $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $a->sku);
+        $this->postJson('/b2b/shared/data', ['token' => $tokenM])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $b->sku)->assertJsonPath('rows.0.brand', 'MOMONII');
+        $this->postJson('/b2b/shared/image', ['token' => $tokenA, 'sku' => $b->sku])->assertNotFound();
+        $makeDealer = function ($name) use ($staff) {
+            $company = Company::query()->create(['name' => $name, 'owner_id' => $staff->id, 'status' => 'prospect']);
+            return $this->actingAs($staff)->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        };
+        $all = $makeDealer('All inherited');
+        $custom = $makeDealer('Custom inherited');
+        $legacy = $makeDealer('Legacy snapshot');
+        $policy = ['scope' => 'all', 'selected_ids' => [], 'excluded_ids' => [], 'inherit_terms' => true];
+        $allRev = $this->submit($staff, $all, [['product_id' => $a->id, 'sku' => $a->sku, 'unit_price' => '15']], null, ['policy' => $policy]);
+        $stored = json_decode(DB::table('b2b_price_revisions')->where('id', $allRev)->value('payload'), true);
+        $this->assertCount(1, $stored['rows']);
+        $this->assertSame('all', $stored['policy']['scope']);
+        $this->submit($staff, $custom, [], null, ['policy' => [...$policy, 'scope' => 'custom', 'selected_ids' => [$b->id]]]);
+        $this->submit($staff, $legacy, [$this->row($a, ['unit_price' => '12'])]);
+        $links = [];
+        foreach ([$all, $custom, $legacy] as $id) {
+            $links[$id] = $this->postJson("/b2b/data/books/$id/share", ['revoke' => false, 'reuse' => true])->assertOk()->json('path');
+        }
+        $this->postJson("/b2b/data/books/$all/share", ['revoke' => false, 'reuse' => true])->assertJsonPath('path', $links[$all]);
+        $rows[0]['distributor_price'] = '19';
+        $rows[1]['distributor_price'] = '29';
+        $rows[] = $this->row($c, ['catalogue_brand' => 'MOMONII', 'msrp' => '49', 'wholesale_price' => '15', 'distributor_price' => '9']);
+        $next = $this->submit($staff, $book, $rows, $rev, ['terms' => ['wholesale_moq' => 30]]);
+        $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.tiers.distributor_price', '19.00');
+        $this->postJson('/b2b/shared/data', ['token' => $tokenM])->assertJsonCount(2, 'rows');
+        $allToken = explode('#', $links[$all])[1];
+        $this->postJson('/b2b/shared/data', ['token' => $allToken])->assertOk()->assertJsonCount(3, 'rows')
+            ->assertJsonPath('rows.0.unit_price', '15.00')->assertJsonPath('rows.1.unit_price', '29.00')
+            ->assertJsonPath('rows.2.unit_price', '9.00')->assertJsonPath('terms.wholesale_moq', 30)
+            ->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('policy');
+        $this->postJson('/b2b/shared/data', ['token' => explode('#', $links[$custom])[1]])->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.unit_price', '29.00');
+        $this->postJson('/b2b/shared/data', ['token' => explode('#', $links[$legacy])[1]])->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.unit_price', '12.00');
+        $this->getJson("/b2b/data/books/$all")->assertJsonCount(3, 'published.payload.rows')->assertJsonCount(1, 'published.payload.override_rows');
+        $this->submit($staff, $all, [], $allRev, ['policy' => [...$policy, 'excluded_ids' => [$b->id]]]);
+        $this->postJson('/b2b/shared/data', ['token' => $allToken])->assertJsonCount(2, 'rows')->assertJsonPath('rows.0.unit_price', '19.00');
+        $rows[0]['catalogue_brand'] = 'MOMONII';
+        $this->postJson("/b2b/data/books/$book/submit", ['base_revision_id' => $next, 'currency' => 'USD', 'rows' => $rows])->assertUnprocessable();
+        $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertJsonCount(1, 'rows');
+        $mId = DB::table('b2b_price_books')->where('identity_key', 'brand-share:MOMONII')->value('id');
+        $this->postJson("/b2b/data/books/$mId/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $tokenM])->assertNotFound();
+        $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk();
     }
 
     public function test_legacy_pending_standard_can_be_resolved_by_its_authorized_operator_only(): void
@@ -450,7 +519,9 @@ final class PricingCenterTest extends TestCase
             $w->disconnectWorksheets();
             @unlink($exported);
             $xls = DB::table('b2b_source_workbooks')->where('extension', 'xls')->value('id');
-            $this->getJson("/b2b/data/source-workbooks/$xls/updated-download")->assertUnprocessable();
+            $otherBrandExport = $this->get("/b2b/data/source-workbooks/$xls/updated-download")->assertOk()->baseResponse->getFile()->getPathname();
+            $this->assertSame(DB::table('b2b_source_workbooks')->where('id', $xls)->value('sha256'), hash_file('sha256', $otherBrandExport));
+            @unlink($otherBrandExport);
 
         } finally {
             @unlink($path);

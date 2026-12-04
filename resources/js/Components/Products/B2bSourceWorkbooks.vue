@@ -3,7 +3,7 @@ import {computed,nextTick,onMounted,ref} from 'vue'
 import axios from 'axios'
 type Version={id:number;brand:string;filename:string;extension:string;size_bytes:number;created_at:string;matched:number;rows:number;issues:number}
 type Row={sku:string;name:string|null;product_id:number|null;msrp:string;wholesale_price:string;distributor_price:string;specifications:string;features:string;source_sheet:string;source_row:number;images?:{id:string;cell:string}[];resolved_sku?:string;mapping?:{state:string;product_id:number;product_sku:string;reason:string;review_note?:string}|null;approved_prices?:Record<string,string>;parameter_conflicts?:Record<string,{current:string;incoming:string}>;source_parameters?:Record<string,string>;measurement_candidates?:Record<string,string|number>}
-const props=defineProps<{canEdit:boolean;canProductOperate:boolean;canApprove:boolean;baseRevision:number|null;pending:boolean}>()
+const props=defineProps<{activeBrand?:'BYL'|'MOMONII';canEdit:boolean;canProductOperate:boolean;canApprove:boolean;baseRevision:number|null;pending:boolean}>()
 const includeParameters=ref(false)
 const mappingIndex=ref<number|null>(null),mappingSearch=ref(''),mappingProduct=ref<number|null>(null),mappingReason=ref(''),mappingResults=ref<{id:number;sku:string;name:string}[]>([])
 function startMapping(i:number){mappingIndex.value=i;mappingSearch.value=rows.value[i].sku;mappingProduct.value=null;mappingReason.value='';mappingResults.value=[];nextTick(()=>document.getElementById('source-mapping-editor')?.scrollIntoView({block:'nearest',behavior:'smooth'}))}
@@ -11,14 +11,14 @@ async function findMapping(){await act(async()=>{mappingResults.value=(await axi
 async function submitMapping(){if(mappingIndex.value===null||!mappingProduct.value||!current.value)return;await act(async()=>{await axios.post('/b2b/data/source-workbooks/'+current.value!.id+'/mapping',{index:mappingIndex.value,product_id:mappingProduct.value,reason:mappingReason.value});mappingIndex.value=null;await load();await open(current.value!.id);notice.value='映射已确认。'})}
 async function reviewMapping(index:number,approve:boolean){const note=window.prompt('请填写映射审核说明');if(!note||!current.value)return;await act(async()=>{await axios.post('/b2b/data/source-workbooks/'+current.value!.id+'/mapping-review',{index,approve,note});await load();await open(current.value!.id);notice.value='映射已确认；价格须另行确认发布。'})}
 const emit=defineEmits<{submitted:[]}>()
-const versions=ref<Version[]>([]),current=ref<Version|null>(null),rows=ref<Row[]>([]),issues=ref<{sku:string;reason:string;sheet:string;row:number}[]>([]),selected=ref<number[]>([]),brand=ref('BYL'),file=ref<File|null>(null),busy=ref(false),error=ref(''),notice=ref('')
+const versions=ref<Version[]>([]),current=ref<Version|null>(null),rows=ref<Row[]>([]),issues=ref<{sku:string;reason:string;sheet:string;row:number}[]>([]),selected=ref<number[]>([]),brand=ref(props.activeBrand??'BYL'),file=ref<File|null>(null),busy=ref(false),error=ref(''),notice=ref('')
 async function act(fn:()=>Promise<void>){busy.value=true;error.value='';notice.value='';try{await fn()}catch(e:any){error.value=e.response?.data?.message??'操作失败'}finally{busy.value=false}}
 async function load(){versions.value=(await axios.get('/b2b/data/source-workbooks')).data.versions}
 async function open(id:number){const {data}=await axios.get('/b2b/data/source-workbooks/'+id);current.value=data.version;mappingIndex.value=null;expanded.value=null;search.value='';filter.value='all';rows.value=data.preview.rows;issues.value=data.preview.issues;selected.value=rows.value.flatMap((r,i)=>r.product_id?[i]:[])}
 async function upload(){if(!file.value)return;await act(async()=>{const body=new FormData();body.append('brand',brand.value);body.append('file',file.value!);const {data}=await axios.post('/b2b/data/source-workbooks',body);await load();await open(data.version.id);file.value=null;notice.value='原件已保存，不会自动发布价格。'})}
 async function submit(){if(!current.value||!window.confirm('确认将所选原表价格合并到标准价表并发布？'))return;await act(async()=>{await axios.post('/b2b/data/source-workbooks/'+current.value!.id+'/submit',{base_revision_id:props.baseRevision,include_parameters:includeParameters.value,rows:selected.value.map(index=>({index,product_id:rows.value[index].product_id}))});notice.value='已合并并发布所选价格。';emit('submitted')})}
 const search=ref(''),filter=ref('all'),expanded=ref<number|null>(null),history=ref<string|null>(null)
-const latest=computed(()=>['BYL','MOMONII'].map(b=>({brand:b,versions:versions.value.filter(v=>v.brand===b)})))
+const latest=computed(()=>(props.activeBrand?[props.activeBrand]:['BYL','MOMONII']).map(b=>({brand:b,versions:versions.value.filter(v=>v.brand===b)})))
 const visible=computed(()=>rows.value.map((r,i)=>({r,i})).filter(({r})=>{
  const q=search.value.trim().toLowerCase()
  return (!q||[r.sku,r.name,r.resolved_sku].some(v=>v?.toLowerCase().includes(q)))&&(filter.value==='all'||(filter.value==='matched'&&!!r.product_id)||(filter.value==='unmatched'&&!r.product_id))
@@ -45,7 +45,7 @@ onMounted(()=>act(load))
    <div v-if="history===group.brand" class="version-list"><div v-for="v in group.versions" :key="v.id"><span>{{dateLabel(v.created_at)}} · V{{v.id}}<small>{{v.filename}}</small></span><button class="text-button" :disabled="busy" @click="act(()=>open(v.id))">查看</button><a :href="'/b2b/data/source-workbooks/'+v.id+'/download'">下载</a><a v-if="baseRevision" :href="'/b2b/data/source-workbooks/'+v.id+'/updated-download'">已发布价表</a></div></div>
   </article>
  </div>
- <details v-if="canEdit" class="upload-panel"><summary>上传新版报价文件 <span>保留旧版本</span></summary><div class="source-tools"><select v-model="brand" aria-label="报价文件品牌"><option>BYL</option><option>MOMONII</option></select><input type="file" accept=".xls,.xlsx" aria-label="上传原始报价文件" @change="file=($event.target as HTMLInputElement).files?.[0]??null"><button class="wb-btn primary" :disabled="!file||busy" @click="upload">上传新版原件</button></div></details>
+ <details v-if="canEdit" class="upload-panel"><summary>上传新版报价文件 <span>保留旧版本</span></summary><div class="source-tools"><select v-model="brand" :disabled="!!activeBrand" aria-label="报价文件品牌"><option>BYL</option><option>MOMONII</option></select><input type="file" accept=".xls,.xlsx" aria-label="上传原始报价文件" @change="file=($event.target as HTMLInputElement).files?.[0]??null"><button class="wb-btn primary" :disabled="!file||busy" @click="upload">上传新版原件</button></div></details>
  <div v-if="notice" class="message success" role="status">{{notice}}</div><div v-if="error" class="message error" role="alert">{{error}}</div>
  <div v-if="current" class="preview">
   <header class="preview-heading"><div><span class="eyebrow">PRODUCT CATALOG · USD</span><h3>{{current.brand==='BYL'?'BEYOURLOVER':'MOMONII'}} 商品清单</h3><p>{{current.filename}} · 原件 V{{current.id}}</p></div><button class="text-button" @click="current=null">收起清单</button></header>

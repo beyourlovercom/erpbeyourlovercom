@@ -57,7 +57,8 @@ final class SourceWorkbookController
             $source['product_id'] = $product?->id;
             $source['name'] = $product?->name;
             $source['resolved_sku'] = $product?->sku;
-            $source['approved_prices'] = $product ? array_intersect_key($published->get($product->id, []), array_flip(['msrp', 'wholesale_price', 'distributor_price'])) : [];
+            $priceRow = $product ? $published->get($product->id) : null;
+            $source['approved_prices'] = $priceRow && PriceBookService::catalogueBrand($priceRow) === $version->brand ? array_intersect_key($priceRow, array_flip(['msrp', 'wholesale_price', 'distributor_price'])) : [];
             $source['parameter_conflicts'] = [];
             if ($includeConflicts && $product && ! empty($source['measurement_candidates'])) {
                 $confirmed = [];
@@ -246,7 +247,7 @@ final class SourceWorkbookController
                 continue;
             }
             $row = $current->get($source['product_id']);
-            if (! $row || $row['sku'] !== $source['resolved_sku']) {
+            if (! $row || $row['sku'] !== $source['resolved_sku'] || PriceBookService::catalogueBrand($row) !== $v->brand) {
                 continue;
             }
             if (! Product::query()->businessCatalog()->where('is_active', true)->whereKey($row['product_id'])->where('sku', $row['sku'])->exists()) {
@@ -304,7 +305,7 @@ final class SourceWorkbookController
             if (($previous['msrp_source'] ?? 'manual') === 'www') {
                 $row['msrp'] = $previous['msrp'];
             }
-            $rows->put($p->id, array_merge($previous, $row, ['product_id' => $p->id]));
+            $rows->put($p->id, array_merge($previous, $row, ['product_id' => $p->id, 'catalogue_brand' => $v->brand]));
             if ($includeParameters && ! empty($source['measurement_candidates'])) {
                 $measurements[$p->id] = $source['measurement_candidates'];
             }

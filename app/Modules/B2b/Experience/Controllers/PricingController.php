@@ -106,11 +106,23 @@ final class PricingController
         abort_unless($this->service->canView($r->user(), $b), 403);
         $published = $this->service->revision($b);
         $pending = $this->service->revision($b, 'pending');
-        $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $v->payload, 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
+        $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $this->service->effectivePayload($b, $v), 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
 
         return response()->json(['book' => $this->service->summary($b), 'published' => $format($published), 'pending' => $format($pending), 'can_edit' => $this->service->canEdit($r->user(), $b),
             'default_terms' => $b->kind === 'dealer' && ! $published ? $this->service->approvedCatalogue()['terms'] : [],
             'warehouses' => $b->kind === 'standard' ? [] : collect(app(InventoryAvailabilityReader::class)->activeWarehouses())->map(fn ($w) => ['id' => $w['id'], 'name' => $w['name']])->values()]);
+    }
+
+    public function brandShares(Request $r)
+    {
+        return response()->json(['brands' => $this->service->brandShares($r->user())]);
+    }
+
+    public function issueBrandShare(Request $r)
+    {
+        $brand = $r->validate(['brand' => 'required|in:BYL,MOMONII'])['brand'];
+        $token = $this->service->issueBrandShare($r->user(), $brand);
+        return response()->json(['path' => '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token])->header('Cache-Control', 'private, no-store');
     }
 
     public function approvedCatalogue(Request $r)
@@ -164,8 +176,8 @@ final class PricingController
 
     public function share(Request $r, int $book)
     {
-        $d = $r->validate(['revoke' => 'required|boolean']);
-        $token = $this->service->share($r->user(), $book, (bool) $d['revoke'], ['period' => $r->input('period', 'forever'), 'expires_on' => $r->input('expires_on')]);
+        $d = $r->validate(['revoke' => 'required|boolean', 'reuse' => 'sometimes|boolean']);
+        $token = $this->service->share($r->user(), $book, (bool) $d['revoke'], ['period' => $r->input('period', 'forever'), 'expires_on' => $r->input('expires_on'), 'reuse' => $d['reuse'] ?? false]);
 
         return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
     }

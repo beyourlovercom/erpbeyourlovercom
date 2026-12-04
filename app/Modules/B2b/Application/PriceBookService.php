@@ -23,6 +23,90 @@ final class PriceBookService
 {
     public function __construct(private readonly AuditService $audit) {}
 
+    public const CATALOGUE_BRANDS = ['BYL', 'MOMONII'];
+
+    public static function catalogueBrand(array $row): ?string
+    {
+        if (in_array($row['catalogue_brand'] ?? null, self::CATALOGUE_BRANDS, true)) {
+            return $row['catalogue_brand'];
+        }
+
+        return match (strtoupper(trim((string) ($row['brand'] ?? '')))) {
+            'BEYOURLOVER', 'BYL' => 'BYL',
+            'MOMONI', 'MOMONII' => 'MOMONII',
+            default => null,
+        };
+    }
+
+    private function standardBook(): object
+    {
+        return DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail();
+    }
+
+    public function brandShares(User $actor): array
+    {
+        abort_unless($actor->can('b2b.view'), 403);
+        return collect(self::CATALOGUE_BRANDS)->mapWithKeys(function ($brand) {
+            $book = DB::table('b2b_price_books')->where('identity_key', 'brand-share:'.$brand)->first();
+            return [$brand => $book ? $this->summary($book) : null];
+        })->all();
+    }
+
+    public function issueBrandShare(User $actor, string $brand): string
+    {
+        abort_unless(in_array($brand, self::CATALOGUE_BRANDS, true), 422);
+        abort_unless($actor->can('b2b.view') && $actor->can('b2b.operate'), 403);
+        return DB::transaction(function () use ($actor, $brand) {
+            $master = DB::table('b2b_price_books')->where('identity_key', 'standard')->lockForUpdate()->firstOrFail();
+            $published = $this->revision($master);
+            abort_unless(collect($published?->payload['rows'] ?? [])->contains(fn ($row) => self::catalogueBrand($row) === $brand), 422, '本品牌尚未发布标准报价。');
+            $key = 'brand-share:'.$brand;
+            $book = DB::table('b2b_price_books')->where('identity_key', $key)->first();
+            if (! $book) {
+                $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'brand_share', 'identity_key' => $key, 'owner_id' => $actor->id, 'created_at' => now(), 'updated_at' => now()]);
+                $book = $this->book($id);
+            }
+            if ($book->share_digest) {
+                return $this->existingShare($actor, $book->id);
+            }
+            return $this->share($actor, $book->id, false);
+        });
+    }
+
+    /** Resolve explicit inheritance policy against the current published master, never drafts. */
+    public function effectivePayload(object $book, object $revision): array
+    {
+        $payload = $revision->payload;
+        if ($book->kind !== 'dealer' || ! isset($payload['policy'])) {
+            return $payload;
+        }
+        $policy = $payload['policy'];
+        $standard = $this->revision($this->standardBook());
+        $overrides = collect($payload['rows'])->keyBy('product_id');
+        $standardRows = collect($standard?->payload['rows'] ?? []);
+        $live = Product::query()->businessCatalog()->where('is_active', true)->whereIn('id', $standardRows->pluck('product_id'))->pluck('sku', 'id');
+        $standardRows = $standardRows->filter(fn ($row) => $live->get($row['product_id']) === $row['sku']);
+        $payload['override_rows'] = $payload['rows'];
+        $payload['rows'] = $standardRows->filter(fn ($row) => $policy['scope'] === 'all'
+            ? ! in_array($row['product_id'], $policy['excluded_ids'], true)
+            : in_array($row['product_id'], $policy['selected_ids'], true))
+            ->map(function ($row) use ($overrides, $standard) {
+                $override = $overrides->get($row['product_id']);
+                // An SKU identity change must not transfer a special price to a different SKU.
+                if ($override && $override['sku'] !== $row['sku']) {
+                    $override = null;
+                }
+                return [...$row, 'unit_price' => $override['unit_price'] ?? $row['distributor_price'],
+                    'price_override' => isset($override['unit_price']), 'moq' => $override['moq'] ?? null,
+                    'reference_price' => $row['distributor_price'], 'reference_revision_id' => (int) $standard->id,
+                    'public_tiers' => array_intersect_key($row, array_flip(['msrp', 'wholesale_price', 'distributor_price']))];
+            })->values()->all();
+        if ($policy['inherit_terms']) {
+            $payload['terms'] = $standard?->payload['terms'] ?? [];
+        }
+        return $payload;
+    }
+
     public function book(int $id): object
     {
         return DB::table('b2b_price_books')->where('id', $id)->first() ?? abort(404);
@@ -32,6 +116,7 @@ final class PriceBookService
     {
         return match ($book->kind) {
             'standard' => true,
+            'brand_share' => in_array($book->identity_key, ['brand-share:BYL', 'brand-share:MOMONII'], true),
             'dealer' => Company::query()->whereKey($book->company_id)->whereNull('archived_at')->exists(),
             'partner' => OrderCollaborationPartner::query()->whereKey($book->partner_id)->where('is_active', true)->exists(),
             default => false,
@@ -47,7 +132,7 @@ final class PriceBookService
             return $user->can('b2b.partner.view') || $user->can('b2b.approve');
         }
 
-        return $user->can('b2b.view') && ($book->kind === 'standard' || $user->can('b2b.approve') || Company::query()->whereKey($book->company_id)->where('owner_id', $user->id)->whereNull('archived_at')->exists());
+        return $user->can('b2b.view') && (in_array($book->kind, ['standard', 'brand_share'], true) || $user->can('b2b.approve') || Company::query()->whereKey($book->company_id)->where('owner_id', $user->id)->whereNull('archived_at')->exists());
     }
 
     public function canEdit(User $user, object $book): bool
@@ -57,6 +142,18 @@ final class PriceBookService
 
     public function revision(object $book, string $which = 'published'): ?object
     {
+        if ($book->kind === 'brand_share') {
+            if ($which === 'pending') {
+                return null;
+            }
+            $revision = $this->revision($this->standardBook());
+            if (! $revision) {
+                return null;
+            }
+            $brand = substr($book->identity_key, strlen('brand-share:'));
+            $revision->payload['rows'] = collect($revision->payload['rows'])->filter(fn ($row) => self::catalogueBrand($row) === $brand)->values()->all();
+            return $revision;
+        }
         $id = $which === 'pending' ? $book->pending_revision_id : $book->published_revision_id;
         if (! $id) {
             return null;
@@ -73,6 +170,7 @@ final class PriceBookService
     {
         return match ($book->kind) {
             'standard' => 'B2B 标准产品价表',
+            'brand_share' => $book->identity_key === 'brand-share:BYL' ? 'BeYourLover' : 'MOMONII',
             'dealer' => (string) Company::query()->whereKey($book->company_id)->value('name'),
             'partner' => (string) OrderCollaborationPartner::query()->whereKey($book->partner_id)->value('name'),
             default => '',
@@ -81,14 +179,19 @@ final class PriceBookService
 
     public function summary(object $book): array
     {
+        $revision = $book->kind === 'dealer' ? $this->revision($book) : null;
+        $policy = $revision?->payload['policy'] ?? null;
         return ['id' => (int) $book->id, 'kind' => $book->kind, 'entity_id' => $book->company_id ? (int) $book->company_id : ($book->partner_id ? (int) $book->partner_id : null), 'title' => $this->title($book),
-            'published_revision_id' => $book->published_revision_id ? (int) $book->published_revision_id : null,
+            'published_revision_id' => $book->kind === 'brand_share' ? $this->revision($book)?->id : ($book->published_revision_id ? (int) $book->published_revision_id : null),
             'pending_revision_id' => $book->pending_revision_id ? (int) $book->pending_revision_id : null,
             'share_issued' => ! empty($book->share_digest),
             'share_active' => $this->shareActive($book),
             'share_expires_label' => $book->share_expires_at ? Carbon::parse($book->share_expires_at, 'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d H:i:s').' (北京时间)' : null,
             'share_recoverable' => ! empty($book->share_ciphertext),
-            'share_expires_at' => $book->share_expires_at];
+            'share_expires_at' => $book->share_expires_at,
+            'selection_mode' => $policy['scope'] ?? ($revision ? 'snapshot' : 'all'),
+            'override_count' => $policy ? count(array_filter($revision->payload['rows'], fn ($r) => isset($r['unit_price']))) : ($revision ? count($revision->payload['rows']) : 0),
+            'inherit_terms' => $policy['inherit_terms'] ?? ! $revision];
     }
 
     public function references(array $ids): array
@@ -115,7 +218,7 @@ final class PriceBookService
             'terms' => $revision?->payload['terms'] ?? [],
             'products' => $rows->filter(fn ($row) => $live->get($row['product_id'])?->sku === $row['sku'])
                 ->map(fn ($row) => [...$live->get($row['product_id'])->only(['id', 'sku', 'name', 'brand']),
-                    'specifications' => $row['specifications'] ?? '', 'features' => $row['features'] ?? '',
+                    'specifications' => $row['specifications'] ?? '', 'features' => $row['features'] ?? '', 'catalogue_brand' => self::catalogueBrand($row),
                     'reference' => ['distributor_price' => $row['distributor_price'], 'currency' => 'USD', 'revision_id' => (int) $revision->id]])
                 ->sortBy('sku')->values()->all(),
         ];
@@ -170,6 +273,7 @@ final class PriceBookService
             $rules['rows.*.'.$field] = $money;
         }
         if ($book->kind === 'standard') {
+            $rules['rows.*.catalogue_brand'] = ['sometimes', 'nullable', 'in:BYL,MOMONII'];
             $rules['rows.*.msrp_source'] = ['sometimes', 'in:manual,www'];
             $rules['rows.*.refresh_www'] = ['sometimes', 'boolean'];
         }
@@ -225,6 +329,8 @@ final class PriceBookService
             }
             if ($book->kind === 'standard') {
                 $old = $previous->get((int) $p->id);
+                $row['catalogue_brand'] = $r['catalogue_brand'] ?? $old['catalogue_brand'] ?? self::catalogueBrand($row);
+                abort_if(isset($old['catalogue_brand']) && $old['catalogue_brand'] !== $row['catalogue_brand'], 422, '已归属另一品牌，请勿跨品牌覆盖同一 SKU。');
                 $mode = $r['msrp_source'] ?? $old['msrp_source'] ?? 'manual';
                 $row['msrp_source'] = $mode;
                 if ($mode === 'www') {
@@ -309,6 +415,40 @@ final class PriceBookService
         return $payload;
     }
 
+    private function validateDealerPolicy(object $book, array $input): array
+    {
+        $d = Validator::make($input, [
+            'policy' => 'required|array', 'policy.scope' => 'required|in:all,custom',
+            'policy.selected_ids' => 'present|array|max:500', 'policy.selected_ids.*' => 'integer|distinct|min:1',
+            'policy.excluded_ids' => 'present|array|max:500', 'policy.excluded_ids.*' => 'integer|distinct|min:1',
+            'policy.inherit_terms' => 'required|boolean',
+            'rows' => 'present|array|max:500', 'rows.*.product_id' => 'required|integer|distinct|min:1',
+            'rows.*.sku' => 'required|string|max:255',
+            'rows.*.unit_price' => ['nullable','string','regex:/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/D'],
+            'rows.*.moq' => 'nullable|integer|min:1|max:1000000',
+        ])->validate();
+        $policy = array_intersect_key($d['policy'], array_flip(['scope','selected_ids','excluded_ids','inherit_terms']));
+        $policy['selected_ids'] = array_map('intval', $policy['selected_ids']);
+        $policy['excluded_ids'] = array_map('intval', $policy['excluded_ids']);
+        $active = collect($this->approvedCatalogue()['products'])->keyBy('id');
+        $selected = $active->keys()->filter(fn ($id) => $policy['scope'] === 'all' ? ! in_array($id, $policy['excluded_ids'], true) : in_array($id, $policy['selected_ids'], true));
+        abort_if($selected->isEmpty(), 422, '至少选择一个已发布商品。');
+        // Validate business terms and warehouses with the existing validator; only persist sparse overrides.
+        $sample = $active->get($selected->first());
+        $validated = $this->validatePayload($book, [...$input, 'rows' => [['product_id' => $sample['id'], 'unit_price' => $sample['reference']['distributor_price']]]]);
+        $rows = [];
+        foreach ($d['rows'] as $row) {
+            $product = $active->get((int) $row['product_id']);
+            abort_unless($product && $product['sku'] === $row['sku'], 422, '特殊价格只能设置给已发布且 SKU 一致的有效商品。');
+            if (isset($row['unit_price']) || isset($row['moq'])) {
+                $rows[] = ['product_id' => (int) $product['id'], 'sku' => $product['sku'], 'unit_price' => isset($row['unit_price']) ? number_format((float) $row['unit_price'], 2, '.', '') : null, 'moq' => $row['moq'] ?? null];
+            }
+        }
+        $validated['rows'] = $rows;
+        $validated['policy'] = $policy;
+        return $validated;
+    }
+
     public function submit(User $actor, int $id, array $data): int
     {
         return DB::transaction(function () use ($actor, $id, $data) {
@@ -317,8 +457,12 @@ final class PriceBookService
             abort_if($book->pending_revision_id !== null, 409, '已有待审版本，请先审核或驳回。');
             $base = $data['base_revision_id'] ?? null;
             abort_unless(($book->published_revision_id === null ? null : (int) $book->published_revision_id) === ($base === null ? null : (int) $base), 409, '价表已更新，请重新加载。');
-            $payload = $this->validatePayload($book, $data);
-            abort_if(empty($payload['rows']), 422, '至少选择一个有效商品。');
+            abort_if($book->kind === 'brand_share', 422, '品牌分享使用标准价表维护。');
+            if ($book->kind === 'dealer' && isset($data['policy'])) {
+                DB::table('b2b_price_books')->where('identity_key', 'standard')->lockForUpdate()->firstOrFail();
+            }
+            $payload = $book->kind === 'dealer' && isset($data['policy']) ? $this->validateDealerPolicy($book, $data) : $this->validatePayload($book, $data);
+            abort_if(empty($payload['rows']) && ! isset($payload['policy']), 422, '至少选择一个有效商品。');
             $direct = in_array($book->kind, ['standard', 'dealer'], true);
             $rev = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'base_revision_id' => $book->published_revision_id,
                 'state' => $direct ? 'published' : 'pending', 'payload' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'submitted_by' => $actor->id,
@@ -388,8 +532,12 @@ final class PriceBookService
         return DB::transaction(function () use ($actor, $id, $revoke, $settings) {
             $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
             abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
-            abort_unless(in_array($book->kind, ['standard', 'dealer', 'partner'], true), 422);
+            abort_unless(in_array($book->kind, ['standard', 'brand_share', 'dealer', 'partner'], true), 422);
             abort_unless($revoke || $this->revision($book), 422, '请先审核并发布价表。');
+            abort_if(! $revoke && $book->kind === 'standard' && ! $book->share_digest, 422, 'Please generate a brand-specific catalogue link.');
+            if (! $revoke && ! empty($settings['reuse']) && $book->share_digest) {
+                return $this->existingShare($actor, $id);
+            }
             $expiry = $revoke ? null : $this->shareExpiry($settings);
             $token = $revoke ? null : bin2hex(random_bytes(32));
             DB::table('b2b_price_books')->where('id', $id)->update(['share_digest' => $token ? hash('sha256', $token) : null, 'share_ciphertext' => $token ? Crypt::encryptString($token) : null, 'share_expires_at' => $expiry, 'updated_at' => now()]);
@@ -404,7 +552,7 @@ final class PriceBookService
         return DB::transaction(function () use ($actor, $id, $settings) {
             $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
             abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
-            abort_unless(in_array($book->kind, ['standard', 'dealer', 'partner'], true), 422);
+            abort_unless(in_array($book->kind, ['standard', 'brand_share', 'dealer', 'partner'], true), 422);
             abort_unless($book->share_digest && $this->revision($book), 409, '链接尚未生成或已撤销，请重新生成。');
             $expiry = $this->shareExpiry($settings);
             DB::table('b2b_price_books')->where('id', $id)->update(['share_expires_at' => $expiry, 'updated_at' => now()]);
@@ -419,7 +567,7 @@ final class PriceBookService
     {
         $book = $this->book($id);
         abort_unless($this->canEdit($actor, $book) || ($actor->can('b2b.approve') && $this->canView($actor, $book)), 403);
-        abort_unless(in_array($book->kind, ['standard', 'dealer', 'partner'], true), 422);
+        abort_unless(in_array($book->kind, ['standard', 'brand_share', 'dealer', 'partner'], true), 422);
         abort_unless($this->shareActive($book) && $this->revision($book), 409, '共享链接尚未启用或已经过期。');
         abort_unless($book->share_ciphertext, 409, '历史链接仅保存摘要，无法取回原文。原链接仍有效；如需重新获取，请明确确认重新生成。');
         try {
@@ -438,7 +586,7 @@ final class PriceBookService
         $digest = hash('sha256', $token);
         abort_unless($shareId === null || hash_equals(substr($digest, 0, 24), $shareId), 404);
         $book = DB::table('b2b_price_books')->where('share_digest', $digest)->where(fn ($q) => $q->whereNull('share_expires_at')->orWhere('share_expires_at', '>', now()))->first();
-        abort_unless($book && in_array($book->kind, ['standard', 'dealer', 'partner'], true) && $this->available($book), 404);
+        abort_unless($book && in_array($book->kind, ['standard', 'brand_share', 'dealer', 'partner'], true) && $this->available($book), 404);
         $revision = $this->revision($book);
         abort_unless($revision, 404);
 
@@ -473,8 +621,8 @@ final class PriceBookService
 
     public function sharedImage(string $token, string $sku, ?string $shareId = null): ProductMedia
     {
-        [, $revision] = $this->sharedRevision($token, $shareId);
-        $row = collect($revision->payload['rows'])->first(fn ($r) => $r['sku'] === $sku);
+        [$book, $revision] = $this->sharedRevision($token, $shareId);
+        $row = collect($this->effectivePayload($book, $revision)['rows'])->first(fn ($r) => $r['sku'] === $sku);
         abort_unless($row, 404);
         abort_unless(Product::query()->businessCatalog()->whereKey($row['product_id'])->where('sku', $sku)->where('is_active', true)->exists(), 404);
         $media = ProductMedia::query()->where('product_id', $row['product_id'])->orderByDesc('is_primary')->orderBy('position')->get()->first(fn ($m) => $this->localImage($m));
@@ -486,31 +634,38 @@ final class PriceBookService
     public function shared(string $token, ?string $shareId = null): array
     {
         [$book, $revision] = $this->sharedRevision($token, $shareId);
-        $payload = $revision->payload;
+        $payload = $this->effectivePayload($book, $revision);
         $rows = collect($payload['rows']);
         // Published price snapshot; live inventory only for explicitly approved warehouses.
         $live = Product::query()->businessCatalog()->whereIn('id', $rows->pluck('product_id'))->where('is_active', true)->pluck('sku', 'id');
         $rows = $rows->filter(fn ($r) => $live->get($r['product_id']) === $r['sku'])->values();
         $warehouses = [];
         $stock = [];
-        if ($book->kind !== 'standard' && ! empty($payload['warehouse_ids'])) {
+        if (! in_array($book->kind, ['standard', 'brand_share'], true) && ! empty($payload['warehouse_ids'])) {
             $reader = app(InventoryAvailabilityReader::class);
             $warehouses = collect($reader->activeWarehouses())->whereIn('id', $payload['warehouse_ids'])->map(fn ($w) => ['id' => (int) $w['id'], 'name' => $w['name']])->values()->all();
             $stock = $reader->forProductIds($rows->pluck('product_id')->all());
         }
         $images = ProductMedia::query()->whereIn('product_id', $rows->pluck('product_id'))->orderByDesc('is_primary')->orderBy('position')->get()->groupBy('product_id');
-        $terms = in_array($book->kind, ['standard', 'dealer'], true) ? ($payload['terms'] ?? []) : [];
-        if ($book->kind === 'standard') {
+        $terms = in_array($book->kind, ['standard', 'brand_share', 'dealer'], true) ? ($payload['terms'] ?? []) : [];
+        if (in_array($book->kind, ['standard', 'brand_share'], true)) {
             $terms['show_standard_prices'] = true;
             unset($terms['your_price_description']);
         }
         $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book) {
             $result = array_intersect_key($r, array_flip(['sku', 'name', 'brand', 'unit_price', 'specifications', 'features']));
+            $catalogueBrand = self::catalogueBrand($r);
+            if ($catalogueBrand && $book->kind !== 'partner') {
+                $result['brand'] = $catalogueBrand === 'BYL' ? 'BeYourLover' : 'MOMONII';
+            }
             $media = $images->get($r['product_id'], collect());
             $result['has_image'] = $media->contains(fn ($m) => $this->localImage($m));
             $result['image_url'] = $media->map(fn ($m) => $this->publicImage($m))->filter()->first();
-            if ($book->kind === 'standard') {
+            if (in_array($book->kind, ['standard', 'brand_share'], true)) {
                 unset($result['unit_price']);
+                if ($book->kind === 'brand_share') {
+                    $result['brand'] = $this->title($book);
+                }
                 $result['tiers'] = array_intersect_key($r, array_flip(['msrp', 'wholesale_price', 'distributor_price']));
             }
             if ($book->kind === 'dealer') {
@@ -530,7 +685,7 @@ final class PriceBookService
         }
 
         return ['title' => $book->kind === 'standard' ? 'B2B Product Catalogue' : $this->title($book), 'currency' => $payload['currency'], 'version' => (int) $revision->id,
-            'published_at' => $revision->reviewed_at, 'terms' => $terms, 'kind' => $book->kind, 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
+            'published_at' => $revision->reviewed_at, 'terms' => $terms, 'kind' => $book->kind === 'brand_share' ? 'standard' : $book->kind, 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
     }
 
     public function record(User $actor, string $event, int $bookId, ?array $before, ?array $after): void
