@@ -287,11 +287,14 @@ final class CostMaterializationService
     }
 
     /** @return array<string, mixed> */
-    public function applyCarrierBillingGate(Model $order): array
+    public function applyCarrierBillingGate(Model $order, ?string $expectedCandidate = null, ?\Illuminate\Contracts\Auth\Authenticatable $actor = null): array
     {
-        return DB::transaction(function () use ($order): array {
+        return DB::transaction(function () use ($order, $expectedCandidate, $actor): array {
             $locked = $order->newQuery()->lockForUpdate()->findOrFail($order->getKey());
             $preview = $this->previewCarrierBillingGate($locked);
+            if ($expectedCandidate !== null && !hash_equals($expectedCandidate, hash('sha256', json_encode($preview['candidates'], JSON_THROW_ON_ERROR)))) {
+                throw new \RuntimeException('historical_bill_preflight_mismatch');
+            }
             $result = $preview + ['applied' => [], 'noop' => [], 'blocked' => []];
             $candidate = $preview['candidates'][0];
             $disposition = $candidate['materialization_status'];
@@ -305,12 +308,114 @@ final class CostMaterializationService
             if ($result['applied'] !== []) {
                 $this->analysis->refreshCompleteness($locked, preserveReconciled: false);
                 $this->audit->record(
-                    AuditActor::system(AuditSource::InternalSystem),
+                    $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem),
                     'finance.actual_last_mile_materialization.applied',
                     $locked::class, $locked->getKey(),
                     after: ['applied' => $result['applied'], 'blocked' => $result['blocked']],
                     reason: 'actual_last_mile_materialization',
                 );
+            }
+            return $result;
+        });
+    }
+
+    /** @return array<string, mixed> */
+    /**
+     * Explicitly reviewed historical order-only supplier evidence. Never used
+     * by automatic materialization or route selection. The caller must accept
+     * the complete fee scope, not infer it from a single known supplier charge.
+     */
+    public function previewHistoricalWarehouseBillGate(Model $order, string $evidenceKey, bool $allPackages = false, ?array $snapshot = null): array
+    {
+        $matcher=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class);
+        $groups=collect(($snapshot ?? $matcher->applied())['groups']);
+        $group=$groups->firstWhere('evidence_key',$evidenceKey);
+        $base=['order_id'=>(int)$order->getKey(),'evidence_key'=>$evidenceKey,'mode'=>'dry_run','candidates'=>[]];
+        if (!$group || $group['order_id']!==(int)$order->getKey() || $group['match_status']!=='order_only'
+            || $group['accounting_scope']!=='customer_accounting' || $this->operationalBlocker($order)!==null) {
+            return $base+['blocker'=>'historical_order_evidence_unverified'];
+        }
+        $orderGroups=$groups->where('order_id',(int)$order->getKey())->values();
+        if ($orderGroups->count()!==1) {
+            if (!$allPackages || $orderGroups->contains(fn($g)=>$g['match_status']!=='order_only'
+                || $g['warehouse_id']!==$group['warehouse_id'] || $g['currency']!==$group['currency'] || $g['provider']!==$group['provider'])
+                || $orderGroups->pluck('tracking')->unique()->count()!==$orderGroups->count()) {
+                return $base+['blocker'=>'multiple_order_bill_groups_require_review'];
+            }
+            $group['source_rows']=$orderGroups->flatMap(fn($g)=>$g['source_rows'])->all();
+            $group['fee_categories']=$orderGroups->flatMap(fn($g)=>$g['fee_categories'])->unique()->sort()->values()->all();
+            foreach (['shipping','handling','known_charge_total'] as $key) $group[$key]=$orderGroups->reduce(fn($sum,$g)=>bcadd($sum,$g[$key],4),'0.0000');
+        }
+        $keys=$orderGroups->pluck('evidence_key')->sort()->values()->all();
+        $group['evidence_keys']=$keys;
+        $group['package_count']=count($keys);
+        $group['invoices']=$orderGroups->pluck('invoice')->unique()->sort()->values()->all();
+        $group['source_checksums']=$orderGroups->pluck('source_checksum')->unique()->sort()->values()->all();
+        $identity=count($keys)===1?$evidenceKey:hash('sha256',json_encode($keys,JSON_THROW_ON_ERROR));
+        if (!$order->financials()->exists()) return $base+['blocker'=>'existing_order_financials_required'];
+        $currency=$this->orderCurrency($order);
+        $fx=null;
+        if ($currency!==$group['currency']) {
+            // Exact accepted accounting posting snapshot, never an invented historical FX rate.
+            $fx=$this->fxBridge->preview($order,$group['currency'],cachedOnly:true);
+            if (!($fx['available']??false) || ($fx['stale']??false)) return $base+['blocker'=>'historical_bill_fx_review_required'];
+        }
+        $candidates=[];
+        foreach (['shipping'=>['last_mile_cost','shipping'],'parcel_outbound'=>['overseas_handling_cost','handling']] as $category=>[$type,$amountKey]) {
+            if (!in_array($category,$group['fee_categories'],true)) continue;
+            $dates=collect($group['source_rows'])->where('category',$category)->pluck('charged_on');
+            $source='historical-warehouse-bill:v1:'.$identity.':'.$category;
+            $native=DecimalMoney::round($group[$amountKey]);$amount=$native;
+            $extra=['source_checksums'=>$group['source_checksums'],'invoices'=>$group['invoices'],'source_currency'=>$group['currency'],'source_amount'=>$group[$amountKey]];
+            if($fx!==null){
+                $amount=DecimalMoney::round(DecimalMoney::multiply($native,(string)$fx['source_to_transaction_rate'],8));
+                $extra['posting_fx']=$fx+['base_amount'=>DecimalMoney::round(DecimalMoney::multiply($native,(string)$fx['source_to_usd_rate'],8))];
+            }
+            $candidate=$this->candidate($type,$amount,$currency,'provider_import','confirmed',$source,$dates->max(),$extra);
+            $existing=$order->costEntries()->where('cost_type',$type)->first();
+            if ($existing && (string)$existing->source_reference===$source && (string)$existing->provenance==='provider_import' && (string)$existing->status==='confirmed') {
+                // Once an exact evidence fingerprint has posted, do not revalue it on reference-rate drift.
+                $candidate['amount']=(string)$existing->amount;$candidate['currency']=(string)$existing->currency;
+                unset($candidate['posting_fx']);
+                $candidates[]=$this->decorateDisposition($candidate,'noop',$existing);
+            } elseif ($existing && (string)$existing->source_reference!==$source &&
+                ($existing->exchange_rate!==null || $existing->base_amount!==null || $existing->exchange_rate_date!==null || $existing->exchange_rate_source!==null)) {
+                $candidates[]=$this->annotateDisposition($order,$this->blocked($type,'historical_bill_existing_fx_snapshot_review_required'));
+            } else {
+                $candidates[]=$this->annotateDisposition($order,$candidate);
+            }
+        }
+        $base['candidates']=$candidates;
+        $base['group']=$group;
+        $base['requires_complete_fee_scope_confirmation']=true;
+        $base['plan_checksum']=hash('sha256',json_encode([$group,$candidates],JSON_THROW_ON_ERROR));
+        return $base;
+    }
+
+    public function applyHistoricalWarehouseBillGate(Model $order, string $evidenceKey, string $expectedPlan, bool $completeFeeScopeConfirmed, bool $allPackages = false, ?\Illuminate\Contracts\Auth\Authenticatable $actor = null): array
+    {
+        if (! $completeFeeScopeConfirmed || !preg_match('/^[a-f0-9]{64}$/D',$expectedPlan)) throw new \RuntimeException('historical_bill_exact_scope_confirmation_required');
+        if (!app()->environment(['local','testing']) && (!app()->environment('production')
+            || !filter_var(getenv('ERP_WAREHOUSE_BILL_ACCOUNTING_DELTA_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)
+            || !filter_var(getenv('ERP_ACCOUNTING_ACTUAL_LAST_MILE_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL))) {
+            throw new \RuntimeException('historical_bill_production_apply_disabled');
+        }
+        return DB::transaction(function () use ($order,$evidenceKey,$expectedPlan,$allPackages,$actor): array {
+            $locked=$order->newQuery()->lockForUpdate()->findOrFail($order->getKey());
+            $preview=$this->previewHistoricalWarehouseBillGate($locked,$evidenceKey,$allPackages);
+            if (!isset($preview['plan_checksum']) || !hash_equals($expectedPlan,$preview['plan_checksum'])) throw new \RuntimeException('historical_bill_preflight_mismatch');
+            $result=['applied'=>[],'noop'=>[],'blocked'=>[]];
+            foreach ($preview['candidates'] as $candidate) {
+                $status=$candidate['materialization_status'];
+                if ($status!=='apply') {$result[$status][]=$candidate;continue;}
+                $outcome=$this->writeCandidate($locked,$candidate);
+                if ($outcome['status']!=='applied') throw new \RuntimeException('historical_bill_concurrent_cost_change');
+                $result['applied'][]=$outcome['entry'];
+            }
+            if ($result['applied']!==[]) {
+                $this->analysis->refreshCompleteness($locked,preserveReconciled:false);
+                $this->audit->record($actor?AuditActor::user($actor,AuditSource::Web):AuditActor::system(AuditSource::InternalSystem),'finance.historical_warehouse_bill_materialization.applied',$locked::class,$locked->getKey(),
+                    after:['evidence_key'=>$evidenceKey,'evidence_keys'=>$preview['group']['evidence_keys'],'plan_checksum'=>$expectedPlan,'invoices'=>$preview['group']['invoices'],'source_checksums'=>$preview['group']['source_checksums'],'applied'=>$result['applied'],'blocked'=>$result['blocked']],reason:'explicit_complete_order_fee_scope_confirmation');
             }
             return $result;
         });

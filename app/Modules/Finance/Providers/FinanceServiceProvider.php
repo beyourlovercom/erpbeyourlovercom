@@ -42,7 +42,7 @@ final class FinanceServiceProvider extends ServiceProvider
     {
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
         if ($this->app->runningInConsole()) {
-            $this->commands([MaterializeOrderCostsCommand::class, MaterializeActualLastMileCommand::class, MaterializeContinuousDeltaCommand::class, MaterializeFixedCostsCommand::class, MaterializeLastMileEstimatesCommand::class, MaterializeKolCommissionsCommand::class, MaterializeMultiShipmentCostsCommand::class, MaterializeProductCostsCommand::class, MaterializeWarehouseCostsCommand::class, MaterializePaymentFeesCommand::class, RepairPaymentFeeLegacyFxCommand::class, BootstrapWooFinancialEvidenceCommand::class, GatewayEconomicsPreviewCommand::class, PaymentReliabilityClosureCommand::class, P82EstimatedReconciliationCommand::class, MaterializeP82EstimatedLastMileCommand::class]);
+            $this->commands([MaterializeOrderCostsCommand::class, MaterializeActualLastMileCommand::class, \App\Modules\Finance\Experience\Console\Commands\MaterializeHistoricalWarehouseBillCommand::class, MaterializeContinuousDeltaCommand::class, MaterializeFixedCostsCommand::class, MaterializeLastMileEstimatesCommand::class, MaterializeKolCommissionsCommand::class, MaterializeMultiShipmentCostsCommand::class, MaterializeProductCostsCommand::class, MaterializeWarehouseCostsCommand::class, MaterializePaymentFeesCommand::class, RepairPaymentFeeLegacyFxCommand::class, BootstrapWooFinancialEvidenceCommand::class, GatewayEconomicsPreviewCommand::class, PaymentReliabilityClosureCommand::class, P82EstimatedReconciliationCommand::class, MaterializeP82EstimatedLastMileCommand::class]);
         }
     }
 }
