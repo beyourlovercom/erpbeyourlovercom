@@ -46,6 +46,23 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         }
     }
 
+    public function test_strict_sm_stock_resolves_current_warehouse_mapping_not_old_canonical(): void
+    {
+        [$warehouse, , $products] = $this->fixture(['MF414A']);
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()->create([
+            'warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id,
+            'sku' => 'MF414', 'is_active' => true, 'verified_at' => now(),
+        ]);
+        $service = $this->service($products, ['MF414A', 'MF414'], null, ['MF414A', 'MF414'], 0, ['MF414A'=>0, 'MF414'=>96]);
+        $result = $service->sync(false);
+        $rows = XlwmsInventorySnapshot::query()->findOrFail($result['snapshot_id'])->rows()->get()->keyBy('provider_sku');
+        self::assertSame($products[0]->id, (int) $rows['MF414']->product_id);
+        self::assertSame(96, (int) $rows['MF414']->oms_available);
+        self::assertNull($rows['MF414A']->product_id);
+        self::assertSame('unmatched', $rows['MF414A']->resolution_status);
+    }
+
     public function test_real_shape_dry_run_apply_and_idempotence_are_transactional(): void
     {
         [$warehouse, $connection, $products] = $this->fixture(['SKU-A', 'SKU-B']);

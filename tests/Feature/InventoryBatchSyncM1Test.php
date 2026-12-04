@@ -120,6 +120,27 @@ final class InventoryBatchSyncM1Test extends TestCase
     // Product Master SKU matching
     // ──────────────────────────────────────────
 
+    public function test_strict_warehouse_file_uses_mapping_and_rejects_stale_preview(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $warehouse = Warehouse::where('code', 'DE')->firstOrFail();
+        $product = Product::query()->create(['sku' => 'MF414A', 'name' => 'Synthetic', 'is_active' => true]);
+        $mapping = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()->create([
+            'warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'sku' => 'MF414', 'is_active' => true, 'verified_at' => now(),
+        ]);
+        $service = app(InventoryBatchSyncService::class);
+        $batch = $service->preview($warehouse, [new NormalizedRow(1, 'MF414A', 'sellable', null, null, 0),
+            new NormalizedRow(2, 'MF414', 'sellable', null, null, 96)], 'paste', 'partial', null, null, null);
+        self::assertSame(1, $batch->preview_error_rows);
+        $service->confirm($batch, null);
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'quantity_on_hand' => 96]);
+        $stale = $service->preview($warehouse, [new NormalizedRow(1, 'MF414', 'sellable', null, null, 1)], 'paste', 'partial', null, null, null);
+        $mapping->update(['sku' => 'MF414-NEW']);
+        try { $service->confirm($stale, null); self::fail('Stale mapping must not change stock'); }
+        catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) { self::assertSame(422, $e->getStatusCode()); }
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'quantity_on_hand' => 96]);
+    }
+
     public function test_preview_marks_unmatched_sku_as_error_and_blocks_confirm(): void
     {
         $warehouse = Warehouse::where('slug', 'de')->firstOrFail();

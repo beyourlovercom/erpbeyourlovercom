@@ -34,6 +34,47 @@ final class WarehouseFinalSkuResolver
         return $sku !== '' ? $sku : null;
     }
 
+    /** Reverse the same verified mapping used by outbound. No fuzzy/global fallback in strict warehouses. */
+    public function identityForWarehouse(int $warehouseId, string $physicalSku, bool $requireMapping = false): array
+    {
+        $sku = trim($physicalSku);
+        $strict = $requireMapping || (bool) config('warehouse_final_sku.require_verified_mapping');
+        $blocked = static fn (string $code): array => ['status' => 'blocked', 'product_id' => null,
+            'canonical_sku' => null, 'source' => null, 'code' => $code];
+        if ($sku === '' || strcasecmp($sku, 'gift') === 0 || $warehouseId < 1) {
+            return $blocked('WAREHOUSE_SKU_INVALID');
+        }
+        $matches = ProductWarehouseSku::query()->where('warehouse_id', $warehouseId)
+            ->where('is_active', true)->whereNotNull('verified_at')
+            ->whereRaw('UPPER(TRIM(sku)) = ?', [mb_strtoupper($sku)])
+            ->with('product')->get()->filter(fn ($row) => strcasecmp(trim((string) $row->sku), $sku) === 0);
+        if ($matches->count() > 1) return $blocked('WAREHOUSE_SKU_AMBIGUOUS');
+        if ($matches->count() === 1) {
+            $mapping = $matches->first();
+            $product = $mapping->product;
+            if (! $product || ! filled($product->sku) || strcasecmp((string) $product->sku, 'gift') === 0
+                || strcasecmp((string) $this->mapped((int) $product->id, $warehouseId), $sku) !== 0) {
+                return $blocked('WAREHOUSE_SKU_IDENTITY_INVALID');
+            }
+            return ['status' => 'resolved', 'product_id' => (int) $product->id,
+                'canonical_sku' => (string) $product->sku, 'source' => 'warehouse_mapping', 'code' => 'WAREHOUSE_SKU_VERIFIED'];
+        }
+        if ($strict) {
+            // Factory has no independent provider catalog unless explicitly overridden.
+            if (Warehouse::query()->whereKey($warehouseId)->where('code', 'FACTORY')->where('is_active', true)->exists()) {
+                $products = Product::query()->whereRaw('UPPER(TRIM(sku)) = ?', [mb_strtoupper($sku)])->get();
+                if ($products->count() === 1 && strcasecmp((string) $this->expected((int) $products->first()->id, $warehouseId), $sku) === 0) {
+                    $product = $products->first();
+                    return ['status' => 'resolved', 'product_id' => (int) $product->id, 'canonical_sku' => (string) $product->sku,
+                        'source' => 'factory_canonical', 'code' => 'WAREHOUSE_SKU_VERIFIED'];
+                }
+            }
+            return $blocked('WAREHOUSE_SKU_MAPPING_MISSING');
+        }
+        // Legacy isolated environments keep their explicit compatibility mode.
+        return app(\App\Modules\Products\Application\VerifiedOmsProductIdentityResolver::class)->resolve($sku);
+    }
+
     /**
      * FACTORY (including OUTSOURCE received/fulfilled there) uses the selected
      * Product OS SKU, regardless of catalogue activation, when no explicit factory override exists. There is

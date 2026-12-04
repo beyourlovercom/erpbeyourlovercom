@@ -34,7 +34,7 @@ final class XlwmsInventoryCoverage
         $native = (string) $row->provider_sku;
         if (strcasecmp($sku, $native) !== 0 || ! in_array($row->resolution_status, ['matched', 'blocked'], true)
             || in_array(mb_strtolower(trim($native), 'UTF-8'), array_map(static fn ($s) => mb_strtolower(trim((string) $s), 'UTF-8'), (array) config('xlwms.de_excluded_inventory_skus', [])), true)) return $sku;
-        $resolved = app(\App\Modules\Products\Application\VerifiedOmsProductIdentityResolver::class)->resolve($native);
+        $resolved = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->identityForWarehouse($warehouseId, $native);
         return ($resolved['status'] ?? null) === 'resolved' && (int) $resolved['product_id'] === $productId ? $native : $sku;
     }
 
@@ -86,7 +86,7 @@ final class XlwmsInventoryCoverage
                 ), true);
                 $all = $all->reject(fn ($row) => isset($excluded[mb_strtolower(trim((string) $row->provider_sku), 'UTF-8')]));
                 $available = [];
-                $identity = app(\App\Modules\Products\Application\VerifiedOmsProductIdentityResolver::class);
+                $identity = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class);
                 foreach ($all as $row) {
                     if ($row->oms_available === null || $row->oms_locked === null
                         || (int) $row->oms_total < 0 || (int) $row->oms_available < 0 || (int) $row->oms_locked < 0
@@ -95,7 +95,7 @@ final class XlwmsInventoryCoverage
                     if (! in_array($id, $ids, true)) continue;
                     if (! in_array($row->resolution_status, ['matched', 'blocked'], true)
                         || $all->where('product_id', $id)->count() !== 1) continue;
-                    $resolved = $identity->resolve((string) $row->provider_sku);
+                    $resolved = $identity->identityForWarehouse($warehouseId, (string) $row->provider_sku);
                     if (($resolved['status'] ?? null) !== 'resolved' || (int) $resolved['product_id'] !== $id) continue;
                     $erp = \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::query()
                         ->where('warehouse_id', $warehouseId)->where('product_id', $id)->first();

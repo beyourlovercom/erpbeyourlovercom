@@ -99,6 +99,36 @@ final class MorePlusInventorySyncTest extends TestCase
         return $product;
     }
 
+    public function test_verified_warehouse_mapping_drives_sync_and_old_zero_never_overwrites_current_stock(): void
+    {
+        config()->set('warehouse_final_sku.require_verified_mapping', true);
+        $product = $this->product('MF414A', 0, 2);
+        $other = $this->product('OTHER-SKU', 7);
+        $mapping = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()->create([
+            'warehouse_id' => $this->warehouse->id, 'product_id' => $product->id,
+            'sku' => 'MF414', 'is_active' => true, 'verified_at' => now(),
+        ]);
+        $this->provider = ['MF414A' => [0, 0], 'MF414' => [96, 96], 'OTHER-SKU' => [9, 9]];
+        app(MorePlusInventorySyncService::class)->syncProvider($this->warehouse, null);
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $this->warehouse->id,
+            'product_id' => $product->id, 'quantity_on_hand' => 96, 'provider_available_quantity' => 96, 'quantity_reserved' => 2]);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $other->id, 'quantity_on_hand' => 7]);
+        $this->assertDatabaseHas('warehouse_stock_read_references', ['warehouse_id' => $this->warehouse->id,
+            'provider_sku' => 'MF414', 'product_id' => $product->id, 'last_read_raw_qty' => 96]);
+        $this->assertDatabaseHas('warehouse_stock_read_references', ['warehouse_id' => $this->warehouse->id,
+            'provider_sku' => 'MF414A', 'product_id' => null, 'last_read_raw_qty' => 0]);
+        self::assertSame('MF414A', $product->fresh()->sku);
+        $this->assertDatabaseCount('warehouse_inventory_lots', 0);
+        // Changing the single warehouse mapping makes the new physical identity authoritative.
+        $mapping->update(['sku' => 'MF414-NEW']);
+        $this->provider = ['MF414A' => [0, 0], 'MF414' => [96, 96], 'MF414-NEW' => [31, 30]];
+        app(MorePlusInventorySyncService::class)->syncProvider($this->warehouse, null);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $product->id, 'quantity_on_hand' => 31,
+            'provider_available_quantity' => 30, 'quantity_reserved' => 2]);
+        $this->assertDatabaseHas('warehouse_stock_read_references', ['provider_sku' => 'MF414', 'product_id' => null]);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
     public function test_scheduled_sync_is_explicitly_gated_and_updates_verified_sku_without_unrelated_blocks(): void
     {
         $p = $this->product('MP-SCHEDULED', 1);

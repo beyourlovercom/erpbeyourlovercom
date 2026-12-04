@@ -7,7 +7,7 @@ use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use App\Modules\Logistics\Infrastructure\Wlwy\CanadaReadGateway;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
-use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -108,20 +108,17 @@ final class CanadaPhysicalStockSync
     private function reconcile(Warehouse $warehouse, array $rows, bool $apply): array
     {
         Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
-        $mappings = ProductWarehouseSku::query()->where('warehouse_id', $warehouse->id)
-            ->where('is_active', true)->whereNotNull('verified_at')
-            ->whereHas('product')->get();
+        $resolver = app(WarehouseFinalSkuResolver::class);
         $groups = collect($rows)->groupBy(fn ($r) => mb_strtolower($r['sku']));
         $plan = [];
         $quarantine = [];
         foreach ($groups as $key => $group) {
-            $mapping = $mappings->filter(fn ($m) => mb_strtolower(trim($m->sku)) === (string) $key);
-            $pid = $mapping->count() === 1 ? (int) $mapping->first()->product_id : 0;
+            $identity = $resolver->identityForWarehouse((int) $warehouse->id, (string) $group->first()['sku'], true);
+            $pid = (int) ($identity['product_id'] ?? 0);
             $p = $group->sum('physical');
             $a = $group->sum('available');
             if ($pid <= 0 || $group->pluck('sku_id')->unique()->count() !== 1
-                || $group->pluck('sku')->unique()->count() !== 1
-                || $mappings->where('product_id', $pid)->count() !== 1) {
+                || $group->pluck('sku')->unique()->count() !== 1) {
                 $quarantine[] = ['sku' => $group->first()['sku'], 'physical' => $p, 'available' => $a];
 
                 continue;

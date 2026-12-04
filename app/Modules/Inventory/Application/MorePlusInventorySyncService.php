@@ -104,12 +104,16 @@ final class MorePlusInventorySyncService
         // full stock result are no longer physically stocked at MorePlus.
         // Preserve their historical lot and accounting ledgers separately.
         $returnedProductIds = array_values(array_unique(array_filter(array_column($rows, 'product_id'))));
+        $strict = (bool) config('warehouse_final_sku.require_verified_mapping');
+        $resolver = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class);
         $absent = $inventories->filter(fn (WarehouseInventory $i): bool =>
-            ! in_array((int) $i->product_id, $returnedProductIds, true))
+            ! in_array((int) $i->product_id, $returnedProductIds, true)
+                && (! $strict || $resolver->mapped((int) $i->product_id, (int) $warehouse->id) !== null))
             ->sortBy('product_id')->map(fn (WarehouseInventory $i): array => [
                 'id' => (int) $i->id,
                 'product_id' => (int) $i->product_id,
                 'sku' => (string) $i->product?->sku,
+                'physical_sku' => $strict ? $resolver->mapped((int) $i->product_id, (int) $warehouse->id) : null,
                 'local_qoh' => (int) $i->quantity_on_hand,
                 'local_reserved' => (int) $i->quantity_reserved,
                 'local_provider_available' => $i->provider_available_quantity,
@@ -233,6 +237,13 @@ final class MorePlusInventorySyncService
                 if ($row['status'] === 'blocked') {
                     continue;
                 }
+                if (config('warehouse_final_sku.require_verified_mapping')) {
+                    $identity = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)
+                        ->identityForWarehouse((int) $warehouse->id, $row['provider_sku'], true);
+                    if ((int) ($identity['product_id'] ?? 0) !== (int) $row['product_id']) {
+                        throw new RuntimeException('MOREPLUS_WAREHOUSE_MAPPING_CHANGED_PREVIEW_AGAIN');
+                    }
+                }
                 $local = WarehouseInventory::withTrashed()->where('warehouse_id', $warehouse->id)
                     ->where('product_id', $row['product_id'])->lockForUpdate()->first();
                 if (($local !== null) !== $row['local_exists']
@@ -284,6 +295,10 @@ final class MorePlusInventorySyncService
             $absentZeroed = 0;
             if ($fresh['absent_zero_eligible']) {
                 foreach ($fresh['absent_rows'] as $stale) {
+                    if (config('warehouse_final_sku.require_verified_mapping') &&
+                        app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->mapped((int) $stale['product_id'], (int) $warehouse->id) !== ($stale['physical_sku'] ?? null)) {
+                        throw new RuntimeException('MOREPLUS_WAREHOUSE_MAPPING_CHANGED_PREVIEW_AGAIN');
+                    }
                     $local = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
                         ->whereKey($stale['id'])->lockForUpdate()->firstOrFail();
                     if ((int) $local->product_id !== $stale['product_id']

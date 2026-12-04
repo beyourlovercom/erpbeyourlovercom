@@ -54,6 +54,13 @@ final class ProductWarehouseSkuController
                 'verified_by' => $request->user()->getAuthIdentifier(),
                 'verification_note' => trim($data['verification_evidence']),
             ])->save();
+            // The old stock proof belongs to the old physical label, not the new mapping.
+            // Preserve observed quantity/reservations; the existing signed sync will refresh the proof.
+            if (config('warehouse_final_sku.require_verified_mapping') &&
+                (! $before || ! $before['is_active'] || ! $before['verified_at'] || strcasecmp((string) $before['sku'], $sku) !== 0)) {
+                DB::table('warehouse_inventory')->where('warehouse_id', $warehouse->id)
+                    ->where('product_id', $product->id)->update(['provider_stock_synced_at' => null]);
+            }
             $this->audit->record(
                 AuditActor::user($request->user(), AuditSource::Web),
                 'product.warehouse_sku_verified', Product::class, $product->id,
@@ -74,9 +81,14 @@ final class ProductWarehouseSkuController
     {
         $request->validate(['confirm_deactivate' => ['accepted']]);
         DB::transaction(function () use ($request, $productId, $warehouseId): void {
+            Warehouse::query()->whereKey($warehouseId)->lockForUpdate()->firstOrFail();
             $mapping = ProductWarehouseSku::query()->where('product_id', $productId)
                 ->where('warehouse_id', $warehouseId)->lockForUpdate()->firstOrFail();
             $mapping->forceFill(['is_active' => false, 'verified_at' => null, 'verified_by' => null])->save();
+            if (config('warehouse_final_sku.require_verified_mapping')) {
+                DB::table('warehouse_inventory')->where('warehouse_id', $warehouseId)
+                    ->where('product_id', $productId)->update(['provider_stock_synced_at' => null]);
+            }
             $this->audit->record(
                 AuditActor::user($request->user(), AuditSource::Web),
                 'product.warehouse_sku_deactivated', Product::class, $productId,
