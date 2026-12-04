@@ -155,7 +155,8 @@ final class PricingCenterTest extends TestCase
         $this->postJson("/b2b/data/books/$book/share", ['revoke' => false])->assertUnprocessable();
         $link = $this->postJson("/b2b/data/brand-shares", ['brand' => 'BYL'])->assertOk()->json('path');
         $shareBook = (int) DB::table('b2b_price_books')->where('identity_key', 'brand-share:BYL')->value('id');
-        $token = explode('#', $link)[1];
+        $this->assertSame('/b2b/share/global', $link);
+        $token = \Illuminate\Support\Facades\Crypt::decryptString(DB::table('b2b_price_books')->where('id', $shareBook)->value('share_ciphertext'));
         $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk()->assertJsonPath('kind', 'standard')
             ->assertJsonCount(55, 'rows')->assertJsonPath('rows.0.tiers.distributor_price', '17.00')
             ->assertJsonMissingPath('rows.0.product_id')->assertJsonMissingPath('rows.0.unit_price')
@@ -201,8 +202,12 @@ final class PricingCenterTest extends TestCase
         $m = $this->postJson('/b2b/data/brand-shares', ['brand' => 'MOMONII'])->assertOk()->json('path');
         $this->assertNotSame($byl, $m);
         $this->postJson('/b2b/data/brand-shares', ['brand' => 'BYL'])->assertJsonPath('path', $byl);
-        $tokenA = explode('#', $byl)[1];
-        $tokenM = explode('#', $m)[1];
+        $this->assertSame('/b2b/share/global', $byl);
+        $this->assertSame('/b2b/share/m', $m);
+        $tokenA = \Illuminate\Support\Facades\Crypt::decryptString(DB::table('b2b_price_books')->where('identity_key', 'brand-share:BYL')->value('share_ciphertext'));
+        $tokenM = \Illuminate\Support\Facades\Crypt::decryptString(DB::table('b2b_price_books')->where('identity_key', 'brand-share:MOMONII')->value('share_ciphertext'));
+        $this->postJson('/b2b/shared/data', ['slug' => 'global'])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $a->sku);
+        $this->postJson('/b2b/shared/data', ['slug' => 'm'])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $b->sku);
         $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $a->sku);
         $this->postJson('/b2b/shared/data', ['token' => $tokenM])->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.sku', $b->sku)->assertJsonPath('rows.0.brand', 'MOMONII');
         $this->postJson('/b2b/shared/image', ['token' => $tokenA, 'sku' => $b->sku])->assertNotFound();
@@ -248,6 +253,45 @@ final class PricingCenterTest extends TestCase
         $this->postJson("/b2b/data/books/$mId/share", ['revoke' => true])->assertOk();
         $this->postJson('/b2b/shared/data', ['token' => $tokenM])->assertNotFound();
         $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk();
+    }
+
+    public function test_short_share_password_alias_collision_and_legacy_protection(): void
+    {
+        $staff = $this->user(['module.b2b']);
+        $outsider = $this->user(['orders.view']);
+        $p = Product::query()->create(['sku' => 'SHORT-PROBE', 'name' => 'Synthetic', 'brand' => 'BeYourLover', 'is_active' => true]);
+        $this->submit($staff, $this->book(), [$this->row($p, ['msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17'])]);
+        $make = function ($name) use ($staff, $p) {
+            $company = Company::query()->create(['name' => $name, 'owner_id' => $staff->id, 'status' => 'prospect']);
+            $book = $this->actingAs($staff)->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+            $this->submit($staff, $book, [$this->row($p, ['unit_price' => '15'])]);
+            return $book;
+        };
+        $a = $make('Short dealer A');
+        $b = $make('Short dealer B');
+        $legacy = $this->postJson("/b2b/data/books/$a/share", ['revoke' => false])->assertOk()->json('path');
+        $token = explode('#', $legacy)[1];
+        $config = ['slug' => 'cy', 'password_action' => 'set', 'password' => 'Synthetic-Test-987'];
+        $this->actingAs($outsider)->postJson("/b2b/data/books/$a/short-share", $config)->assertForbidden();
+        $this->actingAs($staff)->postJson("/b2b/data/books/$a/short-share", $config)->assertOk()->assertJsonPath('book.share_slug', 'cy')->assertJsonPath('book.share_password_required', true)->assertJsonMissingPath('book.share_password_hash');
+        $this->postJson("/b2b/data/books/$b/short-share", ['slug' => 'cy', 'password_action' => 'keep'])->assertUnprocessable();
+        $this->postJson("/b2b/data/books/$b/short-share", ['slug' => 'global', 'password_action' => 'keep'])->assertUnprocessable();
+        $this->postJson("/b2b/data/books/$a/existing-share")->assertJsonPath('path', '/b2b/share/cy');
+        $this->get('/b2b/share/cy')->assertOk()->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy'])->assertUnauthorized();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertUnauthorized();
+        $this->postJson('/b2b/shared/image', ['slug' => 'cy', 'sku' => $p->sku])->assertUnauthorized();
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy', 'password' => 'wrong'])->assertUnauthorized();
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy', 'password' => $config['password']])->assertOk()->assertJsonPath('rows.0.unit_price', '15.00')->assertJsonMissingPath('share_password_hash');
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy'])->assertOk();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk();
+        $this->postJson("/b2b/data/books/$a/short-share", ['slug' => 'cy-new', 'password_action' => 'keep'])->assertOk();
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy'])->assertNotFound();
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy-new'])->assertUnauthorized();
+        $this->postJson('/b2b/shared/data', ['token' => $token, 'password' => $config['password']])->assertOk();
+        $this->postJson("/b2b/data/books/$a/share", ['revoke' => true])->assertOk();
+        $this->postJson('/b2b/shared/data', ['slug' => 'cy-new'])->assertNotFound();
+        $this->postJson('/b2b/shared/data', ['token' => $token])->assertNotFound();
     }
 
     public function test_legacy_pending_standard_can_be_resolved_by_its_authorized_operator_only(): void

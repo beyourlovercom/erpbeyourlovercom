@@ -15,6 +15,8 @@ use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -63,8 +65,12 @@ final class PriceBookService
             $key = 'brand-share:'.$brand;
             $book = DB::table('b2b_price_books')->where('identity_key', $key)->first();
             if (! $book) {
-                $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'brand_share', 'identity_key' => $key, 'owner_id' => $actor->id, 'created_at' => now(), 'updated_at' => now()]);
+                $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'brand_share', 'identity_key' => $key, 'share_slug' => $brand === 'BYL' ? 'global' : 'm', 'owner_id' => $actor->id, 'created_at' => now(), 'updated_at' => now()]);
                 $book = $this->book($id);
+            }
+            $slug = $brand === 'BYL' ? 'global' : 'm';
+            if ($book->share_slug !== $slug) {
+                DB::table('b2b_price_books')->where('id', $book->id)->update(['share_slug' => $slug]);
             }
             if ($book->share_digest) {
                 return $this->existingShare($actor, $book->id);
@@ -189,6 +195,8 @@ final class PriceBookService
             'share_expires_label' => $book->share_expires_at ? Carbon::parse($book->share_expires_at, 'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d H:i:s').' (北京时间)' : null,
             'share_recoverable' => ! empty($book->share_ciphertext),
             'share_expires_at' => $book->share_expires_at,
+            'share_slug' => $book->share_slug ?? null,
+            'share_password_required' => ! empty($book->share_password_hash),
             'selection_mode' => $policy['scope'] ?? ($revision ? 'snapshot' : 'all'),
             'override_count' => $policy ? count(array_filter($revision->payload['rows'], fn ($r) => isset($r['unit_price']))) : ($revision ? count($revision->payload['rows']) : 0),
             'inherit_terms' => $policy['inherit_terms'] ?? ! $revision];
@@ -577,6 +585,75 @@ final class PriceBookService
         }
         abort_unless(preg_match('/^[0-9a-f]{64}$/D', $token) && hash_equals($book->share_digest, hash('sha256', $token)), 409, '共享凭证不一致，请联系管理员。');
 
+        return $token;
+    }
+
+    public function sharePath(int $id, string $token): string
+    {
+        $book = $this->book($id);
+        return $book->share_slug ? '/b2b/share/'.$book->share_slug : '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token;
+    }
+
+    public function configureShortShare(User $actor, int $id, array $input): array
+    {
+        $data = Validator::make($input, [
+            'slug' => ['required','string','regex:/^[a-z][a-z0-9-]{0,47}$/D'],
+            'password_action' => 'required|in:keep,set,remove',
+            'password' => 'nullable|required_if:password_action,set|prohibited_unless:password_action,set|string|min:6|max:72',
+        ])->validate();
+        abort_if(in_array($data['slug'], ['global','m','admin','login','shared'], true) || preg_match('/^[0-9a-f]{24}$/D', $data['slug']), 422, 'Reserved alias.');
+        if (isset($data['password'])) {
+            abort_if(strlen($data['password']) > 72, 422, 'Password exceeds 72 bytes.');
+        }
+        try {
+            return DB::transaction(function () use ($actor, $id, $data) {
+                $book = DB::table('b2b_price_books')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+                abort_unless($book->kind === 'dealer' && $this->canEdit($actor, $book), 403);
+                abort_if(DB::table('b2b_price_books')->where('share_slug', $data['slug'])->where('id', '!=', $id)->exists(), 422, 'Alias already in use.');
+                $hash = match ($data['password_action']) {
+                    'set' => Hash::make($data['password']),
+                    'remove' => null,
+                    default => $book->share_password_hash,
+                };
+                DB::table('b2b_price_books')->where('id', $id)->update(['share_slug' => $data['slug'], 'share_password_hash' => $hash, 'updated_at' => now()]);
+                $this->record($actor, 'short_share_configured', $id, ['slug' => $book->share_slug, 'password_required' => ! empty($book->share_password_hash)], ['slug' => $data['slug'], 'password_required' => ! empty($hash)]);
+                return $this->summary($this->book($id));
+            });
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages(['slug' => 'Alias already in use.']);
+        }
+    }
+
+    public function publicShareBook(?string $slug, ?string $token, ?string $shareId): object
+    {
+        $q = DB::table('b2b_price_books');
+        if ($slug !== null) {
+            abort_unless(preg_match('/^[a-z][a-z0-9-]{0,47}$/D', $slug), 404);
+            $q->where('share_slug', $slug);
+        } else {
+            abort_unless(is_string($token) && preg_match('/^[0-9a-f]{64}$/D', $token), 404);
+            $digest = hash('sha256', $token);
+            abort_unless($shareId === null || hash_equals(substr($digest, 0, 24), $shareId), 404);
+            $q->where('share_digest', $digest);
+        }
+        $book = $q->first();
+        abort_unless($book && $this->shareActive($book) && $this->available($book) && $this->revision($book), 404);
+        return $book;
+    }
+
+    public function publicShareToken(object $book, ?string $legacyToken): string
+    {
+        if ($legacyToken !== null) {
+            abort_unless(hash_equals($book->share_digest, hash('sha256', $legacyToken)), 404);
+            return $legacyToken;
+        }
+        abort_unless($book->share_ciphertext, 404);
+        try {
+            $token = Crypt::decryptString($book->share_ciphertext);
+        } catch (DecryptException) {
+            abort(404);
+        }
+        abort_unless(preg_match('/^[0-9a-f]{64}$/D', $token) && hash_equals($book->share_digest, hash('sha256', $token)), 404);
         return $token;
     }
 
