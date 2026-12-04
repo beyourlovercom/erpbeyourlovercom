@@ -7,6 +7,7 @@ on:
       - 'config/data_lifecycle.php'
       - 'database/migrations/**'
       - 'resources/js/Pages/Settings/**'
+      - 'resources/js/Components/Settings/**'
       - 'routes/console.php'
       - 'AGENTS.md'
       - 'docs/data-lifecycle-migrations.json'
@@ -34,6 +35,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci && npm run build
+      - run: npm test -- resources/js/Pages/Settings/Index.test.ts
       - name: Source idempotency, archive integrity, restoration and RBAC
         env:
           APP_ENV: testing

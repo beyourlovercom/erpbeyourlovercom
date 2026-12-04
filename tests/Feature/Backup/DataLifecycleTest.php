@@ -225,15 +225,17 @@ final class DataLifecycleTest extends TestCase
         $this->artisan('erp:data-lifecycle --scheduled')->assertSuccessful();
         $this->assertDatabaseHas('audit_records', ['id' => $id]);
         $staff = User::factory()->create(['is_active' => true]);
-        $this->actingAs($staff)->get('/settings/database-health')->assertForbidden();
+        $this->actingAs($staff)->get('/settings')->assertForbidden();
+        $this->get('/settings/database-health')->assertForbidden();
         $role = Role::create(['key' => 'lifecycle-admin-test', 'label' => 'Lifecycle admin']);
         $permission = Permission::firstOrCreate(['key' => 'system.permissions.manage'], ['label' => 'System manage']);
         $role->permissions()->attach($permission->id);
         $staff->roles()->attach($role);
-        $this->actingAs($staff->fresh())->get('/settings/database-health')->assertOk()
-            ->assertInertia(fn (Assert $page) => $page->component('Settings/DatabaseHealth')
+        $this->actingAs($staff->fresh())->get('/settings')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->component('Settings/Index')
                 ->where('health.driver', 'sqlite')->where('health.apply_enabled', false)
                 ->where('health.last_maintenance.mode', 'preview'));
+        $this->get('/settings/database-health')->assertRedirect('/settings#database-health');
         $this->post('/settings/database-health')->assertStatus(405);
     }
 }
