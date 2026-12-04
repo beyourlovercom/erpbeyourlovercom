@@ -39,7 +39,7 @@ if (app()->environment(['local', 'staging', 'development', 'testing'])) {
     Route::get('/logistics/restock/{batch}/inbound-sync/{job}', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'syncInboundState'])
         ->whereUuid('batch')->whereUuid('job')->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:120,1']);
     Route::post('/_scm-read-worker/claim', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'claimInbound'])
-        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->middleware('throttle:60,1');
+        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class])->middleware('throttle:60,1');
     Route::post('/_scm-read-worker/finish', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'finishInbound'])
-        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->middleware('throttle:30,1');
+        ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class])->middleware('throttle:30,1');
 }
