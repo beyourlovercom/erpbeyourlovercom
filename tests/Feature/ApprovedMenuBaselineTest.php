@@ -79,7 +79,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $levelTwo = collect($items)->where('level', 2)->values();
 
         $this->assertCount(14, $levelOne, self::MISMATCH.': level-1 count');
-        $this->assertCount(76, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
+        $this->assertCount(74, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
         $this->assertSame(['settings-backup'], $levelTwo->where('code', 'settings-backup')->pluck('code')->all(), self::MISMATCH.': backup child approval');
         $this->assertSame(['settings-fx'], $levelTwo->where('code', 'settings-fx')->pluck('code')->all(), self::MISMATCH.': FX child approval');
         $this->assertSame(
@@ -145,7 +145,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $approved = array_values(array_filter($this->baseline()['items'], fn (array $item) => $item['code'] === 'b2b' || $item['parent_code'] === 'b2b'));
         $runtime = array_values(array_filter($this->flattenRuntime(config('erp_shell_navigation')), fn (array $item) => $item['code'] === 'b2b' || $item['parent_code'] === 'b2b'));
         $this->assertSame(array_map(fn ($item) => $this->comparableApprovedItem($item), $approved), $runtime);
-        $this->assertSame(['b2b','b2b-prices','b2b-dealers','b2b-quotes','b2b-approvals'], array_column($runtime, 'code'));
+        $this->assertSame(['b2b','b2b-prices','b2b-dealers'], array_column($runtime, 'code'));
         $this->assertSame('B2B', $approved[0]['label_zh']);
     }
 

@@ -13,6 +13,7 @@ use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -106,10 +107,29 @@ final class PricingController
         abort_unless($this->service->canView($r->user(), $b), 403);
         $published = $this->service->revision($b);
         $pending = $this->service->revision($b, 'pending');
-        $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $v->payload, 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
+        $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $this->service->effectivePayload($b, $v), 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
 
         return response()->json(['book' => $this->service->summary($b), 'published' => $format($published), 'pending' => $format($pending), 'can_edit' => $this->service->canEdit($r->user(), $b),
+            'default_terms' => $b->kind === 'dealer' && ! $published ? $this->service->approvedCatalogue()['terms'] : [],
             'warehouses' => $b->kind === 'standard' ? [] : collect(app(InventoryAvailabilityReader::class)->activeWarehouses())->map(fn ($w) => ['id' => $w['id'], 'name' => $w['name']])->values()]);
+    }
+
+    public function brandShares(Request $r)
+    {
+        return response()->json(['brands' => $this->service->brandShares($r->user())]);
+    }
+
+    public function issueBrandShare(Request $r)
+    {
+        $brand = $r->validate(['brand' => 'required|in:BYL,MOMONII'])['brand'];
+        $this->service->issueBrandShare($r->user(), $brand);
+        return response()->json(['path' => '/b2b/share/'.($brand === 'BYL' ? 'global' : 'm')])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function approvedCatalogue(Request $r)
+    {
+        abort_unless($r->user()->can('b2b.view'), 403);
+        return response()->json($this->service->approvedCatalogue());
     }
 
     public function products(Request $r)
@@ -157,10 +177,10 @@ final class PricingController
 
     public function share(Request $r, int $book)
     {
-        $d = $r->validate(['revoke' => 'required|boolean']);
-        $token = $this->service->share($r->user(), $book, (bool) $d['revoke'], ['period' => $r->input('period', 'forever'), 'expires_on' => $r->input('expires_on')]);
+        $d = $r->validate(['revoke' => 'required|boolean', 'reuse' => 'sometimes|boolean']);
+        $token = $this->service->share($r->user(), $book, (bool) $d['revoke'], ['period' => $r->input('period', 'forever'), 'expires_on' => $r->input('expires_on'), 'reuse' => $d['reuse'] ?? false]);
 
-        return response()->json(['path' => $token ? '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token : null])->header('Cache-Control', 'private, no-store');
+        return response()->json(['path' => $token ? $this->service->sharePath($book, $token) : null])->header('Cache-Control', 'private, no-store');
     }
 
     public function updateShareExpiry(Request $r, int $book)
@@ -173,8 +193,38 @@ final class PricingController
     {
         $token = $this->service->existingShare($r->user(), $book);
 
-        return response()->json(['path' => '/b2b/share/'.substr(hash('sha256', $token), 0, 24).'#'.$token])
+        return response()->json(['path' => $this->service->sharePath($book, $token)])
             ->withHeaders(['Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer']);
+    }
+
+    public function configureShortShare(Request $r, int $book)
+    {
+        return response()->json(['book' => $this->service->configureShortShare($r->user(), $book, $r->all())])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function authorizePublicShare(Request $r, bool $allowUnlock): array
+    {
+        $d = $r->validate([
+            'slug' => 'nullable|string|max:48',
+            'token' => 'nullable|string|max:64',
+            'share_id' => 'nullable|string|regex:/^[0-9a-f]{24}$/D',
+            'password' => 'nullable|string|max:72',
+        ]);
+        $slug = $d['slug'] ?? null;
+        $token = $slug === null ? ($d['token'] ?? null) : null;
+        $book = $this->service->publicShareBook($slug, $token, $d['share_id'] ?? null);
+        if ($book->share_password_hash) {
+            $key = 'b2b_share_unlock.'.$book->id;
+            $grant = hash('sha256', $book->share_digest.'|'.$book->share_slug.'|'.$book->share_password_hash);
+            $saved = $r->session()->get($key);
+            if (! is_string($saved) || ! hash_equals($grant, $saved)) {
+                if (! $allowUnlock || ! isset($d['password']) || strlen($d['password']) > 72 || ! Hash::check($d['password'], $book->share_password_hash)) {
+                    abort(401, 'Password required or incorrect.');
+                }
+                $r->session()->put($key, $grant);
+            }
+        }
+        return [$this->service->publicShareToken($book, $token), $slug === null ? ($d['share_id'] ?? null) : null];
     }
 
     public function sharedPage(?string $shareId = null)
@@ -190,13 +240,8 @@ final class PricingController
 
     public function sharedData(Request $r)
     {
-        $token = $r->input('token');
-        if (! is_string($token) || ! preg_match('/^[0-9a-f]{64}$/D', $token)) {
-            return response()->json(['message' => '链接无效或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
-        }
         try {
-            $shareId = $r->input('share_id');
-            abort_unless($shareId === null || (is_string($shareId) && preg_match('/^[0-9a-f]{24}$/D', $shareId)), 404);
+            [$token, $shareId] = $this->authorizePublicShare($r, true);
             $data = $this->service->shared($token, $shareId);
         } catch (NotFoundHttpException) {
             return response()->json(['message' => '链接无效、过期或已撤销。'], 404)->header('Cache-Control', 'private, no-store');
@@ -207,8 +252,9 @@ final class PricingController
 
     public function sharedImage(Request $r)
     {
-        $data = $r->validate(['token' => 'required|string|regex:/^[0-9a-f]{64}$/D', 'sku' => 'required|string|max:100', 'share_id' => 'nullable|string|regex:/^[0-9a-f]{24}$/D']);
-        $media = $this->service->sharedImage($data['token'], $data['sku'], $data['share_id'] ?? null);
+        $data = $r->validate(['sku' => 'required|string|max:100']);
+        [$token, $shareId] = $this->authorizePublicShare($r, false);
+        $media = $this->service->sharedImage($token, $data['sku'], $shareId);
 
         return Storage::disk('local')->response($media->storage_path, null, [
             'Content-Type' => $media->mime_type, 'Cache-Control' => 'private, no-store',
