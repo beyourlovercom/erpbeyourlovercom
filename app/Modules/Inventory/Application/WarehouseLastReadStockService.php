@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Application;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use App\Modules\Products\Infrastructure\Models\Product;
@@ -34,12 +35,12 @@ final class WarehouseLastReadStockService
         $seenProduct = [];
         $canonicalCounts = array_count_values(array_map('strtolower', array_filter(array_map(
             fn ($v) => ($v['sku_alias_status'] ?? '') === 'verified'
-                ? trim((string)($v['canonical_sku'] ?? '')) : '',
+                ? trim((string) ($v['canonical_sku'] ?? '')) : '',
             $rows
         ))));
         foreach ($rows as $row) {
-            $sku = trim((string)($row['provider_sku'] ?? ''));
-            $canonical = trim((string)($row['canonical_sku'] ?? ''));
+            $sku = trim((string) ($row['provider_sku'] ?? ''));
+            $canonical = trim((string) ($row['canonical_sku'] ?? ''));
             $qty = $row['standard_quantity'] ?? null;
             $available = $row['available_quantity'] ?? null;
             if ($sku === '' || isset($seenSku[strtolower($sku)])) {
@@ -54,15 +55,17 @@ final class WarehouseLastReadStockService
                 // Persist raw supplier quantities; never assign a duplicate
                 // or unverified identity to an ERP product.
                 $verified[] = ['provider_sku' => $sku, 'product_id' => null, 'qty' => $qty, 'status' => 'sku_unverified'];
+
                 continue;
             }
             $product = Product::query()->where('sku', $canonical)->first();
-            if (! $product || isset($seenProduct[(int)$product->id])) {
+            if (! $product || isset($seenProduct[(int) $product->id])) {
                 $verified[] = ['provider_sku' => $sku, 'product_id' => null, 'qty' => $qty, 'status' => 'sku_unverified'];
+
                 continue;
             }
-            $seenProduct[(int)$product->id] = true;
-            $verified[] = ['provider_sku' => $sku, 'product_id' => (int)$product->id, 'qty' => $qty, 'status' => 'read_success'];
+            $seenProduct[(int) $product->id] = true;
+            $verified[] = ['provider_sku' => $sku, 'product_id' => (int) $product->id, 'qty' => $qty, 'status' => 'read_success'];
         }
         // Only when the entire signed stock list has been identity-verified
         // may locally absent SKU rows get an explicit zero reference.
@@ -70,15 +73,15 @@ final class WarehouseLastReadStockService
             $erpRows = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
                 ->with('product')->get();
             foreach ($erpRows as $inventory) {
-                if (isset($seenProduct[(int)$inventory->product_id])) {
+                if (isset($seenProduct[(int) $inventory->product_id])) {
                     continue;
                 }
-                $verified[] = ['provider_sku' => (string)$inventory->product->sku,
-                    'product_id' => (int)$inventory->product_id, 'qty' => 0, 'status' => 'read_success'];
+                $verified[] = ['provider_sku' => (string) $inventory->product->sku,
+                    'product_id' => (int) $inventory->product_id, 'qty' => 0, 'status' => 'read_success'];
             }
         }
         $snapshot = hash('sha256', json_encode([
-            'warehouse_id' => (int)$warehouse->id,
+            'warehouse_id' => (int) $warehouse->id,
             'read_at' => $readAt->toIso8601String(),
             'rows' => $verified,
         ], JSON_THROW_ON_ERROR));
@@ -87,7 +90,7 @@ final class WarehouseLastReadStockService
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             foreach ($verified as $record) {
                 if (config('warehouse_final_sku.require_verified_mapping') && $record['product_id'] !== null) {
-                    $identity = app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)
+                    $identity = app(WarehouseFinalSkuResolver::class)
                         ->identityForWarehouse((int) $warehouse->id, $record['provider_sku'], true);
                     if ((int) ($identity['product_id'] ?? 0) !== (int) $record['product_id']) {
                         throw new RuntimeException('MOREPLUS_WAREHOUSE_MAPPING_CHANGED_PREVIEW_AGAIN');
@@ -107,7 +110,7 @@ final class WarehouseLastReadStockService
                         ->where('outcome', 'applied')
                         ->where('shipped_at_utc', '>', $readAt->toDateTimeString())
                         ->sum('quantity');
-                $raw = (int)$record['qty'];
+                $raw = (int) $record['qty'];
                 $safeAdjusted = min($adjusted, $raw);
                 $values = [
                     'product_id' => $record['product_id'],
@@ -134,6 +137,19 @@ final class WarehouseLastReadStockService
                         'created_at' => now(),
                         ...$values,
                     ]);
+                }
+                // The latest reference is refreshed for every successful GET.
+                // Keep transitions, anomalies and a daily success checkpoint;
+                // do not append every unchanged healthy poll.
+                if ($record['status'] === 'read_success' && $existing
+                    && in_array($existing->last_read_stock_status, ['read_success', 'synced'], true)
+                    && (int) $existing->product_id === (int) $record['product_id']
+                    && (int) $existing->last_read_raw_qty === $raw
+                    && (int) $existing->last_read_stock_qty === $raw - $safeAdjusted
+                    && $existing->last_read_stock_source === $source
+                    && $existing->last_read_stock_at !== null
+                    && CarbonImmutable::parse($existing->last_read_stock_at)->toDateString() === $readAt->toDateString()) {
+                    continue;
                 }
                 DB::table('warehouse_stock_read_events')->insert([
                     'warehouse_id' => $warehouse->id,
@@ -200,6 +216,7 @@ final class WarehouseLastReadStockService
      * Record shipment only after exact signed OMS shipped proof, never on
      * allocation, tracking entry, carrier creation or a manual shipment guess.
      * The proof line mapping is checked before applying any SKU adjustment.
+     *
      * @return array{applied:int,skipped:int,review:int}
      */
     public function recordVerifiedMorePlusOutbound(
@@ -220,24 +237,25 @@ final class WarehouseLastReadStockService
         }
         $items = [];
         foreach ($order->items as $item) {
-            $sku = trim((string)$item->sku);
+            $sku = trim((string) $item->sku);
             $id = $this->identity->resolve($sku);
             if (($id['status'] ?? '') !== 'resolved'
-                || (int)($id['product_id'] ?? 0) !== (int)$item->product_id
-                || (int)$item->quantity <= 0) {
+                || (int) ($id['product_id'] ?? 0) !== (int) $item->product_id
+                || (int) $item->quantity <= 0) {
                 throw new RuntimeException('LAST_READ_OUTBOUND_SKU_IDENTITY_REVIEW');
             }
-            $productId = (int)$item->product_id;
+            $productId = (int) $item->product_id;
             if (isset($items[$productId])) {
                 // One order may have duplicate line items; aggregate by real product.
-                $items[$productId]['quantity'] += (int)$item->quantity;
+                $items[$productId]['quantity'] += (int) $item->quantity;
             } else {
-                $items[$productId] = ['product_id'=>$productId,'provider_sku'=>$sku,'quantity'=>(int)$item->quantity];
+                $items[$productId] = ['product_id' => $productId, 'provider_sku' => $sku, 'quantity' => (int) $item->quantity];
             }
         }
         if ($items === []) {
             throw new RuntimeException('LAST_READ_OUTBOUND_NO_ITEMS');
         }
+
         return $this->recordVerifiedLines($warehouse, $items, $providerOrderId, $outboundReference, $shippedAt);
     }
 
@@ -249,19 +267,20 @@ final class WarehouseLastReadStockService
         string $outboundReference, CarbonImmutable $shippedAt
     ): array {
         $this->guard($warehouse);
-        $result = ['applied'=>0, 'skipped'=>0, 'review'=>0];
+        $result = ['applied' => 0, 'skipped' => 0, 'review' => 0];
         DB::transaction(function () use ($warehouse, $items, $providerOrderId, $outboundReference, $shippedAt, &$result): void {
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             foreach ($items as $line) {
-                $productId = (int)$line['product_id'];
-                $qty = (int)$line['quantity'];
+                $productId = (int) $line['product_id'];
+                $qty = (int) $line['quantity'];
                 if ($productId <= 0 || $qty <= 0 || $qty > 1000000) {
                     throw new RuntimeException('LAST_READ_OUTBOUND_INVALID_LINE');
                 }
-                $hash = hash('sha256', $providerOrderId.'|'.$outboundReference.'|'.(string)$productId);
+                $hash = hash('sha256', $providerOrderId.'|'.$outboundReference.'|'.(string) $productId);
                 if (DB::table('warehouse_stock_read_adjustments')->where('warehouse_id', $warehouse->id)
                     ->where('product_id', $productId)->where('event_hash', $hash)->exists()) {
                     $result['skipped']++;
+
                     continue;
                 }
                 $ref = DB::table('warehouse_stock_read_references')
@@ -274,13 +293,13 @@ final class WarehouseLastReadStockService
                     $snapshotAt = CarbonImmutable::parse($ref->last_read_stock_at, 'UTC');
                     if ($shippedAt->lessThanOrEqualTo($snapshotAt)) {
                         $outcome = 'needs_review_snapshot_boundary';
-                    } elseif ($ref->last_read_stock_qty === null || $qty > (int)$ref->last_read_stock_qty) {
+                    } elseif ($ref->last_read_stock_qty === null || $qty > (int) $ref->last_read_stock_qty) {
                         $outcome = 'needs_review';
                     } else {
                         $outcome = 'applied';
-                        DB::table('warehouse_stock_read_references')->where('id',$ref->id)->update([
-                            'last_read_stock_qty' => (int)$ref->last_read_stock_qty - $qty,
-                            'post_read_adjustment_qty' => (int)$ref->post_read_adjustment_qty + $qty,
+                        DB::table('warehouse_stock_read_references')->where('id', $ref->id)->update([
+                            'last_read_stock_qty' => (int) $ref->last_read_stock_qty - $qty,
+                            'post_read_adjustment_qty' => (int) $ref->post_read_adjustment_qty + $qty,
                             'updated_at' => now(),
                         ]);
                         $result['applied']++;
@@ -298,34 +317,43 @@ final class WarehouseLastReadStockService
                     'snapshot_at' => $snapshotAt?->toDateTimeString(),
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
-                if (str_starts_with($outcome, 'needs_review')) $result['review']++;
-                if ($outcome === 'no_baseline') $result['skipped']++;
+                if (str_starts_with($outcome, 'needs_review')) {
+                    $result['review']++;
+                }
+                if ($outcome === 'no_baseline') {
+                    $result['skipped']++;
+                }
             }
         });
+
         return $result;
     }
 
     /** @return array<int,object> */
     public function forWarehouse(Warehouse $warehouse): array
     {
-        if (strtoupper((string)$warehouse->code) !== 'US-LA') return [];
+        if (strtoupper((string) $warehouse->code) !== 'US-LA') {
+            return [];
+        }
         $reviews = DB::table('warehouse_stock_read_adjustments')
             ->where('warehouse_id', $warehouse->id)
             ->where('outcome', 'like', 'needs_review%')
             ->selectRaw('product_id, COUNT(*) as pending_count')
             ->groupBy('product_id')->pluck('pending_count', 'product_id');
+
         return DB::table('warehouse_stock_read_references')
-            ->where('warehouse_id',$warehouse->id)->whereNotNull('product_id')
+            ->where('warehouse_id', $warehouse->id)->whereNotNull('product_id')
             ->orderByDesc('last_read_stock_at')->orderByDesc('id')->get()
             ->unique('product_id')->keyBy('product_id')->map(function ($ref) use ($reviews) {
-                $ref->review_count = (int)($reviews[$ref->product_id] ?? 0);
+                $ref->review_count = (int) ($reviews[$ref->product_id] ?? 0);
+
                 return $ref;
             })->all();
     }
 
     private function guard(Warehouse $warehouse): void
     {
-        if (strtoupper((string)$warehouse->code) !== 'US-LA') {
+        if (strtoupper((string) $warehouse->code) !== 'US-LA') {
             throw new RuntimeException('LAST_READ_MOREPLUS_ONLY');
         }
     }

@@ -416,3 +416,16 @@ Cross-project canonical source locator: `beyourlovercom/erpbeyourlovercom@main:d
 Do not assume Vue, Laravel, `useAccountGridPreferences`, or the literal `user_ui_preferences` table name outside BYL ERP. A different project may implement equivalent adapters and persistence, but it must preserve one generic account-preference authority rather than per-module preference stores. If a target project has no authenticated user/account concept, it cannot claim full V1.1 account-sync compliance unless the Owner explicitly defines an equivalent identity authority.
 
 When a target project's explicit Owner-approved local rule conflicts with this portable contract, do not silently override either rule; stop and surface the conflict for Owner resolution.
+
+
+# PERMANENT DATA LIFECYCLE GOVERNANCE V1
+
+**Rule ID: BYL_ERP_DATA_LIFECYCLE_V1. Owner authorized R2–R7, 2026-12-04. Applies to every future ERP development branch.**
+
+- Classify persisted data: L1 core business, L2 business/security evidence, L3 operational telemetry, L4 unused temporary/preview artifacts, L5 verified cold archive. L1/L2 and unresolved exceptions must not be deleted on age alone.
+- High-frequency polling, sync, retry and scheduler writers must use stable business identity, semantic change detection, bounded retries or compact repeat summaries. No unchanged full snapshots or indefinite repeated healthy event inserts. Preserve current freshness, first/last and true state changes, and independent fulfillment proof. Do not reduce synchronization frequency or bypass provider/financial safety.
+- Every new or changed database migration must declare its lifecycle contract in docs/data-lifecycle-migrations.json in the same PR (classification, growth bound, retention, recovery). Existing legacy migrations remain grandfathered until touched. New high-frequency writers require an idempotency/repeated-input regression test. The lifecycle CI checks migration declarations and the core regression suite; review must additionally inspect writer semantics.
+- Do not use generic DELETE-by-age, TRUNCATE, disabled FK checks, or unverified production purge. Only explicit approved policies may remove online copies after private encrypted dual-copy verification, exact preview and source lock, original-row recovery evidence and atomic catalog registration. Employee/manual/security/financial records, order history, active exceptions and fulfillment evidence are not expendable. Automatic Woo inbound snapshots may be moved offline under the approved scope while remaining queryable by order.
+- Production apply is OFF by default; source changes/UI releases and historical cleanup require controlled authorization, verified backups, separate mirror filesystem and a recovery rehearsal. Do not imply space is physically reclaimed until measured; table rebuilds require separate maintenance approval.
+- The admin Database Health surface is read-only. Report actual measured capacity, actual maintenance state and missing prerequisites; never fabricate savings or enable destructive action through the UI.
+- Canonical implementation and operating runbook: docs/10_Planning_Roadmap/ERP1_DATA_LIFECYCLE_V1_20261204.md.

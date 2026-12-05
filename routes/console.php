@@ -611,3 +611,9 @@ Artisan::command('kol:drain-welcome-email', function (): int {
 if (app()->environment('production') && config('kol.email_center.enabled', false)) {
     Schedule::command('kol:drain-welcome-email')->everyMinute()->name('kol.email-center.welcome')->withoutOverlapping(15)->onOneServer();
 }
+
+// Daily bounded lifecycle preview; destructive retention is separately gated.
+if (config('data_lifecycle.schedule_enabled', true)) {
+    Schedule::command('erp:data-lifecycle --scheduled')->dailyAt('03:30')->timezone('Asia/Shanghai')
+        ->name('erp.data-lifecycle.daily')->withoutOverlapping(60);
+}

@@ -180,7 +180,7 @@ final class ShipOutProductionDispatchState
                             : '官方 OMS status=4 Shipped；系统核验真实 Tracking、出库时间和包裹后自动写入 ERP 并同步官网')
                         : ''))),
             'oms_order_no' => $state['provider_order_id'],
-            'last_checked_at' => $omsReadback->checked_at ?? null,
+            'last_checked_at' => $omsReadback->last_observed_at ?? $omsReadback->checked_at ?? null,
             'failure_code' => $state['status'] === 'oms_quarantined'
                 ? (string) (($omsReadback->reason_code ?? null) ?: ($batchItem->result_code ?? 'SHIPOUT_BATCH_ITEM_QUARANTINED')) : null,
             'can_retry_local_block' => false,

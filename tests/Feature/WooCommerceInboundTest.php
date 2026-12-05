@@ -78,6 +78,28 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertDatabaseHas('audit_records', ['action' => 'order.inbound_updated']);
     }
 
+    public function test_automatic_inbound_records_business_deltas_without_repeating_full_snapshots(): void
+    {
+        Product::create(['woocommerce_product_id' => 5001, 'sku' => 'WOO-5001', 'name' => 'Widget', 'product_type' => 'simple']);
+        $normalizer = app(WooCommerceOrderNormalizer::class);
+        $service = app(OrderService::class);
+        $payload = $this->wooOrder(101, 'WC-101', 'processing', '19.95', 5001, 'WOO-5001');
+        $service->upsertInbound($normalizer->normalize($payload, 'shop-a'), null);
+        $service->upsertInbound($normalizer->normalize($payload, 'shop-a'), null);
+        self::assertSame(0, DB::table('audit_records')->where('action', 'order.inbound_updated')->count());
+        $changed = $this->wooOrder(101, 'WC-101', 'processing', '21.50', 5001, 'WOO-5001', note: 'Changed');
+        $service->upsertInbound($normalizer->normalize($changed, 'shop-a'), null);
+        $record = DB::table('audit_records')->where('action', 'order.inbound_updated')->sole();
+        $after = json_decode($record->after, true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('Changed', $after['order_note']);
+        self::assertSame('21.50', $after['items'][0]['unit_price']);
+        self::assertArrayNotHasKey('address', $after);
+        $service->upsertInbound($normalizer->normalize($changed, 'shop-a'), null);
+        self::assertSame(1, DB::table('audit_records')->where('action', 'order.inbound_updated')->count());
+        $service->upsertInbound($normalizer->normalize($changed, 'shop-a'), $this->userWith(['sync.operate']));
+        self::assertSame(2, DB::table('audit_records')->where('action', 'order.inbound_updated')->count());
+    }
+
     public function test_reimport_preserves_legacy_identity_without_creating_a_duplicate(): void
     {
         $user = $this->userWith(['sync.operate']);

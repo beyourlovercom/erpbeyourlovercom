@@ -1,0 +1,44 @@
+name: ERP1 Data Lifecycle Governance V1
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'config/data_lifecycle.php'
+      - 'database/migrations/**'
+      - 'resources/js/Pages/Settings/**'
+      - 'resources/js/Components/Settings/**'
+      - 'routes/console.php'
+      - 'AGENTS.md'
+      - 'docs/data-lifecycle-migrations.json'
+      - 'scripts/verify-data-lifecycle-migrations.py'
+      - 'tests/**'
+      - '.github/workflows/erp1-data-lifecycle-v1.yml'
+permissions:
+  contents: read
+jobs:
+  lifecycle-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/verify-data-lifecycle-migrations.py "${{ github.event.pull_request.base.sha }}"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3, zip, openssl
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci && npm run build
+      - run: npm test -- resources/js/Pages/Settings/Index.test.ts
+      - name: Source idempotency, archive integrity, restoration and RBAC
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+        run: vendor/bin/phpunit tests/Feature/Backup/DataLifecycleTest.php tests/Feature/WooCommerceInboundTest.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Logistics/ShipOutProductionOmsReadbackTest.php tests/Feature/SyncOrchestrationServiceTest.php

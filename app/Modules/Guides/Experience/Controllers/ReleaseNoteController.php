@@ -2,6 +2,7 @@
 
 namespace App\Modules\Guides\Experience\Controllers;
 
+use App\Modules\Backup\Application\DatabaseLifecycleHealth;
 use App\Modules\Guides\Application\MarkdownContentRenderer;
 use App\Modules\Orders\Application\OrderIdentityService;
 use Illuminate\Http\JsonResponse;
@@ -35,7 +36,7 @@ final class ReleaseNoteController
         return Inertia::render('Guides/Releases/Index', $props);
     }
 
-    public function settings(): Response
+    public function settings(DatabaseLifecycleHealth $health): Response
     {
         $entries = $this->changelogEntries();
         $summaries = array_map(fn (array $entry): array => [
@@ -47,6 +48,7 @@ final class ReleaseNoteController
         ], array_slice($entries, 0, 3));
 
         return Inertia::render('Settings/Index', [
+            'health' => $health->snapshot(),
             'currentRelease' => $summaries[0] ?? null,
             'recentReleases' => $summaries,
             'orderIdentity' => [

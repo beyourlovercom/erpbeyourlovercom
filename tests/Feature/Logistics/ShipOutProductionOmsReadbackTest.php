@@ -118,6 +118,29 @@ final class ShipOutProductionOmsReadbackTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_identical_confirmed_observations_are_bounded_without_erasing_transition_evidence(): void
+    {
+        $id = 8892;
+        $this->attempt($id);
+        $service = app(ShipOutProductionOmsReadbackService::class);
+        $service->recordResult($id, $this->providerResult($id));
+        DB::table('shipout_oms_readbacks')->where('order_id', $id)->update(['checked_at' => now()->subMinutes(3)]);
+        $service->recordResult($id, $this->providerResult($id));
+        $proof = DB::table('shipout_oms_readbacks')->where('order_id', $id)->latest('id')->first();
+        $this->travel(5)->minutes();
+        for ($i = 0; $i < 25; $i++) {
+            $service->recordResult($id, $this->providerResult($id));
+        }
+        $this->assertDatabaseCount('shipout_oms_readbacks', 2);
+        $latest = DB::table('shipout_oms_readbacks')->where('id', $proof->id)->first();
+        $this->assertSame($proof->checked_at, $latest->checked_at);
+        $this->assertSame(26, (int) $latest->observation_count);
+        $this->assertNotNull($latest->last_observed_at);
+        $service->recordResult($id, $this->providerResult($id, 6));
+        $this->assertDatabaseCount('shipout_oms_readbacks', 3);
+        $this->assertDatabaseHas('shipout_oms_readbacks', ['order_id' => $id, 'state' => 'cancelled']);
+    }
+
     public function test_unverified_and_provider_id_change_are_never_success(): void
     {
         Http::preventStrayRequests();

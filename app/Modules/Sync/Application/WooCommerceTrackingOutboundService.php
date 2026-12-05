@@ -123,7 +123,7 @@ final class WooCommerceTrackingOutboundService
             ];
         }
 
-        if ($record->status === SyncOutboxStatus::Failed) {
+        if ($record->status === SyncOutboxStatus::Failed || $record->last_error_code === 'legacy_timezone_hold') {
             return ['status' => 'failed', 'outbox' => $record];
         }
 
