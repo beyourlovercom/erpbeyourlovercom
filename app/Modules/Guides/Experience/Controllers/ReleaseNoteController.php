@@ -36,7 +36,7 @@ final class ReleaseNoteController
         return Inertia::render('Guides/Releases/Index', $props);
     }
 
-    public function settings(DatabaseLifecycleHealth $health): Response
+    public function settings(): Response
     {
         $entries = $this->changelogEntries();
         $summaries = array_map(fn (array $entry): array => [
@@ -48,7 +48,6 @@ final class ReleaseNoteController
         ], array_slice($entries, 0, 3));
 
         return Inertia::render('Settings/Index', [
-            'health' => $health->snapshot(),
             'currentRelease' => $summaries[0] ?? null,
             'recentReleases' => $summaries,
             'orderIdentity' => [
@@ -56,6 +55,11 @@ final class ReleaseNoteController
                 'example' => $this->identities->prefix().'-0901-c3721',
             ],
         ]);
+    }
+
+    public function database(DatabaseLifecycleHealth $health): Response
+    {
+        return Inertia::render('Settings/Database', ['health' => $health->snapshot()]);
     }
 
     public function updateOrderIdentity(Request $request): RedirectResponse

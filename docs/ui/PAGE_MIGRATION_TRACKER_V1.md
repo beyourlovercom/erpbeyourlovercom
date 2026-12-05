@@ -129,6 +129,8 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | P4 | 指南 | 全部教程 | /guides | 0% / 待盘点 | G0 页面基线 |
 | P4 | 指南 | 视频教程 | /guides/videos | 0% / 待盘点 | G0 页面基线 |
 | P4 | 指南 | 操作手册 | /guides/manuals | 0% / 待盘点 | G0 页面基线 |
+| P4 | 设置 | 基础设置 | /settings | 2026-12-05 Owner DESIGN_PASS；统一 VI、表单控件、常用设置七入口、合并版本记录 | G2/G3 实施与测试；待真实 Owner UAT |
+| P4 | 设置 | 数据库管理（基础设置内链接，不增加菜单） | /settings/database/ | 2026-12-05 Owner DESIGN_PASS；独立只读详情、复用健康面板 | G2/G3 实施与测试；待真实 Owner UAT |
 | P4 | 设置 | 状态设置 | /settings/statuses | Owner 视觉 PASS（2026-11-21）；共享状态配置/序号/名称已在 PR #823 隔离分支实施；仅设置页保留「…」折叠详情，所有订单/物流状态栏移除「…」；R4 Owner 实页 UAT PASS（2026-11-21）；PR #823 Draft，未合并、未发布 | CI 最终复核 → 独立合并授权 → Production 发布门禁 |
 | P4 | 设置 | 仓库设置 | /settings/warehouses | 0% / 待盘点 | G0 页面基线 |
 | P4 | 设置 | 用户 | /settings/users | 0% / 待盘点 | G0 页面基线 |

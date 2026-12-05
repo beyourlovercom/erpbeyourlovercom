@@ -4,7 +4,8 @@ use App\Modules\Guides\Experience\Controllers\GuideController;
 use App\Modules\Guides\Experience\Controllers\ReleaseNoteController;
 use Illuminate\Support\Facades\Route;
 
-Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->get('/settings/database-health', fn () => redirect('/settings#database-health'))->name('settings.database-health');
+Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->get('/settings/database-health', fn () => redirect('/settings/database/'))->name('settings.database-health');
+Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->get('/settings/database', [ReleaseNoteController::class, 'database'])->name('settings.database');
 Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->get('/settings', [ReleaseNoteController::class, 'settings'])->name('shell.settings');
 Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->put('/settings/order-identity', [ReleaseNoteController::class, 'updateOrderIdentity'])->name('settings.order-identity.update');
 
