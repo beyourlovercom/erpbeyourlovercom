@@ -9,8 +9,7 @@ const date=(v:string)=>new Date(v).toLocaleString('zh-CN',{hour12:false})
 const mode=(v:string)=>({preview:'只读预览',apply:'已归档',failed:'失败，需检查'} as Record<string,string>)[v]||v
 </script>
 <template>
-  <section id="database-health" class="lifecycle-page" aria-labelledby="database-health-title">
-      <div class="health-heading"><h3 id="database-health-title">数据库健康管理</h3><p class="muted">容量、增长及自动归档状态。仅管理员可见，不执行删除。</p></div>
+  <section id="database-health" class="lifecycle-page" aria-label="数据库容量与维护">
       <div class="health-grid">
         <article class="mvp-card metric"><span>当前容量</span><strong>{{ mb(props.health.total_bytes) }}</strong><small>数据 {{ mb(props.health.data_bytes) }} · 索引 {{ mb(props.health.index_bytes) }}</small></article>
         <article class="mvp-card metric"><span>日均容量变化</span><strong>{{ growth(props.health.daily_growth_bytes) }}</strong><small>根据实际历史采样计算</small></article>
@@ -32,8 +31,9 @@ const mode=(v:string)=>({preview:'只读预览',apply:'已归档',failed:'失败
         <div v-if="props.health.last_maintenance" class="maintenance"><strong>最近维护：{{ mode(props.health.last_maintenance.mode) }}</strong><small>{{ date(props.health.last_maintenance.at) }}</small><div v-for="result in props.health.last_maintenance.results" :key="result.table" class="policy"><span>{{ titles[result.table]||result.table }}</span><span>候选 {{ result.candidate_batch }} · 已归档 {{ result.archived??0 }}</span></div></div>
         <p v-else class="muted">暂无维护采样，首次调度后显示真实结果。</p>
       </article>
+      <p class="muted help-footer">本页面仅显示实时容量、增长及自动归档状态，仅管理员可见，不执行删除。</p>
   </section>
 </template>
 <style scoped>
-.lifecycle-page{display:grid;gap:16px;margin-top:16px;scroll-margin-top:16px}.health-heading h3{margin:0 0 4px}.health-heading p{margin:0}.health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--byl-space-12)}.metric{display:grid;gap:8px;align-content:start}.metric span,.muted,.metric small,.maintenance small{color:var(--byl-text-muted)}.metric strong{font-size:clamp(20px,3vw,32px);font-weight:600;letter-spacing:-.03em}.mvp-card h3{margin:0 0 8px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--byl-border-subtle);white-space:nowrap}th{color:var(--byl-text-muted);font-weight:500}.bar{height:5px;margin-top:5px;background:var(--byl-surface-raised,var(--byl-border-subtle));border-radius:8px;overflow:hidden}.bar span{display:block;height:100%;background:#688caa}.policy{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--byl-border-subtle);font-size:13px}.policy strong{font-weight:500}.maintenance{margin-top:16px;display:grid;gap:6px}@media(max-width:780px){.health-grid{grid-template-columns:1fr}.policy{flex-wrap:wrap}}
+.lifecycle-page{display:grid;gap:var(--byl-space-12)}.help-footer{margin:0;font-size:var(--byl-font-size-12)}.health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--byl-space-12)}.metric{display:grid;gap:8px;align-content:start}.metric span,.muted,.metric small,.maintenance small{color:var(--byl-text-muted)}.metric strong{font-size:var(--byl-font-size-24);font-weight:600;letter-spacing:-.03em}.mvp-card{min-width:0;padding:var(--byl-space-16)}.mvp-card h3{margin:0 0 var(--byl-space-8);font-weight:var(--byl-font-weight-semibold)}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--byl-border-subtle);white-space:nowrap}th{color:var(--byl-text-muted);font-weight:500}.bar{height:5px;margin-top:5px;background:var(--byl-surface-raised,var(--byl-border-subtle));border-radius:8px;overflow:hidden}.bar span{display:block;height:100%;background:var(--byl-accent)}.policy{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--byl-border-subtle);font-size:13px}.policy strong{font-weight:500}.maintenance{margin-top:16px;display:grid;gap:6px}@media(max-width:780px){.health-grid{grid-template-columns:1fr}.policy{flex-wrap:wrap}}
 </style>
