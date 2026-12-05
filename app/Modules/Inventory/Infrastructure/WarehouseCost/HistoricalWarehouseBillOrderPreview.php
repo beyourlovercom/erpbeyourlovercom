@@ -98,12 +98,13 @@ final class HistoricalWarehouseBillOrderPreview
                     elseif ($children->has($orderId)||$order->fulfillment_parent_id!==null) {$status='review';$reason='fulfillment_family_scope_unverified';}
                     else {$status='order_only';$reason='unique_order_reference_no_shipment';}
                 }
+                $identityMatch=$status==='shipment_match';
                 if ($tracking!=='' && $priorTracking->get($tracking,collect())->contains(fn($r)=>$r->source_checksum!==$checksum)) {
                     $status='review';$reason='prior_bill_tracking_conflict';
                 }
                 $order=$orderId!==null?$orders->get($orderId):null;
-                if ($orderId!==null&&(!$order||$order->deleted_at!==null)) {$status='review';$reason='order_deleted_or_missing';}
-                if (!isset($transactions['shipping']) || bccomp($amounts['other'],'0',4)!==0 || count($hashes)!==count(array_unique($hashes))||collect($transactions)->contains(fn($tx)=>count($tx)!==1||$tx[0]==='')||bccomp($amounts['shipping'],'0',4)<0||bccomp($amounts['parcel_outbound'],'0',4)<0) {
+                if ($orderId!==null&&(!$order||$order->deleted_at!==null)) {$identityMatch=false;$status='review';$reason='order_deleted_or_missing';}
+                if (!isset($transactions['shipping']) || bccomp($amounts['other'],'0',4)!==0 || count($hashes)!==count(array_unique($hashes))||collect($transactions)->contains(fn($tx)=>in_array('',$tx,true)||count($tx)!==count(array_unique($tx)))||bccomp($amounts['shipping'],'0',4)<0||bccomp($amounts['parcel_outbound'],'0',4)<0) {
                     $status='review';$reason='bill_charge_scope_unverified';
                 }
                 $accountingRoot=$order;
@@ -114,7 +115,7 @@ final class HistoricalWarehouseBillOrderPreview
                     &&$accountingRoot->deleted_at===null&&!$historical->has($orderId)&&!$historical->has($accountingRoot->id)
                     ?'customer_accounting':'historical_or_collaboration');
                 $existingCosts=$orderId!==null?$costs->get($orderId,collect())->map(fn($c)=>(array)$c)->values()->all():[];
-                $record=['provider'=>$provider,'warehouse_code'=>$warehouseCode,'warehouse_id'=>$warehouseId,'invoice'=>$invoice,'source_checksum'=>$checksum,'currency'=>$currency,'tracking'=>$tracking,'order_references'=>$sourceRefs,'order_id'=>$orderId,'shipment_id'=>$shipmentId,'match_status'=>$status,'reason'=>$reason,'accounting_scope'=>$scope,'order_currency'=>$order->currency??null,'shipping'=>$amounts['shipping'],'handling'=>$amounts['parcel_outbound'],'other'=>$amounts['other'],'fee_categories'=>array_keys($transactions),'known_charge_total'=>bcadd(bcadd($amounts['shipping'],$amounts['parcel_outbound'],4),$amounts['other'],4),'existing_costs'=>$existingCosts,'source_rows'=>$evidence,'eligible_for_posting'=>false,'posting_blocker'=>'requires_complete_fee_scope_and_exact_approval','evidence_key'=>hash('sha256',json_encode([$provider,$warehouseId,$invoice,$checksum,$hashes],JSON_THROW_ON_ERROR))];
+                $record=['provider'=>$provider,'warehouse_code'=>$warehouseCode,'warehouse_id'=>$warehouseId,'invoice'=>$invoice,'source_checksum'=>$checksum,'currency'=>$currency,'tracking'=>$tracking,'order_references'=>$sourceRefs,'order_id'=>$orderId,'shipment_id'=>$shipmentId,'identity_match'=>$identityMatch,'match_status'=>$status,'reason'=>$reason,'accounting_scope'=>$scope,'order_currency'=>$order->currency??null,'shipping'=>$amounts['shipping'],'handling'=>$amounts['parcel_outbound'],'other'=>$amounts['other'],'fee_categories'=>array_keys($transactions),'known_charge_total'=>bcadd(bcadd($amounts['shipping'],$amounts['parcel_outbound'],4),$amounts['other'],4),'existing_costs'=>$existingCosts,'source_rows'=>$evidence,'eligible_for_posting'=>false,'posting_blocker'=>'requires_complete_fee_scope_and_exact_approval','evidence_key'=>hash('sha256',json_encode([$provider,$warehouseId,$invoice,$checksum,$hashes],JSON_THROW_ON_ERROR))];
                 $index=count($results);$results[]=$record;
                 if($tracking!=='')$trackIdentities[$tracking][]=$index;
             }

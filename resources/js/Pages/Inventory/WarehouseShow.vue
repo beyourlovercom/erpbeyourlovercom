@@ -615,6 +615,7 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
   <div v-if="inspector" class="cell-inspector"><div><strong>{{inspectorTitle}}</strong><span>{{inspector.item.product.sku}} · {{inspector.item.product.name}}</span></div><p v-if="inspector.field==='quantity_available'||inspector.field==='stock_status'">可用库存由当前库存 − 预留库存实时计算，库存状态读取同一 canonical projection；不能直接覆盖。</p><p v-else-if="inspector.field==='shipped_90d_qty'">90 天发货数来自真实 Shipment evidence 的只读投影；历史发货不能在库存单元格中伪造或改写。</p><p v-else>建议补货由仓库补货规则、真实发货与人工补充备货共同计算；请点击“配置”维护规则，或在备货清单中编辑人工补充。</p><button v-if="inspector.field==='shipped_90d_qty'" class="text-button" type="button" @click="activeTab='shipping'">查看真实发货证据</button><button v-else-if="inspector.field==='replenishment'" class="text-button" type="button" @click="activeTab='config'">查看补货配置</button><button class="text-button" type="button" @click="inspector=null">关闭</button></div>
 </section>
 <section v-if="activeTab==='costs'" class="primary-panel cost-center-panel">
+  <HistoricalBillReview v-if="canReviewHistoricalBills && ['US-NY','US-LA','DE','FACTORY'].includes(warehouse.code)" :warehouse-path="warehousePath" :warehouse-code="warehouse.code" auto-load />
   <DomesticMonthlyFreight v-if="warehouse.code==='FACTORY'" :warehouse-path="warehousePath" :warehouse-name="warehouse.name" :bills="domesticMonthlyBills" :preview="billReconciliationPreview" :can-manage="canManage" :can-review="!!canReviewHistoricalBills"/>
   <details v-if="warehouse.code==='FACTORY'" class="domestic-other-cost"><summary>其他仓库费用</summary>
     <div class="month-tabs"><button v-for="month in costCenter.months" :key="month.month" type="button" :class="{active:selectedCostMonth===month.month}" @click="selectedCostMonth=month.month">{{month.label}}</button></div>
@@ -659,7 +660,6 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
     <div><span>Warehouse Bill Provider</span><strong>{{warehouse.bill_import_onboarding.status==='active'?'Active · 已接入':'Awaiting bill sample · 待接入'}}</strong><small>{{warehouse.bill_import_onboarding.label}} · {{warehouse.bill_import_onboarding.format_label}}</small></div>
     <div class="bill-onboarding-note"><b>{{warehouse.bill_import_onboarding.provider?`Provider: ${warehouse.bill_import_onboarding.provider}`:'Provider: 待真实样本确认'}}</b><p>{{warehouse.bill_import_onboarding.note}}</p></div>
   </div>
-  <HistoricalBillReview v-if="canReviewHistoricalBills && ['US-NY','US-LA','DE','FACTORY'].includes(warehouse.code)" :warehouse-path="warehousePath" :warehouse-code="warehouse.code" auto-load />
   <details v-if="billReconciliationHistory.length" class="reconciliation-panel">
     <summary>账单历史与技术核对</summary>
     <div class="reconciliation-head"><div><strong>真实物流成本核销</strong><small>Warehouse Bill → Shipment → Order → Accounting；只接受确定匹配，Review / Excluded 不会被猜测写入。</small></div><span>{{billReconciliationHistory.length}} 个最近账单批次</span></div>

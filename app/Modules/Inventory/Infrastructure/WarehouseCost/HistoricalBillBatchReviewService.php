@@ -19,6 +19,8 @@ final class HistoricalBillBatchReviewService
     {
         $snapshot=$this->matcher->applied();
         $groups=collect($snapshot['groups']);
+        $shipmentRows=$this->shipmentRows($warehouse,$snapshot['groups']);
+        $shipmentDetails=collect($shipmentRows)->keyBy('id');
         $orders=DB::table('orders')->whereIn('id',$groups->pluck('order_id')->filter()->unique())->get(['id','erp_order_id','internal_order_number'])->keyBy('id');
         $rows=[];
         // Order-only rows and already-reconciled domestic shipment evidence may share an order.
@@ -34,7 +36,11 @@ final class HistoricalBillBatchReviewService
             if ($this->isDomesticShipment($first)) {
                 $eligible=$this->domesticShipmentScope($scope, $first) && $this->domesticEvidenceVerified($scope);
             }
-            $rows[]=['id'=>$key,'order_id'=>$id,'order_number'=>$orders[$id]->erp_order_id??$orders[$id]->internal_order_number??implode(', ',$first['order_references']),
+            $detail=$shipmentDetails->get($first['evidence_key']);
+            $family=$detail&&$detail['shipment_confirmed']&&$detail['fee_state']==='recorded'&&$first['accounting_scope']==='customer_accounting'
+                &&(!$this->isDomesticShipment($first)||$detail['parent_order_id']!==null||DB::table('orders')->where('fulfillment_parent_id',$id)->exists());
+            if($family)$eligible=true;
+            $rows[]=['id'=>$key,'finance_root_id'=>$family?($detail['parent_order_id']??$id):null,'order_id'=>$id,'order_number'=>$orders[$id]->erp_order_id??$orders[$id]->internal_order_number??implode(', ',$first['order_references']),
                 'evidence_key'=>$first['evidence_key'],'match_status'=>$first['match_status'],'reason'=>$first['reason'],'accounting_scope'=>$first['accounting_scope'],
                 'packages'=>$legs->count(),'invoice'=>implode(', ',$legs->pluck('invoice')->unique()->sort()->values()->all()),
                 'native_total'=>implode(' / ',array_map(fn($c)=>$c.' '.$native[$c],$currencies)),
@@ -43,7 +49,7 @@ final class HistoricalBillBatchReviewService
                     'carriers'=>collect($g['source_rows'])->pluck('source_sheet')->map(fn($sheet)=>match($sheet){'万宇运通'=>'速达','纬狮'=>'纬狮','唐歌'=>'唐歌','易境通','佰事达通'=>'佰事达',default=>'待核对物流商'})->unique()->values()->all()
                 ])->values()->all()];
         }
-        return ['rows'=>$rows,'shipment_rows'=>$this->shipmentRows($warehouse,$snapshot['groups']),'production_apply_enabled'=>$this->applyEnabled()];
+        return ['rows'=>$rows,'shipment_rows'=>$shipmentRows,'production_apply_enabled'=>$this->applyEnabled()];
     }
 
     /** Read-only bill detail, one row per immutable bill tracking group.
@@ -61,7 +67,7 @@ final class HistoricalBillBatchReviewService
         return $local->map(function($g)use($orders,$parents,$shipments,$number){
             $order=$orders->get($g['order_id']);$parent=$parents->get($order?->fulfillment_parent_id);
             $shipment=$shipments->get($g['shipment_id']);
-            $matched=$g['match_status']==='shipment_match'&&$shipment!==null&&$order!==null
+            $matched=($g['identity_match']??($g['match_status']==='shipment_match'))&&$shipment!==null&&$order!==null
                 &&(int)$shipment->order_id===(int)$order->id;
             $months=collect($g['source_rows'])->pluck('charged_on')->filter()
                 ->map(fn($date)=>substr((string)$date,0,7))->filter(fn($month)=>preg_match('/^\d{4}-\d{2}$/D',$month))->unique()->sort()->values()->all();
@@ -80,6 +86,8 @@ final class HistoricalBillBatchReviewService
             return [
                 'id'=>$g['evidence_key'],'invoice'=>$g['invoice'],'months'=>$settlementMonth?[$settlementMonth]:$months,
                 'charge_months'=>$months,'tracking'=>$g['tracking'],'source_order_reference'=>implode(', ',$g['order_references']),
+                'reference_order_id'=>$g['match_status']==='order_only'?$order?->id:null,
+                'reference_order_number'=>$g['match_status']==='order_only'?$number($order):null,
                 'shipment_id'=>$matched?$shipment->id:null,'order_id'=>$matched?$order->id:null,'order_number'=>$matched?$number($order):null,
                 'parent_order_id'=>$matched?$parent?->id:null,'parent_order_number'=>$matched?$number($parent):null,
                 'shipped_at'=>$matched?$shipment->shipped_at?->toDateString():null,
@@ -87,8 +95,8 @@ final class HistoricalBillBatchReviewService
                 'currency'=>$g['currency'],'shipping'=>in_array('shipping',$g['fee_categories'],true)?$g['shipping']:null,
                 'handling'=>in_array('parcel_outbound',$g['fee_categories'],true)?$g['handling']:null,
                 'other'=>in_array('other',$g['fee_categories'],true)?$g['other']:null,
-                'known_charge_total'=>$g['known_charge_total'],'match_status'=>$matched?'shipment_match':$g['match_status'],'reason'=>$g['reason'],
-                'accounting_scope'=>$g['accounting_scope'],'fee_state'=>!$matched?'unmatched':(in_array('review',$feeStates,true)?'review':($feeStates&&count(array_unique($feeStates))===1&&reset($feeStates)==='recorded'?'recorded':'ready')),
+                'known_charge_total'=>$g['known_charge_total'],'match_status'=>$g['match_status'],'reason'=>$g['reason'],
+                'accounting_scope'=>$g['accounting_scope'],'fee_state'=>!$matched?'unmatched':($g['match_status']!=='shipment_match'||in_array('review',$feeStates,true)?'review':($feeStates&&count(array_unique($feeStates))===1&&reset($feeStates)==='recorded'?'recorded':'ready')),
             ];
         })->all();
     }
@@ -151,14 +159,16 @@ final class HistoricalBillBatchReviewService
         foreach($selected as $item){
             $id=(int)$item['order_id'];$key=(string)$item['evidence_key'];$order=$orders->get($id);$group=$byKey->get($key);
             if (!$order||!$group||$group['order_id']!==$id||$group['warehouse_id']!==(int)$warehouse->id) throw new RuntimeException('historical_bill_selection_scope_mismatch');
-            $p=$this->isDomesticShipment($group)
+            $root=$this->monthlyFinanceRoot($warehouse,$order,$group);
+            $p=$root?$this->finance->previewMonthlyShipmentGate($root):($this->isDomesticShipment($group)
                 ? $this->previewDomesticShipment($order, $group, collect($snapshot['groups'])->where('order_id',$id)->values())
-                : $this->finance->previewHistoricalWarehouseBillGate($order,$key,true,$snapshot);
+                : $this->finance->previewHistoricalWarehouseBillGate($order,$key,true,$snapshot));
             $rows[]=['order_id'=>$id,'evidence_key'=>$key,'order_number'=>$order->erp_order_id??$order->internal_order_number,
                 'plan_checksum'=>$p['plan_checksum']??null,'blocker'=>$p['blocker']??null,'packages'=>$p['group']['package_count']??1,
+                'finance_root_id'=>$root?->id,'finance_root_number'=>$root?->erp_order_id,
                 'candidates'=>array_map(fn($c)=>array_intersect_key($c,array_flip(['cost_type','amount','currency','source_amount','source_currency','posting_fx','materialization_status','blocker','shipment_breakdown'])),$p['candidates']),
                 'can_apply'=>collect($p['candidates'])->contains(fn($c)=>$c['materialization_status']==='apply'),
-                'domestic_shipment'=>$this->isDomesticShipment($group)];
+                'domestic_shipment'=>$root===null&&$this->isDomesticShipment($group)];
         }
         return ['rows'=>$rows,'production_apply_enabled'=>$this->applyEnabled()];
     }
@@ -167,23 +177,38 @@ final class HistoricalBillBatchReviewService
     public function apply(Warehouse $warehouse, array $selected, Authenticatable $actor): array
     {
         if(!$this->applyEnabled()) throw new RuntimeException('historical_bill_production_apply_disabled');
-        $fresh=$this->preview($warehouse,$selected);$plans=collect($fresh['rows'])->keyBy('order_id');$results=[];
+        $fresh=$this->preview($warehouse,$selected);$plans=collect($fresh['rows'])->keyBy('order_id');$results=[];$processedRoots=[];
         foreach($selected as $item){
             $id=(int)$item['order_id'];$p=$plans[$id];
             if(!$p['plan_checksum']||!hash_equals($p['plan_checksum'],(string)$item['plan_checksum'])||!$p['can_apply']){
                 $results[]=['order_id'=>$id,'status'=>'review','reason'=>'historical_bill_preflight_mismatch_or_not_applicable'];continue;
             }
+            if($p['finance_root_id']!==null&&isset($processedRoots[$p['finance_root_id']])){
+                $results[]=['order_id'=>$id,'status'=>'noop','applied_count'=>0,'blocked_count'=>0];continue;
+            }
             try{
-                $r=$p['domestic_shipment']
+                $r=$p['finance_root_id']!==null
+                    ? $this->finance->applyMonthlyShipmentGate(Order::query()->findOrFail($p['finance_root_id']),(string)$item['plan_checksum'],$actor)
+                    : ($p['domestic_shipment']
                     ? $this->applyDomesticShipment($id, (string)$item['evidence_key'], (string)$item['plan_checksum'], $actor)
-                    : $this->finance->applyHistoricalWarehouseBillGate(Order::query()->findOrFail($id),(string)$item['evidence_key'],(string)$item['plan_checksum'],true,true,$actor);
+                    : $this->finance->applyHistoricalWarehouseBillGate(Order::query()->findOrFail($id),(string)$item['evidence_key'],(string)$item['plan_checksum'],true,true,$actor));
+                if($p['finance_root_id']!==null)$processedRoots[$p['finance_root_id']]=true;
                 $results[]=['order_id'=>$id,'status'=>count($r['blocked'])?'applied_with_review':(count($r['applied'])?'applied':'noop'),'applied_count'=>count($r['applied']),'blocked_count'=>count($r['blocked'])];
             }catch(\RuntimeException $e){
                 $code=$e->getMessage();
                 $results[]=['order_id'=>$id,'status'=>'review','reason'=>preg_match('/^historical_bill_[a-z_]+$/D',$code)?$code:'historical_bill_apply_failed'];
             }
         }
-        return ['rows'=>$results];
+        return ['rows'=>array_map(fn($r)=>$r+['order_number'=>$plans[$r['order_id']]['order_number']??null,'finance_root_number'=>$plans[$r['order_id']]['finance_root_number']??null],$results)];
+    }
+
+    private function monthlyFinanceRoot(Warehouse $warehouse,Order $order,array $group):?Order
+    {
+        if($group['match_status']!=='shipment_match'||$group['accounting_scope']!=='customer_accounting'
+            ||($this->isDomesticShipment($group)&&$order->fulfillment_parent_id===null&&!$order->fulfillmentChildren()->exists()))return null;
+        $detail=$this->shipmentRows($warehouse,[$group])[0]??null;
+        if(!$detail||!$detail['shipment_confirmed']||$detail['fee_state']!=='recorded')return null;
+        return $order->fulfillment_parent_id!==null?Order::query()->find($order->fulfillment_parent_id):$order;
     }
 
     private function isDomesticShipment(array $group): bool

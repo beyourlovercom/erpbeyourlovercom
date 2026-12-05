@@ -169,6 +169,8 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
         $make=fn($carrier,$fee,$tracking)=>$header+['A3'=>'2026-09-05','C3'=>'C456-007','E3'=>'B站007','G3'=>1,'H3'=>$carrier,'I3'=>'小包','J3'=>'DOC-'.$carrier,'K3'=>$tracking,'L3'=>1.2,'M3'=>$fee,'M4'=>$fee];
         $file=$this->workbook(['万宇运通'=>$make('速达',12.34,'TRACKCHILDA'),'纬狮'=>$make('纬狮',6,'TRACKCHILDB'),'跨越'=>['A1'=>'纳入月份：2026-09']]);
         $actor=\App\Modules\Identity\Infrastructure\Models\User::query()->create(['name'=>'Monthly Child Fixture','email'=>'monthly-child@local.test','password'=>bcrypt('local-test-only'),'is_active'=>true]);
+        $root->financials()->create(['currency'=>'USD']);
+        app(\App\Modules\Finance\Application\FxReferenceSettingsService::class)->save(['USD'=>7.5],['USD'=>false],$actor->id);
         try{
             app(WarehouseBillImportService::class)->apply($file,$w,null,'domestic-b007');
             $review=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class);
@@ -190,6 +192,11 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $this->assertNull($b->shipment->billingEvidence()->first());
             $this->assertSame('19.3400',$summary->forOrder($root)['native_totals']['CNY']['shipping']);
             $this->assertSame('12.3400',$summary->forOrder($a)['native_totals']['CNY']['shipping']);
+            $financeSelection=['order_id'=>$a->id,'evidence_key'=>$rows['TRACKCHILDA']['id']];
+            $incomplete=$review->preview($w,[$financeSelection])['rows'][0];
+            $this->assertSame($root->id,$incomplete['finance_root_id']);
+            $this->assertFalse($incomplete['can_apply']);
+            $this->assertDatabaseCount('order_cost_entries',0);
             $again=$review->previewShipments($w,$selected)['plans'][0];
             $this->assertSame(1,$again['skip']);
             $this->assertSame('noop',$review->applyShipments($w,[$selected[0]+['plan_checksum'=>$again['plan_checksum']]],$actor)['rows'][0]['status']);
@@ -205,6 +212,19 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $this->assertDatabaseCount('shipments',4);
             $this->assertSame('shipped',$root->fresh()->order_status->value);
             $this->assertDatabaseHas('audit_records',['action'=>'inventory.exact_shipment_bill_bridge.applied','actor_id'=>$actor->id]);
+            $financeSelectionB=['order_id'=>$b->id,'evidence_key'=>$rows['TRACKCHILDB']['id']];
+            $financePlans=$review->preview($w,[$financeSelection,$financeSelectionB])['rows'];
+            $this->assertTrue($financePlans[0]['can_apply'],json_encode($financePlans[0]));
+            $this->assertSame('3.38',$financePlans[0]['candidates'][0]['amount']);
+            $this->assertSame($financePlans[0]['plan_checksum'],$financePlans[1]['plan_checksum']);
+            $res=$review->apply($w,[$financeSelection+['plan_checksum'=>$financePlans[0]['plan_checksum']],$financeSelectionB+['plan_checksum'=>$financePlans[1]['plan_checksum']]],$actor);
+            $this->assertSame('applied',$res['rows'][0]['status']);
+            $this->assertSame('noop',$res['rows'][1]['status']);
+            $this->assertDatabaseHas('order_cost_entries',['order_id'=>$root->id,'cost_type'=>'last_mile_cost','amount'=>3.38,'currency'=>'USD','provenance'=>'provider_import']);
+            $this->assertDatabaseCount('order_cost_entries',1);
+            $this->assertDatabaseHas('audit_records',['action'=>'finance.monthly_shipment_actual.applied','actor_id'=>$actor->id]);
+            $this->assertFalse($review->preview($w,[$financeSelection])['rows'][0]['can_apply']);
+
         }finally{unlink($file);}
     }
 

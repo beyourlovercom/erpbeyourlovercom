@@ -87,6 +87,27 @@ final class InventoryHistoricalWarehouseBillOrderPreviewTest extends TestCase
         $this->assertDatabaseCount('order_cost_entries',0);
     }
 
+    public function test_distinct_fee_rows_sum_per_tracking_and_fee_conflict_does_not_hide_matched_shipment(): void
+    {
+        $order=$this->order('007-0901-c45678');
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','tracking_number'=>'T-FEE-GROUP']);
+        $service=app(HistoricalWarehouseBillOrderPreview::class);
+        $bill=$this->bill([['C45678-007','T-FEE-GROUP','shipping','8.2500'],['C45678-007','T-FEE-GROUP','shipping','1.7500']]);
+        $g=$service->preview([$bill])['groups'][0];
+        $this->assertSame('shipment_match',$g['match_status']);
+        $this->assertSame('10.0000',$g['shipping']);
+        $this->assertTrue($g['identity_match']);
+        $bill['rows'][1]['transaction_number']=$bill['rows'][0]['transaction_number'];
+        $g=$service->preview([$bill])['groups'][0];
+        $this->assertSame('review',$g['match_status']);
+        $this->assertTrue($g['identity_match']);
+        $r=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class)->shipmentRows($warehouse,[$g])[0];
+        $this->assertSame($order->id,$r['order_id']);
+        $this->assertTrue($r['shipment_confirmed']);
+        $this->assertSame('review',$r['fee_state']);
+    }
+
     public function test_same_invoice_different_source_and_duplicate_tracking_are_review_only(): void
     {
         $this->order('007-0901-c12345');

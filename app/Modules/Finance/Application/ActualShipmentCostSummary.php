@@ -21,11 +21,14 @@ final class ActualShipmentCostSummary
         $shipments=Shipment::query()->with(['order'=>fn($q)=>$q->withTrashed(),'warehouse','billingEvidence','overseasHandlingEvidence'])
             ->whereIn('order_id',$ids)->where(fn($q)=>$q->whereIn('shipment_status',['shipped','delivered'])->orWhereNotNull('shipped_at'))
             ->orderBy('id')->get();
+        $tracking=fn($s)=>strtoupper(preg_replace('/\s+/','',trim((string)$s->tracking_number))??'');
+        $ambiguous=$shipments->filter(fn($s)=>$tracking($s)!=='')->groupBy($tracking)->filter(fn($rows)=>$rows->count()>1)->keys();
         $rows=[];$totals=[];$missing=0;
         foreach($shipments as $s){
             $fees=[];
+            $duplicate=$ambiguous->contains($tracking($s));
             foreach(['shipping'=>$s->billingEvidence,'handling'=>$s->overseasHandlingEvidence] as $category=>$bill){
-                if(!$bill||$bill->actual_cost===null||blank($bill->currency)||blank($bill->data_source))continue;
+                if($duplicate||!$bill||$bill->actual_cost===null||blank($bill->currency)||blank($bill->data_source))continue;
                 $currency=strtoupper((string)$bill->currency);
                 if(!preg_match('/^[A-Z]{3}$/D',$currency))continue;
                 $amount=(string)$bill->actual_cost;

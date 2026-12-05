@@ -41,13 +41,13 @@ final class PackagingMeasurementEvidenceTest extends TestCase
         Storage::disk('local')->assertExists($record->media()->where('kind','measurement')->firstOrFail()->path);
     }
 
-    public function test_factory_login_lands_on_packaging_workspace_without_dashboard_permission(): void
+    public function test_factory_login_lands_on_universal_dashboard_without_stored_dashboard_permission(): void
     {
         $factory = $this->userWith(['inventory.packaging.submit']);
         $factory->forceFill(['email' => 'factory-login@example.test', 'password' => bcrypt('password')])->save();
 
         $this->post('/login', ['email' => 'factory-login@example.test', 'password' => 'password'])
-            ->assertRedirect('/inventory/packaging');
+            ->assertRedirect('/dashboard');
         $this->assertAuthenticatedAs($factory);
     }
 
