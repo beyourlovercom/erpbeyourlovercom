@@ -343,6 +343,7 @@ final class SyncOrchestrationService
                 (array) ($prepared['intent']['payload'] ?? []),
                 $legacyModelTime,
             )) {
+                $this->outbox->holdLegacyTimezone($record);
                 $this->runs->finishItem(
                     $item,
                     SyncRunItemStatus::Skipped,

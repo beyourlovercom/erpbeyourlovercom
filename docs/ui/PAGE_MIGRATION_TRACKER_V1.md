@@ -129,6 +129,8 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | P4 | 指南 | 全部教程 | /guides | 0% / 待盘点 | G0 页面基线 |
 | P4 | 指南 | 视频教程 | /guides/videos | 0% / 待盘点 | G0 页面基线 |
 | P4 | 指南 | 操作手册 | /guides/manuals | 0% / 待盘点 | G0 页面基线 |
+| P4 | 设置 | 基础设置 | /settings | 2026-12-05 Owner DESIGN_PASS；统一 VI、表单控件、常用设置七入口、合并版本记录 | G2/G3 实施与测试；待真实 Owner UAT |
+| P4 | 设置 | 数据库管理（基础设置内链接，不增加菜单） | /settings/database/ | 2026-12-05 Owner DESIGN_PASS；独立只读详情、复用健康面板 | G2/G3 实施与测试；待真实 Owner UAT |
 | P4 | 设置 | 状态设置 | /settings/statuses | Owner 视觉 PASS（2026-11-21）；共享状态配置/序号/名称已在 PR #823 隔离分支实施；仅设置页保留「…」折叠详情，所有订单/物流状态栏移除「…」；R4 Owner 实页 UAT PASS（2026-11-21）；PR #823 Draft，未合并、未发布 | CI 最终复核 → 独立合并授权 → Production 发布门禁 |
 | P4 | 设置 | 仓库设置 | /settings/warehouses | 0% / 待盘点 | G0 页面基线 |
 | P4 | 设置 | 用户 | /settings/users | 0% / 待盘点 | G0 页面基线 |
@@ -200,3 +202,18 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 Dev evidence: isolated Chrome 1500px / 1024px, all five internal routes passed surface and overflow checks; route screenshots captured in private disposable run directory. Existing B2B standard/dealer/partner review, customer-specific SKU/rules, existing share URL and revocation browser regression PASS. Typecheck/build and 30-tab guard PASS. Synthetic UAT data only; actual Owner live inspection and production release remain pending.
 
 Owner-approved menu label adjustment (PR #1045): level-1 code b2b label B2B 业务 → B2B. Runtime and approved baseline updated together; code, URL, route, permission, emoji, order and all children unchanged. MENU_IMPACT: YES; explicit Owner authorization.
+
+
+## ERP1 B2B V3 已确认 HTML 真实布局复刻（2026-12-04）
+
+Owner PASS 原始 b2b-management-preview-v3.html，指出 #1054 真实页面与原型不一致。仅复刻 B2B 工作区，保留 ERP1 全局壳、原件归档/导出、SKU 身份、动态继承、直接发布、链接与其他业务权限。两个正式品牌链接的数据初始化已独立授权并完成：BYL 41、MOMONII 3，价格与真实原件一致；20 条未匹配不发布，未知商务条件不填。
+
+| 路由 | 实现范围 | Owner 真实 UAT | Production |
+| --- | --- | --- | --- |
+| /b2b | 品牌标签、始终可见分享区、原件紧凑卡片、直接行内编辑、底部发布 | 待验收 | UI 待发布 |
+| /b2b/dealers | 客户列表、卡片式选品、弹窗规则、右侧报价摘要及底部发布 | 待验收 | UI 待发布 |
+| /b2b/quotes | 兼容入口、客户链接 | 自动化回归 PASS | 不单独扩展 |
+| /b2b/approvals、/orders/collaboration/pricing | 原有合作收费审核回归 | 自动化回归 PASS | 不扩展 |
+| /b2b/share/global、/b2b/share/m | 已发布 SKU 精确匹配原件图片回退、加载/失效状态文案 | 待验收 | 图片修复待发布 |
+
+隔离浏览器 1500/1024 px 五路由 PASS；48 PHP tests / 906 assertions，typecheck/build/30 Tab guard PASS。真实原件隔离环境两个品牌 41/3 款，原件与更新版下载 200，全部 44 个公开图片请求 200。未宣称实际 Owner 页面视觉 PASS。保留全局 UI 标准与正式发布门禁；无新增数据库字段、无 ERP2、无新的报价初始化逻辑或模板导出器。

@@ -103,13 +103,44 @@ final class SyncOutboxService
             $affected = DB::table('sync_outbox')->where('id', $record->id)
                 ->where('status', $record->status->value)->whereNull('locked_at')->whereNull('lock_token')
                 ->update(['status' => SyncOutboxStatus::Pending->value, 'attempts' => 0,
-                    'available_at' => $now, 'failed_at' => null, 'updated_at' => $now]);
+                    'available_at' => $now, 'failed_at' => null,
+                    'last_error_code' => $record->last_error_code === 'legacy_timezone_hold' ? null : $record->last_error_code,
+                    'last_error_message' => $record->last_error_code === 'legacy_timezone_hold' ? null : $record->last_error_message,
+                    'updated_at' => $now]);
             $this->assertSingleMutation($affected);
             $updated = $this->readRecord($record->id);
             $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'sync.outbox.operator_reopened',
                 SyncOutbox::class, $record->id, $before, $this->auditMetadata($updated), 'explicit_current_woo_intent_retry');
 
             return $updated;
+        });
+    }
+
+    /** Persist the proven legacy exception once; preserve the pending intent for explicit recovery. */
+    public function holdLegacyTimezone(Model $intent): void
+    {
+        DB::transaction(function () use ($intent): void {
+            $record = $this->lockedRecord((int) $intent->id);
+            if ($record->status !== SyncOutboxStatus::Pending
+                || $record->operation !== 'woocommerce.tracking_outbound'
+                || $record->idempotency_key !== $intent->idempotency_key
+                || $record->payload !== $intent->payload
+                || $record->locked_at !== null || $record->lock_token !== null
+                || $record->last_error_code === 'legacy_timezone_hold') {
+                return;
+            }
+            $before = $this->auditMetadata($record);
+            $affected = DB::table('sync_outbox')->where('id', $record->id)
+                ->where('status', SyncOutboxStatus::Pending->value)
+                ->whereNull('locked_at')->whereNull('lock_token')
+                ->update([
+                    'last_error_code' => 'legacy_timezone_hold',
+                    'last_error_message' => 'Legacy UTC timezone drift; explicit operator reconciliation required.',
+                    'updated_at' => now(),
+                ]);
+            $this->assertSingleMutation($affected);
+            $this->auditTransition($this->readRecord($record->id), 'sync.outbox.legacy_timezone_hold',
+                $before, 'legacy_timezone_hold');
         });
     }
 
@@ -121,6 +152,7 @@ final class SyncOutboxService
 
             if ($record->status !== SyncOutboxStatus::Pending
                 || $record->available_at->isAfter($now)
+                || $record->last_error_code === 'legacy_timezone_hold'
                 || $record->attempts >= $record->max_attempts) {
                 throw SyncOutboxWriteException::transitionNotAllowed();
             }

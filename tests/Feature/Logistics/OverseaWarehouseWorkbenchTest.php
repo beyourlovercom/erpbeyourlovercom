@@ -1133,6 +1133,30 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->assertRedirect('/logistics/oversea/us-moreplus?view=review');
     }
 
+    public function test_reallocated_pending_order_advances_through_real_overseas_review(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);
+        $warehouses = $this->warehouses();
+        $order = $this->orderAt($warehouses['US-SM'], 'UAT-STALE-ALLOCATION', 'US');
+        $order->shipment->forceFill(['warehouse_id' => null])->save();
+        $order->forceFill([
+            'workflow_status' => 'pending_allocation', 'workflow_revision' => 1,
+            'routing_warehouse_code' => 'UNASSIGNED', 'routing_revision' => 1,
+        ])->save();
+
+        $this->actingAs($user)->patchJson('/orders/'.$order->id.'/warehouse-route', [
+            'warehouse_code' => 'US-SM', 'expected_routing_revision' => 1,
+        ])->assertOk();
+        self::assertSame('pending_review', $order->fresh()->workflow_status);
+        $this->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+        $order->refresh();
+        self::assertSame('sending', $order->workflow_status);
+        self::assertSame('approved', $order->shipment->overseaReview->status);
+        self::assertSame('pending', $order->shipment->shipment_status);
+        self::assertNull($order->shipment->tracking_number);
+        self::assertSame('pending', app(OverseaWarehouseQueueQuery::class)->destination($order->id));
+    }
+
     public function test_approval_moves_order_from_review_to_pending_and_persists_default_carrier(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);

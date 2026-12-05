@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Support\Facades\DB;
 
@@ -39,6 +40,9 @@ final class AllocationDispatchFence
             || ($warehouseId !== null && (int) $shipment->warehouse_id !== $warehouseId)
             || (! $historicalDraft && ($shipment->shipment_status !== 'pending' || filled($shipment->tracking_number)
                 || $shipment->shipped_at !== null)), 409, '履约已变化，请刷新后重新发货。');
+
+        abort_unless(OrderWarehouseRouting::matchesPhysicalWarehouse($order, (string) $shipment->warehouse?->code),
+            409, '当前所属分仓与实际履约仓库不一致，请核对分仓后重新发货。');
 
         return $order;
     }

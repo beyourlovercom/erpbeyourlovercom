@@ -3,13 +3,13 @@
 namespace Tests\Feature;
 
 use App\Modules\Orders\Infrastructure\Models\Order;
-use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\Contracts\SyncOrchestrationRepository;
-use App\Modules\Sync\Infrastructure\EloquentSyncOrchestrationRepository;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
+use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\SyncOrchestrationService;
 use App\Modules\Sync\Application\SyncRunStatus;
 use App\Modules\Sync\Application\WooCommerceTrackingOutboundService;
+use App\Modules\Sync\Infrastructure\EloquentSyncOrchestrationRepository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -98,7 +98,7 @@ final class SyncOrchestrationServiceTest extends TestCase
         ]);
     }
 
-    public function test_old_timezone_drift_pending_intent_is_isolated_without_remote_write_or_outbox_change(): void
+    public function test_old_timezone_drift_pending_intent_is_held_without_remote_write_or_repeated_attempts(): void
     {
         $order = $this->order(7305);
         $tracking = app(WooCommerceTrackingOutboundService::class);
@@ -142,7 +142,13 @@ final class SyncOrchestrationServiceTest extends TestCase
             'id' => $record->id,
             'status' => 'pending',
             'attempts' => 0,
+            'last_error_code' => 'legacy_timezone_hold',
         ]);
+        $second = app(SyncOrchestrationService::class)->retryPending(null);
+        self::assertSame(0, $second->requested_items);
+        self::assertSame(1, DB::table('sync_run_items')->where('outbox_id', $record->id)
+            ->where('result_code', 'legacy_timezone_hold')->count());
+        self::assertSame(0, $this->gateway->writeCalls);
     }
 
     public function test_changed_tracking_number_remains_truth_changed_without_any_automatic_push(): void
@@ -236,7 +242,7 @@ final class SyncOrchestrationServiceTest extends TestCase
     }
 }
 
-final class OrchestrationFakeGateway implements WooCommerceTrackingGateway, WooCommerceTrackingBatchInspector
+final class OrchestrationFakeGateway implements WooCommerceTrackingBatchInspector, WooCommerceTrackingGateway
 {
     public int $writeCalls = 0;
 
@@ -287,6 +293,7 @@ final class OrchestrationFakeGateway implements WooCommerceTrackingGateway, WooC
                 'has_tracking' => $valid, 'checked_at' => now()->toIso8601String(),
             ];
         }
+
         return $result;
     }
 
@@ -304,6 +311,7 @@ final class OrchestrationFakeGateway implements WooCommerceTrackingGateway, WooC
         $this->remote[$providerOrderId] = [
             'tracking_number' => $trackingNumber, 'provider' => $providerSlug, 'has_tracking' => true,
         ];
+
         return ['written' => true, 'verified' => true];
     }
 

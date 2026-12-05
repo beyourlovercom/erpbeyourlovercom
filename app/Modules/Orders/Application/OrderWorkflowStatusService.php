@@ -5,8 +5,8 @@ namespace App\Modules\Orders\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
-use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Logistics\Application\AllocationFreezeLifecycle;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderWorkflowStatusHistory;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -57,11 +57,11 @@ final class OrderWorkflowStatusService
         });
     }
 
-    public function set(Order $order, string $next, int $expectedRevision, Authenticatable $actor): Order
+    public function set(Order $order, string $next, int $expectedRevision, Authenticatable $actor, string $reason = 'staff_workflow_progress'): Order
     {
         OrderWorkflowStatus::assertMutable($next);
 
-        return DB::transaction(function () use ($order, $next, $expectedRevision, $actor): Order {
+        return DB::transaction(function () use ($order, $next, $expectedRevision, $actor, $reason): Order {
             $locked = Order::withTrashed()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             if ($locked->archived_at !== null || $locked->trashed() || $locked->isOperationallyArchived()) {
                 throw new HttpException(422, 'Archived or deleted orders cannot change workflow status.');
@@ -83,7 +83,7 @@ final class OrderWorkflowStatusService
                 AllocationFreezeLifecycle::release($locked, $actor, 'manual_workflow_after_physical_allocation');
             }
             OrderWorkflowStatusHistory::query()->create(['order_id' => $locked->id, 'actor_id' => $actor->getAuthIdentifier(), 'from_status' => $current, 'to_status' => $next, 'revision' => $revision]);
-            $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'order.workflow_status_changed', Order::class, $locked->id, ['workflow_status' => $current], ['workflow_status' => $next, 'workflow_revision' => $revision], 'staff_workflow_progress');
+            $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'order.workflow_status_changed', Order::class, $locked->id, ['workflow_status' => $current], ['workflow_status' => $next, 'workflow_revision' => $revision], $reason);
 
             return $locked->fresh(['owner', 'address', 'items', 'shipment', 'manualSync']);
         });

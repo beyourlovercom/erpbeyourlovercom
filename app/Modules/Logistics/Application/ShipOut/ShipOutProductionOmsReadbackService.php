@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
- * R12 OMS evidence: signed provider GET only, sanitized append-only readback.
+ * R12 OMS evidence: signed provider GET only, sanitized immutable transition evidence with bounded repeat counters.
  * Never changes the original ACK, shipment status or Tracking; never sends.
  */
 final class ShipOutProductionOmsReadbackService
@@ -31,6 +31,11 @@ final class ShipOutProductionOmsReadbackService
      */
     public function recordResult(int $orderId, array $result): array
     {
+        return DB::transaction(fn () => $this->recordLocked($orderId, $result));
+    }
+
+    private function recordLocked(int $orderId, array $result): array
+    {
         if (($result['attempt_status'] ?? null) === 'never_submitted') {
             return $result; // Cannot silently create evidence for an unrelated order.
         }
@@ -44,7 +49,7 @@ final class ShipOutProductionOmsReadbackService
         } else {
             $query->where('active_slot', 1);
         }
-        $attempt = $query->first(['id', 'provider_order_id', 'active_slot']);
+        $attempt = $query->lockForUpdate()->first(['id', 'provider_order_id', 'active_slot']);
         if (! $attempt) {
             throw new RuntimeException('SHIPOUT_R12_ORIGINAL_ATTEMPT_REQUIRED');
         }
@@ -54,7 +59,7 @@ final class ShipOutProductionOmsReadbackService
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
         }
         $previous = ShipOutAttemptLedger::readbacks($orderId, $attempt)
-            ->orderByDesc('id')->first(['provider_order_id', 'state', 'reason_code', 'checked_at']);
+            ->orderByDesc('id')->lockForUpdate()->first();
         if ($previous && $previous->provider_order_id && $providerId !== (string) $previous->provider_order_id) {
             throw new RuntimeException('SHIPOUT_R12_OMS_ID_MISMATCH');
         }
@@ -102,16 +107,28 @@ final class ShipOutProductionOmsReadbackService
             $reason = $reason ?: ((string) ($previous->reason_code ?? '') ?: 'PROVIDER_CANCELLED_OTHER');
         }
 
-        DB::table('shipout_oms_readbacks')->insert([
-            'order_id' => $orderId,
-            'dispatch_attempt_id' => $attempt->id,
-            'provider_order_id' => $providerId ?: null,
-            'provider_status' => is_int($status) ? $status : null,
-            'state' => $state,
-            'reason_code' => $reason,
-            'checked_at' => now(),
-            'created_at' => now(),
-        ]);
+        $same = $previous && (int) $previous->dispatch_attempt_id === (int) $attempt->id
+            && $providerId !== '' && $previous->provider_order_id === $providerId
+            && is_int($status) && $previous->provider_status !== null && (int) $previous->provider_status === $status
+            && $previous->state === $state && $previous->reason_code === $reason
+            && in_array($state, ['confirmed', 'warehouse_awaiting', 'provider_shipped', 'cancelled'], true);
+        if ($same) {
+            DB::table('shipout_oms_readbacks')->where('id', $previous->id)->update([
+                'last_observed_at' => now(),
+                'observation_count' => DB::raw('observation_count + 1'),
+            ]);
+        } else {
+            DB::table('shipout_oms_readbacks')->insert([
+                'order_id' => $orderId,
+                'dispatch_attempt_id' => $attempt->id,
+                'provider_order_id' => $providerId ?: null,
+                'provider_status' => is_int($status) ? $status : null,
+                'state' => $state,
+                'reason_code' => $reason,
+                'checked_at' => now(),
+                'created_at' => now(),
+            ]);
+        }
         // A late cancellation can arrive AFTER the two-read batch completed.
         // Keep historical batch results aligned with the actual exception
         // queue, without modifying the immutable POST or shipment/Tracking.

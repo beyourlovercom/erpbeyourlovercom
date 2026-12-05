@@ -2,6 +2,7 @@
 
 namespace App\Modules\Guides\Experience\Controllers;
 
+use App\Modules\Backup\Application\DatabaseLifecycleHealth;
 use App\Modules\Guides\Application\MarkdownContentRenderer;
 use App\Modules\Orders\Application\OrderIdentityService;
 use Illuminate\Http\JsonResponse;
@@ -54,6 +55,11 @@ final class ReleaseNoteController
                 'example' => $this->identities->prefix().'-0901-c3721',
             ],
         ]);
+    }
+
+    public function database(DatabaseLifecycleHealth $health): Response
+    {
+        return Inertia::render('Settings/Database', ['health' => $health->snapshot()]);
     }
 
     public function updateOrderIdentity(Request $request): RedirectResponse

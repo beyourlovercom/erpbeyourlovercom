@@ -5,13 +5,18 @@ namespace Tests\Feature\Orders;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Inventory\Application\InventoryService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Orders\Application\OrderProgressQuery;
+use App\Modules\Orders\Application\OrderProgressResolver;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -81,6 +86,139 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         ]);
     }
 
+    public function test_physical_reallocation_advances_old_pending_allocation_status(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $order->forceFill([
+            'workflow_status' => 'pending_allocation', 'workflow_revision' => 1,
+            'routing_warehouse_code' => 'UNASSIGNED', 'routing_revision' => 1,
+        ])->save();
+
+        $this->actingAs($actor)->patchJson('/orders/'.$order->id.'/warehouse-route', [
+            'warehouse_code' => 'US-SM', 'expected_routing_revision' => 1,
+        ])->assertOk()->assertJsonPath('routing_warehouse.code', 'US-SM');
+
+        $order->refresh();
+        self::assertSame('pending_review', $order->workflow_status);
+        self::assertSame(2, (int) $order->workflow_revision);
+        self::assertSame((int) $warehouses['US-SM']->id, (int) $order->shipment->warehouse_id);
+        self::assertSame('pending_review', app(OrderProgressResolver::class)->resolve($order));
+        self::assertSame(0, app(OrderProgressQuery::class)
+            ->pendingAllocation(Order::query())->whereKey($order->id)->count());
+        $this->assertDatabaseHas('order_workflow_status_histories', [
+            'order_id' => $order->id, 'actor_id' => $actor->id,
+            'from_status' => 'pending_allocation', 'to_status' => 'pending_review',
+        ]);
+    }
+
+    public function test_master_current_warehouse_search_ignores_stale_physical_warehouse(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $order->forceFill(['routing_warehouse_code' => 'US-LA'])->save();
+        $order->shipment()->create([
+            'warehouse_id' => $warehouses['US-SM']->id,
+            'shipment_status' => 'pending',
+        ]);
+        $this->actingAs($actor)->get('/orders?grid_warehouse=MorePlus')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orders.total', 1)
+                ->where('orders.data.0.warehouse', '美西 MorePlus 仓'));
+        $this->get('/orders?grid_warehouse='.rawurlencode('世迈'))->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orders.total', 0));
+
+        $order->forceFill(['routing_warehouse_code' => 'UNASSIGNED'])->save();
+        $this->get('/orders?grid_warehouse='.rawurlencode('世迈'))->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orders.total', 0));
+        $this->get('/orders?grid_warehouse='.rawurlencode('未分仓'))->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orders.total', 1)
+                ->where('orders.data.0.warehouse', '未分仓'));
+    }
+
+    public function test_stale_allocation_repair_requires_newer_matching_route_and_explicit_preview(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $role = $actor->roles()->firstOrFail();
+        $role->permissions()->syncWithoutDetaching([Permission::firstOrCreate(
+            ['key' => 'system.permissions.manage'], ['label' => 'Manage'],
+        )->id]);
+        $order->forceFill([
+            'workflow_status' => 'pending_allocation', 'workflow_revision' => 1,
+            'routing_warehouse_code' => 'US-SM', 'routing_revision' => 2,
+        ])->save();
+        $shipment = $order->shipment()->create([
+            'warehouse_id' => $warehouses['US-SM']->id,
+            'shipment_status' => 'pending',
+        ]);
+        $order->fulfillmentAllocation()->create(['status' => 'submitted', 'decision_source' => 'manual']);
+        $order->workflowStatusHistory()->create([
+            'actor_id' => $actor->id, 'from_status' => 'allocated', 'to_status' => 'pending_allocation',
+            'revision' => 1, 'created_at' => '2026-11-20 08:00:00',
+        ]);
+        DB::table('order_warehouse_route_histories')->insert([
+            'order_id' => $order->id, 'actor_id' => $actor->id,
+            'from_code' => 'UNASSIGNED', 'to_code' => 'US-SM', 'revision' => 2,
+            'created_at' => '2026-11-20 09:00:00',
+        ]);
+        $token = $order->id.':2:1';
+        $before = $shipment->fresh()->getAttributes();
+        $this->artisan('erp:repair-stale-allocation-workflow')
+            ->expectsOutputToContain('"expect":"'.$token.'"')->assertSuccessful();
+        self::assertSame('pending_allocation', $order->fresh()->workflow_status);
+        $this->artisan('erp:repair-stale-allocation-workflow', [
+            '--apply' => true, '--expect' => [$order->id.':1:1'], '--actor' => $actor->id,
+        ])->assertFailed();
+        self::assertSame('pending_allocation', $order->fresh()->workflow_status);
+        $order->forceFill(['routing_warehouse_code' => 'UNASSIGNED'])->save();
+        $this->artisan('erp:repair-stale-allocation-workflow', [
+            '--apply' => true, '--expect' => [$token], '--actor' => $actor->id,
+        ])->assertFailed();
+        $order->forceFill(['routing_warehouse_code' => 'US-SM'])->save();
+        $this->artisan('erp:repair-stale-allocation-workflow', [
+            '--apply' => true, '--expect' => [$token], '--actor' => $actor->id,
+        ])->assertSuccessful();
+        self::assertSame('pending_review', $order->fresh()->workflow_status);
+        self::assertSame($before, $shipment->fresh()->getAttributes());
+        self::assertSame('submitted', $order->fresh()->fulfillmentAllocation->status);
+        $this->assertDatabaseHas('order_workflow_status_histories', [
+            'order_id' => $order->id, 'actor_id' => $actor->id,
+            'from_status' => 'pending_allocation', 'to_status' => 'pending_review', 'revision' => 2,
+        ]);
+        $this->artisan('erp:repair-stale-allocation-workflow', [
+            '--apply' => true, '--expect' => [$token], '--actor' => $actor->id,
+        ])->assertFailed();
+    }
+
+    public function test_dispatch_fence_never_uses_an_old_physical_warehouse_for_a_new_route(): void
+    {
+        [$order, $actor, $warehouses] = $this->fixture();
+        $order->forceFill(['routing_warehouse_code' => 'US-LA', 'workflow_status' => 'sending'])->save();
+        $order->shipment()->create([
+            'warehouse_id' => $warehouses['US-SM']->id,
+            'shipment_status' => 'pending',
+        ]);
+        $claim = fn () => DB::transaction(fn () => AllocationDispatchFence::lock(
+            $order->id, [(int) $order->workflow_revision, (int) $order->routing_revision]
+        ));
+        try {
+            $claim();
+            self::fail('The stale warehouse cannot be used for dispatch.');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->getStatusCode());
+        }
+        $order->forceFill(['routing_warehouse_code' => 'US-SM'])->save();
+        self::assertSame($order->id, $claim()->id);
+        $order->forceFill(['routing_warehouse_code' => null])->save();
+        self::assertSame($order->id, $claim()->id);
+    }
+
+    public function test_unallocated_child_does_not_inherit_the_parent_warehouse(): void
+    {
+        [$parent, $actor] = $this->fixture();
+        [$child] = $this->fixture();
+        $parent->forceFill(['routing_warehouse_code' => 'US-SM'])->save();
+        $child->forceFill(['order_kind' => 'fulfillment_derived', 'fulfillment_parent_id' => $parent->id])->save();
+        self::assertSame('UNASSIGNED', app(OrderWarehouseRouting::class)->project($child)['code']);
+    }
+
     public function test_legacy_lowercase_moreplus_is_visible_and_selectable_by_canonical_code(): void
     {
         [$order, $actor, $warehouses] = $this->fixture();
@@ -126,7 +264,7 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         self::assertSame($beforeOrder, $order->fresh()->getAttributes());
         self::assertSame($beforeShipment, $order->fresh()->shipment->getAttributes());
         self::assertSame('美西 MorePlus 仓', app(OrderWarehouseRouting::class)->project($order->fresh())['name']);
-        app(\App\Modules\Inventory\Application\InventoryService::class)->updateWarehouse(
+        app(InventoryService::class)->updateWarehouse(
             $warehouse->fresh(), ['code' => 'us-la'], $actor
         );
         self::assertSame('US-LA', $warehouse->fresh()->code);
