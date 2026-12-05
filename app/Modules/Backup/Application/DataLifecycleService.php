@@ -33,7 +33,20 @@ final class DataLifecycleService
     {
         // Only automatic Woo inbound UPDATE snapshots. Keep the latest online;
         // every original snapshot is archived, including genuine changes.
-        return DB::table('audit_records as a')->whereNull('a.actor_id')->whereNull('a.user_agent')
+        return DB::table('audit_records as a')->whereNull('a.actor_id')
+            ->where(function ($query): void {
+                // Laravel console bootstraps a synthetic Symfony request. Historical
+                // actorless Woo jobs therefore have a non-null agent and loopback IP.
+                // Keep all browser/non-loopback records online; never infer that
+                // a record is automatic from the agent alone.
+                $query->where(function ($noRequest): void {
+                    $noRequest->whereNull('a.user_agent')
+                        ->where(fn ($ip) => $ip->whereNull('a.ip_address')->orWhereIn('a.ip_address', ['127.0.0.1', '::1']));
+                })->orWhere(function ($console): void {
+                    $console->where('a.user_agent', 'Symfony')
+                        ->whereIn('a.ip_address', ['127.0.0.1', '::1']);
+                });
+            })
             ->where('a.action', 'order.inbound_updated')->where('a.source', 'woocommerce:inbound')
             ->where('a.reason', 'woocommerce_inbound')->where('a.entity_type', Order::class)
             ->whereNotNull('a.entity_id')->where('a.created_at', '<', $cutoff)

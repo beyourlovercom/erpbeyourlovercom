@@ -103,6 +103,37 @@ final class DataLifecycleTest extends TestCase
         $this->assertDatabaseHas('audit_records', ['id' => $old, 'before' => '{"status":"processing"}']);
     }
 
+    public function test_historic_console_audit_is_eligible_but_staff_browser_and_nonloopback_are_not(): void
+    {
+        $order = $this->order();
+        $staff = User::factory()->create();
+        $console = $this->audit($order);
+        $ipv6 = $this->audit($order);
+        $browser = $this->audit($order);
+        $remote = $this->audit($order);
+        $manual = $this->audit($order, $staff->id);
+        $unknown = $this->audit($order);
+        $security = $this->audit($order, null, 'permission.changed');
+        $latest = $this->audit($order);
+        foreach ([$console, $manual, $security, $latest] as $id) {
+            DB::table('audit_records')->where('id', $id)->update(['user_agent' => 'Symfony', 'ip_address' => '127.0.0.1']);
+        }
+        DB::table('audit_records')->where('id', $ipv6)->update(['user_agent' => 'Symfony', 'ip_address' => '::1']);
+        DB::table('audit_records')->where('id', $browser)->update(['user_agent' => 'Mozilla/5.0', 'ip_address' => '127.0.0.1']);
+        DB::table('audit_records')->where('id', $remote)->update(['user_agent' => 'Symfony', 'ip_address' => '192.0.2.1']);
+        DB::table('audit_records')->where('id', $unknown)->update(['user_agent' => null, 'ip_address' => '192.0.2.2']);
+        $service = app(DataLifecycleService::class);
+        $plan = $service->preview('audit_records');
+        self::assertSame([$console, $ipv6], array_column($plan['rows'], 'id'));
+        config(['data_lifecycle.apply_enabled' => true]);
+        $this->assertSame(2, $service->apply('audit_records', $plan['token'])['archived']);
+        foreach ([$latest, $browser, $remote, $manual, $unknown, $security] as $id) {
+            $this->assertDatabaseHas('audit_records', ['id' => $id]);
+        }
+        $this->assertSame($plan['rows'], app(DataLifecycleArchiveStore::class)->readScope('audit_records', (string) $order->id));
+        $this->assertSame(2, $service->restoreToIsolatedDatabase('audit_records', (string) $order->id));
+    }
+
     public function test_successful_automatic_sync_detail_is_rehydrated_and_failed_or_manual_items_stay_online(): void
     {
         $order = $this->order();
