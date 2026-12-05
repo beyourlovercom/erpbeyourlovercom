@@ -77,12 +77,14 @@ final class CostMaterializationService
     {
         return $this->withMultiShipmentAggregation(function () use ($order): array {
             $scopeBlocker = $this->operationalBlocker($order);
+            $monthly=$this->monthlyShipmentEvidence($order);
+            $actualHandling=$monthly!==null&&!isset($monthly['blocked'])&&collect($monthly['shipments'])->contains(fn($leg)=>is_array($leg['handling_billing']));
             $candidates = [
                 $this->productCandidate($order),
                 $this->warehouseCostCandidate($order),
                 $this->firstMileCandidate($order),
-                $this->overseasHandlingCandidate($order),
-                $this->carrierCandidate($order),
+                $actualHandling?$this->monthlyHandlingCandidate($order,$monthly):$this->overseasHandlingCandidate($order),
+                $monthly!==null?$this->aggregateCarrierCandidate($order,'last_mile_cost',$monthly):$this->carrierCandidate($order),
                 $this->paymentFeeCandidate($order),
                 $this->affiliateCandidate($order),
                 $this->customsCandidate($order),
@@ -1250,10 +1252,117 @@ final class CostMaterializationService
         return $this->candidate($costType, $amount, $currency, 'confirmed_manual', 'confirmed', $source, $sourceAt, $extra);
     }
 
-    private function aggregateCarrierCandidate(Model $order): array
+    /** Explicit staff reconciliation of actual shipment facts using the existing ledger. */
+    public function previewMonthlyShipmentGate(Model $order): array
     {
-        $evidence = $this->carrier->read($order->getKey());
-        if ($evidence === null || isset($evidence['blocked'])) return $this->blocked('last_mile_cost', (string) ($evidence['blocked'] ?? 'carrier_evidence_missing'));
+        $base=['order_id'=>(int)$order->getKey(),'candidates'=>[]];
+        if($this->operationalBlocker($order)!==null||$order->fulfillment_parent_id!==null||!$order->financials()->exists())
+            return $base+['blocker'=>'historical_order_evidence_unverified'];
+        $candidates=[];
+        $monthly=$this->monthlyShipmentEvidence($order);
+        if($monthly!==null){
+            $candidates[]=$this->aggregateCarrierCandidate($order,'last_mile_cost',$monthly);
+            if(!isset($monthly['blocked'])&&collect($monthly['shipments'])->contains(fn($leg)=>is_array($leg['handling_billing'])))
+                $candidates[]=$this->monthlyHandlingCandidate($order,$monthly);
+        }
+        $replacementActual=$order->replacementFulfillments()->whereHas('shipment.billingEvidence',
+            fn($q)=>$q->where('data_source','like','warehouse_bill_bridge:%'))->exists();
+        if($replacementActual){
+            $candidate=$this->replacementLossCandidate($order);
+            if($candidate!==null){
+                $stale=($candidate['posting_fx']['stale']??false)||collect($candidate['replacement_breakdown']??[])->contains(
+                    fn($leg)=>collect($leg['components']??[])->contains(fn($part)=>($part['fx']['stale']??false)
+                        ||collect($part['lines']??[])->contains(fn($line)=>$line['fx']['stale']??false)));
+                $candidates[]=$stale?$this->forceBlocked($candidate,'historical_bill_fx_review_required'):$candidate;
+            }
+        }
+        foreach($candidates as &$candidate){
+            // Preserve explicit, independent finance decisions even if an old source reference was retained.
+            $entry=$order->costEntries()->where('cost_type',$candidate['cost_type'])->first();
+            if($entry&&$entry->provenance==='confirmed_manual'&&$entry->confirmed_by!==null)
+                $candidate=$this->forceBlocked($candidate,'stronger_or_different_existing_fact');
+            $candidate=$this->annotateDisposition($order,$candidate);
+        }
+        unset($candidate);
+        $base['candidates']=$candidates;
+        return $base+['plan_checksum'=>hash('sha256',json_encode(['monthly-shipment-v2',$order->getKey(),$candidates],JSON_THROW_ON_ERROR)),
+            'blocker'=>$candidates?null:'historical_order_evidence_unverified'];
+    }
+
+    public function applyMonthlyShipmentGate(Model $order,string $expectedPlan,\Illuminate\Contracts\Auth\Authenticatable $actor):array
+    {
+        if(!(app()->environment(['local','testing'])||(app()->environment('production')
+            &&filter_var(getenv('ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)
+            &&filter_var(getenv('ERP_WAREHOUSE_BILL_ACCOUNTING_DELTA_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)
+            &&filter_var(getenv('ERP_ACCOUNTING_ACTUAL_LAST_MILE_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL))))
+            throw new \RuntimeException('historical_bill_production_apply_disabled');
+        return DB::transaction(function()use($order,$expectedPlan,$actor){
+            $locked=$order->newQuery()->lockForUpdate()->findOrFail($order->getKey());
+            $preview=$this->previewMonthlyShipmentGate($locked);
+            if(!isset($preview['plan_checksum'])||!hash_equals($expectedPlan,$preview['plan_checksum']))
+                throw new \RuntimeException('historical_bill_preflight_mismatch');
+            $result=$preview+['applied'=>[],'noop'=>[],'blocked'=>[]];
+            foreach($preview['candidates'] as $candidate){
+                $status=$candidate['materialization_status'];
+                if($status==='apply'){
+                    $outcome=$this->writeCandidate($locked,$candidate);
+                    $result[$outcome['status']][]=$outcome['entry'];
+                }else $result[$status][]=$candidate;
+            }
+            if($result['applied']){
+                $this->analysis->refreshCompleteness($locked,preserveReconciled:false);
+                $this->audit->record(AuditActor::user($actor,AuditSource::Web),'finance.monthly_shipment_actual.applied',$locked::class,$locked->getKey(),
+                    after:['applied'=>$result['applied'],'blocked'=>$result['blocked'],'accepted_candidates'=>$preview['candidates']],reason:'monthly_actual_shipment_cost');
+            }
+            return $result;
+        });
+    }
+
+    /**
+     * Only activate the monthly actual path for an order with canonical bill
+     * evidence. Keep replacement losses separate and never count an unshipped
+     * active original leg as a complete family. Existing FX and cost-entry
+     * protection are applied by the original materializer.
+     */
+    private function monthlyShipmentEvidence(Model $order): ?array
+    {
+        if (!$order instanceof \App\Modules\Orders\Infrastructure\Models\Order || $order->fulfillment_parent_id!==null) return null;
+        $order->loadMissing('items');
+        $children=$order->fulfillmentChildren()->withTrashed()->with('items')->get();
+        $owners=collect([$order])->concat($children->filter(fn($child)=>$child->fulfillment_role!=='replacement'));
+        $shipments=\App\Modules\Logistics\Infrastructure\Models\Shipment::query()
+            ->with(['billingEvidence','overseasHandlingEvidence','warehouse'])
+            ->whereIn('order_id',$owners->pluck('id'))->orderBy('id')->get();
+        if (!$shipments->contains(fn($s)=>str_starts_with((string)$s->billingEvidence?->data_source,'warehouse_bill_bridge:'))) return null;
+        $actual=$shipments->filter(fn($s)=>$s->shipped_at!==null||in_array($s->shipment_status,['shipped','delivered'],true));
+        $active=$children->filter(fn($c)=>!$c->trashed()&&in_array($c->fulfillment_role,[null,'original'],true));
+        $expected=$active->isNotEmpty()?$active:collect([$order]);
+        foreach($expected as $owner)if(!$actual->contains('order_id',$owner->id))return ['blocked'=>'fulfillment_shipment_missing','fulfillment_order_id'=>$owner->id];
+        $byId=$owners->keyBy('id');
+        $legs=[];
+        foreach($actual as $shipment){
+            $owner=$byId->get($shipment->order_id);$bill=$shipment->billingEvidence;
+            if(!$owner||!$shipment->warehouse||blank($shipment->tracking_number))return ['blocked'=>'canonical_shipment_missing','shipment_id'=>$shipment->id];
+            $leg=['shipment_id'=>$shipment->id,'fulfillment_order_id'=>$owner->id,'fulfillment_suffix'=>$owner->fulfillment_suffix,
+                'warehouse_slug'=>$shipment->warehouse->slug,'warehouse_code'=>$shipment->warehouse->code,'warehouse_name'=>$shipment->warehouse->name,
+                'tracking_number'=>$shipment->tracking_number,'carrier'=>$shipment->carrier,'shipped_units'=>(int)$owner->items->sum('quantity'),
+                'items'=>$owner->items->map(fn($item)=>['order_item_id'=>$item->id,'product_id'=>$item->product_id,'sku'=>$item->resolved_fulfillment_sku?:$item->sku,'quantity'=>(int)$item->quantity])->all()];
+            foreach(['billing'=>$bill,'handling_billing'=>$shipment->overseasHandlingEvidence] as $key=>$fee){
+                $leg[$key]=$fee?['billing_id'=>$fee->id,'actual_cost'=>$fee->actual_cost,'currency'=>$fee->currency,
+                    'billing_document_number'=>$fee->billing_document_number,'provider_reference'=>$fee->provider_reference,
+                    'data_source'=>$fee->data_source,'billed_at'=>$fee->billed_at,'updated_at'=>$fee->updated_at]:null;
+            }
+            $legs[]=$leg;
+        }
+        $tracking=array_map(fn($leg)=>strtoupper(preg_replace('/\s+/','',trim((string)$leg['tracking_number']))??''),$legs);
+        if(count($tracking)!==count(array_unique($tracking)))return ['blocked'=>'ambiguous_identity'];
+        return ['shipments'=>$legs,'shipment_count'=>count($legs),'monthly_actual'=>true];
+    }
+
+    private function aggregateCarrierCandidate(Model $order, string $type='last_mile_cost', ?array $evidence=null): array
+    {
+        $evidence = $evidence ?? $this->carrier->read($order->getKey());
+        if ($evidence === null || isset($evidence['blocked'])) return $this->blocked($type, (string) ($evidence['blocked'] ?? 'carrier_evidence_missing'));
         $currency = $this->orderCurrency($order); $total = '0'; $breakdown = []; $fingerprint = []; $sourceAt = null;
         $rawBreakdown = array_map(static function (array $leg) use ($currency): array {
             $billing = is_array($leg['billing'] ?? null) ? $leg['billing'] : null;
@@ -1272,17 +1381,17 @@ final class CostMaterializationService
         }, $evidence['shipments'] ?? []);
         foreach ($evidence['shipments'] ?? [] as $leg) {
             $shipmentId = (int) ($leg['shipment_id'] ?? 0); $billing = $leg['billing'] ?? null;
-            if (! is_array($billing)) return $this->blocked('last_mile_cost', 'carrier_billing_missing_on_shipment', ['shipment_id' => $shipmentId, 'shipment_count' => (int) ($evidence['shipment_count'] ?? 0), 'shipment_breakdown' => $rawBreakdown]);
+            if (! is_array($billing)) return $this->blocked($type, 'carrier_billing_missing_on_shipment', ['shipment_id' => $shipmentId, 'shipment_count' => (int) ($evidence['shipment_count'] ?? 0), 'shipment_breakdown' => $rawBreakdown]);
             $billingId = (int) ($billing['billing_id'] ?? 0);
             $sourceCurrency = strtoupper(trim((string) ($billing['currency'] ?? '')));
             $identity = $billing['billing_document_number'] ?? $billing['provider_reference'] ?? $billing['data_source'] ?? null;
             if ($billingId < 1 || ($billing['actual_cost'] ?? null) === null || $sourceCurrency === '' || ! is_string($identity) || trim($identity) === '') {
-                return $this->blocked('last_mile_cost', 'complete_carrier_billing_evidence_required', ['shipment_id' => $shipmentId]);
+                return $this->blocked($type, 'complete_carrier_billing_evidence_required', ['shipment_id' => $shipmentId]);
             }
             $sourceAmount = DecimalMoney::round((string) $billing['actual_cost']); $postedAmount = $sourceAmount; $legFx = null;
             if ($sourceCurrency !== $currency) {
-                $fx = $this->fxBridge->preview($order, $sourceCurrency);
-                if (! ($fx['available'] ?? false)) return $this->blocked('last_mile_cost', 'carrier_billing_fx_snapshot_unavailable', ['shipment_id' => $shipmentId, 'source_currency' => $sourceCurrency, 'fx_reason' => $fx['reason'] ?? 'fx_unavailable']);
+                $fx = $this->fxBridge->preview($order, $sourceCurrency, cachedOnly: (bool)($evidence['monthly_actual']??false));
+                if (! ($fx['available'] ?? false) || (($evidence['monthly_actual']??false)&&($fx['stale']??false))) return $this->blocked($type, 'carrier_billing_fx_snapshot_unavailable', ['shipment_id' => $shipmentId, 'source_currency' => $sourceCurrency, 'fx_reason' => $fx['reason'] ?? 'fx_unavailable']);
                 $postedAmount = DecimalMoney::round(DecimalMoney::multiply($sourceAmount, (string) $fx['source_to_transaction_rate'], 8));
                 $legFx = $fx;
             }
@@ -1303,16 +1412,16 @@ final class CostMaterializationService
             $candidateSourceAt = $billing['billed_at'] ?? $billing['updated_at'] ?? null;
             if ($candidateSourceAt !== null && ($sourceAt === null || $candidateSourceAt > $sourceAt)) $sourceAt = $candidateSourceAt;
         }
-        if ($breakdown === []) return $this->blocked('last_mile_cost', 'canonical_shipment_missing');
+        if ($breakdown === []) return $this->blocked($type, 'canonical_shipment_missing');
         sort($fingerprint); $total = DecimalMoney::round($total);
         $extra = ['shipment_count' => count($breakdown), 'shipment_breakdown' => $breakdown, 'aggregation_rule' => 'parent_sum_of_shipment_carrier_billing_v1'];
         if ($currency !== 'USD') {
-            $posting = $this->fxBridge->preview($order, $currency);
-            if (! ($posting['available'] ?? false)) return $this->blocked('last_mile_cost', 'carrier_billing_transaction_fx_snapshot_unavailable', $extra + ['fx_reason' => $posting['reason'] ?? 'fx_unavailable']);
+            $posting = $this->fxBridge->preview($order, $currency, cachedOnly: (bool)($evidence['monthly_actual']??false));
+            if (! ($posting['available'] ?? false) || (($evidence['monthly_actual']??false)&&($posting['stale']??false))) return $this->blocked($type, 'carrier_billing_transaction_fx_snapshot_unavailable', $extra + ['fx_reason' => $posting['reason'] ?? 'fx_unavailable']);
             $extra['posting_fx'] = $posting + ['base_amount' => DecimalMoney::round(DecimalMoney::multiply($total, (string) $posting['source_to_usd_rate'], 8))];
         }
-        $source = 'multi-shipment:v1:last-mile:order:'.$order->getKey().':'.substr(hash('sha256', implode(';', $fingerprint)), 0, 24);
-        return $this->candidate('last_mile_cost', $total, $currency, 'provider_import', 'confirmed', $source, $sourceAt, $extra);
+        $source = 'multi-shipment:v1:'.(($evidence['monthly_actual']??false)?'monthly-':'').($type==='last_mile_cost'?'last-mile':'handling-actual').':order:'.$order->getKey().':'.substr(hash('sha256', implode(';', $fingerprint)), 0, 24);
+        return $this->candidate($type, $total, $currency, 'provider_import', 'confirmed', $source, $sourceAt, $extra);
     }
 
     private function carrierCandidate(Model $order): array
@@ -1368,6 +1477,20 @@ final class CostMaterializationService
     private function overseasHandlingReader(): ?object
     {
         return $this->overseasHandlingAvailable() ? app(OverseasHandlingEvidenceReader::class) : null;
+    }
+
+    private function monthlyHandlingCandidate(Model $order,array $monthly):array
+    {
+        if(isset($monthly['blocked']))return $this->blocked('overseas_handling_cost',$monthly['blocked']);
+        foreach($monthly['shipments'] as &$leg){
+            $leg['billing']=$leg['handling_billing'];
+            if($leg['billing']===null && in_array(strtolower((string)$leg['warehouse_slug']),self::CHINA_DIRECT_WAREHOUSE_SLUGS,true)){
+                // Existing China-direct handling zero rule, not a missing overseas fee.
+                $leg['billing']=['billing_id'=>$leg['shipment_id'],'actual_cost'=>'0.00','currency'=>'USD','data_source'=>'owner-rule:china-direct-handling-zero'];
+            }
+        }
+        unset($leg);
+        return $this->aggregateCarrierCandidate($order,'overseas_handling_cost',$monthly);
     }
 
     private function overseasHandlingCandidate(Model $order): array
@@ -1608,7 +1731,14 @@ final class CostMaterializationService
                 ]);
             }
             $first = $this->replacementConvert($order, $firstSource, 'USD', 'replacement_first_mile_fx_snapshot_unavailable');
-            $handling = $this->replacementConvert($order, $handlingSource, 'USD', 'replacement_handling_fx_snapshot_unavailable');
+            $handlingCurrency='USD';$handlingEvidence=$shipment->overseasHandlingEvidence;
+            if($handlingEvidence&&$handlingEvidence->actual_cost!==null&&filled($handlingEvidence->currency)
+                &&str_starts_with((string)$handlingEvidence->data_source,'warehouse_bill_bridge:')){
+                $handlingSource=DecimalMoney::round((string)$handlingEvidence->actual_cost);
+                $handlingCurrency=strtoupper((string)$handlingEvidence->currency);
+                $fingerprint[]='handling|'.$replacement->getKey().'|'.$shipment->id.'|'.$handlingEvidence->id.'|'.$handlingCurrency.'|'.$handlingSource;
+            }
+            $handling = $this->replacementConvert($order, $handlingSource, $handlingCurrency, 'replacement_handling_fx_snapshot_unavailable');
             if (isset($first['blocked'])) return $this->blocked('refund_replacement_loss', $first['blocked'], ['replacement_order_id' => (int) $replacement->getKey()]);
             if (isset($handling['blocked'])) return $this->blocked('refund_replacement_loss', $handling['blocked'], ['replacement_order_id' => (int) $replacement->getKey()]);
 
@@ -1687,7 +1817,7 @@ final class CostMaterializationService
                 'components' => [
                     'product_cost' => ['amount' => $productTotal, 'currency' => $currency, 'lines' => $productLines],
                     'first_mile_cost' => ['amount' => $first['amount'], 'currency' => $currency, 'source_amount' => $firstSource, 'source_currency' => 'USD', 'fx' => $first['fx']],
-                    'overseas_handling_cost' => ['amount' => $handling['amount'], 'currency' => $currency, 'source_amount' => $handlingSource, 'source_currency' => 'USD', 'fx' => $handling['fx']],
+                    'overseas_handling_cost' => ['amount' => $handling['amount'], 'currency' => $currency, 'source_amount' => $handlingSource, 'source_currency' => $handlingCurrency, 'fx' => $handling['fx']],
                     'warehouse_cost' => $warehouseComponent,
                     'last_mile_cost' => ['amount' => $last['amount'], 'currency' => $currency, 'source_amount' => $lastSourceAmount, 'source_currency' => $lastSourceCurrency, 'billing_id' => (int) $billing->getKey(), 'billing_document_number' => $billing->billing_document_number, 'provider_reference' => $billing->provider_reference, 'fx' => $last['fx']],
                 ],
@@ -1911,10 +2041,14 @@ final class CostMaterializationService
     private function multiShipmentMayReplace(array $candidate, Model $entry): bool
     {
         $source = (string) $entry->source_reference;
+        if($entry->provenance==='confirmed_manual'&&$entry->confirmed_by!==null)return false;
+        if(str_starts_with($source,'multi-shipment:v1:monthly-'))
+            return str_starts_with((string)($candidate['source_reference']??''),'multi-shipment:v1:monthly-');
         if (str_starts_with($source, 'multi-shipment:v1:')) return true;
         return match ((string) ($candidate['cost_type'] ?? '')) {
             'first_mile_cost' => str_starts_with($source, 'owner-rule:first-mile:v1:'),
             'last_mile_cost' => str_starts_with($source, 'carrier-billing:v1:'),
+            'overseas_handling_cost' => str_starts_with((string)($candidate['source_reference']??''),'multi-shipment:v1:monthly-handling-actual:')&&str_starts_with($source,'overseas-handling:v1:'),
             default => false,
         };
     }
@@ -1972,6 +2106,7 @@ final class CostMaterializationService
             if (in_array((string) $entry->provenance, self::STRONG_PROVENANCE, true)) return 'blocked';
         }
         if ($this->isReplacementLossCandidate($candidate)) {
+            if($entry->provenance==='confirmed_manual'&&$entry->confirmed_by!==null)return 'blocked';
             if (str_starts_with((string) $entry->source_reference, 'replacement-loss:v1:')) return 'apply';
             if (in_array((string) $entry->provenance, self::STRONG_PROVENANCE, true)) return 'blocked';
         }

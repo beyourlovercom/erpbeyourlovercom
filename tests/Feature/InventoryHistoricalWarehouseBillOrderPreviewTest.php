@@ -57,6 +57,57 @@ final class InventoryHistoricalWarehouseBillOrderPreviewTest extends TestCase
         $this->assertDatabaseCount('order_cost_entries',0);
     }
 
+    public function test_exact_tracking_resolves_child_when_bill_names_parent_but_not_sibling(): void
+    {
+        $root=$this->order('007-0901-c34567');
+        $a=$this->order('007-0901-c34567A','fulfillment_derived');
+        $b=$this->order('007-0901-c34567B','fulfillment_derived');
+        $a->update(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'A','fulfillment_role'=>'original']);
+        $b->update(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'B','fulfillment_role'=>'original']);
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $sa=$a->shipment()->save(new Shipment(['shipment_status'=>'shipped','warehouse_id'=>$warehouse->id,'tracking_number'=>'TRACK-A','shipped_at'=>'2026-09-02']));
+        $b->shipment()->save(new Shipment(['shipment_status'=>'shipped','warehouse_id'=>$warehouse->id,'tracking_number'=>'TRACK-B','shipped_at'=>'2026-09-02']));
+        $bill=$this->bill([['C34567-007','TRACK-A','shipping','8.2500'],['C34567-007A','TRACK-B','shipping','7.0000']]);
+        $groups=collect(app(HistoricalWarehouseBillOrderPreview::class)->preview([$bill])['groups'])->keyBy('tracking');
+        $this->assertSame('shipment_match',$groups['TRACK-A']['match_status']);
+        $this->assertSame('customer_accounting',$groups['TRACK-A']['accounting_scope']);
+        $this->assertSame($a->id,$groups['TRACK-A']['order_id']);
+        $this->assertSame($sa->id,$groups['TRACK-A']['shipment_id']);
+        $this->assertSame('reference_tracking_conflict',$groups['TRACK-B']['reason']);
+        $rows=collect(app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class)
+            ->shipmentRows($warehouse,$groups->values()->all()))->keyBy('tracking');
+        $this->assertSame($a->id,$rows['TRACK-A']['order_id']);
+        $this->assertSame($root->id,$rows['TRACK-A']['parent_order_id']);
+        $this->assertSame('8.2500',$rows['TRACK-A']['shipping']);
+        $this->assertNull($rows['TRACK-A']['handling']);
+        $this->assertSame(['2026-09'],$rows['TRACK-A']['months']);
+        $this->assertTrue($rows['TRACK-A']['shipment_confirmed']);
+        $this->assertNull($rows['TRACK-B']['order_id']);
+        $this->assertFalse($rows['TRACK-B']['shipment_confirmed']);
+        $this->assertDatabaseCount('order_cost_entries',0);
+    }
+
+    public function test_distinct_fee_rows_sum_per_tracking_and_fee_conflict_does_not_hide_matched_shipment(): void
+    {
+        $order=$this->order('007-0901-c45678');
+        $warehouse=Warehouse::query()->where('code','US-NY')->firstOrFail();
+        $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','tracking_number'=>'T-FEE-GROUP']);
+        $service=app(HistoricalWarehouseBillOrderPreview::class);
+        $bill=$this->bill([['C45678-007','T-FEE-GROUP','shipping','8.2500'],['C45678-007','T-FEE-GROUP','shipping','1.7500']]);
+        $g=$service->preview([$bill])['groups'][0];
+        $this->assertSame('shipment_match',$g['match_status']);
+        $this->assertSame('10.0000',$g['shipping']);
+        $this->assertTrue($g['identity_match']);
+        $bill['rows'][1]['transaction_number']=$bill['rows'][0]['transaction_number'];
+        $g=$service->preview([$bill])['groups'][0];
+        $this->assertSame('review',$g['match_status']);
+        $this->assertTrue($g['identity_match']);
+        $r=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class)->shipmentRows($warehouse,[$g])[0];
+        $this->assertSame($order->id,$r['order_id']);
+        $this->assertTrue($r['shipment_confirmed']);
+        $this->assertSame('review',$r['fee_state']);
+    }
+
     public function test_same_invoice_different_source_and_duplicate_tracking_are_review_only(): void
     {
         $this->order('007-0901-c12345');

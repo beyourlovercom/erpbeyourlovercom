@@ -45,6 +45,33 @@ final class MultiShipmentCostAggregationTest extends TestCase
         $this->assertSame(3, $parent->costEntries()->whereIn('cost_type', ['first_mile_cost','overseas_handling_cost','last_mile_cost'])->count());
     }
 
+    public function test_monthly_actual_handling_and_freight_replace_rules_once_and_are_protected_from_legacy_projection(): void
+    {
+        $this->manualFx();
+        $parent=$this->parent('USD',true);
+        $a=$this->leg($parent,'A','us-la',1,'R7-ACTUAL-A');
+        $b=$this->leg($parent,'B','us-ny',1,'R7-ACTUAL-B');
+        foreach([[$a,'10.00','USD','2.00'],[$b,'15.00','USD','3.00']] as [$leg,$freight,$currency,$handling]){
+            $leg->billingEvidence()->create(['actual_cost'=>$freight,'currency'=>$currency,'billing_document_number'=>'R7-BILL','data_source'=>'warehouse_bill_bridge:moreplus']);
+            $leg->overseasHandlingEvidence()->create(['actual_cost'=>$handling,'currency'=>$currency,'billing_document_number'=>'R7-BILL','data_source'=>'warehouse_bill_bridge:moreplus']);
+        }
+        $service=app(CostMaterializationService::class);
+        $actor=User::factory()->create(['is_active'=>true]);
+        $preview=$service->previewMonthlyShipmentGate($parent);
+        $this->assertCandidate($preview,'last_mile_cost','25.00','apply');
+        $this->assertCandidate($preview,'overseas_handling_cost','5.00','apply');
+        $this->assertCount(2,$service->applyMonthlyShipmentGate($parent,$preview['plan_checksum'],$actor)['applied']);
+        $this->assertDatabaseCount('order_cost_entries',2);
+        $this->assertCandidate($service->previewMonthlyShipmentGate($parent->fresh()),'overseas_handling_cost','5.00','noop');
+        $legacy=$service->previewMultiShipmentGate($parent->fresh());
+        $this->assertSame('blocked',$this->candidate($legacy,'overseas_handling_cost')['materialization_status']);
+        $this->assertSame('blocked',$this->candidate($legacy,'last_mile_cost')['materialization_status']);
+        $parent->costEntries()->where('cost_type','last_mile_cost')->update(['provenance'=>'confirmed_manual','confirmed_by'=>$actor->id,'amount'=>'26.00']);
+        $manual=$service->previewMonthlyShipmentGate($parent->fresh());
+        $this->assertSame('blocked',$this->candidate($manual,'last_mile_cost')['materialization_status']);
+        $this->assertSame('26.00',$parent->costEntries()->where('cost_type','last_mile_cost')->value('amount'));
+    }
+
     public function test_replay_keeps_identity_fx_posting_snapshot_frozen_across_days(): void
     {
         Carbon::setTestNow('2026-09-17 12:00:00');

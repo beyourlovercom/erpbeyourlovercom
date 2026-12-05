@@ -63,6 +63,8 @@ Route::middleware(['web','auth','can:inventory.warehouses.manage'])->group(funct
     Route::get('/inventory/{warehouse}/costs/historical-review',[HistoricalBillReviewController::class,'index'])->middleware('can:analysis.view')->name('inventory.warehouse.costs.historical-review');
     Route::post('/inventory/{warehouse}/costs/historical-review/preview',[HistoricalBillReviewController::class,'preview'])->middleware('can:analysis.view')->name('inventory.warehouse.costs.historical-review.preview');
     Route::post('/inventory/{warehouse}/costs/historical-review/apply',[HistoricalBillReviewController::class,'apply'])->middleware('can:analysis.view')->name('inventory.warehouse.costs.historical-review.apply');
+    Route::post('/inventory/{warehouse}/costs/historical-review/shipments/preview',[HistoricalBillReviewController::class,'shipmentPreview'])->middleware('can:analysis.view')->name('inventory.warehouse.costs.historical-review.shipments.preview');
+    Route::post('/inventory/{warehouse}/costs/historical-review/shipments/apply',[HistoricalBillReviewController::class,'shipmentApply'])->middleware('can:analysis.view')->name('inventory.warehouse.costs.historical-review.shipments.apply');
     Route::post('/inventory/{warehouse}/costs/import/preview',[WarehouseController::class,'previewBillImport'])->name('inventory.warehouse.costs.import.preview');
     Route::post('/inventory/{warehouse}/costs/import/apply',[WarehouseController::class,'applyBillImport'])->name('inventory.warehouse.costs.import.apply');
     Route::post('/inventory/{warehouse}/costs/reconciliation/{batch}/preview',[WarehouseController::class,'previewBillReconciliation'])->whereNumber('batch')->name('inventory.warehouse.costs.reconciliation.preview');
