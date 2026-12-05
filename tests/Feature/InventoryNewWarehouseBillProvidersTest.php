@@ -69,6 +69,66 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
         }finally{unlink($file);}
     }
 
+    public function test_historical_pending_order_requires_explicit_repair_and_independent_evidence():void
+    {
+        $w=Warehouse::query()->where('code','DE')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'C123-007','erp_order_id'=>'007-0901-c123','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>'2026-09-01','order_status'=>'pending_shipment','currency'=>'USD']);
+        $order->financials()->create(['currency'=>'USD','provider_order_status'=>'completed']);
+        $headers=['A1'=>'组别','B1'=>'参考单号','C1'=>'费用单据号','D1'=>'OMS单据号','E1'=>'物流跟踪号','F1'=>'币种','G1'=>'基础运费','H1'=>'燃油附加费','I1'=>'出仓处理费','J1'=>'额外附加费','K1'=>'总金额','L1'=>'总产品数','M1'=>'仓库','N1'=>'退件费'];
+        $file=$this->workbook([
+            '汇总登记表'=>['A2'=>'20260901~0930'],
+            '费用合计'=>['A2'=>'出库费','B2'=>13,'C2'=>'B站007','A3'=>'仓储费','B3'=>0,'C3'=>'B站007'],
+            '出库费用'=>$headers+['A2'=>'B站007','B2'=>'C123-007','C2'=>'TR#20260901001001','D2'=>'OMS123','E2'=>'TRACK12345','F2'=>'EUR','G2'=>10,'H2'=>1,'I2'=>2,'J2'=>0,'K2'=>13,'L2'=>1,'M2'=>'德国仓(Hannover)','N2'=>0,'K3'=>13],
+            '产品库存仓租明细'=>['A1'=>'Transaction No./费用单据号','B1'=>'Client/客户','C1'=>'Warehouse/仓库','O1'=>'Charge Date/计费时间','Z1'=>'Storage fee/仓租金额','AA1'=>'Currency/币种'],
+        ]);
+        $source=tempnam(sys_get_temp_dir(),'r8-');
+        try {
+            app(WarehouseBillImportService::class)->apply($file,$w,null,'tianyun-de');
+            $bill=collect(app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class)->applied()['groups'])->first();
+            $candidate=['candidate_key'=>'R8:OMS123','evidence_source'=>'verified_warehouse_outbound_and_original_bill','order'=>['id'=>$order->id,'erp_order_id'=>$order->erp_order_id,'order_kind'=>'customer','order_status'=>'pending_shipment'],'identity'=>['exact'=>true,'candidate_order_ids'=>[$order->id]],'evidence'=>['tracking_number'=>'TRACK12345','tracking_exact'=>true,'warehouse_id'=>$w->id,'warehouse_approved'=>true,'carrier'=>'DHL','service'=>'DHL PAKET DOMESTIC','carrier_service_approved'=>true,'shipped_at'=>'2026-09-01','shipped_at_source_backed'=>true,'source_checksum'=>$bill['source_checksum'],'bill_evidence_key'=>$bill['evidence_key'],'warehouse_detail'=>['status'=>3,'whCode'=>'Hannover','outboundOrderNo'=>'OMS123','referOrderNo'=>'C123-007','logisticsTrackNo'=>'TRACK12345','outboundTime'=>'2026-09-01 09:00:00','logisticsCarrier'=>'dhl','logisticsChannel'=>'DHL PAKET DOMESTIC']]];
+            $write=fn($c)=>file_put_contents($source,json_encode(['source_scan_sha256'=>str_repeat('a',64),'candidates'=>[$c]],JSON_THROW_ON_ERROR));
+            $write($candidate);
+            $svc=app(\App\Modules\Logistics\Infrastructure\HistoricalFulfillmentShipmentBackfillService::class);
+            $this->assertSame(0,$svc->preview($source)['ready_count']);
+            $this->assertSame(1,$svc->preview($source,true)['ready_count']);
+            $this->assertDatabaseCount('shipments',0);
+            $bad=$candidate;$bad['evidence']['warehouse_detail']['logisticsTrackNo']='WRONG';
+            $write($bad);$this->assertSame(1,$svc->preview($source,true)['review_count']);
+            $write($candidate);
+            $order->financials()->update(['provider_order_status'=>'processing']);
+            $this->assertSame(1,$svc->preview($source,true)['review_count']);
+            $order->financials()->update(['provider_order_status'=>'completed']);
+            $plan=$svc->preview($source,true);
+            $this->assertSame(1,$plan['ready_count']);
+            try {$svc->apply($source,true,str_repeat('b',64));$this->fail('stale status plan accepted');}
+            catch (\RuntimeException $e) {$this->assertSame('historical_status_repair_preflight_mismatch',$e->getMessage());}
+            $oldEnv=$this->app['env'];$this->app['env']='production';
+            try {
+                putenv('ERP_LOGISTICS_HFR_STATUS_REPAIR_PRODUCTION_ENABLED');
+                try {$svc->apply($source,true,$plan['plan_checksum']);$this->fail('production mode not gated');}
+                catch (\RuntimeException $e) {$this->assertSame('historical_status_repair_not_enabled',$e->getMessage());}
+            } finally {$this->app['env']=$oldEnv;putenv('ERP_LOGISTICS_HFR_STATUS_REPAIR_PRODUCTION_ENABLED');}
+            $this->assertDatabaseCount('shipments',0);
+            $this->assertSame('pending_shipment',$order->fresh()->order_status->value);
+            $this->assertSame(1,$svc->apply($source,true,$plan['plan_checksum'])['shipments_created']);
+            $this->assertSame('shipped',$order->fresh()->order_status->value);
+            $this->assertDatabaseHas('shipments',['order_id'=>$order->id,'tracking_number'=>'TRACK12345','shipment_status'=>'shipped']);
+            $this->assertDatabaseCount('shipment_attempts',0);
+            $this->assertDatabaseCount('sync_outbox',0);
+            $this->assertDatabaseCount('manual_syncs',0);
+            $this->assertDatabaseCount('inventory_reservations',0);
+            $this->assertDatabaseCount('order_cost_entries',0);
+            $this->assertDatabaseHas('audit_records',['action'=>'logistics.historical_status_repair.applied','entity_id'=>(string)$order->id]);
+            $this->assertSame(1,$svc->preview($source,true)['skip_count']);
+            $this->assertSame('completed',$order->financials()->first()->provider_order_status);
+            $matched=collect(app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalWarehouseBillOrderPreview::class)->applied()['groups'])->first();
+            $this->assertSame('shipment_match',$matched['match_status']);
+            $this->assertSame('11.0000',$matched['shipping']);
+            $this->assertSame('2.0000',$matched['handling']);
+
+        } finally {unlink($file);unlink($source);}
+    }
+
     public function test_germany_scope_and_charge_categories():void
     {
         $headers=['A1'=>'组别','B1'=>'参考单号','C1'=>'费用单据号','D1'=>'OMS单据号','E1'=>'物流跟踪号','F1'=>'币种','G1'=>'基础运费','H1'=>'燃油附加费','I1'=>'出仓处理费','J1'=>'额外附加费','K1'=>'总金额','L1'=>'总产品数','M1'=>'仓库','N1'=>'退件费'];
