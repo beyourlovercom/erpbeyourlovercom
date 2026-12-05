@@ -45,6 +45,30 @@ final class InventoryNewWarehouseBillProvidersTest extends TestCase
             $this->assertSame("TRACK1\nTRACK2",$data['rows'][1]['raw_data']['raw_tracking']);
         }finally{unlink($path);}
     }
+    public function test_domestic_multiple_tracking_source_is_visible_without_claiming_a_match():void
+    {
+        $w=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $order=Order::query()->create(['internal_order_number'=>'C123-007','erp_order_id'=>'007-0905-c123','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-09-05','order_status'=>'shipped','currency'=>'USD']);
+        $order->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK12345']);
+        $header=['A1'=>'9月份账单','A2'=>'发货日期','C2'=>'订单号','E2'=>'部门','G2'=>'出货数量','H2'=>'货代名称','I2'=>'走货渠道','J2'=>'单据编号','K2'=>'追踪单号','L2'=>'计费重','M2'=>'金额'];
+        $make=fn($carrier,$tracking)=>$header+['A3'=>'2026-09-05','C3'=>'C123-007','E3'=>'B站007','G3'=>1,'H3'=>$carrier,'I3'=>'小包','J3'=>'DOC-'.$carrier,'K3'=>$tracking,'L3'=>1.2,'M3'=>12.34,'M4'=>12.34];
+        $raw="TRACK12345\n新单号：TRACK67890";
+        $file=$this->workbook(['万宇运通'=>$make('速达',$raw),'纬狮'=>$make('纬狮','TRACK99999'),'跨越'=>['A1'=>'纳入月份：2026-09']]);
+        try{
+            app(WarehouseBillImportService::class)->apply($file,$w,null,'domestic-b007');
+            $rows=collect(app(\App\Modules\Inventory\Infrastructure\WarehouseCost\HistoricalBillBatchReviewService::class)->queue($w)['shipment_rows']);
+            $ambiguous=$rows->firstWhere('reason','tracking_missing');
+            $this->assertSame($raw,$ambiguous['source_tracking_text']);
+            $this->assertSame($order->id,$ambiguous['reference_order_id']);
+            $this->assertNull($ambiguous['shipment_id']);
+            $this->assertFalse($ambiguous['shipment_confirmed']);
+            $this->assertSame('unmatched',$ambiguous['fee_state']);
+            $this->assertDatabaseCount('shipment_carrier_billing',0);
+            $this->assertDatabaseCount('order_cost_entries',0);
+            $this->assertDatabaseCount('shipments',1);
+        }finally{unlink($file);}
+    }
+
     public function test_germany_scope_and_charge_categories():void
     {
         $headers=['A1'=>'组别','B1'=>'参考单号','C1'=>'费用单据号','D1'=>'OMS单据号','E1'=>'物流跟踪号','F1'=>'币种','G1'=>'基础运费','H1'=>'燃油附加费','I1'=>'出仓处理费','J1'=>'额外附加费','K1'=>'总金额','L1'=>'总产品数','M1'=>'仓库','N1'=>'退件费'];
