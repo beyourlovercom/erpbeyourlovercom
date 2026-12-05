@@ -307,8 +307,25 @@ final class WooCommerceProductInboundService
 
     private function safePermalink(mixed $value): ?string
     {
+        if (! is_string($value) || ! filter_var($value, FILTER_VALIDATE_URL)) {
+            return null;
+        }
+        // The production WordPress canonical permalink can use www even when
+        // the Woo API connection uses the apex. Do not expand media allowlists.
+        $base = parse_url((string) config('services.woocommerce.url'));
+        $parts = parse_url($value);
+        $official = ['beyourlover.com', 'www.beyourlover.com'];
+        if (($base['scheme'] ?? '') === 'https' && in_array(strtolower($base['host'] ?? ''), $official, true)) {
+            return ($parts['scheme'] ?? '') === 'https'
+                && in_array(strtolower($parts['host'] ?? ''), $official, true)
+                && ! isset($parts['user']) && ! isset($parts['pass']) && ! isset($parts['port'])
+                && ! isset($parts['query']) && ! isset($parts['fragment'])
+                && ! in_array($parts['path'] ?? '', ['', '/'], true)
+                && ! preg_match('/[[:cntrl:][:space:]]/', $value) && ! str_contains($value, chr(92))
+                ? $value : null;
+        }
         try {
-            return $value ? $this->validatedUrl((string) $value) : null;
+            return $this->validatedUrl($value);
         } catch (\Throwable) {
             return null;
         }

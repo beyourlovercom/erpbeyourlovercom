@@ -10,6 +10,8 @@ try {
  run=await createDisposableRun()
  const {env,runRoot}=run
  env.LARAVEL_STORAGE_PATH=path.join(runRoot,'storage')
+ env.WOO_BASE_URL='https://beyourlover.com'
+ env.WOO_CONNECTION_KEY='beyourlover.com'
  for(const sub of ['app/private','app/public','framework/cache/data','framework/sessions','framework/views','logs'])await mkdir(path.join(env.LARAVEL_STORAGE_PATH,sub),{recursive:true,mode:0o700})
  for(const args of [
   ['tests/e2e/support/provision-users.php','--runtime-preflight'],
@@ -70,6 +72,21 @@ try {
  await general.getByRole('cell',{name:'17.00',exact:true}).waitFor()
  assert.equal(await general.getByRole('columnheader',{name:'Your price (USD)',exact:true}).count(),0)
  assert.equal(await general.locator('#table tbody tr').count(),1)
+ const discover=general.locator('a.product-discover')
+ assert.equal(await discover.count(),1)
+ assert.equal(await discover.getAttribute('href'),'https://www.beyourlover.com/product/synthetic-discover/')
+ assert.equal(await discover.getAttribute('target'),'_blank')
+ assert.equal(await general.locator('a.product-title-link').getAttribute('href'),await discover.getAttribute('href'))
+ await generalCtx.route('https://www.beyourlover.com/product/synthetic-discover/',route=>route.fulfill({status:200,contentType:'text/html',body:'<title>Isolated navigation fixture</title><h1>Isolated navigation fixture</h1>'}))
+ const popupPromise=general.waitForEvent('popup')
+ await discover.click()
+ const discoverTab=await popupPromise
+ await discoverTab.waitForLoadState()
+ assert.equal(discoverTab.url(),'https://www.beyourlover.com/product/synthetic-discover/')
+ assert.equal(general.url(),generalLink)
+ await discoverTab.close()
+ console.log('DISCOVER_POPUP_FIXTURE_PASS')
+
  await button(sales,'复制通用报价链接')
  assert.equal(await sales.getByLabel('只读共享链接').inputValue(),generalLink)
  await generalCtx.close();console.log('GENERAL_SHARE_BROWSER_PASS')
@@ -222,6 +239,7 @@ try {
  assert.notEqual(momoniiLink,generalLink);assert.equal(new URL(momoniiLink).pathname,'/b2b/share/m');assert(!new URL(momoniiLink).hash)
  const mPage=await publicCtx.newPage();await mPage.goto(momoniiLink)
  await mPage.getByRole('cell',{name:'22.00',exact:true}).first().waitFor()
+ assert.equal(await mPage.locator('.product-discover').count(),0)
  assert.equal(await mPage.locator('#table tbody tr').count(),1)
  assert(!(await mPage.locator('body').innerText()).includes('UAT-B2B-SF036C'))
  const aPage=await publicCtx.newPage();await aPage.goto(generalLink)
