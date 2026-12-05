@@ -58,15 +58,25 @@ final class HistoricalBillBatchReviewService
     public function shipmentRows(Warehouse $warehouse, array $groups): array
     {
         $local=collect($groups)->where('warehouse_id',(int)$warehouse->id)->values();
-        $orders=DB::table('orders')->whereIn('id',$local->pluck('order_id')->filter()->unique())
+        $orders=DB::table('orders')->whereIn('id',$local->pluck('order_id')->concat($local->pluck('reference_order_id'))->filter()->unique())->whereNull('deleted_at')
             ->get(['id','erp_order_id','internal_order_number','fulfillment_parent_id'])->keyBy('id');
         $parents=DB::table('orders')->whereIn('id',$orders->pluck('fulfillment_parent_id')->filter()->unique())
             ->get(['id','erp_order_id','internal_order_number'])->keyBy('id');
         $shipments=Shipment::query()->with(['billingEvidence','overseasHandlingEvidence'])->whereKey($local->pluck('shipment_id')->filter()->unique()->all())->get()->keyBy('id');
+        // Display source text only, never promote raw tracking candidates to verified identity.
+        $missingHashes=$local->filter(fn($g)=>$g['provider']==='domestic-b007'&&$g['tracking']==='')
+            ->flatMap(fn($g)=>collect($g['source_rows'])->pluck('row_hash'))->unique()->values();
+        $rawTracking=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportRow::query()
+            ->whereIn('row_hash',$missingHashes)->whereHas('batch',fn($q)=>$q->where('warehouse_id',$warehouse->id)->where('provider','domestic-b007')->where('status','applied'))
+            ->get(['row_hash','raw_data'])->keyBy('row_hash');
         $number=fn($order)=>$order?->erp_order_id??$order?->internal_order_number;
-        return $local->map(function($g)use($orders,$parents,$shipments,$number){
+        return $local->map(function($g)use($orders,$parents,$shipments,$number,$rawTracking){
             $order=$orders->get($g['order_id']);$parent=$parents->get($order?->fulfillment_parent_id);
             $shipment=$shipments->get($g['shipment_id']);
+            $referenceOrder=$orders->get($g['reference_order_id']??null);
+            $sourceTracking=collect($g['source_rows'])->map(fn($r)=>$rawTracking->get($r['row_hash'])?->raw_data['raw_tracking']??null)
+                ->filter(fn($value)=>is_string($value)&&trim($value)!=='')->unique()->implode("\n");
+
             $matched=($g['identity_match']??($g['match_status']==='shipment_match'))&&$shipment!==null&&$order!==null
                 &&(int)$shipment->order_id===(int)$order->id;
             $months=collect($g['source_rows'])->pluck('charged_on')->filter()
@@ -86,8 +96,9 @@ final class HistoricalBillBatchReviewService
             return [
                 'id'=>$g['evidence_key'],'invoice'=>$g['invoice'],'months'=>$settlementMonth?[$settlementMonth]:$months,
                 'charge_months'=>$months,'tracking'=>$g['tracking'],'source_order_reference'=>implode(', ',$g['order_references']),
-                'reference_order_id'=>$g['match_status']==='order_only'?$order?->id:null,
-                'reference_order_number'=>$g['match_status']==='order_only'?$number($order):null,
+                'reference_order_id'=>$referenceOrder?->id,
+                'reference_order_number'=>$number($referenceOrder),
+                'source_tracking_text'=>$sourceTracking!==''?mb_substr($sourceTracking,0,1000):null,
                 'shipment_id'=>$matched?$shipment->id:null,'order_id'=>$matched?$order->id:null,'order_number'=>$matched?$number($order):null,
                 'parent_order_id'=>$matched?$parent?->id:null,'parent_order_number'=>$matched?$number($parent):null,
                 'shipped_at'=>$matched?$shipment->shipped_at?->toDateString():null,

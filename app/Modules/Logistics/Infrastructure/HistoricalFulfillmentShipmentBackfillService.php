@@ -27,7 +27,7 @@ final class HistoricalFulfillmentShipmentBackfillService
     ) {}
 
     /** @return array<string,mixed> */
-    public function preview(string $path): array
+    public function preview(string $path, bool $historicalStatusRepair = false): array
     {
         [$real, $sourceChecksum, $sourceScanSha, $candidates] = $this->readSource($path);
         $candidateKeyCounts = array_count_values(array_map(
@@ -42,9 +42,10 @@ final class HistoricalFulfillmentShipmentBackfillService
             }
         }
 
+        $groups = $historicalStatusRepair ? app(HistoricalPendingShipmentEvidence::class)->groups() : null;
         $rows = [];
         foreach ($candidates as $candidate) {
-            $result = $this->classifier->classify($candidate);
+            $result = $this->classifier->classify($candidate, $historicalStatusRepair);
             $row = $this->row($candidate, $result);
             $key = (string) $result['candidate_key'];
             $tracking = $this->tracking($candidate);
@@ -53,7 +54,7 @@ final class HistoricalFulfillmentShipmentBackfillService
             } elseif ($result['decision'] === 'ready' && $tracking !== null && ($trackingCounts[$tracking] ?? 0) > 1) {
                 $row = $this->review($row, 'plan_duplicate_ready_tracking');
             } elseif ($result['decision'] === 'ready') {
-                $row = $this->databaseDecision($candidate, $row, false);
+                $row = $this->databaseDecision($candidate, $row, false, $historicalStatusRepair, $groups);
             }
             $rows[] = $row + ['candidate' => $candidate];
         }
@@ -84,6 +85,7 @@ final class HistoricalFulfillmentShipmentBackfillService
             'source_checksum' => $sourceChecksum,
             'source_scan_sha256' => $sourceScanSha,
             'rows' => $manifest,
+            ...($historicalStatusRepair ? ['historical_status_repair'=>true] : []),
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $counts = ['ready' => 0, 'review' => 0, 'skip' => 0];
         foreach ($rows as $row) {
@@ -100,29 +102,49 @@ final class HistoricalFulfillmentShipmentBackfillService
     }
 
     /** @return array<string,mixed> */
-    public function apply(string $path): array
+    public function apply(string $path, bool $historicalStatusRepair = false, ?string $expectedPlan = null): array
     {
-        $preview = $this->preview($path);
+        if ($historicalStatusRepair && ! app()->environment(['local','testing'])
+            && ! (app()->environment('production') && filter_var(getenv('ERP_LOGISTICS_HFR_STATUS_REPAIR_PRODUCTION_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL))) {
+            throw new RuntimeException('historical_status_repair_not_enabled');
+        }
+        if ($historicalStatusRepair && app()->environment('production') && !preg_match('/^[a-f0-9]{64}$/D',(string)$expectedPlan)) {
+            throw new RuntimeException('historical_status_repair_expected_plan_required');
+        }
+        $preview = $this->preview($path, $historicalStatusRepair);
+        if ($historicalStatusRepair && ((int)$preview['review_count']!==0 || ($expectedPlan!==null&&!hash_equals($expectedPlan,$preview['plan_checksum'])))) {
+            throw new RuntimeException('historical_status_repair_preflight_mismatch');
+        }
         if ((int) $preview['ready_count'] <= 0) {
             throw new RuntimeException('hfr3_apply_blocked:no_ready_candidates');
         }
 
-        $created = DB::transaction(function () use ($preview): int {
+        $created = DB::transaction(function () use ($preview, $historicalStatusRepair): int {
+            $groups = $historicalStatusRepair ? app(HistoricalPendingShipmentEvidence::class)->groups() : null;
             $created = 0;
             foreach ($preview['rows'] as $row) {
                 if (($row['decision'] ?? null) !== 'ready') {
                     continue;
                 }
                 $candidate = $row['candidate'];
-                $fresh = $this->classifier->classify($candidate);
+                $fresh = $this->classifier->classify($candidate, $historicalStatusRepair);
                 if (($fresh['classification'] ?? null) !== HistoricalFulfillmentReconciliationClassifier::READY) {
                     throw new RuntimeException('hfr3_preflight_drift:classifier_not_ready');
                 }
-                $locked = $this->databaseDecision($candidate, $this->row($candidate, $fresh), true);
+                $locked = $this->databaseDecision($candidate, $this->row($candidate, $fresh), true, $historicalStatusRepair, $groups);
                 if (($locked['decision'] ?? null) !== 'ready') {
                     throw new RuntimeException('hfr3_preflight_drift:'.($locked['reason_code'] ?? 'unknown'));
                 }
                 $created += $this->createShipment($candidate, $preview, $locked);
+                if ($historicalStatusRepair) {
+                    $id=(int)$locked['order_identity']['id'];
+                    // Historical correction, not a new fulfillment event: no stock, procurement or external sync observers.
+                    if (DB::table('orders')->where('id',$id)->where('order_status','pending_shipment')->update(['order_status'=>'shipped','updated_at'=>now()])!==1) {
+                        throw new RuntimeException('historical_status_repair_drift');
+                    }
+                    $this->audit->record(AuditActor::system(AuditSource::InternalSystem),'logistics.historical_status_repair.applied',Order::class,$id,
+                        ['order_status'=>'pending_shipment'],['order_status'=>'shipped','candidate_key'=>$candidate['candidate_key'],'source_checksum'=>$preview['source_checksum'],'plan_checksum'=>$preview['plan_checksum'],'bill_evidence_key'=>$candidate['evidence']['bill_evidence_key']],'historical_warehouse_outbound_and_website_completed');
+                }
             }
 
             return $created;
@@ -167,7 +189,7 @@ final class HistoricalFulfillmentShipmentBackfillService
     }
 
     /** @param array<string,mixed> $candidate @param array<string,mixed> $row @return array<string,mixed> */
-    private function databaseDecision(array $candidate, array $row, bool $locked): array
+    private function databaseDecision(array $candidate, array $row, bool $locked, bool $historicalStatusRepair = false, ?\Illuminate\Support\Collection $groups = null): array
     {
         $orderId = (int) data_get($row, 'order_identity.id', 0);
         $erpOrderId = trim((string) data_get($row, 'order_identity.erp_order_id', ''));
@@ -191,7 +213,7 @@ final class HistoricalFulfillmentShipmentBackfillService
         if ($order->order_kind?->value !== 'customer') {
             return $this->review($row, 'order_kind_not_customer');
         }
-        if (! in_array($order->order_status?->value, self::COMPATIBLE_STATUSES, true)) {
+        if (! in_array($order->order_status?->value, self::COMPATIBLE_STATUSES, true) && ! ($historicalStatusRepair && $order->order_status?->value==='pending_shipment')) {
             return $this->review($row, 'order_status_incompatible');
         }
         $warehouse = $warehouseQuery->first();
@@ -217,11 +239,16 @@ final class HistoricalFulfillmentShipmentBackfillService
         }
         $existing = $existingQuery->first();
         if ($existing !== null) {
-            if ($this->sameShipment($existing, $shipment)) {
+            if ($this->sameShipment($existing, $shipment) && (!$historicalStatusRepair || $order->order_status?->value==='shipped')) {
                 return $this->skip($row, 'already_applied', (int) $existing->id, (int) $warehouse->id);
             }
 
             return $this->review($row, 'existing_shipment_conflict');
+        }
+        if ($historicalStatusRepair) {
+            if ($order->order_status?->value!=='pending_shipment'||($candidate['order']['order_status']??null)!=='pending_shipment') return $this->review($row,'historical_status_repair_state_drift');
+            $reason=app(HistoricalPendingShipmentEvidence::class)->reason($order,$candidate,$groups,$locked);
+            if ($reason!==null) return $this->review($row,$reason);
         }
         if ($attemptOrderQuery->exists()) {
             return $this->review($row, 'shipment_attempt_exists');

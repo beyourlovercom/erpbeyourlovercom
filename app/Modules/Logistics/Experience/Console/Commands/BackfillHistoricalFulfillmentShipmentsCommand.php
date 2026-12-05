@@ -11,6 +11,7 @@ final class BackfillHistoricalFulfillmentShipmentsCommand extends Command
     protected $signature = 'logistics:hfr-backfill-customer-shipments
         {file : Canonical HFR normalized candidate JSON path}
         {--apply : Persist final Class A canonical Shipments}
+        {--repair-historical-status : Explicit historical pending status reconciliation, separate release gate}
         {--expect-source-sha= : Exact source file SHA-256 required for Production apply}
         {--expect-plan-sha= : Exact HFR3 plan SHA-256 required for Production apply}
         {--expect-ready= : Exact ready candidate count required for Production apply}
@@ -23,7 +24,7 @@ final class BackfillHistoricalFulfillmentShipmentsCommand extends Command
     {
         $path = (string) $this->argument('file');
         try {
-            $preview = $service->preview($path);
+            $preview = $service->preview($path, (bool)$this->option('repair-historical-status'));
         } catch (Throwable $e) {
             $this->line(json_encode(['mode' => 'dry_run', 'gate' => 'invalid_source', 'error' => $e->getMessage()], JSON_UNESCAPED_SLASHES));
 
@@ -51,7 +52,7 @@ final class BackfillHistoricalFulfillmentShipmentsCommand extends Command
             return self::FAILURE;
         }
         try {
-            $result = $service->apply($path);
+            $result = $service->apply($path, (bool)$this->option('repair-historical-status'), (string)$preview['plan_checksum']);
         } catch (Throwable $e) {
             $this->line(json_encode(['mode' => 'apply', 'gate' => 'apply_failed', 'error' => $e->getMessage(), 'preflight' => $this->summary($preview)], JSON_UNESCAPED_SLASHES));
 

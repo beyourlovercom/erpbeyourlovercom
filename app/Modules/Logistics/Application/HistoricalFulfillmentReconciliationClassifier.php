@@ -23,7 +23,7 @@ final class HistoricalFulfillmentReconciliationClassifier
     private const COMPATIBLE_STATUSES = ['shipped', 'completed', 'completed_delivered'];
 
     /** @param array<string,mixed> $candidate @return array<string,mixed> */
-    public function classify(array $candidate): array
+    public function classify(array $candidate, bool $historicalStatusRepair = false): array
     {
         $candidateKey = trim((string) ($candidate['candidate_key'] ?? ''));
         $source = trim((string) ($candidate['evidence_source'] ?? ''));
@@ -58,7 +58,7 @@ final class HistoricalFulfillmentReconciliationClassifier
             return $this->result($candidateKey, $source, $order, self::HISTORICAL_NON_CUSTOMER, 'skip', ['canonical_order_not_customer'], $evidence);
         }
 
-        $conflictReasons = $this->conflictReasons($order, $identity, $existing, $attempts, $evidence, $conflicts);
+        $conflictReasons = $this->conflictReasons($order, $identity, $existing, $attempts, $evidence, $conflicts, $historicalStatusRepair);
         if ($conflictReasons !== []) {
             return $this->result($candidateKey, $source, $order, self::CONFLICT, 'review', $conflictReasons, $evidence);
         }
@@ -66,7 +66,7 @@ final class HistoricalFulfillmentReconciliationClassifier
             return $this->result($candidateKey, $source, $order, self::ALREADY_CANONICAL, 'skip', ['canonical_shipment_agrees'], $evidence);
         }
 
-        $missingReasons = $this->missingReasons($order, $identity, $evidence);
+        $missingReasons = $this->missingReasons($order, $identity, $evidence, $historicalStatusRepair);
         if ($missingReasons !== []) {
             return $this->result($candidateKey, $source, $order, self::MISSING_EVIDENCE, 'review', $missingReasons, $evidence);
         }
@@ -75,14 +75,14 @@ final class HistoricalFulfillmentReconciliationClassifier
     }
 
     /** @param array<string,mixed> $order @param array<string,mixed> $identity @param array<string,mixed>|null $existing @param array<string,mixed> $attempts @param array<string,mixed> $evidence @param array<string,mixed> $conflicts @return list<string> */
-    private function conflictReasons(array $order, array $identity, ?array $existing, array $attempts, array $evidence, array $conflicts): array
+    private function conflictReasons(array $order, array $identity, ?array $existing, array $attempts, array $evidence, array $conflicts, bool $historicalStatusRepair): array
     {
         $reasons = [];
         $candidateIds = array_values(array_unique(array_map('intval', is_array($identity['candidate_order_ids'] ?? null) ? $identity['candidate_order_ids'] : [])));
         if (count($candidateIds) === 1 && (int) $candidateIds[0] !== (int) ($order['id'] ?? 0)) {
             $reasons[] = 'order_identity_conflict';
         }
-        if (! in_array((string) ($order['order_status'] ?? ''), self::COMPATIBLE_STATUSES, true)) {
+        if (! in_array((string) ($order['order_status'] ?? ''), self::COMPATIBLE_STATUSES, true) && ! ($historicalStatusRepair && ($order['order_status'] ?? null) === 'pending_shipment')) {
             $reasons[] = 'order_status_incompatible';
         }
         if (($conflicts['tracking_collision'] ?? false) === true) {
@@ -102,7 +102,7 @@ final class HistoricalFulfillmentReconciliationClassifier
     }
 
     /** @param array<string,mixed> $order @param array<string,mixed> $identity @param array<string,mixed> $evidence @return list<string> */
-    private function missingReasons(array $order, array $identity, array $evidence): array
+    private function missingReasons(array $order, array $identity, array $evidence, bool $historicalStatusRepair): array
     {
         $reasons = [];
         $candidateIds = array_values(array_unique(array_map('intval', is_array($identity['candidate_order_ids'] ?? null) ? $identity['candidate_order_ids'] : [])));
@@ -123,7 +123,7 @@ final class HistoricalFulfillmentReconciliationClassifier
         if (trim((string) ($evidence['shipped_at'] ?? '')) === '' || ($evidence['shipped_at_source_backed'] ?? false) !== true) {
             $reasons[] = 'missing_source_backed_shipped_at';
         }
-        if (! in_array((string) ($order['order_status'] ?? ''), self::COMPATIBLE_STATUSES, true)) {
+        if (! in_array((string) ($order['order_status'] ?? ''), self::COMPATIBLE_STATUSES, true) && ! ($historicalStatusRepair && ($order['order_status'] ?? null) === 'pending_shipment')) {
             $reasons[] = 'order_status_not_shipped_compatible';
         }
 
