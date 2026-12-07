@@ -2,9 +2,11 @@
 
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
+use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionCanaryGate;
 use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1Gate;
 use App\Modules\Logistics\Application\ShipOut\ShipOutRetryDispatchService;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -92,8 +94,8 @@ final class ShipOutProductionCanaryOutboundTransport
             $this->gate->assertExecutionAuthorized(...$args);
         }
 
-        $order = \App\Modules\Orders\Infrastructure\Models\Order::query()->findOrFail($orderId);
-        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($order);
+        $order = Order::query()->findOrFail($orderId);
+        app(FulfillmentPaymentGate::class)->assertAllowed($order);
 
         // Atomic one-time state transition. No additional call is allowed
         // after this succeeds; even a process crash creates a manual hold.

@@ -525,6 +525,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => $currency]);
             $order->financials()->create([
                 'currency' => $currency, 'provider_order_total' => $total, 'paid_at' => now(),
+                'provider_order_status' => 'processing',
                 'fx_rate' => $rate, 'fx_rate_date' => $rate ? '2026-11-25' : null,
                 'fx_rate_source' => $rate ? 'settings_fx_posting:fixture' : null,
             ]);
@@ -585,7 +586,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         $bad = $this->domesticOrder('C55102-007', '4PX', true, '222', 1);
         $other = $this->domesticOrder('C55103-007', '4PX', true, '333', 1);
         $bad->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
-        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
         $viewer = $this->logisticsViewer();
         foreach (['export', 'export-sku-merged'] as $endpoint) {
             $response = $this->actingAs($viewer)->get('/logistics/china/pending-batch/'.$endpoint.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]]))
@@ -602,7 +603,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         Cache::forget('ecb_fx_snapshot');
         $order = $this->domesticOrder('007-FX-MISSING', '4PX', true, '111', 1);
         $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
-        $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
         foreach (['export', 'exportSkuMerged'] as $method) {
             try {
                 app(DomesticPendingBatchExporter::class)->$method(collect([$order->fresh()]));
