@@ -101,6 +101,20 @@ final class MorePlusInventorySyncTest extends TestCase
         return $product;
     }
 
+    public function test_new_exact_sku_is_mapped_on_provider_sync_without_preview_write(): void
+    {
+        config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true]);
+        $p = Product::query()->create(['sku' => 'MP-AUTO-NEW', 'name' => 'New']);
+        $this->provider = ['MP-AUTO-NEW' => [4, 3]];
+        $svc = app(MorePlusInventorySyncService::class);
+        $svc->preview($this->warehouse);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $p->id]);
+        $svc->syncProvider($this->warehouse, null);
+        $this->assertDatabaseHas('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $this->warehouse->id, 'sku' => 'MP-AUTO-NEW']);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $p->id, 'quantity_on_hand' => 4, 'provider_available_quantity' => 3]);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
     public function test_verified_warehouse_mapping_drives_sync_and_old_zero_never_overwrites_current_stock(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);

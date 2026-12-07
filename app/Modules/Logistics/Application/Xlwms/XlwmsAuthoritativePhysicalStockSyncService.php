@@ -38,7 +38,7 @@ final class XlwmsAuthoritativePhysicalStockSyncService
         try {
             // The existing reader validates signed API responses, Hannover scope,
             // pagination, stock quality, SKU aliases and customer exclusions.
-            $fresh = $this->source->sync(false, $warehouseCode);
+            $fresh = $this->source->sync(false, $warehouseCode, [], $apply);
             return $this->reconcileSnapshot($warehouseCode, (int) ($fresh['snapshot_id'] ?? 0), $apply);
         } catch (\Throwable $e) {
             // A failed source read cannot leave US-SM's previous proof usable.

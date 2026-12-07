@@ -110,6 +110,12 @@ final class CanadaPhysicalStockSync
         Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
         $resolver = app(WarehouseFinalSkuResolver::class);
         $groups = collect($rows)->groupBy(fn ($r) => mb_strtolower($r['sku']));
+        if ($apply) {
+            $native = $groups->flatMap(fn ($group) => $group->pluck('sku_id')->unique()->count() === 1
+                ? $group->pluck('sku')->unique()->values()->all() : [])->values()->all();
+            app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)
+                ->observe($warehouse, $native, 'Complete signed CA02 customer stock read at '.now()->toIso8601String());
+        }
         $plan = [];
         $quarantine = [];
         foreach ($groups as $key => $group) {

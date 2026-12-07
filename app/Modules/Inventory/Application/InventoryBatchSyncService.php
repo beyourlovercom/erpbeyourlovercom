@@ -7,6 +7,9 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryBatchSyncRepository;
 use App\Modules\Inventory\Application\Sync\NormalizedRow;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Products\Application\SkuIdentityResolver;
 use App\Modules\Products\Application\SkuResolveResult;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -55,6 +58,27 @@ final class InventoryBatchSyncService
             ]);
 
             $resolveMap = $this->buildResolveMap(array_filter(array_map(fn ($r) => $r->sku, $rows)), $warehouse);
+            $autoCandidates = [];
+            if ($warehouse instanceof Warehouse && $this->manualCatalogSource($warehouse, $sourceType) && $actor) {
+                $matcher = app(AutoExactWarehouseSkuMapping::class);
+                $groups = collect($rows)->filter(fn ($row) => $row->sku !== null && $row->sku !== '')
+                    ->groupBy(fn ($row) => mb_strtoupper(trim((string) $row->sku)));
+                foreach ($groups as $group) {
+                    $raw = $group->pluck('sku')->unique()->values();
+                    if ($raw->count() !== 1) {
+                        continue;
+                    }
+                    $sku = (string) $raw->first();
+                    if (($resolveMap[$sku] ?? null)?->isResolved()) {
+                        continue;
+                    }
+                    $product = $matcher->candidate($warehouse, $sku);
+                    if ($product) {
+                        $resolveMap[$sku] = SkuResolveResult::canonical($product);
+                        $autoCandidates[$sku] = true;
+                    }
+                }
+            }
             $stats = ['total' => 0, 'unique_skus' => [], 'sku_counts' => [], 'sellable' => 0, 'defective' => 0, 'unmatched' => 0, 'warnings' => 0, 'errors' => 0];
             $matchedProductIds = [];
 
@@ -62,6 +86,10 @@ final class InventoryBatchSyncService
                 $stats['total']++;
                 $resolveResult = $row->sku !== null ? ($resolveMap[$row->sku] ?? null) : null;
                 [$valStatus, $valMessage, $productId, $canonicalSku] = $this->validateRowWithResult($row, $resolveResult, $warehouse);
+                if ($valStatus !== 'error' && isset($autoCandidates[$row->sku])) {
+                    $valStatus = 'warning';
+                    $valMessage = '仓库 SKU 与 ERP 主档完全一致，确认导入时自动建立映射。';
+                }
                 if ($valStatus === 'error') $stats['errors']++;
                 if ($row->sku !== null) {
                     // Canonical identity key for deduplication: use resolved product id when known
@@ -148,6 +176,24 @@ final class InventoryBatchSyncService
 
             // Confirm the exact mapping again under the warehouse lock; never apply stale previews.
             if ($this->strictWarehouseIdentity($warehouse)) {
+                if ($warehouse instanceof Warehouse && $this->manualCatalogSource($warehouse, (string) $batch->source_type) && $actor) {
+                    $matcher = app(AutoExactWarehouseSkuMapping::class);
+                    $resolver = app(WarehouseFinalSkuResolver::class);
+                    $auto = $rows->filter(fn ($row) => $row->validation_message === '仓库 SKU 与 ERP 主档完全一致，确认导入时自动建立映射。');
+                    $skus = [];
+                    foreach ($auto as $row) {
+                        $identity = $resolver->identityForWarehouse((int) $warehouse->id, (string) $row->raw_sku, true);
+                        if (($identity['status'] ?? '') === 'resolved' && (int) $identity['product_id'] === (int) $row->product_id) {
+                            continue;
+                        }
+                        $product = $matcher->candidate($warehouse, (string) $row->raw_sku, true);
+                        abort_unless($product && (int) $product->id === (int) $row->product_id,
+                            422, '仓库 SKU 候选已变化，请重新预览库存文件。');
+                        $skus[] = (string) $row->raw_sku;
+                    }
+                    $matcher->reconcile($warehouse, array_values(array_unique($skus)),
+                        'Authorized warehouse inventory confirmation batch #'.$batch->id, $actor);
+                }
                 $identities = $this->buildResolveMap($rows->pluck('raw_sku')->filter()->all(), $warehouse);
                 foreach ($rows as $row) {
                     $identity = $identities[$row->raw_sku] ?? null;
@@ -276,6 +322,13 @@ final class InventoryBatchSyncService
     {
         $identity = $this->buildResolveMap([$sku], $warehouse)[$sku] ?? null;
         return $identity?->isResolved() && (int) $identity->product->getKey() === $productId;
+    }
+
+    /** API-authoritative warehouses must learn from their verified API, not a local workbook. */
+    private function manualCatalogSource(Warehouse $warehouse, string $sourceType): bool
+    {
+        return in_array($warehouse->code, ['US-AMZ', 'TINGON'], true)
+            && in_array($sourceType, ['paste', 'csv', 'xlsx'], true);
     }
 
     private function strictWarehouseIdentity(Model $warehouse): bool

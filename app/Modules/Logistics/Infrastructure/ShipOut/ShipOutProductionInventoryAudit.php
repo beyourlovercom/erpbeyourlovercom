@@ -21,7 +21,7 @@ final class ShipOutProductionInventoryAudit
      *
      * @return array<string,mixed>
      */
-    public function snapshot(int $maxPages = 10): array
+    public function snapshot(int $maxPages = 10, bool $reconcileMappings = false): array
     {
         if ($maxPages < 1 || $maxPages > 10) {
             throw new RuntimeException('SHIPOUT_PROD_AUDIT_LIMIT_INVALID');
@@ -52,6 +52,11 @@ final class ShipOutProductionInventoryAudit
             $catalog[$product['omsSku']] = $product;
         }
         $erpWarehouseId = (int) Warehouse::query()->whereRaw('UPPER(code) = ?', ['US-LA'])->where('is_active', true)->value('id');
+        if ($reconcileMappings && $erpWarehouseId > 0) {
+            app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)
+                ->observe(Warehouse::query()->findOrFail($erpWarehouseId),
+                    array_map('strval', array_keys($catalog)), 'Complete signed MorePlus catalog/stock read at '.now()->toIso8601String());
+        }
         $warehouseSkus = app(WarehouseFinalSkuResolver::class);
         $records = [];
         $verified = 0;
