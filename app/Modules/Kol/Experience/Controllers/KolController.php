@@ -3,17 +3,19 @@
 namespace App\Modules\Kol\Experience\Controllers;
 
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Kol\Application\AffiliateWp\CouponProvisioningService;
+use App\Modules\Kol\Application\AffiliateWp\KolProvisioningService;
+use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAffiliateIdentity;
 use App\Modules\Kol\Application\KolCreateAutoProvisionService;
 use App\Modules\Kol\Application\KolDuplicateIdentity;
-use App\Modules\Kol\Application\KolHistoricalAccountBinding;
-use App\Modules\Kol\Application\AffiliateWp\CouponProvisioningService;
 use App\Modules\Kol\Application\KolEditAccountService;
+use App\Modules\Kol\Application\KolHistoricalAccountBinding;
 use App\Modules\Kol\Application\KolScope;
-use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Kol\Application\KolService;
-use App\Modules\Kol\Application\SmartInput\OnboardingDraft;
+use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Kol\Application\SavedViewService;
+use App\Modules\Kol\Application\SmartInput\OnboardingDraft;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
@@ -22,6 +24,7 @@ use App\Modules\Shell\Application\UserUiPreferenceService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -92,6 +95,7 @@ final class KolController
         $canManageViews = KolScope::canManageViews($user);
 
         $props = [
+            'accountLocalFirst' => (bool) config('kol.create_auto_provision.local_first', false),
             'ownerOptions' => $ownerOptions,
             'approvalManagerOptions' => $canManageViews ? $this->usersWithPermission('kol.approvals.manage') : [],
             'financeOwnerOptions' => $canManageViews ? $this->usersWithPermission('kol.payouts.manage') : [],
@@ -138,7 +142,8 @@ final class KolController
             abort_unless(is_string($token) && OnboardingDraft::read($request, $token), 422, '订单草稿已失效，请重新发起。');
         }
         $candidateUsername = $request->input('wordpress_username') ?: $request->input('display_name', '');
-        $historical = $request->boolean('reuse_existing_account') || (is_string($candidateUsername) && $this->historical->preview($candidateUsername) !== null);
+        $localFirst = (bool) config('kol.create_auto_provision.local_first', false);
+        $historical = $request->boolean('reuse_existing_account') || (! $localFirst && is_string($candidateUsername) && $this->historical->preview($candidateUsername) !== null);
         $data = $request->validate([
             'display_name' => 'required|string|max:255',
             'legal_name' => 'nullable|string|max:255',
@@ -159,9 +164,9 @@ final class KolController
             'reuse_existing_account' => 'sometimes|boolean',
             'affiliate_name' => ['nullable', 'string'],
             'affiliate_url_slug' => ['nullable', 'string'],
-            'wordpress_password' => [$historical ? 'nullable' : 'required', 'string', 'min:7', 'regex:/^[A-Za-z]/', 'confirmed'],
-            'wordpress_password_confirmation' => $historical ? 'nullable|string' : 'required|string',
-            'affiliate_coupon_code' => $historical ? 'nullable|string|max:255' : 'required|string|max:255',
+            'wordpress_password' => $localFirst ? ['nullable', 'string', 'confirmed'] : [$historical ? 'nullable' : 'required', 'string', 'min:7', 'regex:/^[A-Za-z]/', 'confirmed'],
+            'wordpress_password_confirmation' => ($localFirst || $historical) ? 'nullable|string' : 'required|string',
+            'affiliate_coupon_code' => ($localFirst || $historical) ? 'nullable|string|max:255' : 'required|string|max:255',
             'contact_phone' => 'nullable|string|max:64',
             'contact_whatsapp' => 'nullable|string|max:64',
             'other_contact' => 'nullable|string|max:255',
@@ -217,10 +222,10 @@ final class KolController
             $data['finance_owner_id'] = null;
         }
 
-        $username = \App\Modules\Kol\Application\AffiliateWp\KolProvisioningService::resolveUsername(
+        $username = KolProvisioningService::resolveUsername(
             $data['wordpress_username'] ?? null, (string) $data['display_name']
         );
-        $profile = \App\Modules\Kol\Application\AffiliateWp\KolProvisioningService::resolveAffiliateProfile(
+        $profile = KolProvisioningService::resolveAffiliateProfile(
             $data['affiliate_name'] ?? null, $data['affiliate_url_slug'] ?? null, $username
         );
         $password = (string) ($data['wordpress_password'] ?? '');
@@ -256,12 +261,13 @@ final class KolController
         );
         unset($password);
 
+        $localStatus = $result['account_onboarding_status'] ?? null;
         $redirect = redirect()->route('kol.library.show', $result['kol']);
         if (is_string($token) && OnboardingDraft::read($request, $token)) {
-            OnboardingDraft::bind($request, $token, (int)$result['kol']->getKey());
-            $redirect = $result['success']
-                ? redirect()->route('kol.orders.create', ['kol_id'=>$result['kol']->getKey(), 'onboarding_token'=>$token])
-                : redirect()->route('kol.library.show', ['kol'=>$result['kol']->getKey(), 'onboarding_token'=>$token]);
+            OnboardingDraft::bind($request, $token, (int) $result['kol']->getKey());
+            $redirect = $result['success'] && $localStatus === null
+                ? redirect()->route('kol.orders.create', ['kol_id' => $result['kol']->getKey(), 'onboarding_token' => $token])
+                : redirect()->route('kol.library.show', ['kol' => $result['kol']->getKey(), 'onboarding_token' => $token]);
         }
 
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
@@ -271,10 +277,15 @@ final class KolController
                 'historical_binding' => (bool) ($result['historical_binding'] ?? false),
                 'next_url' => parse_url($redirect->getTargetUrl(), PHP_URL_PATH),
                 'onboarding_pending' => is_string($token),
-                'message' => $result['success']
+                'account_onboarding_status' => $localStatus,
+                'message' => $localStatus !== null ? 'ERP 网红档案已保存；官网开户独立处理，请查看账号关联状态。' : ($result['success']
                     ? (($result['historical_binding'] ?? false) ? 'KOL 已创建并绑定已有账号。' : 'KOL 已创建，自动开户完成。')
-                    : '档案已保存但开户未确认成功，请核查该档案，勿重复创建。',
+                    : '档案已保存但开户未确认成功，请核查该档案，勿重复创建。'),
             ], $result['success'] ? 201 : 409)->header('Cache-Control', 'no-store, private');
+        }
+
+        if ($localStatus !== null) {
+            return $redirect->with('success', $localStatus === 'needs_review' ? 'ERP 网红档案已保存；发现重复账号，请在详情中核查，未重复开户。' : 'ERP 网红档案已保存，官网账号关联将在后台处理。');
         }
 
         return $result['success']
@@ -328,8 +339,9 @@ final class KolController
             : null;
 
         return Inertia::render('Kol/Show', [
-            'emailRecords' => app(\App\Modules\Kol\Application\Email\WelcomeMailCenter::class)->recordsForKol((int) $kol->getKey()),
+            'emailRecords' => app(WelcomeMailCenter::class)->recordsForKol((int) $kol->getKey()),
             'kol' => $this->kolDetailData($kol),
+            'accountOnboarding' => Schema::hasTable('kol_account_onboarding_runs') ? DB::table('kol_account_onboarding_runs')->where('kol_id', $kol->getKey())->first(['status', 'result_code']) : null,
             'affiliateAccount' => $affiliateAccount,
             'affiliateAdminUrl' => $affiliateAdminUrl,
             'affiliateListUrl' => $affiliateListUrl,
@@ -337,7 +349,7 @@ final class KolController
             'kolCreateFailureReason' => $failureReason,
             'canOperate' => KolScope::canOperate($request->user()),
             'canCreateOrders' => $request->user()->can('orders.create'),
-            'onboardingToken' => OnboardingDraft::readForKol($request, $request->query('onboarding_token'), (int)$kol->getKey()) ? $request->query('onboarding_token') : null,
+            'onboardingToken' => OnboardingDraft::readForKol($request, $request->query('onboarding_token'), (int) $kol->getKey()) ? $request->query('onboarding_token') : null,
             'canManageViews' => KolScope::canManageViews($request->user()),
         ]);
     }
@@ -486,10 +498,10 @@ final class KolController
             'password.regex' => 'Password 要求：英文字母开头，长度大于 6 个字符。',
         ]);
 
-        $username = \App\Modules\Kol\Application\AffiliateWp\KolProvisioningService::resolveUsername(
+        $username = KolProvisioningService::resolveUsername(
             $data['wordpress_username'] ?? null, (string) $kol->display_name
         );
-        $profile = \App\Modules\Kol\Application\AffiliateWp\KolProvisioningService::resolveAffiliateProfile(
+        $profile = KolProvisioningService::resolveAffiliateProfile(
             $data['affiliate_name'] ?? null, $data['affiliate_url_slug'] ?? null, $username
         );
         $password = (string) $data['password'];

@@ -40,6 +40,7 @@ type KolDetail = {
 }
 
 const props = defineProps<{
+  accountOnboarding?: { status: string; result_code: string|null } | null
   kol: KolDetail
   emailRecords?: Array<{id:string;type_label:string;recipient:string;subject:string;status:string;status_label:string;result_label:string|null;actor:string;time:string|null;due_at:string|null}>
   canOperate: boolean
@@ -232,6 +233,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">◫</span><span>加入时间</span></dt><dd>{{ joinedDateLabel(kol.joined_at) }}</dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">◇</span><span>状态</span></dt><dd><span :class="['kol-basic-status', kol.status === 'active' ? 'is-active' : 'is-inactive']">{{ kol.status === 'active' ? '活跃' : '停用' }}</span></dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">♙</span><span>负责人</span></dt><dd>{{ kol.owner?.name ?? '—' }}</dd></div>
+              <div v-if="accountOnboarding" class="kol-basic-row kol-basic-row--notes"><dt>账号关联</dt><dd>{{ ({queued:'待核查及开户', running:'正在处理', complete:'关联完成', needs_review:'需要核查（ERP 档案已保存）'} as Record<string,string>)[accountOnboarding.status] ?? accountOnboarding.status }}<span v-if="accountOnboarding.result_code"> · {{ ({LOCAL_DUPLICATE_NO_EXTERNAL_WRITE:"已有 ERP 网红记录，未重复开户", EXISTING_AFFILIATE_LINKED:"已有推广账号，已复用", EXISTING_WP_AFFILIATE_CREATED:"已有官网客户账号，已创建推广账号", NEW_ACCOUNT_CREATED:"新官网及推广账号已创建", AFFILIATE_BOUND_TO_OTHER_KOL:"推广账号已关联其他网红，未更改原关联", PROVIDER_READ_RETRY:"官网暂不可用，将重新核查", PROVIDER_UNAVAILABLE:"官网暂不可用，请核查", PROVIDER_MUTATION_RECONCILE:"外部处理结果待核实，请勿重复开户", NEW_ACCOUNT_CREDENTIALS_REQUIRED:"新账号需要补充有效开户资料", VERIFIED_REUSE_CONTRACT_REQUIRED:"官网关联接口需要升级", COUPON_UNAVAILABLE:"优惠码不可用", SCOPE_OR_IDENTITY_CHANGED:"负责人、权限或邮箱已改变，请核查", MIRROR_IDENTITY_CONFLICT:"已有历史账号记录，请核查", WORKER_INTERRUPTED_RECONCILE:"处理曾中断，请核对官网结果", NEW_ACCOUNT_RECONCILE:"新开户结果待核实"} as Record<string,string>)[accountOnboarding.result_code] ?? accountOnboarding.result_code }}</span></dd></div>
               <div class="kol-basic-row kol-basic-row--notes"><dt><span class="kol-basic-icon">▣</span><span>备注</span></dt><dd>{{ kol.notes ?? '—' }}</dd></div>
             </dl>
           </section>

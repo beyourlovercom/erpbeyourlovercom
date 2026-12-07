@@ -9,6 +9,8 @@ use App\Modules\Kol\Application\AffiliateWp\ConnectorResponse;
 use App\Modules\Kol\Application\AffiliateWp\KolProvisioningService;
 use App\Modules\Kol\Application\Contracts\AffiliateWpGateway;
 use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
+use App\Modules\Kol\Application\KolAccountOnboardingV2;
+use App\Modules\Kol\Infrastructure\AffiliateWp\HttpAffiliateWpGateway;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateAccount;
 use App\Modules\Kol\Infrastructure\Models\KolAffiliateCoupon;
@@ -17,6 +19,7 @@ use App\Modules\Kol\Infrastructure\WooCommerce\LocalUatWooCouponSettingsGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Mockery;
 use Mockery\MockInterface;
 use Tests\TestCase;
@@ -83,6 +86,105 @@ class KolCreateAutoProvisionTest extends TestCase
         ];
     }
 
+    public function test_v2_local_save_precedes_any_provider_io_and_retries_read_failure(): void
+    {
+        $actor = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.create_auto_provision.local_first' => true]);
+        $mock->shouldReceive('checkAffiliateIdentity')->once()->andThrow(new \RuntimeException('provider offline'));
+        $mock->shouldNotReceive('provisionAffiliate');
+
+        $response = $this->actingAs($actor)->postJson('/kol/library', $this->payload());
+        $response->assertCreated()->assertJsonPath('account_onboarding_status', 'queued');
+        self::assertDatabaseCount('kols', 1);
+        self::assertDatabaseCount('kol_affiliate_accounts', 0);
+        $run = DB::table('kol_account_onboarding_runs')->first();
+        self::assertStringNotContainsString('Abcdefg', $run->request_metadata);
+        app(KolAccountOnboardingV2::class)->drain();
+        self::assertDatabaseHas('kol_account_onboarding_runs', ['id' => $run->id, 'status' => 'queued', 'result_code' => 'PROVIDER_READ_RETRY']);
+        self::assertDatabaseCount('kols', 1);
+    }
+
+    public function test_v2_existing_wp_reuses_verified_identity_and_never_sends_password(): void
+    {
+        $actor = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.create_auto_provision.local_first' => true]);
+        $email = 'existing@example.test';
+        $mock->shouldReceive('checkAffiliateIdentity')->twice()->with($email)->andReturn(
+            $this->response(['available' => false, 'wp_user_id' => 77, 'user_login' => 'original-customer'], 'v2-check'),
+            $this->response(['available' => false, 'wp_user_id' => 77, 'user_login' => 'original-customer', 'affiliate_id' => 88, 'affiliate_status' => 'active'], 'v2-verify'),
+        );
+        $mock->shouldReceive('provisionAffiliate')->once()->withArgs(function (array $payload, string $key): bool {
+            return $payload['existing_account_policy'] === 'reuse_verified'
+                && $payload['expected_wp_user_id'] === 77 && $payload['preferred_username'] === 'original-customer'
+                && ! array_key_exists('password', $payload) && str_starts_with($key, 'kol-v2-');
+        })->andReturn($this->response(['wp_user_id' => 77, 'affiliate_id' => 88, 'affiliate_status' => 'active'], 'v2-provision'));
+        $mock->shouldNotReceive('checkCoupon');
+        $payload = $this->payload($email);
+        unset($payload['wordpress_password'], $payload['wordpress_password_confirmation'], $payload['affiliate_coupon_code']);
+        $this->actingAs($actor)->postJson('/kol/library', $payload)->assertCreated()->assertJsonPath('account_onboarding_status', 'queued');
+        self::assertDatabaseCount('kol_affiliate_accounts', 0);
+        app(KolAccountOnboardingV2::class)->drain();
+        self::assertDatabaseHas('kol_affiliate_accounts', ['wordpress_user_id' => 77, 'affiliate_id' => 88, 'wordpress_user_login' => 'original-customer']);
+        self::assertDatabaseHas('kol_account_onboarding_runs', ['status' => 'complete', 'result_code' => 'EXISTING_WP_AFFILIATE_CREATED']);
+    }
+
+    public function test_v2_duplicate_is_advisory_but_external_write_is_held(): void
+    {
+        $actor = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.create_auto_provision.local_first' => true]);
+        $mock->shouldNotReceive('checkAffiliateIdentity');
+        $mock->shouldNotReceive('provisionAffiliate');
+        $this->actingAs($actor)->postJson('/kol/library', $this->payload())->assertCreated();
+        $this->actingAs($actor)->postJson('/kol/library', $this->payload())->assertCreated()->assertJsonPath('account_onboarding_status', 'needs_review');
+        self::assertDatabaseCount('kols', 2);
+        self::assertDatabaseHas('kol_account_onboarding_runs', ['status' => 'needs_review', 'result_code' => 'LOCAL_DUPLICATE_NO_EXTERNAL_WRITE']);
+        app(KolAccountOnboardingV2::class)->drain();
+        self::assertDatabaseCount('kol_affiliate_accounts', 0);
+    }
+
+    public function test_v2_existing_pending_affiliate_is_linked_without_activation_or_coupon_write(): void
+    {
+        $actor = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.create_auto_provision.local_first' => true]);
+        $email = 'pending@example.test';
+        $identity = ['available' => false, 'wp_user_id' => 77, 'user_login' => 'original-customer', 'affiliate_id' => 88, 'affiliate_status' => 'pending'];
+        $mock->shouldReceive('checkAffiliateIdentity')->twice()->with($email)->andReturn($this->response($identity, 'v2-pending'));
+        $mock->shouldReceive('provisionAffiliate')->once()->andReturn($this->response(['wp_user_id' => 77, 'affiliate_id' => 88, 'affiliate_status' => 'pending'], 'v2-reuse'));
+        $mock->shouldNotReceive('setAffiliateStatus');
+        $mock->shouldNotReceive('checkCoupon');
+        $this->actingAs($actor)->postJson('/kol/library', $this->payload($email))->assertCreated();
+        app(KolAccountOnboardingV2::class)->drain();
+        self::assertDatabaseHas('kol_affiliate_accounts', ['wordpress_user_id' => 77, 'affiliate_id' => 88, 'provider_status' => 'pending']);
+        self::assertDatabaseHas('kol_account_onboarding_runs', ['status' => 'needs_review', 'result_code' => 'EXISTING_AFFILIATE_LINKED']);
+        self::assertDatabaseCount('kols', 1);
+    }
+
+    public function test_v2_new_account_uses_original_strict_provision_pipeline_after_save(): void
+    {
+        $actor = $this->specialist();
+        $mock = $this->mockGateway();
+        config(['kol.create_auto_provision.local_first' => true]);
+        $mock->shouldReceive('checkAffiliateIdentity')->once()->andReturn($this->response(['available' => true], 'v2-new'));
+        $mock->shouldReceive('checkCoupon')->twice()->andReturn($this->response(['available' => true], 'coupon-check'));
+        $mock->shouldReceive('provisionAffiliate')->once()->withArgs(function (array $payload, string $key): bool {
+            return $payload['password'] === 'Abcdefg' && $payload['existing_account_policy'] === 'reject';
+        })->andReturn($this->response(['affiliate_id' => 91001, 'wp_user_id' => 71001, 'affiliate_status' => 'active', 'created_user' => true, 'created_affiliate' => true], 'affiliate'));
+        $mock->shouldReceive('provisionCoupon')->once()->andReturnUsing(fn ($payload) => $this->response([
+            'coupon_id' => 92001, 'code' => $payload['code'], 'normalized_code' => 'newkol15', 'affiliate_id' => 91001,
+            'discount_type' => 'percent', 'amount' => '15', 'date_expires' => $payload['expiry'],
+        ], 'coupon'));
+        $this->actingAs($actor)->postJson('/kol/library', $this->payload())->assertCreated()->assertJsonPath('account_onboarding_status', 'queued');
+        self::assertDatabaseCount('kol_affiliate_accounts', 0);
+        app(KolAccountOnboardingV2::class)->drain();
+        self::assertDatabaseHas('kol_account_onboarding_runs', ['status' => 'complete', 'result_code' => 'NEW_ACCOUNT_CREATED']);
+        self::assertDatabaseHas('kol_affiliate_accounts', ['affiliate_id' => 91001, 'provisioning_status' => 'active']);
+        self::assertDatabaseHas('kol_affiliate_coupons', ['coupon_id' => 92001, 'provisioning_status' => 'active']);
+    }
+
     public function test_create_transport_budget_failure_returns_preflight_error_without_local_writes(): void
     {
         $specialist = $this->specialist();
@@ -95,11 +197,12 @@ class KolCreateAutoProvisionTest extends TestCase
             'services.andy_core.retry_times' => 2,
             'services.andy_core.retry_sleep_ms' => 0,
         ]);
-        $this->app->instance(AffiliateWpGateway::class, new \App\Modules\Kol\Infrastructure\AffiliateWp\HttpAffiliateWpGateway);
-        \Illuminate\Support\Facades\Http::fake(function () {
+        $this->app->instance(AffiliateWpGateway::class, new HttpAffiliateWpGateway);
+        Http::fake(function () {
             self::assertIsFloat(request()->attributes->get('kol.create_connector_deadline'));
             request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 - 1);
-            return \Illuminate\Support\Facades\Http::response([], 503);
+
+            return Http::response([], 503);
         });
 
         $this->actingAs($specialist)->from('/kol/library/create')
@@ -110,7 +213,7 @@ class KolCreateAutoProvisionTest extends TestCase
         self::assertDatabaseCount('kols', 0);
         self::assertDatabaseCount('kol_affiliate_accounts', 0);
         self::assertDatabaseCount('kol_affiliate_coupons', 0);
-        \Illuminate\Support\Facades\Http::assertSentCount(1);
+        Http::assertSentCount(1);
     }
 
     public function test_specialist_create_runs_strict_auto_approval_affiliate_coupon_and_notification_without_affiliate_manage(): void

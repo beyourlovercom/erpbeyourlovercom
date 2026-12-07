@@ -7,6 +7,7 @@ use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
+use App\Modules\Kol\Application\KolAccountOnboardingV2;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -597,6 +598,15 @@ Artisan::command('xlwms:drain-us-ny-batch', function (): int {
 });
 if (app()->environment('production') && UsNyOutboundBatch::liveEnabled()) {
     Schedule::command('xlwms:drain-us-ny-batch')->everyMinute()->name('xlwms.us-ny.batch.drain')->withoutOverlapping(15)->onOneServer()->runInBackground();
+}
+
+Artisan::command('kol:drain-account-onboarding', function (): int {
+    $this->line((string) app(KolAccountOnboardingV2::class)->drain());
+
+    return Command::SUCCESS;
+});
+if (app()->environment('production') && config('kol.create_auto_provision.local_first', false)) {
+    Schedule::command('kol:drain-account-onboarding')->everyMinute()->name('kol.account-onboarding')->withoutOverlapping(20)->onOneServer();
 }
 
 // ERP1 KOL welcome dispatcher. No live sends in local/UAT; never auto-retry uncertain mail.

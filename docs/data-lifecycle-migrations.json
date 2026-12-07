@@ -10,5 +10,11 @@
     "growth_bound": "One bounded catalog row per encrypted archive group, not per polling event.",
     "retention": "Keep all catalog entries while any archive exists; no age-based deletion.",
     "recovery": "Restore catalog from database backup and decrypt/hash-check either private archive copy before isolated original-row recovery."
+  },
+  "2026_12_07_160000_create_kol_account_onboarding_runs.php": {
+    "classification": "L2",
+    "growth_bound": "At most one onboarding run per KOL; retries update the same row, no per-poll rows. Encrypted temporary password cache expires in 30 minutes and is never part of SQL metadata.",
+    "retention": "Keep business evidence and unresolved outcomes for the KOL lifetime; no automatic age-based deletion or replays.",
+    "recovery": "Restore from verified database backup; reconcile any running or uncertain external write against the provider before retry. Temporary credentials are not recovered from SQL; use existing authorized credential recovery."
   }
 }
