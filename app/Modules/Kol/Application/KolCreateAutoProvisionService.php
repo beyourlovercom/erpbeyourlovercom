@@ -265,7 +265,12 @@ final class KolCreateAutoProvisionService
 
         $affiliate = KolAffiliateAccount::query()->where('kol_id', $kol->getKey())->latest('id')->first();
         $coupon = KolAffiliateCoupon::query()->where('kol_id', $kol->getKey())->latest('id')->first();
-        $stage = $reasonCode === 'welcome_mail_needs_review' ? '账号及优惠码已创建，欢迎邮件未确认发送' : ($affiliateStatus !== 'active' ? 'AffiliateWP 账号未确认 Active' : 'WooCommerce Coupon 未确认创建成功');
+        $stage = match (true) {
+            $reasonCode === 'welcome_mail_needs_review' => '账号及优惠码已创建，欢迎邮件未确认发送',
+            $affiliateStatus !== 'active' => 'AffiliateWP 账号未确认 Active',
+            $couponStatus === 'metadata_sync_failed' => '优惠码已创建，WooCommerce 描述或有效期核验未完成；只重试现有优惠码设置',
+            default => 'WooCommerce Coupon 未确认创建成功',
+        };
         $errorCode = (string) ($affiliateStatus !== 'active' ? $affiliate?->last_error_code : $coupon?->last_error_code);
         $errorCode = $errorCode !== '' ? $errorCode : $reasonCode;
         // The notification never contains a password, connector token or raw provider response.
