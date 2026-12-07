@@ -406,8 +406,16 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         }
     }
 
-    #[DataProvider('periodicTrackingStatuses')]
-    public function test_periodic_reconciliation_keeps_polling_existing_tracking_and_only_ships_on_outbound_proof(int $status, string $state): void
+    public static function periodicTrackingWithCostStatuses(): array
+    {
+        return [...self::periodicTrackingStatuses(),
+            'verified outbound with missing FIFO cost evidence' => [4, 'provider_shipped', true],
+            'processing label with missing FIFO cost evidence' => [2, 'warehouse_awaiting', true],
+        ];
+    }
+
+    #[DataProvider('periodicTrackingWithCostStatuses')]
+    public function test_periodic_reconciliation_keeps_polling_existing_tracking_and_only_ships_on_outbound_proof(int $status, string $state, bool $missingCost = false): void
     {
         [, $order] = $this->prepare();
         $this->setupVerifiedAutoShip($order);
@@ -415,6 +423,7 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
         $order->shipment()->update(['tracking_number' => $tracking]);
         DB::table('shipout_oms_readbacks')->where('order_id', $order->id)->update(['state' => $state, 'provider_status' => $status]);
         config()->set('shipout.oms_reconciliation_enabled', true);
+        config()->set('warehouse_storage_aging.fifo_consumption_enabled', $missingCost);
         $time = now('UTC')->subHour()->format('Y-m-d H:i:s');
         Http::preventStrayRequests();
         Http::fake(function ($request) use ($status, $tracking, $time) {
@@ -443,6 +452,16 @@ final class ShipOutMorePlusManualFulfillmentTest extends TestCase
             self::assertSame($tracking, $order->fresh()->shipment->tracking_number);
             Http::assertSentCount($status === 4 ? 2 : 1);
             Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+            if ($missingCost && $status === 4) {
+                $this->assertDatabaseHas('audit_records', [
+                    'entity_id' => $order->fresh()->shipment->id,
+                    'action' => 'shipment.warehouse_cost_reconciliation_pending',
+                    'actor_id' => null,
+                ]);
+                $this->assertDatabaseCount('warehouse_inventory_lot_consumptions', 0);
+                self::assertSame('shipped', $order->fresh()->order_status->value);
+                self::assertSame('pending', $order->fresh()->manualSync?->website_sync_status?->value);
+            }
             if ($status === 4) {
                 self::assertSame($time, $order->fresh()->shipment->shipped_at->utc()->format('Y-m-d H:i:s'));
                 $this->artisan('shipout:reconcile-oms --apply')->assertExitCode(0);

@@ -305,9 +305,11 @@ final class ShipmentService
                     // A nested transaction isolates all ancillary cost writes, including aging accruals.
                     DB::transaction(fn () => $this->lotConsumptions->captureForShipment($shipment));
                 } catch (WarehouseLotReconciliationRequired $exception) {
-                    // Only an authorized manual operation may record actual shipment despite missing
-                    // financial evidence. Never bypass provider/physical/permission/integrity errors.
-                    if ($actor === null || $verifiedShipOutAttemptId !== null) {
+                    // Authorized manual confirmation and the exact, verified current ShipOut
+                    // outbound both establish a physical shipment fact. A known financial
+                    // evidence gap is reconciled independently; never defer identity, permission,
+                    // provider proof or arbitrary infrastructure/integrity failures.
+                    if ($actor === null && $verifiedShipOutAttemptId === null) {
                         throw $exception;
                     }
                     $this->record($actor, 'shipment.warehouse_cost_reconciliation_pending', $shipment, [], [
