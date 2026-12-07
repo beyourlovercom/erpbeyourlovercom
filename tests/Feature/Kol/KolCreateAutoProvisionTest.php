@@ -83,6 +83,36 @@ class KolCreateAutoProvisionTest extends TestCase
         ];
     }
 
+    public function test_create_transport_budget_failure_returns_preflight_error_without_local_writes(): void
+    {
+        $specialist = $this->specialist();
+        $this->mockGateway();
+        config([
+            'services.andy_core.url' => 'https://wp.test',
+            'services.andy_core.connection_key' => self::CONNECTION,
+            'services.andy_core.key_id' => 'test-key',
+            'services.andy_core.shared_secret' => 'test-secret',
+            'services.andy_core.retry_times' => 2,
+            'services.andy_core.retry_sleep_ms' => 0,
+        ]);
+        $this->app->instance(AffiliateWpGateway::class, new \App\Modules\Kol\Infrastructure\AffiliateWp\HttpAffiliateWpGateway);
+        \Illuminate\Support\Facades\Http::fake(function () {
+            self::assertIsFloat(request()->attributes->get('kol.create_connector_deadline'));
+            request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 - 1);
+            return \Illuminate\Support\Facades\Http::response([], 503);
+        });
+
+        $this->actingAs($specialist)->from('/kol/library/create')
+            ->post('/kol/library', $this->payload())
+            ->assertRedirect('/kol/library/create')
+            ->assertSessionHasErrors('contact_email');
+
+        self::assertDatabaseCount('kols', 0);
+        self::assertDatabaseCount('kol_affiliate_accounts', 0);
+        self::assertDatabaseCount('kol_affiliate_coupons', 0);
+        \Illuminate\Support\Facades\Http::assertSentCount(1);
+    }
+
     public function test_specialist_create_runs_strict_auto_approval_affiliate_coupon_and_notification_without_affiliate_manage(): void
     {
         $specialist = $this->specialist();

@@ -47,6 +47,80 @@ final class HttpAffiliateWpGatewayTest extends TestCase
         ];
     }
 
+    public function test_create_budget_is_shared_across_connector_calls(): void
+    {
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 20);
+        Http::fake(['*' => Http::response($this->envelope(), 200)]);
+        $gateway = $this->gateway();
+        $gateway->health();
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 - 1);
+
+        try {
+            $gateway->checkCoupon('test-code');
+            $this->fail('Expired create budget must block new transport.');
+        } catch (ConnectorException $error) {
+            $this->assertTrue($error->retryable);
+            $this->assertSame('PROVIDER_UNAVAILABLE', $error->errorCode);
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_create_budget_stops_retries_when_first_attempt_exhausts_it(): void
+    {
+        config(['services.andy_core.retry_times' => 2, 'services.andy_core.retry_sleep_ms' => 0]);
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 20);
+        Http::fake(function () {
+            request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 - 1);
+            return Http::response([], 503);
+        });
+
+        try {
+            $this->gateway()->provisionAffiliate(['erp_kol_id' => 1], 'idem-budget');
+            $this->fail('Expired create budget must stop retries.');
+        } catch (ConnectorException $error) {
+            $this->assertTrue($error->retryable);
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_create_budget_caps_transport_timeout_without_changing_other_requests(): void
+    {
+        $method = new \ReflectionMethod(HttpAffiliateWpGateway::class, 'boundedTimeout');
+        $gateway = $this->gateway();
+        $this->assertSame(15, $method->invoke($gateway, 15));
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 20);
+        $this->assertSame(8, $method->invoke($gateway, 15));
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 3.9);
+        $this->assertLessThanOrEqual(3, $method->invoke($gateway, 15));
+    }
+
+    public function test_coupon_metadata_budget_is_rechecked_before_mutation(): void
+    {
+        config([
+            'services.woocommerce.url' => 'https://wp.test',
+            'services.woocommerce.consumer_key' => 'test-key',
+            'services.woocommerce.consumer_secret' => 'test-secret',
+            'services.woocommerce.timeout' => 15,
+        ]);
+        request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 20);
+        Http::fake(function () {
+            request()->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 - 1);
+            return Http::response([
+                'id' => 91, 'code' => 'budget-test',
+                'meta_data' => [['key' => 'affwp_discount_affiliate', 'value' => '71']],
+            ], 200);
+        });
+        try {
+            (new \App\Modules\Kol\Infrastructure\WooCommerce\HttpWooCouponSettingsGateway)
+                ->sync(91, 'budget-test', 71, 'https://example.test/creator', '2029-12-07');
+            $this->fail('Expired create budget must block metadata mutation.');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('time budget exhausted', $error->getMessage());
+        }
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => $request->method() === 'GET');
+    }
+
     public function test_local_environment_can_explicitly_disable_tls_verification(): void
     {
         config(['app.env' => 'local', 'services.andy_core.verify_tls' => false]);

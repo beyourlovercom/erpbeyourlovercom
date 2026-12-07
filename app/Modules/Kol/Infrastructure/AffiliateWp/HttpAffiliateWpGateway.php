@@ -10,6 +10,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use JsonException;
 
@@ -115,8 +116,8 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
             $request = Http::withHeaders($headers)
                 ->withHeaders(['User-Agent' => self::UserAgent])
                 ->acceptJson()
-                ->timeout($this->timeout())
-                ->connectTimeout($this->connectTimeout())
+                ->timeout($this->boundedTimeout($this->timeout()))
+                ->connectTimeout($this->boundedTimeout($this->connectTimeout()))
                 ->withoutRedirecting()
                 ->withOptions(['verify' => true]);
 
@@ -125,7 +126,7 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
             }
 
             return $this->parseResponse($request->get($baseUrl.$pathWithQuery));
-        });
+        }, $path);
     }
 
     public function sendQueuedWelcome(#[\SensitiveParameter] array $payload, string $idempotencyKey): ConnectorResponse
@@ -159,8 +160,8 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
                 ->withHeaders(['User-Agent' => self::UserAgent])
                 ->acceptJson()
                 ->contentType('application/json')
-                ->timeout($this->timeout())
-                ->connectTimeout($this->connectTimeout())
+                ->timeout($this->boundedTimeout($this->timeout()))
+                ->connectTimeout($this->boundedTimeout($this->connectTimeout()))
                 ->withoutRedirecting()
                 ->withOptions(['verify' => true])
                 ->withBody($body, 'application/json');
@@ -172,7 +173,7 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
             return $this->parseResponse($request->post($baseUrl.$pathWithQuery));
         };
 
-        return $retry ? $this->executeWithRetry($attempt) : $attempt();
+        return $retry ? $this->executeWithRetry($attempt, $path) : $attempt();
     }
 
     /**
@@ -181,19 +182,29 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
      * Fresh nonce/timestamp/signature is produced inside $attempt on every call.
      * On exhaustion, throws ConnectorException::retryable.
      */
-    private function executeWithRetry(callable $attempt): ConnectorResponse
+    private function executeWithRetry(callable $attempt, string $path): ConnectorResponse
     {
         $maxAttempts = max(1, $this->retryTimes() + 1);
         $sleepMs = $this->retrySleepMs();
         $lastException = null;
 
         for ($i = 0; $i < $maxAttempts; $i++) {
-            if ($i > 0 && $sleepMs > 0) {
-                usleep($sleepMs * 1000);
+            $remaining = $this->remainingCreateBudget();
+            $delay = $i > 0 ? $sleepMs : 0;
+            if ($remaining !== null && $remaining < 1 + $delay / 1000) {
+                $this->logCreateAttempt($path, $i + 1, 0, 'budget_exhausted');
+                throw ConnectorException::retryable('KOL creation connector time budget exhausted; verify existing records before retrying.', 'PROVIDER_UNAVAILABLE');
+            }
+            if ($delay > 0) {
+                usleep($delay * 1000);
             }
 
+            $started = hrtime(true);
+            $outcome = 'failed';
             try {
-                return $attempt();
+                $response = $attempt();
+                $outcome = 'ok';
+                return $response;
             } catch (ConnectorException $e) {
                 if (! $e->retryable) {
                     throw $e;
@@ -204,6 +215,8 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
                     'Andy Core connector transport error: '.$e->getMessage(),
                     'PROVIDER_UNAVAILABLE',
                 );
+            } finally {
+                $this->logCreateAttempt($path, $i + 1, (int) round((hrtime(true) - $started) / 1e6), $outcome);
             }
         }
 
@@ -436,6 +449,40 @@ final class HttpAffiliateWpGateway implements AffiliateWpGateway, WelcomeMailTra
     private function sharedSecret(): string
     {
         return (string) config('services.andy_core.shared_secret');
+    }
+
+    private function remainingCreateBudget(): ?float
+    {
+        $deadline = request()->attributes->get('kol.create_connector_deadline');
+
+        return is_numeric($deadline) ? (float) $deadline - hrtime(true) / 1e9 : null;
+    }
+
+    private function boundedTimeout(int $configured): int
+    {
+        $remaining = $this->remainingCreateBudget();
+        if ($remaining === null) {
+            return $configured;
+        }
+        if ($remaining < 1) {
+            throw ConnectorException::retryable('KOL creation connector time budget exhausted; verify existing records before retrying.', 'PROVIDER_UNAVAILABLE');
+        }
+
+        return min($configured, 8, (int) floor($remaining));
+    }
+
+    private function logCreateAttempt(string $path, int $attempt, int $durationMs, string $outcome): void
+    {
+        if ($this->remainingCreateBudget() === null) {
+            return;
+        }
+        // Never log payload, email, coupon, authentication headers, or provider response.
+        Log::info('kol.create.connector_attempt', [
+            'path' => $path,
+            'attempt' => $attempt,
+            'duration_ms' => $durationMs,
+            'outcome' => $outcome,
+        ]);
     }
 
     private function timeout(): int

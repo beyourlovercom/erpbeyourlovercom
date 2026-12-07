@@ -5,6 +5,7 @@ namespace App\Modules\Kol\Infrastructure\WooCommerce;
 use App\Modules\Kol\Application\Contracts\WooCouponSettingsGateway;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 final class HttpWooCouponSettingsGateway implements WooCouponSettingsGateway
@@ -29,20 +30,20 @@ final class HttpWooCouponSettingsGateway implements WooCouponSettingsGateway
             ->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; BYL-ERP-WooCommerce-Inbound/1.0; +https://www.beyourlover.com/)'])
             ->timeout(max(1, (int) config('services.woocommerce.timeout', 15)));
 
-        $before = $http->get($url)->throw()->json();
+        $before = $this->requestWithinBudget($http, 'metadata_read_before', fn ($client) => $client->get($url)->throw()->json());
         $this->assertExactIdentity($before, $couponId, $code, $affiliateId);
 
         // These two keys are the entire permitted mutation. WooCommerce treats
         // date_expires as the site's local calendar time; no website timezone guesses.
-        $response = $http->put($url, [
+        $response = $this->requestWithinBudget($http, 'metadata_update', fn ($client) => $client->put($url, [
             'description' => $profileUrl,
             'date_expires' => $expiryDate.'T23:59:59',
-        ])->throw()->json();
+        ])->throw()->json());
         $this->assertExactIdentity($response, $couponId, $code, $affiliateId);
 
         // Re-read canonical provider data. A timed-out PUT may have succeeded:
         // safe retry repeats PUT to the same ID, and NEVER creates a second Coupon.
-        $after = $http->get($url)->throw()->json();
+        $after = $this->requestWithinBudget($http, 'metadata_read_back', fn ($client) => $client->get($url)->throw()->json());
         $this->assertExactIdentity($after, $couponId, $code, $affiliateId);
         if ((string) ($after['description'] ?? '') !== $profileUrl
             || substr((string) ($after['date_expires'] ?? ''), 0, 19) !== $expiryDate.'T23:59:59') {
@@ -59,6 +60,29 @@ final class HttpWooCouponSettingsGateway implements WooCouponSettingsGateway
             'description' => $profileUrl,
             'date_expires' => $expiryDate,
         ];
+    }
+
+    private function requestWithinBudget(PendingRequest $http, string $stage, callable $operation): mixed
+    {
+        $deadline = request()->attributes->get('kol.create_connector_deadline');
+        if (! is_numeric($deadline)) {
+            return $operation($http);
+        }
+        $remaining = (float) $deadline - hrtime(true) / 1e9;
+        if ($remaining < 1) {
+            Log::info('kol.create.connector_attempt', ['path' => $stage, 'attempt' => 1, 'duration_ms' => 0, 'outcome' => 'budget_exhausted']);
+            throw new RuntimeException('KOL creation time budget exhausted during Coupon metadata sync; verify the existing Coupon before retry.');
+        }
+        $timeout = min(8, max(1, (int) config('services.woocommerce.timeout', 15)), (int) floor($remaining));
+        $started = hrtime(true);
+        $outcome = 'failed';
+        try {
+            $result = $operation($http->timeout($timeout)->connectTimeout(min(5, $timeout)));
+            $outcome = 'ok';
+            return $result;
+        } finally {
+            Log::info('kol.create.connector_attempt', ['path' => $stage, 'attempt' => 1, 'duration_ms' => (int) round((hrtime(true) - $started) / 1e6), 'outcome' => $outcome]);
+        }
     }
 
     /** @param mixed $coupon */
