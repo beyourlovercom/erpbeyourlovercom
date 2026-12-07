@@ -471,6 +471,7 @@ final class KolController
     public function provisionAffiliateAccount(Request $request, Kol $kol): JsonResponse
     {
         $this->authorizeKolAccess($request, $kol);
+        $request->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 23.0);
         $data = $request->validate([
             'wordpress_username' => ['nullable', 'string'],
             'affiliate_name' => ['nullable', 'string'],
@@ -519,6 +520,7 @@ final class KolController
     public function updateAffiliateCoupon(Request $request, Kol $kol): JsonResponse
     {
         $this->authorizeKolAccess($request, $kol);
+        $request->attributes->set('kol.create_connector_deadline', hrtime(true) / 1e9 + 23.0);
         $data = $request->validate([
             'kol_profile_url' => 'required|url:http,https|max:500',
             'affiliate_coupon_expiry' => 'required|date_format:Y-m-d|after_or_equal:today',
