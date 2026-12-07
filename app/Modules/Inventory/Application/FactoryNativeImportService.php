@@ -65,7 +65,9 @@ final class FactoryNativeImportService
             $addChange=static function(string $scope,string $sku,string $code,string $field,$before,$after,string $status,?string $note=null) use (&$changes):void {
                 $changes[]=['scope'=>$scope,'sku'=>$sku,'material_code'=>$code,'field'=>$field,'before'=>$before,'after'=>$after,'status'=>$status,'note'=>$note];
             };
-            $touched=[];$linked=0;$unmapped=0;$conflicts=0;$legacyApproved=0;$nameMatched=0;
+            // Hold the existing warehouse mapping rows stable across the preview/apply transaction.
+            ProductWarehouseSku::query()->where('warehouse_id',$warehouse->id)->orderBy('id')->lockForUpdate()->get();
+            $identitySkipped=[];$touched=[];$linked=0;$unmapped=0;$conflicts=0;$legacyApproved=0;$nameMatched=0;
             foreach($rows as $row) {
                 $key=ProductMaterialVersion::keyFor($row['material_code']);
                 abort_if(mb_strlen($key)>128 || mb_strlen($row['material_name'])>10000,422,'物料字段超出长度限制');
@@ -76,9 +78,12 @@ final class FactoryNativeImportService
                 $owners=array_keys($costOwners[$key] ?? []);
                 if ($scope) $owners=array_values(array_unique([...$owners,$scope['product_id']]));
                 $conflict=count($owners)>1 || ($version->product_id && $owners!==[] && !in_array((int)$version->product_id,$owners,true));
-                if ($conflict) {
-                    $conflicts++;
-                } elseif (!$excluded && !$version->product_id && count($owners)===1) {
+                $nameToken=$this->nameMatcher->candidate($row['material_name']);
+                $expectedOwner=$version->product_id ?: (count($owners)===1?$owners[0]:null);
+                $expectedProduct=$products->get($expectedOwner);
+                $nameConflict=$nameToken!==null && $expectedProduct && strcasecmp($nameToken,(string)$expectedProduct->sku)!==0;
+                $conflict=$conflict || $nameConflict;
+                if (!$conflict && !$excluded && !$version->product_id && count($owners)===1) {
                     $product=$products->get($owners[0]);
                     if ($product && (!$product->selected_material_code_key || $product->selected_material_code_key===$key)) {
                         $version->product_id=$product->id;
@@ -90,7 +95,7 @@ final class FactoryNativeImportService
                 // Name-prefix matching is an identity fallback, not stock-scope approval.
                 if (!$excluded && !$conflict && !$version->product_id && $owners===[]) {
                     $match=$this->nameMatcher->resolve($row['material_name'],$nameIndex);
-                    if ($match && ($target=$products->get($match['product_id'])) && (!$target->selected_material_code_key || $target->selected_material_code_key===$key)) {
+                    if ($match && ($target=$products->get($match['product_id'])) && strcasecmp($match['token'],(string)$target->sku)===0 && (!$target->selected_material_code_key || $target->selected_material_code_key===$key)) {
                         $version->fill(['product_id'=>$match['product_id'],'binding_source'=>'material_name_sku_exact',
                             'binding_evidence'=>$this->nameMatcher->evidence($match),'verified_by'=>$actor->getAuthIdentifier(),'verified_at'=>now()]);
                         $nameMatched++;
@@ -102,12 +107,20 @@ final class FactoryNativeImportService
                     $version->factory_stock_evidence=$scope['evidence'];
                     $legacyApproved++;
                 }
-                $version->fill(['material_name'=>$row['material_name'],'factory_physical_qty'=>$row['factory_qty'],
+                if ($conflict) {
+                    $conflicts++;
+                    foreach (array_unique(array_filter([$version->product_id,...$owners])) as $blockedId) {
+                        $identitySkipped[(int)$blockedId]=true;
+                        $touched[(int)$blockedId]=true;
+                    }
+                }
+                // Snapshot preserves the submitted raw line even when an existing verified material is disputed.
+                if (!$conflict || !$version->exists) $version->fill(['material_name'=>$row['material_name'],'factory_physical_qty'=>$row['factory_qty'],
                     'warehouse_007_qty'=>$row['warehouse_007_qty']]);
                 $approved= !$conflict && $version->product_id && $version->factory_stock_approved;
                 $planned[$key]=['version'=>$version,'row'=>$row,'approved'=>(bool)$approved,'conflict'=>$conflict];
                 $versions->put($key,$version);
-                $sku=$conflict?'待核实':($products->get($version->product_id)?->sku??'未匹配');
+                $sku=$products->get($version->product_id)?->sku??($conflict?'待核实':'未匹配');
                 $status=$before===[]?'added':'modified';
                 foreach(['material_name'=>'库存名称','factory_physical_qty'=>'工厂原表库存','warehouse_007_qty'=>'007原表库存（仅记录）','product_id'=>'ERP SKU 关联','factory_stock_approved'=>'工厂库存范围'] as $field=>$label) {
                     $old=$before[$field]??null;
@@ -117,7 +130,7 @@ final class FactoryNativeImportService
                     if (in_array($field,['factory_physical_qty','warehouse_007_qty'],true)) {$old=$old===null?null:(int)$old;$new=(int)$new;}
                     if ($old!==$new) $addChange('物料',$sku,$row['material_code'],$label,$old,$new,$status);
                 }
-                if ($conflict || !$version->product_id) $addChange('物料',$sku,$row['material_code'],'商品匹配',null,null,'blocked',$conflict?'商品身份冲突，库存不写入':($excluded?'人工排除版本，仅保留原表':'未匹配 ERP SKU，仅保留原表'));
+                if ($conflict || !$version->product_id) $addChange('物料',$sku,$row['material_code'],'商品匹配',null,null,'blocked',$conflict?('原表第 '.$row['source_row'].' 行：'.($nameConflict?'名称 SKU '.$nameToken.' 与 ERP SKU '.$expectedProduct->sku.' 不一致':'物料身份关联冲突').'，跳过库存更新'):($excluded?'人工排除版本，仅保留原表':'原表第 '.$row['source_row'].' 行：未匹配 ERP SKU，仅保留原表'));
                 if ($version->product_id && !$conflict) $currentByProduct[(int)$version->product_id][$key]=$planned[$key];
                 if ($version->product_id && !$conflict) {
                     $linked++; $touched[(int)$version->product_id]=true;
@@ -139,6 +152,21 @@ final class FactoryNativeImportService
                 $current=collect($currentByProduct[$productId]??[]);
                 $approvedMaterials=$materials->filter(fn($m)=>$m->factory_stock_approved);
                 $approvedRows=$current->filter(fn($r)=>$r['approved']);
+                if (isset($identitySkipped[$productId])) {
+                    $held++; $legacyIds[]=$productId;
+                    $addChange('ERP SKU',$sku,'','工厂库存',$qtyBefore,$qtyBefore,'blocked','物料名称或身份冲突，跳过该商品，保留原库存');
+                    continue;
+                }
+                // Canonical SKU is authoritative for factory source; a stale warehouse alias is not permission to change product identity.
+                if ($product && $product->sku && $approvedRows->isNotEmpty()
+                    && !$this->stock->matchesExpectedProduct($warehouse,$product->sku,(int)$productId)) {
+                    $identitySkipped[$productId]=true; $held++; $legacyIds[]=$productId;
+                    $first=$approvedRows->first();
+                    $physical=app(\App\Modules\Logistics\Application\WarehouseFinalSkuResolver::class)->expected((int)$productId,(int)$warehouse->id);
+                    $addChange('ERP SKU',$sku,$first['version']->material_code,'工厂库存',$qtyBefore,$qtyBefore,'blocked',
+                        '原表第 '.$first['row']['source_row'].' 行：ERP SKU 与工厂仓 SKU 映射不一致（'.($physical??'缺失').'），跳过该商品；请核对 SKU 映射中心');
+                    continue;
+                }
                 $displayMaterial=null;
                 if ($approvedMaterials->count()===1 && $approvedRows->count()===1
                     && $approvedMaterials->first()->code_key===$approvedRows->first()['version']->code_key) {
@@ -165,8 +193,6 @@ final class FactoryNativeImportService
                     continue;
                 }
                 $qty=(int)$approvedRows->sum(fn($r)=>$r['row']['factory_qty']);
-                $resolved=$this->identities->resolve($product->sku);
-                abort_unless($resolved->isResolved() && (int)$resolved->product->getKey()===(int)$productId,422,'已核实的库存商品匹配发生变化');
                 $stockRows[]=new NormalizedRow($applied+1,$product->sku,'sellable',$date,null,$qty,
                     rawProductName:$names[$productId]??$product->material_full_name,rawWarehouseName:'FACTORY',rawQuantity:(string)$qty);
                 $applied++; $appliedIds[]=$productId;
@@ -181,7 +207,7 @@ final class FactoryNativeImportService
             $summary=['added'=>0,'modified'=>0,'zeroed'=>0,'blocked'=>0,'unchanged'=>0];
             foreach($changes as $change) $summary[$change['status']]++;
             $result=['material_count'=>count($rows),'linked'=>$linked,'unmapped'=>$unmapped,'conflicts'=>$conflicts,
-                'applied_products'=>$applied,'held_products'=>$held,'factory_physical_qty'=>array_sum(array_column($rows,'factory_qty')),
+                'applied_products'=>$applied,'held_products'=>$held,'identity_skipped_products'=>count($identitySkipped),'factory_physical_qty'=>array_sum(array_column($rows,'factory_qty')),
                 'warehouse_007_qty'=>array_sum(array_column($rows,'warehouse_007_qty')),'duplicate'=>false,
                 'legacy_preserved_products'=>count($legacyIds),'availability_held_products'=>count($heldIds),
                 'legacy_scope_approved_materials'=>$legacyApproved,'name_auto_linked'=>$nameMatched,
@@ -220,7 +246,11 @@ final class FactoryNativeImportService
             $batchId=null;
             if ($stockRows!==[]) {
                 $batch=$this->stock->preview($warehouse,$stockRows,'xlsx','partial',$file->getClientOriginalName(),$date,$actor);
-                abort_if($batch->preview_error_rows>0,422,'已核实的库存商品匹配发生变化，导入已回滚');
+                // Ordinary mismatches were already isolated before preview. A discrepancy here indicates
+                // the locked plan itself has changed; never commit a different product or misreport success.
+                $actualIds=$batch->rows->where('validation_status','!=','error')->sortBy('source_row_no')->pluck('product_id')->map(fn($v)=>(int)$v)->values()->all();
+                $expectedIds=collect($appliedIds)->map(fn($v)=>(int)$v)->values()->all();
+                abort_unless($batch->preview_error_rows===0 && $actualIds===$expectedIds,409,'导入期间商品映射发生并发变化，请重新预览');
                 $batchId=$this->stock->confirm($batch,$actor)->getKey();
             }
             WarehouseInventory::query()->where('warehouse_id',$warehouse->id)->whereIn('product_id',$heldIds)

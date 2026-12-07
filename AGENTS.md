@@ -1,3 +1,9 @@
+# ERP1 工厂库存导入容错原则（Owner 2026-12-07）
+
+Factory native workbook is the source of physical product identity. Do not equate different models or infer color-suffixed SKU aliases as canonical identities. On an individual SKU, material association or material-name identity mismatch, isolate that product, keep its existing ERP inventory quantity and reservations, record original source evidence and the Chinese warning, and continue all independently verified products after normal employee confirmation. Never reject a whole otherwise valid factory workbook because of ordinary per-product matching issues. Different textual descriptions of a consistently verified material are not by themselves a different physical SKU. Retain permissions, whole-file structure and quantity integrity, real concurrency/replay safeguards and independent 007/other warehouse stock. Full-snapshot absence rules remain distinct from explicit identity mismatches. Do not fabricate stock or approve other departments' goods. ERP1 only; isolated tests and separate production release gate remain mandatory.
+
+---
+
 # OWNER-FROZEN ERP1 B2B SHORT SHARES (2026-12-04)
 
 **Rule ID: ERP1_B2B_SHORT_SHARE_V1.** Owner accepted fixed brand URLs /b2b/share/global (BYL) and /b2b/share/m (MOMONII), with unique editable lower-case dealer aliases (e.g. cy). A dealer alias is guessable and may be exposed only by explicit authorized configuration, with optional password and an explicit warning when unprotected. Passwords are hashed, never embedded in URLs, and must protect both the alias and legacy capability data/image access. Preserve existing legacy links, expiry, revocation and brand/customer scope; changing a slug does not silently rotate the existing token. Do not introduce external URL shorteners. Existing partner shares retain their legacy capability format. Additive migration requires verified production backup and separate release approval.

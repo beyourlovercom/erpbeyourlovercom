@@ -75,7 +75,7 @@ describe('Inventory Batch Sync workspace', () => {
     await fileInput.trigger('change')
     await wrapper.find('input[type=date]').setValue('2026-11-16')
     await wrapper.findAll('select')[1].setValue('full')
-    const result={material_count:3,linked:2,unmapped:1,conflicts:0,applied_products:1,held_products:0,duplicate:false,sync_mode:'full',changes:[],summary:{modified:1},preview_token:'token'}
+    const result={material_count:3,linked:2,unmapped:1,conflicts:1,applied_products:1,held_products:1,identity_skipped_products:1,duplicate:false,sync_mode:'full',changes:[],summary:{modified:1},preview_token:'token'}
     mockAxios.post.mockResolvedValueOnce({data:result})
     const confirm=()=>wrapper.findAll('button').find(b=>b.text()==='2. 确认导入')!
     expect(confirm().attributes('disabled')).toBeDefined()
@@ -83,6 +83,8 @@ describe('Inventory Batch Sync workspace', () => {
     await flushPromises()
     expect(mockAxios.post).toHaveBeenCalledWith('/inventory/sync/factory-native/preview',expect.any(FormData),expect.anything())
     expect(wrapper.text()).toContain('尚未写入库存')
+    expect(wrapper.text()).toContain('匹配异常跳过 1 个商品')
+    expect(wrapper.text()).toContain('异常不影响正常商品')
     expect(confirm().attributes('disabled')).toBeUndefined()
     mockAxios.post.mockResolvedValueOnce({data:result})
     await confirm().trigger('click');await flushPromises()
@@ -92,6 +94,8 @@ describe('Inventory Batch Sync workspace', () => {
     expect(fd.get('sync_mode')).toBe('full')
     expect(fd.get('preview_token')).toBe('token')
     expect(wrapper.text()).toContain('已覆盖 1 个商品')
+    expect(wrapper.text()).toContain('匹配异常跳过 1 个商品')
+    expect(wrapper.text()).toContain('查看待核实记录')
   })
 
   it('preserves originating warehouse and opens file upload', () => {

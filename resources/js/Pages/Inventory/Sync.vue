@@ -101,7 +101,7 @@ const syncMode = ref<'partial' | 'full'>('partial')
 const stockCountAt = ref('')
 const nativeFactory = computed(() => props.warehouses.find(w=>w.id===selectedWarehouseId.value)?.slug === 'factory' && activeTab.value==='file')
 type NativeChange={scope:string;sku:string;material_code:string;field:string;before:string|number|null;after:string|number|null;status:'added'|'modified'|'zeroed'|'blocked'|'unchanged';note:string|null}
-type NativeResult={material_count:number;linked:number;unmapped:number;conflicts:number;applied_products:number;held_products:number;legacy_preserved_products?:number;availability_held_products?:number;duplicate:boolean;preview_token?:string|null;sync_mode:'partial'|'full';changes:NativeChange[];summary:Record<string,number>}
+type NativeResult={material_count:number;linked:number;unmapped:number;conflicts:number;applied_products:number;held_products:number;identity_skipped_products?:number;legacy_preserved_products?:number;availability_held_products?:number;duplicate:boolean;preview_token?:string|null;sync_mode:'partial'|'full';changes:NativeChange[];summary:Record<string,number>}
 const nativeResult=ref<NativeResult|null>(null)
 const nativePreview=ref<NativeResult|null>(null)
 const nativeFilter=ref('changed')
@@ -194,8 +194,11 @@ async function importFactoryNative() {
     fd.append('preview_token',nativePreview.value.preview_token)
     const {data}=await axios.post('/inventory/sync/factory-native',fd,{headers:{'Content-Type':'multipart/form-data'}})
     nativeResult.value=data;nativePreview.value=null
-    publishGlobalFeedback({state:'SUCCESS',title:'工厂库存同步完成',
-      message:'原始物料 '+data.material_count+' 条；关联 '+data.linked+' 条；已覆盖商品 '+data.applied_products+' 个；未绑定 '+data.unmapped+' 条。'})
+    const skipped=data.identity_skipped_products??0
+    if (skipped || data.unmapped) nativeFilter.value='blocked'
+    publishGlobalFeedback({state:skipped||data.unmapped?'INFO':'SUCCESS',title:skipped||data.unmapped?'工厂库存同步完成（有待核实记录）':'工厂库存同步完成',
+      message:'已更新 '+data.applied_products+' 个商品；匹配异常跳过 '+skipped+' 个商品；未绑定 '+data.unmapped+' 条。异常不影响其他商品，原库存保留。',
+      next:skipped||data.unmapped?'查看待核实 / 保留列表。':undefined})
   } catch(e:any) {
     error.value=e?.response?.data?.message??'确认失败，请重新预览。'
     nativePreview.value=null
@@ -399,6 +402,10 @@ function validationBadge(s: 'ok' | 'warning' | 'error') {
           <button v-for="stat in [{key:'changed',label:'全部变化',count:(diffSource.summary?.added??0)+(diffSource.summary?.modified??0)+(diffSource.summary?.zeroed??0)},{key:'added',label:'新增',count:diffSource.summary?.added??0},{key:'modified',label:'修改',count:diffSource.summary?.modified??0},{key:'zeroed',label:'归零',count:diffSource.summary?.zeroed??0},{key:'blocked',label:'待核实 / 保留',count:diffSource.summary?.blocked??0},{key:'all',label:'全部记录',count:diffSource.changes?.length??0}]" :key="stat.key" type="button" class="px-3 py-2 rounded border text-sm" :class="nativeFilter===stat.key?'border-teal-700 text-teal-700 bg-teal-50':'border-gray-200'" @click="nativeFilter=stat.key">{{stat.label}} {{stat.count}}</button>
         </div>
         <div class="text-sm text-gray-600">原表 {{diffSource.material_count}} 条 · 变更统计按字段计数 · 已关联 {{diffSource.linked}} 条 · 未绑定 {{diffSource.unmapped}} 条 · {{nativeResult?'已覆盖':'预计覆盖'}} {{diffSource.applied_products}} 个商品 · 保留旧库存口径 {{diffSource.legacy_preserved_products??0}} 个 · 暂停可用性 {{diffSource.availability_held_products??0}} 个。</div>
+        <div v-if="(diffSource.identity_skipped_products??0)>0 || diffSource.unmapped>0" class="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          {{nativeResult?'本次同步处理完成。':'正常商品可以直接确认导入。'}} 匹配异常跳过 {{diffSource.identity_skipped_products??0}} 个商品，未绑定 {{diffSource.unmapped}} 条物料；异常不影响正常商品，不覆盖异常商品的原库存。
+          <button type="button" class="ml-2 underline" @click="nativeFilter='blocked'">查看待核实记录</button>
+        </div>
         <GlobalGrid v-if="nativeDiffRows.length" :column-settings-version="2" :field-groups="{'商品信息':['sku','material_code'],'变更内容':['field','before_display','after_display','delta'],'核对结果':['status_label','note']}" namespace="grid.inventory.factory-import-diff.v1" title="逐项变更明细" :rows="nativeDiffRows" :columns="nativeDiffColumns" :required-column-ids="['sku']" cell-text-selection/>
         <p v-else class="text-sm text-gray-500 py-3">{{diffSource.duplicate && !diffSource.changes?.length?'该历史批次没有保存逐项差异；请使用新日期的实际库存原表进行预览。':'当前筛选没有变更记录。'}}</p>
         <p class="text-xs text-gray-500">数量为新库存绝对值，不累加旧库存。增量同步保留表外 SKU；覆盖同步检查完整核准范围，缺失记录保留历史，必要时暂停可用性，不强制删除或归零。007 原表数量仅记录。</p>

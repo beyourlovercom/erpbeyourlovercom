@@ -271,6 +271,13 @@ final class InventoryBatchSyncService
         return ['ok', null, (int) $result->product->getKey(), $result->canonicalSku];
     }
 
+    /** Use exactly the batch writer's identity rules during a read-only factory preview. */
+    public function matchesExpectedProduct(Model $warehouse, string $sku, int $productId): bool
+    {
+        $identity = $this->buildResolveMap([$sku], $warehouse)[$sku] ?? null;
+        return $identity?->isResolved() && (int) $identity->product->getKey() === $productId;
+    }
+
     private function strictWarehouseIdentity(Model $warehouse): bool
     {
         return (bool) config('warehouse_final_sku.require_verified_mapping')

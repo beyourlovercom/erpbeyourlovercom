@@ -467,6 +467,45 @@ final class FactoryNativeImportTest extends TestCase
         }finally{@unlink($path);}
     }
 
+    public function test_matching_stock_imports_while_name_and_warehouse_identity_conflicts_are_skipped(): void
+    {
+        config(['warehouse_final_sku.require_verified_mapping'=>true]);
+        $factory=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $other=Warehouse::query()->where('code','007')->firstOrFail();
+        $products=[];
+        foreach (['TEST101','TEST102','TEST103'] as $sku) {
+            $p=Product::create(['sku'=>$sku,'name'=>$sku,'source_type'=>'manual','product_type'=>'simple','is_active'=>true,'material_full_name'=>$sku.' 原名称']);
+            $products[$sku]=$p;
+            ProductMaterialVersion::create(['material_code'=>'MAT-'.$sku,'code_key'=>'MAT-'.$sku,'material_name'=>$sku.' 原名称','product_id'=>$p->id,'binding_source'=>'manual_verified','factory_stock_approved'=>true,'factory_physical_qty'=>20]);
+            $stock=WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$p->id,'quantity_on_hand'=>20,'quantity_reserved'=>2]);
+            $stock->forceFill(['factory_native_status'=>'verified'])->save();
+        }
+        \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::create(['product_id'=>$products['TEST103']->id,'warehouse_id'=>$factory->id,'sku'=>'TEST103-OTHER','is_active'=>true,'verified_at'=>now()]);
+        WarehouseInventory::create(['warehouse_id'=>$other->id,'product_id'=>$products['TEST101']->id,'quantity_on_hand'=>33,'quantity_reserved'=>0]);
+        $path=$this->fixture([['MAT-TEST101','TEST101 新名称',7,100],['MAT-TEST102','TEST104 错误型号',500,0],['MAT-TEST103','TEST103 新名称',800,0],['UNKNOWN','TEST999 未匹配',900,0]]);
+        try {
+            $this->actingAs($this->actor(['inventory.operate','products.operate']));
+            $payload=['file'=>$this->upload($path),'stock_count_at'=>now()->toDateString(),'sync_mode'=>'partial'];
+            $preview=$this->post('/inventory/sync/factory-native/preview',$payload,['Accept'=>'application/json'])->assertOk()
+                ->assertJsonPath('applied_products',1)->assertJsonPath('identity_skipped_products',2);
+            $this->assertDatabaseCount('factory_material_snapshots',0);
+            $diff=collect($preview->json('changes'));
+            self::assertTrue($diff->contains(fn($r)=>$r['sku']==='TEST102' && $r['status']==='blocked' && str_contains($r['note'],'TEST104')));
+            self::assertTrue($diff->contains(fn($r)=>$r['sku']==='TEST103' && $r['status']==='blocked' && str_contains($r['note'],'SKU 映射')));
+            $done=$this->post('/inventory/sync/factory-native',[...$payload,'preview_token'=>$preview->json('preview_token')],['Accept'=>'application/json'])->assertOk()
+                ->assertJsonPath('applied_products',1)->assertJsonPath('identity_skipped_products',2);
+            self::assertSame($preview->json('changes'),$done->json('changes'));
+            $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$factory->id,'product_id'=>$products['TEST101']->id,'quantity_on_hand'=>7,'quantity_reserved'=>2]);
+            foreach (['TEST102','TEST103'] as $sku) {
+                $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$factory->id,'product_id'=>$products[$sku]->id,'quantity_on_hand'=>20,'quantity_reserved'=>2,'factory_native_status'=>'verified']);
+                $this->assertDatabaseHas('products',['id'=>$products[$sku]->id,'material_full_name'=>$sku.' 原名称']);
+            }
+            $this->assertDatabaseHas('product_material_versions',['material_code'=>'MAT-TEST102','material_name'=>'TEST102 原名称','factory_physical_qty'=>20]);
+            $this->assertDatabaseHas('factory_material_snapshot_rows',['material_code'=>'MAT-TEST102','material_name'=>'TEST104 错误型号','factory_qty'=>500,'product_id'=>null,'stock_approved'=>false]);
+            $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$other->id,'product_id'=>$products['TEST101']->id,'quantity_on_hand'=>33]);
+        } finally {@unlink($path);}
+    }
+
     private function nativePost(array $payload,array $headers=[]): \Illuminate\Testing\TestResponse
     {
         $payload['sync_mode']??='full';
