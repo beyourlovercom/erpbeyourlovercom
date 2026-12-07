@@ -6,6 +6,7 @@ use App\Modules\Logistics\Application\LogisticsStatusSummary;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 final class PendingAllocationEntryPolicyTest extends TestCase
@@ -53,7 +54,7 @@ final class PendingAllocationEntryPolicyTest extends TestCase
     {
         $kol = $this->order('manual', 'kol_fulfillment', '2026-10-01');
         $this->assertTrue(app(PendingAllocationEntryPolicy::class)->allows($kol));
-        $kol->fulfillmentAllocation()->create(['status'=>'submitted','decision_source'=>'manual']);
+        $kol->fulfillmentAllocation()->create(['status' => 'submitted', 'decision_source' => 'manual']);
         $this->assertFalse(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($kol->id)->exists());
     }
 
@@ -78,9 +79,26 @@ final class PendingAllocationEntryPolicyTest extends TestCase
         $this->assertSame([], $policy->eligibleIdsForPreview([]));
     }
 
+    public function test_forced_return_does_not_override_payment_safety(): void
+    {
+        $policy = app(PendingAllocationEntryPolicy::class);
+        foreach (['pending', 'failed', 'on-hold', 'cancelled', 'refunded', 'unknown'] as $status) {
+            $order = $this->order('woocommerce', 'customer', '2026-11-04');
+            $this->financials($order, $status);
+            $order->update(['workflow_status' => 'pending_allocation']);
+            $this->assertFalse($policy->allows($order), $status);
+            $this->assertFalse(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists(), $status);
+        }
+        $missing = $this->order('woocommerce', 'customer', '2026-11-04');
+        $this->financials($missing, 'processing');
+        $missing->financials()->update(['paid_at' => null]);
+        $this->assertFalse($policy->allows($missing));
+        $this->assertSame([], $policy->eligibleIdsForPreview([$missing->id]));
+    }
+
     public function test_collaboration_orders_enter_allocation_without_woo_payment_but_keep_existing_queue_gates(): void
     {
-        $partnerIds = \Illuminate\Support\Facades\DB::table('order_collaboration_partners')->pluck('id');
+        $partnerIds = DB::table('order_collaboration_partners')->pluck('id');
         $this->assertGreaterThanOrEqual(2, $partnerIds->count());
         $first = $this->order('collaboration', 'customer', '2026-11-25');
         $first->update(['collaboration_partner_id' => $partnerIds[0]]);
