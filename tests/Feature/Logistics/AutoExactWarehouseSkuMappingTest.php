@@ -114,6 +114,7 @@ final class AutoExactWarehouseSkuMappingTest extends TestCase
             new NormalizedRow(3, 'BAD-MANUAL', 'sellable', null, null, -1),
         ];
         $batch = $svc->preview($w, $rows, 'xlsx', 'partial', 'fixture.xlsx', null, $actor);
+        $this->assertDatabaseHas('inventory_sync_rows', ['sync_batch_id' => $batch->id, 'raw_sku' => 'BAD-MANUAL', 'raw_quantity' => '-1', 'quantity' => null, 'validation_status' => 'error']);
         $before = $this->product('UNCONFIRMED-ONLY');
         self::assertNull(app(WarehouseFinalSkuResolver::class)->expected($before->id, $w->id));
         $svc->confirm($batch, $actor);
