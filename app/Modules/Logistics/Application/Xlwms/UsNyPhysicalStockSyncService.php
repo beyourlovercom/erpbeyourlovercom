@@ -25,7 +25,7 @@ final class UsNyPhysicalStockSyncService
         }
         try {
             return UsNyStockClock::utc(function () use ($apply): array {
-                $fresh = $this->source->sync(false, 'US-NY');
+                $fresh = $this->source->sync(false, 'US-NY', [], $apply);
 
                 return $this->reconcileSnapshot((int) ($fresh['snapshot_id'] ?? 0), $apply);
             });

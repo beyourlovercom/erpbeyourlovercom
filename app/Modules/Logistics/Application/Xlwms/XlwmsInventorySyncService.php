@@ -27,18 +27,18 @@ final class XlwmsInventorySyncService
     }
 
     /** @return array<string,mixed> */
-    public function sync(bool $apply = false, string $warehouseCode = 'US-SM', array $resumeVerifiedSkus = []): array
+    public function sync(bool $apply = false, string $warehouseCode = 'US-SM', array $resumeVerifiedSkus = [], bool $reconcileMappings = false): array
     {
         if ($warehouseCode === 'US-NY') {
             return \App\Modules\Inventory\Infrastructure\UsNyStockClock::utc(
-                fn () => $this->syncInternal($apply, $warehouseCode, $resumeVerifiedSkus)
+                fn () => $this->syncInternal($apply, $warehouseCode, $resumeVerifiedSkus, $reconcileMappings)
             );
         }
 
-        return $this->syncInternal($apply, $warehouseCode, $resumeVerifiedSkus);
+        return $this->syncInternal($apply, $warehouseCode, $resumeVerifiedSkus, $reconcileMappings);
     }
 
-    private function syncInternal(bool $apply, string $warehouseCode, array $resumeVerifiedSkus): array
+    private function syncInternal(bool $apply, string $warehouseCode, array $resumeVerifiedSkus, bool $reconcileMappings): array
     {
         if (! in_array($warehouseCode, ['US-SM', 'DE', 'US-NY'], true)) throw new RuntimeException('XLWMS_WAREHOUSE_UNSUPPORTED');
         if ($warehouseCode === 'US-SM' && $apply && app()->environment('production')) {
@@ -119,6 +119,12 @@ final class XlwmsInventorySyncService
             foreach ((array) config('xlwms.de_excluded_inventory_skus', []) as $excludedSku) {
                 $deExcluded[mb_strtolower(trim((string) $excludedSku), 'UTF-8')] = true;
             }
+        }
+        if ($apply || $reconcileMappings) {
+            $catalog = array_values(array_filter(array_map('strval', array_keys($providerSkus)),
+                fn ($sku) => ! isset($deExcluded[mb_strtolower($sku, 'UTF-8')])));
+            app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)
+                ->observe($warehouse, $catalog, 'Complete signed XLWMS product and stock read: '.$whCode.' at '.now()->toIso8601String());
         }
         $rows = []; $mismatches = []; $mapped = $unmatched = $blocked = 0;
         // A catalog SKU without a stock-ledger row is UNKNOWN, never implicit zero.

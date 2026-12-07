@@ -35,6 +35,20 @@ final class LogisticsServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        // Mapping identity is independent from inventory; run only after the product is committed.
+        \App\Modules\Products\Infrastructure\Models\Product::created(function ($product): void {
+            if (config('warehouse_final_sku.auto_exact_mapping_enabled') && config('warehouse_final_sku.require_verified_mapping')) {
+                $id = (int) $product->id;
+                \Illuminate\Support\Facades\DB::afterCommit(function () use ($id): void {
+                    try {
+                        app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)->reconcileKnownProduct($id);
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('warehouse.auto_exact_new_product_pending',
+                            ['product_id' => $id, 'exception' => get_class($e)]);
+                    }
+                });
+            }
+        });
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/oversea_manual.php');
         if ($this->app->runningInConsole()) {

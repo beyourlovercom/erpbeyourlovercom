@@ -55,6 +55,7 @@ jobs:
             tests/Feature/Logistics/ShipOutProductionCanaryDispatchServiceTest.php \
             tests/Feature/Logistics/ShipOutProductionDuplicateRiskGuardTest.php \
             tests/Feature/Logistics/WarehouseFinalSkuContractTest.php \
+            tests/Feature/Logistics/AutoExactWarehouseSkuMappingTest.php \
             tests/Feature/Inventory/FactoryNativeImportTest.php \
             tests/Feature/InventoryBatchSyncXlsxTest.php \
             tests/Feature/InventoryBatchSyncM1Test.php \

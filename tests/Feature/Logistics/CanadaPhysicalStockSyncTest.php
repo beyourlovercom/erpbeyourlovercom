@@ -48,6 +48,59 @@ final class CanadaPhysicalStockSyncTest extends TestCase
         return ['result' => '1', 'data' => ['page_no' => 1, 'page_size' => 50, 'total' => $total ?? count($rows), 'inventorylist' => $rows], 'errors' => null];
     }
 
+    public function test_auto_mapping_is_created_by_authorized_stock_apply_not_dry_run(): void
+    {
+        [$ca] = $this->fixture();
+        config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true]);
+        $p = Product::create(['sku' => 'CA-AUTO-NEW', 'name' => 'New']);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.wlwytech.com/router/api/service*' => Http::response($this->response([$this->row('CA-AUTO-NEW', '2', 4, 3)]))]);
+        $svc = app(CanadaPhysicalStockSync::class);
+        $svc->run(false);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $ca->id]);
+        $svc->run(true);
+        $this->assertDatabaseHas('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $ca->id, 'sku' => 'CA-AUTO-NEW']);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $p->id, 'warehouse_id' => $ca->id, 'quantity_on_hand' => 4, 'provider_available_quantity' => 3]);
+    }
+
+    public function test_exact_customer_catalog_only_mapping_is_not_stock_and_wrong_customer_is_rejected(): void
+    {
+        [$ca] = $this->fixture();
+        config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true]);
+        $p = Product::create(['sku' => 'CA-NO-LEDGER', 'name' => 'No ledger']);
+        $foreign = Product::create(['sku' => 'CA-FOREIGN', 'name' => 'Foreign']);
+        $wrongCustomer = false;
+        Http::preventStrayRequests();
+        Http::fake(['https://api.wlwytech.com/router/api/service*' => function (Request $r) use (&$wrongCustomer) {
+            parse_str((string) parse_url($r->url(), PHP_URL_QUERY), $q);
+            if ($q['method'] === 'fu.wms.inventory.get') {
+                return Http::response($this->response([$this->row('CA-PHYSICAL', '1', 4, 3)]));
+            }
+            $this->assertSame('fu.wms.sku.getlist', $q['method']);
+            $rows = [];
+            foreach ($r->data()['lstsku'] as $sku) {
+                if ($sku === 'CA-NO-LEDGER') {
+                    $rows[] = ['sku_code' => $sku, 'sku_id' => '2', 'customer_code' => 'CA-FIXTURE'];
+                }
+                if ($sku === 'CA-FOREIGN' && $wrongCustomer) {
+                    $rows[] = ['sku_code' => $sku, 'sku_id' => '3', 'customer_code' => 'OTHER'];
+                }
+            }
+
+            return Http::response(['result' => '1', 'data' => ['skulist' => $rows], 'errors' => null]);
+        }]);
+        $svc = app(CanadaPhysicalStockSync::class);
+        $svc->run(false);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $ca->id]);
+        $svc->run(true);
+        $this->assertDatabaseHas('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $ca->id, 'sku' => 'CA-NO-LEDGER']);
+        $this->assertDatabaseMissing('warehouse_inventory', ['product_id' => $p->id, 'warehouse_id' => $ca->id]);
+        $wrongCustomer = true;
+        $svc->run(true);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $foreign->id, 'warehouse_id' => $ca->id]);
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $ca->id, 'quantity_on_hand' => 4, 'provider_available_quantity' => 3]);
+    }
+
     public function test_complete_signed_stock_quarantine_and_reservation_refresh(): void
     {
         [$ca, $p] = $this->fixture();

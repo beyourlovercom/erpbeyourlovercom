@@ -30,6 +30,27 @@ final class DeTianyunSkuSyncV2Test extends TestCase
         config()->set('xlwms.de_manual_sync_enabled', true);
     }
 
+    public function test_exact_catalogue_matching_distinguishes_stock_and_excluded_skus(): void
+    {
+        $de = $this->warehouse();
+        $this->connection($de);
+        $this->enableApply();
+        config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true,
+            'xlwms.de_authoritative_auto_apply_enabled' => true]);
+        $p = Product::create(['sku' => 'DE-AUTO-NEW', 'name' => 'New']);
+        $catalogOnly = Product::create(['sku' => 'DE-CATALOG-ONLY', 'name' => 'No stock proof']);
+        $excluded = Product::create(['sku' => 'zuodian', 'name' => 'Other customer']);
+        $this->fakeOms(['DE-AUTO-NEW' => 4, 'zuodian' => 99], ['DE-CATALOG-ONLY']);
+        app(XlwmsInventorySyncService::class)->sync(false, 'DE');
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $de->id]);
+        app(\App\Modules\Logistics\Application\Xlwms\DeAuthoritativePhysicalStockSyncService::class)->run(true);
+        $this->assertDatabaseHas('product_warehouse_skus', ['product_id' => $p->id, 'warehouse_id' => $de->id, 'sku' => 'DE-AUTO-NEW']);
+        $this->assertDatabaseHas('product_warehouse_skus', ['product_id' => $catalogOnly->id, 'warehouse_id' => $de->id, 'sku' => 'DE-CATALOG-ONLY']);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['product_id' => $excluded->id, 'warehouse_id' => $de->id]);
+        $this->assertDatabaseMissing('warehouse_inventory', ['product_id' => $catalogOnly->id, 'warehouse_id' => $de->id]);
+        self::assertSame(4, $this->qoh($de, $p));
+    }
+
     public function test_read_only_unmatched_and_catalog_missing_are_distinct_without_stock_writes(): void
     {
         Queue::fake();

@@ -147,11 +147,11 @@ final class MorePlusInventorySyncService
      *
      * @return array<string,mixed>
      */
-    public function previewWithLastRead(Warehouse $warehouse, string $readSource = 'api_read'): array
+    public function previewWithLastRead(Warehouse $warehouse, string $readSource = 'api_read', bool $reconcileMappings = false): array
     {
         $this->guardWarehouse($warehouse);
         try {
-            $snapshot = $this->source->snapshot();
+            $snapshot = $reconcileMappings ? $this->source->snapshot(10, true) : $this->source->snapshot();
             $readAt = CarbonImmutable::now('UTC');
             $this->lastRead->captureMorePlus($warehouse, $snapshot, $readAt, $readSource);
         } catch (\Throwable $error) {
@@ -182,7 +182,7 @@ final class MorePlusInventorySyncService
             throw new RuntimeException('MOREPLUS_PROVIDER_SYNC_PRODUCTION_ONLY');
         }
 
-        $fresh = $this->previewWithLastRead($warehouse, 'sync');
+        $fresh = $this->previewWithLastRead($warehouse, 'sync', true);
         $readAt = CarbonImmutable::parse($fresh['last_read_captured_at']);
         try {
             $result = $this->applySnapshot($warehouse, $fresh, $actor);

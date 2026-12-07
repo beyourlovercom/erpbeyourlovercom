@@ -5,11 +5,14 @@ namespace App\Modules\Logistics\Application\Wlwy;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
+use App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping;
+use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\Wlwy\CanadaReadGateway;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
-use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
+use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /** Complete CA02 stock read; isolated identity failures, no inferred mappings. */
@@ -36,7 +39,18 @@ final class CanadaPhysicalStockSync
             }
             $rows = $this->fetch($connection, $customer);
 
-            return UsNyStockClock::utc(fn () => DB::transaction(fn () => $this->reconcile($warehouse, $rows, $apply), 3));
+            $catalog = [];
+            if ($apply && app(AutoExactWarehouseSkuMapping::class)->enabled($warehouse)) {
+                try {
+                    $catalog = $this->catalogOnly($warehouse, $connection, $customer, $rows);
+                } catch (\Throwable $e) {
+                    // A separate product-catalog failure must never stop verified physical stock.
+                    Log::warning('wlwy.ca.auto_exact_catalog_pending', ['warehouse_id' => $warehouse->id,
+                        'exception' => get_class($e)]);
+                }
+            }
+
+            return UsNyStockClock::utc(fn () => DB::transaction(fn () => $this->reconcile($warehouse, $rows, $apply, $catalog), 3));
         } catch (\Throwable $e) {
             if ($apply && $warehouse) {
                 WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->update(['provider_stock_synced_at' => null]);
@@ -105,11 +119,61 @@ final class CanadaPhysicalStockSync
         throw new RuntimeException('CA_PAGINATION_LIMIT');
     }
 
-    private function reconcile(Warehouse $warehouse, array $rows, bool $apply): array
+    /** The verified provider supports exact 50-SKU queries, not an unfiltered catalog.
+     * Newest products get priority, with a rotating bounded historical pass.
+     * Customer catalog evidence establishes identity only, not warehouse stock.
+     */
+    private function catalogOnly(Warehouse $warehouse, WarehouseOpenApiConnection $connection, string $customer, array $rows): array
+    {
+        $stockKeys = array_values(array_unique(array_map(fn ($r) => mb_strtoupper($r['sku']), $rows)));
+        $base = Product::query()->whereNotNull('sku')->whereRaw("TRIM(sku) <> ''")
+            ->whereRaw("UPPER(TRIM(sku)) <> 'GIFT'")
+            ->whereDoesntHave('warehouseSkus', fn ($q) => $q->where('warehouse_id', $warehouse->id))
+            ->whereNotIn(DB::raw('UPPER(TRIM(sku))'), $stockKeys);
+        $cursorKey = 'wlwy:ca:auto-exact-catalog-cursor:v1:'.$warehouse->id;
+        $cursor = (int) Cache::get($cursorKey, 0);
+        $newest = (clone $base)->orderByDesc('id')->limit(50)->get(['id', 'sku']);
+        $older = (clone $base)->where('id', '>', $cursor)->orderBy('id')->limit(100)->get(['id', 'sku']);
+        $requested = $newest->concat($older)->unique('id')->pluck('sku')->map(fn ($sku) => trim((string) $sku))
+            ->filter(fn ($sku) => strlen($sku) <= 128)->unique(fn ($sku) => mb_strtoupper($sku))->values()->all();
+        $found = [];
+        foreach (array_chunk($requested, 50) as $chunk) {
+            $allowed = array_fill_keys(array_map('mb_strtoupper', $chunk), true);
+            $result = $this->gateway->read($connection, 'fu.wms.sku.getlist', ['lstsku' => $chunk]);
+            $list = $result['skulist'] ?? null;
+            if (! is_array($list) || ! array_is_list($list)) {
+                throw new RuntimeException('CA_CATALOG_RESPONSE_INVALID');
+            }
+            foreach ($list as $row) {
+                $sku = is_array($row) && is_string($row['sku_code'] ?? null) ? trim($row['sku_code']) : '';
+                if ($sku === '' || ! isset($allowed[mb_strtoupper($sku)])
+                    || ($row['customer_code'] ?? null) !== $customer || empty($row['sku_id'])) {
+                    throw new RuntimeException('CA_CATALOG_SCOPE_INVALID');
+                }
+                $found[] = ['sku' => $sku, 'id' => (string) $row['sku_id']];
+            }
+        }
+        Cache::put($cursorKey, $older->count() < 100 ? 0 : (int) $older->last()->id, now()->addDays(30));
+        $stockIds = array_fill_keys(array_column($rows, 'sku_id'), true);
+        $ids = array_count_values(array_column($found, 'id'));
+        $keys = array_count_values(array_map(fn ($r) => mb_strtoupper($r['sku']), $found));
+
+        return array_values(array_map(fn ($r) => $r['sku'], array_filter($found,
+            fn ($r) => ! isset($stockIds[$r['id']]) && $ids[$r['id']] === 1 && $keys[mb_strtoupper($r['sku'])] === 1)));
+    }
+
+    private function reconcile(Warehouse $warehouse, array $rows, bool $apply, array $catalog = []): array
     {
         Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
         $resolver = app(WarehouseFinalSkuResolver::class);
         $groups = collect($rows)->groupBy(fn ($r) => mb_strtolower($r['sku']));
+        if ($apply) {
+            $native = $groups->flatMap(fn ($group) => $group->pluck('sku_id')->unique()->count() === 1
+                ? $group->pluck('sku')->unique()->values()->all() : [])->values()->all();
+            $matcher = app(AutoExactWarehouseSkuMapping::class);
+            $matcher->observe($warehouse, $native, 'Complete signed CA02 customer stock read at '.now()->toIso8601String());
+            $matcher->reconcile($warehouse, $catalog, 'CA02 signed customer exact SKU catalog query at '.now()->toIso8601String().'; identity only');
+        }
         $plan = [];
         $quarantine = [];
         foreach ($groups as $key => $group) {
