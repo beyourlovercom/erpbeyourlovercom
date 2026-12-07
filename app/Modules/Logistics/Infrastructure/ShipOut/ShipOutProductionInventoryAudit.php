@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use RuntimeException;
@@ -53,7 +54,7 @@ final class ShipOutProductionInventoryAudit
         }
         $erpWarehouseId = (int) Warehouse::query()->whereRaw('UPPER(code) = ?', ['US-LA'])->where('is_active', true)->value('id');
         if ($reconcileMappings && $erpWarehouseId > 0) {
-            app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)
+            app(AutoExactWarehouseSkuMapping::class)
                 ->observe(Warehouse::query()->findOrFail($erpWarehouseId),
                     array_map('strval', array_keys($catalog)), 'Complete signed MorePlus catalog/stock read at '.now()->toIso8601String());
         }

@@ -120,7 +120,7 @@ final class XlwmsInventorySyncService
                 $deExcluded[mb_strtolower(trim((string) $excludedSku), 'UTF-8')] = true;
             }
         }
-        if ($reconcileMappings) {
+        if ($apply || $reconcileMappings) {
             $catalog = array_values(array_filter(array_map('strval', array_keys($providerSkus)),
                 fn ($sku) => ! isset($deExcluded[mb_strtolower($sku, 'UTF-8')])));
             app(\App\Modules\Logistics\Application\AutoExactWarehouseSkuMapping::class)

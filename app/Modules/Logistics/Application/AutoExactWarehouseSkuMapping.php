@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductSkuAlias;
@@ -90,6 +91,9 @@ final class AutoExactWarehouseSkuMapping
                 continue;
             }
             try {
+                if (in_array($warehouse->code, ['US-AMZ', 'TINGON'], true)) {
+                    $this->reconcileConfirmedManualSource($warehouse, $product);
+                }
                 $cached = Cache::get('warehouse:auto-exact-catalog:v1:'.$warehouse->id);
                 if (! is_array($cached) || ($cached['code'] ?? null) !== $warehouse->code || ! is_array($cached['skus'] ?? null)) {
                     continue;
@@ -103,6 +107,30 @@ final class AutoExactWarehouseSkuMapping
                     'product_id' => $productId, 'exception' => get_class($e)]);
             }
         }
+    }
+
+    /** Recent, employee-confirmed source file; skipped but structurally valid unknown-SKU
+     * rows are identity evidence only. Never replay a stock quantity or use an unconfirmed file.
+     */
+    private function reconcileConfirmedManualSource(Warehouse $warehouse, Product $product): void
+    {
+        $batch = InventorySyncBatch::query()->where('warehouse_id', $warehouse->id)
+            ->where('status', 'confirmed')->whereNotNull('confirmer_user_id')
+            ->whereIn('source_type', ['paste', 'csv', 'xlsx'])
+            ->where('confirmed_at', '>=', now()->subHours(24))
+            ->orderByDesc('confirmed_at')->orderByDesc('id')->first();
+        if (! $batch) {
+            return;
+        }
+        $rows = $batch->rows()->whereRaw('UPPER(TRIM(raw_sku)) = ?', [mb_strtoupper(trim((string) $product->sku))])->get();
+        $skus = $rows->pluck('raw_sku')->unique()->values();
+        if ($skus->count() !== 1 || $rows->contains(fn ($row) => $row->product_id !== null
+            || $row->quantity === null || $row->quantity < 0
+            || ! in_array($row->stock_status, ['sellable', 'defective'], true)
+            || $row->validation_message !== 'SKU '.$row->raw_sku.' 在产品主数据中不存在')) {
+            return;
+        }
+        $this->reconcile($warehouse, [(string) $skus->first()], 'Authorized confirmed warehouse source #'.$batch->id.'; previously unmatched SKU; identity only');
     }
 
     /** @param list<string> $physicalSkus */

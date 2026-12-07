@@ -101,6 +101,29 @@ final class AutoExactWarehouseSkuMappingTest extends TestCase
         $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $p->id, 'warehouse_id' => $w->id, 'quantity_on_hand' => 2]);
     }
 
+    public function test_manual_confirmed_source_before_product_creation_does_not_replay_skipped_stock(): void
+    {
+        config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true]);
+        $w = $this->warehouse('TINGON');
+        $this->product('KNOWN-MANUAL');
+        $actor = User::factory()->create();
+        $svc = app(InventoryBatchSyncService::class);
+        $rows = [
+            new NormalizedRow(1, 'KNOWN-MANUAL', 'sellable', null, null, 2),
+            new NormalizedRow(2, 'LATER-MANUAL', 'sellable', null, null, 9),
+            new NormalizedRow(3, 'BAD-MANUAL', 'sellable', null, null, -1),
+        ];
+        $batch = $svc->preview($w, $rows, 'xlsx', 'partial', 'fixture.xlsx', null, $actor);
+        $before = $this->product('UNCONFIRMED-ONLY');
+        self::assertNull(app(WarehouseFinalSkuResolver::class)->expected($before->id, $w->id));
+        $svc->confirm($batch, $actor);
+        $p = $this->product('LATER-MANUAL');
+        $bad = $this->product('BAD-MANUAL');
+        self::assertSame('LATER-MANUAL', app(WarehouseFinalSkuResolver::class)->expected($p->id, $w->id));
+        self::assertNull(app(WarehouseFinalSkuResolver::class)->expected($bad->id, $w->id));
+        $this->assertDatabaseMissing('warehouse_inventory', ['product_id' => $p->id, 'warehouse_id' => $w->id]);
+    }
+
     public function test_new_product_is_matched_on_next_provider_read_and_flag_is_off_by_default(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);
