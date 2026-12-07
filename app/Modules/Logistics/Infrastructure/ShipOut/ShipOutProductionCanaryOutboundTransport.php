@@ -92,6 +92,9 @@ final class ShipOutProductionCanaryOutboundTransport
             $this->gate->assertExecutionAuthorized(...$args);
         }
 
+        $order = \App\Modules\Orders\Infrastructure\Models\Order::query()->findOrFail($orderId);
+        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($order);
+
         // Atomic one-time state transition. No additional call is allowed
         // after this succeeds; even a process crash creates a manual hold.
         try {

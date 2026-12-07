@@ -23,6 +23,10 @@ final class SingleOrderPreview
             ? WarehouseOpenApiConnection::query()->where('warehouse_id', $shipment->warehouse_id)->where('provider', 'xlwms')->first()
             : null;
         $blocking = [];
+        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluate($order);
+        if (! $payment['allowed']) {
+            $blocking[] = $payment['reason_code'];
+        }
         $add = static function (bool $condition, string $reason) use (&$blocking): void {
             if ($condition) $blocking[] = $reason;
         };

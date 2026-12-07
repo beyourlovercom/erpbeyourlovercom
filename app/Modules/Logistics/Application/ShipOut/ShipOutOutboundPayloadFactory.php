@@ -27,6 +27,10 @@ final class ShipOutOutboundPayloadFactory
         string $mode = '9', ?array $label = null, ?array $allowedModesOverride = null
     ): array
     {
+        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluate($order);
+        if (! $payment['allowed']) {
+            throw new RuntimeException(strtoupper($payment['reason_code']));
+        }
         $order->loadMissing(['shipment.warehouse', 'shipment.overseaReview', 'address', 'items']);
         $shipment = $order->shipment;
         $review = $shipment?->overseaReview;

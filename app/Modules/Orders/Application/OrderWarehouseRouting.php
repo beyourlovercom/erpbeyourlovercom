@@ -203,6 +203,9 @@ final class OrderWarehouseRouting
                 ? null : Warehouse::query()->whereIn('code', [$code, strtolower($code)])
                     ->where('is_active', true)->firstOrFail();
             $targetWarehouseId = $warehouse?->getKey();
+            if ($targetWarehouseId !== null) {
+                app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($locked);
+            }
             $shipment = $locked->shipment;
             if ($locked->routing_warehouse_code === $code
                 && ($shipment?->warehouse_id === null ? null : (int) $shipment->warehouse_id) === $targetWarehouseId) {

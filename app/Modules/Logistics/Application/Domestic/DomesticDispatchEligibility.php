@@ -16,6 +16,10 @@ final class DomesticDispatchEligibility
     /** @return list<string> */
     public function blockers(Order $order, bool $confirmedStockout = false): array
     {
+        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluate($order);
+        if (! $payment['allowed']) {
+            return [$payment['reason_label']];
+        }
         $order->loadMissing(['shipment.warehouse', 'operationalMarkers', 'procurementOrder']);
         if (AllocationCostReviewHold::blocks($order)) {
             return ['分仓费用待管理员审核，暂不可导出发货'];

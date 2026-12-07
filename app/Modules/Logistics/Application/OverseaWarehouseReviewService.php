@@ -134,6 +134,7 @@ final class OverseaWarehouseReviewService
                 409, '已有真实出库事实的订单不可审核。');
             $warehouseCode = self::canonicalWarehouseCode($locked->shipment->warehouse?->code);
             abort_unless($warehouseCode !== null, 422, '该订单不是海外仓订单');
+            app(FulfillmentPaymentGate::class)->assertAllowed($locked);
             $review = $this->reviewForMutation($locked);
             abort_unless($review->status === 'pending', 409, '订单已审核或缺货，请先解除对应状态。');
             $carrier = self::CARRIER_BY_CODE[$warehouseCode] ?? null;

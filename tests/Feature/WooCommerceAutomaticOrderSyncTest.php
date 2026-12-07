@@ -259,6 +259,52 @@ final class WooCommerceAutomaticOrderSyncTest extends TestCase
         $this->assertStringContainsString('--no-interaction', $event->command);
     }
 
+    public function test_new_order_admission_does_not_skip_existing_status_updates_or_later_payment(): void
+    {
+        Product::create(['woocommerce_product_id' => 5001, 'sku' => 'WOO-5001', 'name' => 'Admission fixture', 'product_type' => 'simple']);
+        $service = app(WooCommerceInboundService::class);
+        $existing = $this->wooOrder(700, '01:05:00', 5001);
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/700' => Http::response($existing)]);
+        $this->assertSame(1, $service->importOne(700, null)['created']);
+
+        $existing['status'] = 'on-hold';
+        $existing['date_modified_gmt'] = '2026-08-27T01:10:00';
+        $new = $this->wooOrder(701, '01:12:00', 5001);
+        $new['status'] = 'pending';
+        $paid = $new;
+        $paid['status'] = 'processing';
+        $paid['date_modified_gmt'] = '2026-08-27T01:20:00';
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders?*')
+            ->push([$existing, $new], 200, ['X-WP-TotalPages' => '1'])
+            ->push([$paid], 200, ['X-WP-TotalPages' => '1']);
+        $result = $service->importAutomaticIncremental();
+        $this->assertSame(1, $result['updated']);
+        $this->assertSame(1, $result['skipped']);
+        $this->assertSame(0, $result['failed']);
+        $this->assertSame('2026-08-27T01:12:00+00:00', $result['checkpoint_after']);
+        $this->assertSame('on-hold', Order::firstOrFail()->financials()->firstOrFail()->provider_order_status);
+        $this->assertFalse(OrderExternalReference::where('reference', '701')->exists());
+
+        $result = $service->importAutomaticIncremental();
+        $this->assertSame(1, $result['created']);
+        $this->assertSame(0, $result['failed']);
+        $this->assertSame(2, Order::count());
+    }
+
+    public function test_single_import_never_creates_new_non_processing_orders(): void
+    {
+        foreach (['pending', 'failed', 'on-hold', 'cancelled', 'refunded', 'completed', 'checkout-draft', 'unknown'] as $index => $status) {
+            $id = 710 + $index;
+            $payload = $this->wooOrder($id, '01:05:00', 5001);
+            $payload['status'] = $status;
+            Http::fake(['https://shop.test/wp-json/wc/v3/orders/'.$id => Http::response($payload)]);
+            $result = app(WooCommerceInboundService::class)->importOne($id, null);
+            $this->assertSame(1, $result['skipped'], $status);
+            $this->assertSame(0, $result['failed'], $status);
+            $this->assertSame(0, Order::count(), $status);
+        }
+    }
+
     private function wooOrder(int $id, string $modifiedTime, int $productId): array
     {
         return [
