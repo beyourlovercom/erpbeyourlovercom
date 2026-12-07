@@ -181,6 +181,61 @@ final class FactoryNativeImportTest extends TestCase
         $this->assertDatabaseCount('warehouse_inventory',0);
     }
 
+    public function test_explicit_matrix_edit_saves_display_name_and_corrects_bound_code_without_rewriting_source_stock(): void
+    {
+        $p=Product::create(['sku'=>'EDIT-SKU','name'=>'Product','source_type'=>'manual','is_active'=>true,'material_full_name'=>'Old display']);
+        $q=Product::create(['sku'=>'OTHER-EDIT','name'=>'Other','source_type'=>'manual','is_active'=>true]);
+        $factory=Warehouse::query()->where('code','FACTORY')->firstOrFail();
+        $old=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'OLD-CODE','material_code'=>'OLD-CODE','material_name'=>'Original raw A','factory_stock_approved'=>true,'factory_physical_qty'=>31]);
+        $target=ProductMaterialVersion::create(['code_key'=>'NEW-CODE','material_code'=>'NEW-CODE','material_name'=>'Original raw B','factory_stock_approved'=>false,'factory_physical_qty'=>19]);
+        ProductMaterialVersion::create(['product_id'=>$q->id,'code_key'=>'OTHER-CODE','material_code'=>'OTHER-CODE','material_name'=>'Other raw','factory_stock_approved'=>false]);
+        $p->forceFill(['selected_material_code_key'=>'OLD-CODE'])->save();
+        WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$p->id,'quantity_on_hand'=>31,'quantity_reserved'=>2])->forceFill(['factory_native_status'=>'verified'])->save();
+        $url='/products/'.$p->id.'/material-info';
+        $payload=['manual_material_edit'=>true,'material_id'=>$old->id,'expected_material_code'=>'OLD-CODE','expected_display_name'=>'Old display',
+            'material_code'=>'OLD-CODE','material_name'=>'New display'];
+        $this->actingAs($this->actor(['products.view']))->putJson($url,$payload)->assertForbidden();
+        $this->actingAs($this->actor(['products.operate']))->putJson($url,$payload)->assertOk()->assertJsonPath('material_name','New display');
+        $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'New display','material_name_manual_override'=>true]);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$old->id,'material_code'=>'OLD-CODE','material_name'=>'Original raw A','factory_stock_approved'=>true,'factory_physical_qty'=>31]);
+        $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>31,'quantity_reserved'=>2,'factory_native_status'=>'verified']);
+        $this->putJson($url,$payload)->assertConflict(); // stale display
+        $payload['expected_display_name']='New display';
+        $payload['material_code']='NEW-CODE';
+        $payload['material_name']='Correct display';
+        $this->putJson($url,$payload)->assertForbidden(); // independent stock permission
+        $this->actingAs($this->actor(['products.operate','inventory.operate']));
+        $this->putJson($url,array_replace($payload,['material_code'=>'OTHER-CODE']))->assertConflict();
+        $this->putJson($url,array_replace($payload,['factory_stock_approved'=>true]))->assertUnprocessable();
+        $this->assertDatabaseHas('product_material_versions',['id'=>$old->id,'product_id'=>$p->id,'factory_stock_approved'=>true]);
+        $this->putJson($url,$payload)->assertOk()->assertJsonPath('material.id',$target->id)->assertJsonPath('factory_availability_held',true);
+        $this->assertDatabaseHas('products',['id'=>$p->id,'selected_material_code_key'=>'NEW-CODE','material_full_name'=>'Correct display']);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$old->id,'product_id'=>null,'material_code'=>'OLD-CODE','material_name'=>'Original raw A',
+            'binding_source'=>'manual_excluded','factory_stock_approved'=>false,'factory_physical_qty'=>31]);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$target->id,'product_id'=>$p->id,'material_name'=>'Original raw B',
+            'factory_stock_approved'=>false,'factory_physical_qty'=>19]);
+        $this->assertDatabaseHas('warehouse_inventory',['product_id'=>$p->id,'quantity_on_hand'=>31,'quantity_reserved'=>2,'factory_native_status'=>'held']);
+        $this->assertSame(1,$p->materialVersions()->count());
+        $this->putJson($url,array_replace($payload,['expected_display_name'=>'Correct display']))->assertConflict(); // stale binding
+    }
+
+    public function test_explicit_matrix_edit_allows_unapproved_code_replacement_and_preserves_multiple_independent_versions(): void
+    {
+        $p=Product::create(['sku'=>'EDIT-MULTI','name'=>'Product','source_type'=>'manual','is_active'=>true,'material_full_name'=>'Old display']);
+        $old=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'OLD-MULTI','material_code'=>'OLD-MULTI','material_name'=>'Raw old','factory_stock_approved'=>false]);
+        $other=ProductMaterialVersion::create(['product_id'=>$p->id,'code_key'=>'KEEP-MULTI','material_code'=>'KEEP-MULTI','material_name'=>'Raw other','factory_stock_approved'=>false]);
+        $url='/products/'.$p->id.'/material-info';
+        $payload=['manual_material_edit'=>true,'material_id'=>$old->id,'expected_material_code'=>'OLD-MULTI','expected_display_name'=>'Old display',
+            'material_code'=>'NEW-MULTI','material_name'=>'Corrected name'];
+        $this->actingAs($this->actor(['products.operate']))->putJson($url,$payload)->assertOk()->assertJsonPath('factory_availability_held',false);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$old->id,'product_id'=>null,'material_name'=>'Raw old']);
+        $this->assertDatabaseHas('product_material_versions',['id'=>$other->id,'product_id'=>$p->id,'material_name'=>'Raw other']);
+        $this->assertDatabaseHas('product_material_versions',['code_key'=>'NEW-MULTI','product_id'=>$p->id,'material_name'=>'Corrected name','factory_stock_approved'=>false]);
+        $this->assertDatabaseHas('products',['id'=>$p->id,'material_full_name'=>'Corrected name']);
+        $this->assertSame(2,$p->materialVersions()->count());
+        $this->assertDatabaseCount('warehouse_inventory',0);
+    }
+
     public function test_incomplete_totals_fail_before_any_snapshot_or_stock_write(): void
     {
         $path=$this->fixture([['BAD','Incomplete',1,0]],2);

@@ -77,7 +77,14 @@ final class ProductMaterialVersionController
             'material_name'=>['present','nullable','string','max:10000'],
             'binding_evidence'=>['nullable','string'],
             'factory_stock_approved'=>['sometimes','boolean'],
+            'manual_material_edit'=>['sometimes','boolean'],
+            'material_id'=>['nullable','integer'],
+            'expected_material_code'=>['nullable','string','max:128'],
+            'expected_display_name'=>['nullable','string','max:10000'],
         ]);
+        if ($data['manual_material_edit']??false) {
+            return $this->correctMatrixInfo($request,$productId,$data);
+        }
         $note=trim((string)($data['binding_evidence']??''));
         abort_if(strlen($note)>60000,422,'备注超出数据库存储容量');
         $code=trim((string)($data['material_code']??''));
@@ -101,6 +108,76 @@ final class ProductMaterialVersionController
         $data['material_code']=$code;
         $data['binding_evidence']=$note;
         return $this->applyVerified($request,$productId,$data,true);
+    }
+
+    /** Explicit employee correction: preserve native rows, replace a binding rather than renaming raw evidence. */
+    private function correctMatrixInfo(Request $request, int $productId, array $data): JsonResponse
+    {
+        abort_unless(array_key_exists('expected_display_name',$data) && array_key_exists('expected_material_code',$data),422,'缺少编辑版本，请刷新后重试');
+        $note=trim((string)($data['binding_evidence']??''));
+        abort_if(strlen($note)>60000,422,'备注超出数据库存储容量');
+        return DB::transaction(function () use ($request,$productId,$data,$note): JsonResponse {
+            $factory=Warehouse::query()->whereRaw('UPPER(code) = ?', ['FACTORY'])->lockForUpdate()->firstOrFail();
+            $product=Product::query()->businessCatalog()->lockForUpdate()->findOrFail($productId);
+            abort_if(!$product->sku || strcasecmp($product->sku,'gift')===0,422,'占位商品不能维护实际物料');
+            abort_unless((string)$product->material_full_name===(string)$data['expected_display_name'],409,'库存表名称已被其他操作更新，请刷新后重试');
+            $old=null;
+            if (isset($data['material_id'])) {
+                $old=$product->materialVersions()->whereKey($data['material_id'])->lockForUpdate()->first();
+                abort_unless($old && $old->material_code===$data['expected_material_code'],409,'物料关联已变化，请刷新后重试');
+            } else {
+                abort_if($data['expected_material_code']!==null,409,'物料关联已变化，请刷新后重试');
+            }
+            $code=trim((string)($data['material_code']??''));
+            $key=ProductMaterialVersion::keyFor($code);
+            abort_if($old && $key==='',422,'已有物料版本须填写正确的库存表代码');
+            $replace=$old && $old->code_key!==$key;
+            $before=[
+                'material_full_name'=>$product->material_full_name,
+                'selected_material_code_key'=>$product->selected_material_code_key,
+                'material'=>$old?->only(['id','material_code','material_name','product_id','binding_source','binding_evidence','factory_stock_approved','factory_stock_evidence']),
+            ];
+            $target=$old;
+            $held=false;
+            if ($key!=='' && (!$old || $replace || array_key_exists('factory_stock_approved',$data))) {
+                abort_unless($product->is_active,422,'停用商品只能维护库存表名称');
+                $target=ProductMaterialVersion::query()->where('code_key',$key)->lockForUpdate()->first();
+                abort_if($replace && $target && (int)$target->product_id===$productId,409,'目标代码已关联本商品，请使用已有物料版本选择入口');
+                abort_if($target?->product_id && (int)$target->product_id!==$productId,409,'物料代码已经归属其他 ERP 商品，请先核对其关联');
+                $rawName=$target?->material_name??$data['material_name'];
+                abort_if(trim((string)$rawName)==='',422,'新登记物料需要库存表名称');
+                $selected=$replace && $product->selected_material_code_key===$old->code_key;
+                if ($replace) {
+                    abort_if(array_key_exists('factory_stock_approved',$data),422,'变更代码后请单独核准新物料库存范围');
+                    $held=(bool)$old->factory_stock_approved;
+                    abort_if($held && !$request->user()->can('inventory.operate'),403,'修正已核准库存物料的代码需要库存操作权限');
+                    $old->forceFill(['product_id'=>null,'binding_source'=>'manual_excluded',
+                        'binding_evidence'=>'人工修正库存表代码，原关联商品 ID: '.$productId.'；'.$note,
+                        'factory_stock_approved'=>false,'factory_stock_evidence'=>'manual_excluded: '.$productId,
+                        'verified_by'=>$request->user()->getAuthIdentifier(),'verified_at'=>now()])->save();
+                    if ($selected) $product->forceFill(['selected_material_code_key'=>null])->save();
+                }
+                $payload=['material_code'=>$code,'material_name'=>$rawName,'binding_evidence'=>$note];
+                if (array_key_exists('factory_stock_approved',$data)) $payload['factory_stock_approved']=$data['factory_stock_approved'];
+                // A correction must not inherit stock approval from a previously unbound target.
+                if ($replace && $target?->factory_stock_approved) $payload['factory_stock_approved']=false;
+                $this->applyVerified($request,$productId,$payload,true);
+                $target=ProductMaterialVersion::query()->where('code_key',$key)->firstOrFail();
+                if ($selected) $product->forceFill(['selected_material_code_key'=>$target->code_key])->save();
+                if ($held) WarehouseInventory::query()->where('warehouse_id',$factory->id)->where('product_id',$productId)->update(['factory_native_status'=>'held']);
+            }
+            abort_if($key==='' && array_key_exists('factory_stock_approved',$data),422,'仅保存名称时不能修改库存范围');
+            $product->refresh();
+            $product->forceFill(['material_full_name'=>$data['material_name'],'material_name_manual_override'=>true])->save();
+            $product->refresh();
+            abort_unless($product->material_full_name===$data['material_name'],409,'库存表名称未实际保存，请重试');
+            $this->audit->record(AuditActor::user($request->user(),AuditSource::Web),'product.material_info_corrected',Product::class,$productId,$before,
+                ['material_full_name'=>$product->material_full_name,'selected_material_code_key'=>$product->selected_material_code_key,
+                    'material'=>$target?->only(['id','material_code','material_name','product_id','factory_stock_approved']),
+                    'factory_availability_held'=>$held,'note'=>$note],'manual_matrix_material_correction');
+            return response()->json(['material'=>$target,'material_name'=>$product->material_full_name,'factory_availability_held'=>$held,
+                'message'=>$held?'库存表信息已保存；原库存数量及预留保留，工厂可用库存待重新核准和同步':'库存表信息已保存；工厂原始物料记录保留']);
+        });
     }
 
     /** Same validated mutation contract for single and batch maintenance. */

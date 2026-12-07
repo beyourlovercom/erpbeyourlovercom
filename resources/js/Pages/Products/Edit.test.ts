@@ -1,7 +1,9 @@
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import Edit from './Edit.vue'
 import { router } from '@inertiajs/vue3'
+import axios from 'axios'
+vi.mock('axios',()=>({default:{put:vi.fn()}}))
 
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },
@@ -47,6 +49,30 @@ const inactiveProduct = {
 }
 
 describe('Products/Edit V2', () => {
+  it('edits the material code in the product page and updates both displayed values', async () => {
+    const product={...wooProduct,material_full_name:'Old business name',
+      material_versions:[{id:7,material_code:'OLD-CODE',material_name:'Raw old',factory_stock_approved:false}]}
+    vi.mocked(axios.put).mockResolvedValueOnce({data:{material:{id:8,material_code:'NEW-CODE',material_name:'Raw new',factory_stock_approved:false},material_name:'New business name',message:'saved'}})
+    const wrapper=mount(Edit,{props:{product}})
+    expect(wrapper.find('a[href="/products/skus"]').exists()).toBe(false)
+    await wrapper.get('[aria-label="编辑库存表代码 OLD-CODE"]').trigger('click')
+    const dialog=wrapper.get('[role=dialog]')
+    const code=dialog.get('input[maxlength="128"]')
+    const name=dialog.get('textarea')
+    expect(code.attributes('readonly')).toBeUndefined()
+    expect(name.attributes('readonly')).toBeUndefined()
+    await code.setValue('NEW-CODE')
+    await name.setValue('New business name')
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    expect(axios.put).toHaveBeenLastCalledWith('/products/1/material-info',{manual_material_edit:true,material_id:7,
+      expected_material_code:'OLD-CODE',expected_display_name:'Old business name',material_code:'NEW-CODE',material_name:'New business name'})
+    expect(wrapper.find('[aria-label="编辑库存表代码 NEW-CODE"]').exists()).toBe(true)
+    expect((wrapper.get('#edit-material-full-name').element as HTMLTextAreaElement).value).toBe('New business name')
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('uses the same left-side floating navigation as the order detail layout', () => {
     const wrapper = mount(Edit, { props: { product: wooProduct } })
     expect(wrapper.find('.product-editor-layout > .product-section-nav-rail').exists()).toBe(true)
