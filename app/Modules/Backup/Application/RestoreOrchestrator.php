@@ -73,7 +73,11 @@ final readonly class RestoreOrchestrator
             $this->makeDirectory($package);
             $this->extractor->extract($decrypted, $package);
             $manifest = $this->validator->validate($package, $request->mode);
-            if ($portable) app(PortableRestorePreflight::class)->assertIdentity($header, $manifest);
+            if ($portable) {
+                $preflight = app(PortableRestorePreflight::class);
+                $preflight->assertIdentity($header, $manifest);
+                if ($request->mode === RestoreMode::Full) $preflight->assertStorageArchiveSafe($package.'/storage.tar.zst');
+            }
 
             $run = $advance($run, RestoreState::Compatible, [
                 'manifest' => ManifestContract::public($manifest),

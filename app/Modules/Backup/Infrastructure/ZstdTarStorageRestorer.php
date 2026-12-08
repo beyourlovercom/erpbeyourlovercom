@@ -12,6 +12,17 @@ final class ZstdTarStorageRestorer implements StorageRestorer
 
     public function restore(string $archive): void
     {
+        $this->processArchive($archive, true);
+    }
+
+    /** Read-only, bounded validation before any database mutation. */
+    public function preflight(string $archive): void
+    {
+        $this->processArchive($archive, false);
+    }
+
+    private function processArchive(string $archive, bool $install): void
+    {
         $realArchive = realpath($archive);
         if ($realArchive === false || ! is_file($realArchive) || is_link($archive) || ! str_ends_with($realArchive, '.tar.zst')) {
             throw new RuntimeException('Restore storage archive is unavailable.');
@@ -37,7 +48,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
                 if (! is_dir($incoming) || is_link($incoming)) throw new RuntimeException('Restore storage archive is incomplete.');
                 $this->assertTreeSafe($incoming);
             }
-            $this->replaceRoots($extract, $staging);
+            if ($install) $this->replaceRoots($extract, $staging);
         } finally {
             $this->removeTree($staging);
         }
@@ -47,7 +58,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
     private function archiveNames(string $tar, string $cwd): array
     {
         $stdout = $this->run([(string) config('backup.tooling.tar', 'tar'), '-tf', $tar], $cwd);
-        $names = array_values(array_filter(preg_split('/\r?\n/', trim($stdout)) ?: [], static fn (string $name): bool => $name !== ''));
+        $names = array_values(array_filter(preg_split('/\r?\n/', rtrim($stdout, "\r\n")) ?: [], static fn (string $name): bool => $name !== ''));
         if ($names === [] || count($names) !== count(array_unique($names))) throw new RuntimeException('Restore storage archive entries are invalid.');
         return $names;
     }
@@ -55,7 +66,33 @@ final class ZstdTarStorageRestorer implements StorageRestorer
     /** @param list<string> $names */
     private function assertArchiveEntries(array $names, string $verbose): void
     {
+        $windowsNames = [];
+        $windowsPrefixes = [];
         foreach ($names as $name) {
+            // Portable backups must be representable on NTFS before extraction.
+            // Reject aliases, device names, ADS, and case-insensitive collisions.
+            $portableName = rtrim($name, '/');
+            if (! mb_check_encoding($portableName, 'UTF-8')) throw new RuntimeException('Restore storage archive contains invalid UTF-8 paths.');
+            $prefix = '';
+            foreach (explode('/', $portableName) as $segment) {
+                if ($segment === '' || $segment === '.' || $segment === '..'
+                    || preg_match('/[<>:"|?*\x00-\x1f\x7f]/', $segment)
+                    || str_ends_with($segment, '.') || str_ends_with($segment, ' ')
+                    || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu', $segment)) {
+                    throw new RuntimeException('Restore storage archive contains non-portable paths.');
+                }
+                $prefix .= '/'.$segment;
+                $folded = mb_strtolower($prefix, 'UTF-8');
+                if (isset($windowsPrefixes[$folded]) && $windowsPrefixes[$folded] !== $prefix) {
+                    throw new RuntimeException('Restore storage archive contains case-insensitive path collisions.');
+                }
+                $windowsPrefixes[$folded] = $prefix;
+            }
+            $windowsName = mb_strtolower($portableName, 'UTF-8');
+            if (isset($windowsNames[$windowsName])) {
+                throw new RuntimeException('Restore storage archive contains case-insensitive path collisions.');
+            }
+            $windowsNames[$windowsName] = true;
             if (str_starts_with($name, '/') || str_contains($name, '\\') || preg_match('#(^|/)\.\.(/|$)#', $name)) {
                 throw new RuntimeException('Restore storage archive contains unsafe paths.');
             }

@@ -52,6 +52,7 @@ final readonly class PortableRestorePreflight
             $this->extractor->extract($plain, $package);
             $manifest = $this->validator->validate($package, RestoreMode::Full);
             $this->assertIdentity($header, $manifest);
+            $this->assertStorageArchiveSafe($package.'/storage.tar.zst');
             if (! hash_equals($expectedSha, (string) hash_file('sha256', $path))) {
                 throw new RestoreFailure('encrypted_checksum_mismatch');
             }
@@ -62,6 +63,15 @@ final readonly class PortableRestorePreflight
             throw new RestoreFailure('restore_preflight_failed');
         } finally {
             File::deleteDirectory($work);
+        }
+    }
+
+    public function assertStorageArchiveSafe(string $archive): void
+    {
+        try {
+            app(\App\Modules\Backup\Infrastructure\ZstdTarStorageRestorer::class)->preflight($archive);
+        } catch (Throwable) {
+            throw new RestoreFailure('storage_archive_preflight_failed');
         }
     }
 
