@@ -215,8 +215,8 @@ describe('Orders/Show V2', () => {
     } })
     expect(customer.get('[data-testid="kol-order-customs-id"]').text()).toContain('SYNTHETIC-CUSTOMER-ID')
     customer.unmount()
-    for (const recipient_customs_id of [null, '', '  ']) {
-      const empty = mount(Show, { props: { order: { ...baseOrder, address: { ...baseOrder.address, recipient_customs_id } }, audit } })
+    for (const address of [null, baseOrder.address, { ...baseOrder.address, recipient_customs_id: '' }, { ...baseOrder.address, recipient_customs_id: '  ' }]) {
+      const empty = mount(Show, { props: { order: { ...baseOrder, address }, audit } })
       expect(empty.find('[data-testid="kol-order-customs-id"]').exists()).toBe(false)
       empty.unmount()
     }
