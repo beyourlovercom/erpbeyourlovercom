@@ -74,6 +74,25 @@ final class RestoreSecurityPreflightTest extends TestCase
         $this->rejects('restore_application_key_mismatch', fn () => $gate->assertApplicationKeyProof($proof));
     }
 
+    public function test_portable_manifest_contains_authenticated_exact_source_ledger_evidence(): void
+    {
+        $this->configureSyntheticKeys();
+        config(['backup.restore.portable_proof_enabled'=>true, 'observability.revision'=>str_repeat('a',40)]);
+        $builder = new \App\Modules\Backup\Application\ManifestBuilder;
+        $manifest = $builder->build(\App\Modules\Backup\Application\BackupType::Full, '2026-01-01T00:00:00Z');
+        $ledger = $manifest['migration_ledger'];
+        self::assertSame($manifest['migration_count'], $ledger['count']);
+        self::assertSame($manifest['latest_migration'], $ledger['latest']);
+        self::assertSame(\App\Modules\Backup\Application\PortableMigrationLedger::evidence($ledger['rows']), $ledger);
+        (new RestoreKeyPreflight)->assertApplicationKeyProof($manifest['application_key_proof']);
+        $files = array_map(static fn ($p) => basename($p, '.php'), glob(database_path('migrations/*.php')));
+        self::assertSame($ledger, \App\Modules\Backup\Application\PortableMigrationLedger::assertFirstRestore($manifest, $ledger['sha256'], $files, []));
+        config(['backup.restore.portable_proof_enabled'=>false]);
+        $ordinary = $builder->build(\App\Modules\Backup\Application\BackupType::Full, '2026-01-01T00:00:00Z');
+        self::assertArrayNotHasKey('migration_ledger', $ordinary);
+        self::assertArrayNotHasKey('application_key_proof', $ordinary);
+    }
+
     private function operator(array $keys, bool $active = true): User
     {
         $role = Role::create(['key'=>'restore-test-'.uniqid(),'label'=>'Synthetic restore role']);
