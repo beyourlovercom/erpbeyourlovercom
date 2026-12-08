@@ -299,6 +299,7 @@ final class OverseaWarehouseReviewService
                 || DB::table('xlwms_dispatch_attempts')->where('order_id', $locked->id)->exists()
                 || DB::table('warehouse_dispatch_states')->where('order_id', $locked->id)->exists(),
                 409, '已有仓库推送记录，须先核实仓库处理结果。');
+            app(FulfillmentPaymentGate::class)->assertAllowed($locked);
             $review = $this->reviewForMutation($locked);
             $currentWarehouse = (int) $locked->shipment->warehouse_id;
             $currentStockout = $review->status === 'stockout'

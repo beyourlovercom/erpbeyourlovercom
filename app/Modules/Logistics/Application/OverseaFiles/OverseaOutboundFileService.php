@@ -25,7 +25,7 @@ final class OverseaOutboundFileService
     {
         $order = $shipment->order;
         abort_unless($order, 422, '找不到订单。');
-        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($order);
+        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
         AllocationCostReviewHold::assertReleased($order);
         abort_if($order->originalFulfillmentChildren()->exists(), 409, '拆单母订单禁止直接导出。');
         abort_if($order->fulfillment_parent_id !== null
@@ -54,7 +54,7 @@ final class OverseaOutboundFileService
     public function exportReshipDraft(Shipment $shipment, string $thirdOrderNo): array
     {
         abort_unless($shipment->order, 422, '找不到订单。');
-        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($shipment->order);
+        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($shipment->order);
         AllocationCostReviewHold::assertReleased($shipment->order);
 
         return [
@@ -96,7 +96,7 @@ final class OverseaOutboundFileService
     private function assertExportable(Shipment $shipment): void
     {
         abort_unless($shipment->order, 422, '找不到订单。');
-        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($shipment->order);
+        app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($shipment->order);
         AllocationCostReviewHold::assertReleased($shipment->order);
         abort_if($shipment->order?->originalFulfillmentChildren()->exists()
             || $shipment->order?->order_status?->value !== 'pending_shipment'

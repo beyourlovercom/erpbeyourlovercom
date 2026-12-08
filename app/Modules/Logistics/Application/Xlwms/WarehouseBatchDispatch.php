@@ -161,6 +161,7 @@ final class WarehouseBatchDispatch
             $this->oms->assertCatalogReady($connection, (string) $payload['whCode'], (string) $payload['logisticsChannel'], $skus,
                 (bool) config('xlwms.us_sm_require_no_shipping_service', true));
             // Final local transition immediately before the sole outbound write.
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state' => 'batch_request_in_flight', 'last_checked_at' => now()])->save();
             $created = $this->oms->createDraftSingle($connection, $payload);
             $draftVerified=($created['draft_verified']??false)===true;

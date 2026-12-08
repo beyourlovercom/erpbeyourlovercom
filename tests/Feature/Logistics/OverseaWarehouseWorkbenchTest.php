@@ -29,6 +29,7 @@ use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\ManualSyncStatus;
 use App\Modules\Sync\Application\SyncOrchestrationService;
 use App\Modules\Sync\Application\WooCommerceTrackingOutboundService;
+use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -2444,6 +2445,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $root->externalReferences()->create([
             'provider' => 'woocommerce', 'connection_key' => 'shop-a', 'reference' => '99001',
         ]);
+        $this->markAsPaidWooOrder($root, 'WC-99001');
         $child = Order::query()->create([
             'fulfillment_parent_id' => $root->id,
             'fulfillment_suffix' => 'B',
@@ -2527,6 +2529,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $root->externalReferences()->create([
             'provider' => 'woocommerce', 'connection_key' => 'shop-a', 'reference' => '99101',
         ]);
+        $this->markAsPaidWooOrder($root, 'WC-99101');
 
         $child = Order::query()->create([
             'fulfillment_parent_id' => $root->id,
@@ -3193,6 +3196,12 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
 
     private function markAsPaidWooOrder(Order $order, string $externalOrderNumber): void
     {
+        config(['services.woocommerce.order_sync_enabled' => true]);
+        SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce',
+            'connection_key' => config('services.woocommerce.connection_key', 'beyourlover.com') ?: 'beyourlover.com',
+            'status' => 'completed', 'started_at' => now()->subMinutes(5), 'completed_at' => now(),
+        ]);
         $order->update([
             'source_type' => 'woocommerce',
             'external_order_number' => $externalOrderNumber,

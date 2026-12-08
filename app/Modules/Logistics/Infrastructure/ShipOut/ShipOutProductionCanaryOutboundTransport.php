@@ -95,7 +95,7 @@ final class ShipOutProductionCanaryOutboundTransport
         }
 
         $order = Order::query()->findOrFail($orderId);
-        app(FulfillmentPaymentGate::class)->assertAllowed($order);
+        app(FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
 
         // Atomic one-time state transition. No additional call is allowed
         // after this succeeds; even a process crash creates a manual hold.

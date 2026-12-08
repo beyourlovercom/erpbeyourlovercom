@@ -7,6 +7,7 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderExternalReference;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Sync\Application\Contracts\SyncRunTracker;
+use App\Modules\Sync\Application\WooOrderSyncHealthReader;
 use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -87,6 +88,7 @@ final class WooCommerceAutomaticOrderSyncTest extends TestCase
             $payload['line_items'][0]['id'] = 10791;
             $payload['line_items'][0]['sku'] = 'M1&N1';
             $payload['line_items'][0]['quantity'] = 2;
+
             return Http::response([$payload], 200, ['X-WP-TotalPages' => '1']);
         });
         app(WooCommerceInboundService::class)->importOne(790, null);
@@ -284,6 +286,8 @@ final class WooCommerceAutomaticOrderSyncTest extends TestCase
         $this->assertSame('2026-08-27T01:12:00+00:00', $result['checkpoint_after']);
         $this->assertSame('on-hold', Order::firstOrFail()->financials()->firstOrFail()->provider_order_status);
         $this->assertFalse(OrderExternalReference::where('reference', '701')->exists());
+        config(['services.woocommerce.order_sync_enabled' => true]);
+        $this->assertSame('ok', app(WooOrderSyncHealthReader::class)->snapshot()['health']);
 
         $result = $service->importAutomaticIncremental();
         $this->assertSame(1, $result['created']);

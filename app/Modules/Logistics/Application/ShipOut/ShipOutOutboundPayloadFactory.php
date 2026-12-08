@@ -27,7 +27,7 @@ final class ShipOutOutboundPayloadFactory
         string $mode = '9', ?array $label = null, ?array $allowedModesOverride = null
     ): array
     {
-        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluate($order);
+        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluateDispatch($order);
         if (! $payment['allowed']) {
             throw new RuntimeException(strtoupper($payment['reason_code']));
         }

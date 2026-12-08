@@ -198,6 +198,7 @@ final class UsNyCanaryDispatch
             $this->oms->assertCatalogReady($connection, 'US01', 'USPS-NJ', array_column($payload['productList'], 'sku'));
             $this->checkStock($connection, $payload['productList']);
             [, $connection, $payload] = $this->ready($id, $hash);
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state' => 'request_in_flight', 'last_checked_at' => now()])->save();
             $result = $this->oms->createSingle($connection, $payload);
             if (! $result['confirmed'] || ! filled($result['order_no'])) {

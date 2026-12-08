@@ -16,7 +16,7 @@ final class DomesticDispatchEligibility
     /** @return list<string> */
     public function blockers(Order $order, bool $confirmedStockout = false): array
     {
-        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluate($order);
+        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluateDispatch($order);
         if (! $payment['allowed']) {
             return [$payment['reason_label']];
         }

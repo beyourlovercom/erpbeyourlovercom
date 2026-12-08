@@ -122,6 +122,7 @@ final class SingleOrderDispatch
                 array_column($preview['payload']['productList'], 'sku'),
                 (bool) config('xlwms.us_sm_require_no_shipping_service', true)
             );
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state' => 'request_in_flight', 'last_checked_at' => now()])->save();
             $created = $this->oms->createDraftSingle($connection, $preview['payload']);
             $draftVerified = ($created['draft_verified'] ?? false) === true;
