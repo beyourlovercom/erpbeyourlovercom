@@ -155,8 +155,18 @@ try {
   await page.getByRole('button',{name:'导入 AI 结果'}).click();
   const actualDialog=page.getByRole('dialog',{name:'导入 AI 结果'});
   const actualBoxes=revised.cartons.filter(b=>b.lines[0].product_id!==revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).concat(revised.cartons.filter(b=>b.lines[0].product_id===revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).slice(0,5)).map((b,i)=>({carton_no:i+1,items:b.lines.map(x=>({sku:revised.lines.find(l=>l.product_id===x.product_id).sku,qty:x.qty})),weight_kg:b.weight_kg,length_cm:b.length_cm,width_cm:b.width_cm,height_cm:b.height_cm}));
-  await actualDialog.getByLabel('AI 装箱 JSON').fill(JSON.stringify({schema_version:'1.0',reference:revised.reference,cartons:actualBoxes,uncertain_fields:[]}));
+  const uncertain=JSON.parse(JSON.stringify(actualBoxes));
+  uncertain[0].items[0].sku=null;uncertain[0].items[0].raw_text='手写 SKU 待识别';
+  uncertain[1].items[0].qty=null;
+  await actualDialog.getByLabel('AI 装箱 JSON').fill(JSON.stringify({schema_version:'1.0',reference:revised.reference,cartons:uncertain,uncertain_fields:[]}));
   await actualDialog.getByRole('button',{name:'解析并导入'}).click();
+  await actualDialog.getByText('手写 SKU 待识别',{exact:false}).waitFor();
+  const review=actualDialog.locator('.ai-review-box');
+  await review.nth(0).getByLabel('SKU',{exact:true}).fill(actualBoxes[0].items[0].sku);
+  await review.nth(1).getByLabel('数量',{exact:true}).fill(String(actualBoxes[1].items[0].qty));
+  await actualDialog.getByRole('button',{name:'确认导入',exact:true}).click();
+  console.log('AI_VISUAL_CORRECTION_PASS');
+
   await confirmInPage(page);
   await actualDialog.waitFor({state:'hidden'});
   await page.getByText('V2 工厂实际装箱（27 箱 · 444 件）',{exact:true}).waitFor();
@@ -302,8 +312,17 @@ try {
     assert.equal(await copy.count(),4);
     console.log('OWNER_UAT_COPY_BUTTON_VISIBLE_4_ROWS_PASS');
 
-    await actualPage.bringToFront();
-    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),tabs:10,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
+    // Real SKU reference sample, not a production order or production inventory.
+    const caItems=[['SF036C',18,'1SF036C5C2080','SF036C'],['VA617A-GREEN',12,'1VA617A04C040','617 绿色'],['TL278B',10,'1TL278B5C0302','TL278B'],['TL278A',6,'1TL278A5C0246','TL278A 绿色'],['M2',5,'1VF634A3C01010','M2'],['VX219A',2,'1VX219A5C1052','VX219A'],['TW05C',2,'1TW05C0400361','TW05C'],['VA400A',2,'1VA400A4C0140','VA400A'],['VP757A',3,'1VP757A1C1040','VP757A'],['VA617A',16,'1VA617A04C013','617 黄色粉色'],['VX723A',2,'1VX723A5C0211','VX723A'],['VX607A',3,'1VX607A4C1560','VX607A'],['VA617A-PINK',15,'1VA617A04C050','617 粉色'],['BY489A',100,'1BY489A5C0100','35毫升润滑油'],['CL279B',2,'1CL279B05C060','CL279B'],['MW520A',3,'1MW520A4C1850','MW520A'],['MW820A',3,'1MW820A1C1850','MW820A']];
+    await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE")) || getenv("BYL_E2E_DISPOSABLE")!=="true") throw new RuntimeException("unsafe fixture"); $rows=json_decode('+JSON.stringify(JSON.stringify(caItems))+',true,512,JSON_THROW_ON_ERROR); $w=App\\Modules\\Inventory\\Infrastructure\\Models\\Warehouse::create(["slug"=>"uat-ca-ai","code"=>"CA-AI-UAT","name"=>"加拿大仓 AI 验收（隔离）"]); $lines=[]; foreach($rows as [$sku,$qty,$code,$name]){ $p=App\\Modules\\Products\\Infrastructure\\Models\\Product::firstOrCreate(["sku"=>$sku],["name"=>$name,"material_full_name"=>$name,"is_active"=>true]); $lines[]=["product_id"=>$p->id,"requested_qty"=>$qty,"rounding"=>"exact","units_per_carton"=>$sku==="SF036C"?6:null,"code"=>$code]; } $actor=App\\Modules\\Identity\\Infrastructure\\Models\\User::where("email","admin@local.test")->firstOrFail(); $svc=app(App\\Modules\\Inventory\\Application\\IndependentRestock\\RestockService::class); $input=["reference"=>"UAT-CANADA-AI-204","warehouse_id"=>$w->id,"transport_mode"=>null,"lines"=>$lines,"cartons"=>[]]; $id=$svc->save($input,$actor); $svc->save($input+["revision"=>0],$actor,$id,"arrange");'],{env,timeout:30000});
+    const caPage=await context.newPage();
+    await caPage.goto('/logistics/independent-restock');
+    await caPage.getByRole('link',{name:'UAT-CANADA-AI-204',exact:true}).click();
+    await caPage.getByRole('button',{name:'进入 V2 工厂校对'}).click();await confirmInPage(caPage,'进入 V2');
+    await caPage.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
+    await caPage.bringToFront();console.log('CANADA_AI_OWNER_UAT_READY '+caPage.url());
+
+    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),canadaAI:caPage.url(),tabs:11,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
     await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
   }
 } finally {

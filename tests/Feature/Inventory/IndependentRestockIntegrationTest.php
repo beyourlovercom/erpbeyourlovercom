@@ -149,11 +149,19 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertNull($preview['cartons'][0]['weight_kg']);
         $this->assertDatabaseCount('independent_restock_versions',1);
         $bad=$json;$bad['cartons'][0]['items'][0]['sku']='UNKNOWN-SKU';
-        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertOk()->assertJsonPath('needs_review',true)->assertJsonCount(11,'review_cartons')->assertJsonPath('review_cartons.0.items.0.raw_text','UNKNOWN-SKU')->assertJsonPath('review_cartons.0.items.0.qty',6)->assertJsonPath('review_cartons.1.items.0.sku','SF036C');
+        $bad=$json;$bad['cartons'][3]['items'][0]=['sku'=>null,'qty'=>12,'raw_text'=>'617绿色'];
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertOk()->assertJsonPath('review_cartons.3.items.0.raw_text','617绿色')->assertJsonPath('review_cartons.3.items.0.qty',12);
+        $bad=$json;$bad['cartons'][0]['items']=[];
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertOk()->assertJsonPath('review_cartons.0.items.0.issue','请补录箱内商品');
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>"识别结果：
+```json
+".json_encode($json)."
+```"])->assertOk()->assertJsonCount(11,'cartons');
         $bad=$json;$bad['cartons'][1]['carton_no']=1;
         $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
         $bad=$json;$bad['cartons'][0]['items'][0]['qty']=0;
-        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertOk()->assertJsonPath('review_cartons.0.items.0.issue','数量待确认');
         $bad=$json;$bad['reference']='WRONG';
         $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
         // Manual correction, including an extra SKU and a shortage; spoofed PI totals are ignored.

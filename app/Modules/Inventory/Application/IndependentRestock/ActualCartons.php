@@ -68,6 +68,7 @@ final class ActualCartons
     {
         $text=trim($text);
         if(preg_match('/^\x60{3}(?:json)?\s*(.*?)\s*\x60{3}$/is',$text,$m))$text=$m[1];
+        elseif(preg_match_all('/\x60{3}(?:json)?\s*(\{.*?\})\s*\x60{3}/is',$text,$blocks)===1)$text=$blocks[1][0];
         try{$json=json_decode($text,true,512,JSON_THROW_ON_ERROR);}catch(\JsonException){$this->fail('无法读取 JSON，请复制 AI 的完整标准数据。');}
         if(!is_array($json)||($json['schema_version']??null)!=='1.0'||($json['reference']??null)!==$v1['reference'])
             $this->fail('数据标准版本或备货单号不一致。请重新复制当前备货单的 AI 指令。');
@@ -75,10 +76,11 @@ final class ActualCartons
             'cartons'=>['required','array','min:1','max:10000'],
             'cartons.*'=>['required','array:carton_no,items,weight_kg,length_cm,width_cm,height_cm'],
             'cartons.*.carton_no'=>['required','integer','min:1','max:1000000','distinct'],
-            'cartons.*.items'=>['required','array','min:1','max:500'],
-            'cartons.*.items.*'=>['required','array:sku,qty'],
-            'cartons.*.items.*.sku'=>['required','string','max:191'],
-            'cartons.*.items.*.qty'=>['required','integer','min:1','max:1000000'],
+            'cartons.*.items'=>['present','array','max:500'],
+            'cartons.*.items.*'=>['required','array:sku,qty,raw_text'],
+            'cartons.*.items.*.sku'=>['nullable','string','max:191'],
+            'cartons.*.items.*.raw_text'=>['nullable','string','max:500'],
+            'cartons.*.items.*.qty'=>['nullable','integer','min:0','max:1000000'],
             'cartons.*.weight_kg'=>['nullable','numeric','gt:0','max:1000000'],
             'cartons.*.length_cm'=>['nullable','numeric','gt:0','max:1000000'],
             'cartons.*.width_cm'=>['nullable','numeric','gt:0','max:1000000'],
@@ -87,7 +89,7 @@ final class ActualCartons
             'uncertain_fields.*'=>['string','max:500'],
         ])->validate();
         $keys=[];
-        foreach($data['cartons'] as $box)foreach($box['items'] as $item)$keys[]=mb_strtoupper(trim($item['sku']));
+        foreach($data['cartons'] as $box)foreach($box['items'] as $item)if(filled($item['sku']??null))$keys[]=mb_strtoupper(trim($item['sku']));
         $keys=array_values(array_unique($keys));
         if(count($keys)>500)$this->fail('SKU 数量超过500。');
         $matches=[];
@@ -95,16 +97,27 @@ final class ActualCartons
             $matches[mb_strtoupper($p->sku)][(int)$p->id]=true;
         foreach(DB::table('product_warehouse_skus')->where('warehouse_id',$v1['warehouse_id'])->where('is_active',true)->whereNotNull('verified_at')->whereIn(DB::raw('UPPER(sku)'),$keys)->get(['product_id','sku']) as $p)
             $matches[mb_strtoupper($p->sku)][(int)$p->product_id]=true;
-        $boxes=[];
+        $boxes=[];$review=[];$needsReview=false;
+        $catalog=DB::table('products')->whereIn('id',array_unique(array_merge(...array_values(array_map('array_keys',$matches?:[[]])))))->pluck('sku','id');
         foreach($data['cartons'] as $box){
-            $entries=[];
+            $entries=[];$reviewItems=[];$seen=[];
             foreach($box['items'] as $item){
-                $ids=array_keys($matches[mb_strtoupper(trim($item['sku']))]??[]);
-                if(count($ids)!==1)$this->fail('第'.$box['carton_no'].'箱 SKU '.$item['sku'].' 未找到或存在歧义，请修正后导入。');
-                $entries[]=['product_id'=>$ids[0],'qty'=>(int)$item['qty']];
+                $raw=trim((string)($item['sku']??''));
+                $ids=array_keys($matches[mb_strtoupper($raw)]??[]);
+                $id=count($ids)===1?(int)$ids[0]:null;
+                $qty=isset($item['qty'])?(int)$item['qty']:null;
+                $issue=(!$id?'SKU 未匹配':(!$qty?'数量待确认':(isset($seen[$id])?'同箱重复 SKU，请合并或修正':'')));
+                if($issue)$needsReview=true;
+                $reviewItems[]=['sku'=>$id?$catalog[$id]:$raw,'raw_text'=>$item['raw_text']??$raw,'qty'=>$qty,'product_id'=>$id,'issue'=>$issue];
+                if(!$issue){$entries[]=['product_id'=>$id,'qty'=>$qty];$seen[$id]=true;}
             }
+            if(!$reviewItems){$needsReview=true;$reviewItems[]=['sku'=>'','raw_text'=>'本箱商品待补录','qty'=>null,'product_id'=>null,'issue'=>'请补录箱内商品'];}
+            $review[]=[...$box,'items'=>$reviewItems];
             unset($box['items']);$box['lines']=$entries;$boxes[]=$box;
         }
+        // Keep every physical carton and raw item in a non-persistent correction preview.
+        // Never silently omit an unknown item or allow it into a frozen V2.
+        if($needsReview)return ['needs_review'=>true,'review_cartons'=>$review,'uncertain_fields'=>$data['uncertain_fields']??[]];
         $payload=$this->derive(['reference'=>$v1['reference'],'warehouse_id'=>$v1['warehouse_id'],'cartons'=>$boxes,'uncertain_fields'=>$data['uncertain_fields']??[]],$v1);
         $payload['v2_carton_first']=true;
         return app(DocumentSnapshot::class)->enrich($payload);
