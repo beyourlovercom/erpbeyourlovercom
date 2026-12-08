@@ -6,3 +6,5 @@ Owner 授权范围：V1 按 SKU 编辑 PI；V2 按实际箱号编辑 PL。优先
 - 通用 AI 数据交换 JSON 契约仍为 1.0：schema_version="1.0"、reference=当前备货单号、cartons=[{carton_no,items:[{sku,qty,raw_text（可选）}],weight_kg,length_cm,width_cm,height_cm}]、uncertain_fields=[说明]。物理箱逐一展开。无法匹配 SKU 或缺失数量进入可视化校对，保留正确箱明细，员工无需修改 JSON；合理推断且可匹配的有效数据可直接导入草稿，待核实事项不阻止草稿导入。保持原有单号、SKU、箱号、数量等校验；最终确认须人工核对。
 - 校对稿从已保存 V2 草稿生成，Excel PI 和 PL 都注明未确认，导出待核实事项；最终版从冻结 V2 生成。草稿不改变已确认供货；确认后按实际数量衔接现有 SCM。
 - 不接入 AI API、OCR，不上传工厂图片，不新增数据库表或服务。正式订单 4 暂保持 V1，不写入正式库存及发货。
+
+- V2 品名统一使用库存矩阵的产品主档显示名称（material_full_name，缺失时 name），按已解析 product_id 读取，人工录入、AI 导入、拼箱、草稿及最终 Excel 一致；V1 和已冻结历史文件不追溯改写。
