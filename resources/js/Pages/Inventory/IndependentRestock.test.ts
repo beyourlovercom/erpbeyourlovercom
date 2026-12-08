@@ -5,6 +5,8 @@ import Workspace from './IndependentRestock.vue'
 vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), isAxiosError: () => false } }))
 vi.mock('@inertiajs/vue3', () => ({ Head: { template: '<div />' }, Link: { template: '<a><slot /></a>' }, router: { visit: vi.fn() } }))
 vi.mock('../../Layouts/AuthenticatedLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
+vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ default: { template: '<div data-testid="restock-grid" />' } }))
+vi.mock('../../Components/DataGrid/GlobalGridCell.vue', () => ({ default: { template: '<span />' } }))
 describe('independent restock workspace', () => {
  it('searches canonical products and generates partial cartons', async () => {
   vi.mocked(axios.get).mockResolvedValueOnce({data:[{id:7,sku:'SKU-7',name:'商品'}]})

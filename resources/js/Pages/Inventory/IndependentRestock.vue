@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { ColDef } from 'ag-grid-community'
+import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
+import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
@@ -10,12 +13,26 @@ type Box = { carton_no:number; lines:{product_id:number; qty:number}[]; weight_k
 type Payload = {reference:string; warehouse_id:number|null; transport_mode:string|null; lines:Line[]; cartons:Box[]}
 type Detail = {order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string}[]}
 type Row = {id:number;reference:string;status:string;current_revision:number;updated_at:string;warehouse_name:string}
-type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]}
+type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]; current_page?:number; last_page?:number; per_page?:number; total?:number}
 const props=defineProps<{orders:Page|null; detail:Detail|null; warehouses:{id:number;name:string}[]; canOperate:boolean}>()
 const base='/logistics/independent-restock'
 const editing=ref(!!props.detail), detail=ref(props.detail), busy=ref(false), error=ref(''), notice=ref('')
 const empty=():Payload=>({reference:'',warehouse_id:null,transport_mode:null,lines:[],cartons:[]})
-const form=ref<Payload>(props.detail?JSON.parse(JSON.stringify(props.detail.order.draft_payload)) as Payload:empty())
+const clone=(p:Payload):Payload=>JSON.parse(JSON.stringify(p)) as Payload
+const form=ref<Payload>(props.detail?clone(props.detail.order.draft_payload):empty())
+const statusLabel:Record<string,string>={draft:'草稿',arranged:'已安排',final:'已完成'}
+type GridRow=Record<string,unknown>
+const gridRows=computed<GridRow[]>(()=> (props.orders?.data??[]).map(r=>({...r,status_label:statusLabel[r.status]??r.status})))
+const gridPager=computed(()=>props.orders?{current_page:props.orders.current_page??1,last_page:props.orders.last_page??1,per_page:props.orders.per_page??50,total:props.orders.total??props.orders.data.length}:null)
+const gridCols:ColDef<GridRow>[]=[
+ {colId:'reference',field:'reference',headerName:'备货单号',width:250,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>base+'/'+r.id}},
+ {colId:'warehouse',field:'warehouse_name',headerName:'仓库',width:180},
+ {colId:'status',field:'status_label',headerName:'状态',width:120,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'badge'}},
+ {colId:'revision',field:'current_revision',headerName:'修订',width:90},
+ {colId:'updated_at',field:'updated_at',headerName:'更新时间',width:190},
+]
+const gridPage=(page:number)=>router.get(base,{page},{preserveState:false})
+watch(()=>props.detail,(value)=>{detail.value=value;editing.value=!!value;form.value=value?clone(value.order.draft_payload):empty();error.value='';notice.value='';results.value=[];query.value=''})
 const status=computed(()=>detail.value?.order.status??'draft')
 const editable=computed(()=>props.canOperate&&status.value!=='final')
 const query=ref(''), results=ref<Product[]>([]), searching=ref(false)
@@ -37,20 +54,36 @@ function create(){detail.value=null;form.value=empty();editing.value=true;error.
 <template>
 <Head title="独立备货单"/><AuthenticatedLayout title="独立备货单" :breadcrumbs="['物流','备货','独立备货单']">
 <div class="workspace">
- <div class="head"><h1>独立备货单</h1><div class="actions"><Link href="/logistics/restock">返回备货跟踪</Link><button v-if="!editing&&canOperate" class="primary" @click="create">新建备货单</button><Link v-if="editing" :href="base">返回列表</Link></div></div>
+ <div class="head"><h1>独立备货单</h1><div class="actions"><Link href="/logistics/restock">返回备货跟踪</Link><button v-if="!editing&&canOperate" class="mvp-button mvp-button-primary" @click="create">新建备货单</button><Link v-if="editing" :href="base">返回列表</Link></div></div>
  <p v-if="error" class="error" role="alert">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
- <template v-if="!editing && orders"><table><thead><tr><th>备货单号</th><th>仓库</th><th>状态</th><th>修订</th><th>更新时间</th></tr></thead><tbody><tr v-for="row in orders.data" :key="row.id"><td><Link :href="base+'/'+row.id">{{row.reference}}</Link></td><td>{{row.warehouse_name}}</td><td>{{({draft:'草稿',arranged:'已安排',final:'已完成'} as Record<string,string>)[row.status]}}</td><td>{{row.current_revision}}</td><td>{{row.updated_at}}</td></tr><tr v-if="!orders.data.length"><td colspan="5">暂无备货单</td></tr></tbody></table><nav class="pagination"><template v-for="(link,i) in orders.links" :key="i"><Link v-if="link.url" :href="link.url" :class="{active:link.active}" v-html="link.label"/><span v-else v-html="link.label"/></template></nav></template>
+ <GlobalGrid v-if="!editing && orders" namespace="grid.logistics.independent-restock.v1" title="备货单列表" :rows="gridRows" :columns="gridCols" :required-column-ids="['reference','warehouse','status']" :page="gridPager" :show-search="false" :server-page-size-locked="true" :default-pinned-right="0" @page-change="gridPage" />
  <template v-if="editing"><p>状态：{{status==='draft'?'草稿':status==='arranged'?'已安排':'已完成'}} · 修订 {{detail?.order.current_revision ?? 0}}</p>
- <fieldset :disabled="!editable||busy"><div class="fields"><label>备货单号 <input v-model="form.reference" maxlength="96"></label><label>目标仓库 <select v-model="form.warehouse_id"><option :value="null">请选择</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>运输方式 <select v-model="form.transport_mode"><option :value="null">未填写</option><option value="sea">海运</option><option value="air">空运</option><option value="other">其他</option></select></label></div>
+ <fieldset class="mvp-card editor" :disabled="!editable||busy"><div class="fields"><label>备货单号 <input v-model="form.reference" maxlength="96"></label><label>目标仓库 <select v-model="form.warehouse_id"><option :value="null">请选择</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>运输方式 <select v-model="form.transport_mode"><option :value="null">未填写</option><option value="sea">海运</option><option value="air">空运</option><option value="other">其他</option></select></label></div>
  <h2>商品（实际备货 {{totalQty}} 件）</h2><div v-if="editable" class="search"><label>搜索 SKU / 商品名称 <input v-model="query" @keyup.enter.prevent="search"></label><button type="button" @click="search">{{searching?'搜索中…':'搜索'}}</button><div v-if="results.length" class="results"><button v-for="p in results" :key="p.id" type="button" @click="addProduct(p)">{{p.sku || '无 SKU'}} · {{p.name}}</button></div></div>
  <div class="scroll"><table><thead><tr><th>SKU</th><th>需求数量</th><th>每箱数量</th><th>取整</th><th>实际数量</th><th>代码（可选）</th><th></th></tr></thead><tbody><tr v-for="l in form.lines" :key="l.product_id"><td>{{l.sku||'无 SKU'}} (#{{l.product_id}})</td><td><input v-model.number="l.requested_qty" type="number" min="0"></td><td><input v-model.number="l.units_per_carton" type="number" min="1" placeholder="未知"></td><td><select v-model="l.rounding"><option value="up">向上</option><option value="down">向下</option><option value="exact">精确</option></select></td><td><input v-if="status==='arranged'" v-model.number="l.actual_qty" type="number" min="0"><span v-else>{{actual(l)}}</span></td><td><input v-model="l.code"></td><td><button v-if="editable" type="button" @click="removeLine(l.product_id)">移除</button></td></tr></tbody></table></div><p v-if="form.lines.some(l=>!l.units_per_carton)">未填写每箱数量的商品箱数未知，可稍后手工填写。</p>
  <div class="head"><h2>箱明细（{{form.cartons.length}} 箱）</h2><div v-if="editable" class="actions"><button type="button" @click="generate">按每箱数量自动生成</button><button type="button" @click="addBox">添加箱</button></div></div><p v-if="mismatch.length" class="error">箱内数量与实际数量不一致：{{mismatch.join('；')}}</p>
  <div v-for="(box,i) in form.cartons" :key="i" class="box"><div class="head"><strong>第 {{box.carton_no}} 箱</strong><button v-if="editable" type="button" @click="removeBox(i)">删除箱</button></div><div v-for="(item,j) in box.lines" :key="j" class="boxline"><select v-model.number="item.product_id"><option v-for="l in form.lines" :key="l.product_id" :value="l.product_id">{{l.sku||l.product_id}}</option></select><label>数量 <input v-model.number="item.qty" type="number" min="1"></label><button v-if="editable" type="button" @click="box.lines.splice(j,1)">移除商品</button></div><button v-if="editable" type="button" @click="addBoxLine(box)">添加箱内商品</button><div class="fields"><label>重量 kg <input v-model.number="box.weight_kg" type="number" min="0.01" step="any"></label><label>长 cm <input v-model.number="box.length_cm" type="number" min="0.01" step="any"></label><label>宽 cm <input v-model.number="box.width_cm" type="number" min="0.01" step="any"></label><label>高 cm <input v-model.number="box.height_cm" type="number" min="0.01" step="any"></label></div></div>
- </fieldset><div v-if="editable" class="actions footer"><button :disabled="busy" @click="submit('save')">保存草稿</button><button v-if="detail && status==='draft'" class="primary" :disabled="busy" @click="submit('arrange')">确认安排并冻结 V1</button><button v-if="status==='arranged'" class="primary" :disabled="busy" @click="submit('finalize')">确认完成并冻结 V2</button></div>
- <section v-if="detail?.versions.length"><h2>冻结版本</h2><details v-for="v in detail.versions" :key="v.version"><summary>V{{v.version}} · {{v.version===1?'安排':'完成'}} · {{v.created_at}}</summary><p>{{v.payload.reference}} · {{v.payload.lines.length}} 个商品 · {{v.payload.cartons.length}} 箱</p><table><thead><tr><th>SKU</th><th>需求</th><th>实际</th><th>每箱</th></tr></thead><tbody><tr v-for="l in v.payload.lines" :key="l.product_id"><td>{{l.sku}}</td><td>{{l.requested_qty}}</td><td>{{l.actual_qty}}</td><td>{{l.units_per_carton??'未知'}}</td></tr></tbody></table><div v-for="b in v.payload.cartons" :key="b.carton_no">箱 {{b.carton_no}}：{{b.lines.map(x => `${v.payload.lines.find(l=>l.product_id===x.product_id)?.sku || x.product_id} × ${x.qty}`).join('，')}} · {{b.weight_kg??'未填'}} kg · {{b.length_cm??'—'}} × {{b.width_cm??'—'}} × {{b.height_cm??'—'}} cm</div></details></section>
+ </fieldset><div v-if="editable" class="actions footer"><button :disabled="busy" @click="submit('save')">保存草稿</button><button v-if="detail && status==='draft'" class="mvp-button mvp-button-primary" :disabled="busy" @click="submit('arrange')">确认安排并冻结 V1</button><button v-if="status==='arranged'" class="mvp-button mvp-button-primary" :disabled="busy" @click="submit('finalize')">确认完成并冻结 V2</button></div>
+ <section v-if="detail?.versions.length" class="mvp-card history"><h2>冻结版本</h2><details v-for="v in detail.versions" :key="v.version"><summary>V{{v.version}} · {{v.version===1?'安排':'完成'}} · {{v.created_at}}</summary><p>{{v.payload.reference}} · {{v.payload.lines.length}} 个商品 · {{v.payload.cartons.length}} 箱</p><table><thead><tr><th>SKU</th><th>需求</th><th>实际</th><th>每箱</th></tr></thead><tbody><tr v-for="l in v.payload.lines" :key="l.product_id"><td>{{l.sku}}</td><td>{{l.requested_qty}}</td><td>{{l.actual_qty}}</td><td>{{l.units_per_carton??'未知'}}</td></tr></tbody></table><div v-for="b in v.payload.cartons" :key="b.carton_no">箱 {{b.carton_no}}：{{b.lines.map(x => `${v.payload.lines.find(l=>l.product_id===x.product_id)?.sku || x.product_id} × ${x.qty}`).join('，')}} · {{b.weight_kg??'未填'}} kg · {{b.length_cm??'—'}} × {{b.width_cm??'—'}} × {{b.height_cm??'—'}} cm</div></details></section>
  </template>
 </div></AuthenticatedLayout>
 </template>
 <style scoped>
-.workspace{padding:20px;color:#172033}.head,.actions,.fields,.boxline,.search{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.head{justify-content:space-between}h1{font-size:22px}h2{font-size:17px;margin:20px 0 10px}button,input,select{border:1px solid #cbd5e1;border-radius:5px;padding:7px;background:white;color:inherit}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.primary{background:#2563eb;color:white;border-color:#2563eb}label{display:inline-flex;align-items:center;gap:6px}fieldset{border:0;padding:0;margin:0;min-width:0}table{width:100%;border-collapse:collapse;background:white}th,td{padding:8px;border-bottom:1px solid #e2e8f0;text-align:left}td input{width:100px}td select{max-width:120px}.scroll{overflow-x:auto}.box{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin:10px 0}.boxline,.box .fields{margin:8px 0}.box input{width:90px}.error{color:#b91c1c}.results{display:flex;flex-direction:column;align-items:stretch}.pagination,.footer{margin-top:16px}.pagination a,.pagination span{padding:6px}.pagination .active{font-weight:bold}details{background:white;padding:10px;margin:8px 0}
+.workspace{min-width:0;color:var(--byl-text);font-family:var(--byl-font-sans)}
+.head,.actions,.fields,.boxline,.search{display:flex;align-items:center;gap:var(--byl-space-12);flex-wrap:wrap}
+.head{justify-content:space-between;margin-bottom:var(--byl-space-12)}
+h1{font-size:var(--byl-font-size-20);font-weight:var(--byl-font-weight-semibold)}
+h2{font-size:var(--byl-font-size-18);font-weight:var(--byl-font-weight-semibold);margin:var(--byl-space-16) 0 var(--byl-space-8)}
+button:not(.mvp-button),input,select{min-height:var(--byl-control-min-height);border:1px solid var(--byl-border-control);border-radius:var(--byl-radius-md);padding:var(--byl-space-6) var(--byl-space-8);background:var(--byl-surface);color:var(--byl-text)}
+button{cursor:pointer}button:disabled,fieldset:disabled{opacity:.7;cursor:not-allowed}
+label{display:inline-flex;align-items:center;gap:var(--byl-space-6);flex-wrap:wrap}
+fieldset{min-width:0;margin:0;padding:var(--byl-space-16)}
+table{width:100%;border-collapse:collapse;background:var(--byl-surface)}
+th,td{padding:var(--byl-space-8);border-bottom:1px solid var(--byl-border-subtle);text-align:left}
+td input{width:100px}td select{max-width:120px}.scroll{overflow-x:auto}
+.box{background:var(--byl-surface);border:1px solid var(--byl-border-subtle);border-radius:var(--byl-radius-md);padding:var(--byl-space-12);margin:var(--byl-space-8) 0}
+.boxline,.box .fields{margin:var(--byl-space-8) 0}.box input{width:90px}
+.error{color:#b91c1c}.results{display:flex;flex-direction:column;align-items:stretch}
+.footer,.history{margin-top:var(--byl-space-16)}
+details{padding:var(--byl-space-12);margin:var(--byl-space-8) 0;border:1px solid var(--byl-border-subtle);border-radius:var(--byl-radius-md)}
 </style>

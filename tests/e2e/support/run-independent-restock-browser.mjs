@@ -1,0 +1,71 @@
+import { createDisposableRun, cleanupDisposableRun, runManagedChild, assertRuntimeEnvironment } from './e2e-environment.mjs';
+import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+process.env.BYL_E2E_BROWSER='chrome';
+let run, server, browser;
+try {
+  run=await createDisposableRun();
+  const env={...run.env,UAT_ADMIN_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_OWNER_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_LOGISTICS_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_RESTRICTED_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_PROCUREMENT_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD};
+  await runManagedChild('php',['tests/e2e/support/provision-users.php','--runtime-preflight'],{env,timeout:30000});
+  await runManagedChild('php',['artisan','migrate','--force','--quiet'],{env,timeout:30000});
+  assertRuntimeEnvironment(env,run.runRoot,{allowPopulatedDatabase:true});
+  await runManagedChild('php',['artisan','db:seed','--class=LocalUatSeeder','--force'],{env,timeout:30000,stdio:'ignore'});
+  await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); App\\Modules\\Inventory\\Infrastructure\\Models\\Warehouse::create(["slug"=>"uat-restock","code"=>"RTEST","name"=>"UAT Restock Warehouse"]); foreach(["UAT-RESTOCK-414A","UAT-RESTOCK-PINK","UAT-RESTOCK-GREEN"] as $sku) App\\Modules\\Products\\Infrastructure\\Models\\Product::create(["sku"=>$sku,"name"=>$sku,"is_active"=>true]);'],{env,timeout:30000});
+  server=spawn('php',['artisan','serve','--host=127.0.0.1','--port='+run.port],{env,stdio:'ignore'});
+  const base=env.BYL_E2E_BASE_URL;
+  let ready=false;
+  for(let i=0;i<80;i++){try{if((await fetch(base+'/login')).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
+  assert(ready,'test server not ready');
+  browser=await chromium.launch({channel:'chrome',headless:true});
+  const context=await browser.newContext({viewport:{width:1500,height:900},baseURL:base});
+  await context.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
+  context.setDefaultTimeout(12000);
+  const page=await context.newPage(); const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',d=>d.accept());
+  await page.goto('/login');await page.getByLabel('邮箱').fill('admin@local.test');await page.locator('input[name=password]').fill(env.UAT_ADMIN_PASSWORD);await page.getByRole('button',{name:'登录系统'}).click();await page.waitForURL(u=>u.pathname!=='/login');
+  await page.goto('/logistics/independent-restock');
+  await page.getByRole('button',{name:'新建备货单'}).click();
+  await page.getByLabel('备货单号').fill('UAT-RESTOCK-BROWSER-001');
+  await page.getByLabel('目标仓库').selectOption({label:'UAT Restock Warehouse'});
+  await page.getByLabel('运输方式').selectOption('sea');
+  for(const [sku,qty,pack,rounding] of [['UAT-RESTOCK-414A','200','12','up'],['UAT-RESTOCK-PINK','100','24','up'],['UAT-RESTOCK-GREEN','150','24','down']]){
+    await page.getByLabel('搜索 SKU / 商品名称').fill(sku);
+    await page.getByRole('button',{name:'搜索',exact:true}).click();
+    await page.locator('.results button').filter({hasText:sku}).click();
+    const row=page.locator('fieldset tbody tr').filter({hasText:sku});
+    await row.locator('input').nth(0).fill(qty);
+    await row.locator('input').nth(1).fill(pack);
+    await row.locator('select').selectOption(rounding);
+  }
+  await page.getByText('商品（实际备货 468 件）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
+  await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'保存草稿'}).click();
+  await page.waitForURL(/\/logistics\/independent-restock\/\d+$/);
+  await page.getByRole('button',{name:'确认安排并冻结 V1'}).click();
+  await page.getByRole('button',{name:'确认完成并冻结 V2'}).waitFor();
+  await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
+  const id=page.url().split('/').at(-1);
+  const first=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
+  assert.equal(first.lines.reduce((a,l)=>a+l.actual_qty,0),468);
+  assert.equal(first.cartons.length,28);
+  const green=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'});
+  await green.locator('input').nth(2).fill('120');
+  await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
+  await page.getByText('箱明细（27 箱）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'确认完成并冻结 V2'}).click();
+  await page.getByText('V2 · 完成',{exact:false}).waitFor();
+  const saved=await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json();
+  assert.deepEqual(saved.versions[0].payload,first);
+  assert.equal(saved.versions[1].payload.lines.reduce((a,l)=>a+l.actual_qty,0),444);
+  assert.equal(saved.versions[1].payload.cartons.length,27);
+  assert.equal(await page.getByRole('button',{name:'保存草稿'}).count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,jsErrors:errors.length}));
+} finally {
+  await browser?.close();
+  if(server&&!server.killed){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}
+  if(run)await cleanupDisposableRun(run.runRoot);
+}
