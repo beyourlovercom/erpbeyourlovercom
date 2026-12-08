@@ -201,7 +201,7 @@ describe('Orders/Show V2', () => {
     wrapper.unmount()
   })
 
-  it('shows saved recipient customs ID on KOL orders only', () => {
+  it('shows saved recipient customs ID on KOL and customer orders, hiding empty IDs', () => {
     const kol = mount(Show, { props: {
       order: { ...baseOrder, order_kind: 'kol_fulfillment',
         address: { ...baseOrder.address, country: 'MX', recipient_customs_id: 'SYNTHETIC-MX-ID' } },
@@ -210,11 +210,16 @@ describe('Orders/Show V2', () => {
     expect(kol.get('[data-testid="kol-order-customs-id"]').text()).toContain('SYNTHETIC-MX-ID')
     kol.unmount()
     const customer = mount(Show, { props: {
-      order: { ...baseOrder, address: { ...baseOrder.address, recipient_customs_id: 'SYNTHETIC-PRIVATE' } },
+      order: { ...baseOrder, address: { ...baseOrder.address, country: 'MX', recipient_customs_id: 'SYNTHETIC-CUSTOMER-ID' } },
       audit,
     } })
-    expect(customer.find('[data-testid="kol-order-customs-id"]').exists()).toBe(false)
+    expect(customer.get('[data-testid="kol-order-customs-id"]').text()).toContain('SYNTHETIC-CUSTOMER-ID')
     customer.unmount()
+    for (const recipient_customs_id of [null, '', '  ']) {
+      const empty = mount(Show, { props: { order: { ...baseOrder, address: { ...baseOrder.address, recipient_customs_id } }, audit } })
+      expect(empty.find('[data-testid="kol-order-customs-id"]').exists()).toBe(false)
+      empty.unmount()
+    }
   })
 
   beforeEach(() => {
