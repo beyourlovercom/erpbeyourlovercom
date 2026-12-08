@@ -228,6 +228,19 @@ final class PaymentAuthorityGateV1Test extends TestCase
         $this->assertSame($payload['transaction_id'], $financials?->payment_transaction_id);
         $this->assertSame('woocommerce_payments', $financials?->payment_method);
         $this->assertNotNull($financials?->paid_at);
+        $this->assertSame('49.00', $first['order']->fresh()->order_total);
+
+        // A later official refund replaces the local total, without treating
+        // the earlier ERP-only correction as a gateway transaction.
+        $first['order']->forceFill(['order_total' => '40.00'])->save();
+        $payload['date_modified_gmt'] = '2026-09-23T01:03:00';
+        $payload['refunds'] = [['total' => '-15.00', 'total_tax' => '0.00']];
+        $orders->upsertInbound($normalizer->normalize($payload, 'shop-a'), null);
+        $fresh = $first['order']->fresh('financials');
+        $this->assertSame('34.00', $fresh->order_total);
+        $this->assertSame('49.00', $fresh->financials->provider_order_total);
+        $this->assertSame('15.00', $fresh->financials->refund_amount);
+        $this->assertSame($payload['transaction_id'], $fresh->financials->payment_transaction_id);
     }
 
     public function test_duplicate_non_null_payment_method_and_transaction_identity_is_rejected(): void

@@ -767,8 +767,9 @@ final class OrderController
                 }
             }
             $amendment = app(ManualOrderItemAmendment::class);
-            $before = $items !== null && $preview['changed'] ? $lockedOrder->items()->get()->keyBy('id') : null;
-            $updated = $this->orders->update($lockedOrder, $data, $items, $request->user(), $reason ?: null);
+            $before = $items !== null && $preview['fulfillment_changed'] ? $lockedOrder->items()->get()->keyBy('id') : null;
+            $priceOnly = $items !== null && ! $preview['fulfillment_changed'];
+            $updated = $this->orders->update($lockedOrder, $data, $items, $request->user(), $reason ?: null, $priceOnly);
             if ($before !== null) {
                 $amendment->refresh($updated, $before, $request->user());
             }
@@ -1088,6 +1089,12 @@ final class OrderController
             'domestic_reject_reason' => $order->domestic_reject_reason,
             'domestic_rejected_at' => $order->domestic_rejected_at?->toIso8601String(),
             'currency' => $order->currency,
+            'order_total' => $order->order_total ?? (
+                $order->relationLoaded('financials') && $order->financials?->provider_order_total !== null
+                    && $order->financials?->refund_amount !== null
+                    ? bcsub((string) $order->financials->provider_order_total, (string) $order->financials->refund_amount, 2)
+                    : null
+            ),
             'owner' => $order->owner ? ['id' => $order->owner->id, 'name' => $order->owner->name] : null,
             'owner_label' => $order->owner ? 'Owner('.$order->owner->name.')' : null,
             ...app(OrderContactProjection::class)->for($order),
@@ -1340,6 +1347,7 @@ final class OrderController
             // Website/legacy note is read-only after creation; collaboration uses append-only entries.
             'order_note' => ['prohibited'],
             'currency' => ['sometimes', 'required', 'string', 'regex:/^[A-Z]{3}$/'],
+            'order_total' => ['sometimes', 'required', 'decimal:0,2', 'min:0', 'max:999999999999.99'],
             'recipient_name' => ['sometimes', 'nullable', 'string', 'max:255'], 'phone' => ['sometimes', 'nullable', 'string', 'max:64'],
             'country' => ['sometimes', 'nullable', 'string', 'max:128'], 'province_state' => ['sometimes', 'nullable', 'string', 'max:128'],
             'city' => ['sometimes', 'nullable', 'string', 'max:128'], 'address_line_1' => ['sometimes', 'nullable', 'string', 'max:255'],

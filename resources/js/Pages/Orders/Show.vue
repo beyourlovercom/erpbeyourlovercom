@@ -131,6 +131,7 @@ type Order = {
   domestic_reject_reason?: string | null
   domestic_rejected_at?: string | null
   currency: string
+  order_total?: string | null
   owner: { id: number; name: string } | null
   owner_label: string | null
   contact_user_id?: number | null
@@ -303,10 +304,14 @@ type EditItem = {
   unit_price: string
 }
 
+const itemsTotal = (items: {quantity: number; unit_price: string}[]) => (items.reduce((sum, item) => sum + Math.round(Number(item.unit_price) * 100) * Number(item.quantity), 0) / 100).toFixed(2)
+const displayedOrderTotal = () => props.order.order_total ?? (props.order.source_type === 'woocommerce' ? null : itemsTotal(props.order.items))
+
 const makeFormData = () => ({
   order_date: props.order.order_date ?? '',
   amendment_reason: '',
   currency: props.order.currency ?? 'USD',
+  order_total: displayedOrderTotal() ?? '',
   recipient_name: props.order.address?.recipient_name ?? '',
   phone: props.order.address?.phone ?? '',
   country: props.order.address?.country ?? '',
@@ -423,9 +428,11 @@ const submit = () => {
   }
   const itemsChanged = hasItemChanges()
   form.transform(data => {
-    if (itemsChanged) return data
-    const { items: _unchangedItems, ...otherFields } = data
-    return otherFields
+    const { items, order_total, ...otherFields } = data
+    const initialTotal = displayedOrderTotal()
+    const totalChanged = String(order_total) !== (initialTotal ?? '') &&
+      (initialTotal === null || String(order_total) === '' || Number(order_total) !== Number(initialTotal))
+    return { ...otherFields, ...(itemsChanged ? { items } : {}), ...(totalChanged ? { order_total } : {}) }
   }).patch(`${basePath.value}/${props.order.id}`, {
     preserveScroll: true,
     onSuccess: () => { editMode.value = false },
@@ -435,7 +442,7 @@ const submit = () => {
       for (const field of invalidFields) {
         if (field === 'currency' || field === 'order_date') reveal.add('order-section-order-info')
         else if (field === 'order_note') reveal.add('order-section-notes')
-        else if (field === 'items' || field.startsWith('items.') || field === 'amendment_reason') reveal.add('order-section-items')
+        else if (field === 'items' || field.startsWith('items.') || field === 'amendment_reason' || field === 'order_total') reveal.add('order-section-items')
         else reveal.add('order-section-address')
       }
       if (reveal.size) {
@@ -1741,11 +1748,12 @@ onBeforeUnmount(() => {
                 </tr>
               </tbody>
             </table>
+            <p v-if="!isDerivedOrder" class="ord-item-gift-hint">最终订单总价：{{ displayedOrderTotal() === null ? '—' : order.currency + ' ' + displayedOrderTotal() }}</p>
           </div>
           <!-- Edit mode: stable item IDs, SKU variant selection and explicit add/remove. -->
           <template v-else>
             <p class="ord-item-amendment-info">修改的是 ERP 实际发货方案。人工确认后直接保存，不需要库存预检。</p>
-            <p v-if="order.source_type === 'woocommerce'" class="ord-item-amendment-info">Woo 原订单付款及商品交易记录保持不变；仅 ERP 的 SKU、数量、颜色、赠品和发货仓库发生变化。</p>
+            <p v-if="order.source_type === 'woocommerce'" class="ord-item-amendment-info">ERP 商品单价和金额允许人工修改；不会自动修改官网付款或退款记录。</p>
             <p v-if="(form.errors as Record<string,string>).items" class="erp-field-error" role="alert">{{ (form.errors as Record<string,string>).items }}</p>
             <div v-for="(item, index) in form.items" :key="item.id ?? `new-${index}`" class="ord-item-row">
               <div class="ord-item-sku">
@@ -1769,17 +1777,28 @@ onBeforeUnmount(() => {
               </div>
               <div class="erp-form-field">
                 <label class="erp-form-label">单价（{{ form.currency }}）</label>
-                <input v-model="item.unit_price" type="number" min="0" step="0.01" class="erp-input" required
-                  :readonly="order.source_type === 'woocommerce' && item.id !== null">
-                <p v-if="order.source_type === 'woocommerce' && item.id === null" class="ord-item-gift-hint">新赠品必须保持 0 元，不改变官网付款金额。</p>
+                <input v-model="item.unit_price" type="number" min="0" step="0.01" class="erp-input" required>
               </div>
               <button type="button" class="erp-btn erp-btn-secondary" :disabled="form.items.length <= 1" @click="removeOrderItem(index)">删除商品</button>
             </div>
             <button type="button" class="erp-btn erp-btn-secondary ord-add-product" @click="addOrderItem">+ 增加商品 / 赠品</button>
-            <p class="ord-item-gift-hint">赠品使用真实 SKU，数量需大于 0；Woo 组合商品拆分须保持商品金额合计不变，纯赠品价格为 0。</p>
+            <p class="ord-item-gift-hint">赠品使用真实 SKU，数量需大于 0；纯赠品价格可填 0。</p>
+            <div class="ord-item-row">
+              <div class="erp-form-field">
+                <label class="erp-form-label">商品金额合计（{{ form.currency }}）</label>
+                <div class="erp-readonly-input">{{ itemsTotal(form.items) }}</div>
+              </div>
+              <div class="erp-form-field">
+                <label class="erp-form-label" for="order-total">最终订单总价（{{ form.currency }}）</label>
+                <input id="order-total" v-model="form.order_total" type="number" min="0" step="0.01" class="erp-input" placeholder="可人工填写">
+                <p v-if="form.errors.order_total" class="erp-field-error">{{ form.errors.order_total }}</p>
+              </div>
+              <button type="button" class="erp-btn erp-btn-secondary" @click="form.order_total = itemsTotal(form.items)">按商品金额计算</button>
+            </div>
+            <p class="ord-item-gift-hint">总价可独立调整，不要求等于商品合计；仅修改 ERP 订单金额，不执行扣款或退款。</p>
             <label v-if="order.source_type === 'woocommerce'" class="erp-form-label">
-              客户协商后的履约修改原因
-              <textarea v-model="form.amendment_reason" class="erp-textarea" rows="2" placeholder="填写客户同意升级产品或赠品的具体依据"/>
+              人工修改原因
+              <textarea v-model="form.amendment_reason" class="erp-textarea" rows="2" placeholder="例如客户部分退款、协商调价或产品更换"/>
               <p v-if="form.errors.amendment_reason" class="erp-field-error">{{ form.errors.amendment_reason }}</p>
             </label>
           </template>

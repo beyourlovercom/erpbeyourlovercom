@@ -667,6 +667,21 @@ describe('Orders/Show V2', () => {
     expect(wrapper.text()).toContain('单价（EUR）')
   })
 
+  it('allows Woo unit prices and an independent order total to be edited', async () => {
+    const order = { ...baseOrder, source_type: 'woocommerce', order_total: '45.00' }
+    const wrapper = mount(Show, { props: { order, audit, canEditOrder: true } })
+    expect(wrapper.text()).toContain('USD 45.00')
+    await wrapper.findAll('button[type="button"]').find(b => b.text() === '✍️编辑')!.trigger('click')
+    const price = wrapper.get('#order-section-items input[step="0.01"]:not(#order-total)')
+    const total = wrapper.get('#order-total')
+    expect(price.attributes('readonly')).toBeUndefined()
+    expect(total.attributes('readonly')).toBeUndefined()
+    expect((total.element as HTMLInputElement).value).toBe('45.00')
+    await total.setValue('30.00')
+    expect(Number((total.element as HTMLInputElement).value)).toBe(30)
+    expect(wrapper.text()).not.toContain('商品金额合计不变')
+  })
+
   it('defaults to View Mode: no active submit button', () => {
     const wrapper = mount(Show, { props: { order: baseOrder, audit, canEditOrder: true } })
     expect(wrapper.find('button[type="submit"]').exists()).toBe(false)
