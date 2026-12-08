@@ -69,7 +69,7 @@ final class OrderItemAmendmentPreflightTest extends TestCase
         $this->assertSame(['A1', 'MF414A', 'VG515A'], $order->items()->orderBy('sku')->pluck('sku')->all());
     }
 
-    public function test_woo_split_with_changed_total_is_blocked_and_does_not_touch_rows(): void
+    public function test_woo_split_with_changed_total_can_save(): void
     {
         [$order, $combo, $a1, $mf] = $this->fixture();
         $actor = $this->actor(['orders.view', 'orders.edit']);
@@ -78,10 +78,43 @@ final class OrderItemAmendmentPreflightTest extends TestCase
             ['product_id' => $mf->id, 'quantity' => 1, 'unit_price' => '0.00'],
         ];
         $this->actingAs($actor)->postJson("/customers/orders/{$order->id}/items/preview", ['items' => $items])
-            ->assertOk()->assertJsonPath('can_save_direct', false)->assertJsonPath('requires_replan', false);
-        $this->actingAs($actor)->patch("/customers/orders/{$order->id}", ['items' => $items])
-            ->assertSessionHasErrors('items');
-        $this->assertSame(2, $order->items()->count());
+            ->assertOk()->assertJsonPath('can_save_direct', true)->assertJsonPath('requires_replan', false)
+            ->assertJsonPath('gross_delta', '-48.80');
+        $this->actingAs($actor)->patch("/customers/orders/{$order->id}", ['items' => $items, 'order_total' => '95.00'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(['A1', 'MF414A'], $order->items()->orderBy('sku')->pluck('sku')->all());
+        $this->assertSame('95.00', $order->fresh()->order_total);
+        $this->assertSame('90.00', $order->items()->where('sku', 'A1')->value('unit_price'));
+    }
+
+    public function test_shipped_order_can_change_price_and_total_without_overwriting_fulfillment_or_payment(): void
+    {
+        [$order, $combo, $a1, $mf, $untouched] = $this->fixture();
+        $order->shipment()->create(['shipment_status' => 'shipped', 'shipped_at' => now()]);
+        $order->financials()->create([
+            'currency' => 'USD', 'provider_order_total' => '138.80', 'refund_amount' => '0.00',
+            'revenue_provenance' => 'provider_import', 'completeness_status' => 'INCOMPLETE',
+        ]);
+        $items = $order->items()->get()->map(fn ($item) => $item->only(['id', 'product_id', 'product_summary', 'quantity', 'unit_price']))->all();
+        $items[0]['unit_price'] = '50.00';
+        $actor = $this->actor(['orders.view', 'orders.edit']);
+        $path = "/customers/orders/{$order->id}";
+        $this->actingAs($actor)->postJson($path.'/items/preview', ['items' => $items])
+            ->assertOk()->assertJsonPath('can_save_direct', true)->assertJsonPath('fulfillment_changed', false);
+        $this->actingAs($actor)->patch($path, ['items' => $items, 'order_total' => '99.00'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('99.00', $order->fresh()->order_total);
+        $this->assertSame('50.00', $order->items()->whereKey($items[0]['id'])->sole()->unit_price);
+        $this->assertSame('50.00', $order->items()->whereKey($items[0]['id'])->sole()->line_revenue);
+        $this->assertSame('shipped', $order->shipment()->sole()->shipment_status);
+        $this->assertSame('138.80', $order->financials()->sole()->provider_order_total);
+        $this->assertSame('0.00', $order->financials()->sole()->refund_amount);
+        $this->assertSame(77701, $order->items()->whereKey($untouched->id)->value('woocommerce_line_item_id'));
+        $this->actingAs($actor)->patch($path, ['order_total' => '0.00'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('0.00', $order->fresh()->order_total);
+        $this->actingAs($actor)->patch($path, ['order_total' => '-1.00'])->assertSessionHasErrors('order_total');
+        $this->actingAs($this->actor(['orders.view']))->patch($path, ['order_total' => '10.00'])->assertForbidden();
+        $this->assertSame('0.00', $order->fresh()->order_total);
     }
 
     public function test_legacy_allocated_order_can_save_without_preview(): void
