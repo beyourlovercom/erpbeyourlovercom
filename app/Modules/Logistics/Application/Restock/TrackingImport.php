@@ -15,7 +15,8 @@ final class TrackingImport
         $warehouseEvidence=app(WarehouseReceiptEvidence::class)->projections();
         $inboundLinks=app(InboundReadSync::class)->links();
         $activityLog=app(TrackingActivity::class)->projections();
-        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches,$warehouseEvidence,$inboundLinks,$activityLog){
+        $restockLinks=DB::table('independent_restock_scm_links as l')->join('independent_restock_orders as o','o.id','=','l.order_id')->get(['l.batch_id','o.id','o.reference'])->keyBy('batch_id');
+        return DB::table('scm_tracking_batches as b')->join('scm_tracking_imports as i','i.id','=','b.import_id')->orderBy('b.created_at')->orderBy('b.id')->get(['b.id','b.evidence','i.filename','i.id as version_id'])->map(function($r) use ($manual,$skuMatches,$warehouseEvidence,$inboundLinks,$activityLog,$restockLinks){
             $evidence=json_decode($r->evidence,true,512,JSON_THROW_ON_ERROR);
             foreach($evidence['items'] as &$item)$item['skuMatch']=$skuMatches[TrackingSkuMatcher::key($item['name'])]??null;
             unset($item);
@@ -33,7 +34,7 @@ final class TrackingImport
             $canClose=$link!==null&&$verified!==null&&$evidence['qty']>0&&$verified['received']===$evidence['qty']&&$verified['putaway']===$evidence['qty']&&($verified['damaged']??null)===0&&$verified['reference']===$link['reference'];
             $historical=$activity < now()->subMonthsNoOverflow(3)->toDateString();
             return ['id'=>$r->id,...$evidence,'filename'=>$r->filename,'versionId'=>$r->version_id,'activityLog'=>$activityLog[$r->id]??[],
-                'inboundLink'=>$inboundLinks[$r->id]??null,'inboundWarehouseOptions'=>app(InboundReadSync::class)->warehouseOptions($evidence),'warehouseEvidence'=>$observations,'canClose'=>$canClose&&!$historical&&!isset($events['closed']),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$historical];
+                'restockLink'=>isset($restockLinks[$r->id])?['id'=>$restockLinks[$r->id]->id,'reference'=>$restockLinks[$r->id]->reference]:null,'inboundLink'=>$inboundLinks[$r->id]??null,'inboundWarehouseOptions'=>app(InboundReadSync::class)->warehouseOptions($evidence),'warehouseEvidence'=>$observations,'canClose'=>$canClose&&!$historical&&!isset($events['closed']),'manualEvents'=>$events,'sourceActivityOn'=>$evidence['lastActivityOn']??max($evidence['ship'],$evidence['arrived']??''),'lastActivityOn'=>$activity,'historicallyCompleted'=>$historical];
         })->all();
     }
     private function tokens(string $s): array {
@@ -91,15 +92,18 @@ final class TrackingImport
             if(collect($p['plan'])->contains(fn($x)=>$x['action']==='conflict'))throw new RuntimeException('存在冲突，未保存任何记录');
             $now=now();
             $version=DB::table('scm_tracking_imports')->insertGetId(['sha256'=>$hash,'filename'=>$name,'uploaded_by'=>$user,'original_base64'=>$original,'snapshot'=>json_encode($incoming,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'created_at'=>$now,'updated_at'=>$now]);
+            $batchIds=[];
             foreach($p['plan'] as $x){
                 $values=['evidence'=>json_encode($x['batch'],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'import_id'=>$version,'updated_at'=>$now];
-                $batchId=$x['id']??(string)Str::uuid();
+                $batchId=$x['id']??(string)Str::uuid();$batchIds[]=$batchId;
                 if($x['action']==='new')DB::table('scm_tracking_batches')->insert(['id'=>$batchId,'created_at'=>$now,...$values]);
                 else DB::table('scm_tracking_batches')->where('id',$batchId)->update($values);
                 app(TrackingActivity::class)->append($batchId,$x['action']==='new'?'import_new':'import_update',$user,$name);
             }
             app(TrackingSkuMatcher::class)->refresh();
-            return ['duplicate'=>false,'count'=>count($p['plan'])];
+            $actor=\App\Modules\Identity\Infrastructure\Models\User::findOrFail($user);
+            $association=app(\App\Modules\Inventory\Application\IndependentRestock\Supply::class)->autoLinkImported($batchIds,$actor);
+            return ['duplicate'=>false,'count'=>count($p['plan']),...$association];
         }));
     }
 }
