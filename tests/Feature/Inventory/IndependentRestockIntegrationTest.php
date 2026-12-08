@@ -130,7 +130,7 @@ final class IndependentRestockIntegrationTest extends TestCase
     public function test_carton_first_v2_ai_preview_draft_and_final_are_independent_of_v1(): void
     {
         $this->actingAs($this->employee(['logistics.view','logistics.operate']));
-        $w=Warehouse::create(['slug'=>'actual-ca','code'=>'CA-ACT','name'=>'Fixture']);
+        $w=Warehouse::create(['slug'=>'actual-ca','code'=>'CA-ACT','name'=>'Fixture','country_code'=>'CA']);
         $qty=['SF036C'=>18,'VA617A-GREEN'=>12,'TL278B'=>10,'TL278A'=>6,'M2'=>5,'VX219A'=>2,'TW05C'=>2,'VA400A'=>2,'VP757A'=>3,'VA617A'=>16,'VX723A'=>2,'VX607A'=>3,'VA617A-PINK'=>15,'BY489A'=>100,'CL279B'=>2,'MW520A'=>3,'MW820A'=>3];
         $products=[];
         foreach($qty as $sku=>$n)$products[$sku]=Product::create(['sku'=>$sku,'name'=>$sku,'is_active'=>true]);
@@ -139,6 +139,15 @@ final class IndependentRestockIntegrationTest extends TestCase
         $id=$this->postJson($base,$input)->assertCreated()->json('id');$url=$base.'/'.$id;
         $this->putJson($url,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
         $v1=DB::table('independent_restock_versions')->where('order_id',$id)->value('payload');
+        // The master address was missing at V1 confirmation. Populate it later without mutating V1.
+        $w->update(['address_line1'=>'2301 Royal Windsor Dr #6','address_line2'=>'TT / 647 9966387','city'=>'Mississauga','state_region'=>'ON','postal_code'=>'L5J1K5']);
+        $v1Book=$this->readWorkbook($url.'/versions/1/download','CA-ACTUAL-V1-PI-PL.xlsx');
+        self::assertStringContainsString('2301 Royal Windsor Dr #6',$v1Book->getSheet(0)->getCell('B24')->getValue());
+        self::assertStringContainsString('L5J1K5',$v1Book->getSheet(0)->getCell('B24')->getValue());
+        self::assertSame('PL-加拿大仓',$v1Book->getSheet(1)->getTitle());
+        $v1Book->disconnectWorksheets();
+        self::assertSame($v1,DB::table('independent_restock_versions')->where('order_id',$id)->value('payload'));
+
         DB::table('products')->where('id',$products['SF036C']->id)->update(['material_full_name'=>'库存正式品名 SF036C']);
         DB::table('products')->where('id',$products['VA617A-GREEN']->id)->update(['material_full_name'=>'库存正式品名 绿色']);
         $this->getJson($url)->assertOk()->assertJsonPath('inventory_names.'.$products['SF036C']->id,'库存正式品名 SF036C');
@@ -180,12 +189,19 @@ final class IndependentRestockIntegrationTest extends TestCase
         $draft=$this->readWorkbook($url.'/actual-draft/download','CA-ACTUAL-V2-DRAFT-PI-PL.xlsx');
         self::assertStringContainsString('未确认',$draft->getSheet(0)->getCell('D2')->getValue());
         self::assertStringContainsString('未确认',$draft->getSheet(1)->getCell('F3')->getValue());
-        self::assertStringContainsString('第7箱重量待核实',$draft->getSheet(1)->getCell('A19')->getValue());
+        self::assertStringContainsString('第7箱重量待核实',$draft->getSheet(1)->getCell('A30')->getValue());
         self::assertEquals(205,$draft->getSheet(0)->getCell('E23')->getCalculatedValue());
-        self::assertEquals(11,$draft->getSheet(1)->getCell('D16')->getCalculatedValue());
-        self::assertEquals(205,$draft->getSheet(1)->getCell('F16')->getCalculatedValue());
+        self::assertEquals(11,$draft->getSheet(1)->getCell('D27')->getCalculatedValue());
+        self::assertEquals(205,$draft->getSheet(1)->getCell('F27')->getCalculatedValue());
         self::assertSame('库存正式品名 SF036C',$draft->getSheet(1)->getCell('C5')->getValue());
-        self::assertStringContainsString('库存正式品名 绿色 × 10',$draft->getSheet(1)->getCell('C8')->getValue());
+        self::assertSame('库存正式品名 绿色',$draft->getSheet(1)->getCell('C8')->getValue());
+        self::assertSame(10,$draft->getSheet(1)->getCell('E8')->getValue());
+        self::assertSame('TL278B',$draft->getSheet(1)->getCell('B9')->getValue());
+        self::assertEquals(29,$draft->getSheet(1)->getCell('F8')->getCalculatedValue());
+        self::assertEquals(205,$draft->getSheet(1)->getCell('E27')->getCalculatedValue());
+        self::assertArrayHasKey('A8:A11',$draft->getSheet(1)->getMergeCells());
+        self::assertArrayHasKey('K8:K11',$draft->getSheet(1)->getMergeCells());
+        self::assertStringContainsString('2301 Royal Windsor Dr #6',$draft->getSheet(0)->getCell('B25')->getValue());
         self::assertNull($draft->getSheet(1)->getCell('G6')->getValue());
         $draft->disconnectWorksheets();
         $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize'])->assertUnprocessable();

@@ -43,6 +43,7 @@ final class RestockController
         $snapshot = DB::table('independent_restock_versions')->where('order_id', $id)->where('version', $version)->first();
         abort_unless($snapshot, 404);
         $payload = json_decode($snapshot->payload, true, 512, JSON_THROW_ON_ERROR);
+        $payload=DocumentSnapshot::completeMissingAddress($payload,DB::table('independent_restock_orders')->find($id));
         $payload['document_date'] ??= substr((string) $snapshot->created_at, 0, 10);
         $reference = preg_replace('/[^A-Za-z0-9._-]+/', '-', (string) ($payload['reference'] ?? ''));
         $reference = trim($reference, '.-') ?: 'restock-'.$id;
@@ -69,6 +70,7 @@ final class RestockController
         abort_unless($order && $order->status==='arranged',404);
         $payload=json_decode($order->draft_payload,true,512,JSON_THROW_ON_ERROR);
         abort_unless(($payload['v2_carton_first']??false)&&count($payload['cartons']??[])>0,409,'请先保存实际装箱草稿。');
+        $payload=DocumentSnapshot::completeMissingAddress($payload,$order);
         $payload['v2_draft_export']=true;
         $reference=trim(preg_replace('/[^A-Za-z0-9._-]+/','-',$order->reference),'.-')?:'restock-'.$id;
         return response()->streamDownload(fn()=>$workbook->output($payload,2),$reference.'-V2-DRAFT-PI-PL.xlsx',[
