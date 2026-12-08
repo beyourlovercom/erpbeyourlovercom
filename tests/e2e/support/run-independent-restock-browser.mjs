@@ -284,6 +284,24 @@ try {
     await actualBox.getByLabel('数量',{exact:true}).fill('12');
     await actualBox.getByRole('button',{name:'保存箱明细'}).click();
     await actualPage.getByText('V2 工厂实际装箱（1 箱 · 12 件）',{exact:true}).waitFor();
+    const ownerGrid=actualPage.locator('.pl-section');
+    const copy=ownerGrid.getByRole('button',{name:'复制此箱',exact:true});
+    await copy.first().waitFor({state:'visible'});
+    for(let i=0;i<3;i++)await copy.first().click();
+    await actualPage.getByText('V2 工厂实际装箱（4 箱 · 48 件）',{exact:true}).waitFor();
+    await copy.nth(3).waitFor({state:"visible"});
+    assert.equal(await copy.count(),4);
+    for(const button of await copy.all()){
+      assert(await button.isVisible());
+      assert(await button.evaluate(el=>{const r=el.getBoundingClientRect(), cell=el.closest('.ag-cell').getBoundingClientRect();return r.left>=cell.left-1&&r.right<=cell.right+1&&r.left>=0&&r.right<=window.innerWidth}));
+    }
+    await actualPage.getByRole('button',{name:'保存草稿',exact:true}).click();
+    await actualPage.getByText('草稿已保存。',{exact:true}).waitFor();
+    await copy.first().waitFor({state:'visible'});
+    await copy.nth(3).waitFor({state:"visible"});
+    assert.equal(await copy.count(),4);
+    console.log('OWNER_UAT_COPY_BUTTON_VISIBLE_4_ROWS_PASS');
+
     await actualPage.bringToFront();
     console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),tabs:10,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
     await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
