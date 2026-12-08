@@ -130,6 +130,14 @@ async function applyParams(){const l=paramLine.value;if(!l||!editable.value||par
 
 function newBox():Box{return {carton_no:Math.max(0,...form.value.cartons.map(b=>b.carton_no))+1,lines:[],weight_kg:null,length_cm:null,width_cm:null,height_cm:null}}
 function addBox(){form.value.cartons.push(newBox())}
+function copyBox(no:number){
+ if(!editingV2.value||!editable.value||busy.value)return
+ const cartons=form.value.cartons;const source=cartons.find(b=>b.carton_no===no)
+ if(!source)return
+ if(cartons.length>=10000||cartons.some(b=>b.carton_no>=1000000&&b.carton_no>=no)){error.value='复制后将超过箱数或箱号上限。';return}
+ const duplicate={...JSON.parse(JSON.stringify(source)) as Box,carton_no:no+1}
+ form.value.cartons=[...cartons.map(b=>b.carton_no>no?{...b,carton_no:b.carton_no+1}:b),duplicate].sort((a,b)=>a.carton_no-b.carton_no)
+}
 function removeBox(i:number){form.value.cartons.splice(i,1);if(!editingV2.value)form.value.cartons.forEach((b,n)=>b.carton_no=n+1)}
 function addBoxLine(b:Box){const line=form.value.lines.find(l=>!b.lines.some(x=>x.product_id===l.product_id));if(line)b.lines.push({product_id:line.product_id,qty:1})}
 async function generate(){if(form.value.cartons.length&&!await confirmAction('自动生成会替换当前箱明细，确认继续？'))return;const boxes:Box[]=[];for(const l of form.value.lines){const p=Number(l.units_per_carton);let remaining=actual(l);if(!Number.isSafeInteger(p)||p<1||!Number.isSafeInteger(remaining)||remaining<0)continue;if(boxes.length+Math.ceil(remaining/p)>10000){error.value='自动生成超过 10000 箱，请调整数量。';return}while(remaining>0){const qty=Math.min(p,remaining);boxes.push({carton_no:boxes.length+1,lines:[{product_id:l.product_id,qty}],...boxDefaults(l,qty)});remaining-=qty}}form.value.cartons=boxes}
@@ -170,7 +178,7 @@ function create(){editMode.value='v1';detail.value=null;form.value=empty();editi
  </fieldset>
  <section class="mvp-card pl-section">
  <template v-if="showV2"><div class="head"><h2>V2 工厂实际装箱（{{form.cartons.length}} 箱 · {{totalQty}} 件）</h2><div class="actions" v-if="editable"><button class="mvp-button mvp-button-primary" @click="copyPrompt">复制 AI 指令</button><button class="mvp-button mvp-button-primary" @click="openAi">导入 AI 结果</button><button @click="startBox">添加箱子</button><button :disabled="!form.cartons.length" @click="batchOpen=true;batchFrom=form.cartons[0]?.carton_no??null">批量添加箱子</button><button :disabled="busy||!form.cartons.length" @click="downloadDraft">下载 Excel 校对稿</button></div></div><p>按工厂实际箱号录入；PI 自动汇总，V1 保持不变。</p><div v-if="form.uncertain_fields?.length" class="error"><strong>AI 待人工核实</strong><p v-for="(w,i) in form.uncertain_fields" :key="i">{{w}}</p></div></template>
- <RestockPackingGrid namespace="grid.logistics.restock-pl.v2" :rows="packingRows" :editable="editable&&!busy" @edit="editBox" @remove="deleteBox"/>
+ <RestockPackingGrid namespace="grid.logistics.restock-pl.v2" :rows="packingRows" :editable="editable&&!busy" :copyable="editingV2" @edit="editBox" @copy="copyBox" @remove="deleteBox"/>
  <section v-if="showV2" class="mvp-card history"><h2>PI 自动汇总 / V1 差异</h2><table><thead><tr><th>SKU</th><th>V1 计划</th><th>V2 实际</th><th>差异</th></tr></thead><tbody><tr v-for="r in differences" :key="r.id"><td>{{r.sku}}</td><td>{{r.before}}</td><td>{{r.qty}}</td><td :class="{error:r.delta!==0}">{{r.delta>0?'+'+r.delta:r.delta}}</td></tr></tbody></table></section>
  <Teleport to="body"><div v-if="aiOpen" class="restock-modal" role="dialog" aria-modal="true" aria-label="导入 AI 结果"><div class="restock-dialog"><h2>导入 AI 结果</h2><details><summary>标准 AI 指令（可手动复制）</summary><textarea readonly :value="aiPrompt" rows="8"></textarea></details><p>粘贴 GPT / Gemini 返回的完整 JSON。不会直接确认发货。</p><textarea v-model="aiText" aria-label="AI 装箱 JSON" rows="10" placeholder="粘贴 JSON"></textarea><p v-if="aiError" class="error" role="alert">{{aiError}}</p><div class="actions"><button :disabled="aiBusy" @click="aiOpen=false">取消</button><button class="mvp-button mvp-button-primary" :disabled="aiBusy||!aiText.trim()" @click="importAi">解析并导入</button></div></div></div></Teleport>
  <Teleport to="body"><div v-if="batchOpen" class="restock-modal" role="dialog" aria-label="批量添加箱子"><div class="restock-dialog"><h2>复制相同箱子</h2><label>原箱号 <select v-model.number="batchFrom"><option v-for="b in form.cartons" :key="b.carton_no" :value="b.carton_no">{{b.carton_no}}</option></select></label><label>新增箱数 <input v-model.number="batchCount" type="number" min="1"></label><div class="actions"><button @click="batchOpen=false">取消</button><button @click="batchAdd">确认复制</button></div></div></div></Teleport>

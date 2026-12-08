@@ -4,12 +4,12 @@ import type {ColDef} from 'ag-grid-community'
 import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 type Row=Record<string,unknown>
-const props=defineProps<{rows:Row[];editable?:boolean;namespace:string}>()
-const emit=defineEmits<{(event:'edit',cartonNo:number):void;(event:'remove',cartonNo:number):void}>()
+const props=defineProps<{rows:Row[];editable?:boolean;copyable?:boolean;namespace:string}>()
+const emit=defineEmits<{(event:'edit',cartonNo:number):void;(event:'remove',cartonNo:number):void;(event:'copy',cartonNo:number):void}>()
 const fields=[['carton_no','Carton# 箱号',90],['sku','SKU',210],['description','Description 品名',280],['boxes','Boxes 箱数',95],['per_carton','Qua 每箱数量',110],['qty','QTY 整体数量',110],['weight_kg','G.W 毛重KG',110],['length_cm','长CM',85],['width_cm','宽CM',85],['height_cm','高CM',85],['cbm','体积CBM',100]] as const
 const cols=computed<ColDef<Row>[]>(()=>[
  ...fields.map(([field,headerName,width])=>({colId:field,field,headerName,width,sortable:false,valueFormatter:({value}:{value:unknown})=>value==null?'':field==='cbm'?Number(value).toFixed(4):String(value)})),
- ...(props.editable?[{colId:'actions',headerName:'操作',width:135,sortable:false,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:Row)=>r.carton_no==null?[]:[{label:'编辑',onClick:()=>emit('edit',Number(r.carton_no))},{label:'删除',danger:true,onClick:()=>emit('remove',Number(r.carton_no))}]}}]:[])
+ ...(props.editable?[{colId:'actions',headerName:'操作',width:props.copyable?218:135,minWidth:props.copyable?200:100,sortable:false,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:Row)=>r.carton_no==null?[]:[{label:'编辑',onClick:()=>emit('edit',Number(r.carton_no))},...(props.copyable?[{label:'复制此箱',onClick:()=>emit('copy',Number(r.carton_no))}]:[]),{label:'删除',danger:true,onClick:()=>emit('remove',Number(r.carton_no))}]}}]:[])
 ])
 const totals=computed(()=>({boxes:props.rows.reduce((a,r)=>a+Number(r.boxes??0),0),qty:props.rows.reduce((a,r)=>a+Number(r.qty??0),0),weight:props.rows.length&&props.rows.every(r=>r.weight_kg!=null)?props.rows.reduce((a,r)=>a+Number(r.weight_kg),0).toFixed(3):null,cbm:props.rows.length&&props.rows.every(r=>r.cbm!=null)?props.rows.reduce((a,r)=>a+Number(r.cbm),0).toFixed(4):null}))
 </script>

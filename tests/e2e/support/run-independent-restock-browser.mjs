@@ -132,6 +132,25 @@ try {
   await batch.getByLabel('新增箱数').fill('2');
   await batch.getByRole('button',{name:'确认复制'}).click();
   await page.getByText('V2 工厂实际装箱（3 箱 · 18 件）',{exact:true}).waitFor();
+  // Copy a physical carton in place, not at the end; later cartons retain contents.
+  const copyGrid=page.locator('.pl-section');
+  await copyGrid.getByRole('button',{name:'复制此箱',exact:true}).first().click();
+  await page.getByText('V2 工厂实际装箱（4 箱 · 24 件）',{exact:true}).waitFor();
+  await copyGrid.getByRole('button',{name:'编辑',exact:true}).nth(2).click();
+  const copyEdit=page.getByRole('dialog',{name:'编辑箱'});
+  await copyEdit.getByLabel('数量',{exact:true}).fill('7');
+  await copyEdit.getByRole('button',{name:'保存箱明细'}).click();
+  await page.getByText('V2 工厂实际装箱（4 箱 · 25 件）',{exact:true}).waitFor();
+  await copyGrid.getByRole('button',{name:'复制此箱',exact:true}).first().click();
+  await page.getByText('V2 工厂实际装箱（5 箱 · 31 件）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'保存草稿',exact:true}).click();
+  await page.getByText('草稿已保存。',{exact:true}).waitFor();
+  const copied=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).order.draft_payload.cartons;
+  assert.deepEqual(copied.map(b=>b.carton_no),[1,2,3,4,5]);
+  assert.deepEqual(copied.map(b=>b.lines[0].qty),[6,6,6,7,6]);
+  assert.deepEqual(copied[1],{...copied[0],carton_no:2});
+  console.log('COPY_CARTON_IN_PLACE_PASS');
+
 
   await page.getByRole('button',{name:'导入 AI 结果'}).click();
   const actualDialog=page.getByRole('dialog',{name:'导入 AI 结果'});
