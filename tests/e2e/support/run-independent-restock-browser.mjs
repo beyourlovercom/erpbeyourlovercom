@@ -67,8 +67,8 @@ try {
 
   await page.getByRole('button',{name:'保存草稿'}).click();
   await page.waitForURL(/\/logistics\/independent-restock\/\d+$/);
-  await page.getByRole('button',{name:'确认安排并冻结 V1'}).click();
-  await page.getByRole('button',{name:'确认完成并冻结 V2'}).waitFor();
+  await page.getByRole('button',{name:'确认安排并生成 V1'}).click();
+  await page.getByRole('button',{name:'保存并更新 V1'}).waitFor();
   await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
   const id=page.url().split('/').at(-1);
   const first=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
@@ -81,17 +81,25 @@ try {
   assert.equal(preview.reduce((n,r)=>n+r.qty,0),468);
   assert.equal(preview[0].weight_kg,15.5);
 
+  await page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'}).locator('input').first().fill('174');
+  await page.getByRole('button',{name:'保存并更新 V1'}).click();
+  await page.getByText('箱明细（29 箱）',{exact:true}).waitFor();
+  const revised=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
+  assert.equal(revised.v1_revision,2);
+  assert.equal(revised.lines.reduce((a,l)=>a+l.actual_qty,0),492);
+  assert.equal(revised.cartons.length,29);
   await page.getByText('V1 · 安排',{exact:false}).click();
   const v1DownloadPromise=page.waitForEvent('download');
   await page.getByRole('link',{name:'下载 V1 初始备货需求版 PI / PL'}).click();
   const v1Download=await v1DownloadPromise;
-  assert.equal(v1Download.suggestedFilename(),'UAT-RESTOCK-BROWSER-001-V1-PI-PL.xlsx');
+  assert.equal(v1Download.suggestedFilename(),'UAT-RESTOCK-BROWSER-001-V1-R2-PI-PL.xlsx');
   assert.equal(await v1Download.failure(),null);
   const savedV1=path.join(run.runRoot,v1Download.suggestedFilename());
   await v1Download.saveAs(savedV1);
   assert.equal(path.extname(savedV1),'.xlsx');
   assert.equal((await readFile(savedV1)).subarray(0,4).toString('hex'),'504b0304');
 
+  await page.getByRole('button',{name:'进入 V2 工厂校对'}).click();
   const green=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'});
   await green.locator('input').nth(2).fill('120');
   await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
@@ -99,7 +107,7 @@ try {
   await page.getByRole('button',{name:'确认完成并冻结 V2'}).click();
   await page.getByText('V2 · 完成',{exact:false}).waitFor();
   const saved=await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json();
-  assert.deepEqual(saved.versions[0].payload,first);
+  assert.deepEqual(saved.versions[0].payload,revised);
   assert.equal(saved.versions[1].payload.lines.reduce((a,l)=>a+l.actual_qty,0),444);
   assert.equal(saved.versions[1].payload.cartons.length,27);
   const facts=await (await context.request.get('/logistics/independent-restock/products?q=UAT-RESTOCK-414A',{headers:{Accept:'application/json'}})).json();
@@ -149,19 +157,19 @@ try {
   const nativePage=await context.newPage();
   await nativePage.goto('/logistics/independent-restock/'+id);
   for(const [version,label] of [[1,'V1 初始备货需求版'],[2,'V2 最终工厂校对版']]){
-    const name='UAT-RESTOCK-BROWSER-001-V'+version+'-PI-PL.xlsx';
+    const name='UAT-RESTOCK-BROWSER-001-V'+version+(version===1?'-R2':'')+'-PI-PL.xlsx';
     await nativePage.getByRole('link',{name:'下载 '+label+' PI / PL'}).click();
     let bytes=null;
     for(let i=0;i<80;i++){try{bytes=await readFile(path.join(nativeDir,name));if(bytes.length>100)break}catch{}await new Promise(r=>setTimeout(r,150))}
     assert(bytes&&bytes.length>100,'Native named XLSX not found: '+name);
     assert.equal(bytes.subarray(0,4).toString('hex'),'504b0304');
-    await runManagedChild('php',['-r','require "vendor/autoload.php"; $b=\\PhpOffice\\PhpSpreadsheet\\IOFactory::load($argv[1]); $p=$b->getSheet(1); $n=(int)$argv[2]; if($b->getSheetCount()!==2 || (int)$p->getCell("D".($n+5))->getCalculatedValue()!==$n || (int)$p->getCell("F".($n+5))->getCalculatedValue()!==(int)$argv[3] || (float)$p->getCell("G5")->getValue()!==15.5) throw new RuntimeException("Native XLSX content mismatch"); echo "NATIVE_XLSX_REOPEN_PASS ".basename($argv[1]).PHP_EOL;',path.join(nativeDir,name),String(version===1?28:27),String(version===1?468:444)],{env,timeout:30000});
+    await runManagedChild('php',['-r','require "vendor/autoload.php"; $b=\\PhpOffice\\PhpSpreadsheet\\IOFactory::load($argv[1]); $p=$b->getSheet(1); $n=(int)$argv[2]; if($b->getSheetCount()!==2 || (int)$p->getCell("D".($n+5))->getCalculatedValue()!==$n || (int)$p->getCell("F".($n+5))->getCalculatedValue()!==(int)$argv[3] || (float)$p->getCell("G5")->getValue()!==15.5) throw new RuntimeException("Native XLSX content mismatch"); echo "NATIVE_XLSX_REOPEN_PASS ".basename($argv[1]).PHP_EOL;',path.join(nativeDir,name),String(version===1?29:27),String(version===1?492:444)],{env,timeout:30000});
 
   }
   await nativePage.close();
-  console.log('NATIVE_CHROME_XLSX_PASS '+JSON.stringify({directory:nativeDir,filenames:['UAT-RESTOCK-BROWSER-001-V1-PI-PL.xlsx','UAT-RESTOCK-BROWSER-001-V2-PI-PL.xlsx']}));
+  console.log('NATIVE_CHROME_XLSX_PASS '+JSON.stringify({directory:nativeDir,filenames:['UAT-RESTOCK-BROWSER-001-V1-R2-PI-PL.xlsx','UAT-RESTOCK-BROWSER-001-V2-PI-PL.xlsx']}));
   assert.deepEqual(errors,[]);
-  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
+  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:492,cartons:29,revision:2},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
   if(hold){
     const detailPage=await context.newPage();
     await detailPage.goto('/logistics/independent-restock/'+id);

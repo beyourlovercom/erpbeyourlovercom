@@ -40,7 +40,7 @@ final class RestockController
         $payload['document_date'] ??= substr((string) $snapshot->created_at, 0, 10);
         $reference = preg_replace('/[^A-Za-z0-9._-]+/', '-', (string) ($payload['reference'] ?? ''));
         $reference = trim($reference, '.-') ?: 'restock-'.$id;
-        return response()->streamDownload(fn () => $workbook->output($payload, $version), $reference.'-V'.$version.'-PI-PL.xlsx', [
+        return response()->streamDownload(fn () => $workbook->output($payload, $version), $reference.'-V'.$version.($version===1&&($payload['v1_revision']??1)>1?'-R'.$payload['v1_revision']:'').'-PI-PL.xlsx', [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control' => 'private, no-store',
         ]);
@@ -132,7 +132,7 @@ final class RestockController
 
     public function update(Request $request, int $id, RestockService $service)
     {
-        $action = $request->validate(['action' => 'required|in:save,arrange,finalize'])['action'];
+        $action = $request->validate(['action' => 'required|in:save,arrange,revise_v1,finalize'])['action'];
         return response()->json(['id' => $service->save($request->all(), $request->user(), $id, $action)]);
     }
 }

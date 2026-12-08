@@ -78,6 +78,54 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertSame('MANUAL-BH',$payload['reference']);
     }
 
+    public function test_v1_can_be_revised_by_another_operator_and_latest_download_replaces_supply(): void
+    {
+        $w=Warehouse::create(['slug'=>'revise-v1','code'=>'RV1','name'=>'Fixture']);
+        $a=Product::create(['sku'=>'REVISE-A','name'=>'A','is_active'=>true]);
+        $b=Product::create(['sku'=>'REVISE-B','name'=>'B','is_active'=>true]);
+        $c=Product::create(['sku'=>'REVISE-C','name'=>'C','is_active'=>true]);
+        $u=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($u);
+        $url='/logistics/independent-restock';
+        $input=['reference'=>'REVISE-1','warehouse_id'=>$w->id,'lines'=>[
+            ['product_id'=>$a->id,'requested_qty'=>13,'units_per_carton'=>12,'rounding'=>'up'],
+            ['product_id'=>$b->id,'requested_qty'=>6,'units_per_carton'=>6,'rounding'=>'exact'],
+        ],'cartons'=>[]];
+        $id=$this->postJson($url,$input)->assertCreated()->json('id');
+        $url.='/'.$id;
+        $this->putJson($url,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
+        $old=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        $snapshot=json_decode($old->payload,true);
+        $input['lines']=[
+            ['product_id'=>$a->id,'requested_qty'=>30,'units_per_carton'=>12,'rounding'=>'up'],
+            ['product_id'=>$c->id,'requested_qty'=>5,'units_per_carton'=>null,'rounding'=>'exact'],
+        ];
+        $input['cartons']=array_values(array_filter($snapshot['cartons'],fn($box)=>$box['lines'][0]['product_id']===$a->id));
+        $this->actingAs($this->employee(['logistics.view']))->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertForbidden();
+        $second=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($second)->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertOk();
+        $this->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertStatus(409);
+        $data=$this->getJson($url)->assertOk()->assertJsonPath('versions.0.payload.v1_revision',2)->assertJsonPath('versions.0.payload.lines.0.actual_qty',36)->assertJsonPath('versions.0.payload.lines.1.actual_qty',5)->json();
+        self::assertCount(3,$data['versions'][0]['payload']['cartons']);
+        $this->assertDatabaseCount('independent_restock_versions',1);
+        $this->assertDatabaseHas('audit_records',['entity_type'=>'independent_restock_order','entity_id'=>(string)$id,'action'=>'inventory.independent_restock.revise_v1','actor_id'=>$second->id]);
+        $supply=app(\App\Modules\Inventory\Application\IndependentRestock\Supply::class)->forWarehouse($w);
+        self::assertSame(36,$supply[$a->id]['preparing']);
+        self::assertArrayNotHasKey($b->id,$supply);
+        self::assertSame(5,$supply[$c->id]['preparing']);
+        $workbook=$this->readWorkbook($url.'/versions/1/download','REVISE-1-V1-R2-PI-PL.xlsx');
+        self::assertSame(36,$workbook->getSheetByName('PI')->getCell('E5')->getValue());
+        self::assertSame(5,$workbook->getSheetByName('PI')->getCell('E6')->getValue());
+        $workbook->disconnectWorksheets();
+        $latest=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        self::assertSame($old->created_at,$latest->created_at);
+        $final=$data['versions'][0]['payload'];
+        $this->putJson($url,$final+['revision'=>2,'action'=>'finalize'])->assertOk();
+        $this->putJson($url,$input+['revision'=>3,'action'=>'revise_v1'])->assertStatus(409);
+        self::assertSame($latest->payload,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
+        $this->assertDatabaseCount('warehouse_inventory',0);
+    }
+
     private function readWorkbook(string $url, string $filename): \PhpOffice\PhpSpreadsheet\Spreadsheet
     {
         $response = $this->get($url)->assertOk()->assertDownload($filename);
