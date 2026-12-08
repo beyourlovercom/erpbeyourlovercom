@@ -24,11 +24,13 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/{id}', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'show'])->whereNumber('id');
     Route::get('/{id}/versions/{version}/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'download'])->whereNumber('id')->whereNumber('version');
     Route::get('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'scm'])->whereNumber('id');
+    Route::get('/{id}/actual-draft/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'downloadActualDraft'])->whereNumber('id');
     Route::middleware('can:logistics.operate')->group(function (): void {
         Route::post('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'store']);
         Route::put('/products/{product}/parameters', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'saveSharedParameters'])->whereNumber('product');
         Route::put('/{id}', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'update'])->whereNumber('id');
         Route::post('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'bindScm'])->whereNumber('id');
+        Route::post('/{id}/actual-preview', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'previewActual'])->whereNumber('id');
         Route::post('/{id}/cancel', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'cancel'])->whereNumber('id');
     });
 });

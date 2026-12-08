@@ -20,7 +20,7 @@ final class IndependentRestockServiceTest extends TestCase
         self::assertSame(':memory:', DB::connection()->getDatabaseName());
         Schema::create('users', function (Blueprint $t) { $t->id(); $t->boolean('is_active')->default(true); });
         Schema::create('warehouses', function (Blueprint $t) { $t->id(); $t->string('name')->default('测试仓'); });
-        Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); });
+        Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); $t->string('material_full_name')->nullable(); });
         Schema::create('product_packaging_profiles', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->boolean('is_active'); $t->unsignedInteger('units_per_carton')->nullable(); $t->unsignedBigInteger('current_measurement_record_id')->nullable(); $t->string('preset_key')->nullable(); $t->string('custom_method')->nullable(); });
         Schema::create('product_warehouse_skus', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('warehouse_id'); $t->string('sku'); $t->boolean('is_active'); $t->timestamp('verified_at')->nullable(); });
         Schema::create('product_material_versions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('material_code'); $t->string('material_name'); $t->boolean('factory_stock_approved'); $t->timestamp('verified_at')->nullable(); });
@@ -99,15 +99,15 @@ final class IndependentRestockServiceTest extends TestCase
         $service->save($input, $this->actor(), $id);
     }
 
-    public function test_stale_revision_and_mismatch_do_not_change_versions(): void
+    public function test_stale_revision_and_invalid_carton_do_not_change_versions(): void
     {
         $service = app(RestockService::class); $input = $this->input();
         $id = $service->save($input, $this->actor()); $input['revision'] = 0;
         $service->save($input, $this->actor(), $id, 'arrange');
         try { $service->save($input, $this->actor(), $id); self::fail('stale edit accepted'); } catch (HttpException $e) { self::assertSame(409, $e->getStatusCode()); }
         $input['revision'] = 1; $input['lines'][0]['actual_qty'] = 13;
-        $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => 1, 'qty' => 12]]]];
-        try { $service->save($input, $this->actor(), $id, 'finalize'); self::fail('mismatch accepted'); } catch (ValidationException $e) { self::assertArrayHasKey('cartons', $e->errors()); }
+        $input['cartons'] = [['carton_no' => 2, 'lines' => [['product_id' => 1, 'qty' => 12]]]];
+        try { $service->save($input, $this->actor(), $id, 'finalize'); self::fail('invalid carton numbering accepted'); } catch (ValidationException $e) { self::assertArrayHasKey('cartons', $e->errors()); }
         self::assertSame(1, DB::table('independent_restock_versions')->count());
         self::assertSame(1, DB::table('independent_restock_orders')->value('current_revision'));
     }

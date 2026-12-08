@@ -39,7 +39,10 @@ final class DocumentSnapshot
             $material = $materials->get($id);
             $unique = $material && $material->count() === 1 ? $material->first() : null;
             $line['code'] = filled($line['code'] ?? null) ? $line['code'] : ($unique?->material_code ?? null);
-            $line['description'] = ($unique?->material_name ?? ($product->material_full_name ?? null)) ?: ($product->name ?? null);
+            // V2 actual PL uses exactly the inventory matrix display name, never a handwritten alias.
+            $line['description'] = ($payload['v2_carton_first']??false)
+                ? self::inventoryName($product)
+                : (($unique?->material_name ?? ($product->material_full_name ?? null)) ?: ($product->name ?? null));
             $line['warehouse_sku'] = $mappings->get($id)?->sku ?: ($line['sku'] ?? null);
             $line['warehouse_sku_verified'] = filled($mappings->get($id)?->sku);
             $standard = $standards[$id] ?? [];
@@ -62,7 +65,7 @@ final class DocumentSnapshot
         unset($line);
         $byProduct = array_column($payload['lines'], null, 'product_id');
         foreach ($payload['cartons'] as &$box) {
-            if (count($box['lines']) !== 1) continue;
+            if (($payload['v2_carton_first']??false) || count($box['lines']) !== 1) continue;
             $entry = $box['lines'][0];
             $params = $byProduct[$entry['product_id']]['reference_parameters'] ?? [];
             if (empty($params['units_per_carton']) || (int)$params['units_per_carton'] !== (int)$entry['qty']) continue;
@@ -73,6 +76,11 @@ final class DocumentSnapshot
         unset($box);
 
         return $payload;
+    }
+
+    public static function inventoryName(?object $product): ?string
+    {
+        return ($product->material_full_name ?? null) ?: ($product->name ?? null);
     }
 
     private function positive(mixed $value): ?float
