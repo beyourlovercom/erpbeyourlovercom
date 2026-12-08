@@ -117,8 +117,8 @@ final class ProductLogisticsProjection
             $row = $selected[$p->id];
             if($r->status===ProductRestockParameters::STATUS){
                 $rows[]=['id'=>'restock-ref-'.$r->id,'sku'=>$p->sku,'material_name'=>$p->material_full_name ?: $p->name,
-                    'source'=>'备货实测参考（未审核）','kind'=>'备货标准包装参考','weight_kg'=>$m['carton_gross_weight_kg']??$m['unit_weight_kg']??null,
-                    'dimensions'=>$this->display($this->dimensions($m,'carton_')??$this->dimensions($m,'unit_')),'method'=>null,
+                    'source'=>'备货实测参考（未审核）','kind'=>'备货标准包装参考','weight_kg'=>$m['carton_gross_weight_kg']??$m['color_box_gross_kg']??$m['unit_weight_kg']??null,
+                    'dimensions'=>$this->display($this->dimensions($m,'carton_')??$this->dimensions($m,'package_')??$this->dimensions($m,'unit_')),'method'=>null,
                     'status'=>'参考','current'=>false,'observed_at'=>$r->submitted_at?->timezone('Asia/Shanghai')->format('Y-m-d H:i:s'),'reviewed_at'=>null,
                     'media_count'=>0,'reference'=>'备货参考 #'.$r->id,'href'=>route('products.show',$p->id)];
                 continue;

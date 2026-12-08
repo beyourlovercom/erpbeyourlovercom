@@ -5,6 +5,7 @@ import { router } from '@inertiajs/vue3'
 const props = defineProps<{
   productId: number
   approved: Record<string, string | number | null>
+  current?: Record<string, number | null>
   pendingCount?: number
 }>()
 
@@ -29,10 +30,10 @@ const submitting = ref(false)
 const submitted = ref(false)
 const changes = computed(() => Object.fromEntries(
   fields.map(field => [field.key, (values.value[field.key] ?? '').trim()])
-    .filter(([key, value]) => value !== '' && value !== String(props.approved[key] ?? ''))
+    .filter(([key, value]) => value !== '' && value !== String(props.current?.[key] ?? props.approved[key] ?? ''))
 ))
 const approvedValue = (key: string) => {
-  const value = props.approved[key]
+  const value = props.current?.[key] ?? props.approved[key]
   return value === null || value === undefined || value === '' ? '待审核 / 待填写' : String(value)
 }
 const submit = () => {
@@ -51,13 +52,13 @@ const submit = () => {
 
 <template>
   <div class="product-review-parameters">
-    <p class="review-help">左侧为已审核数据；右侧填写需要更改的新值。只提交有变化的字段，审核通过前不会修改现有产品参数。</p>
+    <p class="review-help">现行参数与备货页面共用；未审核参考值不等于已审核数据。填写需要更改的新值。只提交有变化的字段，审核通过前不会修改现有产品参数。</p>
     <p v-if="pendingCount" class="review-note">已有 {{ pendingCount }} 条参数待审核，请避免重复提交。</p>
     <p v-if="submitted" class="review-success" role="status">新参数已提交审核，原值保持不变。</p>
     <div class="review-grid">
       <label v-for="field in fields" :key="field.key" class="review-field">
         <span>{{ field.label }} <small v-if="field.unit">({{ field.unit }})</small></span>
-        <span class="review-approved">已确认：{{ approvedValue(field.key) }}</span>
+        <span class="review-approved">现行：{{ approvedValue(field.key) }}</span>
         <input v-model="values[field.key]" :type="field.numeric ? 'number' : 'text'" :step="field.key === 'units_per_carton' ? '1' : 'any'" :min="field.numeric ? '0.0001' : undefined" :placeholder="'填写新' + field.label" :aria-invalid="!!errors['measurements.' + field.key]" />
         <small v-if="errors['measurements.' + field.key]" class="review-error">{{ errors['measurements.' + field.key] }}</small>
       </label>

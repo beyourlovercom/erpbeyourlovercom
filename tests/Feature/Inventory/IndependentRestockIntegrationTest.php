@@ -27,6 +27,105 @@ final class IndependentRestockIntegrationTest extends TestCase
         return $user;
     }
 
+    public function test_shared_product_parameters_are_saved_immediately_and_visible_on_product_detail(): void
+    {
+        $this->withoutVite();
+        $p=Product::create(['sku'=>'SHARED-PARAM','name'=>'Fixture','is_active'=>true,'length_cm'=>25,'width_cm'=>18,'height_cm'=>10,'shipping_weight_kg'=>0.673]);
+        $url='/logistics/independent-restock/products/'.$p->id.'/parameters';
+        $input=['parameters'=>['units_per_carton'=>24,'unit_length_cm'=>26,'unit_weight_kg'=>0.7,'carton_length_cm'=>52]];
+        $this->actingAs($this->employee(['logistics.view']))->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',null);
+        $this->putJson($url,$input)->assertForbidden();
+        $u=$this->employee(['logistics.view','logistics.operate','products.view','products.operate']);
+        $this->actingAs($u)->getJson($url)->assertOk()->assertJsonPath('master.length_cm',fn($v)=>(float)$v===25.0);
+        $this->putJson($url,$input)->assertOk()->assertJsonPath('parameters.units_per_carton',24)->assertJsonPath('parameters.unit_length_cm',26);
+        $record=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::where('product_id',$p->id)->firstOrFail();
+        self::assertEquals(26,$record->measurements['package_length_cm']);
+        self::assertEquals(0.7,$record->measurements['color_box_gross_kg']);
+        self::assertArrayNotHasKey('unit_length_cm',$record->measurements);
+        $this->get('/products/'.$p->id)->assertOk()->assertInertia(fn($page)=>$page->component('Products/Show')->where('sharedPackagingMeasurements.package_length_cm',26)->where('sharedPackagingMeasurements.units_per_carton',24)->where('sharedPackagingMeasurements.color_box_gross_kg',0.7));
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>27]])->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
+        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
+        $this->putJson($url,['parameters'=>['units_per_carton'=>12]])->assertUnprocessable();
+        $this->assertDatabaseMissing('product_parameter_submissions',['product_id'=>$p->id,'status'=>'approved']);
+        $approved=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::create(['product_id'=>$p->id,'created_by'=>$u->id,'status'=>'approved','measurements'=>['package_length_cm'=>29],'accessories'=>[],'reviewed_by'=>$u->id,'reviewed_at'=>now(),'submitted_at'=>now()]);
+        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',29);
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>30]])->assertUnprocessable();
+        self::assertEquals(29,$approved->fresh()->measurements['package_length_cm']);
+        $this->assertDatabaseCount('independent_restock_orders',0);
+
+        $this->assertDatabaseHas('audit_records',['action'=>'product.restock_parameters.reference_added','actor_id'=>$u->id]);
+    }
+
+    public function test_reference_auto_generated_and_draft_editable_but_frozen_after_v1(): void
+    {
+        $u=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($u);
+        $w=Warehouse::create(['slug'=>'ref-auto','code'=>'REFA','name'=>'Fixture']);
+        $p=Product::create(['sku'=>'REF-AUTO','name'=>'Fixture','is_active'=>true]);
+        $url='/logistics/independent-restock';
+        $input=['warehouse_id'=>$w->id,'lines'=>[['product_id'=>$p->id,'requested_qty'=>12,'units_per_carton'=>12,'rounding'=>'exact']],'cartons'=>[]];
+        $id=$this->postJson($url,$input)->assertCreated()->json('id');
+        $first=DB::table('independent_restock_orders')->where('id',$id)->value('reference');
+        self::assertMatchesRegularExpression('/^007-BH-[0-9]{8}-[A-F0-9]{10}$/',$first);
+        $id2=$this->postJson($url,$input+['reference'=>''])->assertCreated()->json('id');
+        self::assertNotSame($first,DB::table('independent_restock_orders')->where('id',$id2)->value('reference'));
+        $this->putJson($url.'/'.$id,$input+['revision'=>0,'action'=>'save','reference'=>'MANUAL-BH'])->assertOk();
+        $this->postJson($url,$input+['reference'=>'MANUAL-BH'])->assertUnprocessable();
+        $this->putJson($url.'/'.$id,$input+['revision'=>1,'action'=>'arrange'])->assertOk();
+        $this->assertDatabaseHas('independent_restock_orders',['id'=>$id,'reference'=>'MANUAL-BH','status'=>'arranged']);
+        $this->putJson($url.'/'.$id,$input+['revision'=>2,'action'=>'save','reference'=>'OTHER'])->assertUnprocessable();
+        $payload=json_decode(DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'),true);
+        self::assertSame('MANUAL-BH',$payload['reference']);
+    }
+
+    public function test_v1_can_be_revised_by_another_operator_and_latest_download_replaces_supply(): void
+    {
+        $w=Warehouse::create(['slug'=>'revise-v1','code'=>'RV1','name'=>'Fixture']);
+        $a=Product::create(['sku'=>'REVISE-A','name'=>'A','is_active'=>true]);
+        $b=Product::create(['sku'=>'REVISE-B','name'=>'B','is_active'=>true]);
+        $c=Product::create(['sku'=>'REVISE-C','name'=>'C','is_active'=>true]);
+        $u=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($u);
+        $url='/logistics/independent-restock';
+        $input=['reference'=>'REVISE-1','warehouse_id'=>$w->id,'lines'=>[
+            ['product_id'=>$a->id,'requested_qty'=>13,'units_per_carton'=>12,'rounding'=>'up'],
+            ['product_id'=>$b->id,'requested_qty'=>6,'units_per_carton'=>6,'rounding'=>'exact'],
+        ],'cartons'=>[]];
+        $id=$this->postJson($url,$input)->assertCreated()->json('id');
+        $url.='/'.$id;
+        $this->putJson($url,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
+        $old=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        $snapshot=json_decode($old->payload,true);
+        $input['lines']=[
+            ['product_id'=>$a->id,'requested_qty'=>30,'units_per_carton'=>12,'rounding'=>'up'],
+            ['product_id'=>$c->id,'requested_qty'=>5,'units_per_carton'=>null,'rounding'=>'exact'],
+        ];
+        $input['cartons']=array_values(array_filter($snapshot['cartons'],fn($box)=>$box['lines'][0]['product_id']===$a->id));
+        $this->actingAs($this->employee(['logistics.view']))->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertForbidden();
+        $second=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($second)->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertOk();
+        $this->putJson($url,$input+['revision'=>1,'action'=>'revise_v1'])->assertStatus(409);
+        $data=$this->getJson($url)->assertOk()->assertJsonPath('versions.0.payload.v1_revision',2)->assertJsonPath('versions.0.payload.lines.0.actual_qty',36)->assertJsonPath('versions.0.payload.lines.1.actual_qty',5)->json();
+        self::assertCount(3,$data['versions'][0]['payload']['cartons']);
+        $this->assertDatabaseCount('independent_restock_versions',1);
+        $this->assertDatabaseHas('audit_records',['entity_type'=>'independent_restock_order','entity_id'=>(string)$id,'action'=>'inventory.independent_restock.revise_v1','actor_id'=>$second->id]);
+        $supply=app(\App\Modules\Inventory\Application\IndependentRestock\Supply::class)->forWarehouse($w);
+        self::assertSame(36,$supply[$a->id]['preparing']);
+        self::assertArrayNotHasKey($b->id,$supply);
+        self::assertSame(5,$supply[$c->id]['preparing']);
+        $workbook=$this->readWorkbook($url.'/versions/1/download','REVISE-1-V1-R2-PI-PL.xlsx');
+        self::assertSame(36,$workbook->getSheetByName('PI')->getCell('E5')->getValue());
+        self::assertSame(5,$workbook->getSheetByName('PI')->getCell('E6')->getValue());
+        $workbook->disconnectWorksheets();
+        $latest=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        self::assertSame($old->created_at,$latest->created_at);
+        $final=$data['versions'][0]['payload'];
+        $this->putJson($url,$final+['revision'=>2,'action'=>'finalize'])->assertOk();
+        $this->putJson($url,$input+['revision'=>3,'action'=>'revise_v1'])->assertStatus(409);
+        self::assertSame($latest->payload,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
+        $this->assertDatabaseCount('warehouse_inventory',0);
+    }
+
     private function readWorkbook(string $url, string $filename): \PhpOffice\PhpSpreadsheet\Spreadsheet
     {
         $response = $this->get($url)->assertOk()->assertDownload($filename);

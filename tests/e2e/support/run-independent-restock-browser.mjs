@@ -27,10 +27,18 @@ try {
   context.setDefaultTimeout(12000);
   const page=await context.newPage(); const errors=[];
   page.on('pageerror',e=>{errors.push(e.stack??e.message);console.log('BROWSER_PAGE_ERROR',e.stack??e.message)});
-  page.on('dialog',d=>d.accept());
+  const nativeDialogs=[];
+  page.on('dialog',async d=>{nativeDialogs.push(d.message());await d.dismiss()});
+  async function confirmInPage(target,label='确认继续'){
+    const modal=target.getByRole('alertdialog',{name:'请确认操作'});
+    await modal.waitFor();
+    await modal.getByRole('button',{name:label,exact:true}).click();
+    await modal.waitFor({state:'hidden'});
+  }
   await page.goto('/login');await page.getByLabel('邮箱').fill('admin@local.test');await page.locator('input[name=password]').fill(env.UAT_ADMIN_PASSWORD);await page.getByRole('button',{name:'登录系统'}).click();await page.waitForURL(u=>u.pathname!=='/login');
   await page.goto('/logistics/independent-restock');
   await page.getByRole('button',{name:'新建备货单'}).click();
+  assert.match(await page.getByLabel('备货单号').inputValue(),/^007-BH-[0-9]{8}-[A-F0-9]{10}$/);
   await page.getByLabel('备货单号').fill('UAT-RESTOCK-BROWSER-001');
   await page.getByLabel('目标仓库').selectOption({label:'UAT Restock Warehouse'});
   await page.getByLabel('运输方式').selectOption('sea');
@@ -46,8 +54,14 @@ try {
   const firstProduct=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-414A'});
   await firstProduct.getByRole('button',{name:'参数',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'产品包装参数'});
+  await dialog.getByText('产品主档尺寸：',{exact:false}).waitFor();
+  assert.equal(await dialog.locator('h2').evaluate(el=>getComputedStyle(el).color),'rgb(17, 17, 17)');
   for(const [label,value] of [['单件长 cm','10'],['单件宽 cm','8'],['单件高 cm','6'],['单件毛重 kg','0.9'],['整箱长 cm','58.8'],['整箱宽 cm','33.6'],['整箱高 cm','32.2'],['整箱毛重 kg','15.5']])await dialog.getByLabel(label,{exact:true}).fill(value);
   await dialog.getByRole('button',{name:'应用参数'}).click();
+  await dialog.waitFor({state:'hidden'});
+  const shared=await (await context.request.get('/logistics/independent-restock/products/'+(await context.request.get('/logistics/independent-restock/products?q=UAT-RESTOCK-414A',{headers:{Accept:'application/json'}}).then(r=>r.json()))[0].id+'/parameters',{headers:{Accept:'application/json'}})).json();
+  assert.equal(shared.parameters.unit_length_cm,10);
+  assert.equal(shared.parameters.carton_gross_weight_kg,15.5);
   await page.getByRole('button',{name:'读取仓库备货建议'}).click();
   await page.getByText('已导入 0 个新 SKU；原有需求数量保持不变。',{exact:true}).waitFor();
   await page.getByText('商品（实际备货 468 件）',{exact:true}).waitFor();
@@ -60,8 +74,9 @@ try {
 
   await page.getByRole('button',{name:'保存草稿'}).click();
   await page.waitForURL(/\/logistics\/independent-restock\/\d+$/);
-  await page.getByRole('button',{name:'确认安排并冻结 V1'}).click();
-  await page.getByRole('button',{name:'确认完成并冻结 V2'}).waitFor();
+  await page.getByRole('button',{name:'确认安排并生成 V1'}).click();
+  await confirmInPage(page,'确认生成 V1');
+  await page.getByRole('button',{name:'保存并更新 V1'}).waitFor();
   await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
   const id=page.url().split('/').at(-1);
   const first=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
@@ -74,25 +89,46 @@ try {
   assert.equal(preview.reduce((n,r)=>n+r.qty,0),468);
   assert.equal(preview[0].weight_kg,15.5);
 
+  await page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'}).locator('input').first().fill('174');
+  await page.getByRole('button',{name:'保存并更新 V1'}).click();
+  const revisionDialog=page.getByRole('alertdialog',{name:'请确认操作'});
+  await revisionDialog.waitFor();
+  await page.waitForTimeout(3300);
+  assert(await revisionDialog.isVisible(),'confirmation must remain visible beyond island timeout');
+  await revisionDialog.getByRole('button',{name:'取消',exact:true}).click();
+  await revisionDialog.waitFor({state:'hidden'});
+  const beforeRevision=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
+  assert.deepEqual(beforeRevision,first);
+  await page.getByRole('button',{name:'保存并更新 V1'}).click();
+  await confirmInPage(page,'确认更新 V1');
+  await page.getByText('箱明细（29 箱）',{exact:true}).waitFor();
+  const revised=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
+  assert.equal(revised.v1_revision,2);
+  assert.equal(revised.lines.reduce((a,l)=>a+l.actual_qty,0),492);
+  assert.equal(revised.cartons.length,29);
   await page.getByText('V1 · 安排',{exact:false}).click();
   const v1DownloadPromise=page.waitForEvent('download');
   await page.getByRole('link',{name:'下载 V1 初始备货需求版 PI / PL'}).click();
   const v1Download=await v1DownloadPromise;
-  assert.equal(v1Download.suggestedFilename(),'UAT-RESTOCK-BROWSER-001-V1-PI-PL.xlsx');
+  assert.equal(v1Download.suggestedFilename(),'UAT-RESTOCK-BROWSER-001-V1-R2-PI-PL.xlsx');
   assert.equal(await v1Download.failure(),null);
   const savedV1=path.join(run.runRoot,v1Download.suggestedFilename());
   await v1Download.saveAs(savedV1);
   assert.equal(path.extname(savedV1),'.xlsx');
   assert.equal((await readFile(savedV1)).subarray(0,4).toString('hex'),'504b0304');
 
+  await page.getByRole('button',{name:'进入 V2 工厂校对'}).click();
+  await confirmInPage(page,'进入 V2');
   const green=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'});
   await green.locator('input').nth(2).fill('120');
   await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
+  await confirmInPage(page);
   await page.getByText('箱明细（27 箱）',{exact:true}).waitFor();
   await page.getByRole('button',{name:'确认完成并冻结 V2'}).click();
+  await confirmInPage(page,'确认冻结 V2');
   await page.getByText('V2 · 完成',{exact:false}).waitFor();
   const saved=await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json();
-  assert.deepEqual(saved.versions[0].payload,first);
+  assert.deepEqual(saved.versions[0].payload,revised);
   assert.equal(saved.versions[1].payload.lines.reduce((a,l)=>a+l.actual_qty,0),444);
   assert.equal(saved.versions[1].payload.cartons.length,27);
   const facts=await (await context.request.get('/logistics/independent-restock/products?q=UAT-RESTOCK-414A',{headers:{Accept:'application/json'}})).json();
@@ -113,6 +149,7 @@ try {
   const select=page.getByLabel('关联已有批次');
   await select.selectOption('11111111-2222-4333-8444-555555555555');
   await page.getByRole('button',{name:'关联运输批次'}).click();
+  await confirmInPage(page,'确认继续');
   await page.locator('.history .box').filter({hasText:'UAT-RESTOCK-TRACK-001'}).waitFor();
   const linked=await (await context.request.get('/logistics/independent-restock/'+id+'/scm',{headers:{Accept:'application/json'}})).json();
   assert.equal(linked.bound.length,1);
@@ -142,19 +179,20 @@ try {
   const nativePage=await context.newPage();
   await nativePage.goto('/logistics/independent-restock/'+id);
   for(const [version,label] of [[1,'V1 初始备货需求版'],[2,'V2 最终工厂校对版']]){
-    const name='UAT-RESTOCK-BROWSER-001-V'+version+'-PI-PL.xlsx';
+    const name='UAT-RESTOCK-BROWSER-001-V'+version+(version===1?'-R2':'')+'-PI-PL.xlsx';
     await nativePage.getByRole('link',{name:'下载 '+label+' PI / PL'}).click();
     let bytes=null;
     for(let i=0;i<80;i++){try{bytes=await readFile(path.join(nativeDir,name));if(bytes.length>100)break}catch{}await new Promise(r=>setTimeout(r,150))}
     assert(bytes&&bytes.length>100,'Native named XLSX not found: '+name);
     assert.equal(bytes.subarray(0,4).toString('hex'),'504b0304');
-    await runManagedChild('php',['-r','require "vendor/autoload.php"; $b=\\PhpOffice\\PhpSpreadsheet\\IOFactory::load($argv[1]); $p=$b->getSheet(1); $n=(int)$argv[2]; if($b->getSheetCount()!==2 || (int)$p->getCell("D".($n+5))->getCalculatedValue()!==$n || (int)$p->getCell("F".($n+5))->getCalculatedValue()!==(int)$argv[3] || (float)$p->getCell("G5")->getValue()!==15.5) throw new RuntimeException("Native XLSX content mismatch"); echo "NATIVE_XLSX_REOPEN_PASS ".basename($argv[1]).PHP_EOL;',path.join(nativeDir,name),String(version===1?28:27),String(version===1?468:444)],{env,timeout:30000});
+    await runManagedChild('php',['-r','require "vendor/autoload.php"; $b=\\PhpOffice\\PhpSpreadsheet\\IOFactory::load($argv[1]); $p=$b->getSheet(1); $n=(int)$argv[2]; if($b->getSheetCount()!==2 || (int)$p->getCell("D".($n+5))->getCalculatedValue()!==$n || (int)$p->getCell("F".($n+5))->getCalculatedValue()!==(int)$argv[3] || (float)$p->getCell("G5")->getValue()!==15.5) throw new RuntimeException("Native XLSX content mismatch"); echo "NATIVE_XLSX_REOPEN_PASS ".basename($argv[1]).PHP_EOL;',path.join(nativeDir,name),String(version===1?29:27),String(version===1?492:444)],{env,timeout:30000});
 
   }
   await nativePage.close();
-  console.log('NATIVE_CHROME_XLSX_PASS '+JSON.stringify({directory:nativeDir,filenames:['UAT-RESTOCK-BROWSER-001-V1-PI-PL.xlsx','UAT-RESTOCK-BROWSER-001-V2-PI-PL.xlsx']}));
+  console.log('NATIVE_CHROME_XLSX_PASS '+JSON.stringify({directory:nativeDir,filenames:['UAT-RESTOCK-BROWSER-001-V1-R2-PI-PL.xlsx','UAT-RESTOCK-BROWSER-001-V2-PI-PL.xlsx']}));
+  assert.deepEqual(nativeDialogs,[]);
   assert.deepEqual(errors,[]);
-  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
+  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:492,cartons:29,revision:2},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
   if(hold){
     const detailPage=await context.newPage();
     await detailPage.goto('/logistics/independent-restock/'+id);
@@ -163,8 +201,40 @@ try {
     await listPage.getByRole('button',{name:'新建备货单'}).waitFor();
     const scmPage=await context.newPage();await scmPage.goto('/logistics/restock');
     await scmPage.getByText('UAT-RESTOCK-TRACK-001',{exact:false}).first().waitFor();
-    await detailPage.bringToFront();
-    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),tabs:4,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
+    await scmPage.getByRole('link',{name:'开始备货',exact:true}).waitFor();
+    await scmPage.getByRole('button',{name:/上传运单表/}).click();
+    const createPage=await context.newPage();
+    await createPage.goto('/logistics/independent-restock');
+    await createPage.getByRole('button',{name:'新建备货单'}).click();
+    assert.match(await createPage.getByLabel('备货单号').inputValue(),/^007-BH-[0-9]{8}-[A-F0-9]{10}$/);
+    const reviewPage=await context.newPage();
+    await reviewPage.goto('/logistics/independent-restock');
+
+    await reviewPage.getByRole('button',{name:'新建备货单'}).click();
+    await reviewPage.getByLabel('目标仓库').selectOption({label:'UAT Restock Warehouse'});
+    await reviewPage.getByLabel('运输方式').selectOption('sea');
+    await reviewPage.getByLabel('搜索 SKU / 商品名称').fill('UAT-RESTOCK-414A');
+    await reviewPage.getByRole('button',{name:'搜索',exact:true}).click();
+    await reviewPage.locator('.results button').filter({hasText:'UAT-RESTOCK-414A'}).click();
+    await reviewPage.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-414A'}).locator('input').first().fill('24');
+    await reviewPage.getByRole('button',{name:'保存草稿'}).click();
+    await reviewPage.waitForURL(/\/logistics\/independent-restock\/\d+$/);
+    await reviewPage.getByRole('button',{name:'确认安排并生成 V1'}).click();
+    await confirmInPage(reviewPage,'确认生成 V1');
+    await reviewPage.getByRole('button',{name:'保存并更新 V1'}).waitFor();
+
+    const paramPage=await context.newPage(); await paramPage.goto(reviewPage.url());
+    await paramPage.getByRole('button',{name:'参数',exact:true}).first().click();
+    const paramDialog=paramPage.getByRole('dialog',{name:'产品包装参数'});
+    await paramDialog.getByText('产品主档尺寸：',{exact:false}).waitFor();
+    assert.equal(await paramDialog.getByLabel('单件长 cm',{exact:true}).inputValue(),'10');
+    assert.equal(await paramDialog.locator('h2').evaluate(el=>getComputedStyle(el).color),'rgb(17, 17, 17)');
+    const productPage=await context.newPage();await productPage.goto('/products/'+facts[0].id);
+    assert.equal(new URL(productPage.url()).pathname,'/products/'+facts[0].id);
+    const productEditPage=await context.newPage();await productEditPage.goto('/products/'+facts[0].id+'/edit');
+    assert.equal(new URL(productEditPage.url()).pathname,'/products/'+facts[0].id+'/edit');
+    await reviewPage.bringToFront();
+    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),tabs:9,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
     await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
   }
 } finally {

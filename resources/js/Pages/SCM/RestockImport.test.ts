@@ -9,7 +9,7 @@ const record={id:'12345678-0000-4000-8000-000000000000',row:2,ship:'2026-11-20',
 const button=(w:ReturnType<typeof mount>,name:string)=>{const b=w.findAll('button').find(b=>b.text().trim()===name);if(!b)throw Error('missing '+name);return b}
 describe('SCM P2 import UI',()=>{
  it('uploads, previews, applies and displays real records separately from demo',async()=>{
-  vi.mocked(axios.post).mockResolvedValueOnce({data:{token:'preview',duplicate:false,plan:[{action:'new',reason:'',id:null,batch:record}]}}).mockResolvedValueOnce({data:{records:[record],result:{count:1,duplicate:false}}})
+  vi.mocked(axios.post).mockResolvedValueOnce({data:{token:'preview',duplicate:false,plan:[{action:'new',reason:'',id:null,batch:record}]}}).mockResolvedValueOnce({data:{records:[{...record,restockLink:{id:42,reference:'AUTO-42'}}],result:{count:1,duplicate:false,auto_linked:1,already_linked:0,pending_link:0}}})
   const w=mount(Restock,{props:{importedBatches:[],canImport:true}})
   expect(w.text()).not.toContain('DEMO-SEA-001')
   await button(w,'↑ 上传运单表').trigger('click')
@@ -21,8 +21,11 @@ describe('SCM P2 import UI',()=>{
   expect(w.text()).not.toContain('SCM-12345678')
   await button(w,'确认导入并保存').trigger('click');await flushPromises()
   expect(w.text()).toContain('成功保存 1 个批次')
+  expect(w.text()).toContain('自动关联 1')
+  expect(w.get('a[href="/logistics/independent-restock/42"]').text()).toContain('AUTO-42')
   await button(w,'SCM-12345678').trigger('click')
   expect(w.text()).toContain('TRACK-TEST-001')
+  expect(w.get('a[href="/logistics/independent-restock/42"]').text()).toContain('AUTO-42')
   expect(w.text()).toContain('原表备注')
   expect(w.text()).toContain('SKU 未映射')
   expect(w.text()).not.toContain('人工数量核验')

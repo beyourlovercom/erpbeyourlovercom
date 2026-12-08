@@ -16,6 +16,24 @@ final class ProductRestockParameters
     public const STATUS = 'restock_ref';
     public const FIELDS = ['units_per_carton','unit_length_cm','unit_width_cm','unit_height_cm','unit_weight_kg','carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'];
 
+    public const MEASUREMENT_KEYS = ['unit_length_cm'=>'package_length_cm','unit_width_cm'=>'package_width_cm','unit_height_cm'=>'package_height_cm','unit_weight_kg'=>'color_box_gross_kg'];
+
+    /** Product detail and restock use the same effective packaging facts. */
+    public function productMeasurements(int $id): array
+    {
+        $facts=$this->forProductIds([$id])[$id];
+        $values=[];
+        foreach(self::FIELDS as $key) if($facts[$key]!==null) $values[self::MEASUREMENT_KEYS[$key]??$key]=$facts[$key];
+        return $values;
+    }
+
+    public function shared(int $id): array
+    {
+        $master=DB::table('products')->where('id',$id)->first(['length_cm','width_cm','height_cm','weight_kg','shipping_weight_kg']);
+        abort_unless($master,404);
+        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master];
+    }
+
     public function __construct(private readonly ProductPackagingStandardReader $standards, private readonly AuditRecorder $audit) {}
 
     public function forProductIds(array $ids): array
@@ -54,9 +72,9 @@ final class ProductRestockParameters
             }
             foreach($references as $r){
                 $m=$r->measurements??[];
-                foreach(['unit_length_cm','unit_width_cm','unit_height_cm','unit_weight_kg'] as $key)$put($key,$m[$key]??null,'restock_reference');
+                foreach(['unit_length_cm','unit_width_cm','unit_height_cm','unit_weight_kg'] as $key)$put($key,$m[self::MEASUREMENT_KEYS[$key]??$key]??$m[$key]??null,'restock_reference');
                 if($result['units_per_carton']!==null&&(int)($m['units_per_carton']??0)===$result['units_per_carton']){
-                    foreach(['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key)$put($key,$m[$key]??null,'restock_reference');
+                    foreach(['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key)$put($key,$m[self::MEASUREMENT_KEYS[$key]??$key]??$m[$key]??null,'restock_reference');
                 }
             }
             $result['sources']=$sources;
@@ -66,22 +84,26 @@ final class ProductRestockParameters
     }
 
     /** Fill missing fields only. An ordinary restock never creates approved measurements. */
-    public function remember(int $productId,array $candidate,string $reference,Authenticatable $actor): void
+    public function remember(int $productId,array $candidate,string $reference,Authenticatable $actor,bool $replaceReferences=false): void
     {
-        DB::transaction(function()use($productId,$candidate,$reference,$actor){
+        DB::transaction(function()use($productId,$candidate,$reference,$actor,$replaceReferences){
             if(!DB::table('products')->where('id',$productId)->lockForUpdate()->first())return;
             $current=$this->forProductIds([$productId])[$productId];
             $new=[];
             foreach(self::FIELDS as $key){
                 $value=$candidate[$key]??null;
-                if($current[$key]!==null||!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
+                if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
+                if($current[$key]!==null && (!$replaceReferences || ($current['sources'][$key]??null)!=='restock_reference' || (float)$current[$key]===(float)$value))continue;
+                // A reference case-count change must not invalidate previously recorded carton dimensions.
+                if($key==='units_per_carton' && $current[$key]!==null)continue;
                 if($key==='units_per_carton'&&floor((float)$value)!==(float)$value)continue;
                 if(str_starts_with($key,'carton_')&&((int)($candidate['units_per_carton']??0)!==(int)($current['units_per_carton']??$new['units_per_carton']??0)||empty($candidate['units_per_carton'])))continue;
                 $new[$key]=$key==='units_per_carton'?(int)$value:(float)$value;
             }
             if(!$new)return;
             if(array_filter(array_keys($new),fn($key)=>str_starts_with($key,'carton_')))$new['units_per_carton']=(int)$candidate['units_per_carton'];
-            $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::STATUS,'measurements'=>$new,'accessories'=>[],'notes'=>'备货实测参考（未审核）：'.$reference,'submitted_at'=>now()]);
+            $canonical=[]; foreach($new as $key=>$value)$canonical[self::MEASUREMENT_KEYS[$key]??$key]=$value;
+            $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::STATUS,'measurements'=>$canonical,'accessories'=>[],'notes'=>'备货实测参考（未审核）：'.$reference,'submitted_at'=>now()]);
             $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.reference_added',ProductParameterSubmission::class,$record->id,null,['product_id'=>$productId,'measurements'=>$new,'reference'=>$reference]);
         });
     }
