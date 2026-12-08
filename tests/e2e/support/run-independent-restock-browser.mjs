@@ -3,10 +3,11 @@ import { chromium } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 process.env.BYL_E2E_BROWSER='chrome';
+const hold=process.env.BYL_RESTOCK_OWNER_UAT==='1';
 let run, server, browser;
 try {
   run=await createDisposableRun();
-  const env={...run.env,UAT_ADMIN_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_OWNER_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_LOGISTICS_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_RESTRICTED_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_PROCUREMENT_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD};
+  const env={...run.env,UAT_ADMIN_PASSWORD:hold?'password':run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_OWNER_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_LOGISTICS_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_RESTRICTED_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD,UAT_PROCUREMENT_PASSWORD:run.env.BYL_E2E_ACTIVE_PASSWORD};
   await runManagedChild('php',['tests/e2e/support/provision-users.php','--runtime-preflight'],{env,timeout:30000});
   await runManagedChild('php',['artisan','migrate','--force','--quiet'],{env,timeout:30000});
   assertRuntimeEnvironment(env,run.runRoot,{allowPopulatedDatabase:true});
@@ -18,7 +19,7 @@ try {
   let ready=false;
   for(let i=0;i<80;i++){try{if((await fetch(base+'/login')).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}
   assert(ready,'test server not ready');
-  browser=await chromium.launch({channel:'chrome',headless:true});
+  browser=await chromium.launch({channel:'chrome',headless:!hold});
   const context=await browser.newContext({viewport:{width:1500,height:900},baseURL:base});
   await context.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
   context.setDefaultTimeout(12000);
@@ -100,6 +101,18 @@ try {
 
   assert.deepEqual(errors,[]);
   console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
+  if(hold){
+    const detailPage=await context.newPage();
+    await detailPage.goto('/logistics/independent-restock/'+id);
+    await detailPage.getByRole('link',{name:'下载 V2 最终工厂校对版 PI / PL'}).waitFor();
+    const listPage=await context.newPage();await listPage.goto('/logistics/independent-restock');
+    await listPage.getByRole('button',{name:'新建备货单'}).waitFor();
+    const scmPage=await context.newPage();await scmPage.goto('/logistics/restock');
+    await scmPage.getByText('UAT-RESTOCK-TRACK-001',{exact:false}).first().waitFor();
+    await detailPage.bringToFront();
+    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),tabs:4,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',database:'isolated synthetic SQLite'}));
+    await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
+  }
 } finally {
   await browser?.close();
   if(server&&!server.killed){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}

@@ -4,6 +4,13 @@ on:
     branches: [main]
     paths:
       - 'app/Modules/Logistics/Application/Restock/**'
+      - 'app/Modules/Inventory/Application/IndependentRestock/**'
+      - 'app/Modules/Inventory/Application/WarehouseRestockProjection.php'
+      - 'resources/js/Pages/Inventory/IndependentRestock*'
+      - 'resources/js/Pages/Inventory/WarehouseShow.vue'
+      - 'tests/Feature/Inventory/IndependentRestock*'
+      - 'tests/Unit/Inventory/IndependentRestock*'
+      - 'database/migrations/*independent_restock*'
       - 'app/Modules/Logistics/Experience/Jobs/ProcessScmInboundRead.php'
       - 'resources/js/Pages/SCM/**'
       - 'resources/js/Components/SCM/**'
@@ -29,8 +36,8 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: npm ci --no-audit --no-fund
       - run: ln -s Pages resources/js/pages
-      - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php
-      - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM
+      - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Inventory/IndependentRestockServiceTest.php tests/Feature/Inventory/IndependentRestockIntegrationTest.php tests/Feature/Inventory/IndependentRestockSupplyTest.php tests/Feature/Inventory/WarehouseRestockPlanTest.php tests/Feature/Inventory/WarehouseRestockUnitsPerCartonTest.php tests/Unit/Inventory/IndependentRestockPackingTest.php tests/Unit/Inventory/IndependentRestockWorkbookTest.php
+      - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts
       - run: npm run typecheck
       - run: npm run build
       - name: Production route scope
