@@ -15,6 +15,7 @@ use App\Modules\Logistics\Application\ShipOut\ShipOutProductionV1OperatorAccess;
 use App\Modules\Logistics\Experience\Jobs\ProcessShipOutProductionBatch;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -75,6 +76,35 @@ final class ShipOutProductionBatchTest extends TestCase
         ]);
 
         return $order;
+    }
+
+    public function test_candidate_selection_excludes_unpaid_and_stale_woo_orders_without_provider_io(): void
+    {
+        Http::fake();
+        $user = $this->operator();
+        $manual = $this->approvedOrder($user, '1');
+        $pending = $this->approvedOrder($user, '2');
+        $paid = $this->approvedOrder($user, '3');
+        foreach ([$pending, $paid] as $order) {
+            $order->update(['source_type' => 'woocommerce']);
+            $order->financials()->create([
+                'currency' => 'USD', 'provider_order_status' => $order->id === $paid->id ? 'processing' : 'pending',
+                'paid_at' => $order->id === $paid->id ? now() : null,
+            ]);
+        }
+        config(['services.woocommerce.order_sync_enabled' => true,
+            'services.woocommerce.connection_key' => 'batch-payment-test']);
+        $service = app(ShipOutProductionBatchService::class);
+        $this->assertSame([$manual->id], $service->candidateIds());
+        SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce',
+            'connection_key' => 'batch-payment-test', 'status' => 'completed',
+            'started_at' => now()->subMinutes(5), 'completed_at' => now(),
+        ]);
+        $this->assertSame([$manual->id, $paid->id], $service->candidateIds());
+        $paid->financials()->update(['provider_order_status' => 'refunded']);
+        $this->assertSame([$manual->id], $service->candidateIds());
+        Http::assertNothingSent();
     }
 
     public function test_production_administrator_can_read_paused_button_and_prior_batch_but_cannot_submit(): void

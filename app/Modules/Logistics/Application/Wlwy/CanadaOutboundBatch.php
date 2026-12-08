@@ -142,7 +142,7 @@ final class CanadaOutboundBatch
             || $order->shipmentAttempts()->exists()) {
             throw new RuntimeException('CA_ORDER_NOT_READY');
         }
-        $this->payment->assertAllowed($order);
+        $this->payment->assertDispatchAllowed($order);
         $required = $order->items->groupBy('product_id')->map(fn ($rows) => (int) $rows->sum('quantity'))->sortKeys()->all();
         $hold = $this->reservations->activeForOrder((int) $order->id);
         if (! $hold || (int) $hold['warehouse_id'] !== (int) $s->warehouse_id

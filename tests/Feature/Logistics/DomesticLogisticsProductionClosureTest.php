@@ -502,6 +502,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_pending_exports_convert_recorded_fx_to_usd_without_writing_finance_or_fetching_rates(): void
     {
+        $this->healthyWooSyncFixture();
         Http::fake();
         Cache::put('ecb_fx_snapshot', [
             'rates' => ['CNY' => 8.4, 'USD' => 1.2, 'GBP' => 0.8, 'CAD' => 1.6, 'AUD' => 2.0],
@@ -525,6 +526,7 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
             $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => $currency]);
             $order->financials()->create([
                 'currency' => $currency, 'provider_order_total' => $total, 'paid_at' => now(),
+                'provider_order_status' => 'processing',
                 'fx_rate' => $rate, 'fx_rate_date' => $rate ? '2026-11-25' : null,
                 'fx_rate_source' => $rate ? 'settings_fx_posting:fixture' : null,
             ]);
@@ -553,11 +555,13 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_pending_export_split_uses_parent_currency_and_snapshot(): void
     {
+        $this->healthyWooSyncFixture();
         Http::fake();
         $parent = $this->domesticOrder('007-FX-PARENT', '4PX', true, '111', 1);
         $parent->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
         $parent->financials()->create([
             'currency' => 'EUR', 'provider_order_total' => '99.95',
+            'provider_order_status' => 'processing', 'paid_at' => now(),
             'fx_rate' => '1.12345678', 'fx_rate_date' => '2026-11-25', 'fx_rate_source' => 'settings_fx_posting:fixture',
         ]);
         $child = $this->domesticOrder('007-FX-CHILD', '4PX', true, '111', 1);
@@ -579,13 +583,14 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_selected_domestic_export_isolates_missing_fx_without_exporting_unselected_orders(): void
     {
+        $this->healthyWooSyncFixture();
         Http::fake();
         Cache::forget('ecb_fx_snapshot');
         $good = $this->domesticOrder('C55101-007', '4PX', true, '111', 1);
         $bad = $this->domesticOrder('C55102-007', '4PX', true, '222', 1);
         $other = $this->domesticOrder('C55103-007', '4PX', true, '333', 1);
         $bad->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
-        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $bad->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
         $viewer = $this->logisticsViewer();
         foreach (['export', 'export-sku-merged'] as $endpoint) {
             $response = $this->actingAs($viewer)->get('/logistics/china/pending-batch/'.$endpoint.'?'.http_build_query(['order_ids' => [$good->id, $bad->id]]))
@@ -598,11 +603,12 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
 
     public function test_pending_exports_reject_missing_recorded_fx_with_order_specific_error(): void
     {
+        $this->healthyWooSyncFixture();
         Http::fake();
         Cache::forget('ecb_fx_snapshot');
         $order = $this->domesticOrder('007-FX-MISSING', '4PX', true, '111', 1);
         $order->update(['source_type' => OrderSourceType::WooCommerce, 'currency' => 'EUR']);
-        $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now()]);
+        $order->financials()->create(['currency' => 'EUR', 'provider_order_total' => '100.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
         foreach (['export', 'exportSkuMerged'] as $method) {
             try {
                 app(DomesticPendingBatchExporter::class)->$method(collect([$order->fresh()]));
@@ -1012,6 +1018,17 @@ final class DomesticLogisticsProductionClosureTest extends TestCase
         $user->roles()->attach($role);
 
         return $user;
+    }
+
+    private function healthyWooSyncFixture(): void
+    {
+        config(['services.woocommerce.order_sync_enabled' => true,
+            'services.woocommerce.connection_key' => 'fx-test']);
+        \App\Modules\Sync\Infrastructure\Models\SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce',
+            'connection_key' => 'fx-test', 'status' => 'completed',
+            'started_at' => now()->subMinutes(5), 'completed_at' => now(),
+        ]);
     }
 
     private function attachBarcode(Order $order): void

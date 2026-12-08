@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Application\ShipOut;
 
 use App\Modules\Logistics\Application\AllocationDispatchFence;
+use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
@@ -119,8 +120,12 @@ final class ShipOutProductionBatchService
             $query->whereIn('order_id', $selectedOrderIds);
         }
 
-        return $query->orderBy('id')->limit(self::MAX_ORDERS + 1)
-            ->pluck('order_id')->map(fn ($id) => (int) $id)->all();
+        $ids = $query->orderBy('id')->limit(self::MAX_ORDERS + 1)
+            ->pluck('order_id')->map(fn ($id) => (int) $id);
+        $decisions = app(FulfillmentPaymentGate::class)
+            ->prepareDispatch(Order::query()->whereIn('id', $ids)->get());
+
+        return $ids->filter(fn ($id) => $decisions[$id]['allowed'] ?? false)->values()->all();
     }
 
     /** @param list<int>|null $selectedOrderIds */

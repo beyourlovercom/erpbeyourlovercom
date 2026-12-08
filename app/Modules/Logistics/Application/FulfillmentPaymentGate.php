@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Orders\Application\PaymentAuthorityService;
 use App\Modules\Orders\Application\PaymentAuthorityState;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Sync\Application\WooOrderSyncHealthReader;
 use Illuminate\Database\Eloquent\Model;
 
 final class FulfillmentPaymentGate
@@ -27,6 +28,42 @@ final class FulfillmentPaymentGate
         return collect($this->payments->statesFor($orders))
             ->map(fn (PaymentAuthorityState $state): array => $this->decision($state))
             ->all();
+    }
+
+    /** New dispatch only: use local synchronized payment and inbound sync health. */
+    public function evaluateDispatch(Model $order): array
+    {
+        $decision = $this->evaluate($order);
+
+        return $this->dispatchDecision($decision);
+    }
+
+    /** Evaluate one synchronized snapshot for a batch before enqueue. */
+    public function prepareDispatch(iterable $orders): array
+    {
+        $decisions = $this->prepare($orders);
+        $healthy = ! collect($decisions)->contains(fn ($d) => $d['state'] === PaymentAuthorityState::Paid->value)
+            || app(WooOrderSyncHealthReader::class)->snapshot()['health'] === 'ok';
+
+        return array_map(fn ($decision) => $this->dispatchDecision($decision, $healthy), $decisions);
+    }
+
+    private function dispatchDecision(array $decision, ?bool $healthy = null): array
+    {
+        if ($decision['state'] === PaymentAuthorityState::Paid->value
+            && ! ($healthy ?? (app(WooOrderSyncHealthReader::class)->snapshot()['health'] === 'ok'))) {
+            $decision['allowed'] = false;
+            $decision['reason_code'] = 'payment_sync_unavailable';
+            $decision['reason_label'] = '官网订单同步异常或过期，暂停新发货。';
+        }
+
+        return $decision;
+    }
+
+    public function assertDispatchAllowed(Model $order): void
+    {
+        $decision = $this->evaluateDispatch($order);
+        abort_unless($decision['allowed'], 409, $decision['reason_label']);
     }
 
     public function assertAllowed(Model $order): void

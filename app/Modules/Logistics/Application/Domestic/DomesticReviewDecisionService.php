@@ -53,6 +53,9 @@ final class DomesticReviewDecisionService
                 && ($decision === 'reject' || blank($locked->shipment->tracking_number)),
                 409, '已进入实际发货的订单不可撤回审核。');
             abort_if($locked->externalReferences->contains('provider', 'historical_logistics'), 409, '历史物流订单不可操作。');
+            if (in_array($decision, ['approve', 'restock'], true)) {
+                app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertAllowed($locked);
+            }
 
             $before = [
                 'workflow_status' => $locked->workflow_status,

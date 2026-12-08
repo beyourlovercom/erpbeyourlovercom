@@ -8,6 +8,19 @@ final class PaymentAuthorityService
 {
     public function state(Order $order): PaymentAuthorityState
     {
+        $order = Order::query()->find($order->getKey());
+        if (! $order) {
+            return PaymentAuthorityState::Unconfirmed;
+        }
+        if ($order->fulfillment_parent_id !== null) {
+            $parent = $order->fulfillmentParent()->first();
+            if (! $parent || $parent->fulfillment_parent_id !== null) {
+                return PaymentAuthorityState::Unconfirmed;
+            }
+            $order = $parent;
+        } elseif ($order->order_kind === OrderKind::FulfillmentDerived) {
+            return PaymentAuthorityState::Unconfirmed;
+        }
         if ($this->isHistorical($order) || ! $this->isWooCustomerOrder($order)) {
             return PaymentAuthorityState::NotRequired;
         }
@@ -33,7 +46,7 @@ final class PaymentAuthorityService
             return $blocked;
         }
 
-        if ($status === '' || $financials->paid_at === null) {
+        if (! in_array($status, ['processing', 'completed'], true) || $financials->paid_at === null) {
             return PaymentAuthorityState::Unconfirmed;
         }
 
@@ -49,7 +62,7 @@ final class PaymentAuthorityService
         }
 
         $fresh = Order::query()
-            ->with(['externalReferences', 'financials'])
+            ->with(['externalReferences', 'financials', 'fulfillmentParent.externalReferences', 'fulfillmentParent.financials'])
             ->whereKey($ids->all())
             ->get()
             ->keyBy('id');
@@ -67,6 +80,15 @@ final class PaymentAuthorityService
 
     private function stateFromFreshSnapshot(Order $order): PaymentAuthorityState
     {
+        if ($order->fulfillment_parent_id !== null) {
+            $parent = $order->fulfillmentParent;
+            if (! $parent || $parent->fulfillment_parent_id !== null) {
+                return PaymentAuthorityState::Unconfirmed;
+            }
+            $order = $parent;
+        } elseif ($order->order_kind === OrderKind::FulfillmentDerived) {
+            return PaymentAuthorityState::Unconfirmed;
+        }
         $references = $order->externalReferences;
         if ($references->contains('provider', 'historical_logistics')) {
             return PaymentAuthorityState::NotRequired;
@@ -105,7 +127,7 @@ final class PaymentAuthorityService
             return $blocked;
         }
 
-        if ($status === '' || $financials->paid_at === null) {
+        if (! in_array($status, ['processing', 'completed'], true) || $financials->paid_at === null) {
             return PaymentAuthorityState::Unconfirmed;
         }
 

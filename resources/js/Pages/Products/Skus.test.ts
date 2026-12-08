@@ -89,6 +89,32 @@ describe('SKU matrix shared Grid regression',()=>{
     expect(w.get('[role=dialog]').get('textarea').attributes('readonly')).toBeUndefined()
     w.unmount()
   })
+  it('edits an already bound code and display name without transferring stock approval',async()=>{
+    vi.mocked(axios.put).mockResolvedValueOnce({data:{message:'saved'}})
+    const single={...product,material_name:'Business name',material_versions:[{...product.material_versions[0],factory_stock_approved:true}]}
+    const w=mount(Skus,{props:{...props,products:{...props.products,data:[single]}}})
+    await flushPromises()
+    const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[]
+    cols.find(c=>c.colId==='material_code').cellRendererParams.activate(grid.props('rows')[0])
+    await w.vm.$nextTick()
+    const dialog=w.get('[role=dialog]')
+    const code=dialog.get('input[maxlength="128"]')
+    const name=dialog.get('textarea')
+    expect(code.attributes('readonly')).toBeUndefined()
+    expect(name.attributes('readonly')).toBeUndefined()
+    expect((name.element as HTMLTextAreaElement).value).toBe('Business name')
+    await code.setValue('CORRECTED')
+    await name.setValue('New business name')
+    expect(dialog.find('input[type=checkbox]').exists()).toBe(false)
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    expect(axios.put).toHaveBeenLastCalledWith('/products/5/material-info',{
+      manual_material_edit:true,material_id:1,expected_material_code:'001-A',expected_display_name:'Business name',
+      material_code:'CORRECTED',material_name:'New business name',binding_evidence:'',
+    })
+    expect(w.find('[role=dialog]').exists()).toBe(false)
+    w.unmount()
+  })
   it('opens name-only editor and optional code flow without mandatory evidence',async()=>{
     const w=mount(Skus,{props});await flushPromises()
     const grid=w.findComponent(GlobalGrid);const cols=grid.props('columns') as any[];const row=grid.props('rows')[0]

@@ -194,6 +194,7 @@ final class PendingFulfillmentReallocationService
             abort_unless($child->fulfillment_parent_id !== null && (string) ($child->fulfillment_role ?? '') !== 'replacement', 422, '只有原始拆分履约可以单独调整分仓');
             abort_unless($child->fulfillment_suffix !== null, 422, '履约缺少拆分后缀');
             $this->assertPending($child);
+            app(FulfillmentPaymentGate::class)->assertAllowed($child);
 
             $configuration = app(AllocationCostReviewSettings::class)->current(true);
             $reviewAllocation = $child->fulfillmentAllocation()->lockForUpdate()->first();
