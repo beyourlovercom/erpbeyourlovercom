@@ -206,6 +206,15 @@ final class OrderService
             $reference->forceFill(['provider_modified_at' => $data->providerModifiedAt])->save();
             if ($data->settlementEvidence !== null) {
                 $evidence = $data->settlementEvidence;
+                // Ordinary Woo synchronization replaces the operational total.
+                // Keep the provider's original payment and refund facts separate.
+                if (isset($evidence['provider_order_total'], $evidence['refund_amount'])) {
+                    $order->forceFill(['order_total' => bcsub(
+                        (string) $evidence['provider_order_total'],
+                        (string) $evidence['refund_amount'],
+                        2,
+                    )])->save();
+                }
                 $financials = $order->financials()->lockForUpdate()->first();
                 if ($financials === null) {
                     $order->financials()->create([
@@ -1033,6 +1042,7 @@ final class OrderService
             'owner_id' => $order->owner_id,
             'contact_user_id' => $order->contact_user_id,
             'currency' => $order->currency,
+            'order_total' => $order->order_total,
         ];
     }
 }
