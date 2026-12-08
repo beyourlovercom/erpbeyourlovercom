@@ -251,9 +251,9 @@ final class OrderService
         });
     }
 
-    public function update(Model $order, array $attributes, ?array $items, ?Authenticatable $actor, ?string $reason = null): Model
+    public function update(Model $order, array $attributes, ?array $items, ?Authenticatable $actor, ?string $reason = null, bool $priceOnly = false): Model
     {
-        return DB::transaction(function () use ($order, $attributes, $items, $actor, $reason): Model {
+        return DB::transaction(function () use ($order, $attributes, $items, $actor, $reason, $priceOnly): Model {
             $lockedOrder = $order->newQuery()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $before = $this->auditData($lockedOrder);
             $before['address'] = $lockedOrder->address?->toArray();
@@ -264,7 +264,19 @@ final class OrderService
             if ($address !== []) {
                 $lockedOrder->address()->updateOrCreate(['order_id' => $lockedOrder->getKey()], $address);
             }
-            if ($items !== null) {
+            if ($items !== null && $priceOnly) {
+                // The controller has verified the existing item identities under lock.
+                // Do not touch physical fulfillment SKU, quantity, or shipment history.
+                foreach ($items as $item) {
+                    $existing = $lockedOrder->items()->whereKey($item['id'])->firstOrFail();
+                    if ($this->lineRevenue($existing->unit_price, 1) !== $this->lineRevenue($item['unit_price'], 1)) {
+                        $existing->update([
+                            'unit_price' => $item['unit_price'],
+                            'line_revenue' => $this->lineRevenue($item['unit_price'], (int) $existing->quantity),
+                        ]);
+                    }
+                }
+            } elseif ($items !== null) {
                 $retainedItemIds = [];
                 foreach ($items as $item) {
                     $itemId = isset($item['id']) ? (int) $item['id'] : null;
