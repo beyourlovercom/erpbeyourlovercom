@@ -51,6 +51,13 @@ try {
   const first=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
   assert.equal(first.lines.reduce((a,l)=>a+l.actual_qty,0),468);
   assert.equal(first.cartons.length,28);
+  await page.getByText('V1 · 安排',{exact:false}).click();
+  const v1DownloadPromise=page.waitForEvent('download');
+  await page.getByRole('link',{name:'下载 V1 初始备货需求版 PI / PL'}).click();
+  const v1Download=await v1DownloadPromise;
+  assert.equal(v1Download.suggestedFilename(),'restock-'+id+'-V1-PI-PL.xlsx');
+  assert.equal(await v1Download.failure(),null);
+
   const green=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'});
   await green.locator('input').nth(2).fill('120');
   await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
@@ -61,9 +68,16 @@ try {
   assert.deepEqual(saved.versions[0].payload,first);
   assert.equal(saved.versions[1].payload.lines.reduce((a,l)=>a+l.actual_qty,0),444);
   assert.equal(saved.versions[1].payload.cartons.length,27);
+  await page.getByText('V2 · 完成',{exact:false}).click();
+  const v2DownloadPromise=page.waitForEvent('download');
+  await page.getByRole('link',{name:'下载 V2 最终工厂校对版 PI / PL'}).click();
+  const v2Download=await v2DownloadPromise;
+  assert.equal(v2Download.suggestedFilename(),'restock-'+id+'-V2-PI-PL.xlsx');
+  assert.equal(await v2Download.failure(),null);
+
   assert.equal(await page.getByRole('button',{name:'保存草稿'}).count(),0);
   assert.deepEqual(errors,[]);
-  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,jsErrors:errors.length}));
+  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],jsErrors:errors.length}));
 } finally {
   await browser?.close();
   if(server&&!server.killed){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}

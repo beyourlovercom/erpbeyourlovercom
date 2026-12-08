@@ -31,6 +31,19 @@ final class RestockController
         return Inertia::render('Inventory/IndependentRestock', ['orders' => null, 'detail' => $detail, 'warehouses' => $this->warehouses(), 'canOperate' => Gate::allows('logistics.operate')]);
     }
 
+    public function download(int $id, int $version, RestockWorkbook $workbook)
+    {
+        abort_unless(in_array($version, [1, 2], true), 404);
+        $snapshot = DB::table('independent_restock_versions')->where('order_id', $id)->where('version', $version)->first();
+        abort_unless($snapshot, 404);
+        $payload = json_decode($snapshot->payload, true, 512, JSON_THROW_ON_ERROR);
+        $payload['document_date'] ??= substr((string) $snapshot->created_at, 0, 10);
+        return response()->streamDownload(fn () => $workbook->output($payload, $version), 'restock-'.$id.'-V'.$version.'-PI-PL.xlsx', [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
     public function products(Request $request)
     {
         $query = trim((string) $request->query('q', ''));

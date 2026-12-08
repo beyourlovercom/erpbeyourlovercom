@@ -12,7 +12,7 @@ use Illuminate\Validation\ValidationException;
 
 final class RestockService
 {
-    public function __construct(private readonly AuditRecorder $audit) {}
+    public function __construct(private readonly AuditRecorder $audit, private readonly DocumentSnapshot $documents) {}
 
     public function save(array $input, Authenticatable $actor, ?int $id = null, string $action = 'save'): int
     {
@@ -54,6 +54,11 @@ final class RestockService
                 $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => $order && $order->status === 'arranged' ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null];
             }
             $cartons = $data['cartons'];
+            if ($action === 'arrange' && $cartons === []) {
+                $count = array_sum(array_map(fn ($line) => $line['units_per_carton'] ? (int) ceil($line['actual_qty'] / $line['units_per_carton']) : 0, $lines));
+                if ($count > 10000) throw ValidationException::withMessages(['cartons' => '自动装箱超过10000箱，请拆分备货单。']);
+                $cartons = Packing::generate($lines);
+            }
             foreach ($cartons as $index => &$carton) {
                 if ((int) $carton['carton_no'] !== $index + 1) throw ValidationException::withMessages(['cartons' => '箱号必须从 1 开始连续排列。']);
                 $carton['carton_no'] = (int) $carton['carton_no'];
@@ -64,6 +69,7 @@ final class RestockService
             try { $mismatches = Packing::mismatches($lines, $cartons); } catch (\InvalidArgumentException $e) { throw ValidationException::withMessages(['cartons' => $e->getMessage()]); }
             if ($action === 'finalize' && $mismatches) throw ValidationException::withMessages(['cartons' => '箱内数量与商品实际数量不一致，请核对。']);
             $payload = ['lines' => $lines, 'cartons' => $cartons, 'reference' => $data['reference'], 'warehouse_id' => (int) $data['warehouse_id'], 'transport_mode' => $data['transport_mode'] ?? null];
+            if ($action !== 'save') $payload = $this->documents->enrich($payload);
             $status = $action === 'arrange' ? 'arranged' : ($action === 'finalize' ? 'final' : ($order->status ?? 'draft'));
             $values = ['reference' => $data['reference'], 'warehouse_id' => $data['warehouse_id'], 'transport_mode' => $data['transport_mode'] ?? null, 'status' => $status, 'draft_payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'updated_by' => $actor->getAuthIdentifier(), 'updated_at' => now()];
             if ($order) {

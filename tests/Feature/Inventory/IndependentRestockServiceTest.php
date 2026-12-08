@@ -21,7 +21,10 @@ final class IndependentRestockServiceTest extends TestCase
         Schema::create('users', function (Blueprint $t) { $t->id(); $t->boolean('is_active')->default(true); });
         Schema::create('warehouses', function (Blueprint $t) { $t->id(); $t->string('name')->default('测试仓'); });
         Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); });
-        Schema::create('product_packaging_profiles', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->boolean('is_active'); $t->unsignedInteger('units_per_carton')->nullable(); });
+        Schema::create('product_packaging_profiles', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->boolean('is_active'); $t->unsignedInteger('units_per_carton')->nullable(); $t->unsignedBigInteger('current_measurement_record_id')->nullable(); $t->string('preset_key')->nullable(); $t->string('custom_method')->nullable(); });
+        Schema::create('product_warehouse_skus', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('warehouse_id'); $t->string('sku'); $t->boolean('is_active'); $t->timestamp('verified_at')->nullable(); });
+        Schema::create('product_material_versions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('material_code'); $t->string('material_name'); $t->boolean('factory_stock_approved'); $t->timestamp('verified_at')->nullable(); });
+        Schema::create('packaging_measurement_records', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('status'); $t->string('packaging_method_key')->nullable(); foreach (['packaging_length_cm','packaging_width_cm','packaging_height_cm','packaged_weight_kg'] as $c) $t->decimal($c, 12, 3)->nullable(); $t->timestamp('measured_at')->nullable(); });
         (require database_path('migrations/2026_12_07_170000_create_independent_restock_orders.php'))->up();
         DB::table('users')->insert(['id' => 1]);
         DB::table('warehouses')->insert(['id' => 1]);
