@@ -14,6 +14,14 @@ final class RestockService
 {
     public function __construct(private readonly AuditRecorder $audit, private readonly DocumentSnapshot $documents, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
+    public function newReference(): string
+    {
+        do {
+            $reference = '007-BH-'.now('Asia/Shanghai')->format('Ymd').'-'.strtoupper(bin2hex(random_bytes(5)));
+        } while (DB::table('independent_restock_orders')->where('reference', $reference)->exists());
+        return $reference;
+    }
+
     public function save(array $input, Authenticatable $actor, ?int $id = null, string $action = 'save'): int
     {
         return DB::transaction(function () use ($input, $actor, $id, $action): int {
@@ -22,9 +30,16 @@ final class RestockService
             if ($order && ((int) ($input['revision'] ?? -1) !== (int) $order->current_revision || in_array($order->status, ['final', 'cancelled'], true))) {
                 abort(409, '订单已更新或已完成，请刷新后重试。');
             }
-            if (! in_array($action, ['save', 'arrange', 'finalize'], true) || ($action === 'arrange' && (! $order || $order->status !== 'draft')) || ($action === 'finalize' && (! $order || $order->status !== 'arranged'))) {
+            if (! in_array($action, ['save', 'arrange', 'revise_v1', 'finalize'], true) || ($action === 'arrange' && (! $order || $order->status !== 'draft')) || (in_array($action, ['revise_v1','finalize'],true) && (! $order || $order->status !== 'arranged'))) {
                 abort(409, '当前状态不允许此操作。');
             }
+            // The ERP reference is not the carrier tracking number. Empty input never forces manual numbering.
+            if (!isset($input['reference']) || (is_string($input['reference']) && trim($input['reference']) === '')) {
+                $input['reference'] = $order->reference ?? $this->newReference();
+            }
+            $planning = in_array($action,['arrange','revise_v1'],true) || !$order || $order->status==='draft';
+            $priorV1 = $action==='revise_v1' ? DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->lockForUpdate()->first() : null;
+            if ($action==='revise_v1') abort_unless($priorV1,409,'缺少 V1 版本，请刷新。');
             $data = Validator::make($input, [
                 'reference' => ['required', 'string', 'max:96', 'unique:independent_restock_orders,reference'.($id ? ','.$id : '')],
                 'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
@@ -34,7 +49,7 @@ final class RestockService
                 'lines.*.requested_qty' => ['required', 'integer', 'min:0', 'max:1000000'],
                 'lines.*.units_per_carton' => ['nullable', 'integer', 'min:1', 'max:1000000'],
                 'lines.*.rounding' => ['required', 'in:up,down,exact'],
-                'lines.*.actual_qty' => [$order && $order->status === 'arranged' ? 'required' : 'nullable', 'integer', 'min:0', 'max:1000000'],
+                'lines.*.actual_qty' => [!$planning ? 'required' : 'nullable', 'integer', 'min:0', 'max:1000000'],
                 'lines.*.reference_parameters' => ['nullable','array:units_per_carton,unit_length_cm,unit_width_cm,unit_height_cm,unit_weight_kg,carton_length_cm,carton_width_cm,carton_height_cm,carton_gross_weight_kg'],
                 'lines.*.reference_parameters.*' => ['nullable','numeric','gt:0','max:1000000'],
                 'lines.*.suggested_qty' => ['nullable','integer','min:0','max:1000000'],
@@ -50,7 +65,7 @@ final class RestockService
                 'cartons.*.height_cm' => ['nullable', 'numeric', 'gt:0'],
             ])->validate();
             if ($order && $order->status === 'arranged' && ((int)$order->warehouse_id !== (int)$data['warehouse_id'] || $order->reference !== $data['reference'])) {
-                throw ValidationException::withMessages(['warehouse_id'=>'V1 已冻结，不能修改备货单号或目标仓库。']);
+                throw ValidationException::withMessages(['warehouse_id'=>'V1 已确认，不能修改备货单号或目标仓库。']);
             }
             $products = DB::table('products')->whereIn('id', array_column($data['lines'], 'product_id'))->pluck('sku', 'id');
             $known=$this->parameters->forProductIds(array_column($data['lines'],'product_id'));
@@ -58,10 +73,10 @@ final class RestockService
             foreach ($data['lines'] as $line) {
                 $productId = (int) $line['product_id'];
                 $pack = isset($line['units_per_carton']) ? (int) $line['units_per_carton'] : ($known[$productId]['units_per_carton']??null);
-                $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => $order && $order->status === 'arranged' ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null, 'reference_parameters'=>$line['reference_parameters']??[], 'suggested_qty'=>$line['suggested_qty']??null];
+                $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => !$planning ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null, 'reference_parameters'=>$line['reference_parameters']??[], 'suggested_qty'=>$line['suggested_qty']??null];
             }
             $cartons = $data['cartons'];
-            if ($action === 'arrange' && $cartons === []) {
+            if (in_array($action,['arrange','revise_v1'],true) && $cartons === []) {
                 $count = array_sum(array_map(fn ($line) => $line['units_per_carton'] ? (int) ceil($line['actual_qty'] / $line['units_per_carton']) : 0, $lines));
                 if ($count > 10000) throw ValidationException::withMessages(['cartons' => '自动装箱超过10000箱，请拆分备货单。']);
                 $cartons = Packing::generate($lines);
@@ -74,9 +89,38 @@ final class RestockService
             }
             unset($carton);
             try { $mismatches = Packing::mismatches($lines, $cartons); } catch (\InvalidArgumentException $e) { throw ValidationException::withMessages(['cartons' => $e->getMessage()]); }
+            if ($action==='revise_v1' && $mismatches) {
+                // Rebuild only affected ordinary cartons; do not silently destroy manual mixed cartons.
+                foreach($cartons as $box) if(count($box['lines'])>1 && array_intersect(array_column($box['lines'],'product_id'),array_keys($mismatches)))
+                    throw ValidationException::withMessages(['cartons'=>'修订涉及拼箱，请先调整对应箱内数量或重新生成装箱明细。']);
+                $cartons=array_values(array_filter($cartons,fn($box)=>!array_intersect(array_column($box['lines'],'product_id'),array_keys($mismatches))));
+                $affected=array_values(array_filter($lines,fn($line)=>isset($mismatches[$line['product_id']])));
+                $count=array_sum(array_map(fn($line)=>$line['units_per_carton']?(int)ceil($line['actual_qty']/$line['units_per_carton']):0,$affected));
+                if(count($cartons)+$count>10000)throw ValidationException::withMessages(['cartons'=>'自动装箱超过10000箱，请拆分备货单。']);
+                $cartons=array_merge($cartons,Packing::generate($affected));
+                foreach($cartons as $i=>&$box)$box['carton_no']=$i+1;
+                unset($box);
+            }
             if ($action === 'finalize' && $mismatches) throw ValidationException::withMessages(['cartons' => '箱内数量与商品实际数量不一致，请核对。']);
+            if ($action==='revise_v1') {
+                $packed=[];
+                foreach($cartons as $box)foreach($box['lines'] as $entry)$packed[$entry['product_id']]=true;
+                $unpacked=array_values(array_filter($lines,fn($line)=>!isset($packed[$line['product_id']])));
+                $count=array_sum(array_map(fn($line)=>$line['units_per_carton']?(int)ceil($line['actual_qty']/$line['units_per_carton']):0,$unpacked));
+                if(count($cartons)+$count>10000)throw ValidationException::withMessages(['cartons'=>'自动装箱超过10000箱，请拆分备货单。']);
+                $cartons=array_merge($cartons,Packing::generate($unpacked));
+                foreach($cartons as $i=>&$box)$box['carton_no']=$i+1;
+                unset($box);
+            }
             $payload = ['lines' => $lines, 'cartons' => $cartons, 'reference' => $data['reference'], 'warehouse_id' => (int) $data['warehouse_id'], 'transport_mode' => $data['transport_mode'] ?? null];
             $payload = $this->documents->enrich($payload);
+            if($action==='arrange') $payload['v1_revision']=1;
+            if($priorV1){
+                $previous=json_decode($priorV1->payload,true,512,JSON_THROW_ON_ERROR);
+                $payload['document_date']=$previous['document_date']??substr((string)$priorV1->created_at,0,10);
+                $payload['v1_revision']=(int)($previous['v1_revision']??1)+1;
+                $payload['v1_updated_at']=now()->toIso8601String();
+            }
             if ($action === 'finalize') {
                 foreach ($payload['lines'] as $line) {
                     $candidate=$line['reference_parameters'];
@@ -100,8 +144,10 @@ final class RestockService
                 $values += ['current_revision' => 0, 'created_by' => $actor->getAuthIdentifier(), 'created_at' => now()];
                 $id = DB::table('independent_restock_orders')->insertGetId($values);
             }
-            if ($action !== 'save') DB::table('independent_restock_versions')->insert(['order_id' => $id, 'version' => $action === 'arrange' ? 1 : 2, 'payload' => $values['draft_payload'], 'actor_id' => $actor->getAuthIdentifier(), 'created_at' => now()]);
-            $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'inventory.independent_restock.'.$action, 'independent_restock_order', $id, $order ? (array) $order : null, $values);
+            if ($action==='revise_v1') {
+                DB::table('independent_restock_versions')->where('id',$priorV1->id)->update(['payload'=>$values['draft_payload'],'actor_id'=>$actor->getAuthIdentifier()]);
+            } elseif ($action !== 'save') DB::table('independent_restock_versions')->insert(['order_id' => $id, 'version' => $action === 'arrange' ? 1 : 2, 'payload' => $values['draft_payload'], 'actor_id' => $actor->getAuthIdentifier(), 'created_at' => now()]);
+            $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'inventory.independent_restock.'.$action, 'independent_restock_order', $id, $order ? [...(array) $order,...($priorV1?['previous_v1'=>$priorV1->payload]:[])] : null, $values);
             return $id;
         });
     }

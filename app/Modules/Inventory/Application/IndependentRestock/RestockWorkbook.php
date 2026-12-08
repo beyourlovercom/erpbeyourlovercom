@@ -21,10 +21,10 @@ final class RestockWorkbook
         $this->layout($pi, 'Proforma Invoice', ['A'=>10,'B'=>19.25,'C'=>19.25,'D'=>42.4,'E'=>11.75,'F'=>11.75,'G'=>11.75,'H'=>19,'I'=>17], ['Item','SKU','代码','Description','QTY','每箱个数','箱数','单个产品包装尺寸','单个产品毛重'], false);
         $this->layout($pl, 'Packing List', ['A'=>13,'B'=>19,'C'=>42,'D'=>10,'E'=>12,'F'=>13,'G'=>13,'H'=>11,'I'=>11,'J'=>11,'K'=>13], ['Carton# 箱号','SKU','Description 品名','Boxes 箱数','Qua 每箱数量','QTY 整体数量','G.W 毛重KG','长CM','宽CM','高CM','体积CBM'], true);
         $this->text($pi, 'A2', 'PI No:');
-        $this->text($pi, 'B2', ($payload['reference'] ?? '').'-V'.$version);
+        $this->text($pi, 'B2', ($payload['reference'] ?? '').'-V'.$version.($version===1&&($payload['v1_revision']??1)>1?'-R'.$payload['v1_revision']:''));
         $this->text($pi, 'A3', 'Date:');
         $this->text($pi, 'B3', $payload['document_date'] ?? null);
-        $this->text($pl, 'A3', ($payload['reference'] ?? '').'-V'.$version);
+        $this->text($pl, 'A3', ($payload['reference'] ?? '').'-V'.$version.($version===1&&($payload['v1_revision']??1)>1?'-R'.$payload['v1_revision']:''));
 
         $lines = [];
         foreach ($payload['lines'] ?? [] as $line) $lines[(int) $line['product_id']] = $line;

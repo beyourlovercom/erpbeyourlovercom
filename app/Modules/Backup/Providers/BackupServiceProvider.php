@@ -55,7 +55,8 @@ final class BackupServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
         $this->commands([RunAutomaticBackupCommand::class]);
         if ($this->app->environment('testing') && config('backup.restore.synthetic_local_enabled') === true) {
-            $this->commands([\App\Modules\Backup\Experience\Console\Commands\RunLocalRestoreOnceCommand::class]);
+            $this->commands([\App\Modules\Backup\Experience\Console\Commands\RunLocalRestoreOnceCommand::class,
+                \App\Modules\Backup\Experience\Console\Commands\ReconcileLocalRestoreCommand::class]);
         }
     }
 }

@@ -566,6 +566,7 @@ final class ProductController
             'packagingPresets' => $canManageProduct ? $this->packagingPresentation->presets() : [],
             'b2bStandard' => $request->user()->can('b2b.view') ? app(\App\Modules\B2b\Application\ProductStandardPrice::class)->read($request->user(), $product) : null,
             'approvedParameterMeasurements' => $approvedParameterMeasurements,
+            'sharedPackagingMeasurements' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->productMeasurements($id),
             'approvedAccessories' => ProductParameterAccessory::query()->where('product_id', $id)
                 ->orderBy('id')->get(['name', 'quantity', 'unit', 'notes'])->toArray(),
             'factoryUserOptions' => $canManageProduct
@@ -872,6 +873,7 @@ final class ProductController
 
             ],
             'approvedMeasurements' => $approvedMeasurements,
+            'sharedPackagingMeasurements' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->productMeasurements($id),
             'pendingParameterReviewCount' => ProductParameterSubmission::query()->where('product_id', $id)->where('status', 'submitted')->count(),
             'packagingProfile' => $packaging ? $this->packagingPresentation->serialize($packaging) : null,
             'packagingPresets' => $this->packagingPresentation->presets(),

@@ -53,6 +53,32 @@ final class LocalRestoreJournalTest extends TestCase
         $this->rejects('restore_interrupted_recovery_required', fn () => $other->assertNoInterruptedRestore());
     }
 
+    public function test_restart_discovery_distinguishes_preview_from_interrupted_execution(): void
+    {
+        $journal = new LocalRestoreJournal;
+        $id = str_repeat('c',32);
+        $journal->append($id, ['state'=>'uploaded']);
+        $journal->append($id, ['state'=>'compatible']);
+        self::assertNull($journal->interruptedId());
+        $journal->assertNoInterruptedRestore();
+        $journal->append($id, ['state'=>'queued']);
+        $journal->append($id, ['state'=>'starting']);
+        $journal->append($id, ['state'=>'compatible']);
+        self::assertSame($id,$journal->interruptedId());
+        $this->rejects('restore_interrupted_recovery_required',fn () => $journal->assertNoInterruptedRestore());
+        $journal->append($id, ['state'=>'restoring']);
+        self::assertNull($journal->interruptedId());
+        $this->rejects('restore_interrupted_recovery_required',fn () => $journal->assertNoInterruptedRestore());
+        $journal->append($id, ['state'=>'health_checking']);
+        self::assertSame($id,$journal->interruptedId());
+        $journal->append($id, ['state'=>'reconciling']);
+        self::assertNull($journal->interruptedId());
+        $this->rejects('restore_interrupted_recovery_required',fn () => $journal->assertNoInterruptedRestore());
+        $journal->append($id, ['state'=>'rolled_back']);
+        $journal->assertNoInterruptedRestore();
+        self::assertNull($journal->interruptedId());
+    }
+
     public function test_rejects_path_traversal_and_corrupt_journal(): void
     {
         $journal = new LocalRestoreJournal;

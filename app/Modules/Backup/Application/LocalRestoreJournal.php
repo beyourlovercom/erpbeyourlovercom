@@ -93,6 +93,21 @@ final class LocalRestoreJournal
         return $queued[0] ?? null;
     }
 
+    public function interruptedId(): ?string
+    {
+        $ids = [];
+        foreach (glob($this->root().'/*.jsonl') ?: [] as $path) {
+            $id = basename($path, '.jsonl');
+            $events = $this->events($id);
+            $last = end($events);
+            $state = $last['state'] ?? null;
+            if ($state === 'health_checking' || (in_array($state, ['starting','downloading','verifying','decrypting','compatible'], true)
+                && in_array('starting', array_column($events,'state'), true))) $ids[] = $id;
+        }
+        if (count($ids) > 1) throw new RestoreFailure('restore_interrupted_recovery_required');
+        return $ids[0] ?? null;
+    }
+
     public function assertNoInterruptedRestore(?string $except = null): void
     {
         foreach (glob($this->root().'/*.jsonl') ?: [] as $path) {
@@ -101,7 +116,8 @@ final class LocalRestoreJournal
             $events = $this->events($id);
             $last = end($events);
             $state = is_array($last) ? ($last['state'] ?? null) : null;
-            if (in_array($state, ['queued','starting','downloading','verifying','decrypting','snapshotting','restoring','migrating','health_checking'], true)
+            if (in_array($state, ['queued','starting','downloading','verifying','decrypting','snapshotting','restoring','migrating','health_checking','reconciling'], true)
+                || ($state === 'compatible' && in_array('starting', array_column($events,'state'), true))
                 || ($last['error'] ?? null) === 'rollback_failed') {
                 throw new RestoreFailure('restore_interrupted_recovery_required');
             }

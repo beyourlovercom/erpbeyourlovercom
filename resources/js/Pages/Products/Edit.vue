@@ -70,6 +70,7 @@ type PackagingProfile = {
 const props = withDefaults(defineProps<{
   product: Product
   approvedMeasurements?: Record<string, string | number | null>
+  sharedPackagingMeasurements?: Record<string, number | null>
   pendingParameterReviewCount?: number
   packagingProfile?: PackagingProfile | null
   packagingPresets?: { key: string; label: string }[]
@@ -488,7 +489,7 @@ const doDelete = () => {
           <section class="erp-form-card" id="section-parameters">
             <h2 class="erp-form-card-title">工厂产品参数</h2>
             <p class="erp-form-card-helper">已确认值只读展示；修改进入审核队列，不会直接覆盖旧值。</p>
-            <ProductParametersEditor :product-id="product.id" :approved="approvedMeasurements" :pending-count="pendingParameterReviewCount" />
+            <ProductParametersEditor :product-id="product.id" :approved="approvedMeasurements" :current="sharedPackagingMeasurements" :pending-count="pendingParameterReviewCount" />
           </section>
 
           <section class="erp-form-card" id="section-packaging">
