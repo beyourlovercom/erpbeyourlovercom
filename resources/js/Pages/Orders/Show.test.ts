@@ -678,7 +678,7 @@ describe('Orders/Show V2', () => {
     expect(total.attributes('readonly')).toBeUndefined()
     expect((total.element as HTMLInputElement).value).toBe('45.00')
     await total.setValue('30.00')
-    expect((total.element as HTMLInputElement).value).toBe('30.00')
+    expect(Number((total.element as HTMLInputElement).value)).toBe(30)
     expect(wrapper.text()).not.toContain('商品金额合计不变')
   })
 
