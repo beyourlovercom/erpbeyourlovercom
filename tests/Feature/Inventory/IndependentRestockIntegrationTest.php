@@ -27,6 +27,35 @@ final class IndependentRestockIntegrationTest extends TestCase
         return $user;
     }
 
+    public function test_shared_product_parameters_are_saved_immediately_and_visible_on_product_detail(): void
+    {
+        $this->withoutVite();
+        $p=Product::create(['sku'=>'SHARED-PARAM','name'=>'Fixture','is_active'=>true,'length_cm'=>25,'width_cm'=>18,'height_cm'=>10,'shipping_weight_kg'=>0.673]);
+        $url='/logistics/independent-restock/products/'.$p->id.'/parameters';
+        $input=['parameters'=>['units_per_carton'=>24,'unit_length_cm'=>26,'unit_weight_kg'=>0.7,'carton_length_cm'=>52]];
+        $this->actingAs($this->employee(['logistics.view']))->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',null);
+        $this->putJson($url,$input)->assertForbidden();
+        $u=$this->employee(['logistics.view','logistics.operate','products.view','products.operate']);
+        $this->actingAs($u)->getJson($url)->assertOk()->assertJsonPath('master.length_cm',fn($v)=>(float)$v===25.0);
+        $this->putJson($url,$input)->assertOk()->assertJsonPath('parameters.units_per_carton',24)->assertJsonPath('parameters.unit_length_cm',26);
+        $record=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::where('product_id',$p->id)->firstOrFail();
+        self::assertEquals(26,$record->measurements['package_length_cm']);
+        self::assertEquals(0.7,$record->measurements['color_box_gross_kg']);
+        self::assertArrayNotHasKey('unit_length_cm',$record->measurements);
+        $this->get('/products/'.$p->id)->assertOk()->assertInertia(fn($page)=>$page->component('Products/Show')->where('sharedPackagingMeasurements.package_length_cm',26)->where('sharedPackagingMeasurements.units_per_carton',24)->where('sharedPackagingMeasurements.color_box_gross_kg',0.7));
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>27]])->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
+        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
+        $this->putJson($url,['parameters'=>['units_per_carton'=>12]])->assertUnprocessable();
+        $this->assertDatabaseMissing('product_parameter_submissions',['product_id'=>$p->id,'status'=>'approved']);
+        $approved=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::create(['product_id'=>$p->id,'created_by'=>$u->id,'status'=>'approved','measurements'=>['package_length_cm'=>29],'accessories'=>[],'reviewed_by'=>$u->id,'reviewed_at'=>now(),'submitted_at'=>now()]);
+        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',29);
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>30]])->assertUnprocessable();
+        self::assertEquals(29,$approved->fresh()->measurements['package_length_cm']);
+        $this->assertDatabaseCount('independent_restock_orders',0);
+
+        $this->assertDatabaseHas('audit_records',['action'=>'product.restock_parameters.reference_added','actor_id'=>$u->id]);
+    }
+
     private function readWorkbook(string $url, string $filename): \PhpOffice\PhpSpreadsheet\Spreadsheet
     {
         $response = $this->get($url)->assertOk()->assertDownload($filename);

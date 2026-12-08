@@ -98,6 +98,28 @@ final class RestockController
         return response()->json($products);
     }
 
+    public function sharedParameters(int $product, \App\Modules\Products\Application\ProductRestockParameters $parameters)
+    {
+        return response()->json($parameters->shared($product));
+    }
+
+    public function saveSharedParameters(Request $request,int $product, \App\Modules\Products\Application\ProductRestockParameters $parameters)
+    {
+        $fields=\App\Modules\Products\Application\ProductRestockParameters::FIELDS;
+        $rules=['parameters'=>['required','array:'.implode(',',$fields)]];
+        foreach($fields as $field)$rules['parameters.'.$field]=['sometimes','nullable',$field==='units_per_carton'?'integer':'numeric','gt:0','max:1000000'];
+        $input=$request->validate($rules)['parameters'];
+        $current=$parameters->shared($product)['parameters'];
+        foreach($input as $key=>$value){
+            if($value===null || $current[$key]===null || (float)$value===(float)$current[$key])continue;
+            if(($current['sources'][$key]??null)!=='restock_reference' || $key==='units_per_carton')throw \Illuminate\Validation\ValidationException::withMessages(['parameters.'.$key=>'现行标准参数请在产品详情页提交变更审核。']);
+        }
+        $input['units_per_carton']??=$current['units_per_carton'];
+        if(!$input['units_per_carton'] && array_filter($input,fn($v,$k)=>str_starts_with($k,'carton_')&&$v!==null,ARRAY_FILTER_USE_BOTH))throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'请填写整箱对应的每箱数量。']);
+        $parameters->remember($product,$input,'产品参数弹窗',$request->user(),true);
+        return response()->json($parameters->shared($product));
+    }
+
     private function warehouses()
     {
         return DB::table('warehouses')->orderBy('name')->get(['id', 'name']);

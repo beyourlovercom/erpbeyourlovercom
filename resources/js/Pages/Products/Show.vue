@@ -49,6 +49,7 @@ const props = defineProps<{
   parameterSubmissions?: {id:number;status:string;created_by:number;review_note:string|null;submitted_at:string|null;measurements:Record<string,string>;accessories:{name:string;quantity:number;unit:string}[];notes?:string|null;media?:{id:number;name:string;url:string}[]}[]
   b2bStandard?: {revision_id:number|null;published:Record<string,any>|null;pending:Record<string,any>|null;pending_revision_id:number|null;can_edit:boolean;reviewed_at:string|null}|null
   approvedParameterMeasurements?: Record<string,string>
+  sharedPackagingMeasurements?: Record<string,number|null>
   approvedAccessories?: {name:string;quantity:number|string;unit:string;notes:string|null}[]
   factoryUserOptions?: {id:number;name:string}[]
   packagingProfile?: {
@@ -89,7 +90,7 @@ const reviewParameterFields = [
   { key: 'carton_gross_weight_kg', label: '整箱毛重', suffix: 'kg' },
 ] as const
 const reviewInitial = () => Object.fromEntries(reviewParameterFields.map(
-  field => [field.key, String(props.approvedParameterMeasurements?.[field.key] ?? '')]
+  field => [field.key, String(props.sharedPackagingMeasurements?.[field.key] ?? props.approvedParameterMeasurements?.[field.key] ?? '')]
 )) as Record<string, string>
 const parametersForm = useForm({
   barcode_69: String(props.product.barcode_69 ?? ''),
@@ -245,7 +246,7 @@ const factoryTask = reactive({
   assigned_user_id: props.parameterTask?.assigned_user_id ?? null as number|null,
   required_fields: [...(props.parameterTask?.required_fields ?? [])] as string[],
 })
-const measured = (key: string) => props.approvedParameterMeasurements?.[key] ?? null
+const measured = (key: string) => props.sharedPackagingMeasurements?.[key] ?? props.approvedParameterMeasurements?.[key] ?? null
 const approvedMeasure = (key: string, suffix = '') => measured(key) ? String(measured(key)) + suffix : '待填写'
 const parameterLabels: Record<string,string> = {
   material:'产品材质',weight_composition:'重量组成说明',
@@ -402,7 +403,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
           <p>单件包装尺寸：{{ measured('package_length_cm') && measured('package_width_cm') && measured('package_height_cm') ? [measured('package_length_cm'),measured('package_width_cm'),measured('package_height_cm')].join(' × ') + ' cm' : '待填写' }}</p><p>外箱尺寸：{{ measured('carton_length_cm') && measured('carton_width_cm') && measured('carton_height_cm') ? [measured('carton_length_cm'),measured('carton_width_cm'),measured('carton_height_cm')].join(' × ') + ' cm' : '待填写' }} · 装箱：{{ approvedMeasure('units_per_carton',' pcs') }} · 整箱毛重：{{ approvedMeasure('carton_gross_weight_kg',' kg') }}</p>
           <p>69条码/制造商产品识别码：{{ display(product.barcode_69) }}</p>
         </div>
-        <p class="product360-meta-note">产品净重、运输参考重量、彩盒毛重和快递毛重不能互相替代。待核实资料不得伪装为已确认参数。</p>
+        <p class="product360-meta-note">包装及装箱参数与备货页面实时共用；未审核的备货参考不代表工厂实测审核通过。产品净重、运输参考重量、彩盒毛重和快递毛重不能互相替代。</p>
         <div class="product360-v2-actions"><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='参数填报与审核'">工厂填报</button><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='包装与配件'">包装与配件</button></div>
       </article>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数填报与审核'" class="erp-form-card" role="tabpanel" tabindex="0">

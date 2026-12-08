@@ -46,8 +46,14 @@ try {
   const firstProduct=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-414A'});
   await firstProduct.getByRole('button',{name:'参数',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'产品包装参数'});
+  await dialog.getByText('产品主档尺寸：',{exact:false}).waitFor();
+  assert.equal(await dialog.locator('h2').evaluate(el=>getComputedStyle(el).color),'rgb(17, 17, 17)');
   for(const [label,value] of [['单件长 cm','10'],['单件宽 cm','8'],['单件高 cm','6'],['单件毛重 kg','0.9'],['整箱长 cm','58.8'],['整箱宽 cm','33.6'],['整箱高 cm','32.2'],['整箱毛重 kg','15.5']])await dialog.getByLabel(label,{exact:true}).fill(value);
   await dialog.getByRole('button',{name:'应用参数'}).click();
+  await dialog.waitFor({state:'hidden'});
+  const shared=await (await context.request.get('/logistics/independent-restock/products/'+(await context.request.get('/logistics/independent-restock/products?q=UAT-RESTOCK-414A',{headers:{Accept:'application/json'}}).then(r=>r.json()))[0].id+'/parameters',{headers:{Accept:'application/json'}})).json();
+  assert.equal(shared.parameters.unit_length_cm,10);
+  assert.equal(shared.parameters.carton_gross_weight_kg,15.5);
   await page.getByRole('button',{name:'读取仓库备货建议'}).click();
   await page.getByText('已导入 0 个新 SKU；原有需求数量保持不变。',{exact:true}).waitFor();
   await page.getByText('商品（实际备货 468 件）',{exact:true}).waitFor();
