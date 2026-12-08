@@ -154,6 +154,12 @@ try {
 
   await page.getByRole('button',{name:'导入 AI 结果'}).click();
   const actualDialog=page.getByRole('dialog',{name:'导入 AI 结果'});
+  await actualDialog.locator('summary').click();
+  const prompt = await actualDialog.locator('textarea[readonly]').inputValue();
+  for(const marker of ['ERP PL V2.1','V1 PI Excel','工厂手写实际装箱清单','UAT-RESTOCK-BROWSER-001','UAT-RESTOCK-414A','合理推断','不读取历史 PL','"schema_version": "1.0"']) assert(prompt.includes(marker),marker);
+  await actualDialog.locator('summary').click();
+  console.log('AI_PROMPT_V21_TWO_INPUTS_PASS');
+
   const actualBoxes=revised.cartons.filter(b=>b.lines[0].product_id!==revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).concat(revised.cartons.filter(b=>b.lines[0].product_id===revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).slice(0,5)).map((b,i)=>({carton_no:i+1,items:b.lines.map(x=>({sku:revised.lines.find(l=>l.product_id===x.product_id).sku,qty:x.qty})),weight_kg:b.weight_kg,length_cm:b.length_cm,width_cm:b.width_cm,height_cm:b.height_cm}));
   const uncertain=JSON.parse(JSON.stringify(actualBoxes));
   uncertain[0].items[0].sku=null;uncertain[0].items[0].raw_text='手写 SKU 待识别';
