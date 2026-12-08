@@ -11,7 +11,7 @@ use Illuminate\Http\Request;
  */
 final class RestoreOperatorGuard
 {
-    public function assertAuthorized(Request $request): int
+    public function assertAuthorized(Request $request, bool $fresh = true): int
     {
         if (config('backup.restore.authorization_enabled', false) !== true) {
             throw new RestoreFailure('restore_authorization_disabled');
@@ -21,6 +21,7 @@ final class RestoreOperatorGuard
             || ! $user->can('backup.view') || ! $user->can('backup.manage') || ! $user->can('backup.restore')) {
             throw new RestoreFailure('restore_operator_forbidden');
         }
+        if (! $fresh) return (int) $user->getAuthIdentifier();
         $confirmed = $request->hasSession() ? $request->session()->get('auth.password_confirmed_at') : null;
         $now = now()->timestamp;
         if (! is_int($confirmed) || $confirmed > $now || $now - $confirmed > 300) {

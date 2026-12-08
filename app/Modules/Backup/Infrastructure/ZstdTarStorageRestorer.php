@@ -28,7 +28,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
         $tarPath = $staging.'/storage.tar';
 
         try {
-            $this->run([(string) config('backup.tooling.zstd', 'zstd'), '-q', '-d', '-f', $realArchive, '-o', $tarPath], $staging);
+            (new BoundedZstdDecoder)->decode($realArchive, $tarPath, (int) config('backup.restore.max_tar_bytes', 4294967296));
             $names = $this->archiveNames($tarPath, $staging);
             $this->assertArchiveEntries($names, $this->run([(string) config('backup.tooling.tar', 'tar'), '-tvf', $tarPath], $staging));
             $this->run([(string) config('backup.tooling.tar', 'tar'), '-xf', $tarPath, '-C', $extract], $staging);
@@ -118,8 +118,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
 
     private function workspaceRoot(): string
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $path = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $path = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         if (is_link($path)) throw new RuntimeException('Restore workspace is unsafe.');
         if (! is_dir($path) && ! mkdir($path, 0700, true) && ! is_dir($path)) throw new RuntimeException('Restore workspace is unavailable.');
         $real = realpath($path);

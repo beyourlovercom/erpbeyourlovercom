@@ -17,7 +17,8 @@ return [
             'storage/app/private',
             'storage/app/public',
         ],
-        'workspace' => 'storage/app/backups',
+        'workspace' => env('APP_ENV') === 'testing' && (bool) env('BACKUP_SYNTHETIC_RESTORE_ENABLED', false)
+            ? env('BACKUP_SYNTHETIC_RESTORE_WORKSPACE', 'storage/app/backups') : 'storage/app/backups',
     ],
     'encryption' => [
         'algorithm' => 'AES-256-GCM',
@@ -38,6 +39,12 @@ return [
         'max_asset_bytes' => (int) env('BACKUP_GITHUB_MAX_ASSET_BYTES', 2147483647),
     ],
     'restore' => [
+        // Candidate only; do not enable on deployed sites before review.
+        'portable_proof_enabled' => (bool) env('BACKUP_PORTABLE_PROOF_ENABLED', false),
+        'authorization_enabled' => (bool) env('BACKUP_SYNTHETIC_RESTORE_ENABLED', false),
+        'synthetic_local_enabled' => (bool) env('BACKUP_SYNTHETIC_RESTORE_ENABLED', false),
+        'synthetic_datadir' => env('BACKUP_SYNTHETIC_RESTORE_DATADIR'),
+        'max_upload_bytes' => 2147483647,
         'max_decrypted_package_bytes' => (int) env('BACKUP_RESTORE_MAX_DECRYPTED_PACKAGE_BYTES', 2147483647),
         'max_tar_bytes' => (int) env('BACKUP_RESTORE_MAX_TAR_BYTES', 4294967296),
     ],

@@ -19,6 +19,8 @@ final class ManifestBuilder
             'storage_included' => $type !== BackupType::Database, 'database_dump_size' => $databaseSize, 'storage_archive_size' => $storageSize,
             'components' => $type === BackupType::Database ? ['database.sql.gz'] : ['database.sql.gz', 'storage.tar.zst'],
             'environment_classification' => app()->environment(), 'creator_source' => 'backup-engine',
+            ...($type === BackupType::Full && config('backup.restore.portable_proof_enabled', false) === true
+                ? ['application_key_proof' => (new RestoreKeyPreflight())->createApplicationKeyProof()] : []),
         ];
     }
 

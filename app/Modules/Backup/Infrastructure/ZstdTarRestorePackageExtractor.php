@@ -22,7 +22,7 @@ final class ZstdTarRestorePackageExtractor implements RestorePackageExtractor
 
         $tarPath = $destination.'/package.tar';
         try {
-            $this->run([(string) config('backup.tooling.zstd', 'zstd'), '-q', '-d', '-f', $package, '-o', $tarPath], $destination, 'package_decompression_failed');
+            (new BoundedZstdDecoder)->decode($package, $tarPath, (int) config('backup.restore.max_tar_bytes', 4294967296));
             $tarSize = @filesize($tarPath);
             $maxTarBytes = (int) config('backup.restore.max_tar_bytes', 4294967296);
             if ($tarSize === false || $tarSize < 1 || $tarSize > $maxTarBytes) {

@@ -31,7 +31,7 @@ final class RestoreOrchestratorTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->root = '/private/tmp/byl-restore-orchestrator-'.bin2hex(random_bytes(4));
+        $this->root = sys_get_temp_dir().DIRECTORY_SEPARATOR.'byl-restore-orchestrator-'.bin2hex(random_bytes(4));
         mkdir($this->root, 0700, true);
         config(['backup.storage.workspace' => $this->root]);
     }

@@ -42,11 +42,10 @@ final readonly class SnapshotRestoreRollbackExecutor implements RestoreRollbackE
         }
 
         $encrypted = realpath($path);
-        $configuredWorkspace = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $workspacePath = str_starts_with($configuredWorkspace, DIRECTORY_SEPARATOR) ? $configuredWorkspace : base_path($configuredWorkspace);
+        $workspacePath = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         $workspace = realpath($workspacePath);
         if ($encrypted === false || $workspace === false || ! is_file($encrypted) || is_link($path)
-            || ! str_starts_with($encrypted, rtrim($workspace, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)
+            || ! \App\Modules\Backup\Application\RestoreWorkspacePath::contains($encrypted, $workspace)
             || ! str_ends_with($encrypted, (string) config('backup.format.asset_suffix', '.tar.zst.enc'))
             || filesize($encrypted) !== $size) throw new RuntimeException('Rollback snapshot artifact is unavailable.');
         $sha = hash_file('sha256', $encrypted);
@@ -72,8 +71,7 @@ final readonly class SnapshotRestoreRollbackExecutor implements RestoreRollbackE
 
     private function createWorkspace(string $uuid): string
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $root = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         if (is_link($root)) throw new RuntimeException('Rollback workspace is unsafe.');
         if (! is_dir($root) && ! mkdir($root, 0700, true) && ! is_dir($root)) throw new RuntimeException('Rollback workspace is unavailable.');
         $realRoot = realpath($root);

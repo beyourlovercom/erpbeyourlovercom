@@ -29,11 +29,10 @@ final readonly class LocalPreRestoreSnapshotter implements PreRestoreSnapshotter
         }
         $artifact = $artifacts[0];
         $real = realpath($artifact->path);
-        $configuredWorkspace = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $workspacePath = str_starts_with($configuredWorkspace, DIRECTORY_SEPARATOR) ? $configuredWorkspace : base_path($configuredWorkspace);
+        $workspacePath = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         $workspace = realpath($workspacePath);
         if ($real === false || $workspace === false || ! is_file($real) || is_link($artifact->path)
-            || ! str_starts_with($real, rtrim($workspace, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)
+            || ! \App\Modules\Backup\Application\RestoreWorkspacePath::contains($real, $workspace)
             || ! str_ends_with($real, (string) config('backup.format.asset_suffix', '.tar.zst.enc'))
             || filesize($real) !== $artifact->size) {
             throw new RuntimeException('Pre-restore snapshot artifact is unavailable.');

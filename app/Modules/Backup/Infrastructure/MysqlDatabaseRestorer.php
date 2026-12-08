@@ -23,6 +23,7 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
 
         $command = [
             (string) config('backup.tooling.mysql', 'mysql'),
+            '--no-defaults',
             '--protocol=TCP',
             '--binary-mode',
             '--host='.($settings['host'] ?? '127.0.0.1'),
@@ -37,7 +38,14 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
     /** @param list<string> $command */
     private function streamGzipToMysql(array $command, string $dump, string $password): void
     {
-        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), ['MYSQL_PWD' => $password]);
+        $environment = ['MYSQL_PWD' => $password];
+        if (PHP_OS_FAMILY === 'Windows') {
+            foreach (['SystemRoot','WINDIR','TEMP','TMP'] as $name) {
+                $value = getenv($name);
+                if ($value !== false && $value !== '') $environment[$name] = $value;
+            }
+        }
+        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), $environment);
         if (! is_resource($process)) {
             throw new RuntimeException('Unable to start MySQL restore.');
         }

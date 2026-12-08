@@ -35,8 +35,7 @@ final class LocalRestoreSource implements RestoreSource
 
     private function backupRoot(): string
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $root = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         $real = realpath($root);
         if ($real === false || ! is_dir($real) || is_link($root)) {
             throw new RestoreFailure('workspace_unavailable');
@@ -58,6 +57,6 @@ final class LocalRestoreSource implements RestoreSource
 
     private function within(string $path, string $root): bool
     {
-        return $path === $root || str_starts_with($path, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR);
+        return \App\Modules\Backup\Application\RestoreWorkspacePath::contains($path, $root);
     }
 }

@@ -19,7 +19,7 @@ class DatabaseDumpAdapter implements DatabaseDumper
         $transport = ! empty($settings['unix_socket'])
             ? ['--protocol=SOCKET', '--socket='.$settings['unix_socket']]
             : ['--host='.($settings['host'] ?? '127.0.0.1'), '--port='.($settings['port'] ?? 3306)];
-        $command = [$binary, '--single-transaction', '--quick', '--no-tablespaces', '--set-gtid-purged=OFF', '--routines', '--triggers', ...$transport, '--user='.($settings['username'] ?? ''), (string) ($settings['database'] ?? '')];
+        $command = [$binary, '--no-defaults', '--single-transaction', '--quick', '--no-tablespaces', '--set-gtid-purged=OFF', '--routines', '--triggers', ...$transport, '--user='.($settings['username'] ?? ''), (string) ($settings['database'] ?? '')];
         $this->run($command, $destination, (string) ($settings['password'] ?? ''));
         $this->gzip($destination);
     }
