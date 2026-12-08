@@ -25,7 +25,7 @@ final class RestockController
         abort_unless($order, 404);
         $order->draft_payload = json_decode($order->draft_payload, true, 512, JSON_THROW_ON_ERROR);
         $versions = DB::table('independent_restock_versions')->where('order_id', $id)->orderBy('version')->get();
-        foreach ($versions as $version) $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR);
+        foreach ($versions as $version) { $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR); $version->pl_rows = PackingListRows::from($version->payload); }
         $detail = ['order' => $order, 'versions' => $versions];
         if ($request->expectsJson()) return response()->json($detail);
         return Inertia::render('Inventory/IndependentRestock', ['orders' => null, 'detail' => $detail, 'warehouses' => $this->warehouses(), 'canOperate' => Gate::allows('logistics.operate')]);
@@ -38,7 +38,9 @@ final class RestockController
         abort_unless($snapshot, 404);
         $payload = json_decode($snapshot->payload, true, 512, JSON_THROW_ON_ERROR);
         $payload['document_date'] ??= substr((string) $snapshot->created_at, 0, 10);
-        return response()->streamDownload(fn () => $workbook->output($payload, $version), 'restock-'.$id.'-V'.$version.'-PI-PL.xlsx', [
+        $reference = preg_replace('/[^A-Za-z0-9._-]+/', '-', (string) ($payload['reference'] ?? ''));
+        $reference = trim($reference, '.-') ?: 'restock-'.$id;
+        return response()->streamDownload(fn () => $workbook->output($payload, $version), $reference.'-V'.$version.'-PI-PL.xlsx', [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control' => 'private, no-store',
         ]);
@@ -63,19 +65,35 @@ final class RestockController
         return response()->json(['id'=>$id]);
     }
 
-    public function products(Request $request)
+    public function suggestions(Request $request, \App\Modules\Inventory\Application\WarehouseRestockProjection $projection, DocumentSnapshot $documents)
     {
+        $data = $request->validate(['warehouse_id' => 'required|integer|exists:warehouses,id']);
+        $warehouse = \App\Modules\Inventory\Infrastructure\Models\Warehouse::findOrFail($data['warehouse_id']);
+        $rows = collect($projection->forWarehouse($warehouse)['rows'])->filter(fn ($row) => $row['final_restock_qty'] > 0)->values();
+        $facts=collect($documents->enrich(['warehouse_id'=>$warehouse->id,'cartons'=>[],'lines'=>$rows->map(fn($r)=>['product_id'=>$r['product_id'],'sku'=>$r['sku']])->all()])['lines'])->keyBy('product_id');
+        return response()->json($rows->map(function($row)use($facts){
+            $fact=$facts->get($row['product_id'],[]);
+            $row['reference_parameters']=$fact['reference_parameters']??[];
+            $row['units_per_carton']=$row['reference_parameters']['units_per_carton']??$row['units_per_carton'];
+            foreach(['warehouse_sku','description','code'] as $key)$row[$key]=$fact[$key]??null;
+            return $row;
+        }));
+    }
+
+    public function products(Request $request, DocumentSnapshot $documents)
+    {
+        $input=$request->validate(['warehouse_id'=>'nullable|integer|exists:warehouses,id','ids'=>'nullable|array|max:500','ids.*'=>'integer|distinct']);
         $query = trim((string) $request->query('q', ''));
-        if (mb_strlen($query) < 1) return response()->json([]);
-        $products = DB::table('products')->where(function ($q) use ($query) {
+        if (mb_strlen($query) < 1 && empty($input['ids'])) return response()->json([]);
+        $products = DB::table('products')->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
             $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%');
-        })->orderBy('sku')->limit(30)->get(['id', 'sku', 'name']);
-        $profiles = DB::table('product_packaging_profiles')->where('is_active', true)
-            ->whereIn('product_id', $products->pluck('id'))->orderByDesc('id')
-            ->get(['product_id', 'units_per_carton'])->unique('product_id')->keyBy('product_id');
+        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name']);
+        $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
         foreach ($products as $product) {
-            $pack = $profiles->get($product->id)?->units_per_carton;
-            $product->units_per_carton = $pack !== null && (int) $pack > 0 ? (int) $pack : null;
+            $fact=$facts->get($product->id,[]);
+            $product->reference_parameters=$fact['reference_parameters']??[];
+            $product->units_per_carton=$product->reference_parameters['units_per_carton']??null;
+            foreach(['warehouse_sku','description','code'] as $key)$product->$key=$fact[$key]??null;
         }
         return response()->json($products);
     }

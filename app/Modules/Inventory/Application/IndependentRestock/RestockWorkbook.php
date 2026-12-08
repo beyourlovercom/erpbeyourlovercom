@@ -32,32 +32,22 @@ final class RestockWorkbook
         $plRow = 5;
         $allWeights = $allVolumes = true;
         foreach ($payload['cartons'] ?? [] as $box) {
-            $first = $plRow;
             foreach ($box['lines'] as $entry) {
                 $id = (int) $entry['product_id'];
-                $line = $lines[$id];
-                $qty = (int) $entry['qty'];
-                $allocated[$id] = ($allocated[$id] ?? 0) + $qty;
+                $allocated[$id] = ($allocated[$id] ?? 0) + (int) $entry['qty'];
                 $boxesBySku[$id][(int) $box['carton_no']] = true;
-                $this->text($pl, 'B'.$plRow, $line['warehouse_sku'] ?? $line['sku'] ?? null);
-                $this->text($pl, 'C'.$plRow, $line['description'] ?? null);
-                $pl->setCellValue('E'.$plRow, $qty);
-                $pl->setCellValue('F'.$plRow, $qty);
-                $plRow++;
             }
-            if ($plRow === $first) continue;
-            $pl->setCellValue('A'.$first, (int) $box['carton_no']);
-            $pl->setCellValue('D'.$first, 1);
-            $w = $this->positive($box['weight_kg'] ?? null);
-            $dims = array_map(fn ($k) => $this->positive($box[$k] ?? null), ['length_cm','width_cm','height_cm']);
-            $this->number($pl, 'G'.$first, $w);
-            foreach (['H','I','J'] as $i => $col) $this->number($pl, $col.$first, $dims[$i]);
-            if (in_array(null, $dims, true)) $allVolumes = false;
-            else $pl->setCellValue('K'.$first, '=H'.$first.'*I'.$first.'*J'.$first.'/1000000');
-            if ($w === null) $allWeights = false;
-            if ($plRow > $first + 1) {
-                foreach (['A','D','G','H','I','J','K'] as $col) $pl->mergeCells($col.$first.':'.$col.($plRow-1));
+        }
+        foreach (PackingListRows::from($payload) as $row) {
+            foreach (['A'=>'carton_no','D'=>'boxes','E'=>'per_carton','F'=>'qty','G'=>'weight_kg','H'=>'length_cm','I'=>'width_cm','J'=>'height_cm'] as $col=>$field) {
+                if ($row[$field] !== null) $pl->setCellValue($col.$plRow, $row[$field]);
             }
+            $this->text($pl, 'B'.$plRow, $row['sku']);
+            $this->text($pl, 'C'.$plRow, $row['description']);
+            if ($row['cbm'] !== null) $pl->setCellValue('K'.$plRow, '=H'.$plRow.'*I'.$plRow.'*J'.$plRow.'/1000000');
+            else $allVolumes = false;
+            if ($row['weight_kg'] === null) $allWeights = false;
+            $plRow++;
         }
 
         $piRow = 5;
@@ -78,10 +68,6 @@ final class RestockWorkbook
             $this->number($pi, 'I'.$piRow, $this->positive($line['unit_gross_kg'] ?? null));
             if ($actual > $packed) {
                 $unassigned += $actual-$packed;
-                $this->text($pl, 'B'.$plRow, $line['warehouse_sku'] ?? $line['sku'] ?? null);
-                $this->text($pl, 'C'.$plRow, $line['description'] ?? null);
-                $pl->setCellValue('F'.$plRow, $actual-$packed);
-                $plRow++;
             }
             if ($packed > $actual) $overallocated = true;
             if (!($line['warehouse_sku_verified'] ?? false)) $fallbackSku = true;

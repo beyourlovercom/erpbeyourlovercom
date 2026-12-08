@@ -64,18 +64,20 @@ final class IndependentRestockWorkbookTest extends TestCase
         $book=$this->roundTrip($payload,2);$pi=$book->getSheetByName('PI');$pl=$book->getSheetByName('PL-美国仓');
         self::assertEquals(21,$pi->getCell('E10')->getCalculatedValue());
         self::assertEquals(1,$pi->getCell('G10')->getCalculatedValue());
-        self::assertEquals(1,$pl->getCell('D10')->getCalculatedValue());
-        self::assertEquals(21,$pl->getCell('F10')->getCalculatedValue());
+        self::assertEquals(1,$pl->getCell('D7')->getCalculatedValue());
+        self::assertEquals(21,$pl->getCell('F7')->getCalculatedValue());
         self::assertSame(12.5,$pl->getCell('G5')->getValue());
         self::assertNull($pl->getCell('G6')->getValue());
         self::assertEqualsWithDelta(0.06,$pl->getCell('K5')->getCalculatedValue(),0.00001);
-        self::assertNull($pl->getCell('A9')->getValue());
-        self::assertNull($pl->getCell('E9')->getValue());
-        self::assertSame(7,$pl->getCell('F9')->getValue());
-        self::assertSame(DataType::TYPE_STRING,$pl->getCell('B9')->getDataType());
-        self::assertSame('=FORMULA',$pl->getCell('B9')->getValue());
-        self::assertArrayHasKey('A5:A8',$pl->getMergeCells());
-        self::assertNull($pl->getCell('G10')->getValue());
+        self::assertNull($pl->getCell('A6')->getValue());
+        self::assertNull($pl->getCell('E6')->getValue());
+        self::assertSame(7,$pl->getCell('F6')->getValue());
+        self::assertSame(DataType::TYPE_STRING,$pl->getCell('B6')->getDataType());
+        self::assertSame('=FORMULA',$pl->getCell('B6')->getValue());
+        self::assertSame('A × 3；B × 4；C × 5；D × 2',$pl->getCell('B5')->getValue());
+        self::assertSame(14,$pl->getCell('F5')->getValue());
+        self::assertArrayNotHasKey('A5:A8',$pl->getMergeCells());
+        self::assertNull($pl->getCell('G7')->getValue());
         $book->disconnectWorksheets();
     }
 

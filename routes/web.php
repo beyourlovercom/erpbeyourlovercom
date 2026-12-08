@@ -19,6 +19,7 @@ if (in_array(app()->environment(), ['local', 'staging', 'development', 'testing'
 Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])->prefix('logistics/independent-restock')->group(function (): void {
     Route::get('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'index']);
     Route::get('/products', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'products']);
+    Route::get('/suggestions', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'suggestions']);
     Route::get('/{id}', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'show'])->whereNumber('id');
     Route::get('/{id}/versions/{version}/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'download'])->whereNumber('id')->whereNumber('version');
     Route::get('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'scm'])->whereNumber('id');

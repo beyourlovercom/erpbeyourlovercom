@@ -72,6 +72,7 @@ final class IndependentRestockSupplyTest extends TestCase
         $id=$this->postJson(self::URL,$input)->assertCreated()->json('id');
         $url=self::URL.'/'.$id;
         self::assertSame(390,$this->row($w,$p)['formula_restock_qty']);
+        $this->getJson(self::URL.'/suggestions?warehouse_id='.$w->id)->assertOk()->assertJsonFragment(['product_id'=>$p->id,'final_restock_qty'=>395]);
         $input['action']='arrange';$input['revision']=0;
         $this->putJson($url,$input)->assertOk();
         $r=$this->row($w,$p);

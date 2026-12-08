@@ -2,13 +2,13 @@
 
 namespace App\Modules\Inventory\Application\IndependentRestock;
 
-use App\Modules\Inventory\Application\ProductPackagingStandardReader;
+use App\Modules\Products\Application\ProductRestockParameters;
 use Illuminate\Support\Facades\DB;
 
 /** Resolve optional document facts once when a version is frozen, never during download. */
 final class DocumentSnapshot
 {
-    public function __construct(private readonly ProductPackagingStandardReader $packaging) {}
+    public function __construct(private readonly ProductRestockParameters $packaging) {}
 
     public function enrich(array $payload): array
     {
@@ -43,11 +43,34 @@ final class DocumentSnapshot
             $line['warehouse_sku'] = $mappings->get($id)?->sku ?: ($line['sku'] ?? null);
             $line['warehouse_sku_verified'] = filled($mappings->get($id)?->sku);
             $standard = $standards[$id] ?? [];
-            $dims = array_map(fn ($key) => $this->positive($standard[$key] ?? null), ['packaging_length_cm', 'packaging_width_cm', 'packaging_height_cm']);
+            $params = array_intersect_key($line['reference_parameters'] ?? [], array_flip(ProductRestockParameters::FIELDS));
+            foreach (ProductRestockParameters::FIELDS as $key) {
+                $params[$key] = $this->positive($params[$key] ?? null) ?? ($standard[$key] ?? null);
+            }
+            $params['units_per_carton'] = $line['units_per_carton'] ?? $params['units_per_carton'];
+            if ((int)$params['units_per_carton'] !== (int)($standard['units_per_carton'] ?? 0)) {
+                // A different case pack must not inherit another case's physical dimensions.
+                foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key) {
+                    $params[$key] = (int)($line['reference_parameters']['units_per_carton'] ?? 0) === (int)$params['units_per_carton'] ? $this->positive($line['reference_parameters'][$key] ?? null) : null;
+                }
+            }
+            $line['reference_parameters'] = $params;
+            $dims = array_map(fn ($key) => $this->positive($params[$key] ?? null), ['unit_length_cm','unit_width_cm','unit_height_cm']);
             $line['unit_dimensions_cm'] = in_array(null, $dims, true) ? null : implode(' × ', $dims);
-            $line['unit_gross_kg'] = $this->positive($standard['packaged_weight_kg'] ?? null);
+            $line['unit_gross_kg'] = $this->positive($params['unit_weight_kg'] ?? null);
         }
         unset($line);
+        $byProduct = array_column($payload['lines'], null, 'product_id');
+        foreach ($payload['cartons'] as &$box) {
+            if (count($box['lines']) !== 1) continue;
+            $entry = $box['lines'][0];
+            $params = $byProduct[$entry['product_id']]['reference_parameters'] ?? [];
+            if (empty($params['units_per_carton']) || (int)$params['units_per_carton'] !== (int)$entry['qty']) continue;
+            foreach (['weight_kg'=>'carton_gross_weight_kg','length_cm'=>'carton_length_cm','width_cm'=>'carton_width_cm','height_cm'=>'carton_height_cm'] as $field=>$key) {
+                $box[$field] = $this->positive($box[$field] ?? null) ?? ($params[$key] ?? null);
+            }
+        }
+        unset($box);
 
         return $payload;
     }

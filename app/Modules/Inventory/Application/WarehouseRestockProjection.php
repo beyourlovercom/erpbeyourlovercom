@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 
 final class WarehouseRestockProjection
 {
-    public function __construct(private readonly \App\Modules\Inventory\Application\IndependentRestock\Supply $supply) {}
+    public function __construct(private readonly \App\Modules\Inventory\Application\IndependentRestock\Supply $supply, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
     public function forWarehouse(Warehouse $warehouse): array
     {
@@ -40,7 +40,8 @@ final class WarehouseRestockProjection
             ->keyBy('product_id');
 
         $supply = $this->supply->forWarehouse($warehouse);
-        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply): array {
+        $parameters=$this->parameters->forProductIds($products->pluck('id')->all());
+        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters): array {
             $stock = $inventory->get($product->id);
             $available = $stock ? max(0, (int) $stock->quantity_available) : 0;
             $shipped = max(0, (int) ($shipped120[$product->id] ?? 0));
@@ -77,7 +78,7 @@ final class WarehouseRestockProjection
                 'quantity_on_hand' => $stock ? (int) $stock->quantity_on_hand : 0,
                 'quantity_reserved' => $stock ? (int) $stock->quantity_reserved : 0,
                 'packaging_profile_id' => $packagingProfile?->id !== null ? (int) $packagingProfile->id : null,
-                'units_per_carton' => $packagingProfile?->units_per_carton !== null ? (int) $packagingProfile->units_per_carton : null,
+                'units_per_carton' => $parameters[$product->id]['units_per_carton'] ?? ($packagingProfile?->units_per_carton !== null ? (int) $packagingProfile->units_per_carton : null),
                 'logistics_weight_kg' => $weight !== null ? (string) $weight : null,
                 'weight_source' => $weightSource,
                 'has_inventory_record' => $stock !== null,

@@ -16,6 +16,11 @@ $items=[];
 foreach (['UAT-RESTOCK-414A'=>204,'UAT-RESTOCK-PINK'=>120,'UAT-RESTOCK-GREEN'=>120] as $sku=>$qty) {
     $items[]=['row'=>count($items)+2,'name'=>$sku,'qty'=>$qty,'boxes'=>null];
 }
+$warehouse=DB::table('warehouses')->where('slug','uat-restock')->value('id');
+foreach(['UAT-RESTOCK-414A'=>200,'UAT-RESTOCK-PINK'=>100,'UAT-RESTOCK-GREEN'=>150] as $sku=>$qty){
+    $product=DB::table('products')->where('sku',$sku)->value('id');
+    \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$warehouse,'product_id'=>$product,'quantity_on_hand'=>0,'quantity_reserved'=>0,'expected_restock_qty'=>$qty]);
+}
 $raw=['row'=>2,'ship'=>now()->toDateString(),'warehouse'=>'UAT Restock Warehouse','channelRaw'=>'海运','tracking'=>'UAT-RESTOCK-TRACK-001','arrived'=>'','remark'=>'','items'=>$items,'qty'=>444,'boxes'=>27,'country'=>'US','site'=>'TEST','department'=>'TEST'];
 $import=DB::table('scm_tracking_imports')->insertGetId(['sha256'=>hash('sha256',$id),'filename'=>'synthetic-fixture.xlsx','uploaded_by'=>$actor,'original_base64'=>'','snapshot'=>'[]','created_at'=>now(),'updated_at'=>now()]);
 DB::table('scm_tracking_batches')->insert(['id'=>$id,'import_id'=>$import,'evidence'=>json_encode($raw,JSON_THROW_ON_ERROR),'created_at'=>now(),'updated_at'=>now()]);

@@ -82,8 +82,8 @@ final class IndependentRestockIntegrationTest extends TestCase
         $product->update(['name'=>'Changed after version freeze']);
         DB::table('product_material_versions')->where('product_id',$product->id)->update(['material_name'=>'Changed after version freeze','material_code'=>'CHANGED']);
         DB::table('product_warehouse_skus')->where('product_id',$product->id)->update(['sku'=>'CHANGED']);
-        $v1Workbook = $this->readWorkbook($v1Url, 'restock-'.$id.'-V1-PI-PL.xlsx');
-        $v2Workbook = $this->readWorkbook($v2Url, 'restock-'.$id.'-V2-PI-PL.xlsx');
+        $v1Workbook = $this->readWorkbook($v1Url, 'RTEST-VERSIONS-V1-PI-PL.xlsx');
+        $v2Workbook = $this->readWorkbook($v2Url, 'RTEST-VERSIONS-V2-PI-PL.xlsx');
         self::assertSame(24, $v1Workbook->getSheetByName('PI')->getCell('E5')->getValue());
         self::assertSame(13, $v2Workbook->getSheetByName('PI')->getCell('E5')->getValue());
         self::assertSame('Verified material description', $v1Workbook->getSheetByName('PI')->getCell('D5')->getValue());
