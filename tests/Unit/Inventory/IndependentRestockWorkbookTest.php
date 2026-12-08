@@ -64,20 +64,62 @@ final class IndependentRestockWorkbookTest extends TestCase
         $book=$this->roundTrip($payload,2);$pi=$book->getSheetByName('PI');$pl=$book->getSheetByName('PL-美国仓');
         self::assertEquals(21,$pi->getCell('E10')->getCalculatedValue());
         self::assertEquals(1,$pi->getCell('G10')->getCalculatedValue());
-        self::assertEquals(1,$pl->getCell('D7')->getCalculatedValue());
-        self::assertEquals(21,$pl->getCell('F7')->getCalculatedValue());
-        self::assertSame(12.5,$pl->getCell('G5')->getValue());
+        self::assertEquals(1,$pl->getCell('D10')->getCalculatedValue());
+        self::assertEquals(14,$pl->getCell('E10')->getCalculatedValue());
+        self::assertEquals(21,$pl->getCell('F10')->getCalculatedValue());
+        self::assertEquals(12.5,$pl->getCell('G5')->getValue());
         self::assertNull($pl->getCell('G6')->getValue());
         self::assertEqualsWithDelta(0.06,$pl->getCell('K5')->getCalculatedValue(),0.00001);
-        self::assertNull($pl->getCell('A6')->getValue());
-        self::assertNull($pl->getCell('E6')->getValue());
-        self::assertSame(7,$pl->getCell('F6')->getValue());
-        self::assertSame(DataType::TYPE_STRING,$pl->getCell('B6')->getDataType());
-        self::assertSame('=FORMULA',$pl->getCell('B6')->getValue());
-        self::assertSame('A × 3；B × 4；C × 5；D × 2',$pl->getCell('B5')->getValue());
-        self::assertSame(14,$pl->getCell('F5')->getValue());
-        self::assertArrayNotHasKey('A5:A8',$pl->getMergeCells());
-        self::assertNull($pl->getCell('G7')->getValue());
+        self::assertNull($pl->getCell('A9')->getValue());
+        self::assertNull($pl->getCell('E9')->getValue());
+        self::assertSame(7,$pl->getCell('F9')->getValue());
+        self::assertSame(DataType::TYPE_STRING,$pl->getCell('B9')->getDataType());
+        self::assertSame('=FORMULA',$pl->getCell('B9')->getValue());
+        self::assertSame(['A','B','C','D'],array_column($pl->rangeToArray('B5:B8'),0));
+        self::assertSame([3,4,5,2],array_map('intval',array_column($pl->rangeToArray('E5:E8'),0)));
+        self::assertEquals(14,$pl->getCell('F5')->getCalculatedValue());
+        foreach(['A','D','F','G','H','I','J','K'] as $col) self::assertArrayHasKey($col.'5:'.$col.'8',$pl->getMergeCells());
+        self::assertNull($pl->getCell('G10')->getValue());
+        $book->disconnectWorksheets();
+    }
+
+    public function test_canada_template_expands_21_sku_rows_without_repeating_carton_totals(): void
+    {
+        $groups=[
+            [['SF036C'=>6],11.7,40.4,31.5,39.7],
+            [['SF036C'=>6],11.7,40.4,31.5,39.7],
+            [['SF036C'=>6],11.7,40.4,31.5,39.7],
+            [['VA617A-GREEN'=>12,'TL278B'=>10,'TL278A'=>6],17.7,52.5,49,33.2],
+            [['M2'=>5,'VX219A'=>2,'TW05C'=>2,'VA400A'=>2,'VP757A'=>3],14.8,54.5,41.6,36.4],
+            [['VA617A'=>16,'VX723A'=>2,'VX607A'=>3],14.9,52.5,49,33.2],
+            [['VA617A-PINK'=>15,'BY489A'=>100,'CL279B'=>2],17,52.5,49,33.2],
+            [['MW520A'=>3],18.3,61,27,34],
+            [['MW820A'=>1],9.5,36.5,30.3,22.2],
+            [['MW820A'=>1],9.5,36.5,30.3,22.2],
+            [['MW820A'=>1],9.5,36.5,30.3,22.2],
+        ];
+        $totals=[]; foreach($groups as [$items]) foreach($items as $sku=>$qty)$totals[$sku]=($totals[$sku]??0)+$qty;
+        $lines=[];$ids=[];foreach($totals as $sku=>$qty){$id=count($lines)+1;$ids[$sku]=$id;$lines[]=$this->line($id,$sku,$qty,null);}
+        $boxes=[];$volume=0;foreach($groups as $i=>[$items,$weight,$l,$w,$h]){
+            $boxes[]=['carton_no'=>$i+1,'weight_kg'=>$weight,'length_cm'=>$l,'width_cm'=>$w,'height_cm'=>$h,
+                'lines'=>array_map(fn($sku,$qty)=>['product_id'=>$ids[$sku],'qty'=>$qty],array_keys($items),array_values($items))];
+            $volume+=$l*$w*$h/1000000;
+        }
+        $book=$this->roundTrip(['reference'=>'CA-TEMPLATE','warehouse'=>['name'=>'CA','country_code'=>'CA','address'=>"2301 Royal Windsor Dr #6\nTT / 647 9966387\nMississauga, ON, L5J1K5\nCA"],'lines'=>$lines,'cartons'=>$boxes],2);
+        $pl=$book->getSheetByName('PL-加拿大仓');$pi=$book->getSheetByName('PI');
+        self::assertSame('Total',$pl->getCell('C26')->getValue());
+        self::assertEquals(11,$pl->getCell('D26')->getCalculatedValue());
+        self::assertEquals(204,$pl->getCell('E26')->getCalculatedValue());
+        self::assertEquals(204,$pl->getCell('F26')->getCalculatedValue());
+        self::assertEqualsWithDelta(146.3,$pl->getCell('G26')->getCalculatedValue(),0.00001);
+        self::assertEqualsWithDelta($volume,$pl->getCell('K26')->getCalculatedValue(),0.00001);
+        foreach([[8,10],[11,15],[16,18],[19,21]] as [$a,$b])foreach(['A','D','F','G','H','I','J','K'] as $c)self::assertArrayHasKey($c.$a.':'.$c.$b,$pl->getMergeCells());
+        self::assertSame('TL278A',$pl->getCell('B10')->getValue());
+        self::assertSame(6,$pl->getCell('E10')->getValue());
+        self::assertEquals(28,$pl->getCell('F8')->getCalculatedValue());
+        self::assertEquals(204,$pi->getCell('E22')->getCalculatedValue());
+        self::assertEquals(11,$pi->getCell('G22')->getCalculatedValue());
+        self::assertStringContainsString('L5J1K5',$pi->getCell('B24')->getValue());
         $book->disconnectWorksheets();
     }
 

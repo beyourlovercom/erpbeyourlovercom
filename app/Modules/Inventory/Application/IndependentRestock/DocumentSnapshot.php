@@ -15,16 +15,7 @@ final class DocumentSnapshot
         $ids = array_column($payload['lines'], 'product_id');
         $warehouse = DB::table('warehouses')->where('id', $payload['warehouse_id'])->first();
         $payload['document_date'] = now()->toDateString();
-        $payload['warehouse'] = [
-            'name' => $warehouse->name ?? null,
-            'code' => $warehouse->code ?? null,
-            'country_code' => $warehouse->country_code ?? null,
-            'address' => implode(', ', array_filter([
-                $warehouse->address_line1 ?? null, $warehouse->address_line2 ?? null,
-                $warehouse->city ?? null, $warehouse->state_region ?? null,
-                $warehouse->postal_code ?? null, $warehouse->country_code ?? null,
-            ], fn ($v) => filled($v))) ?: null,
-        ];
+        $payload['warehouse'] = self::warehouseFacts($warehouse);
         $products = DB::table('products')->whereIn('id', $ids)->get()->keyBy('id');
         $mappings = DB::table('product_warehouse_skus')->where('warehouse_id', $payload['warehouse_id'])
             ->whereIn('product_id', $ids)->where('is_active', true)->whereNotNull('verified_at')
@@ -75,6 +66,27 @@ final class DocumentSnapshot
         }
         unset($box);
 
+        return $payload;
+    }
+
+    public static function warehouseFacts(?object $warehouse): array
+    {
+        $street = $warehouse->address_line1 ?? null;
+        $city = implode(', ', array_filter([$warehouse->city??null,$warehouse->state_region??null,$warehouse->postal_code??null],fn($v)=>filled($v)));
+        $address=implode("\n",array_filter([$street,$warehouse->address_line2??null,$city,$warehouse->country_code??null],fn($v)=>filled($v)));
+        return ['name'=>$warehouse->name??null,'code'=>$warehouse->code??null,'country_code'=>$warehouse->country_code??null,
+            'address'=>$address?:null,'address_complete'=>filled($street)];
+    }
+
+    /** Active orders created before the address was configured may fill only the missing address for export. */
+    public static function completeMissingAddress(array $payload, ?object $order): array
+    {
+        if (!$order || $order->status!=='arranged') return $payload;
+        $old=$payload['warehouse']??[];
+        $address=trim((string)($old['address']??''));
+        if (($old['address_complete']??null)!==false && $address!=='' && $address!==trim((string)($old['country_code']??''))) return $payload;
+        $facts=self::warehouseFacts(DB::table('warehouses')->find($order->warehouse_id));
+        if ($facts['address_complete']) $payload['warehouse']=$facts;
         return $payload;
     }
 
