@@ -31,6 +31,7 @@ try {
   await page.goto('/login');await page.getByLabel('邮箱').fill('admin@local.test');await page.locator('input[name=password]').fill(env.UAT_ADMIN_PASSWORD);await page.getByRole('button',{name:'登录系统'}).click();await page.waitForURL(u=>u.pathname!=='/login');
   await page.goto('/logistics/independent-restock');
   await page.getByRole('button',{name:'新建备货单'}).click();
+  assert.match(await page.getByLabel('备货单号').inputValue(),/^007-BH-[0-9]{8}-[A-F0-9]{10}$/);
   await page.getByLabel('备货单号').fill('UAT-RESTOCK-BROWSER-001');
   await page.getByLabel('目标仓库').selectOption({label:'UAT Restock Warehouse'});
   await page.getByLabel('运输方式').selectOption('sea');

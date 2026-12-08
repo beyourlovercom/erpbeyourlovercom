@@ -14,6 +14,14 @@ final class RestockService
 {
     public function __construct(private readonly AuditRecorder $audit, private readonly DocumentSnapshot $documents, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
+    public function newReference(): string
+    {
+        do {
+            $reference = '007-BH-'.now('Asia/Shanghai')->format('Ymd').'-'.strtoupper(bin2hex(random_bytes(5)));
+        } while (DB::table('independent_restock_orders')->where('reference', $reference)->exists());
+        return $reference;
+    }
+
     public function save(array $input, Authenticatable $actor, ?int $id = null, string $action = 'save'): int
     {
         return DB::transaction(function () use ($input, $actor, $id, $action): int {
@@ -24,6 +32,10 @@ final class RestockService
             }
             if (! in_array($action, ['save', 'arrange', 'finalize'], true) || ($action === 'arrange' && (! $order || $order->status !== 'draft')) || ($action === 'finalize' && (! $order || $order->status !== 'arranged'))) {
                 abort(409, '当前状态不允许此操作。');
+            }
+            // The ERP reference is not the carrier tracking number. Empty input never forces manual numbering.
+            if (!isset($input['reference']) || (is_string($input['reference']) && trim($input['reference']) === '')) {
+                $input['reference'] = $order->reference ?? $this->newReference();
             }
             $data = Validator::make($input, [
                 'reference' => ['required', 'string', 'max:96', 'unique:independent_restock_orders,reference'.($id ? ','.$id : '')],

@@ -56,6 +56,28 @@ final class IndependentRestockIntegrationTest extends TestCase
         $this->assertDatabaseHas('audit_records',['action'=>'product.restock_parameters.reference_added','actor_id'=>$u->id]);
     }
 
+    public function test_reference_auto_generated_and_draft_editable_but_frozen_after_v1(): void
+    {
+        $u=$this->employee(['logistics.view','logistics.operate']);
+        $this->actingAs($u);
+        $w=Warehouse::create(['slug'=>'ref-auto','code'=>'REFA','name'=>'Fixture']);
+        $p=Product::create(['sku'=>'REF-AUTO','name'=>'Fixture','is_active'=>true]);
+        $url='/logistics/independent-restock';
+        $input=['warehouse_id'=>$w->id,'lines'=>[['product_id'=>$p->id,'requested_qty'=>12,'units_per_carton'=>12,'rounding'=>'exact']],'cartons'=>[]];
+        $id=$this->postJson($url,$input)->assertCreated()->json('id');
+        $first=DB::table('independent_restock_orders')->where('id',$id)->value('reference');
+        self::assertMatchesRegularExpression('/^007-BH-[0-9]{8}-[A-F0-9]{10}$/',$first);
+        $id2=$this->postJson($url,$input+['reference'=>''])->assertCreated()->json('id');
+        self::assertNotSame($first,DB::table('independent_restock_orders')->where('id',$id2)->value('reference'));
+        $this->putJson($url.'/'.$id,$input+['revision'=>0,'action'=>'save','reference'=>'MANUAL-BH'])->assertOk();
+        $this->postJson($url,$input+['reference'=>'MANUAL-BH'])->assertUnprocessable();
+        $this->putJson($url.'/'.$id,$input+['revision'=>1,'action'=>'arrange'])->assertOk();
+        $this->assertDatabaseHas('independent_restock_orders',['id'=>$id,'reference'=>'MANUAL-BH','status'=>'arranged']);
+        $this->putJson($url.'/'.$id,$input+['revision'=>2,'action'=>'save','reference'=>'OTHER'])->assertUnprocessable();
+        $payload=json_decode(DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'),true);
+        self::assertSame('MANUAL-BH',$payload['reference']);
+    }
+
     private function readWorkbook(string $url, string $filename): \PhpOffice\PhpSpreadsheet\Spreadsheet
     {
         $response = $this->get($url)->assertOk()->assertDownload($filename);
