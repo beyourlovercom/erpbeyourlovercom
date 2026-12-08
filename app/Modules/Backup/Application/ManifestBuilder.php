@@ -22,8 +22,10 @@ final class ManifestBuilder
         ];
     }
 
-    private function gitSha(): string
+    public function gitSha(): string
     {
+        $revision = config('observability.revision');
+        if (is_string($revision) && preg_match('/^[0-9a-f]{40}$/D', $revision)) return $revision;
         $sha = @shell_exec('git -C '.escapeshellarg(base_path()).' rev-parse HEAD');
         return is_string($sha) && preg_match('/^[0-9a-f]{40}$/', trim($sha)) ? trim($sha) : 'unknown';
     }

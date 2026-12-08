@@ -38,6 +38,6 @@ final class BackupArtifactCleanupService
     }
 
     private function confinedPath(string $path): string { $root = $this->workspaceRoot(); $real = realpath($path); if ($real === false || ! $this->within($real, $root) || is_dir($real)) throw new \RuntimeException('Backup artifact path is outside the configured workspace.'); return $real; }
-    private function workspaceRoot(): string { $configured = (string) config('backup.storage.workspace', 'storage/app/backups'); $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured); $real = realpath($root); if ($real === false) throw new \RuntimeException('Configured backup workspace is unavailable.'); return rtrim($real, DIRECTORY_SEPARATOR); }
+    private function workspaceRoot(): string { $configured = (string) config('backup.storage.workspace', 'storage/app/backups'); $root = (str_starts_with($configured, DIRECTORY_SEPARATOR) || preg_match('~^[A-Za-z]:[\\\\/]~', $configured) === 1) ? $configured : base_path($configured); $real = realpath($root); if ($real === false) throw new \RuntimeException('Configured backup workspace is unavailable.'); return rtrim($real, DIRECTORY_SEPARATOR); }
     private function within(string $path, string $root): bool { return $path === $root || str_starts_with($path, $root.DIRECTORY_SEPARATOR); }
 }

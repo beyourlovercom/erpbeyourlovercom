@@ -32,6 +32,7 @@ final class BackupController
 
         return Inertia::render('Backup/Index', [
             'canDownloadDatabase' => $this->canDownload($request),
+            'canCreateFullBackup' => $this->canDownload($request) && config('backup.manual.enabled') === true,
             'actions' => [
                 ['key' => 'create', 'label' => '立即备份', 'available' => false],
                 ['key' => 'download', 'label' => '下载备份', 'available' => false],

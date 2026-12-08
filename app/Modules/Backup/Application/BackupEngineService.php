@@ -73,7 +73,7 @@ final class BackupEngineService
     }
 
     private function fail(BackupRunData $run, Throwable $e): void { $run = $this->repository->updateRun($run->id, ['state' => BackupState::Failed, 'error_code' => 'backup_failed', 'error_message' => 'Backup execution failed.', 'completed_at' => now()]); $this->audit($run, 'backup.failed'); }
-    private function configuredWorkspace(): string { $configured = (string) config('backup.storage.workspace', 'storage/app/backups'); $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured); $root = realpath($root) ?: $root; return rtrim($root, DIRECTORY_SEPARATOR); }
+    private function configuredWorkspace(): string { $configured = (string) config('backup.storage.workspace', 'storage/app/backups'); $root = (str_starts_with($configured, DIRECTORY_SEPARATOR) || preg_match('~^[A-Za-z]:[\\\\/]~', $configured) === 1) ? $configured : base_path($configured); $root = realpath($root) ?: $root; return rtrim($root, DIRECTORY_SEPARATOR); }
     private function within(string $path, string $root): bool { return $path === $root || str_starts_with($path, $root.DIRECTORY_SEPARATOR); }
     private function uniqueAssetPath(string $root, BackupType $type): string { $stamp = now()->format('Ymd-His'); $base = $root.'/byl-erp-'.$type->value.'-'.$stamp; $path = $base.'.tar.zst.enc'; for ($n = 2; file_exists($path); $n++) $path = $base.'-'.$n.'.tar.zst.enc'; return $path; }
     private function audit(BackupRunData $run, string $action): void { $this->audit?->record(AuditActor::system(AuditSource::InternalSystem), $action, 'backup_run', $run->id, null, ['backup_type' => $run->backupType->value, 'state' => $run->state->value]); }

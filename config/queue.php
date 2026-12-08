@@ -35,6 +35,15 @@ return [
             'driver' => 'sync',
         ],
 
+        'backup_manual' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'backup-manual',
+            'retry_after' => 3900,
+            'after_commit' => true,
+        ],
+
         'database' => [
             'driver' => 'database',
             'connection' => env('DB_QUEUE_CONNECTION'),

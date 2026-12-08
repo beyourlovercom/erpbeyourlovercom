@@ -6,6 +6,9 @@ return [
         'version' => 1,
         'asset_suffix' => '.tar.zst.enc',
     ],
+    'manual' => [
+        'enabled' => (bool) env('BACKUP_MANUAL_FULL_ENABLED', false),
+    ],
     'local' => [
         'directory' => env('ERP_LOCAL_BACKUP_DIRECTORY', base_path('backup')),
     ],

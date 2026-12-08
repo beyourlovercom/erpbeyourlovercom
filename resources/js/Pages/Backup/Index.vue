@@ -3,7 +3,9 @@ import { Head } from '@inertiajs/vue3'
 import { onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 
-const props = defineProps<{ canDownloadDatabase: boolean }>()
+import FullBackupPanel from './FullBackupPanel.vue'
+
+const props = defineProps<{ canDownloadDatabase: boolean; canCreateFullBackup?: boolean }>()
 type Backup = { filename: string; size: number }
 const files = ref<Backup[]>([])
 const busy = ref(false)
@@ -54,6 +56,7 @@ async function createBackup() {
   <AuthenticatedLayout title="数据库备份" :breadcrumbs="['BYL ERP', '设置', '数据库备份']">
     <section class="mvp-page backup-page">
       <div class="mvp-page-heading"><div><h2>数据库备份</h2><p>备份 MySQL 全部表结构及业务数据，不包含网站代码。</p></div></div>
+      <FullBackupPanel v-if="props.canCreateFullBackup" />
       <section class="mvp-panel backup-panel">
         <template v-if="props.canDownloadDatabase">
           <button type="button" class="erp-btn erp-btn-primary backup-button" :disabled="busy" data-testid="database-backup-create" @click="createBackup">
