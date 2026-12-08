@@ -767,8 +767,9 @@ final class OrderController
                 }
             }
             $amendment = app(ManualOrderItemAmendment::class);
-            $before = $items !== null && $preview['changed'] ? $lockedOrder->items()->get()->keyBy('id') : null;
-            $updated = $this->orders->update($lockedOrder, $data, $items, $request->user(), $reason ?: null);
+            $before = $items !== null && $preview['fulfillment_changed'] ? $lockedOrder->items()->get()->keyBy('id') : null;
+            $priceOnly = $items !== null && ! $preview['fulfillment_changed'];
+            $updated = $this->orders->update($lockedOrder, $data, $items, $request->user(), $reason ?: null, $priceOnly);
             if ($before !== null) {
                 $amendment->refresh($updated, $before, $request->user());
             }
