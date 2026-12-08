@@ -393,17 +393,18 @@ const doDelete = () => {
                 <p v-if="product.woocommerce_brand" class="erp-field-help">WordPress 原始品牌：{{ product.woocommerce_brand }}</p>
               </div>
 
-              <div class="erp-form-field" style="grid-column:1/-1">
+              <div class="erp-form-field">
                 <label class="erp-form-label">代码（库存表代码）</label>
-                <div class="erp-input" style="height:auto;min-height:40px">
+                <div class="erp-input material-code-control">
                   <div v-for="material in materialRows" :key="material.id">
                     <button type="button" class="mvp-link" :aria-label="'编辑库存表代码 '+material.material_code" @click="openMaterialEditor(material)">{{ material.material_code }}</button>
                   </div>
                   <button v-if="!materialRows.length" type="button" class="mvp-link" @click="openMaterialEditor()">未登记 · 编辑库存表信息</button>
-                  <p class="erp-field-help">点击库存表代码直接编辑，无需离开当前产品。</p>
                 </div>
+              </div>
+              <div class="erp-form-field">
                 <label class="erp-form-label" for="edit-material-full-name">名称（库存表名称）</label>
-                <textarea id="edit-material-full-name" v-model="form.material_full_name" class="erp-textarea" rows="2" maxlength="10000" placeholder="填写与库存表匹配的完整中英文物料名称" />
+                <textarea id="edit-material-full-name" v-model="form.material_full_name" class="erp-textarea material-name-control" rows="1" maxlength="10000" placeholder="填写库存表名称" />
                 <p v-if="errors.material_full_name" class="erp-field-error">{{ errors.material_full_name }}</p>
               </div>
               <div class="erp-form-field">
@@ -807,6 +808,9 @@ const doDelete = () => {
   .product-editor-page { padding-left:clamp(24px,calc(864px - 50vw),156px); }
 }
 
+.material-code-control { display:flex; flex-direction:column; justify-content:center; height:auto; min-height:42px; padding-block:8px; overflow-wrap:anywhere; }
+.material-code-control .mvp-link { text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.material-name-control { min-height:42px; height:42px; width:100%; line-height:20px; }
 .product-image-preview-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:12px; margin-top:16px; }
 .product-image-preview-grid img { width:100%; aspect-ratio:1; object-fit:cover; border:1px solid #E4EAED; border-radius:10px; }
 .product-image-preview-item { display:flex; flex-direction:column; gap:5px; }
