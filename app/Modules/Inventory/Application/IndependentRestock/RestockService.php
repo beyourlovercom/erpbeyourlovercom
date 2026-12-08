@@ -19,7 +19,7 @@ final class RestockService
         return DB::transaction(function () use ($input, $actor, $id, $action): int {
             $order = $id ? DB::table('independent_restock_orders')->where('id', $id)->lockForUpdate()->first() : null;
             if ($id && ! $order) abort(404);
-            if ($order && ((int) ($input['revision'] ?? -1) !== (int) $order->current_revision || $order->status === 'final')) {
+            if ($order && ((int) ($input['revision'] ?? -1) !== (int) $order->current_revision || in_array($order->status, ['final', 'cancelled'], true))) {
                 abort(409, '订单已更新或已完成，请刷新后重试。');
             }
             if (! in_array($action, ['save', 'arrange', 'finalize'], true) || ($action === 'arrange' && (! $order || $order->status !== 'draft')) || ($action === 'finalize' && (! $order || $order->status !== 'arranged'))) {
@@ -46,6 +46,9 @@ final class RestockService
                 'cartons.*.width_cm' => ['nullable', 'numeric', 'gt:0'],
                 'cartons.*.height_cm' => ['nullable', 'numeric', 'gt:0'],
             ])->validate();
+            if ($order && $order->status === 'arranged' && ((int)$order->warehouse_id !== (int)$data['warehouse_id'] || $order->reference !== $data['reference'])) {
+                throw ValidationException::withMessages(['warehouse_id'=>'V1 已冻结，不能修改备货单号或目标仓库。']);
+            }
             $products = DB::table('products')->whereIn('id', array_column($data['lines'], 'product_id'))->pluck('sku', 'id');
             $lines = [];
             foreach ($data['lines'] as $line) {

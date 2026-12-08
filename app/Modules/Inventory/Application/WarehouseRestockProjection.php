@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\DB;
 
 final class WarehouseRestockProjection
 {
+    public function __construct(private readonly \App\Modules\Inventory\Application\IndependentRestock\Supply $supply) {}
+
     public function forWarehouse(Warehouse $warehouse): array
     {
         $inventory = WarehouseInventory::query()
@@ -37,11 +39,15 @@ final class WarehouseRestockProjection
             ->get(['id','product_id','units_per_carton'])
             ->keyBy('product_id');
 
-        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles): array {
+        $supply = $this->supply->forWarehouse($warehouse);
+        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply): array {
             $stock = $inventory->get($product->id);
             $available = $stock ? max(0, (int) $stock->quantity_available) : 0;
             $shipped = max(0, (int) ($shipped120[$product->id] ?? 0));
-            $formula = max($shipped - $available, 0);
+            $open = $supply[$product->id] ?? [];
+            $preparing = (int)($open['preparing'] ?? 0);
+            $transit = (int)($open['transit'] ?? 0);
+            $formula = max($shipped - $available - $preparing - $transit, 0);
             $manual = max(0, (int) ($stock?->expected_restock_qty ?? 0));
             $weight = $product->shipping_weight_kg ?? $product->weight_kg;
             $weightSource = $product->shipping_weight_kg !== null ? '物流重量' : ($product->weight_kg !== null ? '产品毛重' : '待补充');
@@ -61,6 +67,10 @@ final class WarehouseRestockProjection
                 'name' => $product->name,
                 'final_restock_qty' => $formula + $manual,
                 'formula_restock_qty' => $formula,
+                'confirmed_preparing_qty' => $preparing,
+                'confirmed_transit_qty' => $transit,
+                'supply_uncertain_qty' => (int)($open['uncertain'] ?? 0),
+                'unlinked_scm_qty' => (int)($open['unlinked'] ?? 0),
                 'manual_restock_qty' => $manual,
                 'shipped_120d_qty' => $shipped,
                 'quantity_available' => $available,
@@ -77,12 +87,16 @@ final class WarehouseRestockProjection
         return [
             'rule' => [
                 'history_days' => 120,
-                'formula' => 'MAX(过去4个月真实出货件数 - 当前可用库存, 0)',
+                'formula' => 'MAX(过去4个月真实出货件数 - 当前可用库存 - 已确认备货 - 确定未上架数量, 0)',
                 'final_formula' => '公式应备货数 + 人工补充备货数量',
             ],
             'summary' => [
                 'products' => $rows->count(),
                 'formula_units' => $rows->sum('formula_restock_qty'),
+                'confirmed_preparing_units' => $rows->sum('confirmed_preparing_qty'),
+                'confirmed_transit_units' => $rows->sum('confirmed_transit_qty'),
+                'supply_uncertain_units' => $rows->sum('supply_uncertain_qty'),
+                'unlinked_scm_units' => $rows->sum('unlinked_scm_qty'),
                 'manual_units' => $rows->sum('manual_restock_qty'),
                 'final_units' => $rows->sum('final_restock_qty'),
                 'products_to_restock' => $rows->where('final_restock_qty', '>', 0)->count(),

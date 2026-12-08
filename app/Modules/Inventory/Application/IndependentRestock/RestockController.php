@@ -44,6 +44,25 @@ final class RestockController
         ]);
     }
 
+    public function scm(int $id, Supply $supply)
+    {
+        return response()->json($supply->detail($id));
+    }
+
+    public function bindScm(Request $request, int $id, Supply $supply)
+    {
+        $v=$request->validate(['batch_id'=>'required|uuid']);
+        $supply->bind($id,$v['batch_id'],$request->user());
+        return response()->json($supply->detail($id));
+    }
+
+    public function cancel(Request $request, int $id, Supply $supply)
+    {
+        $v=$request->validate(['revision'=>'required|integer|min:0','acknowledged'=>'accepted']);
+        $supply->cancel($id,(int)$v['revision'],$request->user());
+        return response()->json(['id'=>$id]);
+    }
+
     public function products(Request $request)
     {
         $query = trim((string) $request->query('q', ''));

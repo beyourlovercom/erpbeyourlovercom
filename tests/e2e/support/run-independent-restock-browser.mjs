@@ -12,6 +12,7 @@ try {
   assertRuntimeEnvironment(env,run.runRoot,{allowPopulatedDatabase:true});
   await runManagedChild('php',['artisan','db:seed','--class=LocalUatSeeder','--force'],{env,timeout:30000,stdio:'ignore'});
   await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); App\\Modules\\Inventory\\Infrastructure\\Models\\Warehouse::create(["slug"=>"uat-restock","code"=>"RTEST","name"=>"UAT Restock Warehouse"]); foreach(["UAT-RESTOCK-414A","UAT-RESTOCK-PINK","UAT-RESTOCK-GREEN"] as $sku) App\\Modules\\Products\\Infrastructure\\Models\\Product::create(["sku"=>$sku,"name"=>$sku,"is_active"=>true]);'],{env,timeout:30000});
+  await runManagedChild('php',['tests/e2e/support/provision-independent-restock-scm.php'],{env,timeout:30000});
   server=spawn('php',['artisan','serve','--host=127.0.0.1','--port='+run.port],{env,stdio:'ignore'});
   const base=env.BYL_E2E_BASE_URL;
   let ready=false;
@@ -76,8 +77,29 @@ try {
   assert.equal(await v2Download.failure(),null);
 
   assert.equal(await page.getByRole('button',{name:'保存草稿'}).count(),0);
+  const select=page.getByLabel('关联已有批次');
+  await select.selectOption('11111111-2222-4333-8444-555555555555');
+  await page.getByRole('button',{name:'关联运输批次'}).click();
+  await page.locator('.history .box').filter({hasText:'UAT-RESTOCK-TRACK-001'}).waitFor();
+  const linked=await (await context.request.get('/logistics/independent-restock/'+id+'/scm',{headers:{Accept:'application/json'}})).json();
+  assert.equal(linked.bound.length,1);
+  assert.equal(linked.bound[0].qty,444);
+  assert.equal(await page.getByRole('button',{name:'取消未发出备货'}).count(),0);
+  await page.goto('/inventory/uat-restock');
+  await page.getByRole('button',{name:/^库存/}).first().click();
+  await page.getByRole('button',{name:/^备货/}).first().click();
+  await page.getByText('上架待核实、SCM待关联数量仅提示',{exact:false}).waitFor();
+  const state=await page.evaluate(()=>{
+    const node=document.querySelector('script[data-page="app"]')??document.querySelector('#app[data-page]');
+    if(!node)throw new Error('Missing Inertia page snapshot');
+    return JSON.parse(node.tagName==='SCRIPT'?node.textContent:node.getAttribute('data-page'));
+  });
+  const supplyRows=state.props.restockProjection.rows.filter(r=>r.sku.startsWith('UAT-RESTOCK-'));
+  assert.equal(supplyRows.reduce((n,r)=>n+r.confirmed_transit_qty,0),444);
+  assert.equal(supplyRows.reduce((n,r)=>n+r.confirmed_preparing_qty,0),0);
+
   assert.deepEqual(errors,[]);
-  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],jsErrors:errors.length}));
+  console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:468,cartons:28},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
 } finally {
   await browser?.close();
   if(server&&!server.killed){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}

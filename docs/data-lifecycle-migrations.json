@@ -22,5 +22,11 @@
     "growth_bound": "One row per independent restock order and at most two immutable version rows per order; draft revisions update the order row.",
     "retention": "Retain business orders and version history; no age-based deletion.",
     "recovery": "Restore both tables from a verified database backup with warehouse and actor references; preserve immutable version payloads."
+  },
+  "2026_12_08_170000_create_independent_restock_scm_links.php": {
+    "classification": "L1",
+    "growth_bound": "One link per existing SCM batch; no polling rows.",
+    "retention": "Retain link evidence with both business records.",
+    "recovery": "Restore from verified DB backup together with independent order versions and SCM batch identity."
   }
 }
