@@ -27,6 +27,12 @@ final class RestockController
         $versions = DB::table('independent_restock_versions')->where('order_id', $id)->orderBy('version')->get();
         foreach ($versions as $version) { $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR); $version->pl_rows = PackingListRows::from($version->payload); }
         $detail = ['order' => $order, 'versions' => $versions];
+        if ($order->status==='arranged') {
+            $v1=$versions->firstWhere('version',1);
+            $ids=array_unique(array_merge(array_column($order->draft_payload['lines']??[],'product_id'),array_column($v1?->payload['lines']??[],'product_id')));
+            $detail['inventory_names']=DB::table('products')->whereIn('id',$ids)->get(['id','material_full_name','name'])
+                ->mapWithKeys(fn($p)=>[$p->id=>DocumentSnapshot::inventoryName($p)])->all();
+        }
         if ($request->expectsJson()) return response()->json($detail);
         return Inertia::render('Inventory/IndependentRestock', ['orders' => null, 'detail' => $detail, 'warehouses' => $this->warehouses(), 'canOperate' => Gate::allows('logistics.operate')]);
     }
@@ -44,6 +50,29 @@ final class RestockController
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control' => 'private, no-store',
         ]);
+    }
+
+    public function previewActual(Request $request,int $id,ActualCartons $cartons)
+    {
+        $input=$request->validate(['revision'=>'required|integer|min:0','result'=>'required|string|max:2000000']);
+        $order=DB::table('independent_restock_orders')->find($id);
+        abort_unless($order,404);
+        abort_unless($order->status==='arranged' && (int)$order->current_revision===(int)$input['revision'],409,'备货单已更新，请刷新。');
+        $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        abort_unless($v1,409);
+        return response()->json($cartons->parse($input['result'],json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR)));
+    }
+
+    public function downloadActualDraft(int $id,RestockWorkbook $workbook)
+    {
+        $order=DB::table('independent_restock_orders')->find($id);
+        abort_unless($order && $order->status==='arranged',404);
+        $payload=json_decode($order->draft_payload,true,512,JSON_THROW_ON_ERROR);
+        abort_unless(($payload['v2_carton_first']??false)&&count($payload['cartons']??[])>0,409,'请先保存实际装箱草稿。');
+        $payload['v2_draft_export']=true;
+        $reference=trim(preg_replace('/[^A-Za-z0-9._-]+/','-',$order->reference),'.-')?:'restock-'.$id;
+        return response()->streamDownload(fn()=>$workbook->output($payload,2),$reference.'-V2-DRAFT-PI-PL.xlsx',[
+            'Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Cache-Control'=>'private, no-store']);
     }
 
     public function scm(int $id, Supply $supply)
@@ -86,11 +115,12 @@ final class RestockController
         $query = trim((string) $request->query('q', ''));
         if (mb_strlen($query) < 1 && empty($input['ids'])) return response()->json([]);
         $products = DB::table('products')->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
-            $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%');
-        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name']);
+            $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%')->orWhere('material_full_name','like','%'.$query.'%');
+        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name']);
         $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
         foreach ($products as $product) {
             $fact=$facts->get($product->id,[]);
+            $product->inventory_description=DocumentSnapshot::inventoryName($product);
             $product->reference_parameters=$fact['reference_parameters']??[];
             $product->units_per_carton=$product->reference_parameters['units_per_carton']??null;
             foreach(['warehouse_sku','description','code'] as $key)$product->$key=$fact[$key]??null;
