@@ -50,6 +50,10 @@ final class KolCreateAutoProvisionService
             throw new AuthorizationException('KOL operation permission is required.');
         }
 
+        if (config('kol.create_auto_provision.local_first', false)) {
+            return app(KolAccountOnboardingV2::class)->save($data, $socialAccounts, $salesPerformanceEntries, $password, $couponCode, $username, $actor, $affiliateName, $affiliateUrlSlug, $couponExpiryDate, $reuseExisting);
+        }
+
         // Duplicate KOL identity is rejected before any ERP, WordPress or Coupon write.
         if (KolDuplicateIdentity::find($username, (string) ($data['display_name'] ?? ''))) {
             throw ValidationException::withMessages([
@@ -95,6 +99,16 @@ final class KolCreateAutoProvisionService
         /** @var Kol $kol */
         $kol = $this->kols->create($data, $socialAccounts, $actor, $salesPerformanceEntries, false);
         $this->approvals->approveVerifiedCreate($kol, $actor);
+
+        return $this->provisionSavedNew($kol, $actor, $connectionKey, $email, $code, $username, $profile, $couponExpiryDate, $password, $couponPolicy, $center);
+    }
+
+    /** Existing strict provisioning pipeline, shared by the local-first background worker. */
+    public function provisionSavedNew(Kol $kol, Authenticatable $actor, string $connectionKey, string $email, string $code, string $username, array $profile, ?string $couponExpiryDate, #[\SensitiveParameter] string $password, array $couponPolicy, bool $center): array
+    {
+        if (! KolScope::canOperate($actor) || (int) $kol->owner_id !== (int) $actor->getAuthIdentifier() && ! KolScope::isAllScope($actor)) {
+            throw new AuthorizationException('KOL operation permission is required.');
+        }
 
         $affiliate = null;
         $coupon = null;
@@ -230,7 +244,7 @@ final class KolCreateAutoProvisionService
     }
 
     /** @return array{discount_type:string,amount:string} */
-    private function couponPolicy(): array
+    public function couponPolicy(): array
     {
         $type = (string) config('kol.create_auto_provision.coupon_discount_type', 'percent');
         $amount = trim((string) config('kol.create_auto_provision.coupon_amount', ''));

@@ -13,6 +13,7 @@ return [
         'secret_store' => env('KOL_EMAIL_CENTER_SECRET_STORE', 'redis'),
     ],
     'create_auto_provision' => [
+        'local_first' => env('KOL_CREATE_LOCAL_FIRST_ENABLED', false),
         'native_welcome' => env('KOL_CREATE_NATIVE_WELCOME', false),
         'coupon_discount_type' => env('KOL_CREATE_COUPON_DISCOUNT_TYPE', 'percent'),
         'coupon_amount' => env('KOL_CREATE_COUPON_AMOUNT', '20'),

@@ -26,6 +26,7 @@ const languageOptions = [
 ]
 
 const props = withDefaults(defineProps<{
+  accountLocalFirst?: boolean
   ownerOptions: OwnerOption[]
   onboardingToken?: string|null
   onboardingSmartDraft?: QuickOrderDraft|null
@@ -162,7 +163,7 @@ const checkBeforeFill=async(draft?:QuickOrderDraft)=>{
     if(seq!==lookupSequence)return
     if(typeof response.data?.exists!=='boolean')throw new Error('invalid duplicate result')
     lookupResult.value=response.data
-    if(response.data.exists){lookupState.value='existing';return}
+    if(response.data.exists && !props.accountLocalFirst){lookupState.value='existing';return}
     verifiedUsername.value=handle
     form.wordpress_username=handle
     if(!form.display_name)form.display_name=handle
@@ -171,8 +172,18 @@ const checkBeforeFill=async(draft?:QuickOrderDraft)=>{
     if(draft)fillSmartDraft(draft)
   }catch{
     if(seq!==lookupSequence)return
-    lookupState.value='error'
-    lookupError.value='查重暂不可用，请重试；暂不展开创建表单。'
+    if(props.accountLocalFirst){
+      verifiedUsername.value=handle
+      form.wordpress_username=handle
+      if(!form.display_name)form.display_name=handle
+      usernameManuallyEdited.value=true
+      lookupState.value='clear'
+      lookupError.value='查重暂不可用，仍可保存网红档案；后台将重新核查。'
+      if(draft)fillSmartDraft(draft)
+    }else{
+      lookupState.value='error'
+      lookupError.value='查重暂不可用，请重试；暂不展开创建表单。'
+    }
   }
 }
 const changeIdentity=()=>{
@@ -308,9 +319,9 @@ const removeSalesPerformance = (index: number) => {
 }
 
 const submit = async () => {
-  if(!identityReady.value || lookupResult.value.exists)return
+  if(!identityReady.value || (!props.accountLocalFirst && lookupResult.value.exists))return
   if (duplicateTimer) clearTimeout(duplicateTimer)
-  if (await checkDuplicate()) return
+  if (!props.accountLocalFirst && await checkDuplicate()) return
   form.transform(data => ({
     ...data,
     reuse_existing_account: reuseExisting.value,
@@ -371,7 +382,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
           <div class="kol-header-actions page-header-actions">
             <a href="/kol/library" class="erp-btn erp-btn-secondary">返回列表</a>
             <a href="/kol/library" class="erp-btn erp-btn-secondary">取消</a>
-            <button type="submit" form="kol-create-form" class="erp-btn erp-btn-primary" :disabled="!identityReady || form.processing || visibleDuplicate.exists || duplicateChecking || duplicateUnavailable">{{ form.processing ? '创建中…' : reuseExisting ? '创建并绑定已有账号' : '保存 KOL' }}</button>
+            <button type="submit" form="kol-create-form" class="erp-btn erp-btn-primary" :disabled="!identityReady || form.processing || (!accountLocalFirst && (visibleDuplicate.exists || duplicateChecking || duplicateUnavailable))">{{ form.processing ? '创建中…' : reuseExisting ? '创建并绑定已有账号' : '保存 KOL' }}</button>
           </div>
         </div>
 
@@ -401,7 +412,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
           <KolSmartInput :key="smartInputVersion" @apply="applySmartDraft" />
           <section v-if="visibleDuplicate.exists" data-testid="kol-duplicate-warning" class="erp-form-card" role="status">
             <h2 class="erp-form-card-title">已有网红档案</h2>
-            <p>已经存在这个网红，是否重复创建账号？请使用已有档案。</p>
+            <p>已经存在这个网红，是否重复创建账号？<template v-if="accountLocalFirst">仍可保存独立档案，系统不会重复开户或抢占已有推广账号。</template><template v-else>请使用已有档案。</template></p>
             <a v-if="visibleDuplicate.existing_url" class="erp-btn erp-btn-primary" :href="visibleDuplicate.existing_url + (props.onboardingToken ? '?onboarding_token='+encodeURIComponent(props.onboardingToken) : '')">打开网红档案</a>
             <p v-else class="erp-form-helper">该档案不在你的查看权限内，请联系负责人。</p>
           </section>
@@ -553,28 +564,28 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
                 <p v-if="form.errors.wordpress_username" class="erp-field-error">{{ form.errors.wordpress_username }}</p>
                 <p v-if="duplicateChecking" class="erp-form-helper">正在检查是否已有相同网红…</p>
 
-                <p v-if="duplicateUnavailable" class="erp-field-error" role="alert">暂时无法检查网红是否重复，已停止创建，请稍后重试。</p>
+                <p v-if="duplicateUnavailable" class="erp-field-error" role="alert">{{ accountLocalFirst ? "查重暂不可用，仍可保存档案。" : "暂时无法检查网红是否重复，已停止创建，请稍后重试。" }}</p>
               </div>
               <div v-if="!reuseExisting" class="erp-form-field">
                 <label class="erp-form-label">Affiliate Name <span class="erp-form-required">*</span></label>
-                <input v-model="form.affiliate_name" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_name }" required placeholder="默认与 Username 相同" @input="affiliateNameManuallyEdited = true">
+                <input v-model="form.affiliate_name" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_name }" :required="!accountLocalFirst" placeholder="默认与 Username 相同" @input="affiliateNameManuallyEdited = true">
                 <p v-if="form.errors.affiliate_name" class="erp-field-error">{{ form.errors.affiliate_name }}</p>
               </div>
               <div v-if="!reuseExisting" class="erp-form-field">
                 <label class="erp-form-label">Affiliate URL <span class="erp-form-required">*</span></label>
-                <input v-model="form.affiliate_url_slug" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_url_slug }" required placeholder="推广链接标识" @input="affiliateUrlManuallyEdited = true">
+                <input v-model="form.affiliate_url_slug" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_url_slug }" :required="!accountLocalFirst" placeholder="推广链接标识" @input="affiliateUrlManuallyEdited = true">
                 <p v-if="form.errors.affiliate_url_slug" class="erp-field-error">{{ form.errors.affiliate_url_slug }}</p>
               </div>
               <div v-if="!reuseExisting" class="kol-password-pair">
                 <div class="erp-form-field">
                   <label class="erp-form-label">Password <span class="erp-form-required">*</span></label>
-                  <input v-model="form.wordpress_password" type="password" autocomplete="new-password" class="erp-input" :class="{ 'has-error': form.errors.wordpress_password }" minlength="7" pattern="[A-Za-z].{6,}" required>
+                  <input v-model="form.wordpress_password" type="password" autocomplete="new-password" class="erp-input" :class="{ 'has-error': form.errors.wordpress_password }" minlength="7" pattern="[A-Za-z].{6,}" :required="!accountLocalFirst">
                   <p class="erp-form-helper">英文字母开头，长度大于 6 个字符。</p>
                   <p v-if="form.errors.wordpress_password" class="erp-field-error">{{ form.errors.wordpress_password }}</p>
                 </div>
                 <div class="erp-form-field">
                   <label class="erp-form-label">确认 Password <span class="erp-form-required">*</span></label>
-                  <input v-model="form.wordpress_password_confirmation" type="password" autocomplete="new-password" class="erp-input" :class="{ 'has-error': form.errors.wordpress_password_confirmation }" minlength="7" required>
+                  <input v-model="form.wordpress_password_confirmation" type="password" autocomplete="new-password" class="erp-input" :class="{ 'has-error': form.errors.wordpress_password_confirmation }" minlength="7" :required="!accountLocalFirst">
                   <p v-if="form.errors.wordpress_password_confirmation" class="erp-field-error">{{ form.errors.wordpress_password_confirmation }}</p>
                 </div>
               </div>
@@ -585,12 +596,12 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
               </div>
               <div v-if="!reuseExisting" class="erp-form-field kol-credential-newrow">
                 <label class="erp-form-label">Code <span class="erp-form-required">*</span></label>
-                <input v-model="form.affiliate_coupon_code" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_coupon_code }" maxlength="255" required placeholder="例如 ANDY15">
+                <input v-model="form.affiliate_coupon_code" type="text" autocomplete="off" class="erp-input" :class="{ 'has-error': form.errors.affiliate_coupon_code }" maxlength="255" :required="!accountLocalFirst" placeholder="例如 ANDY15">
                 <p v-if="form.errors.affiliate_coupon_code" class="erp-field-error">{{ form.errors.affiliate_coupon_code }}</p>
               </div>
               <div v-if="!reuseExisting" class="erp-form-field kol-credential-metadata">
                 <label class="erp-form-label">Code 有效期 <span class="erp-form-required">*</span></label>
-                <input v-model="form.affiliate_coupon_expiry" type="date" class="erp-input" :class="{ 'has-error': form.errors.affiliate_coupon_expiry }" required @input="couponExpiryManuallyEdited = true">
+                <input v-model="form.affiliate_coupon_expiry" type="date" class="erp-input" :class="{ 'has-error': form.errors.affiliate_coupon_expiry }" :required="!accountLocalFirst" @input="couponExpiryManuallyEdited = true">
                 <p v-if="form.errors.affiliate_coupon_expiry" class="erp-field-error">{{ form.errors.affiliate_coupon_expiry }}</p>
                 <p class="erp-form-helper">默认加入日期顺延三年，可自行修改。</p>
               </div>
