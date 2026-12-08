@@ -68,9 +68,8 @@ final class OrderItemAmendmentPreflight
         }
         $changed = collect($rows)->contains(fn (array $row): bool => $row['operation'] !== 'unchanged');
         $isWoo = $order->source_type === OrderSourceType::WooCommerce;
-        if ($changed && $isWoo && $oldCents !== $newCents) {
-            $issues[] = 'Woo 原订单金额必须保持不变：请把拆分后各商品单价调整为原商品金额总和，不改变客户付款。';
-        }
+        // Local commercial adjustments need not match the original Woo amount.
+        // Provider payment/refund evidence remains independently synchronized.
         // Staff product edits do not need stock approval. Protect only already
         // executed fulfillment and split orders whose physical rows differ.
         if ($changed) {
