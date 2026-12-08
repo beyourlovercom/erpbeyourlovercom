@@ -1644,7 +1644,7 @@ onBeforeUnmount(() => {
             <div class="ord-summary-field"><dt>收件人</dt><dd>{{ order.address?.recipient_name || '—' }}</dd></div>
             <div class="ord-summary-field"><dt>联系电话</dt><dd>{{ order.address?.phone || '—' }}</dd></div>
             <div class="ord-summary-field"><dt>国家</dt><dd>{{ order.address?.country || '—' }}</dd></div>
-            <div v-if="order.order_kind === 'kol_fulfillment' && order.address?.recipient_customs_id" data-testid="kol-order-customs-id" class="ord-summary-field">
+            <div v-if="order.address?.recipient_customs_id?.trim()" data-testid="kol-order-customs-id" class="ord-summary-field">
               <dt>收件清关税号／身份号码</dt><dd>{{ order.address.recipient_customs_id }}</dd>
             </div>
             <div class="ord-summary-field"><dt>州 / 省</dt><dd>{{ order.address?.province_state || '—' }}</dd></div>
@@ -1676,7 +1676,7 @@ onBeforeUnmount(() => {
                 <CountrySelect v-model="form.country" data-testid="order-edit-country" class="erp-input" placeholder="搜索国家名称 / 代码" />
                 <p v-if="form.errors.country" class="erp-field-error">{{ form.errors.country }}</p>
               </template>
-              <div v-if="editMode && order.order_kind === 'kol_fulfillment' && order.address?.recipient_customs_id" class="erp-readonly-input" data-testid="kol-order-customs-id-edit">
+              <div v-if="editMode && order.address?.recipient_customs_id?.trim()" class="erp-readonly-input" data-testid="kol-order-customs-id-edit">
                 收件清关号码：{{ order.address.recipient_customs_id }}
               </div>
             </div>
