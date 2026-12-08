@@ -117,6 +117,10 @@ try {
   assert.equal(path.extname(savedV1),'.xlsx');
   assert.equal((await readFile(savedV1)).subarray(0,4).toString('hex'),'504b0304');
 
+  // A product's inventory display name may change after V1 was saved.
+  await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE")) || getenv("BYL_E2E_DISPOSABLE")!=="true") throw new RuntimeException("unsafe fixture"); DB::table("products")->where("sku","UAT-RESTOCK-414A")->update(["material_full_name"=>"UAT 库存正式品名 414A"]);'],{env,timeout:30000});
+  await page.reload();
+  await page.getByRole('button',{name:'进入 V2 工厂校对'}).waitFor();
   await page.getByRole('button',{name:'进入 V2 工厂校对'}).click();
   await confirmInPage(page,'进入 V2');
   await page.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
@@ -127,6 +131,7 @@ try {
   await manual.getByRole('button',{name:'保存箱明细'}).click();
   await manual.waitFor({state:'hidden'});
   await page.getByText('V2 工厂实际装箱（1 箱 · 6 件）',{exact:true}).waitFor();
+  await page.locator('.pl-section').getByText('UAT 库存正式品名 414A',{exact:true}).first().waitFor();
   await page.getByRole('button',{name:'批量添加箱子'}).click();
   const batch=page.getByRole('dialog',{name:'批量添加箱子'});
   await batch.getByLabel('新增箱数').fill('2');
@@ -176,6 +181,8 @@ try {
   await confirmInPage(page);
   await actualDialog.waitFor({state:'hidden'});
   await page.getByText('V2 工厂实际装箱（27 箱 · 444 件）',{exact:true}).waitFor();
+  await page.locator('.pl-section').getByText('UAT 库存正式品名 414A',{exact:true}).first().waitFor();
+  console.log('V2_INVENTORY_NAME_AFTER_AI_IMPORT_PASS');
   const draftPromise=page.waitForEvent('download');
   await page.getByRole('button',{name:'下载 Excel 校对稿'}).click();
   const draft=await draftPromise;

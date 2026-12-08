@@ -10,11 +10,11 @@ import RestockPackingGrid from './RestockPackingGrid.vue'
 import { buildRestockAiPrompt } from './restockAiPrompt'
 
 type Parameters=Record<string,number|null>
-type Product = { id:number; sku:string|null; name:string; units_per_carton?:number|null; reference_parameters?:Parameters; description?:string; warehouse_sku?:string; code?:string|null }
+type Product = { id:number; sku:string|null; name:string; units_per_carton?:number|null; reference_parameters?:Parameters; description?:string; inventory_description?:string|null; warehouse_sku?:string; code?:string|null }
 type Line = { product_id:number; sku:string|null; requested_qty:number; units_per_carton:number|null; rounding:'up'|'down'|'exact'; actual_qty:number; code:string|null; name?:string; description?:string; warehouse_sku?:string; suggested_qty?:number; reference_parameters?:Parameters }
 type Box = { carton_no:number; lines:{product_id:number; qty:number}[]; weight_kg:number|null; length_cm:number|null; width_cm:number|null; height_cm:number|null }
 type Payload = {reference:string; warehouse_id:number|null; transport_mode:string|null; lines:Line[]; cartons:Box[];v1_revision?:number;v1_updated_at?:string;v2_carton_first?:boolean;uncertain_fields?:string[]}
-type Detail = {order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
+type Detail = {inventory_names?:Record<number,string|null>;order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
 type Row = {id:number;reference:string;status:string;current_revision:number;updated_at:string;warehouse_name:string}
 type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]; current_page?:number; last_page?:number; per_page?:number; total?:number}
 const props=defineProps<{orders:Page|null; detail:Detail|null; warehouses:{id:number;name:string}[]; canOperate:boolean}>()
@@ -53,7 +53,8 @@ function displayedForm(d:Detail|null):Payload {
  const hasActual=draft.v2_carton_first||JSON.stringify(draft.cartons)!==JSON.stringify(v1.cartons)||JSON.stringify(draft.lines)!==JSON.stringify(v1.lines)
  const out=clone(hasActual?draft:v1)
  if(!hasActual)out.cartons=[]
- out.lines=[...clone(v1).lines,...out.lines.filter(l=>!v1.lines.some(x=>x.product_id===l.product_id))]
+ const saved=new Map(out.lines.map(l=>[l.product_id,l]))
+ out.lines=[...clone(v1).lines,...out.lines.filter(l=>!v1.lines.some(x=>x.product_id===l.product_id))].map(l=>({...l,description:d.inventory_names?.[l.product_id]??saved.get(l.product_id)?.description??l.description}))
  out.v2_carton_first=true
  out.uncertain_fields=draft.uncertain_fields??[]
  return out
@@ -81,7 +82,7 @@ const editable=computed(()=>props.canOperate&&['draft','arranged'].includes(stat
 const query=ref(''), results=ref<Product[]>([]), searching=ref(false)
 let searchSeq=0
 async function search(){const seq=++searchSeq; if(!query.value.trim()){results.value=[];return} searching.value=true;try{const {data}=await axios.get<Product[]>(base+'/products',{params:{q:query.value.trim(),warehouse_id:form.value.warehouse_id},headers:{Accept:'application/json'}});if(seq===searchSeq)results.value=data}catch{if(seq===searchSeq)error.value='商品搜索失败，请重试。'}finally{if(seq===searchSeq)searching.value=false}}
-function addProduct(p:Product){if(form.value.lines.some(l=>l.product_id===p.id)){results.value=[];query.value='';return;}form.value.lines.push({product_id:p.id,sku:p.sku,requested_qty:0,units_per_carton:p.units_per_carton??null,rounding:'exact',actual_qty:0,code:p.code??null,name:p.name,description:p.description??p.name,warehouse_sku:p.warehouse_sku??p.sku??undefined,reference_parameters:p.reference_parameters??{}});results.value=[];query.value=''}
+function addProduct(p:Product){if(form.value.lines.some(l=>l.product_id===p.id)){results.value=[];query.value='';return;}form.value.lines.push({product_id:p.id,sku:p.sku,requested_qty:0,units_per_carton:p.units_per_carton??null,rounding:'exact',actual_qty:0,code:p.code??null,name:p.name,description:(editingV2.value?p.inventory_description:p.description)??p.name,warehouse_sku:p.warehouse_sku??p.sku??undefined,reference_parameters:p.reference_parameters??{}});results.value=[];query.value=''}
 const importing=ref(false)
 async function importSuggestions(){
  if(!form.value.warehouse_id||importing.value||status.value!=='draft')return
@@ -161,7 +162,7 @@ async function copyPrompt(){try{await navigator.clipboard.writeText(aiPrompt.val
 function openAi(){aiOpen.value=true;aiError.value='';aiText.value='';aiReview.value=null;aiWarnings.value=[]}
 async function importAi(){if(!detail.value||aiBusy.value)return;aiBusy.value=true;aiError.value='';try{
  const result=aiReview.value?JSON.stringify({schema_version:'1.0',reference:form.value.reference,cartons:aiReview.value.map(b=>({...b,items:b.items.map(i=>({sku:i.sku.trim()||null,qty:i.qty==null||String(i.qty)===''?null:Number(i.qty),raw_text:i.raw_text}))})),uncertain_fields:aiWarnings.value}):aiText.value
- const {data}=await axios.post(base+'/'+detail.value.order.id+'/actual-preview',{revision:detail.value.order.current_revision,result},{headers:{Accept:'application/json'}});if(data.needs_review){aiReview.value=data.review_cartons;aiWarnings.value=data.uncertain_fields??[];aiError.value='请在下面补齐未匹配 SKU 或数量，再点击确认导入。已识别数据已保留。';return}if(form.value.cartons.length){aiOpen.value=false;if(!await confirmAction('用解析后的实际箱明细替换当前 V2 草稿？')){aiOpen.value=true;return}}form.value.lines=[...v1Lines.value.map(l=>({...l})),...data.lines.filter((l:Line)=>!v1Lines.value.some(x=>x.product_id===l.product_id))];form.value.cartons=data.cartons;form.value.uncertain_fields=data.uncertain_fields??[];aiReview.value=null;aiOpen.value=false;notice.value='已导入 '+data.cartons.length+' 个实际箱，请人工校对并保存草稿。'}catch(e){aiError.value=axios.isAxiosError(e)?Object.values(e.response?.data?.errors??{}).flat().join('；')||e.response?.data?.message||'导入失败':'导入失败'}finally{aiBusy.value=false}}
+ const {data}=await axios.post(base+'/'+detail.value.order.id+'/actual-preview',{revision:detail.value.order.current_revision,result},{headers:{Accept:'application/json'}});if(data.needs_review){aiReview.value=data.review_cartons;aiWarnings.value=data.uncertain_fields??[];aiError.value='请在下面补齐未匹配 SKU 或数量，再点击确认导入。已识别数据已保留。';return}if(form.value.cartons.length){aiOpen.value=false;if(!await confirmAction('用解析后的实际箱明细替换当前 V2 草稿？')){aiOpen.value=true;return}}const actualLines=new Map<number,Line>((data.lines as Line[]).map(l=>[l.product_id,l]));form.value.lines=[...v1Lines.value.map(l=>({...l,description:actualLines.get(l.product_id)?.description??detail.value?.inventory_names?.[l.product_id]??l.description})),...data.lines.filter((l:Line)=>!v1Lines.value.some(x=>x.product_id===l.product_id))];form.value.cartons=data.cartons;form.value.uncertain_fields=data.uncertain_fields??[];aiReview.value=null;aiOpen.value=false;notice.value='已导入 '+data.cartons.length+' 个实际箱，请人工校对并保存草稿。'}catch(e){aiError.value=axios.isAxiosError(e)?Object.values(e.response?.data?.errors??{}).flat().join('；')||e.response?.data?.message||'导入失败':'导入失败'}finally{aiBusy.value=false}}
 const batchOpen=ref(false),batchFrom=ref<number|null>(null),batchCount=ref(1)
 function batchAdd(){const source=form.value.cartons.find(b=>b.carton_no===batchFrom.value);const count=Number(batchCount.value);if(!source||!Number.isSafeInteger(count)||count<1||form.value.cartons.length+count>10000){error.value='请选择原箱及有效复制数量。';return}const start=Math.max(0,...form.value.cartons.map(b=>b.carton_no));for(let i=1;i<=count;i++)form.value.cartons.push({...JSON.parse(JSON.stringify(source)),carton_no:start+i});batchOpen.value=false}
 async function downloadDraft(){if(!detail.value||busy.value||!form.value.cartons.length)return;if(await submit('save')){const a=document.createElement('a');a.href=base+'/'+detail.value.order.id+'/actual-draft/download';a.download=form.value.reference+'-V2-DRAFT-PI-PL.xlsx';a.click()}}

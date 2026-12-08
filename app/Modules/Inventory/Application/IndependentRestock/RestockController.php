@@ -27,6 +27,12 @@ final class RestockController
         $versions = DB::table('independent_restock_versions')->where('order_id', $id)->orderBy('version')->get();
         foreach ($versions as $version) { $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR); $version->pl_rows = PackingListRows::from($version->payload); }
         $detail = ['order' => $order, 'versions' => $versions];
+        if ($order->status==='arranged') {
+            $v1=$versions->firstWhere('version',1);
+            $ids=array_unique(array_merge(array_column($order->draft_payload['lines']??[],'product_id'),array_column($v1?->payload['lines']??[],'product_id')));
+            $detail['inventory_names']=DB::table('products')->whereIn('id',$ids)->get(['id','material_full_name','name'])
+                ->mapWithKeys(fn($p)=>[$p->id=>DocumentSnapshot::inventoryName($p)])->all();
+        }
         if ($request->expectsJson()) return response()->json($detail);
         return Inertia::render('Inventory/IndependentRestock', ['orders' => null, 'detail' => $detail, 'warehouses' => $this->warehouses(), 'canOperate' => Gate::allows('logistics.operate')]);
     }
@@ -109,11 +115,12 @@ final class RestockController
         $query = trim((string) $request->query('q', ''));
         if (mb_strlen($query) < 1 && empty($input['ids'])) return response()->json([]);
         $products = DB::table('products')->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
-            $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%');
-        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name']);
+            $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%')->orWhere('material_full_name','like','%'.$query.'%');
+        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name']);
         $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
         foreach ($products as $product) {
             $fact=$facts->get($product->id,[]);
+            $product->inventory_description=DocumentSnapshot::inventoryName($product);
             $product->reference_parameters=$fact['reference_parameters']??[];
             $product->units_per_carton=$product->reference_parameters['units_per_carton']??null;
             foreach(['warehouse_sku','description','code'] as $key)$product->$key=$fact[$key]??null;

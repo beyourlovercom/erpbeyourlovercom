@@ -139,6 +139,10 @@ final class IndependentRestockIntegrationTest extends TestCase
         $id=$this->postJson($base,$input)->assertCreated()->json('id');$url=$base.'/'.$id;
         $this->putJson($url,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
         $v1=DB::table('independent_restock_versions')->where('order_id',$id)->value('payload');
+        DB::table('products')->where('id',$products['SF036C']->id)->update(['material_full_name'=>'库存正式品名 SF036C']);
+        DB::table('products')->where('id',$products['VA617A-GREEN']->id)->update(['material_full_name'=>'库存正式品名 绿色']);
+        $this->getJson($url)->assertOk()->assertJsonPath('inventory_names.'.$products['SF036C']->id,'库存正式品名 SF036C');
+        $this->getJson($base.'/products?warehouse_id='.$w->id.'&q=SF036C')->assertOk()->assertJsonPath('0.inventory_description','库存正式品名 SF036C');
         $groups=[['SF036C'=>6],['SF036C'=>6],['SF036C'=>6],['VA617A-GREEN'=>12,'TL278B'=>10,'TL278A'=>6],['M2'=>5,'VX219A'=>2,'TW05C'=>2,'VA400A'=>2,'VP757A'=>3],['VA617A'=>16,'VX723A'=>2,'VX607A'=>3],['VA617A-PINK'=>15,'BY489A'=>100,'CL279B'=>2],['MW520A'=>3],['MW820A'=>1],['MW820A'=>1],['MW820A'=>1]];
         $boxes=[];foreach($groups as $i=>$group)$boxes[]=['carton_no'=>$i+1,'items'=>array_map(fn($sku,$n)=>['sku'=>$sku,'qty'=>$n],array_keys($group),array_values($group)),'weight_kg'=>null,'length_cm'=>null,'width_cm'=>null,'height_cm'=>null];
         $json=['schema_version'=>'1.0','reference'=>'CA-ACTUAL','cartons'=>$boxes,'uncertain_fields'=>['第7箱重量待核实']];
@@ -146,6 +150,7 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertCount(11,$preview['cartons']);self::assertCount(17,$preview['lines']);
         self::assertSame(204,array_sum(array_column($preview['lines'],'actual_qty')));
         self::assertCount(3,$preview['cartons'][3]['lines']);
+        self::assertSame('库存正式品名 SF036C',collect($preview['lines'])->firstWhere('sku','SF036C')['description']);
         self::assertNull($preview['cartons'][0]['weight_kg']);
         $this->assertDatabaseCount('independent_restock_versions',1);
         $bad=$json;$bad['cartons'][0]['items'][0]['sku']='UNKNOWN-SKU';
@@ -179,6 +184,8 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertEquals(205,$draft->getSheet(0)->getCell('E23')->getCalculatedValue());
         self::assertEquals(11,$draft->getSheet(1)->getCell('D16')->getCalculatedValue());
         self::assertEquals(205,$draft->getSheet(1)->getCell('F16')->getCalculatedValue());
+        self::assertSame('库存正式品名 SF036C',$draft->getSheet(1)->getCell('C5')->getValue());
+        self::assertStringContainsString('库存正式品名 绿色 × 10',$draft->getSheet(1)->getCell('C8')->getValue());
         self::assertNull($draft->getSheet(1)->getCell('G6')->getValue());
         $draft->disconnectWorksheets();
         $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize'])->assertUnprocessable();
@@ -211,7 +218,7 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertSame(':memory:', DB::connection()->getDatabaseName());
         $this->withoutVite();
         $warehouse = Warehouse::create(['slug' => 'restock-integration', 'code' => 'RTEST', 'name' => 'Test warehouse', 'country_code' => 'US', 'address_line1' => '123 Test Street', 'city' => 'Test City']);
-        $product = Product::create(['sku' => 'RTEST-1', 'name' => 'Test product', 'is_active' => true]);
+        $product = Product::create(['sku' => 'RTEST-1', 'name' => 'Test product', 'material_full_name'=>'Inventory display name', 'is_active' => true]);
         DB::table('product_warehouse_skus')->insert(['product_id'=>$product->id,'warehouse_id'=>$warehouse->id,'sku'=>'VERIFIED-PL-SKU','is_active'=>true,'verified_at'=>now()]);
         DB::table('product_material_versions')->insert(['product_id'=>$product->id,'material_code'=>'VERIFIED-FACTORY-CODE','code_key'=>'VERIFIED-FACTORY-CODE','material_name'=>'Verified material description','factory_stock_approved'=>true,'verified_at'=>now()]);
         $url = '/logistics/independent-restock';
@@ -253,7 +260,8 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertSame(24, $v1Workbook->getSheetByName('PI')->getCell('E5')->getValue());
         self::assertSame(13, $v2Workbook->getSheetByName('PI')->getCell('E5')->getValue());
         self::assertSame('Verified material description', $v1Workbook->getSheetByName('PI')->getCell('D5')->getValue());
-        self::assertSame('Verified material description', $v2Workbook->getSheetByName('PI')->getCell('D5')->getValue());
+        self::assertSame('Inventory display name', $v2Workbook->getSheetByName('PI')->getCell('D5')->getValue());
+        self::assertSame('Inventory display name', $v2Workbook->getSheetByName('PL-美国仓')->getCell('C5')->getValue());
         self::assertSame('VERIFIED-FACTORY-CODE',$v1Workbook->getSheetByName('PI')->getCell('C5')->getValue());
         self::assertSame('VERIFIED-PL-SKU',$v1Workbook->getSheetByName('PL-美国仓')->getCell('B5')->getValue());
         self::assertStringContainsString('123 Test Street',$v1Workbook->getSheetByName('PI')->getCell('B8')->getValue());
