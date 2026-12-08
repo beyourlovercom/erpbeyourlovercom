@@ -10,9 +10,16 @@ final class PendingAllocationEntryPolicy
     /** Woo statuses remain fully synchronized; this gates pending allocation only. */
     public function constrain(Builder $query): Builder
     {
-        return $query->whereDoesntHave('originalFulfillmentChildren')->where(function (Builder $eligible): void {
-            // An explicit staff force-return is authoritative even when Woo
-            // still reports completed/cancelled. This does not write Woo.
+        return $query->whereDoesntHave('originalFulfillmentChildren')->where(function (Builder $payment): void {
+            $payment->where('order_kind', '!=', 'customer')
+                ->orWhere(function (Builder $nonWoo): void {
+                    $nonWoo->where('source_type', '!=', 'woocommerce')
+                        ->whereDoesntHave('externalReferences', fn (Builder $reference) => $reference->where('provider', 'woocommerce'));
+                })->orWhereHas('financials', fn (Builder $financial) => $financial
+                ->whereIn('provider_order_status', ['processing', 'completed'])->whereNotNull('paid_at'));
+        })->where(function (Builder $eligible): void {
+            // Staff may return a paid completed order for review, but cannot
+            // override the payment evidence required for Woo customer orders.
             $eligible->where('workflow_status', 'pending_allocation')
                 ->orWhere(function (Builder $ordinary): void {
                     // KOL fulfillment orders require no manager approval or date cutoff.

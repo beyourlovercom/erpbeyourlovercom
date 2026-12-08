@@ -64,6 +64,7 @@ final class XlwmsWebDraftService
             $attempt->forceFill(['state'=>'uploading'])->save();
             $appendix=$this->oms->uploadPlaceholder();
             $payload=$this->webPayload($plan['payload'],$attempt->attempt_ref,$appendix,$references[0]);
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state'=>'creating'])->save();
             $ack=$this->oms->createDraft($payload);
             $omsNo=is_string($ack['outboundOrderNo']??null)?$ack['outboundOrderNo']:null;

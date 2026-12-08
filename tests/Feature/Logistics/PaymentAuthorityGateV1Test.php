@@ -13,8 +13,10 @@ use App\Modules\Orders\Application\PaymentAuthorityService;
 use App\Modules\Orders\Application\PaymentAuthorityState;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -92,6 +94,63 @@ final class PaymentAuthorityGateV1Test extends TestCase
 
         $this->assertSame(PaymentAuthorityState::Unconfirmed, app(PaymentAuthorityService::class)->state($order));
         $this->assertSame('payment_unconfirmed', app(FulfillmentPaymentGate::class)->evaluate($order)['reason_code']);
+    }
+
+    public function test_split_child_reads_current_parent_payment_in_single_and_batch_paths(): void
+    {
+        $parent = $this->wooOrder();
+        $this->financials($parent, 'processing', now());
+        $child = $this->manualOrder();
+        $child->forceFill(['fulfillment_parent_id' => $parent->id,
+            'fulfillment_suffix' => 'A', 'fulfillment_role' => 'original',
+            'order_kind' => 'fulfillment_derived'])->save();
+        $gate = app(FulfillmentPaymentGate::class);
+        $this->assertSame('paid', $gate->evaluate($child)['state']);
+        $this->assertSame('paid', $gate->prepare([$child])[$child->id]['state']);
+        $parent->financials()->update(['provider_order_status' => 'refunded']);
+        $this->assertSame('payment_refunded', $gate->evaluate($child)['reason_code']);
+        $this->assertFalse($gate->prepare([$child])[$child->id]['allowed']);
+        $this->assertNull($child->fresh()->financials);
+    }
+
+    public function test_dispatch_uses_local_sync_health_and_never_calls_woo_per_order(): void
+    {
+        Http::fake();
+        config(['services.woocommerce.order_sync_enabled' => true,
+            'services.woocommerce.connection_key' => 'shop-a']);
+        $order = $this->wooOrder();
+        $this->financials($order, 'processing', now());
+        $manual = $this->manualOrder();
+        $gate = app(FulfillmentPaymentGate::class);
+        $this->assertSame('payment_sync_unavailable', $gate->evaluateDispatch($order)['reason_code']);
+        $this->assertTrue($gate->evaluateDispatch($manual)['allowed']);
+        $run = SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce',
+            'connection_key' => 'shop-a', 'status' => 'completed',
+            'started_at' => now()->subMinutes(76), 'completed_at' => now()->subMinutes(75),
+        ]);
+        $this->assertFalse($gate->evaluateDispatch($order)['allowed']);
+        $run->update(['started_at' => now()->subMinutes(10), 'completed_at' => now()->subMinutes(9)]);
+        $this->assertTrue($gate->evaluateDispatch($order)['allowed']);
+        $run->update(['status' => 'failed', 'failed_items' => 1]);
+        $this->assertFalse($gate->evaluateDispatch($order)['allowed']);
+        $run->update(['status' => 'completed', 'failed_items' => 0]);
+        config(['services.woocommerce.order_sync_enabled' => false]);
+        $this->assertFalse($gate->evaluateDispatch($order)['allowed']);
+        $this->assertTrue($gate->evaluateDispatch($manual)['allowed']);
+        config(['services.woocommerce.order_sync_enabled' => true]);
+        $order->financials()->update(['provider_order_status' => 'refunded']);
+        $this->assertSame('payment_refunded', $gate->evaluateDispatch($order)['reason_code']);
+        Http::assertNothingSent();
+    }
+
+    public function test_unknown_paid_status_is_not_authorized(): void
+    {
+        $order = $this->wooOrder();
+        $this->financials($order, 'unknown', now());
+        $gate = app(FulfillmentPaymentGate::class);
+        $this->assertFalse($gate->evaluate($order)['allowed']);
+        $this->assertFalse($gate->prepare([$order])[$order->id]['allowed']);
     }
 
     public function test_non_woo_manual_customer_order_does_not_require_payment_gate(): void

@@ -88,6 +88,7 @@ final class ReshipmentDispatchService
                 return ['result'=>'existing','request_id'=>$requestId,'oms_order_no'=>$omsNo,'isSubmit'=>0];
             }
             $this->providers->get('xlwms')->assertCatalogReady($context);
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed(Order::query()->findOrFail($orderId));
             $record->forceFill(['status'=>'create_in_flight'])->save();
             $this->event($record,'prechecking','create_in_flight','provider_create_started',$actorId);
             $reachedCreate=true;

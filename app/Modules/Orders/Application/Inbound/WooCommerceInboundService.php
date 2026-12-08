@@ -243,6 +243,12 @@ final class WooCommerceInboundService
             }
 
             try {
+                if ($this->skipNewNonProcessing($payload, $connectionKey)) {
+                    $summary['skipped']++;
+                    $this->runs->finishSkipped($item, 'new_order_not_processing');
+
+                    continue;
+                }
                 $normalized = $this->normalizer->normalize($payload, $connectionKey);
                 $result = $this->orders->upsertInbound($normalized, $actor);
                 $outcome = $result['created'] ? 'created' : 'updated';
@@ -315,6 +321,12 @@ final class WooCommerceInboundService
             }
 
             try {
+                if ($this->skipNewNonProcessing($payload, $connectionKey)) {
+                    $summary['skipped']++;
+                    $this->runs->finishSkipped($item, 'new_order_not_processing');
+
+                    continue;
+                }
                 $normalized = $this->normalizer->normalize($payload, $connectionKey);
                 $result = $this->orders->upsertInbound($normalized, null);
                 $outcome = $result['created'] ? 'created' : 'updated';
@@ -354,6 +366,11 @@ final class WooCommerceInboundService
                 continue;
             }
             try {
+                if ($this->skipNewNonProcessing($payload, $connectionKey)) {
+                    $summary['skipped']++;
+
+                    continue;
+                }
                 $normalized = $this->normalizer->normalize($payload, $connectionKey);
                 $result = $this->orders->upsertInbound($normalized, $actor);
                 $summary[$result['created'] ? 'created' : 'updated']++;
@@ -366,6 +383,21 @@ final class WooCommerceInboundService
         }
 
         return $summary;
+    }
+
+    private function skipNewNonProcessing(array $payload, string $connectionKey): bool
+    {
+        $id = (int) ($payload['id'] ?? 0);
+        // Missing identity remains an invalid payload, not a successful skip.
+        if ($id <= 0 || ($payload['status'] ?? null) === 'processing') {
+            return false;
+        }
+
+        return ! \App\Modules\Orders\Infrastructure\Models\OrderExternalReference::query()
+            ->where('provider', 'woocommerce')
+            ->where('connection_key', $connectionKey)
+            ->where('reference', (string) $id)
+            ->exists();
     }
 
     private function automaticCheckpoint(string $connectionKey): ?string

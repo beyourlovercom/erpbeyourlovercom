@@ -18,12 +18,26 @@ final class WooOrderSyncHealthReader
             ->where('connection_key', $connectionKey)
             ->where('run_type', 'woocommerce_order_incremental');
         $latest = (clone $query)->latest('id')->first();
-        $successful = (clone $query)->where('status', 'completed')
-            ->where('failed_items', 0)->whereNotNull('completed_at')->latest('id')->first();
+        $terminal = (clone $query)->whereIn('status', ['completed', 'partial', 'failed']);
+        $latestTerminal = (clone $terminal)->latest('id')->first();
+        $successful = (clone $terminal)->where('failed_items', 0)
+            ->where('conflict_items', 0)->where('retrying_items', 0)->whereNotNull('completed_at')
+            ->where(function ($q): void {
+                $q->where('status', 'completed')->orWhere(function ($partial): void {
+                    $partial->where('status', 'partial')->where('skipped_items', '>', 0)
+                        ->whereColumn('processed_items', 'requested_items')
+                        ->whereHas('items', fn ($item) => $item->where('status', 'skipped'))
+                        ->whereDoesntHave('items', fn ($item) => $item->where('status', 'skipped')
+                            ->where(fn ($code) => $code->whereNull('result_code')->orWhereNotIn('result_code', [
+                                'new_order_not_processing', 'dev_sandbox_order', 'non_product_admin_shell',
+                            ])));
+                });
+            })->latest('id')->first();
         $failure = (clone $query)->where(function ($q): void {
-            $q->whereIn('status', ['partial', 'failed'])->orWhere('failed_items', '>', 0);
+            $q->where('status', 'failed')->orWhere('failed_items', '>', 0)
+                ->orWhere('conflict_items', '>', 0)->orWhere('retrying_items', '>', 0);
         })->latest('id')->first();
-        $failedLatest = $latest && ($latest->failed_items > 0 || in_array($latest->status->value, ['partial', 'failed'], true));
+        $failedLatest = $latestTerminal && $latestTerminal->id !== $successful?->id;
         // Production MySQL TIMESTAMP is read through a PDT session while Laravel runs UTC.
         // started_at is corroborated by the scheduler log and is authoritative for freshness.
         $stale = ! $successful?->started_at || $successful->started_at->lt(now()->subMinutes(75));

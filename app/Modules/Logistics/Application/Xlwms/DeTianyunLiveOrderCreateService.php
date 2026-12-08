@@ -126,6 +126,7 @@ final class DeTianyunLiveOrderCreateService
                 }
             }
             // A transient failure after this line is NEVER retried blindly.
+            app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state' => 'request_in_flight', 'last_checked_at' => now()])->save();
             $created = $this->oms->createSingle($connection, $payload);
             if (($created['confirmed'] ?? false) !== true
