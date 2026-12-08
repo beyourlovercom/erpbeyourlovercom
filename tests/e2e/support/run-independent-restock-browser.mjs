@@ -16,6 +16,8 @@ try {
   await runManagedChild('php',['artisan','db:seed','--class=LocalUatSeeder','--force'],{env,timeout:30000,stdio:'ignore'});
   await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); App\\Modules\\Inventory\\Infrastructure\\Models\\Warehouse::create(["slug"=>"uat-restock","code"=>"RTEST","name"=>"UAT Restock Warehouse"]); foreach(["UAT-RESTOCK-414A","UAT-RESTOCK-PINK","UAT-RESTOCK-GREEN"] as $sku) App\\Modules\\Products\\Infrastructure\\Models\\Product::create(["sku"=>$sku,"name"=>$sku,"is_active"=>true]);'],{env,timeout:30000});
   await runManagedChild('php',['tests/e2e/support/provision-independent-restock-scm.php'],{env,timeout:30000});
+  await runManagedChild('php',['artisan','tinker','--execute=if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE")) || getenv("BYL_E2E_DISPOSABLE")!=="true") throw new RuntimeException("unsafe fixture"); $actor=App\\Modules\\Identity\\Infrastructure\\Models\\User::where("email","admin@local.test")->firstOrFail(); $svc=app(App\\Modules\\Guides\\Application\\KnowledgeBaseService::class); $g=$svc->createGuide(["slug"=>"independent-restock-v1-v2","title"=>"海外仓备货 V1 / V2 图文操作教程","content_type"=>"manual","summary"=>"从 V1 需求、工厂返图到 AI 识别、按箱校对、Excel 导出及运输关联。","markdown_body"=>file_get_contents(resource_path("content/manuals/independent-restock-v1-v2.md"))],$actor); $svc->setGuidePublished($g,true,$actor);'],{env,timeout:30000});
+
   server=spawn('php',['artisan','serve','--host=127.0.0.1','--port='+run.port],{env,stdio:'ignore'});
   const base=env.BYL_E2E_BASE_URL;
   let ready=false;
@@ -36,7 +38,12 @@ try {
     await modal.waitFor({state:'hidden'});
   }
   await page.goto('/login');await page.getByLabel('邮箱').fill('admin@local.test');await page.locator('input[name=password]').fill(env.UAT_ADMIN_PASSWORD);await page.getByRole('button',{name:'登录系统'}).click();await page.waitForURL(u=>u.pathname!=='/login');
+  const captureDir=process.env.BYL_RESTOCK_GUIDE_CAPTURE_DIR;
+  const capture=async (name,locator)=>{if(!captureDir)return;await mkdir(captureDir,{recursive:true});await locator.screenshot({path:path.join(captureDir,name+'.png'),animations:'disabled'});};
   await page.goto('/logistics/independent-restock');
+  const restockGuideLink=page.getByRole('link',{name:'备货操作教程 ↗'});
+  assert.equal(await restockGuideLink.getAttribute('href'),'/guides/independent-restock-v1-v2');
+  assert.equal(await restockGuideLink.getAttribute('target'),'_blank');
   await page.getByRole('button',{name:'新建备货单'}).click();
   assert.match(await page.getByLabel('备货单号').inputValue(),/^007-BH-[0-9]{8}-[A-F0-9]{10}$/);
   await page.getByLabel('备货单号').fill('UAT-RESTOCK-BROWSER-001');
@@ -67,6 +74,7 @@ try {
   await page.getByText('商品（实际备货 468 件）',{exact:true}).waitFor();
   await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
   await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
+  await capture('02-v1',page.locator('fieldset').first());
   const cell=page.locator('[data-testid="erp-global-grid-v1"] .ag-row [col-id="carton_no"]').first();
   await cell.waitFor({state:'attached'});
   await page.locator('.oms-grid').last().scrollIntoViewIfNeeded();
@@ -77,6 +85,7 @@ try {
   await page.getByRole('button',{name:'确认安排并生成 V1'}).click();
   await confirmInPage(page,'确认生成 V1');
   await page.getByRole('button',{name:'保存并更新 V1'}).waitFor();
+  await capture('03-v1-ready',page.locator('.workspace > .head').first());
   await page.getByText('箱明细（28 箱）',{exact:true}).waitFor();
   const id=page.url().split('/').at(-1);
   const first=(await (await context.request.get('/logistics/independent-restock/'+id,{headers:{Accept:'application/json'}})).json()).versions[0].payload;
@@ -124,9 +133,11 @@ try {
   await page.getByRole('button',{name:'进入 V2 工厂校对'}).click();
   await confirmInPage(page,'进入 V2');
   await page.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
+  await capture('04-v2',page.locator('.pl-section .head').first());
   await page.getByRole('button',{name:'添加箱子',exact:true}).click();
   const manual=page.getByRole('dialog',{name:'编辑箱'});
   await manual.getByLabel('数量',{exact:true}).fill('6');
+  await capture('06-edit-box',manual.locator('.restock-dialog'));
   await manual.getByLabel('重量 kg',{exact:true}).fill('11.7');
   await manual.getByRole('button',{name:'保存箱明细'}).click();
   await manual.waitFor({state:'hidden'});
@@ -172,6 +183,7 @@ try {
   await actualDialog.getByLabel('AI 装箱 JSON').fill(JSON.stringify({schema_version:'1.0',reference:revised.reference,cartons:uncertain,uncertain_fields:[]}));
   await actualDialog.getByRole('button',{name:'解析并导入'}).click();
   await actualDialog.getByText('手写 SKU 待识别',{exact:false}).waitFor();
+  await capture('05-ai-review',actualDialog.locator('.restock-dialog'));
   const review=actualDialog.locator('.ai-review-box');
   await review.nth(0).getByLabel('SKU',{exact:true}).fill(actualBoxes[0].items[0].sku);
   await review.nth(1).getByLabel('数量',{exact:true}).fill(String(actualBoxes[1].items[0].qty));
@@ -183,6 +195,7 @@ try {
   await page.getByText('V2 工厂实际装箱（27 箱 · 444 件）',{exact:true}).waitFor();
   await page.locator('.pl-section').getByText('UAT 库存正式品名 414A',{exact:true}).first().waitFor();
   console.log('V2_INVENTORY_NAME_AFTER_AI_IMPORT_PASS');
+  await capture('07-review',page.locator('.pl-section'));
   const draftPromise=page.waitForEvent('download');
   await page.getByRole('button',{name:'下载 Excel 校对稿'}).click();
   const draft=await draftPromise;
@@ -217,13 +230,14 @@ try {
   await page.getByRole('button',{name:'关联运输批次'}).click();
   await confirmInPage(page,'确认继续');
   await page.locator('.history .box').filter({hasText:'UAT-RESTOCK-TRACK-001'}).waitFor();
+  await capture('08-scm',page.locator('.history').filter({hasText:'UAT-RESTOCK-TRACK-001'}).first());
   const linked=await (await context.request.get('/logistics/independent-restock/'+id+'/scm',{headers:{Accept:'application/json'}})).json();
   assert.equal(linked.bound.length,1);
   assert.equal(linked.bound[0].qty,444);
   assert.equal(await page.getByRole('button',{name:'取消未发出备货'}).count(),0);
   await page.goto('/inventory/uat-restock');
-  await page.getByRole('button',{name:/^库存/}).first().click();
-  await page.getByRole('button',{name:/^备货/}).first().click();
+  await page.getByRole('button',{name:'库存',exact:true}).click();
+  await page.locator('.inventory-mode-bar').getByRole('button',{name:/备货/}).click();
   await page.getByText('上架待核实、SCM待关联数量仅提示',{exact:false}).waitFor();
   const state=await page.evaluate(()=>{
     const node=document.querySelector('script[data-page="app"]')??document.querySelector('#app[data-page]');
@@ -259,6 +273,23 @@ try {
   assert.deepEqual(nativeDialogs,[]);
   assert.deepEqual(errors,[]);
   console.log('INDEPENDENT_RESTOCK_BROWSER_PASS '+JSON.stringify({V1:{qty:492,cartons:29,revision:2},V2:{qty:444,cartons:27},immutable:true,downloads:['V1','V2'],linkedScm:444,jsErrors:errors.length}));
+  const guideSource=await context.newPage();
+  await guideSource.goto('/logistics/restock');
+  await guideSource.getByRole('link',{name:'开始备货'}).waitFor();
+  await capture('01-start',guideSource.locator('.head').first());
+  const guideLink=guideSource.getByRole('link',{name:'备货操作教程 ↗'});
+  assert.equal(await guideLink.getAttribute('href'),'/guides/independent-restock-v1-v2');
+  const opened=context.waitForEvent('page');
+  await guideLink.click();
+  const guideTab=await opened;
+  await guideTab.getByRole('heading',{name:'4. 进入 V2：优先用 AI 识别工厂返图'}).waitFor();
+  assert.equal(await guideTab.locator('.guide-markdown img').count(),8);
+  await guideTab.waitForFunction(()=>Array.from(document.querySelectorAll('.guide-markdown img')).every(img=>img.complete&&img.naturalWidth>0));
+  await guideTab.goto('/guides/manuals');
+  await guideTab.getByRole('link',{name:'海外仓备货 V1 / V2 图文操作教程'}).click();
+  await guideTab.getByRole('heading',{name:'4. 进入 V2：优先用 AI 识别工厂返图'}).waitFor();
+  console.log('RESTOCK_MANUAL_ROUTE_AND_8_IMAGES_PASS '+guideTab.url());
+  if(!hold){await guideTab.close();await guideSource.close();}
   if(hold){
     const detailPage=await context.newPage();
     await detailPage.goto('/logistics/independent-restock/'+id);
@@ -333,9 +364,9 @@ try {
     await caPage.getByRole('link',{name:'UAT-CANADA-AI-204',exact:true}).click();
     await caPage.getByRole('button',{name:'进入 V2 工厂校对'}).click();await confirmInPage(caPage,'进入 V2');
     await caPage.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
-    await caPage.bringToFront();console.log('CANADA_AI_OWNER_UAT_READY '+caPage.url());
+    await guideTab.bringToFront();console.log('RESTOCK_MANUAL_OWNER_UAT_READY '+guideTab.url());
 
-    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),canadaAI:caPage.url(),tabs:11,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
+    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),canadaAI:caPage.url(),tabs:context.pages().length,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
     await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
   }
 } finally {
