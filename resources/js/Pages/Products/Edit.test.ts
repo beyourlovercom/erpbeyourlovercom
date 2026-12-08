@@ -73,6 +73,25 @@ describe('Products/Edit V2', () => {
     wrapper.unmount()
   })
 
+  it('places material code and compact editable name in adjacent shared grid fields', async () => {
+    const product={...wooProduct,material_full_name:'Old name',material_versions:[{id:7,material_code:'OLD-CODE',material_name:'Raw old',factory_stock_approved:false}]}
+    const wrapper=mount(Edit,{props:{product}})
+    const code=wrapper.get('.material-code-control')
+    const name=wrapper.get('#edit-material-full-name')
+    const left=code.element.closest('.erp-form-field')!
+    const right=name.element.closest('.erp-form-field')!
+    expect(left.parentElement?.classList.contains('erp-form-grid')).toBe(true)
+    expect(left.nextElementSibling).toBe(right)
+    expect(left.getAttribute('style')).toBeNull()
+    expect(name.attributes('rows')).toBe('1')
+    expect(name.classes()).toContain('material-name-control')
+    expect(wrapper.text()).not.toContain('点击库存表代码直接编辑')
+    await name.setValue('Updated name')
+    await wrapper.get('#product-edit-form').trigger('submit')
+    expect(router.patch).toHaveBeenLastCalledWith('/products/1',expect.objectContaining({material_full_name:'Updated name'}),expect.any(Object))
+    wrapper.unmount()
+  })
+
   it('uses the same left-side floating navigation as the order detail layout', () => {
     const wrapper = mount(Edit, { props: { product: wooProduct } })
     expect(wrapper.find('.product-editor-layout > .product-section-nav-rail').exists()).toBe(true)
