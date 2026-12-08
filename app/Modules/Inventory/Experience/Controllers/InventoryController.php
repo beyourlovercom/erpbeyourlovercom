@@ -111,7 +111,7 @@ final class InventoryController
             'retail_volume_cm3'=>'彩盒体积 cm³','retail_weight_source'=>'彩盒重量来源','unclassified_package_dimensions'=>'未分类包装参考 cm',
             'shipping_dimensions'=>'物流尺寸 cm','shipping_volume_cm3'=>'物流体积 cm³','shipping_weight_kg'=>'物流实重 kg',
             'packaging_method'=>'包装方案','shipping_status'=>'物流参数状态','volume_weight_kg'=>'体积重 kg',
-            'billable_weight_kg'=>'计费重 kg','billing_basis'=>'计费状态','reference_weight_kg'=>'运输参考重量 kg',
+            'billable_weight_kg'=>'计费重 kg','billing_basis'=>'计费状态','reference_weight_kg'=>'运输参考重量 kg','restock_unit_dimensions'=>'备货单件尺寸 cm','restock_unit_weight_kg'=>'备货单件毛重 kg','restock_parameter_source'=>'备货参数来源',
             'carton_dimensions'=>'整箱尺寸 cm','carton_weight_kg'=>'整箱毛重 kg','carton_cbm'=>'整箱 CBM',
             'units_per_carton'=>'装箱数量','estimated_carton_dimensions'=>'外箱预估尺寸 cm','estimated_carton_cbm'=>'外箱预估 CBM',
         ];

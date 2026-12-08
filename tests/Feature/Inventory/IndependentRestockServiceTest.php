@@ -1,0 +1,114 @@
+<?php
+
+namespace Tests\Feature\Inventory;
+
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Inventory\Application\IndependentRestock\RestockService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Tests\TestCase;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+final class IndependentRestockServiceTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        self::assertSame('sqlite', DB::getDriverName());
+        self::assertSame(':memory:', DB::connection()->getDatabaseName());
+        Schema::create('users', function (Blueprint $t) { $t->id(); $t->boolean('is_active')->default(true); });
+        Schema::create('warehouses', function (Blueprint $t) { $t->id(); $t->string('name')->default('测试仓'); });
+        Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); });
+        Schema::create('product_packaging_profiles', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->boolean('is_active'); $t->unsignedInteger('units_per_carton')->nullable(); $t->unsignedBigInteger('current_measurement_record_id')->nullable(); $t->string('preset_key')->nullable(); $t->string('custom_method')->nullable(); });
+        Schema::create('product_warehouse_skus', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('warehouse_id'); $t->string('sku'); $t->boolean('is_active'); $t->timestamp('verified_at')->nullable(); });
+        Schema::create('product_material_versions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('material_code'); $t->string('material_name'); $t->boolean('factory_stock_approved'); $t->timestamp('verified_at')->nullable(); });
+        Schema::create('packaging_measurement_records', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('status'); $t->string('packaging_method_key')->nullable(); foreach (['packaging_length_cm','packaging_width_cm','packaging_height_cm','packaged_weight_kg'] as $c) $t->decimal($c, 12, 3)->nullable(); $t->timestamp('measured_at')->nullable(); });
+        Schema::create('product_parameter_submissions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('created_by'); $t->unsignedBigInteger('task_id')->nullable(); $t->string('status'); $t->json('measurements')->nullable(); $t->json('accessories')->nullable(); $t->text('notes')->nullable(); $t->timestamp('submitted_at')->nullable(); $t->timestamp('reviewed_at')->nullable(); $t->timestamps(); });
+        (require database_path('migrations/2026_12_07_170000_create_independent_restock_orders.php'))->up();
+        DB::table('users')->insert(['id' => 1]);
+        DB::table('warehouses')->insert(['id' => 1]);
+        DB::table('products')->insert(['id' => 1, 'sku' => 'REAL-SKU']);
+        DB::table('product_packaging_profiles')->insert(['product_id' => 1, 'is_active' => true, 'units_per_carton' => 12]);
+        $this->app->instance(AuditRecorder::class, \Mockery::mock(AuditRecorder::class)->shouldReceive('record')->andReturnNull()->getMock());
+    }
+
+    private function actor(): \Illuminate\Contracts\Auth\Authenticatable
+    {
+        return new class implements \Illuminate\Contracts\Auth\Authenticatable {
+            public function getAuthIdentifierName() { return 'id'; }
+            public function getAuthIdentifier() { return 1; }
+            public function getAuthPasswordName() { return 'password'; }
+            public function getAuthPassword() { return ''; }
+            public function getRememberToken() { return null; }
+            public function setRememberToken($value) {}
+            public function getRememberTokenName() { return 'remember_token'; }
+        };
+    }
+
+    private function input(): array
+    {
+        return ['reference' => 'R1', 'warehouse_id' => 1, 'transport_mode' => null, 'lines' => [['product_id' => 1, 'sku' => 'FAKE', 'requested_qty' => 13, 'units_per_carton' => 12, 'rounding' => 'up', 'actual_qty' => 999]], 'cartons' => []];
+    }
+
+    public function test_http_permissions_and_persistence(): void
+    {
+        $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
+        $url = '/logistics/independent-restock';
+        $this->getJson($url)->assertUnauthorized();
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return false; } })->forceFill(['id' => 1, 'is_active' => true]);
+        \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
+        \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => false);
+        $this->actingAs($user)->getJson($url)->assertOk();
+        $this->postJson($url, $this->input())->assertForbidden();
+        \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => true);
+        $id = $this->postJson($url, $this->input())->assertCreated()->json('id');
+        $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('order.draft_payload.lines.0.sku', 'REAL-SKU');
+        $this->putJson($url.'/'.$id, $this->input() + ['revision' => 0, 'action' => 'arrange'])->assertOk();
+        $this->putJson($url.'/'.$id, $this->input() + ['revision' => 0, 'action' => 'save'])->assertStatus(409);
+    }
+
+    public function test_browser_workspace_and_product_search(): void
+    {
+        $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return true; } })->forceFill(['id' => 1, 'is_active' => true]);
+        \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
+        \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => true);
+        $this->actingAs($user)->withHeaders(['X-Inertia' => 'true'])->get('/logistics/independent-restock')
+            ->assertOk()->assertJsonPath('component', 'Inventory/IndependentRestock');
+        $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.units_per_carton', 12);
+    }
+
+    public function test_snapshots_are_immutable_and_final_quantities_are_independent(): void
+    {
+        $service = app(RestockService::class); $input = $this->input();
+        $id = $service->save($input, $this->actor());
+        $input['revision'] = 0;
+        $service->save($input, $this->actor(), $id, 'arrange');
+        $v1 = DB::table('independent_restock_versions')->where('version', 1)->value('payload');
+        self::assertSame(24, json_decode($v1, true)['lines'][0]['actual_qty']);
+        self::assertSame('REAL-SKU', json_decode($v1, true)['lines'][0]['sku']);
+        $input['revision'] = 1; $input['lines'][0]['actual_qty'] = 13;
+        $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => 1, 'qty' => 13]]]];
+        $service->save($input, $this->actor(), $id, 'finalize');
+        self::assertSame($v1, DB::table('independent_restock_versions')->where('version', 1)->value('payload'));
+        self::assertSame(13, json_decode(DB::table('independent_restock_versions')->where('version', 2)->value('payload'), true)['lines'][0]['actual_qty']);
+        self::assertSame('final', DB::table('independent_restock_orders')->value('status'));
+        $this->expectException(HttpException::class);
+        $service->save($input, $this->actor(), $id);
+    }
+
+    public function test_stale_revision_and_mismatch_do_not_change_versions(): void
+    {
+        $service = app(RestockService::class); $input = $this->input();
+        $id = $service->save($input, $this->actor()); $input['revision'] = 0;
+        $service->save($input, $this->actor(), $id, 'arrange');
+        try { $service->save($input, $this->actor(), $id); self::fail('stale edit accepted'); } catch (HttpException $e) { self::assertSame(409, $e->getStatusCode()); }
+        $input['revision'] = 1; $input['lines'][0]['actual_qty'] = 13;
+        $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => 1, 'qty' => 12]]]];
+        try { $service->save($input, $this->actor(), $id, 'finalize'); self::fail('mismatch accepted'); } catch (ValidationException $e) { self::assertArrayHasKey('cartons', $e->errors()); }
+        self::assertSame(1, DB::table('independent_restock_versions')->count());
+        self::assertSame(1, DB::table('independent_restock_orders')->value('current_revision'));
+    }
+}

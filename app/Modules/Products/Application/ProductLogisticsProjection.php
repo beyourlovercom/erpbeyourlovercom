@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Storage;
 
 final class ProductLogisticsProjection
 {
-    public function __construct(private readonly ProductPackagingStandardReader $standards) {}
+    public function __construct(private readonly ProductPackagingStandardReader $standards, private readonly ProductRestockParameters $restockParameters) {}
 
     private function products(array $ids)
     {
@@ -29,9 +29,10 @@ final class ProductLogisticsProjection
         $products = $this->products($ids);
         $ids = $products->modelKeys();
         $standards = $this->standards->forProductIds($ids);
+        $restock = $this->restockParameters->forProductIds($ids);
         $approved = ProductParameterSubmission::query()->whereIn('product_id', $ids)
             ->where('status', 'approved')->orderByDesc('reviewed_at')->orderByDesc('id')->get()->groupBy('product_id');
-        return $products->map(function (Product $p) use ($standards, $approved): array {
+        return $products->map(function (Product $p) use ($standards, $approved, $restock): array {
             $history = $approved->get($p->id, collect());
             $box = $history->first(fn ($r) => $this->dimensions($r->measurements ?? [], 'color_box_') !== null);
             $reference = $history->first(fn ($r) => $this->dimensions($r->measurements ?? [], 'package_') !== null);
@@ -57,7 +58,13 @@ final class ProductLogisticsProjection
             $image = null;
             if ($media?->storage_path && Storage::disk('local')->exists($media->storage_path)) $image = route('products.media.show', $media->id);
             elseif ($media && filter_var($media->source_url, FILTER_VALIDATE_URL) && str_starts_with($media->source_url,'https://')) $image = $media->source_url;
+            $refs=$restock[$p->id]??[];
+            $refDims=$this->dimensions($refs,'carton_');
+            $refUnit=array_map(fn($a)=>$refs['unit_'.$a.'_cm']??null,['length','width','height']);
             return [
+                'restock_unit_dimensions'=>in_array(null,$refUnit,true)?null:$this->display($refUnit),
+                'restock_unit_weight_kg'=>$refs['unit_weight_kg']??null,
+                'restock_parameter_source'=>in_array('restock_reference',$refs['sources']??[],true)?'含备货实测参考（未审核）':null,
                 'id'=>$p->id, 'sku'=>$p->sku, 'material_name'=>$p->material_full_name ?: $p->name, 'image_url'=>$image,
                 'retail_dimensions'=>$this->display($boxDims), 'retail_volume_cm3'=>$boxDims ? array_product($boxDims) : null,
                 'retail_weight_kg'=>$this->positive($gross?->measurements['color_box_gross_kg'] ?? null) ?? $retailReference,
@@ -70,9 +77,9 @@ final class ProductLogisticsProjection
                 'shipping_measured_at'=>isset($standard['measured_at']) ? \Illuminate\Support\Carbon::parse($standard['measured_at'])->timezone('Asia/Shanghai')->format('Y-m-d H:i:s') : null,
                 'volume_weight_kg'=>null, 'billable_weight_kg'=>null, 'billing_basis'=>'未选择计费渠道',
                 'reference_weight_kg'=>$this->positive($p->shipping_weight_kg),
-                'carton_dimensions'=>$this->display($outer), 'carton_cbm'=>$outer ? array_product($outer)/1e6 : null,
-                'carton_weight_kg'=>$this->positive($cartonMeasures['carton_gross_weight_kg'] ?? null),
-                'units_per_carton'=>$this->positive($cartonMeasures['units_per_carton'] ?? $profile?->units_per_carton),
+                'carton_dimensions'=>$this->display($outer??$refDims), 'carton_cbm'=>($outer??$refDims) ? array_product($outer??$refDims)/1e6 : null,
+                'carton_weight_kg'=>$this->positive($cartonMeasures['carton_gross_weight_kg'] ?? null) ?? ($refs['carton_gross_weight_kg']??null),
+                'units_per_carton'=>$this->positive($cartonMeasures['units_per_carton'] ?? $profile?->units_per_carton) ?? ($refs['units_per_carton']??null),
                 'estimated_carton_dimensions'=>$this->display($estimatedOuter),
                 'estimated_carton_cbm'=>$estimatedOuter ? array_product($estimatedOuter)/1e6 : null,
                 'retail_evidence_id'=>$box?->id, 'retail_weight_evidence_id'=>$gross?->id,
@@ -105,9 +112,17 @@ final class ProductLogisticsProjection
                 'media_count'=>null,'reference'=>$r->source_reference,'href'=>route('products.weight-evidence.index',['search'=>$p->sku])];
         }
         $selected = collect($this->rows($ids))->keyBy('id');
-        foreach (ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['submitted','approved','rejected'])->withCount('media')->orderByDesc('id')->get() as $r) {
+        foreach (ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['submitted','approved','rejected',ProductRestockParameters::STATUS])->withCount('media')->orderByDesc('id')->get() as $r) {
             $p = $products[$r->product_id]; $m = $r->measurements ?? [];
             $row = $selected[$p->id];
+            if($r->status===ProductRestockParameters::STATUS){
+                $rows[]=['id'=>'restock-ref-'.$r->id,'sku'=>$p->sku,'material_name'=>$p->material_full_name ?: $p->name,
+                    'source'=>'备货实测参考（未审核）','kind'=>'备货标准包装参考','weight_kg'=>$m['carton_gross_weight_kg']??$m['unit_weight_kg']??null,
+                    'dimensions'=>$this->display($this->dimensions($m,'carton_')??$this->dimensions($m,'unit_')),'method'=>null,
+                    'status'=>'参考','current'=>false,'observed_at'=>$r->submitted_at?->timezone('Asia/Shanghai')->format('Y-m-d H:i:s'),'reviewed_at'=>null,
+                    'media_count'=>0,'reference'=>'备货参考 #'.$r->id,'href'=>route('products.show',$p->id)];
+                continue;
+            }
             foreach ([
                 ['retail','彩盒尺寸',$this->dimensions($m,'color_box_'),null,'retail_evidence_id'],
                 ['gross','彩盒毛重',null,$this->positive($m['color_box_gross_kg'] ?? null),'retail_weight_evidence_id'],

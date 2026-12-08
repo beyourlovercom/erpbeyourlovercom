@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { ColDef } from 'ag-grid-community'
+import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
+import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
+import { Head, Link, router } from '@inertiajs/vue3'
+import axios from 'axios'
+import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import RestockPackingGrid from './RestockPackingGrid.vue'
+
+type Parameters=Record<string,number|null>
+type Product = { id:number; sku:string|null; name:string; units_per_carton?:number|null; reference_parameters?:Parameters; description?:string; warehouse_sku?:string; code?:string|null }
+type Line = { product_id:number; sku:string|null; requested_qty:number; units_per_carton:number|null; rounding:'up'|'down'|'exact'; actual_qty:number; code:string|null; name?:string; description?:string; warehouse_sku?:string; suggested_qty?:number; reference_parameters?:Parameters }
+type Box = { carton_no:number; lines:{product_id:number; qty:number}[]; weight_kg:number|null; length_cm:number|null; width_cm:number|null; height_cm:number|null }
+type Payload = {reference:string; warehouse_id:number|null; transport_mode:string|null; lines:Line[]; cartons:Box[]}
+type Detail = {order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
+type Row = {id:number;reference:string;status:string;current_revision:number;updated_at:string;warehouse_name:string}
+type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]; current_page?:number; last_page?:number; per_page?:number; total?:number}
+const props=defineProps<{orders:Page|null; detail:Detail|null; warehouses:{id:number;name:string}[]; canOperate:boolean}>()
+const base='/logistics/independent-restock'
+const editing=ref(!!props.detail), detail=ref(props.detail), busy=ref(false), error=ref(''), notice=ref('')
+const empty=():Payload=>({reference:'',warehouse_id:null,transport_mode:null,lines:[],cartons:[]})
+const clone=(p:Payload):Payload=>JSON.parse(JSON.stringify(p)) as Payload
+const form=ref<Payload>(props.detail?clone(props.detail.order.draft_payload):empty())
+const statusLabel:Record<string,string>={draft:'草稿',arranged:'已安排',final:'最终出货版已确认',cancelled:'已取消'}
+type GridRow=Record<string,unknown>
+const gridRows=computed<GridRow[]>(()=> (props.orders?.data??[]).map(r=>({...r,status_label:statusLabel[r.status]??r.status})))
+const gridPager=computed(()=>props.orders?{current_page:props.orders.current_page??1,last_page:props.orders.last_page??1,per_page:props.orders.per_page??50,total:props.orders.total??props.orders.data.length}:null)
+const gridCols:ColDef<GridRow>[]=[
+ {colId:'reference',field:'reference',headerName:'备货单号',width:250,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>base+'/'+r.id}},
+ {colId:'warehouse',field:'warehouse_name',headerName:'仓库',width:180},
+ {colId:'status',field:'status_label',headerName:'状态',width:120,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'badge'}},
+ {colId:'revision',field:'current_revision',headerName:'修订',width:90},
+ {colId:'updated_at',field:'updated_at',headerName:'更新时间',width:190},
+]
+const gridPage=(page:number)=>router.get(base,{page},{preserveState:false})
+watch(()=>props.detail,(value)=>{detail.value=value;editing.value=!!value;form.value=value?clone(value.order.draft_payload):empty();error.value='';notice.value='';results.value=[];query.value=''})
+const status=computed(()=>detail.value?.order.status??'draft')
+const editable=computed(()=>props.canOperate&&['draft','arranged'].includes(status.value))
+const query=ref(''), results=ref<Product[]>([]), searching=ref(false)
+let searchSeq=0
+async function search(){const seq=++searchSeq; if(!query.value.trim()){results.value=[];return} searching.value=true;try{const {data}=await axios.get<Product[]>(base+'/products',{params:{q:query.value.trim(),warehouse_id:form.value.warehouse_id},headers:{Accept:'application/json'}});if(seq===searchSeq)results.value=data}catch{if(seq===searchSeq)error.value='商品搜索失败，请重试。'}finally{if(seq===searchSeq)searching.value=false}}
+function addProduct(p:Product){if(form.value.lines.some(l=>l.product_id===p.id))return;form.value.lines.push({product_id:p.id,sku:p.sku,requested_qty:0,units_per_carton:p.units_per_carton??null,rounding:'exact',actual_qty:0,code:p.code??null,name:p.name,description:p.description??p.name,warehouse_sku:p.warehouse_sku??p.sku??undefined,reference_parameters:p.reference_parameters??{}});results.value=[];query.value=''}
+const importing=ref(false)
+async function importSuggestions(){
+ if(!form.value.warehouse_id||importing.value||status.value!=='draft')return
+ const warehouse=form.value.warehouse_id;importing.value=true;error.value=''
+ try{const {data}=await axios.get(base+'/suggestions',{params:{warehouse_id:warehouse},headers:{Accept:'application/json'}})
+ if(form.value.warehouse_id!==warehouse||status.value!=='draft')return
+ let added=0
+ for(const r of data){const existing=form.value.lines.find(l=>l.product_id===r.product_id);if(existing){existing.suggested_qty=r.final_restock_qty;continue}
+ form.value.lines.push({product_id:r.product_id,sku:r.sku,name:r.name,description:r.description??r.name,warehouse_sku:r.warehouse_sku??r.sku,requested_qty:r.final_restock_qty,suggested_qty:r.final_restock_qty,units_per_carton:r.units_per_carton??null,rounding:'exact',actual_qty:r.final_restock_qty,code:r.code??null,reference_parameters:r.reference_parameters??{}});added++}
+ notice.value='已导入 '+added+' 个新 SKU；原有需求数量保持不变。'
+ }catch{error.value='读取备货建议失败，请重试。'}finally{importing.value=false}
+}
+watch(()=>form.value.warehouse_id,async(warehouse,previous)=>{if(!warehouse||warehouse===previous||status.value!=='draft'||!form.value.lines.length)return;const ids=form.value.lines.map(l=>l.product_id);try{const {data}=await axios.get<Product[]>(base+'/products',{params:{warehouse_id:warehouse,ids},headers:{Accept:'application/json'}});if(form.value.warehouse_id!==warehouse||status.value!=='draft')return;for(const l of form.value.lines){const p=data.find(p=>p.id===l.product_id);if(p){l.warehouse_sku=p.warehouse_sku??p.sku??undefined;l.description=p.description??p.name}}}catch{error.value='读取新仓库 SKU 映射失败，保存时将重新读取。'}})
+function actual(l:Line){if(status.value==='arranged'||status.value==='final'||status.value==='cancelled')return Number(l.actual_qty);const n=Number(l.requested_qty),p=Number(l.units_per_carton);if(!p||l.rounding==='exact')return n;return (l.rounding==='up'?Math.ceil(n/p):Math.floor(n/p))*p}
+function removeLine(id:number){form.value.lines=form.value.lines.filter(l=>l.product_id!==id);form.value.cartons.forEach(b=>b.lines=b.lines.filter(l=>l.product_id!==id));form.value.cartons=form.value.cartons.filter(b=>b.lines.length);form.value.cartons.forEach((b,i)=>b.carton_no=i+1)}
+const emptyBoxFields=()=>({weight_kg:null,length_cm:null,width_cm:null,height_cm:null})
+function boxDefaults(l:Line,qty:number){const p=l.reference_parameters??{};if(!p.units_per_carton||Number(p.units_per_carton)!==Number(l.units_per_carton)||qty!==Number(l.units_per_carton))return emptyBoxFields();return {weight_kg:p.carton_gross_weight_kg??null,length_cm:p.carton_length_cm??null,width_cm:p.carton_width_cm??null,height_cm:p.carton_height_cm??null}}
+function plRows(payload:Payload,current=false):GridRow[]{const rows:GridRow[]=[];const allocated=new Map<number,number>();const lines=new Map(payload.lines.map(l=>[l.product_id,l]));for(const b of payload.cartons){const entries=b.lines;const mixed=entries.length>1;let qty=0;const skus:string[]=[],names:string[]=[];for(const e of entries){const l=lines.get(e.product_id);const n=Number(e.qty)||0;qty+=n;allocated.set(e.product_id,(allocated.get(e.product_id)??0)+n);const suffix=mixed?' × '+n:'';skus.push((l?.warehouse_sku??l?.sku??'')+suffix);names.push((l?.description??l?.name??'')+suffix)}const d=[b.length_cm,b.width_cm,b.height_cm];rows.push({id:'box-'+b.carton_no,carton_no:b.carton_no,sku:skus.join('；'),description:names.join('；'),boxes:1,per_carton:qty,qty,weight_kg:b.weight_kg||null,length_cm:b.length_cm||null,width_cm:b.width_cm||null,height_cm:b.height_cm||null,cbm:d.every(v=>Number(v)>0)?d.reduce<number>((a,v)=>a*Number(v),1)/1000000:null})}for(const l of payload.lines){const n=(current?actual(l):l.actual_qty)-(allocated.get(l.product_id)??0);if(n>0)rows.push({id:'unassigned-'+l.product_id,carton_no:null,sku:l.warehouse_sku??l.sku,description:l.description??l.name,boxes:null,per_carton:null,qty:n,weight_kg:null,length_cm:null,width_cm:null,height_cm:null,cbm:null})}return rows}
+const packingRows=computed(()=>plRows(form.value,true))
+const boxEdit=ref<Box|null>(null),boxIndex=ref<number|null>(null)
+function editBox(no:number){if(!editable.value)return;const i=form.value.cartons.findIndex(b=>b.carton_no===no);if(i<0)return;boxIndex.value=i;boxEdit.value=JSON.parse(JSON.stringify(form.value.cartons[i])) as Box}
+function startBox(){if(!editable.value)return;boxIndex.value=null;boxEdit.value=newBox();addBoxLine(boxEdit.value)}
+function commitBox(){if(!boxEdit.value||!editable.value||!boxEdit.value.lines.length)return;const old=boxIndex.value===null?null:form.value.cartons[boxIndex.value];if(old&&JSON.stringify(old.lines)!==JSON.stringify(boxEdit.value.lines)){for(const k of ['weight_kg','length_cm','width_cm','height_cm'] as const)if(boxEdit.value[k]===old[k])boxEdit.value[k]=null}if(boxEdit.value.lines.length===1){const item=boxEdit.value.lines[0];const line=form.value.lines.find(l=>l.product_id===item?.product_id);if(line&&item){const d=boxDefaults(line,item.qty);for(const k of ['weight_kg','length_cm','width_cm','height_cm'] as const)if(boxEdit.value[k]==null||Number(boxEdit.value[k])<=0)boxEdit.value[k]=d[k]}}if(boxIndex.value===null)form.value.cartons.push(boxEdit.value);else form.value.cartons[boxIndex.value]=boxEdit.value;boxEdit.value=null}
+function deleteBox(no:number){const i=form.value.cartons.findIndex(b=>b.carton_no===no);if(editable.value&&i>=0&&window.confirm('删除该箱？'))removeBox(i)}
+const paramLine=ref<Line|null>(null),paramDraft=ref<Parameters>({})
+const paramFields=[['unit_length_cm','单件长 cm'],['unit_width_cm','单件宽 cm'],['unit_height_cm','单件高 cm'],['unit_weight_kg','单件毛重 kg'],['carton_length_cm','整箱长 cm'],['carton_width_cm','整箱宽 cm'],['carton_height_cm','整箱高 cm'],['carton_gross_weight_kg','整箱毛重 kg']] as const
+function openParams(l:Line){paramLine.value=l;paramDraft.value={...l.reference_parameters}}
+function applyParams(){const l=paramLine.value;if(!l||!editable.value)return;l.reference_parameters={...paramDraft.value,units_per_carton:l.units_per_carton};for(const b of form.value.cartons){if(b.lines.length!==1||b.lines[0]?.product_id!==l.product_id)continue;const defaults=boxDefaults(l,b.lines[0].qty);for(const field of ['weight_kg','length_cm','width_cm','height_cm'] as const)if(b[field]==null||Number(b[field])<=0)b[field]=defaults[field]}paramLine.value=null}
+function newBox():Box{return {carton_no:form.value.cartons.length+1,lines:[],weight_kg:null,length_cm:null,width_cm:null,height_cm:null}}
+function addBox(){form.value.cartons.push(newBox())}
+function removeBox(i:number){form.value.cartons.splice(i,1);form.value.cartons.forEach((b,n)=>b.carton_no=n+1)}
+function addBoxLine(b:Box){const line=form.value.lines.find(l=>!b.lines.some(x=>x.product_id===l.product_id));if(line)b.lines.push({product_id:line.product_id,qty:1})}
+function generate(){if(form.value.cartons.length&&!window.confirm('自动生成会替换当前箱明细，确认继续？'))return;const boxes:Box[]=[];for(const l of form.value.lines){const p=Number(l.units_per_carton);let remaining=actual(l);if(!Number.isSafeInteger(p)||p<1||!Number.isSafeInteger(remaining)||remaining<0)continue;if(boxes.length+Math.ceil(remaining/p)>10000){error.value='自动生成超过 10000 箱，请调整数量。';return}while(remaining>0){const qty=Math.min(p,remaining);boxes.push({carton_no:boxes.length+1,lines:[{product_id:l.product_id,qty}],...boxDefaults(l,qty)});remaining-=qty}}form.value.cartons=boxes}
+const totalQty=computed(()=>form.value.lines.reduce((n,l)=>n+actual(l),0))
+const mismatch=computed(()=>form.value.lines.flatMap(l=>{const entries=form.value.cartons.flatMap(b=>b.lines).filter(x=>Number(x.product_id)===l.product_id);const sum=entries.reduce((n,x)=>n+Number(x.qty||0),0);return entries.length&&sum!==actual(l)?[`${l.sku||l.product_id}: 箱内 ${sum} / 实际 ${actual(l)}`]:[]}))
+async function submit(action:'save'|'arrange'|'finalize'){if(busy.value||!editable.value)return;if(action!=='save'&&!window.confirm(action==='arrange'?'确认安排并冻结 V1？':'确认完成并冻结 V2？'))return;busy.value=true;error.value='';notice.value='';try{const payload={...form.value,action,revision:detail.value?.order.current_revision};const response=detail.value?await axios.put(base+'/'+detail.value.order.id,payload,{headers:{Accept:'application/json'}}):await axios.post(base,payload,{headers:{Accept:'application/json'}});router.visit(base+'/'+response.data.id)}catch(e){if(axios.isAxiosError(e)){const data=e.response?.data;error.value=Object.values(data?.errors??{}).flat().join('；')||data?.message||'保存失败，请重试。'}else error.value='保存失败，请重试。'}finally{busy.value=false}}
+type ScmBatch={id:string;tracking:string;warehouse:string;ship:string;qty:number;arrived:string|null;closed:boolean}
+const scm=ref<{bound:ScmBatch[];candidates:ScmBatch[]}|null>(null),batchId=ref(''),scmBusy=ref(false),scmError=ref('')
+let scmSeq=0
+async function loadScm(){const seq=++scmSeq;scm.value=null;batchId.value='';scmError.value='';const id=detail.value?.order.id;if(!id){scmBusy.value=false;return}scmBusy.value=true;try{const {data}=await axios.get(base+'/'+id+'/scm',{headers:{Accept:'application/json'}});if(seq===scmSeq)scm.value=data}catch{if(seq===scmSeq)scmError.value='无法读取 SCM 批次，请刷新重试。'}finally{if(seq===scmSeq)scmBusy.value=false}}
+watch(()=>[detail.value?.order.id,detail.value?.order.status],loadScm,{immediate:true})
+async function bindScm(){if(!detail.value||!batchId.value||scmBusy.value||!window.confirm('确认关联此真实 SCM 运输批次？同一批次只计一次。'))return;scmBusy.value=true;scmError.value='';try{const {data}=await axios.post(base+'/'+detail.value.order.id+'/scm',{batch_id:batchId.value},{headers:{Accept:'application/json'}});scm.value=data;batchId.value=''}catch(e){scmError.value=axios.isAxiosError(e)?Object.values(e.response?.data?.errors??{}).flat().join('；')||e.response?.data?.message||'关联失败':'关联失败'}finally{scmBusy.value=false}}
+async function cancelOrder(){if(!detail.value||scmBusy.value||!window.confirm('仅确认未发出、无需继续备货时取消。取消后不再计入预计供货，历史文件保留。'))return;scmBusy.value=true;scmError.value='';try{const id=detail.value.order.id;await axios.post(base+'/'+id+'/cancel',{revision:detail.value.order.current_revision,acknowledged:true},{headers:{Accept:'application/json'}});router.visit(base+'/'+id)}catch(e){scmError.value=axios.isAxiosError(e)?e.response?.data?.message||'取消失败':'取消失败'}finally{scmBusy.value=false}}
+function create(){detail.value=null;form.value=empty();editing.value=true;error.value=''}
+</script>
+<template>
+<Head title="独立备货单"/><AuthenticatedLayout title="独立备货单" :breadcrumbs="['物流','备货','独立备货单']">
+<div class="workspace">
+ <div class="head"><h1>独立备货单</h1><div class="actions"><Link href="/logistics/restock">返回备货跟踪</Link><button v-if="!editing&&canOperate" class="mvp-button mvp-button-primary" @click="create">新建备货单</button><Link v-if="editing" :href="base">返回列表</Link><button v-if="canOperate&&detail&&scm&&status!=='cancelled'&&!scm.bound.length" class="mvp-button cancel-action" :disabled="scmBusy" @click="cancelOrder">取消未发出备货</button><template v-if="detail"><a v-for="v in detail.versions" :key="v.version" class="mvp-button" :download="(v.payload.reference.replace(/[^A-Za-z0-9._-]+/g,'-').replace(/^[.-]+|[.-]+$/g,'')||('restock-'+detail.order.id))+'-V'+v.version+'-PI-PL.xlsx'" :href="base+'/'+detail.order.id+'/versions/'+v.version+'/download'">下载 {{v.version===1?'V1 初始备货需求版':'V2 最终工厂校对版'}} PI / PL</a></template><template v-if="editing&&editable"><button :class="detail?'mvp-button':'mvp-button mvp-button-primary'" :disabled="busy" @click="submit('save')">保存草稿</button><button v-if="detail && status==='draft'" class="mvp-button mvp-button-primary" :disabled="busy" @click="submit('arrange')">确认安排并冻结 V1</button><button v-if="status==='arranged'" class="mvp-button mvp-button-primary" :disabled="busy" @click="submit('finalize')">确认完成并冻结 V2</button></template></div></div>
+ <p v-if="error" class="error" role="alert">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
+ <GlobalGrid v-if="!editing && orders" namespace="grid.logistics.independent-restock.v1" title="备货单列表" :rows="gridRows" :columns="gridCols" :required-column-ids="['reference','warehouse','status']" :page="gridPager" :show-search="false" :server-page-size-locked="true" :default-pinned-right="0" @page-change="gridPage" />
+ <template v-if="editing"><p>状态：{{statusLabel[status]??status}} · 修订 {{detail?.order.current_revision ?? 0}}</p>
+ <fieldset class="mvp-card editor" :disabled="!editable||busy"><div class="fields"><label>备货单号 <input v-model="form.reference" maxlength="96" :disabled="status!=='draft'"></label><label>目标仓库 <select v-model="form.warehouse_id" :disabled="status!=='draft'"><option :value="null">请选择</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>运输方式 <select v-model="form.transport_mode"><option :value="null">未填写</option><option value="sea">海运</option><option value="air">空运</option><option value="other">其他</option></select></label><button v-if="editable&&status==='draft'" type="button" :disabled="!form.warehouse_id||importing" @click="importSuggestions">读取仓库备货建议</button></div>
+ <h2>商品（实际备货 {{totalQty}} 件）</h2><div v-if="editable" class="search"><label>搜索 SKU / 商品名称 <input v-model="query" @keyup.enter.prevent="search"></label><button type="button" @click="search">{{searching?'搜索中…':'搜索'}}</button><div v-if="results.length" class="results"><button v-for="p in results" :key="p.id" type="button" @click="addProduct(p)">{{p.sku || '无 SKU'}} · {{p.name}}</button></div></div>
+ <div class="scroll"><table><thead><tr><th>SKU</th><th>建议数量</th><th>需求数量</th><th>每箱数量</th><th>取整</th><th>实际数量</th><th>代码（可选）</th><th>包装参数</th><th></th></tr></thead><tbody><tr v-for="l in form.lines" :key="l.product_id"><td>{{l.sku||'无 SKU'}} (#{{l.product_id}})</td><td>{{l.suggested_qty??"—"}}</td><td><input v-model.number="l.requested_qty" type="number" min="0"></td><td><input v-model.number="l.units_per_carton" type="number" min="1" placeholder="未知"></td><td><select v-model="l.rounding"><option value="up">向上</option><option value="down">向下</option><option value="exact">精确</option></select></td><td><input v-if="status==='arranged'" v-model.number="l.actual_qty" type="number" min="0"><span v-else>{{actual(l)}}</span></td><td><input v-model="l.code"></td><td><button v-if="editable" type="button" @click="openParams(l)">参数</button><span v-else>{{l.reference_parameters?.unit_weight_kg??"—"}} kg</span></td><td><button v-if="editable" type="button" @click="removeLine(l.product_id)">移除</button></td></tr></tbody></table></div><p v-if="form.lines.some(l=>!l.units_per_carton)">未填写每箱数量的商品箱数未知，可稍后手工填写。</p>
+ <div class="head"><h2>箱明细（{{form.cartons.length}} 箱）</h2><div v-if="editable" class="actions"><button type="button" @click="generate">按每箱数量自动生成</button><button type="button" @click="startBox">添加箱</button></div></div><p v-if="mismatch.length" class="error">箱内数量与实际数量不一致：{{mismatch.join('；')}}</p>
+ </fieldset>
+ <section class="mvp-card pl-section">
+ <RestockPackingGrid namespace="grid.logistics.restock-pl.v2" :rows="packingRows" :editable="editable" @edit="editBox" @remove="deleteBox"/>
+ <Teleport to="body"><div v-if="boxEdit" class="restock-modal" role="dialog" aria-modal="true" aria-label="编辑箱"><div class="restock-dialog"><h2>第 {{boxEdit.carton_no}} 箱</h2><div v-for="(item,j) in boxEdit.lines" :key="j" class="boxline"><select v-model.number="item.product_id"><option v-for="l in form.lines" :key="l.product_id" :value="l.product_id">{{l.sku||l.product_id}}</option></select><label>数量 <input v-model.number="item.qty" type="number" min="1"></label><button type="button" @click="boxEdit.lines.splice(j,1)">移除商品</button></div><button type="button" @click="addBoxLine(boxEdit)">添加箱内商品</button><div class="fields"><label>重量 kg <input v-model.number="boxEdit.weight_kg" type="number" min="0.01" step="any"></label><label>长 cm <input v-model.number="boxEdit.length_cm" type="number" min="0.01" step="any"></label><label>宽 cm <input v-model.number="boxEdit.width_cm" type="number" min="0.01" step="any"></label><label>高 cm <input v-model.number="boxEdit.height_cm" type="number" min="0.01" step="any"></label></div><p>缺失可留空。拼箱、非满箱仅记录本箱参数。</p><div class="actions"><button @click="boxEdit=null">取消</button><button class="mvp-button mvp-button-primary" @click="commitBox">保存箱明细</button></div></div></div></Teleport>
+ <Teleport to="body"><div v-if="paramLine" class="restock-modal" role="dialog" aria-modal="true" aria-label="产品包装参数"><div class="restock-dialog"><h2>{{paramLine.sku}} · 产品包装参数</h2><div class="parameter-grid"><label v-for="[key,label] in paramFields" :key="key">{{label}}<input v-model.number="paramDraft[key]" type="number" min="0.01" step="any" placeholder="未知"></label></div><p>只补充缺失的标准参数。V2 确认后自动保留为产品备货实测参考；已审核参数不覆盖。</p><div class="actions"><button @click="paramLine=null">取消</button><button class="mvp-button mvp-button-primary" @click="applyParams">应用参数</button></div></div></div></Teleport>
+ </section>
+ <section v-if="detail" class="mvp-card history">
+ <div class="head"><h2>SCM 物流关联</h2><Link href="/logistics/restock">打开现有备货物流跟踪</Link></div>
+ <p v-if="scmError" class="error" role="alert">{{scmError}}</p>
+ <p v-if="scmBusy">处理中…</p>
+ <p v-if="status==='arranged'">已确认备货，按 V1 预计数量计入未来供货。确认 V2 后关联实际运输批次。</p>
+ <template v-if="scm"><div v-for="b in scm.bound" :key="b.id" class="box"><strong>{{b.warehouse}} · {{b.qty}} 件</strong><p>{{b.tracking}} · {{b.ship}}</p><p>{{b.closed?'已结案':b.arrived?'已到仓':'运输批次'}} · 详细进度在现有 SCM 查看</p></div>
+ <p v-if="!scm.bound.length">尚未关联 SCM 运输批次。</p>
+ <div v-if="canOperate&&status==='final'" class="actions"><label>关联已有批次 <select v-model="batchId"><option value="">请选择符合 V2 数量的批次</option><option v-for="b in scm.candidates" :key="b.id" :value="b.id">{{b.ship}} · {{b.tracking}} · {{b.qty}}件</option></select></label><button class="mvp-button mvp-button-primary" :disabled="!batchId||scmBusy" @click="bindScm">关联运输批次</button></div>
+
+ </template>
+ </section><section v-if="detail?.versions.length" class="mvp-card history"><h2>冻结版本</h2><details v-for="v in detail.versions" :key="v.version"><summary>V{{v.version}} · {{v.version===1?'安排':'完成'}} · {{v.created_at}}</summary><p>{{v.payload.reference}} · {{v.payload.lines.length}} 个商品 · {{v.payload.cartons.length}} 箱</p><table><thead><tr><th>SKU</th><th>需求</th><th>实际</th><th>每箱</th></tr></thead><tbody><tr v-for="l in v.payload.lines" :key="l.product_id"><td>{{l.sku}}</td><td>{{l.requested_qty}}</td><td>{{l.actual_qty}}</td><td>{{l.units_per_carton??'未知'}}</td></tr></tbody></table><RestockPackingGrid :namespace="'grid.logistics.restock-pl.v2.history'+v.version" :rows="v.pl_rows??plRows(v.payload)"/></details></section>
+ </template>
+</div></AuthenticatedLayout>
+</template>
+<style scoped>
+.workspace{min-width:0;color:var(--byl-text);font-family:var(--byl-font-sans)}
+.head,.actions,.fields,.boxline,.search{display:flex;align-items:center;gap:var(--byl-space-12);flex-wrap:wrap}
+.head{justify-content:space-between;margin-bottom:var(--byl-space-12)}
+h1{font-size:var(--byl-font-size-20);font-weight:var(--byl-font-weight-semibold)}
+h2{font-size:var(--byl-font-size-18);font-weight:var(--byl-font-weight-semibold);margin:var(--byl-space-16) 0 var(--byl-space-8)}
+button:not(.mvp-button),input,select{min-height:var(--byl-control-min-height);border:1px solid var(--byl-border-control);border-radius:var(--byl-radius-md);padding:var(--byl-space-6) var(--byl-space-8);background:var(--byl-surface);color:var(--byl-text)}
+button{cursor:pointer}button:disabled,fieldset:disabled{opacity:.7;cursor:not-allowed}
+label{display:inline-flex;align-items:center;gap:var(--byl-space-6);flex-wrap:wrap}
+fieldset{min-width:0;margin:0;padding:var(--byl-space-16)}
+table{width:100%;border-collapse:collapse;background:var(--byl-surface)}
+th,td{padding:var(--byl-space-8);border-bottom:1px solid var(--byl-border-subtle);text-align:left}
+td input{width:100px}td select{max-width:120px}.scroll{overflow-x:auto}
+.box{background:var(--byl-surface);border:1px solid var(--byl-border-subtle);border-radius:var(--byl-radius-md);padding:var(--byl-space-12);margin:var(--byl-space-8) 0}
+.boxline,.box .fields{margin:var(--byl-space-8) 0}.box input{width:90px}
+.cancel-action{color:#b91c1c}.error{color:#b91c1c}.results{display:flex;flex-direction:column;align-items:stretch}
+.restock-modal{position:fixed;inset:0;z-index:14000;background:#0005;display:flex;align-items:center;justify-content:center}.restock-dialog{background:var(--byl-surface,#fff);padding:24px;border-radius:8px;max-width:760px;max-height:85vh;overflow:auto;width:90%}.parameter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.parameter-grid label{display:flex;justify-content:space-between}.parameter-grid input{width:100px}.restock-dialog .actions{justify-content:flex-end;margin-top:16px}.pl-section{margin-top:12px;min-width:0;padding:8px}.history{margin-top:var(--byl-space-16)}
+details{padding:var(--byl-space-12);margin:var(--byl-space-8) 0;border:1px solid var(--byl-border-subtle);border-radius:var(--byl-radius-md)}
+</style>

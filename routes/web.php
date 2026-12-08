@@ -15,6 +15,22 @@ if (in_array(app()->environment(), ['local', 'staging', 'development', 'testing'
         ->middleware(['auth'])->name('architecture.oms-grid-uat');
 }
 
+// Independent restock documents use the same employee logistics permissions as SCM.
+Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])->prefix('logistics/independent-restock')->group(function (): void {
+    Route::get('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'index']);
+    Route::get('/products', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'products']);
+    Route::get('/suggestions', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'suggestions']);
+    Route::get('/{id}', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'show'])->whereNumber('id');
+    Route::get('/{id}/versions/{version}/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'download'])->whereNumber('id')->whereNumber('version');
+    Route::get('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'scm'])->whereNumber('id');
+    Route::middleware('can:logistics.operate')->group(function (): void {
+        Route::post('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'store']);
+        Route::put('/{id}', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'update'])->whereNumber('id');
+        Route::post('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'bindScm'])->whereNumber('id');
+        Route::post('/{id}/cancel', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'cancel'])->whereNumber('id');
+    });
+});
+
 // SCM: employee-authorized tracking; machine bridge remains isolated to Dev.
 {
     Route::get('/logistics/restock', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'index'])

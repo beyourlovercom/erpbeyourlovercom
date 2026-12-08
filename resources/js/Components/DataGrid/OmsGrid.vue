@@ -211,11 +211,12 @@ watch(() => props.serverSearch, value => {
 })
 let dragged: string | null = null
 
+let disposed = false
 const refresh = () => {
-  if (!api.value) return
+  if (disposed || !api.value || api.value.isDestroyed?.()) return
   states.value = api.value.getColumnState() ?? []
   visibleCount.value = props.serverPagination?.total ?? api.value.getDisplayedRowCount()
-  selectedCount.value = props.selectionOrderKey ? (props.selectedOrderIds?.length ?? 0) : api.value.getSelectedRows().length
+  selectedCount.value = props.selectionOrderKey ? (props.selectedOrderIds?.length ?? 0) : (api.value.getSelectedRows()?.length ?? 0)
 }
 const orderKey = (row: GridRow | undefined): number | null => {
   const raw = row?.[props.selectionOrderKey ?? '']
@@ -391,6 +392,7 @@ const load = async () => {
       if (value) break
     }
   }
+  if (disposed || !api.value || api.value.isDestroyed?.()) return
   // Unscoped legacy browser values have no owner identity. Never import another
   // person's layout into an authenticated account on a shared browser.
   if (value) { restore(value); cache(snapshot()) }
@@ -402,6 +404,7 @@ const onReady = (event: GridReadyEvent<GridRow>) => {
   refresh()
   restoreSelections()
   void load().finally(() => {
+    if (disposed || !api.value || api.value.isDestroyed?.()) return
     restoreClientFilters()
     restoring = false
     // A failed preference request still reveals a usable stable default.
@@ -563,6 +566,8 @@ onBeforeUnmount(() => {
   // An Inertia navigation or successful batch review may unmount this Grid
   // before the 450ms debounce expires. Persist the captured human edit now.
   if (pendingValue) void save()
+  disposed = true
+  api.value = null
   if (searchTimer) clearTimeout(searchTimer)
   if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown)
   if (maximized.value) document.body.style.overflow = ''
