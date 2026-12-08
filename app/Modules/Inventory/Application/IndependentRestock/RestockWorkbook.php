@@ -18,7 +18,7 @@ final class RestockWorkbook
         $book->getDefaultStyle()->getFont()->setName('Arial')->setSize(11);
         $pi = $book->getActiveSheet()->setTitle('PI');
         $draft = $version===2 && ($payload['v2_draft_export']??false);
-        $pl = $book->createSheet()->setTitle(strtoupper((string) ($payload['warehouse']['country_code'] ?? '')) === 'US' ? 'PL-美国仓' : 'PL');
+        $pl = $book->createSheet()->setTitle(match(strtoupper((string) ($payload['warehouse']['country_code'] ?? ''))) { 'US'=>'PL-美国仓', 'CA'=>'PL-加拿大仓', default=>'PL' });
         $this->layout($pi, 'Proforma Invoice', ['A'=>10,'B'=>19.25,'C'=>19.25,'D'=>42.4,'E'=>11.75,'F'=>11.75,'G'=>11.75,'H'=>19,'I'=>17], ['Item','SKU','代码','Description','QTY','每箱个数','箱数','单个产品包装尺寸','单个产品毛重'], false);
         $this->layout($pl, 'Packing List', ['A'=>13,'B'=>19,'C'=>42,'D'=>10,'E'=>12,'F'=>13,'G'=>13,'H'=>11,'I'=>11,'J'=>11,'K'=>13], ['Carton# 箱号','SKU','Description 品名','Boxes 箱数','Qua 每箱数量','QTY 整体数量','G.W 毛重KG','长CM','宽CM','高CM','体积CBM'], true);
         if($draft){ $this->text($pi,'D2','V2 校对稿 · 未确认'); $pi->getStyle('D2')->getFont()->setBold(true)->getColor()->setRGB('B91C1C'); }
@@ -41,15 +41,38 @@ final class RestockWorkbook
                 $boxesBySku[$id][(int) $box['carton_no']] = true;
             }
         }
-        foreach (PackingListRows::from($payload) as $row) {
-            foreach (['A'=>'carton_no','D'=>'boxes','E'=>'per_carton','F'=>'qty','G'=>'weight_kg','H'=>'length_cm','I'=>'width_cm','J'=>'height_cm'] as $col=>$field) {
-                if ($row[$field] !== null) $pl->setCellValue($col.$plRow, $row[$field]);
+        // Excel follows the factory template: one SKU per row, one set of physical-carton facts.
+        // The on-screen grid and SCM retain their existing one-carton data model.
+        $merges = [];
+        foreach ($payload['cartons'] ?? [] as $box) {
+            $entries = $box['lines'] ?? [];
+            if (!$entries) continue;
+            $start = $plRow;
+            foreach ($entries as $entry) {
+                $line = $lines[(int)$entry['product_id']] ?? [];
+                $this->text($pl, 'B'.$plRow, $line['warehouse_sku'] ?? $line['sku'] ?? null);
+                $this->text($pl, 'C'.$plRow, $line['description'] ?? $line['name'] ?? null);
+                $pl->setCellValue('E'.$plRow, (int)$entry['qty']);
+                $plRow++;
             }
-            $this->text($pl, 'B'.$plRow, $row['sku']);
-            $this->text($pl, 'C'.$plRow, $row['description']);
-            if ($row['cbm'] !== null) $pl->setCellValue('K'.$plRow, '=H'.$plRow.'*I'.$plRow.'*J'.$plRow.'/1000000');
-            else $allVolumes = false;
-            if ($row['weight_kg'] === null) $allWeights = false;
+            $end = $plRow-1;
+            $pl->setCellValue('A'.$start, (int)$box['carton_no']);
+            $pl->setCellValue('D'.$start, 1);
+            $pl->setCellValue('F'.$start, '=SUM(E'.$start.':E'.$end.')');
+            foreach (['G'=>'weight_kg','H'=>'length_cm','I'=>'width_cm','J'=>'height_cm'] as $col=>$field)
+                $this->number($pl,$col.$start,$this->positive($box[$field]??null));
+            if ($this->positive($box['weight_kg']??null)===null) $allWeights=false;
+            if (count(array_filter(['length_cm','width_cm','height_cm'],fn($k)=>$this->positive($box[$k]??null)!==null))===3)
+                $pl->setCellValue('K'.$start,'=H'.$start.'*I'.$start.'*J'.$start.'/1000000');
+            else $allVolumes=false;
+            if ($end>$start) foreach (['A','D','F','G','H','I','J','K'] as $col) $merges[]=$col.$start.':'.$col.$end;
+        }
+        foreach ($lines as $id=>$line) {
+            $remaining=(int)($line['actual_qty']??0)-($allocated[$id]??0);
+            if ($remaining<=0) continue;
+            $this->text($pl,'B'.$plRow,$line['warehouse_sku']??$line['sku']??null);
+            $this->text($pl,'C'.$plRow,$line['description']??$line['name']??null);
+            $pl->setCellValue('F'.$plRow,$remaining);
             $plRow++;
         }
 
@@ -78,11 +101,19 @@ final class RestockWorkbook
         }
         $this->table($pi, 'I', $piRow);
         $this->table($pl, 'K', $plRow);
+        foreach ($merges as $range) $pl->mergeCells($range);
+        $pl->getStyle('A5:A'.$plRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $pl->getStyle('D5:K'.$plRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $pl->getColumnDimension('C')->setWidth(58);
+        for($r=5;$r<$plRow;$r++) $pl->getRowDimension($r)->setRowHeight(44);
         $this->text($pi, 'D'.$piRow, 'Total');
         $this->text($pl, 'C'.$plRow, 'Total');
         if ($piRow > 5) $pi->setCellValue('E'.$piRow, '=SUM(E5:E'.($piRow-1).')');
         if ($plRow > 5) {
-            if (!empty($payload['cartons'])) $pl->setCellValue('D'.$plRow, '=SUM(D5:D'.($plRow-1).')');
+            if (!empty($payload['cartons'])) {
+                $pl->setCellValue('D'.$plRow, '=SUM(D5:D'.($plRow-1).')');
+                $pl->setCellValue('E'.$plRow, '=SUM(E5:E'.($plRow-1).')');
+            }
             $pl->setCellValue('F'.$plRow, '=SUM(F5:F'.($plRow-1).')');
             if (!empty($payload['cartons']) && $unassigned === 0 && $allWeights) $pl->setCellValue('G'.$plRow, '=SUM(G5:G'.($plRow-1).')');
             if (!empty($payload['cartons']) && $unassigned === 0 && $allVolumes) $pl->setCellValue('K'.$plRow, '=SUM(K5:K'.($plRow-1).')');
@@ -93,9 +124,10 @@ final class RestockWorkbook
         $pl->getStyle('K5:K'.$plRow)->getNumberFormat()->setFormatCode('0.0000');
         $this->text($pi, 'A'.($piRow+2), '收件地址');
         $pi->mergeCells('B'.($piRow+2).':I'.($piRow+2));
-        $this->text($pi, 'B'.($piRow+2), implode(', ', array_filter([$payload['warehouse']['name'] ?? null,$payload['warehouse']['address'] ?? null])) ?: null);
+        $this->text($pi, 'B'.($piRow+2), implode("\n", array_filter([$payload['warehouse']['name'] ?? null,$payload['warehouse']['address'] ?? null])) ?: null);
         $pi->getStyle('B'.($piRow+2))->getAlignment()->setWrapText(true);
-        $pi->getRowDimension($piRow+2)->setRowHeight(32);
+        $pi->getStyle('B'.($piRow+2))->getAlignment()->setVertical(Alignment::VERTICAL_CENTER);
+        $pi->getRowDimension($piRow+2)->setRowHeight(max(40,18*(2+substr_count((string)($payload['warehouse']['address']??''),"\n"))));
         $pi->mergeCells('A'.($piRow+4).':I'.($piRow+4));
         $this->text($pi, 'A'.($piRow+4), 'Thank you for your business!');
         $notes = ['V'.$version.($version === 1 ? ' 初始备货需求版' : ($draft?' 工厂校对稿（未确认）':' 最终工厂校对版')), '拼箱按真实箱号计一次；PI各SKU箱数不可直接相加。'];
