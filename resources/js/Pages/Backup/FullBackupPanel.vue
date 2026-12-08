@@ -76,3 +76,4 @@ function dateLabel(value: string | null) {
 .full-backup-panel{display:grid;justify-items:start;gap:var(--byl-space-12);padding:var(--byl-space-20);border:1px solid var(--byl-border-subtle);border-radius:var(--byl-radius-lg);background:var(--byl-surface)}
 .full-backup-panel p,.full-backup-panel h3{margin:0}.full-backup-runs{width:100%}.full-backup-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--byl-border-subtle)}.full-backup-row a{margin-left:auto}.full-backup-note{color:var(--byl-text-muted)}
 </style>
+

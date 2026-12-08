@@ -41,3 +41,4 @@ describe('Local full backup', () => {
     } finally { w.unmount() }
   })
 })
+

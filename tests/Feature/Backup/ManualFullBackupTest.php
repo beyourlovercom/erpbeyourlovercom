@@ -149,3 +149,4 @@ final class ManualFullBackupTest extends TestCase
         }
     }
 }
+

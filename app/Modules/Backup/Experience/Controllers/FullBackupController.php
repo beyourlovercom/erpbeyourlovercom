@@ -108,3 +108,4 @@ final readonly class FullBackupController
             'downloadable' => $path !== null, 'error' => $run->state === BackupState::Failed ? '备份失败，请检查配置及任务记录。' : null];
     }
 }
+
