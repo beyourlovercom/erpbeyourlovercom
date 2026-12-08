@@ -29,6 +29,7 @@ final class OrderItemAmendmentPreflight
         $rows = [];
         $oldCents = 0;
         $newCents = 0;
+        $fulfillmentChanged = false;
         foreach ($old as $item) {
             $oldCents += (int) round((float) $item->unit_price * 100) * (int) $item->quantity;
         }
@@ -48,11 +49,13 @@ final class OrderItemAmendmentPreflight
             $quantity = (int) $item['quantity'];
             $newCents += (int) round((float) $item['unit_price'] * 100) * $quantity;
             $before = $id !== null ? $oldById->get($id) : null;
-            $same = $before
+            $sameFulfillment = $before
                 && (int) $before->product_id === (int) $item['product_id']
                 && (int) $before->quantity === $quantity
-                && (int) round((float) $before->unit_price * 100) === (int) round((float) $item['unit_price'] * 100)
                 && (string) ($before->product_summary ?? '') === (string) ($item['product_summary'] ?? '');
+            $fulfillmentChanged = $fulfillmentChanged || ! $sameFulfillment;
+            $same = $sameFulfillment
+                && (int) round((float) $before->unit_price * 100) === (int) round((float) $item['unit_price'] * 100);
             $rows[] = [
                 'order_item_id' => $id,
                 'operation' => $same ? 'unchanged' : ($before ? 'replace' : 'add'),
@@ -62,6 +65,7 @@ final class OrderItemAmendmentPreflight
         }
         foreach ($old as $item) {
             if (! in_array((int) $item->id, $seen, true)) {
+                $fulfillmentChanged = true;
                 $rows[] = ['order_item_id' => (int) $item->id, 'operation' => 'remove',
                     'before' => ['sku' => $item->sku, 'quantity' => (int) $item->quantity], 'after' => null];
             }
@@ -72,7 +76,7 @@ final class OrderItemAmendmentPreflight
         // Provider payment/refund evidence remains independently synchronized.
         // Staff product edits do not need stock approval. Protect only already
         // executed fulfillment and split orders whose physical rows differ.
-        if ($changed) {
+        if ($fulfillmentChanged) {
             $shipment = $order->shipment;
             $committed = InventoryReservation::query()
                 ->where('order_id', $order->id)->where('status', 'committed')->exists();
@@ -99,7 +103,7 @@ final class OrderItemAmendmentPreflight
         }
         $warehouses = [];
         $stockNote = '库存按仓库当前快照显示；预检不占用、不释放任何库存。';
-        if ($includeStock && $changed && $issues === []) {
+        if ($includeStock && $fulfillmentChanged && $issues === []) {
             $availability = $this->availability->forProductIds(array_values(array_unique(array_map('intval', array_column($items, 'product_id')))));
             foreach ($this->availability->activeWarehouses() as $warehouse) {
                 $details = [];
@@ -122,7 +126,7 @@ final class OrderItemAmendmentPreflight
         }
 
         return [
-            'changed' => $changed, 'fulfillment_only' => $isWoo,
+            'changed' => $changed, 'fulfillment_changed' => $fulfillmentChanged, 'fulfillment_only' => $isWoo,
             'can_save_direct' => $issues === [], 'requires_replan' => false,
             'can_atomic_single_replan' => false, 'can_atomic_multi_replan' => false,
             'expected_revision' => self::revisionForItems($old),
