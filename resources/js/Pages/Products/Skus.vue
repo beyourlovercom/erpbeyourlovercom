@@ -65,7 +65,8 @@ async function confirmVersion() {
   } finally {busy.value=false}
 }
 
-const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;lockedMaterial:boolean;nameOnly:boolean;originalApproval:boolean;fixedSku:boolean}|null>(null)
+const materialEdit = ref<{productId:number|null;material_code:string;material_name:string;binding_evidence:string;factory_stock_approved:boolean;lockedMaterial:boolean;nameOnly:boolean;originalApproval:boolean;fixedSku:boolean;materialId:number|null;originalCode:string|null;expectedDisplayName:string|null}|null>(null)
+const materialCodeChanged=computed(()=>!!materialEdit.value?.materialId && (materialEdit.value.material_code.trim().toUpperCase()!==(materialEdit.value.originalCode??'').trim().toUpperCase()))
 const warehouseEdit=ref<{productId:number;warehouseId:number;label:string;sku:string;verification_evidence:string;same_physical_product_confirmed:boolean}|null>(null)
 const busy=ref(false)
 const imagePreview=ref<string|null>(null)
@@ -142,7 +143,7 @@ async function saveBatch() {
 }
 function editMaterial(productId:number|null,material?:Material,nameOnly=false) {
   const product=props.products.data.find(p=>p.id===productId)
-  materialEdit.value={productId,material_code:material?.material_code??'',material_name:material?.material_name??product?.material_name??'',binding_evidence:'',factory_stock_approved:!!material?.factory_stock_approved,lockedMaterial:!!material,nameOnly,originalApproval:!!material?.factory_stock_approved,fixedSku:productId!==null}
+  materialEdit.value={productId,material_code:material?.material_code??'',material_name:productId!==null?(product?.material_name??''):(material?.material_name??''),binding_evidence:'',factory_stock_approved:!!material?.factory_stock_approved,lockedMaterial:!!material&&productId===null,nameOnly,originalApproval:!!material?.factory_stock_approved,fixedSku:productId!==null,materialId:productId!==null?(material?.id??null):null,originalCode:productId!==null?(material?.material_code??null):null,expectedDisplayName:product?.material_name??null}
 }
 function editWarehouse(p:ProductSku,w:{key:string;label:string}) {
   const mapping=p.mappings[w.key]
@@ -156,7 +157,8 @@ async function saveMaterial() {
   try {
     const code=m.nameOnly?'':m.material_code.trim()
     const payload={material_code:code,material_name:m.material_name,binding_evidence:m.binding_evidence,
-      ...(code&&props.canApproveStock&&m.factory_stock_approved!==m.originalApproval?{factory_stock_approved:m.factory_stock_approved}:{})}
+      ...(m.fixedSku&&!m.nameOnly&&(code||m.materialId)?{manual_material_edit:true,material_id:m.materialId,expected_material_code:m.originalCode,expected_display_name:m.expectedDisplayName}:{}),
+      ...(code&&!materialCodeChanged.value&&props.canApproveStock&&m.factory_stock_approved!==m.originalApproval?{factory_stock_approved:m.factory_stock_approved}:{})}
     const {data}=await axios.put('/products/'+m.productId+'/material-info',payload)
     publishGlobalFeedback({state:'SUCCESS',title:'库存表信息已保存',message:data.message??''})
     materialEdit.value=null
@@ -337,13 +339,15 @@ const unboundColumns:ColDef<GridRow>[]=[
           <input v-if="materialEdit.fixedSku" :value="productOptions.find(p=>p.id===materialEdit?.productId)?.sku??''" readonly class="erp-input w-full"/>
           <select v-else v-model="materialEdit.productId" required class="erp-select w-full"><option :value="null">选择商品</option><option v-for="p in productOptions" :key="p.id" :value="p.id">{{p.sku}}</option></select>
         </label>
-        <label v-if="!materialEdit.nameOnly" class="block">库存表代码（选填）<input v-model="materialEdit.material_code" :readonly="materialEdit.lockedMaterial" maxlength="128" placeholder="没有代码可以留空" class="erp-input w-full"/></label>
-        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" :readonly="materialEdit.lockedMaterial" :required="!materialEdit.nameOnly" class="erp-textarea w-full" rows="2" placeholder="填写库存表原始名称"/></label>
+        <label v-if="!materialEdit.nameOnly" class="block">库存表代码{{materialEdit.materialId?'':'（选填）'}}<input v-model="materialEdit.material_code" :readonly="materialEdit.lockedMaterial" :required="!!materialEdit.materialId" maxlength="128" placeholder="没有代码可以留空" class="erp-input w-full"/></label>
+        <label class="block">库存表名称<textarea v-model="materialEdit.material_name" :readonly="materialEdit.lockedMaterial" class="erp-textarea w-full" rows="2" placeholder="填写业务使用的库存表名称"/></label>
         <label class="block">备注（选填）<textarea v-model="materialEdit.binding_evidence" class="erp-textarea w-full" rows="2" placeholder="如有需要，可填写备注"/></label>
         <template v-if="!materialEdit.nameOnly && materialEdit.material_code.trim()">
-          <label v-if="canApproveStock" class="flex gap-2"><input type="checkbox" v-model="materialEdit.factory_stock_approved"/>计入工厂可用库存</label>
-          <p v-if="canApproveStock" class="text-xs text-gray-500">勾选后，下次上传库存表时，该物料将纳入工厂可用库存计算。</p>
-          <p v-if="materialEdit.lockedMaterial" class="text-xs text-gray-500">原表代码和名称保留原样；如需调整业务显示名称，请点击表格中的库存表名称。</p>
+          <label v-if="canApproveStock && !materialCodeChanged" class="flex gap-2"><input type="checkbox" v-model="materialEdit.factory_stock_approved"/>计入工厂可用库存</label>
+          <p v-if="canApproveStock && !materialCodeChanged" class="text-xs text-gray-500">勾选后，下次上传库存表时，该物料将纳入工厂可用库存计算。</p>
+          <p v-if="materialCodeChanged" class="text-xs text-amber-700">修改代码将替换当前物料关联，保留原始记录及库存数量；新物料库存范围需独立核准。{{materialEdit.originalApproval&&!canApproveStock?'原物料已核准，需要库存操作权限。':''}}</p>
+          <p v-if="materialEdit.lockedMaterial" class="text-xs text-gray-500">待绑定物料的原表信息保留原样；关联后可维护商品库存表信息。</p>
+          <p v-else class="text-xs text-gray-500">库存表名称为商品业务名称，保留工厂原表名称。</p>
         </template>
         <p v-else class="text-xs text-gray-500">仅保存库存表名称，不改变物料映射及库存数量。</p>
         <div class="flex justify-end gap-2"><button type="button" class="mvp-button mvp-button-secondary" :disabled="busy" @click="materialEdit=null">取消</button><button class="mvp-button" :disabled="busy">保存</button></div>

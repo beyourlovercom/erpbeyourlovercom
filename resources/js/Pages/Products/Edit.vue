@@ -3,6 +3,8 @@ import CountrySelect from '../../Components/CountrySelect.vue';
 
 import { Head, router } from '@inertiajs/vue3'
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import axios from 'axios'
+import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import ProductSectionRail from '../../Components/Products/ProductSectionRail.vue'
 import ProductParametersEditor from '../../Components/Products/ProductParametersEditor.vue'
@@ -113,6 +115,40 @@ const form = ref({
 })
 const errors = ref<Record<string, string>>({})
 const submitting = ref(false)
+type MaterialVersion = NonNullable<Product['material_versions']>[number]
+const materialRows = ref<MaterialVersion[]>([...(props.product.material_versions ?? [])])
+const savedMaterialName = ref(props.product.material_full_name ?? null)
+watch(() => props.product.material_versions, value => { materialRows.value = [...(value ?? [])] }, { deep:true })
+watch(() => props.product.material_full_name, value => { savedMaterialName.value = value ?? null })
+const materialDraft = ref<{id:number|null;originalCode:string|null;code:string;name:string;expectedDisplayName:string|null;approved:boolean}|null>(null)
+const materialSaving = ref(false)
+const materialError = ref('')
+const materialCodeChanged = computed(() => !!materialDraft.value?.id && materialDraft.value.code.trim().toUpperCase() !== (materialDraft.value.originalCode ?? '').trim().toUpperCase())
+function openMaterialEditor(version?:MaterialVersion) {
+  materialError.value=''
+  materialDraft.value={id:version?.id??null,originalCode:version?.material_code??null,code:version?.material_code??'',
+    name:form.value.material_full_name,expectedDisplayName:savedMaterialName.value,approved:!!version?.factory_stock_approved}
+}
+async function saveMaterialInfo() {
+  const draft=materialDraft.value
+  if (!draft || materialSaving.value || submitting.value) return
+  materialSaving.value=true;materialError.value=''
+  try {
+    const {data}=await axios.put('/products/'+props.product.id+'/material-info',{
+      manual_material_edit:true,material_id:draft.id,expected_material_code:draft.originalCode,
+      expected_display_name:draft.expectedDisplayName,material_code:draft.code.trim(),material_name:draft.name,
+    })
+    if (data.material) {
+      materialRows.value=[...materialRows.value.filter(row=>row.id!==draft.id&&row.id!==data.material.id),data.material]
+    }
+    savedMaterialName.value=data.material_name??null
+    form.value.material_full_name=data.material_name??''
+    materialDraft.value=null
+    publishGlobalFeedback({state:'SUCCESS',title:'库存表信息已保存',message:data.message??''})
+  } catch(e:any) {
+    materialError.value=e?.response?.data?.message??'保存失败，请检查权限及库存表代码后重试。'
+  } finally {materialSaving.value=false}
+}
 const confirmingDelete = ref(false)
 const images = ref<File[]>([])
 const savedMedia = ref([...(props.product.media ?? [])])
@@ -182,10 +218,19 @@ const externalReferenceDetail = computed(() => props.product.external_references
   .join(' ｜ '))
 
 const submit = () => {
+  if(materialSaving.value || materialDraft.value) return
   submitting.value = true
   errors.value = {}
   router.patch(`/products/${props.product.id}`, form.value, {
     onError: (e) => { errors.value = e },
+    onSuccess: (page) => {
+      const saved=page.props.product as Product|undefined
+      if (saved) {
+        savedMaterialName.value=saved.material_full_name??null
+        form.value.material_full_name=saved.material_full_name??''
+        materialRows.value=[...(saved.material_versions??[])]
+      }
+    },
     onFinish: () => { submitting.value = false },
   })
 }
@@ -216,7 +261,7 @@ const doDelete = () => {
             <a href="/products/list" class="erp-btn erp-btn-secondary">返回列表</a>
             <a :href="`/products/${product.id}/packaging`" class="erp-btn erp-btn-secondary">包装方案</a>
             <button type="button" class="erp-btn-danger" @click="confirmingDelete = true">删除产品</button>
-            <button type="submit" form="product-edit-form" class="erp-btn erp-btn-primary" :disabled="submitting">{{ submitting ? '保存中…' : '保存产品' }}</button>
+            <button type="submit" form="product-edit-form" class="erp-btn erp-btn-primary" :disabled="submitting || materialSaving || !!materialDraft">{{ submitting ? '保存中…' : '保存产品' }}</button>
           </div>
         </div>
 
@@ -351,9 +396,11 @@ const doDelete = () => {
               <div class="erp-form-field" style="grid-column:1/-1">
                 <label class="erp-form-label">代码（库存表代码）</label>
                 <div class="erp-input" style="height:auto;min-height:40px">
-                  <div v-for="material in product.material_versions ?? []" :key="material.id">{{ material.material_code }}</div>
-                  <span v-if="!product.material_versions?.length">未登记</span>
-                  <a href="/products/skus" class="mvp-link">维护物料版本</a>
+                  <div v-for="material in materialRows" :key="material.id">
+                    <button type="button" class="mvp-link" :aria-label="'编辑库存表代码 '+material.material_code" @click="openMaterialEditor(material)">{{ material.material_code }}</button>
+                  </div>
+                  <button v-if="!materialRows.length" type="button" class="mvp-link" @click="openMaterialEditor()">未登记 · 编辑库存表信息</button>
+                  <p class="erp-field-help">点击库存表代码直接编辑，无需离开当前产品。</p>
                 </div>
                 <label class="erp-form-label" for="edit-material-full-name">名称（库存表名称）</label>
                 <textarea id="edit-material-full-name" v-model="form.material_full_name" class="erp-textarea" rows="2" maxlength="10000" placeholder="填写与库存表匹配的完整中英文物料名称" />
@@ -704,6 +751,22 @@ const doDelete = () => {
           </div>
 
         </form>
+
+        <div v-if="materialDraft" role="dialog" aria-modal="true" aria-label="编辑库存表信息" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" @click.self="!materialSaving&&(materialDraft=null)">
+          <form class="bg-white rounded-lg p-5 w-full max-w-lg space-y-3 text-gray-900" @submit.prevent="saveMaterialInfo">
+            <h3 class="font-semibold">编辑库存表信息</h3>
+            <label class="block">ERP SKU<input :value="product.sku??''" readonly class="erp-input w-full"/></label>
+            <label class="block">库存表代码<input v-model="materialDraft.code" :required="!!materialDraft.id" maxlength="128" class="erp-input w-full"/></label>
+            <label class="block">库存表名称<textarea v-model="materialDraft.name" maxlength="10000" rows="2" class="erp-textarea w-full"/></label>
+            <p class="text-xs text-gray-500">库存表名称为商品业务名称，保留工厂原表名称。</p>
+            <p v-if="materialCodeChanged" class="text-xs text-amber-700">修改代码将替换当前物料关联，保留原始记录及库存数量；新物料库存范围需独立核准。{{materialDraft.approved?'原物料已核准，需要库存操作权限。':''}}</p>
+            <p v-if="materialError" role="alert" class="text-sm text-red-600">{{materialError}}</p>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="mvp-button mvp-button-secondary" :disabled="materialSaving" @click="materialDraft=null">取消</button>
+              <button type="submit" class="mvp-button" :disabled="materialSaving">{{materialSaving?'保存中…':'保存'}}</button>
+            </div>
+          </form>
+        </div>
 
         <!-- Danger confirmation: local confirmation actions remain in context -->
         <div v-if="confirmingDelete" class="erp-danger-zone">
