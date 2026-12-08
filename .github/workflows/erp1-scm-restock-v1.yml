@@ -40,10 +40,10 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: npm ci --no-audit --no-fund
       - run: ln -s Pages resources/js/pages
+      - run: npm run build
       - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Inventory/IndependentRestockServiceTest.php tests/Feature/Inventory/IndependentRestockIntegrationTest.php tests/Feature/Inventory/IndependentRestockSupplyTest.php tests/Feature/Inventory/IndependentRestockParametersTest.php tests/Feature/Inventory/ProductInventoryLogisticsTest.php tests/Feature/Inventory/WarehouseRestockPlanTest.php tests/Feature/Inventory/WarehouseRestockUnitsPerCartonTest.php tests/Unit/Inventory/IndependentRestockPackingTest.php tests/Unit/Inventory/IndependentRestockWorkbookTest.php
       - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts resources/js/Components/DataGrid
       - run: npm run typecheck
-      - run: npm run build
       - name: Production route scope
         run: |
           APP_ENV=production php artisan route:list --path=logistics/restock | grep 'logistics/restock'
