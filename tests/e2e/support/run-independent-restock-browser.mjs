@@ -119,11 +119,35 @@ try {
 
   await page.getByRole('button',{name:'进入 V2 工厂校对'}).click();
   await confirmInPage(page,'进入 V2');
-  const green=page.locator('fieldset tbody tr').filter({hasText:'UAT-RESTOCK-GREEN'});
-  await green.locator('input').nth(2).fill('120');
-  await page.getByRole('button',{name:'按每箱数量自动生成'}).click();
+  await page.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'添加箱子',exact:true}).click();
+  const manual=page.getByRole('dialog',{name:'编辑箱'});
+  await manual.getByLabel('数量',{exact:true}).fill('6');
+  await manual.getByLabel('重量 kg',{exact:true}).fill('11.7');
+  await manual.getByRole('button',{name:'保存箱明细'}).click();
+  await manual.waitFor({state:'hidden'});
+  await page.getByText('V2 工厂实际装箱（1 箱 · 6 件）',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'批量添加箱子'}).click();
+  const batch=page.getByRole('dialog',{name:'批量添加箱子'});
+  await batch.getByLabel('新增箱数').fill('2');
+  await batch.getByRole('button',{name:'确认复制'}).click();
+  await page.getByText('V2 工厂实际装箱（3 箱 · 18 件）',{exact:true}).waitFor();
+
+  await page.getByRole('button',{name:'导入 AI 结果'}).click();
+  const actualDialog=page.getByRole('dialog',{name:'导入 AI 结果'});
+  const actualBoxes=revised.cartons.filter(b=>b.lines[0].product_id!==revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).concat(revised.cartons.filter(b=>b.lines[0].product_id===revised.lines.find(l=>l.sku==='UAT-RESTOCK-GREEN').product_id).slice(0,5)).map((b,i)=>({carton_no:i+1,items:b.lines.map(x=>({sku:revised.lines.find(l=>l.product_id===x.product_id).sku,qty:x.qty})),weight_kg:b.weight_kg,length_cm:b.length_cm,width_cm:b.width_cm,height_cm:b.height_cm}));
+  await actualDialog.getByLabel('AI 装箱 JSON').fill(JSON.stringify({schema_version:'1.0',reference:revised.reference,cartons:actualBoxes,uncertain_fields:[]}));
+  await actualDialog.getByRole('button',{name:'解析并导入'}).click();
   await confirmInPage(page);
-  await page.getByText('箱明细（27 箱）',{exact:true}).waitFor();
+  await actualDialog.waitFor({state:'hidden'});
+  await page.getByText('V2 工厂实际装箱（27 箱 · 444 件）',{exact:true}).waitFor();
+  const draftPromise=page.waitForEvent('download');
+  await page.getByRole('button',{name:'下载 Excel 校对稿'}).click();
+  const draft=await draftPromise;
+  assert.equal(draft.suggestedFilename(),'UAT-RESTOCK-BROWSER-001-V2-DRAFT-PI-PL.xlsx');
+  await draft.saveAs(path.join(run.runRoot,draft.suggestedFilename()));
+  await page.getByText('草稿已保存。',{exact:true}).waitFor();
+  await page.getByText('V2 工厂实际装箱（27 箱 · 444 件）',{exact:true}).waitFor();
   await page.getByRole('button',{name:'确认完成并冻结 V2'}).click();
   await confirmInPage(page,'确认冻结 V2');
   await page.getByText('V2 · 完成',{exact:false}).waitFor();
@@ -233,8 +257,16 @@ try {
     assert.equal(new URL(productPage.url()).pathname,'/products/'+facts[0].id);
     const productEditPage=await context.newPage();await productEditPage.goto('/products/'+facts[0].id+'/edit');
     assert.equal(new URL(productEditPage.url()).pathname,'/products/'+facts[0].id+'/edit');
-    await reviewPage.bringToFront();
-    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),tabs:9,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
+    const actualPage=await context.newPage();await actualPage.goto(reviewPage.url());
+    await actualPage.getByRole('button',{name:'进入 V2 工厂校对'}).click();await confirmInPage(actualPage,'进入 V2');
+    await actualPage.getByText('V2 工厂实际装箱（0 箱 · 0 件）',{exact:true}).waitFor();
+    await actualPage.getByRole('button',{name:'添加箱子',exact:true}).click();
+    const actualBox=actualPage.getByRole('dialog',{name:'编辑箱'});
+    await actualBox.getByLabel('数量',{exact:true}).fill('12');
+    await actualBox.getByRole('button',{name:'保存箱明细'}).click();
+    await actualPage.getByText('V2 工厂实际装箱（1 箱 · 12 件）',{exact:true}).waitFor();
+    await actualPage.bringToFront();
+    console.log('INDEPENDENT_RESTOCK_OWNER_UAT_READY '+JSON.stringify({base,detail:detailPage.url(),list:listPage.url(),scm:scmPage.url(),projection:page.url(),editableV1:reviewPage.url(),newOrder:createPage.url(),parameterDialog:paramPage.url(),product:productPage.url(),productEdit:productEditPage.url(),editableV2:actualPage.url(),tabs:10,serverPid:server.pid,revision:process.env.BYL_RESTOCK_SHA??'unknown',nativeDownloads:nativeDir,database:'isolated synthetic SQLite'}));
     await new Promise(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)});
   }
 } finally {

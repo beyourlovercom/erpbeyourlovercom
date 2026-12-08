@@ -99,15 +99,15 @@ final class IndependentRestockServiceTest extends TestCase
         $service->save($input, $this->actor(), $id);
     }
 
-    public function test_stale_revision_and_mismatch_do_not_change_versions(): void
+    public function test_stale_revision_and_invalid_carton_do_not_change_versions(): void
     {
         $service = app(RestockService::class); $input = $this->input();
         $id = $service->save($input, $this->actor()); $input['revision'] = 0;
         $service->save($input, $this->actor(), $id, 'arrange');
         try { $service->save($input, $this->actor(), $id); self::fail('stale edit accepted'); } catch (HttpException $e) { self::assertSame(409, $e->getStatusCode()); }
         $input['revision'] = 1; $input['lines'][0]['actual_qty'] = 13;
-        $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => 1, 'qty' => 12]]]];
-        try { $service->save($input, $this->actor(), $id, 'finalize'); self::fail('mismatch accepted'); } catch (ValidationException $e) { self::assertArrayHasKey('cartons', $e->errors()); }
+        $input['cartons'] = [['carton_no' => 2, 'lines' => [['product_id' => 1, 'qty' => 12]]]];
+        try { $service->save($input, $this->actor(), $id, 'finalize'); self::fail('invalid carton numbering accepted'); } catch (ValidationException $e) { self::assertArrayHasKey('cartons', $e->errors()); }
         self::assertSame(1, DB::table('independent_restock_versions')->count());
         self::assertSame(1, DB::table('independent_restock_orders')->value('current_revision'));
     }

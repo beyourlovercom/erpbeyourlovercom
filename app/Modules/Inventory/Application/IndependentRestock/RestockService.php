@@ -40,11 +40,17 @@ final class RestockService
             $planning = in_array($action,['arrange','revise_v1'],true) || !$order || $order->status==='draft';
             $priorV1 = $action==='revise_v1' ? DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->lockForUpdate()->first() : null;
             if ($action==='revise_v1') abort_unless($priorV1,409,'缺少 V1 版本，请刷新。');
+            $cartonFirst = !$planning;
+            if ($cartonFirst) {
+                $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+                abort_unless($v1,409,'缺少 V1 版本。');
+                $input=app(ActualCartons::class)->derive($input,json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR),$action==='finalize');
+            }
             $data = Validator::make($input, [
                 'reference' => ['required', 'string', 'max:96', 'unique:independent_restock_orders,reference'.($id ? ','.$id : '')],
                 'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
                 'transport_mode' => ['nullable', 'in:sea,air,other'],
-                'lines' => ['required', 'array', 'min:1', 'max:500'],
+                'lines' => [$cartonFirst ? 'present' : 'required', 'array', $cartonFirst ? 'min:0' : 'min:1', 'max:500'],
                 'lines.*.product_id' => ['required', 'integer', 'distinct', 'exists:products,id'],
                 'lines.*.requested_qty' => ['required', 'integer', 'min:0', 'max:1000000'],
                 'lines.*.units_per_carton' => ['nullable', 'integer', 'min:1', 'max:1000000'],
@@ -82,7 +88,7 @@ final class RestockService
                 $cartons = Packing::generate($lines);
             }
             foreach ($cartons as $index => &$carton) {
-                if ((int) $carton['carton_no'] !== $index + 1) throw ValidationException::withMessages(['cartons' => '箱号必须从 1 开始连续排列。']);
+                if (!$cartonFirst && (int) $carton['carton_no'] !== $index + 1) throw ValidationException::withMessages(['cartons' => '箱号必须从 1 开始连续排列。']);
                 $carton['carton_no'] = (int) $carton['carton_no'];
                 foreach ($carton['lines'] as &$item) { $item['product_id'] = (int) $item['product_id']; $item['qty'] = (int) $item['qty']; }
                 unset($item);
@@ -113,6 +119,10 @@ final class RestockService
                 unset($box);
             }
             $payload = ['lines' => $lines, 'cartons' => $cartons, 'reference' => $data['reference'], 'warehouse_id' => (int) $data['warehouse_id'], 'transport_mode' => $data['transport_mode'] ?? null];
+            if ($cartonFirst) {
+                $payload['v2_carton_first']=true;
+                $payload['uncertain_fields']=$input['uncertain_fields']??[];
+            }
             $payload = $this->documents->enrich($payload);
             if($action==='arrange') $payload['v1_revision']=1;
             if($priorV1){

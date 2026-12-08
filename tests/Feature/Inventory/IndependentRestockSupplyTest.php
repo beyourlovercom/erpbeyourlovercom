@@ -81,6 +81,7 @@ final class IndependentRestockSupplyTest extends TestCase
         self::assertSame(191,$r['final_restock_qty']);
         $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload');
         $input['revision']=1;$input['action']='save';$input['lines'][0]['actual_qty']=180;
+        $input['cartons']=array_map(fn($i)=>['carton_no'=>$i,'lines'=>[['product_id'=>$p->id,'qty'=>12]]],range(1,15));
         $this->putJson($url,$input)->assertOk();
         self::assertSame(204,$this->row($w,$p)['confirmed_preparing_qty'],'Unconfirmed draft must not change supply.');
         $input['revision']=2;$input['action']='finalize';

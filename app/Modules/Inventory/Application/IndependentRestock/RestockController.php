@@ -46,6 +46,29 @@ final class RestockController
         ]);
     }
 
+    public function previewActual(Request $request,int $id,ActualCartons $cartons)
+    {
+        $input=$request->validate(['revision'=>'required|integer|min:0','result'=>'required|string|max:2000000']);
+        $order=DB::table('independent_restock_orders')->find($id);
+        abort_unless($order,404);
+        abort_unless($order->status==='arranged' && (int)$order->current_revision===(int)$input['revision'],409,'备货单已更新，请刷新。');
+        $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+        abort_unless($v1,409);
+        return response()->json($cartons->parse($input['result'],json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR)));
+    }
+
+    public function downloadActualDraft(int $id,RestockWorkbook $workbook)
+    {
+        $order=DB::table('independent_restock_orders')->find($id);
+        abort_unless($order && $order->status==='arranged',404);
+        $payload=json_decode($order->draft_payload,true,512,JSON_THROW_ON_ERROR);
+        abort_unless(($payload['v2_carton_first']??false)&&count($payload['cartons']??[])>0,409,'请先保存实际装箱草稿。');
+        $payload['v2_draft_export']=true;
+        $reference=trim(preg_replace('/[^A-Za-z0-9._-]+/','-',$order->reference),'.-')?:'restock-'.$id;
+        return response()->streamDownload(fn()=>$workbook->output($payload,2),$reference.'-V2-DRAFT-PI-PL.xlsx',[
+            'Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Cache-Control'=>'private, no-store']);
+    }
+
     public function scm(int $id, Supply $supply)
     {
         return response()->json($supply->detail($id));

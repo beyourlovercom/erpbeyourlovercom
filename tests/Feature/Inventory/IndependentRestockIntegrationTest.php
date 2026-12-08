@@ -120,10 +120,69 @@ final class IndependentRestockIntegrationTest extends TestCase
         $latest=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
         self::assertSame($old->created_at,$latest->created_at);
         $final=$data['versions'][0]['payload'];
+        $final['cartons'][]=['carton_no'=>4,'lines'=>[['product_id'=>$c->id,'qty'=>5]]];
         $this->putJson($url,$final+['revision'=>2,'action'=>'finalize'])->assertOk();
         $this->putJson($url,$input+['revision'=>3,'action'=>'revise_v1'])->assertStatus(409);
         self::assertSame($latest->payload,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
         $this->assertDatabaseCount('warehouse_inventory',0);
+    }
+
+    public function test_carton_first_v2_ai_preview_draft_and_final_are_independent_of_v1(): void
+    {
+        $this->actingAs($this->employee(['logistics.view','logistics.operate']));
+        $w=Warehouse::create(['slug'=>'actual-ca','code'=>'CA-ACT','name'=>'Fixture']);
+        $qty=['SF036C'=>18,'VA617A-GREEN'=>12,'TL278B'=>10,'TL278A'=>6,'M2'=>5,'VX219A'=>2,'TW05C'=>2,'VA400A'=>2,'VP757A'=>3,'VA617A'=>16,'VX723A'=>2,'VX607A'=>3,'VA617A-PINK'=>15,'BY489A'=>100,'CL279B'=>2,'MW520A'=>3,'MW820A'=>3];
+        $products=[];
+        foreach($qty as $sku=>$n)$products[$sku]=Product::create(['sku'=>$sku,'name'=>$sku,'is_active'=>true]);
+        $input=['reference'=>'CA-ACTUAL','warehouse_id'=>$w->id,'lines'=>array_map(fn($sku,$n)=>['product_id'=>$products[$sku]->id,'requested_qty'=>$n,'rounding'=>'exact','units_per_carton'=>$sku==='SF036C'?6:null],array_keys($qty),array_values($qty)),'cartons'=>[]];
+        $base='/logistics/independent-restock';
+        $id=$this->postJson($base,$input)->assertCreated()->json('id');$url=$base.'/'.$id;
+        $this->putJson($url,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
+        $v1=DB::table('independent_restock_versions')->where('order_id',$id)->value('payload');
+        $groups=[['SF036C'=>6],['SF036C'=>6],['SF036C'=>6],['VA617A-GREEN'=>12,'TL278B'=>10,'TL278A'=>6],['M2'=>5,'VX219A'=>2,'TW05C'=>2,'VA400A'=>2,'VP757A'=>3],['VA617A'=>16,'VX723A'=>2,'VX607A'=>3],['VA617A-PINK'=>15,'BY489A'=>100,'CL279B'=>2],['MW520A'=>3],['MW820A'=>1],['MW820A'=>1],['MW820A'=>1]];
+        $boxes=[];foreach($groups as $i=>$group)$boxes[]=['carton_no'=>$i+1,'items'=>array_map(fn($sku,$n)=>['sku'=>$sku,'qty'=>$n],array_keys($group),array_values($group)),'weight_kg'=>null,'length_cm'=>null,'width_cm'=>null,'height_cm'=>null];
+        $json=['schema_version'=>'1.0','reference'=>'CA-ACTUAL','cartons'=>$boxes,'uncertain_fields'=>['第7箱重量待核实']];
+        $preview=$this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($json)])->assertOk()->json();
+        self::assertCount(11,$preview['cartons']);self::assertCount(17,$preview['lines']);
+        self::assertSame(204,array_sum(array_column($preview['lines'],'actual_qty')));
+        self::assertCount(3,$preview['cartons'][3]['lines']);
+        self::assertNull($preview['cartons'][0]['weight_kg']);
+        $this->assertDatabaseCount('independent_restock_versions',1);
+        $bad=$json;$bad['cartons'][0]['items'][0]['sku']='UNKNOWN-SKU';
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        $bad=$json;$bad['cartons'][1]['carton_no']=1;
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        $bad=$json;$bad['cartons'][0]['items'][0]['qty']=0;
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        $bad=$json;$bad['reference']='WRONG';
+        $this->postJson($url.'/actual-preview',['revision'=>1,'result'=>json_encode($bad)])->assertUnprocessable();
+        // Manual correction, including an extra SKU and a shortage; spoofed PI totals are ignored.
+        $extra=Product::create(['sku'=>'EXTRA-ACTUAL','name'=>'Extra','is_active'=>true]);
+        $actual=$preview;unset($actual['v2_carton_first']);$actual['cartons'][3]['lines'][0]['qty']=10;
+        $actual['cartons'][3]['lines'][]=['product_id'=>$extra->id,'qty'=>3];
+        $actual['cartons'][0]['weight_kg']=11.7;
+        $actual['lines'][0]['actual_qty']=999;
+        $this->putJson($url,$actual+['revision'=>1,'action'=>'save'])->assertOk();
+        $this->assertDatabaseCount('independent_restock_versions',1);
+        $draft=$this->readWorkbook($url.'/actual-draft/download','CA-ACTUAL-V2-DRAFT-PI-PL.xlsx');
+        self::assertStringContainsString('未确认',$draft->getSheet(0)->getCell('D2')->getValue());
+        self::assertStringContainsString('未确认',$draft->getSheet(1)->getCell('F3')->getValue());
+        self::assertStringContainsString('第7箱重量待核实',$draft->getSheet(1)->getCell('A19')->getValue());
+        self::assertEquals(205,$draft->getSheet(0)->getCell('E23')->getCalculatedValue());
+        self::assertEquals(11,$draft->getSheet(1)->getCell('D16')->getCalculatedValue());
+        self::assertEquals(205,$draft->getSheet(1)->getCell('F16')->getCalculatedValue());
+        self::assertNull($draft->getSheet(1)->getCell('G6')->getValue());
+        $draft->disconnectWorksheets();
+        $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize'])->assertUnprocessable();
+        $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize','uncertainties_reviewed'=>true])->assertOk();
+        $this->assertDatabaseCount('independent_restock_versions',2);
+        self::assertSame($v1,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
+        $final=json_decode(DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->value('payload'),true);
+        self::assertSame(205,array_sum(array_column($final['lines'],'actual_qty')));
+        self::assertSame(10,collect($final['lines'])->firstWhere('sku','VA617A-GREEN')['actual_qty']);
+        self::assertSame(3,collect($final['lines'])->firstWhere('sku','EXTRA-ACTUAL')['actual_qty']);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+        $this->getJson($url.'/actual-draft/download')->assertNotFound();
     }
 
     private function readWorkbook(string $url, string $filename): \PhpOffice\PhpSpreadsheet\Spreadsheet

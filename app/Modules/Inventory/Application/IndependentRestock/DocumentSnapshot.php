@@ -62,7 +62,7 @@ final class DocumentSnapshot
         unset($line);
         $byProduct = array_column($payload['lines'], null, 'product_id');
         foreach ($payload['cartons'] as &$box) {
-            if (count($box['lines']) !== 1) continue;
+            if (($payload['v2_carton_first']??false) || count($box['lines']) !== 1) continue;
             $entry = $box['lines'][0];
             $params = $byProduct[$entry['product_id']]['reference_parameters'] ?? [];
             if (empty($params['units_per_carton']) || (int)$params['units_per_carton'] !== (int)$entry['qty']) continue;
