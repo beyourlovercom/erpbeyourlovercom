@@ -60,6 +60,15 @@ final class PortableStoragePreflightTest extends TestCase
         self::assertSame([], array_values(array_diff(scandir($this->root.'/workspace'), ['.', '..'])));
     }
 
+    public function test_unicode_archive_names_survive_native_windows_listing(): void
+    {
+        $archive = $this->archive('中文附件 test.txt');
+        $before = $this->storageInventory();
+        (new ZstdTarStorageRestorer)->preflight($archive);
+        self::assertSame($before, $this->storageInventory());
+        self::assertSame([], array_values(array_diff(scandir($this->root.'/workspace'), ['.', '..'])));
+    }
+
     public function test_corrupt_storage_archive_is_rejected_with_stable_reason(): void
     {
         $archive = $this->root.'/invalid.tar.zst';

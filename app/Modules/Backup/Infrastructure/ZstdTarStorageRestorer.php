@@ -170,6 +170,24 @@ final class ZstdTarStorageRestorer implements StorageRestorer
         if (! is_resource($process)) throw new RuntimeException('Unable to start restore storage tool.');
         $stdout = stream_get_contents($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[1]); fclose($pipes[2]);
         if (proc_close($process) !== 0 || ! is_string($stdout)) throw new RuntimeException('Restore storage tool failed.');
+        // Windows bsdtar emits listing names in the host ANSI codepage,
+        // even when PHP's filesystem and string APIs use UTF-8. Decode only
+        // listing output, losslessly, before the existing path checks.
+        if (PHP_OS_FAMILY === 'Windows' && in_array($command[1] ?? '', ['-tf', '-tvf'], true)) {
+            $codepage = sapi_windows_cp_get('ansi');
+            if ($codepage !== 65001) {
+                if (! is_int($codepage) || $codepage < 1 || ! function_exists('iconv')) {
+                    throw new RuntimeException('Restore storage listing codepage unavailable.');
+                }
+                $encoding = 'CP'.$codepage;
+                $converted = @iconv($encoding, 'UTF-8', $stdout);
+                if ($converted === false || @iconv('UTF-8', $encoding, $converted) !== $stdout
+                    || ! mb_check_encoding($converted, 'UTF-8')) {
+                    throw new RuntimeException('Restore storage listing codepage conversion is not lossless.');
+                }
+                return $converted;
+            }
+        }
         return $stdout;
     }
 
