@@ -423,6 +423,14 @@ final class WooCommerceTrackingOutboundTest extends TestCase
             ->assertInertia(fn (AssertableInertia $page) => $page
                 ->where('pagination.total', 1)->where('orders.0.id', $order->id)
                 ->where('orders.0.progress.code', 'unsynced'));
+        $this->actingAs($user)->get('/sync/orders?grid_progress=recovery')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('pagination.total', 1)->where('orders.0.shipment_recovery', true)
+                ->where('filters.grid_progress', 'recovery'));
+        $this->actingAs($user)->get('/sync/orders')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page->where('orders.0.shipment_recovery', true));
+        $this->actingAs($user)->get('/sync/orders?grid_progress=unsynced')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page->where('pagination.total', 0));
         $service = app(SyncOrchestrationService::class);
         $order->financials()->update(['provider_order_status' => 'pending']);
         $service->trackingSelected([$order->id], $user, recoveryOnly: true);

@@ -3,7 +3,7 @@ import { computed } from 'vue'
 
 type Row = Record<string, unknown>
 const props = defineProps<{ params: { data?: Row } }>()
-const allowed = ['unsynced', 'failed', 'synced', 'notified'] as const
+const allowed = ['unsynced', 'failed', 'synced', 'notified', 'recovery'] as const
 const code = computed(() => {
   const value = String(props.params.data?.progress_code ?? 'unsynced')
   return allowed.find((item) => item === value) ?? 'unsynced'
@@ -25,6 +25,7 @@ const showReason = () => { if (reason.value) window.alert(reason.value) }
 .sync-grid-progress-failed{background:#fff1ef;color:#a72626}
 .sync-grid-progress-synced{background:#def5ea;color:#176b56}
 .sync-grid-progress-notified{background:#e6f1ff;color:#14579e}
+.sync-grid-progress-recovery{background:#fff3dc;color:#92520a}
 </style>
 
 <style>

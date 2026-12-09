@@ -5,6 +5,7 @@ import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
+import type { OrderFieldRegistryProjection } from '../../Components/DataGrid/orderFieldRegistry'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import SyncProgressGridCell from './SyncProgressGridCell.vue'
@@ -26,7 +27,7 @@ type Order = {
   status: string; synced_at: string | null
   tracking_outbound_status: string | null; tracking_outbound_attempts: number | null
   tracking_sync_status: string | null; tracking_sync_reason: string | null; tracking_sync_verified_at: string | null
-  progress: Progress; can_sync: boolean; recovery_failure?: boolean; sync_block_reason?: string | null; can_reconcile: boolean; can_operate: boolean
+  progress: Progress; shipment_recovery?: boolean; can_sync: boolean; recovery_failure?: boolean; sync_block_reason?: string | null; can_reconcile: boolean; can_operate: boolean
 }
 type SyncRun = {
   id: number; run_type: string; status: string; requested_items: number
@@ -40,6 +41,7 @@ const props = withDefaults(defineProps<{
   globalGridPilotAvailable?: boolean
   globalGridPilotEnabled?: boolean
   orders: Order[]
+  orderFields?: OrderFieldRegistryProjection|null
   carrierLabels?: Record<string,string>
   canOperate?: boolean
   progressFilterSnapshot?: {
@@ -106,7 +108,7 @@ watch(() => [props.filters.sort, props.filters.direction] as const, ([sort, dire
 })
 const selected = ref<number[]>([])
 const bulkMode = ref(false)
-const recoveryMode = computed(() => props.filters.shipment_recovery === '1')
+const recoveryMode = computed(() => props.filters.grid_progress === 'recovery' || props.filters.shipment_recovery === '1')
 const recoveryBusy = ref(false)
 const recoveryBatchOrders = computed(() => props.orders.filter(order => order.can_sync && !order.recovery_failure))
 const recoveryFeedback = ref('')
@@ -123,12 +125,14 @@ const submit = (page = 1, overrides: Record<string, string | number | undefined>
     // Retain the user's explicit legacy fallback across search/pagination;
     // otherwise a legacy page navigation would silently re-enable AG Grid.
     global_grid: props.globalGridPilotEnabled ? '1' : '0',
+    sync_layout: compactMobile.value ? 'mobile' : 'desktop',
     page,
     ...overrides,
   }, { preserveState: true, preserveScroll: true, replace: true, onError: (errors) => {
-    if (errors.shipment_recovery) {
+    if (errors.shipment_recovery || errors.grid_progress) {
       filters.shipment_recovery = props.filters.shipment_recovery ?? ''
-      recoveryFeedback.value = String(errors.shipment_recovery)
+      filters.grid_progress = props.filters.grid_progress ?? ''
+      recoveryFeedback.value = String(errors.shipment_recovery || errors.grid_progress)
     }
   } })
 }
@@ -150,6 +154,7 @@ const toggleGrid = () => {
     sort: gridSort.value.colId,
     direction: gridSort.value.direction,
     ...(props.globalGridPilotEnabled ? { global_grid: '0' } : { global_grid: '1' }),
+    sync_layout: compactMobile.value ? 'mobile' : 'desktop',
     page: 1,
   }, { preserveScroll: true, preserveState: true, replace: true })
 }
@@ -177,6 +182,7 @@ const onGridColumnFilter = ({ colId, value }: { colId: string; value: string }) 
   const key = ('grid_' + colId) as keyof typeof filters
   // These keys are all strings. Preserve other filters and reset page.
   ;(filters as Record<string, string | number>)[key] = value
+  if (colId === 'progress') filters.shipment_recovery = value === 'recovery' ? '1' : ''
   submit(1)
 }
 const sourceName = (source: string) => ({
@@ -217,7 +223,7 @@ const syncWebsite = (order: Order) => {
     window.alert(order.sync_block_reason || order.progress.reason || '当前订单未满足官网同步条件，请打开订单详情检查。')
     return
   }
-  if (recoveryMode.value) { void recoverWebsite(order); return }
+  if (recoveryMode.value || order.shipment_recovery) { void recoverWebsite(order); return }
   pushTracking(order.id)
 }
 const reconcile = (id: number) => router.post('/sync/orchestration/reconcile', { order_ids: [id] })
@@ -290,8 +296,8 @@ const gridRows = computed<GridListRow[]>(() => props.orders.map((order) => ({
   recipient: order.recipient_name || '—',
   carrier_label: order.carrier ? (props.carrierLabels?.[order.carrier] ?? order.carrier) : '—',
   tracking_label: order.tracking_number || '—',
-  progress_code: order.progress.code,
-  progress_label: order.progress.label,
+  progress_code: order.shipment_recovery ? 'recovery' : order.progress.code,
+  progress_label: order.shipment_recovery ? '已发未同步' : order.progress.label,
   progress_reason: order.progress.reason,
   archived_label: order.archived ? '已归档' : '—',
   root_number: order.root_order_id ?? '',
@@ -328,15 +334,15 @@ const gridColumns = computed<ColDef<GridListRow>[]>(() => [
   c('recipient', 'recipient', '收件人', 145),
   c('carrier', 'carrier_label', '物流商', 120),
   c('tracking', 'tracking_label', '物流单号', 180),
-  c('shipment_status', 'shipment_status', '发货状态', 120, { hide: true }),
-  c('parcel', 'parcel', '包裹 A/B/C', 115, { hide: true }),
-  c('root_number', 'root_number', '母订单 ID', 120, { hide: true }),
-  c('archived', 'archived_label', '归档状态', 105, { hide: true }),
-  c('last_verified_at', 'last_verified_at', '官网核验时间', 186, { hide: true }),
-  c('last_synced_at', 'last_synced_at', '同步时间', 186, { hide: true }),
-  c('outbound_status', 'outbound_status', '写回任务状态', 125, { hide: true }),
-  c('sync_attempts', 'sync_attempts', '写回尝试次数', 116, { hide: true }),
-  c('block_reason', 'block_reason', '同步限制原因', 260, { hide: true }),
+  c('shipment_status', 'shipment_status', '发货状态', 120, { hide: false }),
+  c('parcel', 'parcel', '包裹 A/B/C', 115, { hide: false }),
+  c('root_number', 'root_number', '母订单 ID', 120, { hide: false }),
+  c('archived', 'archived_label', '归档状态', 105, { hide: false }),
+  c('last_verified_at', 'last_verified_at', '官网核验时间', 186, { hide: false }),
+  c('last_synced_at', 'last_synced_at', '同步时间', 186, { hide: false }),
+  c('outbound_status', 'outbound_status', '写回任务状态', 125, { hide: false }),
+  c('sync_attempts', 'sync_attempts', '写回尝试次数', 116, { hide: false }),
+  c('block_reason', 'block_reason', '同步限制原因', 260, { hide: false }),
   c('actions', 'id', '操作', syncActionColumnWidth.value, {
     pinned: 'right',
     filter: false, sortable: false,
@@ -419,7 +425,7 @@ const hasActiveFilters = computed(() => Boolean(
           <option value="manual_other">其他/外部导入</option>
         </select>
         <button class="mvp-button mvp-button-primary" type="submit">搜索</button>
-        <button class="mvp-button" type="button" @click="filters.search = ''; filters.source = ''; filters.shipment_recovery = ''; submit(1)">清除</button>
+        <button class="mvp-button" type="button" @click="filters.search = ''; filters.source = ''; filters.shipment_recovery = ''; filters.grid_progress = ''; submit(1)">清除</button>
       </form>
 
       <div class="status-help" aria-label="同步状态说明">
@@ -427,12 +433,18 @@ const hasActiveFilters = computed(() => Boolean(
         <span><i class="status-dot failed" />同步失败</span>
         <span><i class="status-dot synced" />已同步</span>
         <span><i class="status-dot notified" />已通知</span>
+        <span><i class="status-dot recovery" />已发未同步</span>
       </div>
 
       <GlobalGrid
         v-if="gridEnabled"
         :key="compactMobile ? 'sync-mobile' : 'sync-desktop'"
-        :namespace="compactMobile ? 'grid.sync.orders.global.mobile.v1' : 'grid.sync.orders.global.v1'"
+        :namespace="compactMobile ? 'grid.sync.orders.global.mobile.v2' : 'grid.sync.orders.global.v2'"
+        :order-fields="orderFields"
+        :registry-default-visible="true"
+        :column-settings-version="2"
+        :field-groups="{'订单基础':['order_number','original_number','date','source','recipient'],'发货信息':['carrier','tracking','shipment_status','parcel','root_number','archived'],'同步信息':['last_verified_at','last_synced_at','outbound_status','sync_attempts','block_reason','actions','progress']}"
+        :cell-text-selection="true"
         title="全部订单同步进度"
         :rows="gridRows"
         :columns="gridColumns"
@@ -508,7 +520,7 @@ const hasActiveFilters = computed(() => Boolean(
                 <button v-if="order.progress.code === 'failed'" type="button" class="mvp-button" @click="notifyReason(order)">查看原因</button>
               </td>
               <td class="progress-column">
-                <span class="progress-badge" :class="order.progress.code" :title="order.progress.reason || ''">{{ order.progress.label }}</span>
+                <span class="progress-badge" :class="order.shipment_recovery ? 'recovery' : order.progress.code" :title="order.progress.reason || ''">{{ order.shipment_recovery ? '已发未同步' : order.progress.label }}</span>
               </td>
             </tr>
             <tr v-if="props.orders.length === 0"><td colspan="8" class="mvp-empty">没有符合搜索条件的订单</td></tr>
@@ -655,4 +667,6 @@ const hasActiveFilters = computed(() => Boolean(
   .order-number .mobile-order-meta { display: block; }
 }
 .sync-filter-snapshot{margin:5px 2px 9px;font-size:11px;color:#718096}
+
+.status-dot.recovery{background:#d97706}.progress-badge.recovery{background:#fff3dc;color:#92520a}
 </style>

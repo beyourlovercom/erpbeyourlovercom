@@ -515,6 +515,29 @@ final class SyncOrdersAllOrdersOverviewTest extends TestCase
         $this->assertDatabaseMissing('manual_syncs', ['order_id' => $order->id]);
     }
 
+    public function test_sync_complete_order_registry_is_permission_filtered_and_visible_by_default(): void
+    {
+        config(['order_field_registry.pilot' => true]);
+        $user = $this->viewer();
+        $order = $this->makeOrder('manual', 'REGISTRY-FULL-SYNC');
+        $this->actingAs($user)->get('/sync/orders')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orderFields', null));
+        $permission = Permission::firstOrCreate(['key' => 'orders.view'], ['label' => 'Orders view']);
+        $user->roles()->first()->permissions()->syncWithoutDetaching([$permission->id]);
+        $user = $user->fresh();
+        $response = $this->actingAs($user)->get('/sync/orders')->assertOk();
+        $projection = $response->viewData('page')['props']['orderFields'];
+        $ids = array_column($projection['catalog'], 'id');
+        $this->assertContains('of__orders__order_status', $ids);
+        $this->assertContains('of__derived__material_full_name', $ids);
+        $this->assertContains('of__shipments__service', $ids);
+        $this->assertNotContains('of__order_financials__amount_paid', $ids);
+        $this->assertEqualsCanonicalizing($ids, $projection['selected']);
+        $this->assertSame('pending_shipment', $projection['values'][$order->id]['of__orders__order_status']);
+        $this->actingAs($user)->get('/sync/orders?order_fields=of__orders__order_status,of__order_financials__amount_paid')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('orderFields.selected', ['of__orders__order_status']));
+    }
+
     private function makeOrder(string $source, string $external): Order
     {
         return Order::create([

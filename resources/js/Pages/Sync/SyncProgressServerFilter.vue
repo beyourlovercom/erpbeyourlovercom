@@ -29,6 +29,7 @@ const apply = (value: string) => {
     <option value="failed">同步失败</option>
     <option value="synced">已同步</option>
     <option value="notified">已通知</option>
+    <option value="recovery">已发未同步</option>
   </select>
 </template>
 

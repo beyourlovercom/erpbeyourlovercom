@@ -155,6 +155,9 @@ final class OrderSyncProgressSnapshot
     public function constrain(Builder $query, string $code, array $snapshot): void
     {
         $nonDefault = $snapshot['non_unsynced'];
+        // Recovery is a distinct fifth category rather than an overlapping
+        // label for the four historical progress states.
+        $query->whereNotIn('orders.id', $snapshot['shipment_recovery_ids'] ?? []);
         if ($code === 'unsynced') {
             $query->whereNotIn('orders.id', array_keys($nonDefault));
 

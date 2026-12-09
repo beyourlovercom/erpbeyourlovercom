@@ -48,6 +48,26 @@ describe('Global Grid V1 shared contract', () => {
     expect(defaultGrid.findComponent({name:'OmsGrid'}).props('defaultPinnedRight')).toBe(1)
   })
 
+  it('shows all authorized Sync registry fields by default without duplicate identity or displaced right pins', () => {
+    const orderFields = {
+      catalog:[
+        {id:'of__orders__erp_order_id',label:'订单号',group:'订单'},
+        {id:'of__shipments__service',label:'运输服务类型',group:'物流'},
+      ],
+      selected:['of__orders__erp_order_id','of__shipments__service'],
+      values:{'1':{'of__shipments__service':'Priority'}},
+    }
+    const wrapper = mount(GlobalGrid,{props:{
+      ...props,namespace:'grid.sync.orders.global.v2',registryDefaultVisible:true,orderFields,
+      columns:[{colId:'order_number',field:'order_number'},{colId:'actions',pinned:'right'},{colId:'progress',pinned:'right'}],
+      defaultPinnedRight:2,
+    }})
+    const columns=wrapper.findComponent({name:'OmsGrid'}).props('columns') as Array<Record<string,unknown>>
+    expect(columns.map(c=>c.colId)).toEqual(['order_number','of__shipments__service','actions','progress'])
+    expect(columns[1].initialHide).toBe(false)
+    expect(wrapper.findComponent({name:'OmsGrid'}).props('rows')[0].__orderRegistryValues).toEqual({'of__shipments__service':'Priority'})
+  })
+
   it('requires explicit text-selection opt-in and leaves row-checkbox behavior independent', () => {
     const wrapper = mount(GlobalGrid, { props: {
       ...props, namespace: 'grid.logistics.domestic.pending.global.v1', enableSelection: true, cellTextSelection: true,
