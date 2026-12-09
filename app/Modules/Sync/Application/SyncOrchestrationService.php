@@ -2,6 +2,8 @@
 
 namespace App\Modules\Sync\Application;
 
+use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\SyncOrchestrationRepository;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use Carbon\CarbonImmutable;
@@ -26,9 +28,12 @@ final class SyncOrchestrationService
     ) {}
 
     /** @param array<int,mixed> $orderIds */
-    public function trackingSelected(array $orderIds, ?Authenticatable $actor, bool $manualOverride = false, bool $recoverFailure = false): Model
+    public function trackingSelected(array $orderIds, ?Authenticatable $actor, bool $manualOverride = false, bool $recoverFailure = false, bool $recoveryOnly = false): Model
     {
         $ids = $this->normalizeIds($orderIds);
+        if ($recoveryOnly && ($actor === null || $manualOverride)) {
+            throw new DomainException('查漏补同步必须由人工执行，不允许强制完成。');
+        }
         if ($recoverFailure && ($actor === null || $manualOverride || count($ids) !== 1)) {
             throw new DomainException('异常同步恢复只能由人工逐单执行，不允许强制完成。');
         }
@@ -61,7 +66,7 @@ final class SyncOrchestrationService
             if ($manualOverride) {
                 $this->executeManualOverride($run, $order, $actor, $connection);
             } else {
-                $this->executeTrackingOrder($run, $order, $actor, $connection, verifyRemote: true, recoverFailure: $recoverFailure);
+                $this->executeTrackingOrder($run, $order, $actor, $connection, verifyRemote: true, recoverFailure: $recoverFailure, recoveryOnly: $recoveryOnly);
             }
         }
 
@@ -228,6 +233,7 @@ final class SyncOrchestrationService
         string $connection,
         bool $verifyRemote = false,
         bool $recoverFailure = false,
+        bool $recoveryOnly = false,
     ): void {
         $item = $this->runs->addItem($run, [
             'operation' => self::TrackingOperation,
@@ -238,8 +244,36 @@ final class SyncOrchestrationService
         $this->runs->markProcessing($item);
 
         try {
+            $target = null;
+            if ($recoveryOnly) {
+                $order = Order::query()->eligibleForOperations()->with('shipment')->find($order->id);
+                if (! $order) {
+                    throw new DomainException('订单已归档或不存在，不能执行补同步。');
+                }
+                $recovery = app(ShipmentSyncRecovery::class);
+                $target = $recovery->targets(collect([$order]))[(int) $order->id] ?? null;
+                if ($target === null) {
+                    throw new DomainException('订单不满足正常已付款、完整发货条件。');
+                }
+                $records = app(LogisticsTrackingListStatus::class)->forShipments([(int) $order->shipment->id], freshRemote: true);
+                $state = $recovery->state($target, $records[(int) $order->shipment->id] ?? null);
+                if ($state === 'verified') {
+                    app(OrderSyncProgressSnapshot::class)->acknowledgeRecovery((int) $order->id);
+                    $this->runs->finishItem($item, SyncRunItemStatus::Succeeded, 'already_verified');
+
+                    return;
+                }
+                if (! in_array($state, ['missing', 'status'], true)) {
+                    throw new DomainException('官网状态不可核验、已非正常订单或 Tracking 存在冲突，未执行写回。');
+                }
+            }
             $result = $this->tracking->pushOne($order, $actor, verifyRemote: $verifyRemote, allowLegacyTrackingContract: $recoverFailure, recoverFailure: $recoverFailure);
             $this->finishFromTrackingResult($item, $result);
+            if ($recoveryOnly && ($result['status'] ?? '') === 'completed'
+                && ($result['order_status_sync'] ?? '') === 'completed'
+                && ($result['woo_status'] ?? null) === $target) {
+                app(OrderSyncProgressSnapshot::class)->acknowledgeRecovery((int) $order->id);
+            }
         } catch (DomainException $exception) {
             $this->runs->finishItem(
                 $item,

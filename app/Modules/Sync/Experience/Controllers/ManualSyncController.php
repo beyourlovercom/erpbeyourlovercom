@@ -3,13 +3,14 @@
 namespace App\Modules\Sync\Experience\Controllers;
 
 use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
-use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
+use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Orders\Application\Inbound\WooOrderManualSyncAccess;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\ManualSyncService;
 use App\Modules\Sync\Application\OrderSyncProgressProjector;
 use App\Modules\Sync\Application\OrderSyncProgressSnapshot;
+use App\Modules\Sync\Application\ShipmentSyncRecovery;
 use App\Modules\Sync\Application\SyncOrchestrationService;
 use App\Modules\Sync\Application\WooOrderSyncHealthReader;
 use App\Modules\Sync\Infrastructure\Models\SyncOutbox;
@@ -46,6 +47,7 @@ final class ManualSyncController
             'grid_carrier' => ['nullable', 'string', 'max:128'],
             'grid_tracking' => ['nullable', 'string', 'max:128'],
             'grid_progress' => ['nullable', Rule::in(['unsynced', 'failed', 'synced', 'notified'])],
+            'shipment_recovery' => ['nullable', Rule::in(['1', 1])],
         ]);
         $perPage = (int) ($filters['per_page'] ?? 50);
         $sort = (string) ($filters['sort'] ?? 'date');
@@ -56,15 +58,20 @@ final class ManualSyncController
             default => 'order_date',
         };
         $statusSnapshot = null;
-        if (filled($filters['grid_progress'] ?? null)) {
+        $recoveryOnly = (string) ($filters['shipment_recovery'] ?? '') === '1';
+        if ($recoveryOnly || filled($filters['grid_progress'] ?? null)) {
             try {
                 $statusSnapshot = app(OrderSyncProgressSnapshot::class)->snapshot();
+                if ($recoveryOnly && (! ($statusSnapshot['remote_configured'] ?? false)
+                    || ! is_array($statusSnapshot['shipment_recovery_ids'] ?? null))) {
+                    throw new \RuntimeException('官网查漏索引暂不可用');
+                }
             } catch (\Throwable $exception) {
                 report($exception);
                 // Do not silently fall back to a current-page-only filter or
                 // present an incomplete remote WooCommerce result as complete.
                 throw ValidationException::withMessages([
-                    'grid_progress' => '全部订单状态核验暂时不可用，请稍后重试。没有修改任何订单。',
+                    ($recoveryOnly ? 'shipment_recovery' : 'grid_progress') => '全部订单状态核验暂时不可用，请稍后重试。没有修改任何订单。',
                 ]);
             }
         }
@@ -113,7 +120,8 @@ final class ManualSyncController
                 ->whereHas('shipment', fn ($shipment) => $shipment->where('carrier', 'like', "%{$term}%")))
             ->when($filters['grid_tracking'] ?? null, fn ($query, string $term) => $query
                 ->whereHas('shipment', fn ($shipment) => $shipment->where('tracking_number', 'like', "%{$term}%")))
-            ->when($statusSnapshot !== null, fn ($query) => app(OrderSyncProgressSnapshot::class)
+            ->when($recoveryOnly, fn ($query) => $query->whereIn('orders.id', $statusSnapshot['shipment_recovery_ids'] ?: [-1]))
+            ->when($statusSnapshot !== null && filled($filters['grid_progress'] ?? null), fn ($query) => app(OrderSyncProgressSnapshot::class)
                 ->constrain($query, (string) $filters['grid_progress'], $statusSnapshot))
             ->orderBy($sortColumn, $direction)->orderBy('id', $direction)
             ->paginate($perPage)->withQueryString();
@@ -133,6 +141,8 @@ final class ManualSyncController
         $canOperate = (bool) $request->user()?->can('sync.operate');
         $canPush = $canOperate && app(LogisticsTrackingPushAccess::class)->allows($request->user());
         $progress = app(OrderSyncProgressProjector::class);
+        $recovery = app(ShipmentSyncRecovery::class);
+        $recoveryTargets = $recoveryOnly ? $recovery->targets($pageOrders) : [];
 
         $recentRuns = $this->orchestration->recentRuns(10);
 
@@ -167,7 +177,7 @@ final class ManualSyncController
                 'skipped_items' => $run->skipped_items,
                 'started_at' => $run->started_at?->toIso8601String(),
             ])->values()->all(),
-            'orders' => $pageOrders->map(function (Order $order) use ($trackingStatuses, $trackingOutbox, $canOperate, $canPush, $progress): array {
+            'orders' => $pageOrders->map(function (Order $order) use ($trackingStatuses, $trackingOutbox, $canOperate, $canPush, $progress, $recoveryOnly, $recovery, $recoveryTargets): array {
                 $trackingState = app(LogisticsTrackingListStatus::class)->currentStatus(
                     $trackingStatuses[(int) $order->shipment?->id] ?? null, $order->manualSync?->website_sync_status
                 );
@@ -201,6 +211,34 @@ final class ManualSyncController
                     default => null,
                 };
 
+                $recoveryFailure = false;
+                if ($recoveryOnly) {
+                    $record = $trackingStatuses[(int) $order->shipment?->id] ?? null;
+                    $state = $recovery->state($recoveryTargets[(int) $order->id] ?? null, $record);
+                    $recoveryFailure = $recovery->isGap($state) && (
+                        in_array($trackingState['status'] ?? '', ['failed', 'retry_wait', 'conflict'], true)
+                        || in_array($order->manualSync?->website_sync_status?->value ?? '', ['failed', 'returned', 'needs_confirmation'], true)
+                    );
+                    $reason = match ($state) {
+                        'missing' => '官网缺少当前 Tracking，须人工补同步。',
+                        'status' => '官网 Tracking 已存在，但订单状态尚未完成同步。',
+                        'conflict' => '官网 Tracking 物流商存在冲突，须核对后处理。',
+                        'verified' => '官网已核验成功；全库索引将在下一次刷新时更新。',
+                        'ineligible' => '当前订单已不满足正常已付款、完整发货的条件。',
+                        default => '官网状态无法核验，请稍后重试。',
+                    };
+                    $proof = [
+                        'code' => $state === 'verified' ? 'synced' : (($state === 'conflict' || $recoveryFailure || $state === 'unknown') ? 'failed' : 'unsynced'),
+                        'label' => $state === 'verified' ? '已同步' : (($state === 'conflict' || $recoveryFailure || $state === 'unknown') ? '同步失败' : '未同步'),
+                        'reason' => $reason,
+                    ];
+                    $pushable = $canPush && ! $isArchived && $hasWooReference && in_array($state, ['missing', 'status'], true);
+                    if ((string) config('tracking_sync_v2.manual_mode') === 'canary') {
+                        $pushable = $pushable && in_array((string) $order->id, array_map('trim', explode(',', (string) config('tracking_sync_v2.manual_canary_order_ids', ''))), true);
+                    }
+                    $syncBlockedReason = $pushable ? null : $reason;
+                }
+
                 return [
                     'id' => $order->id,
                     'erp_order_id' => $order->erp_order_id,
@@ -223,6 +261,7 @@ final class ManualSyncController
                     'tracking_sync_verified_at' => $trackingState['verified_at'] ?? null,
                     'progress' => $proof,
                     'can_sync' => $pushable,
+                    'recovery_failure' => $recoveryFailure,
                     'sync_block_reason' => $syncBlockedReason,
                     'can_reconcile' => $canOperate && ! $isArchived && $hasWooReference && $number !== '',
                     'can_operate' => $canOperate,
@@ -249,6 +288,7 @@ final class ManualSyncController
                 'grid_carrier' => $filters['grid_carrier'] ?? '',
                 'grid_tracking' => $filters['grid_tracking'] ?? '',
                 'grid_progress' => $filters['grid_progress'] ?? '',
+                'shipment_recovery' => $recoveryOnly ? '1' : '',
             ],
         ]);
     }

@@ -32,6 +32,24 @@ describe('Sync all-orders simple status UI', () => {
     vi.stubGlobal('alert', vi.fn())
   })
 
+
+  it('opens the server-wide shipment recovery filter and clears unrelated filters', async () => {
+    const wrapper = mount(Orders, { props: { ...props(), filters: { ...props().filters, search: 'old', grid_progress: 'failed' } } })
+    await wrapper.get('[data-testid="shipment-recovery-filter"]').trigger('click')
+    expect(get).toHaveBeenCalledWith('/sync/orders', expect.objectContaining({ shipment_recovery: '1', grid_progress: '', search: '', page: 1 }), expect.any(Object))
+  })
+
+  it('selects only eligible normal recovery rows for guarded batch sync', async () => {
+    const failed = { ...woo, id: 2, recovery_failure: true }
+    const blocked = { ...woo, id: 3, can_sync: false }
+    const wrapper = mount(Orders, { props: { ...props([woo, failed, blocked]), canOperate: true, filters: { ...props().filters, shipment_recovery: '1' } } })
+    const all = wrapper.findAll('label.bulk-check').find(label => label.text().includes('全选本页可批量同步'))!
+    await all.get('input').setValue(true)
+    const button = wrapper.findAll('button').find(item => item.text() === '补同步所选 1 单')!
+    await button.trigger('click')
+    expect(post).toHaveBeenCalledWith('/sync/orchestration/tracking/selected', { order_ids: [1], shipment_recovery: true }, expect.any(Object))
+  })
+
   it('shows source ERP and original order IDs with the operational progress at the right edge', () => {
     const wrapper = mount(Orders, { props: props() })
     expect(wrapper.text()).toContain('订单同步总表')

@@ -7,12 +7,15 @@ use App\Models\User;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
+use App\Modules\Sync\Application\OrderSyncProgressSnapshot;
+use App\Modules\Sync\Application\SyncOrchestrationService;
 use App\Modules\Sync\Application\SyncOutboxService;
 use App\Modules\Sync\Application\SyncOutboxWriteException;
 use App\Modules\Sync\Application\WooCommerceOrderStatusUnsupportedException;
 use App\Modules\Sync\Application\WooCommerceTrackingConflictException;
 use App\Modules\Sync\Application\WooCommerceTrackingOutboundService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -385,6 +388,97 @@ final class WooCommerceTrackingOutboundTest extends TestCase
         $this->assertSame(7001, $prepared['provider_order_id']);
         $this->assertSame([], $prepared['line_items']);
         $this->assertSame($root->id, $prepared['root_order']->id);
+    }
+
+    public function test_shipment_recovery_finds_remote_gap_despite_local_success_and_rechecks_before_write(): void
+    {
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $order] = $this->scenario();
+        $order->update(['order_status' => 'completed']);
+        $order->financials()->create(['currency' => 'USD', 'provider_order_status' => 'processing', 'paid_at' => now()]);
+        $order->manualSync()->update(['website_sync_status' => 'completed', 'synced_at' => now(),
+            'sync_note' => 'verified_tracking_sha256:'.hash('sha256', 'TRACK-7001').'; verified.']);
+        $order->operationalMarkers()->create(['marker' => 'woo_manual_tracking_verified', 'marked_at' => now()]);
+        $this->withoutVite();
+        $snapshot = app(OrderSyncProgressSnapshot::class);
+        $this->assertSame([$order->id], $snapshot->refresh()['shipment_recovery_ids']);
+        $this->actingAs($user)->get('/sync/orders?shipment_recovery=1')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('pagination.total', 1)->where('orders.0.id', $order->id)
+                ->where('orders.0.progress.code', 'unsynced'));
+        $service = app(SyncOrchestrationService::class);
+        $order->financials()->update(['provider_order_status' => 'pending']);
+        $service->trackingSelected([$order->id], $user, recoveryOnly: true);
+        $this->assertSame(0, $gateway->calls);
+        $order->financials()->update(['provider_order_status' => 'processing']);
+        $gateway->currentStatus = 'refunded';
+        $service->trackingSelected([$order->id], $user, recoveryOnly: true);
+        $this->assertSame(0, $gateway->calls);
+        $gateway->currentStatus = 'processing';
+        $service->trackingSelected([$order->id], $user, recoveryOnly: true);
+        $this->assertSame(1, $gateway->calls);
+        $this->assertSame('completed', $gateway->currentStatus);
+        $this->assertSame([], $snapshot->snapshot()['shipment_recovery_ids']);
+        $service->trackingSelected([$order->id], $user, recoveryOnly: true);
+        $this->assertSame(1, $gateway->calls);
+        $this->actingAs($user)->get('/sync/orders?shipment_recovery=1')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page->where('pagination.total', 0));
+    }
+
+    public function test_shipment_recovery_filters_full_database_and_excludes_non_completed_or_unpaid_orders(): void
+    {
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $seed] = $this->scenario();
+        $ids = [];
+        for ($i = 1; $i <= 24; $i++) {
+            $order = Order::create([
+                'internal_order_number' => 'RECOVERY-'.$i, 'source_type' => 'woocommerce',
+                'order_kind' => 'customer', 'external_order_number' => 'WC-'.(8000 + $i),
+                'order_date' => now()->toDateString(), 'order_status' => $i === 23 ? 'pending_shipment' : 'completed', 'currency' => 'USD',
+            ]);
+            $order->externalReferences()->create(['provider' => 'woocommerce', 'connection_key' => 'shop-a', 'reference' => (string) (8000 + $i)]);
+            $order->financials()->create(['currency' => 'USD', 'provider_order_status' => $i === 24 ? 'pending' : 'processing', 'paid_at' => $i === 24 ? null : now()]);
+            $order->shipment()->create(['shipment_status' => 'shipped', 'carrier' => 'DHL', 'tracking_number' => 'RECOVERY-'.$i, 'shipped_at' => now()]);
+            if ($i <= 22) {
+                $ids[] = $order->id;
+            }
+        }
+        $this->withoutVite();
+        $snapshot = app(OrderSyncProgressSnapshot::class)->refresh();
+        $this->assertEqualsCanonicalizing($ids, $snapshot['shipment_recovery_ids']);
+        $this->actingAs($user)->get('/sync/orders?shipment_recovery=1&per_page=20&page=2')->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('pagination.total', 22)->where('pagination.current_page', 2)->has('orders', 2));
+        $this->assertSame(0, $gateway->calls);
+    }
+
+    public function test_shipment_recovery_excludes_partially_shipped_family_even_if_root_says_completed(): void
+    {
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $root] = $this->scenario();
+        $root->update(['order_status' => 'completed']);
+        $root->financials()->create(['currency' => 'USD', 'provider_order_status' => 'processing', 'paid_at' => now()]);
+        $children = [];
+        foreach (['A', 'B'] as $suffix) {
+            $child = Order::create([
+                'fulfillment_parent_id' => $root->id, 'fulfillment_suffix' => $suffix,
+                'internal_order_number' => 'RECOVERY-SPLIT-'.$suffix, 'source_type' => 'manual_other',
+                'order_kind' => 'fulfillment_derived', 'order_date' => now()->toDateString(),
+                'order_status' => $suffix === 'A' ? 'shipped' : 'pending_shipment', 'currency' => 'USD',
+            ]);
+            $children[] = $child;
+            if ($suffix === 'A') {
+                $child->shipment()->create(['shipment_status' => 'shipped', 'carrier' => 'DHL', 'tracking_number' => 'SPLIT-A', 'shipped_at' => now()]);
+            }
+        }
+        $snapshot = app(OrderSyncProgressSnapshot::class);
+        $this->assertSame([], $snapshot->refresh()['shipment_recovery_ids']);
+        app(SyncOrchestrationService::class)
+            ->trackingSelected([$children[0]->id], $user, recoveryOnly: true);
+        $this->assertSame(0, $gateway->calls);
     }
 
     private function scenario(string $carrier = 'DHL'): array

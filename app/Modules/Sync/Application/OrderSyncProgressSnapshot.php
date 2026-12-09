@@ -26,7 +26,7 @@ final class OrderSyncProgressSnapshot
     private const MAX_AGE_MINUTES = 12;
 
     /**
-     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>}
+     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>,shipment_recovery_ids?:array<int,int>}
      */
     public function snapshot(): array
     {
@@ -46,7 +46,7 @@ final class OrderSyncProgressSnapshot
      * Read-only but potentially slow; MUST run via scheduled/CLI command,
      * never from an HTTP request. Redis lock avoids duplicate Woo batch reads.
      *
-     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>}
+     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>,shipment_recovery_ids?:array<int,int>}
      */
     public function refresh(): array
     {
@@ -74,7 +74,7 @@ final class OrderSyncProgressSnapshot
     }
 
     /**
-     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>}
+     * @return array{generated_at:string,total:int,candidates:int,remote_configured:bool,non_unsynced:array<int,string>,shipment_recovery_ids?:array<int,int>}
      */
     private function build(): array
     {
@@ -88,6 +88,8 @@ final class OrderSyncProgressSnapshot
         $total = Order::query()->eligibleForOperations()->count();
         $candidates = 0;
         $nonUnsynced = [];
+        $recoveryIds = [];
+        $recovery = app(ShipmentSyncRecovery::class);
         $tracker = app(LogisticsTrackingListStatus::class);
         $projector = app(OrderSyncProgressProjector::class);
 
@@ -101,13 +103,14 @@ final class OrderSyncProgressSnapshot
             ])
             // Up to three 100-order read-only Woo batches per index chunk;
             // gateway caps concurrent provider requests at three.
-            ->chunkById(300, function ($orders) use ($tracker, $projector, $remoteConfigured, &$nonUnsynced, &$candidates, $started): void {
+            ->chunkById(300, function ($orders) use ($tracker, $projector, $remoteConfigured, $recovery, &$recoveryIds, &$nonUnsynced, &$candidates, $started): void {
                 if (microtime(true) - $started > 150) {
                     throw new RuntimeException('后台全库核验超过 150 秒安全限制，本轮索引不更新');
                 }
 
                 $ids = $orders->pluck('shipment.id')->filter()->map(fn ($id): int => (int) $id)->all();
                 $tracking = $tracker->forShipments($ids);
+                $targets = $remoteConfigured ? $recovery->targets($orders) : [];
                 foreach ($orders as $order) {
                     $candidates++;
                     $record = $tracking[(int) $order->shipment?->id] ?? null;
@@ -119,6 +122,9 @@ final class OrderSyncProgressSnapshot
                         throw new RuntimeException('WooCommerce 状态回读异常，无法完成全库同步状态筛选');
                     }
 
+                    if ($recovery->isGap($recovery->state($targets[(int) $order->id] ?? null, $record))) {
+                        $recoveryIds[] = (int) $order->id;
+                    }
                     $status = $tracker->currentStatus($record, $order->manualSync?->website_sync_status);
                     $root = $order->fulfillment_parent_id ? $order->fulfillmentParent : $order;
                     $type = $root?->source_type ?? $order->source_type;
@@ -136,6 +142,7 @@ final class OrderSyncProgressSnapshot
             'candidates' => $candidates,
             'remote_configured' => $remoteConfigured,
             'non_unsynced' => $nonUnsynced,
+            'shipment_recovery_ids' => $recoveryIds,
         ];
     }
 
@@ -143,7 +150,7 @@ final class OrderSyncProgressSnapshot
      * Apply a full-order status predicate to an existing base Order query,
      * before pagination and ORDER BY. No current-page-only AG Grid filtering.
      *
-     * @param  array{non_unsynced:array<int,string>}  $snapshot
+     * @param  array{non_unsynced:array<int,string>,shipment_recovery_ids?:array<int,int>}  $snapshot
      */
     public function constrain(Builder $query, string $code, array $snapshot): void
     {
@@ -162,6 +169,35 @@ final class OrderSyncProgressSnapshot
         }
 
         $query->whereIn('orders.id', $ids ?: [-1]);
+    }
+
+    public function acknowledgeRecovery(int $id): void
+    {
+        try {
+            $this->removeRecoveryId($id);
+        } catch (\Throwable $exception) {
+            report($exception); // cache reconciliation must not undo a successful sync
+        }
+    }
+
+    private function removeRecoveryId(int $id): void
+    {
+        $lock = Cache::lock($this->cacheKey().':refresh-lock', 240);
+        if (! $lock->get()) {
+            return; // the existing five-minute background refresh will reconcile
+        }
+        try {
+            $snapshot = Cache::get($this->cacheKey());
+            if (! is_array($snapshot) || ! is_array($snapshot['shipment_recovery_ids'] ?? null)) {
+                return;
+            }
+            $snapshot['shipment_recovery_ids'] = array_values(array_filter(
+                $snapshot['shipment_recovery_ids'], fn ($candidate): bool => (int) $candidate !== $id,
+            ));
+            Cache::put($this->cacheKey(), $snapshot, now()->addMinutes(self::CACHE_MINUTES));
+        } finally {
+            $lock->release();
+        }
     }
 
     public function codeFor(int $id, array $snapshot): string

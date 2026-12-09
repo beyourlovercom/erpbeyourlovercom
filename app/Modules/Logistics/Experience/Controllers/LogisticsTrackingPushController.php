@@ -30,11 +30,14 @@ final class LogisticsTrackingPushController
             'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
             'manual_override' => ['sometimes', 'boolean'],
             'recover_failure' => ['sometimes', 'boolean'],
+            'shipment_recovery' => ['sometimes', 'boolean'],
             'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ]);
         $ids = array_map('intval', $data['order_ids']);
         $manualOverride = (bool) ($data['manual_override'] ?? false);
         $recover = (bool) ($data['recover_failure'] ?? false);
+        $recoveryOnly = (bool) ($data['shipment_recovery'] ?? false);
+        abort_if($recoveryOnly && ($manualOverride || ! $request->user()?->can('sync.operate')), 403);
         abort_if($recover && (! $request->expectsJson() || $manualOverride || count($ids) !== 1), 422, '官网异常恢复须人工逐单确认，不能强制完成。');
         abort_if($manualOverride && count($ids) !== 1, 422, '人工强制同步只能逐笔执行，批量同步仍走原安全规则。');
         if ((string) config('tracking_sync_v2.manual_mode') === 'canary') {
@@ -94,7 +97,7 @@ final class LogisticsTrackingPushController
             });
         }
         try {
-            $run = $this->orchestration->trackingSelected($ids, $request->user(), manualOverride: $manualOverride, recoverFailure: $recover);
+            $run = $this->orchestration->trackingSelected($ids, $request->user(), manualOverride: $manualOverride, recoverFailure: $recover, recoveryOnly: $recoveryOnly);
             $problem = DB::table('sync_run_items')
                 ->where('sync_run_id', $run->getKey())
                 ->whereIn('status', ['skipped', 'failed', 'conflict', 'retrying'])
