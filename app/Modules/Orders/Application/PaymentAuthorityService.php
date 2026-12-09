@@ -143,20 +143,6 @@ final class PaymentAuthorityService
 
     private function isWooCustomerOrder(Order $order): bool
     {
-        $kind = $order->order_kind instanceof \BackedEnum
-            ? $order->order_kind->value
-            : (string) $order->order_kind;
-        if ($kind !== OrderKind::Customer->value) {
-            return false;
-        }
-
-        $source = $order->source_type instanceof \BackedEnum
-            ? $order->source_type->value
-            : (string) $order->source_type;
-
-        return $source === OrderSourceType::WooCommerce->value
-            || $order->externalReferences()
-                ->where('provider', 'woocommerce')
-                ->exists();
+        return WooCustomerOrderIdentity::matches($order, fn (): bool => $order->externalReferences()->where('provider', 'woocommerce')->exists());
     }
 }

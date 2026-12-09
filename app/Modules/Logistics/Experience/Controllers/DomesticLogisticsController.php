@@ -534,21 +534,7 @@ final class DomesticLogisticsController
         abort_unless(is_array($stored), 409, '没有可应用的国内物流回传预览。');
 
         $result = $this->tracking->apply($provider, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
-        $auditOutcomes = app(OrderOperationOutcome::class);
-        foreach ($result['rows'] as $row) {
-            if (empty($row['order_id'])) {
-                continue;
-            }
-            $order = Order::query()->find((int) $row['order_id']);
-            if ($order) {
-                $auditOutcomes->record($request, $order, 'order.tracking_import_result', match ($row['status']) {
-                    'applied' => 'completed',
-                    'noop' => 'skipped',
-                    'blocked' => 'not_completed',
-                    default => 'unconfirmed',
-                });
-            }
-        }
+        app(OrderOperationOutcome::class)->recordTrackingImport($request, $result['rows']);
 
         session()->forget([$key, 'domestic_tracking_preview_provider']);
 

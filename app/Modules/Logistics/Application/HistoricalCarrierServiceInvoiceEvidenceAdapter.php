@@ -4,6 +4,8 @@ namespace App\Modules\Logistics\Application;
 
 final class HistoricalCarrierServiceInvoiceEvidenceAdapter
 {
+    use HistoricalEvidenceIdentity;
+
     /** @param array<string,mixed> $candidate @param array<string,mixed> $row @return array<string,mixed> */
     public function enrich(array $candidate, array $row): array
     {
@@ -48,29 +50,6 @@ final class HistoricalCarrierServiceInvoiceEvidenceAdapter
         if ($carrierConflict || $serviceConflict) {
             $candidate = $this->sourceConflict($candidate);
         }
-
-        return $candidate;
-    }
-
-    /** @param array<string,mixed> $candidate */
-    private function withSource(array $candidate, string $source): array
-    {
-        $current = trim((string) ($candidate['evidence_source'] ?? ''));
-        $sources = array_values(array_filter(explode('+', $current), static fn (string $value): bool => $value !== ''));
-        if (! in_array($source, $sources, true)) {
-            $sources[] = $source;
-        }
-        $candidate['evidence_source'] = implode('+', $sources);
-
-        return $candidate;
-    }
-
-    /** @param array<string,mixed> $candidate @return array<string,mixed> */
-    private function sourceConflict(array $candidate): array
-    {
-        $conflicts = is_array($candidate['conflicts'] ?? null) ? $candidate['conflicts'] : [];
-        $conflicts['source_evidence_conflict'] = true;
-        $candidate['conflicts'] = $conflicts;
 
         return $candidate;
     }

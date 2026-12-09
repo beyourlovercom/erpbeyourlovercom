@@ -480,21 +480,7 @@ final class OverseaWarehouseController
         $stored = $request->session()->get($key);
         abort_unless(is_array($stored), 409, '没有有效的单号表预览，请重新上传。');
         $result = $this->trackingReturns->apply($warehouse, $stored, $data['token'], $request->user(), $data['risk_confirmation'] ?? null);
-        $auditOutcomes = app(OrderOperationOutcome::class);
-        foreach ($result['rows'] as $row) {
-            if (empty($row['order_id'])) {
-                continue;
-            }
-            $order = Order::query()->find((int) $row['order_id']);
-            if ($order) {
-                $auditOutcomes->record($request, $order, 'order.tracking_import_result', match ($row['status']) {
-                    'applied' => 'completed',
-                    'noop' => 'skipped',
-                    'blocked' => 'not_completed',
-                    default => 'unconfirmed',
-                });
-            }
-        }
+        app(OrderOperationOutcome::class)->recordTrackingImport($request, $result['rows']);
 
         $request->session()->forget($key);
         $pending = collect($result['sync'])->where('status', 'pending')->count();

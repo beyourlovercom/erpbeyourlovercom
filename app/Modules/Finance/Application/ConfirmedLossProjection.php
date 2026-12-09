@@ -37,16 +37,7 @@ final class ConfirmedLossProjection implements ConfirmedLossReader
         $query->whereHas('financials', function (Builder $financials): void {
             $financials->where(function (Builder $revenue): void {
                 $revenue->where(function (Builder $provider): void {
-                    $provider->where('revenue_provenance', 'provider_import')
-                        ->whereNotNull('merchandise_list_amount')
-                        ->whereNotNull('discount_amount')
-                        ->whereNotNull('shipping_revenue')
-                        ->whereNotNull('refund_amount')
-                        ->whereNotNull('provider_order_total')
-                        ->whereNotNull('tax_collected')
-                        ->whereNotNull('paid_at')
-                        ->whereIn('provider_order_status', ['processing', 'completed', 'refunded'])
-                        ->where('reconciliation_status', 'matched');
+                    OrderAnalysisService::applyProviderRevenueReadyScope($provider);
                 })->orWhere(function (Builder $manual): void {
                     $manual->where(function (Builder $provenance): void {
                         $provenance->where('revenue_provenance', 'confirmed_manual')

@@ -41,6 +41,24 @@ final class OrderOperationOutcome
         }
     }
 
+    public function recordTrackingImport(Request $request, array $rows): void
+    {
+        foreach ($rows as $row) {
+            if (empty($row['order_id'])) {
+                continue;
+            }
+            $order = Order::query()->find((int) $row['order_id']);
+            if ($order) {
+                $this->record($request, $order, 'order.tracking_import_result', match ($row['status']) {
+                    'applied' => 'completed',
+                    'noop' => 'skipped',
+                    'blocked' => 'not_completed',
+                    default => 'unconfirmed',
+                });
+            }
+        }
+    }
+
     public function recordBatch(Request $request, array $results, string $action): void
     {
         $orders = Order::query()->whereIn('id', array_column($results, 'order_id'))->get()->keyBy('id');
