@@ -1,3 +1,13 @@
+# OWNER-FROZEN ERP1 UNIFIED ARCHITECTURE V1.0（2026-12-09）
+
+**Rule ID: ERP1_UNIFIED_ARCHITECTURE_V1. Permanent reuse-first development rule.**
+
+新增 ERP 功能前，必须先检查现有 UI 公共组件、业务服务及权限系统。有成熟实现的，直接复用；没有的，优先扩展现有公共能力。禁止无理由重复开发同类逻辑。
+
+Apply to affected scope of fixes/upgrades as well. Before implementation identify existing UI, domain service and authorization entry points; reuse or extend them, and explain genuinely necessary new implementations in the ordinary work package/PR. Preserve existing module ownership: resources/js/Components and existing layouts/lib; app/Modules/<Module>/Application and existing domain/adapter boundaries; app/Modules/Identity canonical effective permissions with server-side data/resource scope. No duplicate canonical business rules, employee-name authorization, new parallel framework, blanket refactor, extra approval layer or unauthorized production changes. All existing Owner business priorities, manual-first, data integrity, payment, actual fulfillment, security, audit, CI/UAT and release gates remain authoritative. Test the affected paths and representative shared dependents, not unrelated modules. Adopt incrementally during normal ERP1 development. See [ERP1 Unified Architecture V1.0](docs/10_Planning_Roadmap/ERP1_UNIFIED_ARCHITECTURE_V1.md) for verified starting assets and ownership.
+
+---
+
 # ERP 官网订单准入与付款安全标准 V1.0（Owner 2026-12-07）
 
 **Rule ID: ERP1_WOO_ORDER_ADMISSION_PAYMENT_SAFETY_V1 / OWNER-FROZEN / P0.**
