@@ -35,7 +35,7 @@ describe('Local full backup', () => {
     const w=mount(FullBackupPanel)
     try {
       await flushPromises()
-      expect(w.get('a[download]').exists()).toBe(true)
+      expect(w.find('a[download]').exists()).toBe(true)
       expect(fetcher).toHaveBeenCalledTimes(1)
       expect(fetcher).toHaveBeenCalledWith('/settings/backup/full',expect.not.objectContaining({method:'POST'}))
     } finally { w.unmount() }
