@@ -62,6 +62,7 @@ final class ProductGridExportTest extends TestCase
         Product::create([
             'source_type' => 'woocommerce', 'product_type' => 'simple',
             'sku' => 'PROJ-001', 'name' => 'Verified Product', 'is_active' => true,
+            'barcode_69' => '0697729139053',
             'regular_price' => 199, 'sale_price' => 109,
             'length_cm' => 12, 'width_cm' => 6, 'height_cm' => 4,
         ]);
@@ -70,6 +71,7 @@ final class ProductGridExportTest extends TestCase
             ->assertOk()
             ->assertInertia(fn ($page) => $page
                 ->where('products.data.0.sku', 'PROJ-001')
+                ->where('products.data.0.barcode_69', '0697729139053')
                 ->where('products.data.0.regular_price', '199.00')
                 ->where('products.data.0.sale_price', '109.00')
                 ->where('products.data.0.dimensions_cm', '12.00×6.00×4.00')
@@ -93,10 +95,10 @@ final class ProductGridExportTest extends TestCase
     public function test_view_only_role_can_download_real_xlsx_and_formula_like_titles_remain_plain_strings(): void
     {
         $user = $this->viewer();
-        Product::create(['source_type' => 'manual', 'product_type' => 'simple', 'sku' => 'SAFE-1', 'name' => '=HYPERLINK("https://invalid.test","unsafe")']);
+        Product::create(['source_type' => 'manual', 'product_type' => 'simple', 'sku' => 'SAFE-1', 'barcode_69' => '0697729139053', 'name' => '=HYPERLINK("https://invalid.test","unsafe")']);
         Product::create(['source_type' => 'manual', 'product_type' => 'simple', 'sku' => 'SAFE-2', 'name' => 'Not selected']);
 
-        $response = $this->actingAs($user)->get('/products/list/export?search=SAFE-1&columns=sku,name,regular_price');
+        $response = $this->actingAs($user)->get('/products/list/export?search=SAFE-1&columns=sku,name,regular_price,barcode_69');
         $response->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         $tmp = tempnam(sys_get_temp_dir(), 'products-xlsx-');
         try {
@@ -109,6 +111,9 @@ final class ProductGridExportTest extends TestCase
             $this->assertSame('=HYPERLINK("https://invalid.test","unsafe")', $sheet->getCell('B2')->getValue());
             $this->assertSame(DataType::TYPE_STRING, $sheet->getCell('B2')->getDataType());
             $this->assertSame('—', $sheet->getCell('C2')->getValue());
+            $this->assertSame('69码', $sheet->getCell('D1')->getValue());
+            $this->assertSame('0697729139053', $sheet->getCell('D2')->getValue());
+            $this->assertSame(DataType::TYPE_STRING, $sheet->getCell('D2')->getDataType());
             $this->assertSame(2, $sheet->getHighestRow());
             $workbook->disconnectWorksheets();
         } finally {

@@ -14,7 +14,7 @@ import { useAccountGridPreferences, type GridColumnDefinition } from '../../Comp
 type ColumnKey =
   | 'status' | 'sku' | 'cnf' | 'material_name' | 'has_liquid' | 'name' | 'image_url' | 'woo_url'
   | 'units_per_carton' | 'packaging_dimensions' | 'weight_kg' | 'regular_price'
-  | 'sale_price' | 'brand' | 'available_stock' | 'gtin' | 'label_description'
+  | 'sale_price' | 'brand' | 'available_stock' | 'gtin' | 'barcode_69' | 'label_description'
   | 'dimensions_cm' | 'shipping_weight_kg' | 'standard_production_cost'
   | 'standard_packaging_cost' | 'cost_currency' | 'unit' | 'source'
   | 'parameter_status' | 'parameter_review_status' | 'parameter_assigned_user_id' | 'material' | 'net_weight_kg' | 'color_box_gross_kg'
@@ -71,6 +71,7 @@ const definitions: GridColumnDefinition<ColumnKey>[] = [
   { key: 'brand', label: '品牌', defaultVisible: false },
   { key: 'available_stock', label: '可用库存' },
   { key: 'gtin', label: 'GTIN' },
+  { key: 'barcode_69', label: '69码', defaultVisible: false },
   { key: 'label_description', label: '蓝标描述' },
   { key: 'dimensions_cm', label: '商品尺寸 cm' },
   { key: 'shipping_weight_kg', label: '运重 (kg)' },

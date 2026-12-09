@@ -80,6 +80,7 @@ return [
         ],
     ],
     'factory_country_overrides' => [
+        'CN' => ['carrier' => '中通快递', 'service' => null, 'rate_source' => null, 'reason' => 'Owner: 中国收件地址默认中通快递'],
         'MX' => ['carrier' => 'Weship', 'service' => null, 'rate_source' => null, 'reason' => 'Owner-frozen: 墨西哥由纬狮发货'],
         'CL' => ['carrier' => 'Weship', 'service' => null, 'rate_source' => null, 'reason' => 'Owner-frozen: 智利由纬狮发货'],
         'AR' => ['carrier' => 'POSTNL international', 'service' => null, 'rate_source' => null, 'reason' => 'Owner-frozen: 阿根廷由佰事达发货'],
