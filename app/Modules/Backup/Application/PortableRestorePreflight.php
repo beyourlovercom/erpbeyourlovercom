@@ -22,6 +22,34 @@ final readonly class PortableRestorePreflight
 
     public function verify(string $encrypted, string $expectedSha): array
     {
+        return $this->verifyPackage($encrypted, $expectedSha,
+            fn (string $package): array => $this->validator->validate($package, RestoreMode::Full));
+    }
+
+    /** Only the dedicated, verified empty target can use source-ledger preflight. */
+    public function verifyFirstRestore(
+        string $encrypted,
+        string $expectedSha,
+        string $sourceLedgerSha256,
+        array $approvedHistoricalNames,
+    ): array {
+        $target = app(FormalRestoreTarget::class);
+        $identity = $target->assertEmpty();
+        $files = array_map(static fn (string $path): string => basename($path, '.php'),
+            glob(database_path('migrations/*.php')) ?: []);
+        if ($files === []) throw new RestoreFailure('first_restore_migration_inventory_invalid');
+        $verified = $this->verifyPackage($encrypted, $expectedSha,
+            fn (string $package): array => $this->validator->validateFirstRestore(
+                $package, $sourceLedgerSha256, $files, $approvedHistoricalNames
+            ));
+        if (! hash_equals($identity, $target->assertEmpty())) {
+            throw new RestoreFailure('formal_restore_target_changed');
+        }
+        return $verified;
+    }
+
+    private function verifyPackage(string $encrypted, string $expectedSha, callable $validate): array
+    {
         $this->keys->assertConfigured();
         $root = realpath(RestoreWorkspacePath::configured());
         $path = realpath($encrypted);
@@ -50,7 +78,7 @@ final readonly class PortableRestorePreflight
             $package = $work.'/package';
             if (! mkdir($package, 0700)) throw new RestoreFailure('workspace_unavailable');
             $this->extractor->extract($plain, $package);
-            $manifest = $this->validator->validate($package, RestoreMode::Full);
+            $manifest = $validate($package);
             $this->assertIdentity($header, $manifest);
             $this->assertStorageArchiveSafe($package.'/storage.tar.zst');
             if (! hash_equals($expectedSha, (string) hash_file('sha256', $path))) {

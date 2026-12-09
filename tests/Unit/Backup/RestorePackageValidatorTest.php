@@ -102,6 +102,35 @@ final class RestorePackageValidatorTest extends TestCase
         }
     }
 
+    public function test_first_import_uses_pinned_source_ledger_without_weakening_normal_restore(): void
+    {
+        $first = '2026_01_01_000000_create_first_table';
+        $history = '2026_02_01_000000_retired_fixture_migration';
+        $last = '2026_03_01_000000_create_last_table';
+        $proof = \App\Modules\Backup\Application\PortableMigrationLedger::evidence([
+            ['id'=>1,'migration'=>$first,'batch'=>1],
+            ['id'=>2,'migration'=>$history,'batch'=>1],
+            ['id'=>3,'migration'=>$last,'batch'=>2],
+        ]);
+        $manifest = json_decode((string) file_get_contents($this->directory.'/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        $manifest['migration_count'] = $proof['count'];
+        $manifest['latest_migration'] = $proof['latest'];
+        $manifest['migration_ledger'] = $proof;
+        file_put_contents($this->directory.'/manifest.json', json_encode($manifest, JSON_THROW_ON_ERROR));
+        $this->rewriteChecksums();
+        $validator = $this->validator();
+        self::assertSame($manifest, $validator->validateFirstRestore($this->directory, $proof['sha256'], [$first,$last], [$history]));
+        $this->assertReason('latest_migration_mismatch', fn () => $validator->validate($this->directory, RestoreMode::Full));
+        $this->assertReason('first_restore_source_ledger_mismatch', fn () => $validator->validateFirstRestore($this->directory, str_repeat('b',64), [$first,$last], [$history]));
+        $this->assertReason('first_restore_migration_inventory_mismatch', fn () => $validator->validateFirstRestore($this->directory, $proof['sha256'], [$first,$last], []));
+        $manifest['git_sha'] = str_repeat('b',40);
+        file_put_contents($this->directory.'/manifest.json', json_encode($manifest, JSON_THROW_ON_ERROR));
+        $this->rewriteChecksums();
+        $this->assertReason('git_sha_mismatch', fn () => $validator->validateFirstRestore($this->directory, $proof['sha256'], [$first,$last], [$history]));
+        file_put_contents($this->directory.'/database.sql.gz', 'tampered');
+        $this->assertReason('package_checksum_mismatch', fn () => $validator->validateFirstRestore($this->directory, $proof['sha256'], [$first,$last], [$history]));
+    }
+
     private function validator(): RestorePackageValidator
     {
         $current = new class implements RestoreCompatibility {

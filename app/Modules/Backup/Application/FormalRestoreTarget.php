@@ -53,6 +53,32 @@ final class FormalRestoreTarget
         return hash('sha256', json_encode([strtolower($appRoot), strtolower($actual), self::DATABASE, 3320, self::USER], JSON_THROW_ON_ERROR));
     }
 
+    /** Read-only first-import boundary; never initialize or change the target. */
+    public function assertEmpty(): string
+    {
+        $identity = $this->identity();
+        $row = (array) DB::connection()->selectOne(
+            'SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()) AS tables_count, '
+            .'(SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE()) AS routines_count, '
+            .'(SELECT COUNT(*) FROM information_schema.events WHERE event_schema=DATABASE()) AS events_count'
+        );
+        foreach (['tables_count', 'routines_count', 'events_count'] as $name) {
+            if (! array_key_exists($name, $row) || (int) $row[$name] !== 0) {
+                throw new RestoreFailure('formal_first_target_not_empty');
+            }
+        }
+        foreach (['storage/app/private', 'storage/app/public'] as $name) {
+            $path = base_path($name);
+            $entries = scandir($path);
+            if (is_link($path) || ! is_dir($path) || $entries === false
+                || array_diff($entries, ['.', '..', '.gitignore']) !== []
+                || (file_exists($path.'/.gitignore') && (! is_file($path.'/.gitignore') || is_link($path.'/.gitignore')))) {
+                throw new RestoreFailure('formal_first_storage_not_empty');
+            }
+        }
+        return $identity;
+    }
+
     /** @param array<string,mixed> $settings */
     public static function assertConnection(array $settings): void
     {
