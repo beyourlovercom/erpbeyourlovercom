@@ -167,6 +167,22 @@ final class WooCommerceTrackingOutboundTest extends TestCase
         ]);
     }
 
+    public function test_postnl_international_uses_official_slug_and_verifies_remote_tracking(): void
+    {
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $order] = $this->scenario(carrier: 'POSTNL international');
+        $service = app(WooCommerceTrackingOutboundService::class);
+
+        $this->assertSame('postnl-international', $service->describeOrder($order)['provider_slug']);
+        $this->assertSame('completed', $service->pushOne($order, $user)['status']);
+        $this->assertSame('postnl-international', $gateway->publishedPackages[7001][0]['provider']);
+        $this->assertSame('completed', $gateway->currentStatus);
+        $this->assertSame(1, $gateway->calls);
+        $this->assertSame('completed', $service->pushOne($order->fresh(), $user)['status']);
+        $this->assertSame(1, $gateway->calls);
+    }
+
     public function test_unknown_carrier_is_blocked_before_remote_write(): void
     {
         $gateway = new FakeWooCommerceTrackingGateway;
