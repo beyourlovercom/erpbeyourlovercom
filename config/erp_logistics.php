@@ -10,5 +10,6 @@ return [
         ['value' => 'Canada Post', 'label' => 'Canada Post', 'aftership_slug' => 'canada-post', 'aliases' => ['canada post']],
         ['value' => 'SF Express', 'label' => 'SF Express', 'aftership_slug' => 'sf-express', 'aliases' => ['sf express']],
         ['value' => 'Singapore Post', 'label' => 'Singapore Post', 'aftership_slug' => 'singapore-post', 'aliases' => ['singapore post']],
+        ['value' => 'POSTNL international', 'label' => 'POSTNL / 佰事达', 'aftership_slug' => 'postnl-international', 'aliases' => ['postnl international', '佰事达']],
     ],
 ];
