@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import Index from './Index.vue'
 
@@ -167,6 +167,20 @@ describe('Products/Index', () => {
     await settings.trigger('click')
     expect(wrapper.text()).toContain('恢复默认')
     expect(wrapper.find('input[aria-label="SKU固定显示"]').exists()).toBe(true)
+    expect(wrapper.find('input[aria-label="69码显示"]').exists()).toBe(true)
+  })
+
+  it('passes the optional 69码 column and original string to the new GlobalGrid', async () => {
+    const product = makeProduct({ sku: 'BARCODE-SKU', barcode_69: '0697729139053' })
+    const wrapper = mount(Index, {
+      props: { products: { ...emptyPage, data: [product], total: 1 }, filters: {}, canOperate: false, globalGridPilotEnabled: true },
+      global: { stubs: { GlobalGrid: { name: 'GlobalGrid', props: ['columns', 'rows'], template: '<div />' } } },
+    })
+    await flushPromises()
+    const grid = wrapper.findComponent({ name: 'GlobalGrid' })
+    expect(grid.exists()).toBe(true)
+    expect(grid.props('columns')).toContainEqual(expect.objectContaining({ colId: 'barcode_69', field: 'barcode_69', headerName: '69码', hide: true }))
+    expect(grid.props('rows')[0].barcode_69).toBe('0697729139053')
   })
 
   it('supports page-size changes including all and preserves active search', async () => {

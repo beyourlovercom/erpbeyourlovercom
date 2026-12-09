@@ -399,6 +399,35 @@ final class DomesticBusinessReviewTest extends TestCase
         ]);
     }
 
+    public function test_china_destination_defaults_to_existing_zto_master_and_preserves_manual_choice(): void
+    {
+        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::create([
+            'name' => '中通快递', 'name_zh' => '中通快递', 'display_name' => '中通快递', 'is_active' => true,
+        ]);
+        $service = $carrier->services()->create([
+            'service_key' => 'default', 'service_value' => '默认', 'name_zh' => '默认', 'is_active' => true,
+        ]);
+        $carrier->update(['default_service_id' => $service->id]);
+        $reviewer = $this->userWith(['domestic.review', 'logistics.view']);
+        $order = $this->order();
+        $order->address()->update(['country' => 'CN']);
+        $this->actingAs($reviewer)->post('/logistics/china/orders/'.$order->id.'/approve')->assertRedirect();
+        $this->assertDatabaseHas('shipments', [
+            'order_id' => $order->id, 'carrier' => '中通快递', 'service' => '默认',
+            'carrier_service_id' => $service->id, 'carrier_selection_source' => 'automatic',
+        ]);
+        $manual = $this->order();
+        $manual->address()->update(['country' => 'CN']);
+        $manual->shipment()->update([
+            'carrier' => '4PX', 'service' => 'SD标准挂号-带电', 'carrier_selection_source' => 'manual',
+        ]);
+        $this->actingAs($reviewer)->post('/logistics/china/orders/'.$manual->id.'/approve')->assertRedirect();
+        $this->assertDatabaseHas('shipments', [
+            'order_id' => $manual->id, 'carrier' => '4PX', 'service' => 'SD标准挂号-带电',
+            'carrier_selection_source' => 'manual',
+        ]);
+    }
+
     public function test_missing_destination_cannot_be_automatically_committed(): void
     {
         $reviewer = $this->userWith(['domestic.review', 'logistics.view']);
