@@ -30,12 +30,17 @@ final readonly class RestoreOrchestrator
         private RestoreStateMachine $states = new RestoreStateMachine(),
     ) {}
 
-    public function execute(RestoreRequest $request): RestoreRunData
+    public function execute(RestoreRequest $request, ?callable $observer = null, bool $portable = false): RestoreRunData
     {
         $run = new RestoreRunData((string) Str::uuid(), RestoreState::Uploaded, $request->mode);
         $workspace = null;
         $snapshot = null;
         $destructive = false;
+        $advance = function (RestoreRunData $run, RestoreState $state, array $metadata = [], ?string $error = null) use ($observer): RestoreRunData {
+            $next = $this->transition($run, $state, $metadata, $error);
+            if ($observer !== null) $observer($next);
+            return $next;
+        };
 
         try {
             if (! preg_match('/^[a-f0-9]{64}$/', $request->expectedEncryptedSha256)) {
@@ -47,17 +52,17 @@ final readonly class RestoreOrchestrator
             $decrypted = $workspace.'/package.tar.zst';
             $package = $workspace.'/package';
 
-            $run = $this->transition($run, RestoreState::Downloading);
+            $run = $advance($run, RestoreState::Downloading);
             $this->source->materialize($request->source, $encrypted, $request->expectedEncryptedSha256);
             $encryptedSha = is_file($encrypted) && ! is_link($encrypted) ? hash_file('sha256', $encrypted) : false;
             if ($encryptedSha === false || ! hash_equals($request->expectedEncryptedSha256, $encryptedSha)) {
                 throw new RestoreFailure('encrypted_checksum_mismatch');
             }
 
-            $run = $this->transition($run, RestoreState::Verifying);
-            $this->encryptor->inspect($encrypted);
+            $run = $advance($run, RestoreState::Verifying);
+            $header = $this->encryptor->inspect($encrypted)['header'];
 
-            $run = $this->transition($run, RestoreState::Decrypting);
+            $run = $advance($run, RestoreState::Decrypting);
             $this->encryptor->decrypt($encrypted, $decrypted);
             $decryptedSize = @filesize($decrypted);
             $maxDecryptedBytes = (int) config('backup.restore.max_decrypted_package_bytes', config('backup.github.max_asset_bytes', 2147483647));
@@ -68,12 +73,17 @@ final readonly class RestoreOrchestrator
             $this->makeDirectory($package);
             $this->extractor->extract($decrypted, $package);
             $manifest = $this->validator->validate($package, $request->mode);
+            if ($portable) {
+                $preflight = app(PortableRestorePreflight::class);
+                $preflight->assertIdentity($header, $manifest);
+                if ($request->mode === RestoreMode::Full) $preflight->assertStorageArchiveSafe($package.'/storage.tar.zst');
+            }
 
-            $run = $this->transition($run, RestoreState::Compatible, [
+            $run = $advance($run, RestoreState::Compatible, [
                 'manifest' => ManifestContract::public($manifest),
             ]);
 
-            $run = $this->transition($run, RestoreState::Snapshotting);
+            $run = $advance($run, RestoreState::Snapshotting);
             $snapshot = $this->snapshotter->createAndVerify();
             $snapshotChecksum = $snapshot->metadata['pre_restore_artifact_sha256'] ?? null;
             $snapshotPath = $snapshot->metadata['pre_restore_artifact_path'] ?? null;
@@ -86,8 +96,10 @@ final readonly class RestoreOrchestrator
                 throw new RestoreFailure('pre_restore_snapshot_not_verified');
             }
 
-            $run = $this->transition($run, RestoreState::Restoring, [
+            if ($portable) $this->verifySnapshot($snapshot, $workspace, $request->mode);
+            $run = $advance($run, RestoreState::Restoring, [
                 'pre_restore_snapshot_run_uuid' => $snapshot->runUuid,
+                'pre_restore_snapshot_path' => $snapshotPath,
                 'pre_restore_snapshot_sha256' => $snapshotChecksum,
                 'pre_restore_snapshot_size' => $snapshotSize,
             ]);
@@ -97,29 +109,59 @@ final readonly class RestoreOrchestrator
                 $this->storage->restore($package.'/storage.tar.zst');
             }
 
-            $run = $this->transition($run, RestoreState::Migrating);
+            $run = $advance($run, RestoreState::Migrating);
             $this->migrations->run();
 
-            $run = $this->transition($run, RestoreState::HealthChecking);
+            $run = $advance($run, RestoreState::HealthChecking);
             $this->health->check();
 
-            return $this->transition($run, RestoreState::Completed);
+            return $advance($run, RestoreState::Completed);
         } catch (Throwable $e) {
             $code = $e instanceof RestoreFailure ? $e->reasonCode : 'restore_execution_failed';
             if ($destructive && $snapshot instanceof BackupRunData) {
                 try {
                     $this->rollback->rollback($snapshot, $request->mode);
-                    return $this->transition($run, RestoreState::RolledBack, [], $code);
+                    return $advance($run, RestoreState::RolledBack, [], $code);
                 } catch (Throwable) {
-                    return $this->transition($run, RestoreState::Failed, [], 'rollback_failed');
+                    return $advance($run, RestoreState::Failed, [], 'rollback_failed');
                 }
             }
 
-            return $this->transition($run, RestoreState::Failed, [], $code);
+            return $advance($run, RestoreState::Failed, [], $code);
         } finally {
             if (is_string($workspace)) {
                 $this->removeWorkspace($workspace);
             }
+        }
+    }
+
+    private function verifySnapshot(BackupRunData $snapshot, string $workspace, RestoreMode $mode): void
+    {
+        $path = $snapshot->metadata['pre_restore_artifact_path'];
+        $real = realpath($path);
+        $root = realpath(RestoreWorkspacePath::configured());
+        if ($real === false || $root === false || is_link($path) || ! is_file($real)
+            || ! RestoreWorkspacePath::contains($real, $root)
+            || filesize($real) !== $snapshot->metadata['pre_restore_artifact_size']
+            || ! hash_equals($snapshot->metadata['pre_restore_artifact_sha256'], (string) hash_file('sha256', $real))) {
+            throw new RestoreFailure('pre_restore_snapshot_not_verified');
+        }
+        $plain = $workspace.'/snapshot.tar.zst';
+        $package = $workspace.'/snapshot-package';
+        $this->makeDirectory($package);
+        try {
+            $header = $this->encryptor->inspect($real)['header'];
+            $this->encryptor->decrypt($real, $plain);
+            $size = filesize($plain);
+            if ($size === false || $size < 1 || $size > (int) config('backup.restore.max_decrypted_package_bytes', 2147483647)) {
+                throw new RestoreFailure('pre_restore_snapshot_not_verified');
+            }
+            $this->extractor->extract($plain, $package);
+            $manifest = $this->validator->validateRollbackSnapshot($package, $mode);
+            app(RestoreKeyPreflight::class)->assertAuthenticatedPackageIdentity($header, $manifest);
+        } finally {
+            @unlink($plain);
+            $this->removeDirectoryTree($package);
         }
     }
 
@@ -138,8 +180,7 @@ final readonly class RestoreOrchestrator
 
     private function createWorkspace(string $runUuid): string
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $root = RestoreWorkspacePath::configured();
         if (is_link($root)) {
             throw new RestoreFailure('workspace_unavailable');
         }
@@ -181,8 +222,7 @@ final readonly class RestoreOrchestrator
 
     private function removeWorkspace(string $path): void
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $root = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $root = RestoreWorkspacePath::configured();
         $restoreRoot = realpath(rtrim($root, DIRECTORY_SEPARATOR).'/restore');
         $real = realpath($path);
         if ($restoreRoot === false || $real === false || $real === $restoreRoot || ! $this->within($real, $restoreRoot)) {
@@ -221,6 +261,6 @@ final readonly class RestoreOrchestrator
 
     private function within(string $path, string $root): bool
     {
-        return $path === $root || str_starts_with($path, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR);
+        return RestoreWorkspacePath::contains($path, $root);
     }
 }

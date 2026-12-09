@@ -11,7 +11,7 @@ class StorageArchiveAdapter implements StorageArchiver
     {
         $roots = config('backup.storage.included_roots', []);
         $configuredWorkspace = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $workspaceConfiguredPath = str_starts_with($configuredWorkspace, DIRECTORY_SEPARATOR) ? $configuredWorkspace : base_path($configuredWorkspace);
+        $workspaceConfiguredPath = (str_starts_with($configuredWorkspace, DIRECTORY_SEPARATOR) || preg_match('~^[A-Za-z]:[\\\\/]~', $configuredWorkspace) === 1) ? $configuredWorkspace : base_path($configuredWorkspace);
         $workspace = realpath($workspaceConfiguredPath) ?: $this->normalizePath($workspaceConfiguredPath);
         $paths = [];
         foreach ($roots as $root) {
@@ -19,14 +19,14 @@ class StorageArchiveAdapter implements StorageArchiver
                 throw new RuntimeException('Backup storage roots must match the frozen persistent storage scope.');
             }
             $absolute = realpath(base_path($root));
-            if ($absolute === false || $this->within($workspace, $absolute) || $this->within($absolute, $workspace)) {
+            if ($absolute === false || ! is_dir($absolute) || is_link(base_path($root)) || $this->within($workspace, $absolute) || $this->within($absolute, $workspace)) {
                 throw new RuntimeException('Configured backup root is invalid or overlaps the backup workspace.');
             }
-            $paths[] = $absolute;
+            $paths[] = $root;
         }
         $zstd = (string) config('backup.tooling.zstd', 'zstd');
         $tar = (string) config('backup.tooling.tar', 'tar');
-        $command = [$tar, '-cf', '-', '--', ...array_map(static fn (string $p): string => ltrim(str_replace(base_path().'/', '', $p), '/'), $paths)];
+        $command = [$tar, '-cf', '-', '--', ...$paths];
         $tarPath = $destination.'.tar';
         try { $this->runToFile($command, $tarPath); $this->runToFile([$zstd, '-q', '-T0', '-f', $tarPath, '-o', $destination], null); } finally { @unlink($tarPath); }
     }
@@ -43,18 +43,20 @@ class StorageArchiveAdapter implements StorageArchiver
 
     private function within(string $path, string $root): bool
     {
-        return $path === $root || str_starts_with($path, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR);
+        $path = rtrim(str_replace('\\', '/', $path), '/');
+        $root = rtrim(str_replace('\\', '/', $root), '/');
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $path = strtolower($path);
+            $root = strtolower($root);
+        }
+        return $path === $root || str_starts_with($path, $root.'/');
     }
 
     private function normalizePath(string $path): string
     {
-        $prefix = str_starts_with($path, DIRECTORY_SEPARATOR) ? DIRECTORY_SEPARATOR : '';
-        $parts = [];
-        foreach (explode(DIRECTORY_SEPARATOR, trim($path, DIRECTORY_SEPARATOR)) as $part) {
-            if ($part === '' || $part === '.') continue;
-            if ($part === '..') { array_pop($parts); continue; }
-            $parts[] = $part;
-        }
-        return ($prefix === '' ? '' : DIRECTORY_SEPARATOR).implode(DIRECTORY_SEPARATOR, $parts);
+        $parent = dirname($path);
+        if ($parent === $path) throw new RuntimeException('Unable to resolve backup workspace.');
+        $canonical = realpath($parent) ?: $this->normalizePath($parent);
+        return $canonical.DIRECTORY_SEPARATOR.basename($path);
     }
 }

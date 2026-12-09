@@ -12,6 +12,23 @@ final class ZstdTarStorageRestorer implements StorageRestorer
 
     public function restore(string $archive): void
     {
+        $this->processArchive($archive, true);
+    }
+
+    /** Read-only, bounded validation before any database mutation. */
+    public function preflight(string $archive): void
+    {
+        $this->processArchive($archive, false);
+    }
+
+    /** Measure authenticated extracted files before the first import writes any data. */
+    public function preflightInventory(string $archive): array
+    {
+        return $this->processArchive($archive, false, true);
+    }
+
+    private function processArchive(string $archive, bool $install, bool $measure = false): array
+    {
         $realArchive = realpath($archive);
         if ($realArchive === false || ! is_file($realArchive) || is_link($archive) || ! str_ends_with($realArchive, '.tar.zst')) {
             throw new RuntimeException('Restore storage archive is unavailable.');
@@ -28,16 +45,31 @@ final class ZstdTarStorageRestorer implements StorageRestorer
         $tarPath = $staging.'/storage.tar';
 
         try {
-            $this->run([(string) config('backup.tooling.zstd', 'zstd'), '-q', '-d', '-f', $realArchive, '-o', $tarPath], $staging);
+            (new BoundedZstdDecoder)->decode($realArchive, $tarPath, (int) config('backup.restore.max_tar_bytes', 4294967296));
             $names = $this->archiveNames($tarPath, $staging);
             $this->assertArchiveEntries($names, $this->run([(string) config('backup.tooling.tar', 'tar'), '-tvf', $tarPath], $staging));
             $this->run([(string) config('backup.tooling.tar', 'tar'), '-xf', $tarPath, '-C', $extract], $staging);
+            $inventory = [];
             foreach (self::ROOTS as $root) {
                 $incoming = $extract.'/'.$root;
                 if (! is_dir($incoming) || is_link($incoming)) throw new RuntimeException('Restore storage archive is incomplete.');
                 $this->assertTreeSafe($incoming);
+                if ($measure) {
+                    $files = [];
+                    $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($incoming, \FilesystemIterator::SKIP_DOTS));
+                    foreach ($iterator as $entry) {
+                        if (! $entry->isFile() || $entry->isLink()) throw new RuntimeException('Unexpected storage file.');
+                        $relative = str_replace('\\', '/', substr($entry->getPathname(), strlen($incoming)+1));
+                        $sha = hash_file('sha256', $entry->getPathname());
+                        if ($sha === false) throw new RuntimeException('Unable to verify storage file.');
+                        $files[$relative] = ['bytes'=>$entry->getSize(), 'sha256'=>$sha];
+                    }
+                    ksort($files, SORT_STRING);
+                    $inventory[$root] = ['files'=>count($files), 'bytes'=>array_sum(array_column($files,'bytes')), 'inventory_sha256'=>hash('sha256',json_encode($files,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))];
+                }
             }
-            $this->replaceRoots($extract, $staging);
+            if ($install) $this->replaceRoots($extract, $staging);
+            return $inventory;
         } finally {
             $this->removeTree($staging);
         }
@@ -47,7 +79,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
     private function archiveNames(string $tar, string $cwd): array
     {
         $stdout = $this->run([(string) config('backup.tooling.tar', 'tar'), '-tf', $tar], $cwd);
-        $names = array_values(array_filter(preg_split('/\r?\n/', trim($stdout)) ?: [], static fn (string $name): bool => $name !== ''));
+        $names = array_values(array_filter(preg_split('/\r?\n/', rtrim($stdout, "\r\n")) ?: [], static fn (string $name): bool => $name !== ''));
         if ($names === [] || count($names) !== count(array_unique($names))) throw new RuntimeException('Restore storage archive entries are invalid.');
         return $names;
     }
@@ -55,7 +87,33 @@ final class ZstdTarStorageRestorer implements StorageRestorer
     /** @param list<string> $names */
     private function assertArchiveEntries(array $names, string $verbose): void
     {
+        $windowsNames = [];
+        $windowsPrefixes = [];
         foreach ($names as $name) {
+            // Portable backups must be representable on NTFS before extraction.
+            // Reject aliases, device names, ADS, and case-insensitive collisions.
+            $portableName = rtrim($name, '/');
+            if (! mb_check_encoding($portableName, 'UTF-8')) throw new RuntimeException('Restore storage archive contains invalid UTF-8 paths.');
+            $prefix = '';
+            foreach (explode('/', $portableName) as $segment) {
+                if ($segment === '' || $segment === '.' || $segment === '..'
+                    || preg_match('/[<>:"|?*\x00-\x1f\x7f]/', $segment)
+                    || str_ends_with($segment, '.') || str_ends_with($segment, ' ')
+                    || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu', $segment)) {
+                    throw new RuntimeException('Restore storage archive contains non-portable paths.');
+                }
+                $prefix .= '/'.$segment;
+                $folded = mb_strtolower($prefix, 'UTF-8');
+                if (isset($windowsPrefixes[$folded]) && $windowsPrefixes[$folded] !== $prefix) {
+                    throw new RuntimeException('Restore storage archive contains case-insensitive path collisions.');
+                }
+                $windowsPrefixes[$folded] = $prefix;
+            }
+            $windowsName = mb_strtolower($portableName, 'UTF-8');
+            if (isset($windowsNames[$windowsName])) {
+                throw new RuntimeException('Restore storage archive contains case-insensitive path collisions.');
+            }
+            $windowsNames[$windowsName] = true;
             if (str_starts_with($name, '/') || str_contains($name, '\\') || preg_match('#(^|/)\.\.(/|$)#', $name)) {
                 throw new RuntimeException('Restore storage archive contains unsafe paths.');
             }
@@ -118,8 +176,7 @@ final class ZstdTarStorageRestorer implements StorageRestorer
 
     private function workspaceRoot(): string
     {
-        $configured = (string) config('backup.storage.workspace', 'storage/app/backups');
-        $path = str_starts_with($configured, DIRECTORY_SEPARATOR) ? $configured : base_path($configured);
+        $path = \App\Modules\Backup\Application\RestoreWorkspacePath::configured();
         if (is_link($path)) throw new RuntimeException('Restore workspace is unsafe.');
         if (! is_dir($path) && ! mkdir($path, 0700, true) && ! is_dir($path)) throw new RuntimeException('Restore workspace is unavailable.');
         $real = realpath($path);
@@ -134,6 +191,24 @@ final class ZstdTarStorageRestorer implements StorageRestorer
         if (! is_resource($process)) throw new RuntimeException('Unable to start restore storage tool.');
         $stdout = stream_get_contents($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[1]); fclose($pipes[2]);
         if (proc_close($process) !== 0 || ! is_string($stdout)) throw new RuntimeException('Restore storage tool failed.');
+        // Windows bsdtar emits listing names in the host ANSI codepage,
+        // even when PHP's filesystem and string APIs use UTF-8. Decode only
+        // listing output, losslessly, before the existing path checks.
+        if (PHP_OS_FAMILY === 'Windows' && in_array($command[1] ?? '', ['-tf', '-tvf'], true)) {
+            $codepage = sapi_windows_cp_get('ansi');
+            if ($codepage !== 65001) {
+                if (! is_int($codepage) || $codepage < 1 || ! function_exists('iconv')) {
+                    throw new RuntimeException('Restore storage listing codepage unavailable.');
+                }
+                $encoding = 'CP'.$codepage;
+                $converted = @iconv($encoding, 'UTF-8', $stdout);
+                if ($converted === false || @iconv('UTF-8', $encoding, $converted) !== $stdout
+                    || ! mb_check_encoding($converted, 'UTF-8')) {
+                    throw new RuntimeException('Restore storage listing codepage conversion is not lossless.');
+                }
+                return $converted;
+            }
+        }
         return $stdout;
     }
 

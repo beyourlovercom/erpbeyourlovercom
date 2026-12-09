@@ -23,8 +23,10 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
 
         $command = [
             (string) config('backup.tooling.mysql', 'mysql'),
+            '--no-defaults',
             '--protocol=TCP',
             '--binary-mode',
+            '--local-infile=0',
             '--host='.($settings['host'] ?? '127.0.0.1'),
             '--port='.($settings['port'] ?? 3306),
             '--user='.($settings['username'] ?? ''),
@@ -37,7 +39,17 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
     /** @param list<string> $command */
     private function streamGzipToMysql(array $command, string $dump, string $password): void
     {
-        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), ['MYSQL_PWD' => $password]);
+        $environment = ['MYSQL_PWD' => $password];
+        if (PHP_OS_FAMILY === 'Windows') {
+            foreach (['SystemRoot','WINDIR','TEMP','TMP'] as $name) {
+                $value = getenv($name);
+                if ($value !== false && $value !== '') $environment[$name] = $value;
+            }
+        }
+        // Do not wait on unread stdout/stderr pipes while streaming a large dump.
+        // The native client exit status is authoritative; never persist SQL output.
+        $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, base_path(), $environment);
         if (! is_resource($process)) {
             throw new RuntimeException('Unable to start MySQL restore.');
         }
@@ -58,10 +70,6 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
             }
             gzclose($input);
             fclose($pipes[0]);
-            stream_get_contents($pipes[1]);
-            stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
             if (proc_close($process) !== 0) throw new RuntimeException('MySQL restore failed.');
         } catch (\Throwable $e) {
             if (is_resource($input)) gzclose($input);

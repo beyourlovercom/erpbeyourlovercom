@@ -22,6 +22,29 @@ final readonly class RestorePackageValidator
         return $manifest;
     }
 
+    /**
+     * First import is intentionally separate from an ordinary restore.
+     * The runtime must match the package; the independently pinned source
+     * ledger replaces the nonexistent ledger on a verified empty target.
+     * Called by the authenticated formal preflight only.
+     */
+    public function validateFirstRestore(
+        string $directory,
+        string $sourceLedgerSha256,
+        array $migrationFiles,
+        array $approvedHistoricalNames,
+    ): array {
+        $manifest = $this->validateCore($directory, RestoreMode::Full);
+        if (($manifest['backup_type'] ?? null) !== BackupType::Full->value) {
+            throw new RestoreFailure('portable_full_backup_required');
+        }
+        $this->compatibility->assertRollbackRuntimeCompatible($manifest);
+        PortableMigrationLedger::assertFirstRestore(
+            $manifest, $sourceLedgerSha256, $migrationFiles, $approvedHistoricalNames
+        );
+        return $manifest;
+    }
+
     /** @return array<string, mixed> */
     public function validateRollbackSnapshot(string $directory, RestoreMode $mode): array
     {

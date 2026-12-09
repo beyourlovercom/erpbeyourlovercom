@@ -32,6 +32,10 @@ final class BackupController
 
         return Inertia::render('Backup/Index', [
             'canDownloadDatabase' => $this->canDownload($request),
+            'canCreateFullBackup' => $this->canDownload($request) && config('backup.manual.enabled') === true,
+            'canLocalRestore' => app()->environment('testing') && config('backup.restore.synthetic_local_enabled') === true
+                && in_array($request->server('REMOTE_ADDR'), ['127.0.0.1','::1'], true)
+                && (bool) $request->user()?->can('backup.manage') && (bool) $request->user()?->can('backup.restore'),
             'actions' => [
                 ['key' => 'create', 'label' => '立即备份', 'available' => false],
                 ['key' => 'download', 'label' => '下载备份', 'available' => false],

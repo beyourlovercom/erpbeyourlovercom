@@ -9,7 +9,9 @@ final class CurrentRestoreCompatibility implements RestoreCompatibility
 {
     public function gitSha(): string
     {
-        $process = proc_open(['git', '-C', base_path(), 'rev-parse', 'HEAD'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path());
+        $revision = config('observability.revision');
+        if (is_string($revision) && preg_match('/^[0-9a-f]{40}$/D', $revision)) return $revision;
+        $process = @proc_open(['git', '-C', base_path(), 'rev-parse', 'HEAD'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path());
         if (! is_resource($process)) {
             return 'unknown';
         }
