@@ -6,6 +6,7 @@ use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
 use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Orders\Application\Inbound\WooOrderManualSyncAccess;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\ManualSyncService;
 use App\Modules\Sync\Application\OrderSyncProgressProjector;
@@ -46,8 +47,9 @@ final class ManualSyncController
             'grid_recipient' => ['nullable', 'string', 'max:128'],
             'grid_carrier' => ['nullable', 'string', 'max:128'],
             'grid_tracking' => ['nullable', 'string', 'max:128'],
-            'grid_progress' => ['nullable', Rule::in(['unsynced', 'failed', 'synced', 'notified'])],
+            'grid_progress' => ['nullable', Rule::in(['unsynced', 'failed', 'synced', 'notified', 'recovery'])],
             'shipment_recovery' => ['nullable', Rule::in(['1', 1])],
+            'sync_layout' => ['nullable', Rule::in(['desktop', 'mobile'])],
         ]);
         $perPage = (int) ($filters['per_page'] ?? 50);
         $sort = (string) ($filters['sort'] ?? 'date');
@@ -58,7 +60,8 @@ final class ManualSyncController
             default => 'order_date',
         };
         $statusSnapshot = null;
-        $recoveryOnly = (string) ($filters['shipment_recovery'] ?? '') === '1';
+        $recoveryOnly = ($filters['grid_progress'] ?? '') === 'recovery'
+            || ((string) ($filters['shipment_recovery'] ?? '') === '1' && blank($filters['grid_progress'] ?? null));
         if ($recoveryOnly || filled($filters['grid_progress'] ?? null)) {
             try {
                 $statusSnapshot = app(OrderSyncProgressSnapshot::class)->snapshot();
@@ -121,7 +124,7 @@ final class ManualSyncController
             ->when($filters['grid_tracking'] ?? null, fn ($query, string $term) => $query
                 ->whereHas('shipment', fn ($shipment) => $shipment->where('tracking_number', 'like', "%{$term}%")))
             ->when($recoveryOnly, fn ($query) => $query->whereIn('orders.id', $statusSnapshot['shipment_recovery_ids'] ?: [-1]))
-            ->when($statusSnapshot !== null && filled($filters['grid_progress'] ?? null), fn ($query) => app(OrderSyncProgressSnapshot::class)
+            ->when(! $recoveryOnly && $statusSnapshot !== null && filled($filters['grid_progress'] ?? null), fn ($query) => app(OrderSyncProgressSnapshot::class)
                 ->constrain($query, (string) $filters['grid_progress'], $statusSnapshot))
             ->orderBy($sortColumn, $direction)->orderBy('id', $direction)
             ->paginate($perPage)->withQueryString();
@@ -142,7 +145,22 @@ final class ManualSyncController
         $canPush = $canOperate && app(LogisticsTrackingPushAccess::class)->allows($request->user());
         $progress = app(OrderSyncProgressProjector::class);
         $recovery = app(ShipmentSyncRecovery::class);
-        $recoveryTargets = $recoveryOnly ? $recovery->targets($pageOrders) : [];
+        // The fifth category is based on the same global snapshot as the filter.
+        // On unfiltered visits an unavailable/old snapshot must not break the list.
+        $displaySnapshot = $statusSnapshot;
+        if ($displaySnapshot === null) {
+            try {
+                $displaySnapshot = app(OrderSyncProgressSnapshot::class)->snapshot();
+            } catch (\RuntimeException) {
+                // A stale snapshot cannot supply recovery classification.
+            }
+        }
+        $recoveryIds = array_fill_keys($displaySnapshot['shipment_recovery_ids'] ?? [], true);
+        $recoveryRows = $recoveryOnly ? $pageOrders : $pageOrders->filter(fn (Order $o) => isset($recoveryIds[(int) $o->id]));
+        $recoveryTargets = $recoveryRows->isEmpty() ? [] : $recovery->targets($recoveryRows);
+        $namespace = ($filters['sync_layout'] ?? '') === 'mobile' ? 'grid.sync.orders.global.mobile.v2' : 'grid.sync.orders.global.v2';
+        $orderFields = $request->query('global_grid') !== '0'
+            ? app(OrderFieldRegistry::class)->forPage($request, $pageOrders, $namespace) : null;
 
         $recentRuns = $this->orchestration->recentRuns(10);
 
@@ -151,6 +169,7 @@ final class ManualSyncController
             // their independent GlobalGridPilot gates. Old view is always
             // accessible through the explicit ?global_grid=0 rollback link.
             'globalGridPilotAvailable' => true,
+            'orderFields' => $orderFields,
             'globalGridPilotEnabled' => $request->query('global_grid') !== '0',
             'wooOrderSync' => [
                 ...app(WooOrderSyncHealthReader::class)->snapshot(),
@@ -177,7 +196,7 @@ final class ManualSyncController
                 'skipped_items' => $run->skipped_items,
                 'started_at' => $run->started_at?->toIso8601String(),
             ])->values()->all(),
-            'orders' => $pageOrders->map(function (Order $order) use ($trackingStatuses, $trackingOutbox, $canOperate, $canPush, $progress, $recoveryOnly, $recovery, $recoveryTargets): array {
+            'orders' => $pageOrders->map(function (Order $order) use ($trackingStatuses, $trackingOutbox, $canOperate, $canPush, $progress, $recoveryOnly, $recovery, $recoveryTargets, $recoveryIds): array {
                 $trackingState = app(LogisticsTrackingListStatus::class)->currentStatus(
                     $trackingStatuses[(int) $order->shipment?->id] ?? null, $order->manualSync?->website_sync_status
                 );
@@ -212,10 +231,12 @@ final class ManualSyncController
                 };
 
                 $recoveryFailure = false;
-                if ($recoveryOnly) {
+                $shipmentRecovery = false;
+                if ($recoveryOnly || isset($recoveryIds[(int) $order->id])) {
                     $record = $trackingStatuses[(int) $order->shipment?->id] ?? null;
                     $state = $recovery->state($recoveryTargets[(int) $order->id] ?? null, $record);
-                    $recoveryFailure = $recovery->isGap($state) && (
+                    $shipmentRecovery = $recovery->isGap($state);
+                    $recoveryFailure = $shipmentRecovery && (
                         in_array($trackingState['status'] ?? '', ['failed', 'retry_wait', 'conflict'], true)
                         || in_array($order->manualSync?->website_sync_status?->value ?? '', ['failed', 'returned', 'needs_confirmation'], true)
                     );
@@ -262,6 +283,7 @@ final class ManualSyncController
                     'progress' => $proof,
                     'can_sync' => $pushable,
                     'recovery_failure' => $recoveryFailure,
+                    'shipment_recovery' => $shipmentRecovery,
                     'sync_block_reason' => $syncBlockedReason,
                     'can_reconcile' => $canOperate && ! $isArchived && $hasWooReference && $number !== '',
                     'can_operate' => $canOperate,
@@ -287,7 +309,7 @@ final class ManualSyncController
                 'grid_recipient' => $filters['grid_recipient'] ?? '',
                 'grid_carrier' => $filters['grid_carrier'] ?? '',
                 'grid_tracking' => $filters['grid_tracking'] ?? '',
-                'grid_progress' => $filters['grid_progress'] ?? '',
+                'grid_progress' => $recoveryOnly ? 'recovery' : ($filters['grid_progress'] ?? ''),
                 'shipment_recovery' => $recoveryOnly ? '1' : '',
             ],
         ]);

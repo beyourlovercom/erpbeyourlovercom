@@ -84,12 +84,23 @@ final class OrderFieldRegistry
         ];
     }
 
-    private function allowed(Authenticatable $actor): array
+    private function allowed(Authenticatable $actor, bool $completeSync = false): array
     {
         if (! $actor->can('orders.view')) return [];
+        $definitions = $this->definitions();
+        // Sync uses the complete order master catalogue, including the few
+        // master native columns not otherwise represented in the registry.
+        if ($completeSync) {
+            $definitions = [...$definitions,
+                ['id'=>'of__orders__order_status','label'=>'真实订单状态','group'=>'订单基础','relation'=>'','attribute'=>'order_status','permission'=>'orders.view'],
+                ['id'=>'of__derived__order_owner_name','label'=>'负责人','group'=>'人员','relation'=>'owner','attribute'=>'name','permission'=>'orders.view'],
+                ['id'=>'of__derived__collaboration_partner_name','label'=>'合作商','group'=>'订单基础','relation'=>'collaborationPartner','attribute'=>'name','permission'=>'orders.view'],
+                ['id'=>'of__derived__material_full_name','label'=>'库存表名称','group'=>'商品明细','relation'=>'items.product','attribute'=>'material_full_name','permission'=>'orders.view','resolver'=>'item'],
+            ];
+        }
         $granted = [];
-        foreach (array_unique(array_column($this->definitions(), 'permission')) as $permission) $granted[$permission] = $actor->can($permission);
-        return array_values(array_filter($this->definitions(), fn (array $f): bool => $granted[$f['permission']] ?? false));
+        foreach (array_unique(array_column($definitions, 'permission')) as $permission) $granted[$permission] = $actor->can($permission);
+        return array_values(array_filter($definitions, fn (array $f): bool => $granted[$f['permission']] ?? false));
     }
 
     /** Trusted existing page collection ONLY. Never pass unscoped request IDs. */
@@ -98,7 +109,8 @@ final class OrderFieldRegistry
         if (! self::enabled()) return null;
         $actor = $request->user();
         if (! $actor) return null;
-        $fields = $this->allowed($actor);
+        $completeSync = in_array($namespace, ['grid.sync.orders.global.v2', 'grid.sync.orders.global.mobile.v2'], true);
+        $fields = $this->allowed($actor, $completeSync);
         if ($surfaceFields !== null) $fields = array_values(array_filter($fields,fn ($f) => in_array($f['id'],$surfaceFields,true)));
         if ($fields === []) return null;
         $catalog = array_map(fn (array $f): array => [
@@ -135,6 +147,7 @@ final class OrderFieldRegistry
             $selected = collect($savedColumns)
                 ->filter(fn ($c) => is_array($c) && ($c['hide'] ?? false) === false && is_string($c['colId'] ?? null))
                 ->pluck('colId')->all();
+            if ($completeSync && ! is_array($saved)) $selected = array_column($catalog, 'id');
         }
         $fields = array_values(array_filter($fields, fn (array $f): bool => in_array($f['id'], $selected, true)));
         $selected = array_column($fields, 'id');
@@ -239,6 +252,7 @@ final class OrderFieldRegistry
                         $value = match ($f['attribute']) {
                             'sku' => \App\Modules\Logistics\Application\WarehouseSkuPresentation::sku($item),
                             'label' => \App\Modules\Logistics\Application\WarehouseSkuPresentation::label($item, $product),
+                            'material_full_name' => \App\Modules\Logistics\Application\WarehouseSkuPresentation::compactMaterialName($product?->material_full_name),
                             default => null,
                         };
                         return ['record_id'=>$item->id, 'value'=>$this->scalar($value)];

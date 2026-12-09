@@ -17,7 +17,7 @@ vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({
     name: 'GlobalGrid',
     props: [
       'namespace','title','columns','rows','requiredColumnIds','page','search','sort',
-      'enableSelection','clientCsvExport','defaultPinnedRight','showSearch','filterColumns','filterValues',
+      'enableSelection','clientCsvExport','defaultPinnedRight','showSearch','filterColumns','filterValues','orderFields','registryDefaultVisible','columnSettingsVersion',
     ],
     emits: ['page-change','page-size-change','sort-change','search-change','column-search-change'],
     template: '<section data-testid="mock-global-grid"><slot name="actions"/></section>',
@@ -56,10 +56,12 @@ describe('Sync Orders Global Grid R0–R3 canary', () => {
     const { wrapper, component } = await grid()
     expect(wrapper.find('[data-testid="mock-global-grid"]').exists()).toBe(true)
     expect(wrapper.find('.overview-table').exists()).toBe(false)
-    expect(component.props('namespace')).toBe('grid.sync.orders.global.v1')
+    expect(component.props('namespace')).toBe('grid.sync.orders.global.v2')
     expect(component.props('enableSelection')).toBe(false)
     expect(component.props('clientCsvExport')).toBe(false)
     expect(component.props('defaultPinnedRight')).toBe(2)
+    expect(component.props('registryDefaultVisible')).toBe(true)
+    expect(component.props('columnSettingsVersion')).toBe(2)
     expect(component.props('requiredColumnIds')).toEqual(['order_number'])
     const columns = component.props('columns') as Array<Record<string,unknown>>
     expect(columns.at(-2)?.colId).toBe('actions')
@@ -70,7 +72,7 @@ describe('Sync Orders Global Grid R0–R3 canary', () => {
     expect(action.minWidth).toBe(178)
     expect(action.maxWidth).toBe(330)
     expect((action.cellRendererParams as {compactActions?:boolean}).compactActions).not.toBe(true)
-    expect(columns.find(c => c.colId === 'outbound_status')?.hide).toBe(true)
+    expect(columns.find(c => c.colId === 'outbound_status')?.hide).toBe(false)
     expect(component.props('page')).toEqual({total:8000,current_page:1,last_page:160,per_page:50})
     expect(wrapper.text()).toContain('返回原表')
     expect(wrapper.text()).toContain('已通知')
@@ -135,6 +137,15 @@ describe('Sync Orders Global Grid R0–R3 canary', () => {
     expect(get).toHaveBeenCalledTimes(2)
   })
 
+  it('selects and clears the fifth full-library recovery category from the right filter', async () => {
+    const { component } = await grid(props([{...base, shipment_recovery:true} as typeof base]))
+    expect((component.props('rows') as any[])[0].progress_label).toBe('已发未同步')
+    component.vm.$emit('column-search-change', { colId:'progress', value:'recovery' })
+    expect(get).toHaveBeenLastCalledWith('/sync/orders', expect.objectContaining({grid_progress:'recovery', shipment_recovery:'1',page:1}), expect.any(Object))
+    component.vm.$emit('column-search-change', { colId:'progress', value:'' })
+    expect(get).toHaveBeenLastCalledWith('/sync/orders', expect.objectContaining({grid_progress:'', shipment_recovery:'',page:1}), expect.any(Object))
+  })
+
   it('labels server-filtered totals as 筛选结果 rather than 全部订单', async () => {
     const { wrapper } = await grid({
       ...props(),
@@ -149,7 +160,7 @@ describe('Sync Orders Global Grid R0–R3 canary', () => {
     const prior=window.innerWidth
     Object.defineProperty(window,'innerWidth',{configurable:true,value:390})
     const { wrapper,component }=await grid()
-    expect(component.props('namespace')).toBe('grid.sync.orders.global.mobile.v1')
+    expect(component.props('namespace')).toBe('grid.sync.orders.global.mobile.v2')
     expect(component.props('defaultPinnedRight')).toBe(2)
     const columns=component.props('columns') as Array<Record<string, unknown>>
     expect(columns.find(col=>col.colId==='actions')?.pinned).toBe('right')
