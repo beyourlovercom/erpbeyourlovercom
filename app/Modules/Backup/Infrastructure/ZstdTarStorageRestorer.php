@@ -21,7 +21,13 @@ final class ZstdTarStorageRestorer implements StorageRestorer
         $this->processArchive($archive, false);
     }
 
-    private function processArchive(string $archive, bool $install): void
+    /** Measure authenticated extracted files before the first import writes any data. */
+    public function preflightInventory(string $archive): array
+    {
+        return $this->processArchive($archive, false, true);
+    }
+
+    private function processArchive(string $archive, bool $install, bool $measure = false): array
     {
         $realArchive = realpath($archive);
         if ($realArchive === false || ! is_file($realArchive) || is_link($archive) || ! str_ends_with($realArchive, '.tar.zst')) {
@@ -43,12 +49,27 @@ final class ZstdTarStorageRestorer implements StorageRestorer
             $names = $this->archiveNames($tarPath, $staging);
             $this->assertArchiveEntries($names, $this->run([(string) config('backup.tooling.tar', 'tar'), '-tvf', $tarPath], $staging));
             $this->run([(string) config('backup.tooling.tar', 'tar'), '-xf', $tarPath, '-C', $extract], $staging);
+            $inventory = [];
             foreach (self::ROOTS as $root) {
                 $incoming = $extract.'/'.$root;
                 if (! is_dir($incoming) || is_link($incoming)) throw new RuntimeException('Restore storage archive is incomplete.');
                 $this->assertTreeSafe($incoming);
+                if ($measure) {
+                    $files = [];
+                    $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($incoming, \FilesystemIterator::SKIP_DOTS));
+                    foreach ($iterator as $entry) {
+                        if (! $entry->isFile() || $entry->isLink()) throw new RuntimeException('Unexpected storage file.');
+                        $relative = str_replace('\\', '/', substr($entry->getPathname(), strlen($incoming)+1));
+                        $sha = hash_file('sha256', $entry->getPathname());
+                        if ($sha === false) throw new RuntimeException('Unable to verify storage file.');
+                        $files[$relative] = ['bytes'=>$entry->getSize(), 'sha256'=>$sha];
+                    }
+                    ksort($files, SORT_STRING);
+                    $inventory[$root] = ['files'=>count($files), 'bytes'=>array_sum(array_column($files,'bytes')), 'inventory_sha256'=>hash('sha256',json_encode($files,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))];
+                }
             }
             if ($install) $this->replaceRoots($extract, $staging);
+            return $inventory;
         } finally {
             $this->removeTree($staging);
         }

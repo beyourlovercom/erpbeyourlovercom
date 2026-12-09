@@ -69,6 +69,17 @@ final class PortableStoragePreflightTest extends TestCase
         self::assertSame([], array_values(array_diff(scandir($this->root.'/workspace'), ['.', '..'])));
     }
 
+    public function test_preflight_inventory_matches_extracted_file_bytes_without_installing(): void
+    {
+        $archive = $this->archive('ordinary-file.txt');
+        $before = $this->storageInventory();
+        $inventory = (new ZstdTarStorageRestorer)->preflightInventory($archive);
+        $files = ['ordinary-file.txt'=>['bytes'=>7, 'sha256'=>hash('sha256','fixture')]];
+        self::assertSame(['files'=>1,'bytes'=>7,'inventory_sha256'=>hash('sha256',json_encode($files,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))],$inventory['storage/app/private']);
+        self::assertSame(['files'=>0,'bytes'=>0,'inventory_sha256'=>hash('sha256','[]')],$inventory['storage/app/public']);
+        self::assertSame($before,$this->storageInventory());
+    }
+
     public function test_corrupt_storage_archive_is_rejected_with_stable_reason(): void
     {
         $archive = $this->root.'/invalid.tar.zst';
