@@ -130,20 +130,8 @@ final class StalePaymentReconciliationPreviewService
 
     private function isWooCustomerOrder(Order $order): bool
     {
-        $kind = $order->order_kind instanceof \BackedEnum
-            ? $order->order_kind->value
-            : (string) $order->order_kind;
-        if ($kind !== OrderKind::Customer->value) {
-            return false;
-        }
-
-        $source = $order->source_type instanceof \BackedEnum
-            ? $order->source_type->value
-            : (string) $order->source_type;
-
-        return $source === OrderSourceType::WooCommerce->value
-            || $order->externalReferences->contains(
-                fn ($reference): bool => (string) $reference->provider === 'woocommerce',
-            );
+        return WooCustomerOrderIdentity::matches($order, fn (): bool => $order->externalReferences->contains(
+            fn ($reference): bool => (string) $reference->provider === 'woocommerce',
+        ));
     }
 }

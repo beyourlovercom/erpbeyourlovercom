@@ -75,6 +75,20 @@ final class InventoryBatchSyncM1Test extends TestCase
     // CSV adapter
     // ──────────────────────────────────────────
 
+    public function test_csv_and_paste_share_normalized_row_contract(): void
+    {
+        $headers = ['SKU', 'Qty/数量', 'Stock properties/库存属性', 'Stock count date', 'Putaway date', 'Product name', 'Warehouse', 'Dimension', 'Total volume'];
+        $data = [' SF030C ', '26', '次品', '2026-08-01', '2026-06-01', 'Product', 'DE', '10x5', '2L'];
+        $csv = UploadedFile::fake()->createWithContent('shared.csv', implode(',', $headers)."\n".implode(',', $data));
+        $paste = implode("\t", $headers)."\n".implode("\t", $data);
+        $csvRows = (new CsvAdapter())->parse($csv);
+        $pasteRows = (new PasteAdapter())->parse($paste);
+
+        $this->assertCount(1, $csvRows);
+        $this->assertCount(1, $pasteRows);
+        $this->assertSame(get_object_vars($csvRows[0]), get_object_vars($pasteRows[0]));
+    }
+
     public function test_csv_adapter_parses_real_header_schema(): void
     {
         $csv = "SKU,Product name/产品名称,Warehouse/仓库,Stock properties/库存属性,Stock count date/库存统计日期,Putaway date/上架日期,Qty/数量,Stock age/库龄（天）,Dimension/尺寸,Total volume总体积\n"

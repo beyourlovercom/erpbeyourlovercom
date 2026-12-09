@@ -313,6 +313,21 @@ final class OrderAnalysisService
         ];
     }
 
+    /** Shared provider settlement filter; manual/legacy revenue policies remain context-specific. */
+    public static function applyProviderRevenueReadyScope(\Illuminate\Database\Eloquent\Builder $provider): void
+    {
+        $provider->where('revenue_provenance', 'provider_import')
+            ->whereNotNull('merchandise_list_amount')
+            ->whereNotNull('discount_amount')
+            ->whereNotNull('shipping_revenue')
+            ->whereNotNull('refund_amount')
+            ->whereNotNull('provider_order_total')
+            ->whereNotNull('tax_collected')
+            ->whereNotNull('paid_at')
+            ->whereIn('provider_order_status', ['processing', 'completed', 'refunded'])
+            ->where('reconciliation_status', 'matched');
+    }
+
     private function revenueAssessment(?Model $financials): array
     {
         if ($financials === null) {

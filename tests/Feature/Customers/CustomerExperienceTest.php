@@ -57,6 +57,33 @@ final class CustomerExperienceTest extends TestCase
                 ->where('metrics.revenue_this_month.0.revenue', 100));
     }
 
+    public function test_dashboard_and_library_share_monthly_metrics(): void
+    {
+        $user = $this->userWith(['customers.view']);
+        $customer = Customer::query()->create(['name' => 'Monthly shared', 'source_type' => 'manual']);
+        $orderId = DB::table('orders')->insertGetId([
+            'internal_order_number' => 'MONTH-SHARED-001', 'source_type' => 'manual', 'order_kind' => 'customer',
+            'external_order_number' => 'MONTH-SHARED-EXT', 'order_date' => now()->toDateString(),
+            'order_status' => 'shipped', 'customer_id' => $customer->id,
+            'currency' => 'EUR', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('order_items')->insert([
+            'order_id' => $orderId, 'product_summary' => 'P', 'sku' => 'SHARED', 'quantity' => 1,
+            'unit_price' => 25, 'line_revenue' => 25, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        foreach (['/customers' => 'metrics', '/customers/library' => 'stats'] as $url => $key) {
+            $this->actingAs($user)->get($url)->assertOk()
+                ->assertInertia(fn (Assert $page) => $page
+                    ->where($key.'.total_customers', 1)
+                    ->where($key.'.new_this_month', 1)
+                    ->where($key.'.orders_this_month', 1)
+                    ->has($key.'.revenue_this_month', 1)
+                    ->where($key.'.revenue_this_month.0.currency', 'EUR')
+                    ->where($key.'.revenue_this_month.0.revenue', 25));
+        }
+    }
+
     public function test_customers_dashboard_multi_currency_revenue_is_separated(): void
     {
         $user = $this->userWith(['customers.view']);
