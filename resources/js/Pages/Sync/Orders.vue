@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3'
+import axios from 'axios'
+import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
+import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
@@ -23,7 +26,7 @@ type Order = {
   status: string; synced_at: string | null
   tracking_outbound_status: string | null; tracking_outbound_attempts: number | null
   tracking_sync_status: string | null; tracking_sync_reason: string | null; tracking_sync_verified_at: string | null
-  progress: Progress; can_sync: boolean; sync_block_reason?: string | null; can_reconcile: boolean; can_operate: boolean
+  progress: Progress; can_sync: boolean; recovery_failure?: boolean; sync_block_reason?: string | null; can_reconcile: boolean; can_operate: boolean
 }
 type SyncRun = {
   id: number; run_type: string; status: string; requested_items: number
@@ -45,7 +48,7 @@ const props = withDefaults(defineProps<{
   filters: {
     search?: string; source?: string; per_page?: number; sort?: string; direction?: 'asc' | 'desc'
     grid_order_number?: string; grid_date?: string; grid_source?: string
-    grid_recipient?: string; grid_carrier?: string; grid_tracking?: string; grid_progress?: string
+    grid_recipient?: string; grid_carrier?: string; grid_tracking?: string; grid_progress?: string; shipment_recovery?: string
   }
   pagination?: Pagination
   syncRuns?: SyncRun[]
@@ -73,6 +76,7 @@ const filters = reactive({
   grid_carrier: props.filters.grid_carrier ?? '',
   grid_tracking: props.filters.grid_tracking ?? '',
   grid_progress: props.filters.grid_progress ?? '',
+  shipment_recovery: props.filters.shipment_recovery ?? '',
 })
 const compactMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 740)
 const syncViewport = () => { compactMobile.value = window.innerWidth <= 740 }
@@ -87,6 +91,7 @@ const gridSort = ref({
 })
 watch(() => props.filters.search, (value) => { gridSearch.value = value ?? '' })
 watch(() => props.filters, (next) => {
+  filters.shipment_recovery = next.shipment_recovery ?? ''
   for (const col of supportedColumnFilters) {
     const key = ('grid_' + col) as keyof typeof filters
     ;(filters as Record<string, string | number>)[key] = next[key] ?? ''
@@ -101,6 +106,10 @@ watch(() => [props.filters.sort, props.filters.direction] as const, ([sort, dire
 })
 const selected = ref<number[]>([])
 const bulkMode = ref(false)
+const recoveryMode = computed(() => props.filters.shipment_recovery === '1')
+const recoveryBusy = ref(false)
+const recoveryBatchOrders = computed(() => props.orders.filter(order => order.can_sync && !order.recovery_failure))
+const recoveryFeedback = ref('')
 const syncingWoo = ref(false)
 const checkingWoo = ref(false)
 const wooReconcile = ref<{ unimported_count: number | null; message?: string } | null>(null)
@@ -116,7 +125,23 @@ const submit = (page = 1, overrides: Record<string, string | number | undefined>
     global_grid: props.globalGridPilotEnabled ? '1' : '0',
     page,
     ...overrides,
-  }, { preserveState: true, preserveScroll: true, replace: true })
+  }, { preserveState: true, preserveScroll: true, replace: true, onError: (errors) => {
+    if (errors.shipment_recovery) {
+      filters.shipment_recovery = props.filters.shipment_recovery ?? ''
+      recoveryFeedback.value = String(errors.shipment_recovery)
+    }
+  } })
+}
+const toggleRecovery = () => {
+  recoveryFeedback.value = ''
+  filters.shipment_recovery = recoveryMode.value ? '' : '1'
+  filters.search = ''
+  gridSearch.value = ''
+  filters.source = ''
+  for (const col of supportedColumnFilters) {
+    ;(filters as Record<string, string | number>)['grid_' + col] = ''
+  }
+  submit(1)
 }
 const toggleGrid = () => {
   selected.value = []
@@ -163,11 +188,36 @@ const pushTracking = (id: number) => {
   if (!window.confirm('确认将此订单物流同步到官网？系统仍执行付款、物流审核及官网状态门禁，成功后可能触发网站邮件。')) return
   router.post(`/sync/orders/${id}/tracking-outbound`)
 }
+const recoverWebsite = async (order: Order) => {
+  if (recoveryBusy.value) return
+  if (!order.recovery_failure) {
+    if (!window.confirm('确认补同步当前订单的真实物流信息？不会重新发货。')) return
+    router.post('/sync/orchestration/tracking/selected', { order_ids: [order.id], shipment_recovery: true }, {
+      preserveScroll: true, onStart: () => { recoveryBusy.value = true }, onFinish: () => { recoveryBusy.value = false; selected.value = [] },
+    })
+    return
+  }
+  recoveryBusy.value = true
+  try {
+    const result = await withManualBusinessRisk('订单 ' + (order.erp_order_id ?? order.id),
+      { order_ids: [order.id], recover_failure: true, shipment_recovery: true },
+      payload => axios.post('/logistics/tracking-outbound/selected', payload, { headers: { Accept: 'application/json' } }))
+    if (!result) return
+    recoveryFeedback.value = String(result.data?.message ?? '请核对实际同步结果')
+    publishGlobalFeedback({ state: result.data?.status === 'completed' ? 'SUCCESS' : 'BLOCKED',
+      title: result.data?.status === 'completed' ? '官网同步已验证' : '官网同步尚未完成', message: recoveryFeedback.value })
+    router.reload()
+  } catch (error) {
+    recoveryFeedback.value = axios.isAxiosError(error) ? String(error.response?.data?.message ?? '补同步未完成，请核对。') : '补同步结果未确认，请核对。'
+    publishGlobalFeedback({ state: 'ERROR', title: '官网同步未完成', message: recoveryFeedback.value })
+  } finally { recoveryBusy.value = false }
+}
 const syncWebsite = (order: Order) => {
   if (!order.can_sync) {
     window.alert(order.sync_block_reason || order.progress.reason || '当前订单未满足官网同步条件，请打开订单详情检查。')
     return
   }
+  if (recoveryMode.value) { void recoverWebsite(order); return }
   pushTracking(order.id)
 }
 const reconcile = (id: number) => router.post('/sync/orchestration/reconcile', { order_ids: [id] })
@@ -185,7 +235,19 @@ const update = (id: number, action: string) => {
 const toggleSelected = (id: number, checked: boolean) => {
   selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter((value) => value !== id)
 }
-const batchSelected = () => router.post('/sync/orchestration/tracking/selected', { order_ids: selected.value })
+const batchSelected = () => {
+  if (!recoveryMode.value) {
+    router.post('/sync/orchestration/tracking/selected', { order_ids: selected.value })
+    return
+  }
+  if (recoveryBusy.value || !selected.value.length || !window.confirm('确认补同步所选正常订单？不会重新发货。')) return
+  const allowed = new Set(recoveryBatchOrders.value.map(order => order.id))
+  const ids = selected.value.filter(id => allowed.has(id))
+  if (!ids.length) return
+  router.post('/sync/orchestration/tracking/selected', { order_ids: ids, shipment_recovery: true }, {
+    preserveScroll: true, onStart: () => { recoveryBusy.value = true }, onFinish: () => { recoveryBusy.value = false; selected.value = [] },
+  })
+}
 const batchAllPending = () => {
   if (!window.confirm('确认尝试同步最多 100 条符合门禁的待处理物流？请先核对当前官网状态。')) return
   router.post('/sync/orchestration/tracking/all-pending', { limit: 100 })
@@ -312,7 +374,7 @@ const gridPager = computed(() => ({
 }))
 const gridEnabled = computed(() => props.globalGridPilotAvailable === true && props.globalGridPilotEnabled === true)
 const hasActiveFilters = computed(() => Boolean(
-  filters.search.trim() || filters.source || supportedColumnFilters.some((key) =>
+  filters.shipment_recovery || filters.search.trim() || filters.source || supportedColumnFilters.some((key) =>
     String(filters[(('grid_' + key) as keyof typeof filters)] ?? '').trim() !== ''),
 ))
 
@@ -328,10 +390,24 @@ const hasActiveFilters = computed(() => Boolean(
         </div>
         <div class="sync-heading-actions">
           <button v-if="props.globalGridPilotAvailable" class="mvp-button" type="button" data-testid="sync-global-grid-toggle" @click="toggleGrid">{{ gridEnabled ? '返回原表' : '体验 AG 表格' }}</button>
+          <button type="button" class="mvp-button" :class="{ 'mvp-button-primary': recoveryMode }" :aria-pressed="recoveryMode" data-testid="shipment-recovery-filter" :disabled="recoveryBusy" @click="toggleRecovery">{{ recoveryMode ? '返回全部订单' : '已发货未同步' }}</button>
           <div class="total-counter">{{ hasActiveFilters ? '筛选结果' : '全部订单' }} <strong>{{ props.pagination.total.toLocaleString('zh-CN') }}</strong> 单</div>
         </div>
       </div>
 
+      <p v-if="recoveryFeedback" role="status" class="sync-filter-snapshot">{{ recoveryFeedback }}</p>
+      <div v-if="recoveryMode" class="advanced-line">
+        <strong>已发货未同步</strong>
+        <span>仅正常已付款、完整发货订单；全库官网核验每 5 分钟更新。异常失败须逐单确认。</span>
+        <button type="button" class="mvp-button" :disabled="recoveryBusy" @click="submit(1)">刷新列表</button>
+      </div>
+      <div v-if="recoveryMode && canOperate() && recoveryBatchOrders.length" class="advanced-line">
+        <label class="bulk-check"><input type="checkbox" :checked="recoveryBatchOrders.every(order => selected.includes(order.id))" @change="selected = ($event.target as HTMLInputElement).checked ? recoveryBatchOrders.map(order => order.id) : []"> 全选本页可批量同步</label>
+        <label v-for="order in recoveryBatchOrders" :key="order.id" class="bulk-check">
+          <input type="checkbox" :checked="selected.includes(order.id)" @change="toggleSelected(order.id, ($event.target as HTMLInputElement).checked)"> {{ order.erp_order_id || '#' + order.id }}
+        </label>
+        <button class="mvp-button mvp-button-primary" type="button" :disabled="!selected.length || recoveryBusy" @click="batchSelected">补同步所选 {{ selected.length }} 单</button>
+      </div>
       <form v-if="!gridEnabled" class="overview-filters" @submit.prevent="submit(1)">
         <input v-model="filters.search" placeholder="搜索订单号、原始单号或收件人" aria-label="搜索订单">
         <select v-model="filters.source" aria-label="订单来源" @change="submit(1)">
@@ -343,7 +419,7 @@ const hasActiveFilters = computed(() => Boolean(
           <option value="manual_other">其他/外部导入</option>
         </select>
         <button class="mvp-button mvp-button-primary" type="submit">搜索</button>
-        <button class="mvp-button" type="button" @click="filters.search = ''; filters.source = ''; submit(1)">清除</button>
+        <button class="mvp-button" type="button" @click="filters.search = ''; filters.source = ''; filters.shipment_recovery = ''; submit(1)">清除</button>
       </form>
 
       <div class="status-help" aria-label="同步状态说明">
@@ -391,7 +467,7 @@ const hasActiveFilters = computed(() => Boolean(
           </div>
         </template>
       </GlobalGrid>
-      <p v-if="gridEnabled && props.progressFilterSnapshot" class="sync-filter-snapshot">
+      <p v-if="props.progressFilterSnapshot" class="sync-filter-snapshot">
         全库状态筛选：{{ props.progressFilterSnapshot.total.toLocaleString('zh-CN') }} 单 ·
         核验快照 {{ new Date(props.progressFilterSnapshot.generated_at).toLocaleString('zh-CN', { hour12: false }) }}
         <template v-if="!props.progressFilterSnapshot.remote_configured"> · 测试环境未连接官网，仅按 ERP 已有凭证判定</template>
@@ -466,14 +542,14 @@ const hasActiveFilters = computed(() => Boolean(
             <button v-if="props.wooOrderSync.can_import_today" type="button" class="mvp-button" :disabled="syncingWoo" @click="syncWooToday">导入网站新订单</button>
           </div>
 
-          <div v-if="canOperate()" class="advanced-line">
+          <div v-if="canOperate() && !recoveryMode" class="advanced-line">
             <strong>物流同步维护</strong>
             <label class="bulk-check"><input v-model="bulkMode" type="checkbox"> 开启本页批量选择</label>
             <button class="mvp-button" type="button" @click="batchAllPending">同步符合条件的待处理物流（最多100）</button>
             <button class="mvp-button" type="button" @click="retryPending">重试到期任务</button>
             <button class="mvp-button" type="button" @click="recoverStale">恢复超时任务</button>
           </div>
-          <div v-if="bulkMode && canOperate()" class="advanced-line">
+          <div v-if="bulkMode && canOperate() && !recoveryMode" class="advanced-line">
             <strong>选择本页订单</strong>
             <label v-for="order in props.orders.filter((item) => item.can_sync)" :key="order.id" class="bulk-check">
               <input type="checkbox" :checked="selected.includes(order.id)" @change="toggleSelected(order.id, ($event.target as HTMLInputElement).checked)"> {{ order.erp_order_id || '#' + order.id }}
@@ -502,7 +578,7 @@ const hasActiveFilters = computed(() => Boolean(
               </tbody>
             </table>
           </div>
-          <details v-if="canOperate()" class="legacy-tools">
+          <details v-if="canOperate() && !recoveryMode" class="legacy-tools">
             <summary>人工同步标记（不代表官网已核验）</summary>
             <div v-for="order in props.orders.filter((item) => item.can_operate)" :key="order.id" class="legacy-line">
               <strong>{{ order.erp_order_id || '#' + order.id }}</strong>

@@ -2,6 +2,8 @@
 
 namespace App\Modules\Sync\Experience\Controllers;
 
+use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Sync\Application\SyncOrchestrationService;
 use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use DomainException;
@@ -20,10 +22,19 @@ final class SyncOrchestrationController
         $data = $request->validate([
             'order_ids' => ['required', 'array', 'min:1', 'max:100'],
             'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'shipment_recovery' => ['sometimes', 'boolean'],
         ]);
+        $recoveryOnly = (bool) ($data['shipment_recovery'] ?? false);
+        if ($recoveryOnly) {
+            abort_unless(app(LogisticsTrackingPushAccess::class)->allows($request->user()), 403);
+            if ((string) config('tracking_sync_v2.manual_mode') === 'canary') {
+                $allowed = array_map('trim', explode(',', (string) config('tracking_sync_v2.manual_canary_order_ids', '')));
+                abort_unless(array_diff(array_map('strval', $data['order_ids']), $allowed) === [], 403);
+            }
+        }
 
         return $this->execute(
-            fn () => $this->orchestration->trackingSelected($data['order_ids'], $request->user()),
+            fn () => $this->orchestration->trackingSelected($data['order_ids'], $request->user(), recoveryOnly: $recoveryOnly),
             '所选 Tracking 写回',
         );
     }
@@ -54,6 +65,7 @@ final class SyncOrchestrationController
             'age_seconds' => ['nullable', 'integer', 'min:60', 'max:86400'],
             'limit' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
+
         return $this->execute(
             fn () => $this->orchestration->recoverStale(
                 $request->user(),
@@ -83,7 +95,7 @@ final class SyncOrchestrationController
 
         return Inertia::render('Sync/RunShow', [
             'run' => $this->serializeRun($run),
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
         ]);
     }
 

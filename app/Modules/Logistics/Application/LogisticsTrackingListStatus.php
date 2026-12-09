@@ -18,7 +18,7 @@ final class LogisticsTrackingListStatus
      * @param  list<int>  $shipmentIds
      * @return array<int, array<string,mixed>>
      */
-    public function forShipments(array $shipmentIds): array
+    public function forShipments(array $shipmentIds, bool $freshRemote = false): array
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', $shipmentIds))));
         if ($ids === []) {
@@ -113,7 +113,7 @@ final class LogisticsTrackingListStatus
             }
         }
 
-        $this->applyRemoteTrackingSnapshots($rootOrders, $shipmentFacts, $result);
+        $this->applyRemoteTrackingSnapshots($rootOrders, $shipmentFacts, $result, $freshRemote);
 
         return $result;
     }
@@ -127,7 +127,7 @@ final class LogisticsTrackingListStatus
      * @param  Collection<int,object>  $shipmentFacts
      * @param  array<int,array<string,mixed>>  $result
      */
-    private function applyRemoteTrackingSnapshots($rootOrders, $shipmentFacts, array &$result): void
+    private function applyRemoteTrackingSnapshots($rootOrders, $shipmentFacts, array &$result, bool $freshRemote): void
     {
         $gateway = app(WooCommerceTrackingGateway::class);
         if (! $gateway instanceof WooCommerceTrackingBatchInspector) {
@@ -169,7 +169,7 @@ final class LogisticsTrackingListStatus
         $missing = [];
         foreach (array_unique(array_values($providerByShipment)) as $providerOrderId) {
             $key = $this->remoteSnapshotCacheKey($connection, $providerOrderId);
-            $cached = Cache::get($key);
+            $cached = $freshRemote ? null : Cache::get($key);
             if (is_array($cached)) {
                 $snapshots[$providerOrderId] = $cached;
             } else {
@@ -219,7 +219,14 @@ final class LogisticsTrackingListStatus
                 fn ($item): bool => is_array($item)
                     && trim((string) ($item['tracking_number'] ?? '')) === $trackingNumber,
             ));
+            // Preserve explicit negative readback independently of historical
+            // Outbox/manual success. Recovery filtering needs current Woo facts.
+            $result[$shipmentId] ??= ['status' => 'pending', 'reason' => null];
+            $result[$shipmentId]['remote_inspected'] = true;
+            $result[$shipmentId]['remote_order_status'] = (string) ($snapshot['order_status'] ?? '');
             if ($matches === []) {
+                $result[$shipmentId]['remote_tracking_missing'] = true;
+
                 continue;
             }
 
@@ -244,6 +251,7 @@ final class LogisticsTrackingListStatus
             $result[$shipmentId] = [
                 'status' => 'conflict',
                 'reason' => '官网已有相同 Tracking，但物流商不一致或无法核验，系统不会覆盖',
+                'remote_inspected' => true,
                 'remote_tracking_conflict' => true,
                 'remote_order_status' => (string) ($snapshot['order_status'] ?? ''),
                 'verified_at' => $snapshot['checked_at'] ?? now()->toIso8601String(),
