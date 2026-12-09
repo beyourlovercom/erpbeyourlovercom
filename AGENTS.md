@@ -129,33 +129,9 @@ Normal authenticated employee workflows must not be artificially limited to a fe
 
 ---
 
-# HIGHEST OWNER-FROZEN ERP2 ADVANCED PARITY STANDARD V2 (2026-11-26)
-
-**Rule ID: `ERP2_ADVANCED_PARITY_P0_V2` · OWNER APPROVED · PERMANENT P0.** Mandatory for every existing, migrated and new ERP2 business page, feature, version sync and release acceptance. ERP1 is the minimum functional and UX baseline; ERP2 MUST inherit all valid functionality and equal or improve interaction and design. No simplified workbenches, missing actions, developer-form replacements or unjustified extra steps. Canonical Laravel business rules, role-based effective permissions, security and safety gates remain authoritative.
-
-**Only L5 Advanced Parity is PASS:** L1 route + L2 data + L3 complete function + L4 interaction + L5 approved shared components, compact design and real dual-site workflow evidence. Eight mandatory gates: S01 functional completeness, S02 data, S03 permissions, S04 interaction, S05 layout/design, S06 Unified Grid V2/shared components, S07 compact UI/feedback, S08 same-record/equivalent-snapshot and same-role real browser UAT. CI/build/HTTP 200/mock/actingAs alone cannot establish parity or employee UAT. Missing evidence = OPEN/FAIL; no parity-complete release or closure. Preserve Owner visual/UAT, CI, production authorization and all mutation/rollback gates; no production write tests.
-
-**PA4–PA6 upgrade in place:** PA4 rebaseline and reopen previously partial or simplified pages (P0 order detail/edit/create, logistics/allocation/fulfillment, KOL); PA5 verify full actual workflows and visual/permission/data equivalence, reuse U5–U6 evidence; PA6 require route-level L5 evidence and Owner acceptance. No duplicate implementation stream. Retain compliant work and historical evidence. Do not silently omit mature ERP1 functions or regress ERP2 approved improvements.
-
-Canonical full standard and acceptance-record contract: [docs/ERP2_ADVANCED_PARITY_V2.md](docs/ERP2_ADVANCED_PARITY_V2.md). Read it before every applicable task. Documentation adoption does not certify existing pages or authorize Production deployment.
-
----
-
-# HIGHEST OWNER-FROZEN ERP2 GLOBAL FRONTEND STANDARDS P0 (2026-11-26)
-
-**Rule ID: ERP2_GLOBAL_FRONTEND_STANDARDS_P0_V1 · OWNER APPROVED · MANDATORY.** Applies to every existing, migrated and new ERP2 business page. Incorporate into the existing PA4–PA6 full-page consistency work package; no independent implementation stream or separate production release.
-
-1. **Unified Grid V2:** All ERP2 business lists MUST reuse the approved shared Unified Grid V2 component and its account-level column preferences, search, filters, sorting and pagination contracts. No page-specific duplicate grid or column-settings implementation. Preserve canonical data and permissions.
-2. **Global Feedback Island V1:** Route dynamic operation success, failure, exceptions and HTTP 403/404/409 feedback through the shared feedback island with understandable messages. Do not replace the business workspace with raw error screens for recoverable errors. Keep required field validation, blocking safety alerts and destructive confirmations visible in context; never weaken authentication, authorization or error semantics.
-3. **Global Compact UI Standard V1:** Maximize visible business data and minimize top-of-page space. Put status counters, view switches and relevant buttons beside the page title wherever feasible; keep page-level actions in the canonical header action zone. Consolidate search/filter controls in the shared grid toolbar. Remove redundant titles, unnecessary whitespace, decorative cards and nonessential notices. Necessary static explanatory text belongs in the footer after business content. Dev/security-gate informational banners must not occupy business-page space; actual security gates remain enforced. Allow responsive wrapping and preserve accessibility and usability. Every avoidable row must be removed.
-
-**PA4:** Apply all three standards while fixing each page. **PA5:** Verify actual pages and workflow states, including layout density and feedback. **PA6:** Require route-by-route evidence of shared grid reuse, feedback handling and compact layout; any noncompliant business page blocks final acceptance. Preserve existing Owner visual/UAT, CI, frontend-only architecture, security and production release gates. Documentation adoption is not evidence of implementation or authorization to deploy. These ERP2-specific presentation requirements supplement existing compact workspace, grid and action-placement rules.
-
----
-
 # OWNER-FROZEN ERP RELEASE LOG AND RISK-BASED BACKUP (2026-11-26)
 
-**Mandatory for ERP1 and ERP2.** Each verified release must be recorded in the single canonical Markdown file `resources/content/changelog/erp-changelog.md`. Add a dated section (`## YYYY-MM-DD`, Beijing date; append to an existing same-date section), concise Chinese user-facing changes grouped by module, and actual ERP1/ERP2 release scope. Do not label merged-only, candidate-only or pending UAT work as released. Preserve prior entries; no database-backed changelog editor, no separate ERP2 copy of the content. Synchronize the committed Markdown to the affected runtime and verify the read-only `/settings/changelog` page; later content changes require no frontend rebuild.
+**Mandatory for ERP1.** Each verified release must be recorded in the single canonical Markdown file `resources/content/changelog/erp-changelog.md`. Add a dated section (`## YYYY-MM-DD`, Beijing date; append to an existing same-date section), concise Chinese user-facing changes grouped by module, and actual ERP1 release scope. Do not label merged-only, candidate-only or pending UAT work as released. Preserve prior entries; no database-backed changelog editor. Synchronize the committed Markdown to the affected runtime and verify the read-only `/settings/changelog` page; later content changes require no frontend rebuild.
 
 Routine low-risk and normal releases do not require a new database backup by default. Assess actual data impact, not the name of the feature. Schema changes, migrations, destructive or mass historical writes require a verified pre-change database backup. For other high-impact business changes assess risk explicitly. Use ERP's authorized two-stage backup entry when needed; confirm file integrity and timestamp, without requiring download. Preserve CI, authorization, rollback and readback gates; never bypass a blocked security action.
 
@@ -167,11 +143,11 @@ All SKUs starting with 00W (case-insensitive, trimmed, including bundles startin
 
 # HIGHEST OWNER-FROZEN ERP1 ONLY RELEASE (2026-11-27)
 
-Owner directive: stop independent ERP2 upgrades, feature development and synchronized releases. Preserve all historical ERP2 artifacts. ERP1 remains the sole business development and production release target; ERP V4 native reverse UI migration into ERP1 may continue. Do not redeploy ERP2 or resume the forward business migration without explicit new Owner authorization.
+Owner directive (2026-12-08): ERP1 is the sole business development and production release target. The retired parallel frontend environment must not be provisioned, deployed, or restored. ERP V4 native UI improvements in ERP1 and isolated backup/restore acceptance remain permitted. Preserve ERP1 business contracts and existing release gates.
 
 # HIGHEST OWNER-FROZEN ERP GLOBAL SKU ISOLATION P0 V2 (2026-11-26)
 
-**Rule ID: ERP_GLOBAL_SKU_ISOLATION_P0 · OWNER APPROVED · MANDATORY for ERP1, ERP2 and every existing/future warehouse and provider.** This supplements and enforces the 2026-11-15 global SKU stock gate (#782/#783). One SKU-specific exception must not block unrelated healthy SKUs/orders in the same warehouse or other warehouses. Warehouse/provider-specific code MUST reuse the global per-SKU decision contract; do not introduce conflicting all-or-nothing SKU validation. ERP2 reuses ERP1 Laravel business rules, not a second stock engine.
+**Rule ID: ERP_GLOBAL_SKU_ISOLATION_P0 · OWNER APPROVED · MANDATORY for ERP1 and every existing/future warehouse and provider.** This supplements and enforces the 2026-11-15 global SKU stock gate (#782/#783). One SKU-specific exception must not block unrelated healthy SKUs/orders in the same warehouse or other warehouses. Warehouse/provider-specific code MUST reuse the global per-SKU decision contract; do not introduce conflicting all-or-nothing SKU validation.
 
 **Mandatory behavior:** unknown zero-stock and positive-stock SKU identities are individually quarantined, audited and never applied as verified inventory or used for dispatch; healthy independently verified rows remain eligible. Each order checks all and only its own required SKU/warehouse pairs atomically, with fresh trusted provider stock, verified identity, reservations, permissions, review, channel and duplicate-prevention gates. Preserve prior valid stock history but do not treat quarantined/stale stock as dispatchable. Never invent product identities, bypass external write authorization or weaken whole-source integrity checks. An unauthentic, inaccessible, incomplete, truncated or invalid provider response (including invalid totals or untrusted source identity) must fail closed for the affected source; other independent warehouses remain unaffected.
 
@@ -190,18 +166,6 @@ Every Owner-facing, isolated Local/Dev/UAT acceptance environment must support t
 This standard is exclusively for verified isolated, non-public test environments (local machine or access-controlled private network), with no Production database, real customer records, live provider credentials or outbound real OMS/Woo/payment/email writes. Never enable this predictable credential on a public-facing or Production system, on shared real-data staging, or as an authentication bypass. Public Dev access requires a separate independent access-control gate; if isolation or safe access cannot be verified, report BLOCKED rather than weakening authentication. Do not alter real employee accounts or expose real secrets. Preserve all existing release, permissions, UAT and device-selection gates.
 
 Before handing off an acceptance URL, explicitly verify the unified login; do not declare Owner UAT PASS without Owner acceptance. This is the highest-priority Owner-facing acceptance credential rule, subject to the above isolation and security boundaries.
-
----
-
-# HIGHEST OWNER-FROZEN ERP2 FRONTEND-ONLY ARCHITECTURE V1 (2026-11-23)
-
-**Rule ID: `ERP2_OWNER_FROZEN_FRONTEND_ONLY_V1` · Owner approved · ERP2 highest priority.** This is the canonical ERP2 upgrade architecture, superseding earlier ERP2 parallel-system / rebuilding roadmap assumptions. **ERP2 is a Vben/Vue/AG Grid FRONTEND replacement for ERP1, NOT a second ERP.** Reuse the existing ERP1 Laravel Controllers/Services, business rules, user authentication and permissions, products/SKUs, KOL, orders, inventory, warehouse mapping, shipment and accounting models unchanged. For Dev, restore a matching-schema copy of the existing ERP1 database into a **separate isolated ERP2 Dev database**; never write from Dev to ERP1 Production DB. Do not rebuild a second SKU, auth, warehouse, logistics or order service. JSON transport adapters are allowed; extra business engines are not.
-
-**Domains / sequence:** ERP1 Production remains `https://erp.beyourlover.com` and active; ERP2 Dev/UAT target is `https://erp2.beyourlover.com`, gated by actual DNS + TLS + authentication + isolated data + outbound-write blocking tests. Only after all target functions are stable, real workflow UAT and separate Owner release authorization may ERP2 replace the ERP1 frontend at `erp.beyourlover.com`. Do not present localhost/Tailscale as a verified public domain.
-
-**Execution defaults:** `007windows` is the **primary ERP2 Dev host** for direct editing, building and local browser UAT. Prefer same-LAN or Tailscale tailnet access to approximate LAN speed, instead of ephemeral loopback-only links. GitHub remains the only code source of truth. Dev can be edited and reset rapidly; one scheduled ERP2 DB/config/commit snapshot per day is sufficient for ordinary development (with additional recovery point before destructive schema changes). External OMS/Woo/WMS/payment/email/webhook writes must stay disabled or simulated in Dev, and ERP1 Production release gates remain unchanged. READY devices and existing Chrome sessions must not be restarted.
-
-**Authoritative roadmap and explicit prohibitions:** `docs/10_Planning_Roadmap/ERP2_OWNER_FROZEN_FRONTEND_ONLY_20261123.md`. Never plan hundreds of hours as a second-ERP rebuild, treat synthetic SQLite `products=0` as real ERP1 source, reconstruct warehouse SKUs/users manually, claim full shipment PASS from interface tests alone, or change ERP1 Production while delivering isolated ERP2 Dev. This rule applies to all future ERP2 tasks and supersedes conflicting older ERP2 plans; it does not supersede the already frozen ERP1 Production business/tab mutation contracts below.
 
 ---
 
