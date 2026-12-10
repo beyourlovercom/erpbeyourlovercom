@@ -14,7 +14,7 @@ function toggleAll(){selection.value=allSelected.value?[]:props.products.data.ma
 function filter(){router.get('/products/tags',filters.value,{preserveState:true,replace:true})}
 const batch = useForm({product_ids:[] as number[],action:'lifecycle',value:''})
 const values = computed<Record<string,string>>(()=>batch.action==='lifecycle'?props.lifecycles:batch.action==='supply'?props.supplyTypes:Object.fromEntries(props.tags.filter(t=>batch.action==='remove_tag'||t.is_active).map(t=>[String(t.id),t.name])))
-watch(()=>batch.action,()=>{batch.value=''})
+watch(()=>batch.action,()=>{batch.value=''},{flush:'sync'})
 function applyBatch(){
   if(!props.canOperate||!selection.value.length||!batch.value||batch.processing)return
   if(!window.confirm('确认对本页选中的 '+selection.value.length+' 个产品执行「'+values.value[batch.value]+'」？'+(batch.action==='lifecycle'&&protectedLifecycle(batch.value)?'官网目标状态为 Sold Out，真实库存不变。':'')))return

@@ -10,6 +10,7 @@ use App\Modules\Products\Application\Contracts\SkuAliasRepository;
 use App\Modules\Products\Application\Contracts\SkuReconciliationRepository;
 use App\Modules\Products\Application\Contracts\WeightEvidenceRepository;
 use App\Modules\Products\Application\Contracts\WooCommerceProductGateway;
+use App\Modules\Products\Application\Contracts\WooCommerceProductSaleGateway;
 use App\Modules\Products\Application\Contracts\WooCommerceProductInboundStore;
 use App\Modules\Products\Application\WooCommerceProductInboundService;
 use App\Modules\Products\Experience\Console\ImportConfirmedProductCostsCommand;
@@ -37,6 +38,7 @@ final class ProductsServiceProvider extends ServiceProvider
         $this->app->bind(ConfirmedProductCostSourceRepository::class, EloquentConfirmedProductCostSourceRepository::class);
         $this->app->bind(ProductCostEvidenceReader::class, EloquentProductCostEvidenceReader::class);
         $this->app->bind(WooCommerceProductGateway::class, HttpWooCommerceProductGateway::class);
+        $this->app->bind(WooCommerceProductSaleGateway::class, HttpWooCommerceProductGateway::class);
         $this->app->bind(WooCommerceProductInboundStore::class, EloquentWooCommerceProductInboundStore::class);
     }
 

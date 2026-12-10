@@ -3,11 +3,12 @@
 namespace App\Modules\Products\Infrastructure\WooCommerce;
 
 use App\Modules\Products\Application\Contracts\WooCommerceProductGateway;
+use App\Modules\Products\Application\Contracts\WooCommerceProductSaleGateway;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
-final class HttpWooCommerceProductGateway implements WooCommerceProductGateway
+final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, WooCommerceProductSaleGateway
 {
     public function descriptor(): array
     {
@@ -39,6 +40,36 @@ final class HttpWooCommerceProductGateway implements WooCommerceProductGateway
         $payload = $response->json();
         if (! is_array($payload)) throw new RuntimeException('WooCommerce Products response is invalid.');
         return array_values(array_filter($payload, 'is_array'));
+    }
+
+    /**
+     * Exact identity is resolved by the caller from the canonical connection
+     * and product/variation references. This adapter does not guess IDs.
+     * Only the stock status is written; never change quantity, manage_stock,
+     * backorders, prices, publish status or the SKU.
+     */
+    public function markOutOfStock(int $productId, ?int $variationId = null): array
+    {
+        $this->assertConfigured();
+        if ($productId <= 0 || ($variationId !== null && $variationId <= 0)) {
+            throw new RuntimeException('Invalid canonical Woo product identity.');
+        }
+        $url = $this->productUrl($productId).($variationId === null ? '' : '/variations/'.$variationId);
+        $expectedId = $variationId ?? $productId;
+        $before = $this->client()->get($url)->throw()->json();
+        if (!is_array($before) || (int) ($before['id'] ?? 0) !== $expectedId) {
+            throw new RuntimeException('Woo product identity readback mismatch.');
+        }
+        if (($before['stock_status'] ?? null) === 'outofstock') {
+            return ['verified' => true, 'written' => false];
+        }
+        $this->client()->put($url, ['stock_status' => 'outofstock'])->throw();
+        $after = $this->client()->get($url)->throw()->json();
+        if (!is_array($after) || (int) ($after['id'] ?? 0) !== $expectedId
+            || ($after['stock_status'] ?? null) !== 'outofstock') {
+            throw new RuntimeException('Woo product Sold Out readback was not verified.');
+        }
+        return ['verified' => true, 'written' => true];
     }
 
     private function client(): PendingRequest

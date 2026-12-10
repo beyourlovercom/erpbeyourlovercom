@@ -34,9 +34,10 @@ final class ProductTagsController
         $page = $this->products->list($filters, (int) ($filters['per_page'] ?? 50));
         $page->getCollection()->load('tags');
         $stock = $this->inventory->forProductIds($page->getCollection()->modelKeys());
+        $intents = $this->tags->saleIntents($page->getCollection());
 
         return Inertia::render('Products/Tags', [
-            'products' => $page->through(fn (Product $product) => $this->tags->row($product, $stock[$product->id] ?? [])),
+            'products' => $page->through(fn (Product $product) => $this->tags->row($product, $stock[$product->id] ?? [], $intents[$product->id] ?? null)),
             'filters' => $filters,
             ...$this->tags->options(),
             'canOperate' => $request->user()->can('products.operate'),
@@ -67,8 +68,8 @@ final class ProductTagsController
         ]);
         $value = $data['value'];
         $changes = match ($data['action']) {
-            'lifecycle' => ['lifecycle_status' => validator(['value' => $value], ['value' => Rule::in(array_keys(ProductTagPolicy::LIFECYCLES))])->validate()['value']],
-            'supply' => ['supply_type' => validator(['value' => $value], ['value' => Rule::in(array_keys(ProductTagPolicy::SUPPLY_TYPES))])->validate()['value']],
+            'lifecycle' => ['lifecycle_status' => validator(['value' => $value], ['value' => [Rule::in(array_keys(ProductTagPolicy::LIFECYCLES))]])->validate()['value']],
+            'supply' => ['supply_type' => validator(['value' => $value], ['value' => [Rule::in(array_keys(ProductTagPolicy::SUPPLY_TYPES))]])->validate()['value']],
             'add_tag', 'remove_tag' => [($data['action'] === 'add_tag' ? 'add_tag_ids' : 'remove_tag_ids') => [(int) validator(['value' => $value], ['value' => ['integer', Rule::exists('product_tags', 'id')]])->validate()['value']]],
         };
         $this->tags->updateProducts(array_map('intval', $data['product_ids']), $changes, $request->user());

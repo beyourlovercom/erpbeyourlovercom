@@ -8,13 +8,18 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\InventoryStockStatus;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductTag;
+use App\Modules\Sync\Application\SyncOutboxService;
+use App\Modules\Sync\Infrastructure\Models\SyncOutbox;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 final class ProductTagsService
 {
-    public function __construct(private readonly AuditRecorder $audit) {}
+    public function __construct(
+        private readonly AuditRecorder $audit,
+        private readonly SyncOutboxService $outbox,
+    ) {}
 
     public function options(): array
     {
@@ -25,7 +30,7 @@ final class ProductTagsService
         ];
     }
 
-    public function row(Product $product, array $stockRows): array
+    public function row(Product $product, array $stockRows, ?SyncOutbox $saleIntent = null): array
     {
         return [
             'id' => (int) $product->id,
@@ -40,8 +45,7 @@ final class ProductTagsService
             ])->values()->all(),
             'stock_labels' => $this->stockLabels($stockRows),
             // Never report a remote sale state from a local lifecycle choice.
-            'woo_sale_state' => ProductTagPolicy::requiresSoldOut($product->lifecycle_status)
-                ? '目标 Sold Out · 尚未核实' : '按库存销售 · 尚未核实',
+            'woo_sale_state' => $this->saleState($product, $saleIntent),
         ];
     }
 
@@ -49,7 +53,42 @@ final class ProductTagsService
     {
         $product->loadMissing('tags');
 
-        return ['product' => $this->row($product, $stockRows), ...$this->options()];
+        $intent = $this->saleIntents([$product])[(int) $product->id] ?? null;
+        return ['product' => $this->row($product, $stockRows, $intent), ...$this->options()];
+    }
+
+    /** @param iterable<Product> $products */
+    public function saleIntents(iterable $products): array
+    {
+        $pointers = [];
+        foreach ($products as $product) {
+            if ($product->sale_sync_outbox_id !== null) {
+                $pointers[(int) $product->id] = (int) $product->sale_sync_outbox_id;
+            }
+        }
+        if (!$pointers) return [];
+        $rows = SyncOutbox::query()->whereIn('id', array_values($pointers))
+            ->where('operation', 'woocommerce.product_sale_outbound')->get()->keyBy('id');
+        $result = [];
+        foreach ($pointers as $productId => $intentId) {
+            $row = $rows->get($intentId);
+            if ($row && (string) $row->aggregate_id === (string) $productId) $result[$productId] = $row;
+        }
+
+        return $result;
+    }
+
+    private function saleState(Product $product, ?SyncOutbox $intent): string
+    {
+        $goal = ProductTagPolicy::requiresSoldOut($product->lifecycle_status) ? '目标 Sold Out' : '按库存销售';
+        if (!$intent) return $goal.' · 尚未核实';
+        return $goal.' · '.match ($intent->status->value) {
+            'pending' => '等待官网同步',
+            'processing' => '同步中',
+            'completed' => '已回读核实',
+            'failed' => '同步失败，待处理',
+            default => '尚未核实',
+        };
     }
 
     public function stockLabels(array $stockRows): array
@@ -123,6 +162,27 @@ final class ProductTagsService
                 sort($newIds);
                 if ($newIds !== $oldIds) {
                     $product->tags()->sync($newIds);
+                }
+                $oldBlocked = ProductTagPolicy::requiresSoldOut($before['lifecycle_status']);
+                $newBlocked = ProductTagPolicy::requiresSoldOut($product->lifecycle_status);
+                if ($oldBlocked !== $newBlocked) {
+                    // Persist the staff decision and durable intent together. No HTTP
+                    // call from the interactive product grid or detail request.
+                    $revision = (int) $product->sale_sync_revision + 1;
+                    $connection = (string) config('services.woocommerce.connection_key', 'beyourlover.com');
+                    $intent = $this->outbox->enqueue([
+                        'idempotency_key' => 'woo-product-sale:'.hash('sha256', $connection.'|'.$product->id.'|'.$revision),
+                        'operation' => 'woocommerce.product_sale_outbound',
+                        'aggregate_type' => 'product',
+                        'aggregate_id' => (string) $product->id,
+                        'provider_key' => 'woocommerce',
+                        'connection_key' => $connection,
+                        'payload' => ['product_id' => (int) $product->id, 'revision' => $revision,
+                            'desired_sold_out' => $newBlocked],
+                        'max_attempts' => 3,
+                    ]);
+                    $product->sale_sync_revision = $revision;
+                    $product->sale_sync_outbox_id = $intent->id;
                 }
                 if ($product->isDirty()) {
                     $product->save();

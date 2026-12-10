@@ -54,6 +54,7 @@ final class ProductActivityProjection
     {
         return match ($action) {
             'product.created' => '创建产品', 'product.updated' => '更新产品', 'product.deleted' => '删除产品',
+            'product.tags.updated' => '更新产品标签',
             'product.weight_evidence.created' => '创建重量证据', 'product.weight_evidence.adopted' => '采用重量证据',
             'product.weight_evidence.rejected' => '拒绝重量证据', 'product.weight.cleared' => '清除产品重量',
             'product.external_reference.created' => '创建外部引用', 'product.sku_alias.created' => '创建 SKU 别名',
