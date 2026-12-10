@@ -17,6 +17,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/b2b/data/source-workbooks/{version}/download', [W::class, 'download'])->whereNumber('version')->name('b2b.sources.download');
     Route::get('/b2b/data/source-workbooks/{version}/updated-download', [W::class, 'downloadUpdated'])->whereNumber('version')->name('b2b.sources.updated-download');
     Route::post('/b2b/data/source-workbooks/{version}/mapping', [W::class, 'map'])->whereNumber('version')->middleware('throttle:30,1,b2b-map')->name('b2b.sources.mapping');
+    Route::post('/b2b/data/source-workbooks/{version}/create-product', [W::class, 'createProduct'])->whereNumber('version')->middleware('throttle:30,1,b2b-source-create')->name('b2b.sources.create-product');
     Route::post('/b2b/data/source-workbooks/{version}/mapping-review', [W::class, 'reviewMapping'])->whereNumber('version')->middleware('throttle:30,1,b2b-map-review')->name('b2b.sources.mapping-review');
     Route::post('/b2b/data/source-workbooks/{version}/submit', [W::class, 'submit'])->whereNumber('version')->middleware('throttle:10,1,b2b-source-submit')->name('b2b.sources.submit');
     Route::get('/b2b/data/books', [C::class, 'books'])->name('b2b.books');
