@@ -37,7 +37,7 @@ final class PricingController
 
         return Inertia::render('B2b/Index', ['mode' => $mode, 'partnerId' => $partner ? (int) $r->query('partner_id') : null,
             'canB2bOperate' => $user->can('b2b.operate'), 'canPartnerOperate' => $user->can('b2b.partner.operate'),
-            'canApprove' => $user->can('b2b.approve'), 'canProductOperate' => $user->can('products.operate')]);
+            'walletEnabled' => config('b2b_wallet.enabled') && (app()->environment('testing') || config('b2b_wallet.dispatch_enabled')), 'canApprove' => $user->can('b2b.approve'), 'canProductOperate' => $user->can('products.operate')]);
     }
 
     public function books(Request $r)

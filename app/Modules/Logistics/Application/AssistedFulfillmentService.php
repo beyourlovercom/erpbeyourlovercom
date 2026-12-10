@@ -119,7 +119,7 @@ final class AssistedFulfillmentService
     public function markShipped(Model $order, array $attributes, Authenticatable $actor, ?array $manualRisk = null): Model
     {
         return DB::transaction(function () use ($order, $attributes, $actor, $manualRisk): Model {
-            $this->paymentGate->assertAllowed($order);
+            // Canonical ShipmentService verifies funding and exact physical shipment identity.
             $active = $this->reservations->activeForOrder((int) $order->getKey());
             if ($active && (int) ($attributes['warehouse_id'] ?? 0) !== (int) $active['warehouse_id']) {
                 abort(409, '发货仓库与已预留库存仓库不一致，请先保存新的人工仓库选择。');

@@ -2,11 +2,13 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Orders\Application\PaymentAuthorityService;
 use App\Modules\Orders\Application\PaymentAuthorityState;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\WooOrderSyncHealthReader;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Schema;
 
 final class FulfillmentPaymentGate
 {
@@ -19,21 +21,38 @@ final class FulfillmentPaymentGate
             ? $order
             : Order::query()->whereKey($order->getKey())->firstOrFail();
 
+        if (Schema::hasTable('b2b_wallet_orders')) {
+            $wallet = app(DropshippingWallet::class)->dispatchDecision($canonical);
+            if ($wallet !== null) {
+                return $wallet;
+            }
+        }
+
         return $this->decision($this->payments->state($canonical));
     }
 
     /** @param iterable<Order> $orders @return array<int,array{allowed:bool,state:string,reason_code:string,reason_label:string}> */
     public function prepare(iterable $orders): array
     {
-        return collect($this->payments->statesFor($orders))
-            ->map(fn (PaymentAuthorityState $state): array => $this->decision($state))
-            ->all();
+        $orders = collect($orders);
+        $decisions = collect($this->payments->statesFor($orders))->map(fn (PaymentAuthorityState $state): array => $this->decision($state))->all();
+        if (Schema::hasTable('b2b_wallet_orders')) {
+            foreach (app(DropshippingWallet::class)->dispatchDecisions($orders) as $id => $decision) {
+                $decisions[$id] = $decision;
+            }
+        }
+
+        return $decisions;
     }
 
     /** New dispatch only: use local synchronized payment and inbound sync health. */
     public function evaluateDispatch(Model $order): array
     {
         $decision = $this->evaluate($order);
+        if (str_starts_with($decision['state'], 'wallet_') && $decision['allowed']) {
+            $canonical = $order instanceof Order ? $order : Order::query()->whereKey($order->getKey())->firstOrFail();
+            $decision = app(DropshippingWallet::class)->admitDispatch($canonical);
+        }
 
         return $this->dispatchDecision($decision);
     }
@@ -63,6 +82,15 @@ final class FulfillmentPaymentGate
     public function assertDispatchAllowed(Model $order): void
     {
         $decision = $this->evaluateDispatch($order);
+        abort_unless($decision['allowed'], 409, $decision['reason_label']);
+    }
+
+    /** Used only by canonical actual-shipment confirmation, never by allocation/export/send. */
+    public function assertConfirmationAllowed(Model $order): void
+    {
+        $canonical = $order instanceof Order ? $order : Order::query()->whereKey($order->getKey())->firstOrFail();
+        $decision = Schema::hasTable('b2b_wallet_orders') ? app(DropshippingWallet::class)->confirmationDecision($canonical) : null;
+        $decision ??= $this->decision($this->payments->state($canonical));
         abort_unless($decision['allowed'], 409, $decision['reason_label']);
     }
 

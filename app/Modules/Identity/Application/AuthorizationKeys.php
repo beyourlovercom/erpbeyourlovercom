@@ -79,6 +79,7 @@ enum AuthorizationKeys: string
     case B2bView = 'b2b.view';
     case B2bOperate = 'b2b.operate';
     case B2bApprove = 'b2b.approve';
+    case B2bWalletFinance = 'b2b.wallet.finance';
     case PartnerPricingView = 'b2b.partner.view';
     case PartnerPricingOperate = 'b2b.partner.operate';
 }

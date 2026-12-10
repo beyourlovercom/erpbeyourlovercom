@@ -64,5 +64,11 @@
     "growth_bound": "One blue-label task per final independent restock order; reuse existing bounded worker attempts and private artifact storage.",
     "retention": "Keep immutable V2 task and output alongside original restock records.",
     "recovery": "Verified database and private file backup; do not roll back while independent tasks exist."
+  },
+  "2026_12_10_180000_create_b2b_dropshipping_wallet.php": {
+    "classification": "L2",
+    "growth_bound": "One account per company, one commitment per root order, one charge record per original physical shipment, one posting per bank receipt and per shipment plus corrections and credential audit events.",
+    "retention": "Append-only financial evidence and private receipt bytes; no automatic deletion. Financial and order links restrict deletion.",
+    "recovery": "Disable wallet and dispatch before recovery; backup ledger and immutable snapshots; refuse destructive rollback if nonempty."
   }
 }
