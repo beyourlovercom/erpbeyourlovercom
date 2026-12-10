@@ -14,6 +14,13 @@ final class GuidesKnowledgeBaseTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // HTTP feature assertions do not require a frontend bundle; browser UAT verifies the real build.
+        $this->withoutVite();
+    }
+
     public function test_viewer_sees_only_published_guides_and_h2_toc_is_generated(): void
     {
         $viewer = $this->userWith(['guides.view']);
