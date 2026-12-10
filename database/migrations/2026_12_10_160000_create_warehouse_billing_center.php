@@ -36,8 +36,8 @@ return new class extends Migration
             $t->json('evidence');
             $t->foreignId('uploaded_by')->nullable()->constrained('users')->nullOnDelete();
             $t->timestamp('uploaded_at');
-            $t->unique(['warehouse_id', 'source_hash']);
-            $t->index(['warehouse_id', 'invoice_date']);
+            $t->unique(['warehouse_id', 'source_hash'], 'wb_compare_warehouse_hash_uq');
+            $t->index(['warehouse_id', 'invoice_date'], 'wb_compare_warehouse_date_idx');
         });
     }
 

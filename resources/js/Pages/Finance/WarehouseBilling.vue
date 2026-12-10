@@ -30,7 +30,7 @@ async function upload(){if(!file.value||busy.value)return;busy.value=true;error.
  <Head title="仓库月度账单 · BYL ERP"/>
  <AuthenticatedLayout title="仓库月度账单" :breadcrumbs="['BYL ERP','算账','仓库月度账单']">
   <section class="mvp-page wb-page">
-   <div class="mvp-page-heading"><div><p class="mvp-kicker">FINANCE / WAREHOUSE BILLING CENTER</p><h2>仓库月度账单及自动对账</h2><p>MorePlus API 费用快照与仓库原账单独立保存；不改变已确认财务成本。</p></div><Link class="mvp-button" href="/accounting/order-costs">返回订单利润</Link></div>
+   <div class="mvp-page-heading"><div><p class="mvp-kicker">FINANCE / WAREHOUSE BILLING CENTER</p><h2>仓库月度账单及自动对账</h2><p>MorePlus API 费用快照与仓库原账单独立保存；不改变已确认财务成本。</p></div><div class="wb-tabs"><Link class="mvp-button" href="/guides/manuals">操作手册</Link><Link class="mvp-button" href="/accounting/order-costs">返回订单利润</Link></div></div>
    <div class="mvp-card wb-filters">
     <label>仓库<select disabled><option>{{warehouse.name}} · {{warehouse.code}}</option></select></label>
     <label>API 业务月份（出库 UTC）<input v-model="month" type="month"/></label>
