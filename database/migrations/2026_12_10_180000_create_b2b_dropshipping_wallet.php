@@ -13,6 +13,10 @@ return new class extends Migration
             $t->id();
             $t->foreignId('company_id')->unique()->constrained('companies')->restrictOnDelete();
             $t->string('currency', 3)->default('USD');
+            $t->char('portal_digest', 64)->nullable()->unique();
+            $t->timestamp('portal_expires_at')->nullable();
+            $t->foreignId('portal_issued_by')->nullable()->constrained('users')->restrictOnDelete();
+            $t->timestamp('portal_issued_at')->nullable();
             $t->foreignId('opened_by')->constrained('users')->restrictOnDelete();
             $t->timestamps();
         });
@@ -32,6 +36,19 @@ return new class extends Migration
             $t->foreignId('shipment_id')->nullable()->unique()->constrained('shipments')->restrictOnDelete();
             $t->timestamps();
             $t->index(['account_id', 'state'], 'b2b_wo_account_state_idx');
+        });
+        Schema::create('b2b_wallet_packages', function (Blueprint $t) {
+            $t->id();
+            $t->foreignId('wallet_order_id')->constrained('b2b_wallet_orders')->restrictOnDelete();
+            $t->foreignId('shipment_id')->unique()->constrained('shipments')->restrictOnDelete();
+            $t->foreignId('fulfillment_order_id')->unique()->constrained('orders')->restrictOnDelete();
+            $t->unsignedInteger('quantity');
+            $t->unsignedBigInteger('product_cents');
+            $t->unsignedBigInteger('freight_cents');
+            $t->string('freight_source', 32);
+            $t->json('freight_evidence')->nullable();
+            $t->char('items_hash', 64);
+            $t->timestamps();
         });
         Schema::create('b2b_wallet_entries', function (Blueprint $t) {
             $t->id();
@@ -55,6 +72,7 @@ return new class extends Migration
             throw new RuntimeException('WALLET_NONEMPTY_ROLLBACK_FORBIDDEN');
         }
         Schema::dropIfExists('b2b_wallet_entries');
+        Schema::dropIfExists('b2b_wallet_packages');
         Schema::dropIfExists('b2b_wallet_orders');
         Schema::dropIfExists('b2b_wallet_accounts');
     }

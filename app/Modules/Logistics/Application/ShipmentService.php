@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotConsumptionCapture;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired;
 use App\Modules\Inventory\Application\ProductPackagingStandardReader;
@@ -21,6 +22,7 @@ use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Application\OrderWorkflowStatusService;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Sync\Application\ManualSyncService;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -204,6 +206,14 @@ final class ShipmentService
                 })->exists(),
                 409, '该订单正在异常处理，请先解除异常再确认发货。');
             $this->assertNoPendingReview($lockedOrder);
+            $wallet = app(DropshippingWallet::class);
+            // An identical recorded shipment may be read, never rewritten.
+            if (config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled') && $lockedOrder instanceof Order
+                && $wallet->canReplayShipment($lockedOrder, $attributes)) {
+                $wallet->afterShipmentConfirmed($lockedOrder);
+
+                return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync', 'financials', 'costEntries']);
+            }
             $this->paymentGate->assertAllowed($lockedOrder);
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
             abort_if($verifiedShipOutAttemptId !== null && strtoupper((string) $shipment->warehouse?->code) !== 'US-LA',
@@ -328,6 +338,9 @@ final class ShipmentService
                 $this->record($actor, 'shipment.marked_shipped', $shipment, $before, $this->snapshot($shipment), 'manual_fulfillment');
             }
             $this->aggregateStatus->reconcile($lockedOrder, $actor);
+            if ($lockedOrder instanceof Order && config('b2b_wallet.dispatch_enabled') && config('b2b_wallet.enabled')) {
+                $wallet->afterShipmentConfirmed($lockedOrder);
+            }
 
             return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync', 'financials', 'costEntries']);
         });

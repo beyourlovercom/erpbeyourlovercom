@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Dealer prepaid account</title>
+<style>body{margin:0;background:#f5f6f9;color:#202538;font:15px/1.5 system-ui,sans-serif}main{max-width:1120px;padding:24px;margin:auto}section{background:white;border:1px solid #dfe3e9;border-radius:12px;padding:18px;margin:16px 0}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.metrics strong{display:block;font-size:26px}input,button{padding:10px;border:1px solid #b7c0cf;border-radius:6px;max-width:100%;box-sizing:border-box}input{width:100%;margin:8px 0}button{background:#243e60;color:white;cursor:pointer}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:10px;text-align:left;border-bottom:1px solid #e6e9ef}th{background:#f4f6fa}small{color:#57647a}.error{color:#b91c1c}header{display:flex;justify-content:space-between;align-items:center}</style></head>
+<body><main><header><h1>Dealer prepaid account</h1>@if($wallet)<form action="/b2b/wallet-portal/logout" method="post">@csrf<button>Sign out</button></form>@endif</header>
+@if(!$wallet)
+<section><h2>Sign in</h2><p>Enter the separate wallet access code provided by our finance team. Your public quotation link or quotation password does not grant account access.</p>@if(session('wallet_error'))<p class="error">{{session('wallet_error')}}</p>@endif
+<form method="post" action="/b2b/wallet-portal/login">@csrf<label for="code">Wallet access code</label><input id="code" name="access_code" type="password" maxlength="64" required autocomplete="off"><button>View account</button></form></section>
+@else
+<h2>{{$wallet['company']}}</h2>
+@php
+$money=fn($n)=>($n<0?'−':'').'$'.number_format(abs($n)/100,2);
+$state=['waiting'=>'Awaiting funds','reserved'=>'Funds reserved','partial'=>'Partially shipped','charged'=>'Charged','cancelled'=>'Cancelled','refunded'=>'Refunded to balance'];
+$source=['estimated'=>'Estimated','moreplus_api_provisional'=>'Warehouse API (provisional)','confirmed_bill'=>'Final warehouse invoice','mixed'=>'Mixed / pending adjustment'];
+$kind=['recharge'=>'Bank deposit','shipment_charge'=>'Shipment charge','freight_adjustment'=>'Freight adjustment','recharge_reversal'=>'Deposit reversal','order_refund'=>'Refund to balance','order_cancelled'=>'Order cancelled'];
+@endphp
+<div class="metrics">@foreach(['available_cents'=>'Available balance','posted_cents'=>'Account balance','reserved_cents'=>'Reserved for shipments'] as $k=>$label)<section><small>{{$label}} (USD)</small><strong>{{$money($wallet['balances'][$k])}}</strong></section>@endforeach</div>
+<section><h2>Orders</h2><p>Product price plus shipping. Estimated shipping is USD 12 per item until confirmed; warehouse fee adjustments appear in your ledger.</p><div class="scroll"><table><thead><tr><th>Reference</th><th>ERP order</th><th>Qty</th><th>Product total</th><th>Shipping</th><th>Shipping basis</th><th>Reserved</th><th>Status</th></tr></thead><tbody>@forelse($wallet['orders'] as $r)<tr><td>{{$r->external_order_number}}</td><td>{{$r->erp_order_id}}</td><td>{{$r->quantity}}</td><td>{{$money($r->product_cents)}}</td><td>{{$money($r->freight_cents)}}</td><td>{{$source[$r->freight_source]??'Pending review'}}</td><td>{{$money($r->reserved_cents)}}</td><td>{{$state[$r->state]??'Pending review'}}</td></tr>@empty<tr><td colspan="8">No orders yet.</td></tr>@endforelse</tbody></table></div></section>
+<section><h2>Account activity</h2><div class="scroll"><table><thead><tr><th>Date (UTC)</th><th>Type</th><th>ERP order</th><th>Amount (USD)</th></tr></thead><tbody>@forelse($wallet['entries'] as $e)<tr><td>{{$e->created_at}}</td><td>{{$kind[$e->kind]??'Adjustment'}}</td><td>{{$e->erp_order_id??'—'}}</td><td>{{$money($e->amount_cents)}}</td></tr>@empty<tr><td colspan="4">No account activity.</td></tr>@endforelse</tbody></table></div><small>Latest 100 orders and entries. Contact our team for an older statement.</small></section>
+@endif
+</main></body></html>

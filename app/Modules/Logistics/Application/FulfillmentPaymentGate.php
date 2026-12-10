@@ -37,12 +37,8 @@ final class FulfillmentPaymentGate
         $orders = collect($orders);
         $decisions = collect($this->payments->statesFor($orders))->map(fn (PaymentAuthorityState $state): array => $this->decision($state))->all();
         if (Schema::hasTable('b2b_wallet_orders')) {
-            $wallet = app(DropshippingWallet::class);
-            foreach ($orders as $order) {
-                $decision = $wallet->dispatchDecision($order);
-                if ($decision !== null) {
-                    $decisions[$order->id] = $decision;
-                }
+            foreach (app(DropshippingWallet::class)->dispatchDecisions($orders) as $id => $decision) {
+                $decisions[$id] = $decision;
             }
         }
 

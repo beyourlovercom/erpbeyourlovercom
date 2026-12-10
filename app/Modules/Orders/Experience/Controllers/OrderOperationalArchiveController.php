@@ -5,6 +5,7 @@ namespace App\Modules\Orders\Experience\Controllers;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditService;
 use App\Modules\Audit\Application\AuditSource;
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Logistics\Application\ManualBusinessRisk;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\OrderContactProjection;
@@ -107,6 +108,7 @@ final class OrderOperationalArchiveController
     {
         KolOrderAccessScope::authorize($request->user(), $order->fulfillmentParent ?? $order);
         abort_if($order->trashed() || $order->archived_at !== null, 409, '回收站订单不能进行运营归档。');
+        abort_if(DropshippingWallet::linked($order), 409, '代发预存款订单须保留财务及履约证据，请通过预存账户专用流程处理。');
         abort_if($order->operational_archived_at !== null, 409, '该订单已经单独归档。');
         $children = $order->fulfillmentChildren()->orderBy('id')->pluck('id')->all();
         $shipment = $order->shipment;

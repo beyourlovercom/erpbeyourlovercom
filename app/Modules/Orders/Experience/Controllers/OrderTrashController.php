@@ -69,6 +69,7 @@ final class OrderTrashController
         DB::transaction(function () use ($request, $order): void {
             $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             KolOrderAccessScope::authorize($request->user(), $locked);
+            abort_if(\App\Modules\B2b\Application\Wallet\DropshippingWallet::linked($locked), 409, '代发预存款订单及资金凭证不得进入回收站。');
             abort_if($locked->archived_at !== null, 409, '订单已在回收站。');
             abort_if($locked->isOperationallyArchived(), 409, '请先从运营归档清单恢复，不能直接移至回收站。');
             // Business evidence remains queryable for fulfillment, finance, stock and Woo sync.
