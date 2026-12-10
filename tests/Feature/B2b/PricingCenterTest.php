@@ -257,6 +257,56 @@ final class PricingCenterTest extends TestCase
         $this->postJson('/b2b/shared/data', ['token' => $tokenA])->assertOk();
     }
 
+    public function test_dropshipping_fourth_tier_dynamic_customer_overrides_and_public_privacy(): void
+    {
+        $staff = $this->user(['module.b2b']);
+        $outsider = $this->user(['orders.view']);
+        $book = $this->book();
+        $a = Product::query()->create(['sku' => 'DROP-A', 'name' => 'Synthetic A', 'brand' => 'MOMONII', 'is_active' => true]);
+        $b = Product::query()->create(['sku' => 'DROP-B', 'name' => 'Synthetic B', 'brand' => 'MOMONII', 'is_active' => true]);
+        $rows = [
+            $this->row($a, ['catalogue_brand' => 'MOMONII', 'msrp' => '69', 'wholesale_price' => '37', 'distributor_price' => '30']),
+            $this->row($b, ['catalogue_brand' => 'MOMONII', 'msrp' => '109', 'wholesale_price' => '75', 'distributor_price' => '62']),
+        ];
+        $rev = $this->submit($staff, $book, $rows);
+        $this->getJson("/b2b/data/books/$book")->assertJsonPath('published.payload.rows.0.dropshipping_price', '38.00')->assertJsonPath('published.payload.rows.1.dropshipping_price', '70.00')->assertJsonPath('published.payload.terms.dropshipping_markup', '8.00');
+        $this->postJson('/b2b/data/brand-shares', ['brand' => 'MOMONII'])->assertOk();
+        $this->postJson('/b2b/shared/data', ['slug' => 'm'])->assertOk()->assertJsonPath('rows.0.tiers.dropshipping_price', '38.00')->assertJsonMissingPath('terms.dropshipping_markup');
+        $company = Company::query()->create(['name' => 'Synthetic dropshipping', 'owner_id' => $staff->id, 'status' => 'prospect']);
+        $dealer = $this->postJson('/b2b/data/books', ['kind' => 'dealer', 'entity_id' => $company->id])->assertCreated()->json('book.id');
+        $policy = ['scope' => 'all', 'selected_ids' => [], 'excluded_ids' => [], 'inherit_terms' => true, 'price_mode' => 'dropshipping'];
+        $dr = $this->submit($staff, $dealer, [], null, ['policy' => $policy]);
+        $path = $this->postJson("/b2b/data/books/$dealer/share", ['revoke' => false, 'reuse' => true])->assertOk()->json('path');
+        $token = explode('#', $path)[1];
+        $request = fn () => $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk();
+        $request()->assertJsonPath('price_mode', 'dropshipping')->assertJsonPath('rows.0.unit_price', '38.00')->assertJsonPath('rows.0.moq', 1)->assertJsonPath('rows.0.tiers.msrp', '69.00')->assertJsonMissingPath('rows.0.tiers.distributor_price')->assertJsonMissingPath('rows.0.dropshipping_markup')->assertJsonMissingPath('terms.dropshipping_markup')->assertJsonMissingPath('policy');
+        $dr = $this->submit($staff, $dealer, [['product_id' => $b->id, 'sku' => $b->sku, 'dropshipping_markup' => '6.50']], $dr, ['policy' => [...$policy, 'dropshipping_markup' => '10']]);
+        $request()->assertJsonPath('rows.0.unit_price', '40.00')->assertJsonPath('rows.1.unit_price', '68.50');
+        $rows[0]['distributor_price'] = '31.25';
+        $rows[1]['distributor_price'] = '63';
+        $next = $this->submit($staff, $book, $rows, $rev, ['terms' => ['dropshipping_markup' => '9']]);
+        $request()->assertJsonPath('rows.0.unit_price', '41.25')->assertJsonPath('rows.1.unit_price', '69.50');
+        $this->getJson("/b2b/data/books/$book")->assertJsonPath('published.payload.rows.0.dropshipping_price', '40.25');
+        $this->postJson("/b2b/data/books/$dealer/submit", ['base_revision_id' => $dr, 'currency' => 'USD', 'policy' => $policy, 'rows' => [['product_id' => $b->id, 'sku' => $b->sku, 'dropshipping_markup' => '6', 'unit_price' => '65']]])->assertUnprocessable();
+        $dr = $this->submit($staff, $dealer, [['product_id' => $b->id, 'sku' => $b->sku, 'unit_price' => '65']], $dr, ['policy' => [...$policy, 'dropshipping_public_tiers' => 'none']]);
+        $request()->assertJsonPath('rows.0.unit_price', '40.25')->assertJsonPath('rows.1.unit_price', '65.00')->assertJsonMissingPath('rows.0.tiers');
+        $export = $this->get("/b2b/data/books/$dealer/export")->assertOk();
+        $temp = tempnam(sys_get_temp_dir(), 'dropship-export-');
+        try {
+            file_put_contents($temp, $export->streamedContent());
+            $sheet = IOFactory::createReader('Xlsx')->load($temp)->getActiveSheet();
+            $this->assertSame('Dropshipping Price (USD)', $sheet->getCell('C1')->getValue());
+            $this->assertEquals(40.25, $sheet->getCell('C2')->getValue());
+            $this->assertEquals(65.00, $sheet->getCell('C3')->getValue());
+            $this->assertSame('1', $sheet->getCell('D2')->getValue());
+        } finally {
+            @unlink($temp);
+        }
+        $this->actingAs($outsider)->get("/b2b/data/books/$dealer/export")->assertForbidden();
+        $this->actingAs($staff)->get("/b2b/data/books/$book/export?brand=MOMONII")->assertOk();
+        $this->postJson('/b2b/shared/data', ['slug' => 'm'])->assertOk()->assertJsonPath('rows.0.tiers.distributor_price', '31.25')->assertJsonPath('rows.0.tiers.dropshipping_price', '40.25');
+    }
+
     public function test_public_discover_only_uses_exact_published_production_product_permalink(): void
     {
         config(['services.woocommerce.url' => 'https://www.beyourlover.com', 'services.woocommerce.connection_key' => 'beyourlover.com']);

@@ -86,11 +86,13 @@ final class SourceWorkbookController
             $plan[$index] = $candidate;
         }
         $counts = collect($plan)->filter()->countBy(fn ($p) => $p->id);
+        $book = DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail();
+        $revision = app(PriceBookService::class)->revision($book);
+        $markup = $revision?->payload['terms']['dropshipping_markup'] ?? PriceBookService::DEFAULT_DROPSHIPPING_MARKUP;
         $published = collect();
         $measurements = collect();
         if ($includeConflicts) {
-            $book = DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail();
-            $published = collect(app(PriceBookService::class)->revision($book)?->payload['rows'] ?? [])->keyBy('product_id');
+            $published = collect($revision?->payload['rows'] ?? [])->keyBy('product_id');
             $measurements = ProductParameterSubmission::query()->whereIn('product_id', $productIds)->where('status', 'approved')->orderByDesc('reviewed_at')->orderByDesc('id')->get(['product_id', 'measurements'])->groupBy('product_id');
         }
         $resolved = [];
@@ -107,6 +109,7 @@ final class SourceWorkbookController
             $source['product_id'] = $product?->id;
             $source['name'] = $product?->name;
             $source['resolved_sku'] = $product?->sku;
+            $source['dropshipping_price'] = PriceBookService::dropshippingPrice($source['distributor_price'], $markup);
             $priceRow = $product ? $published->get($product->id) : null;
             $source['approved_prices'] = $priceRow && PriceBookService::catalogueBrand($priceRow) === $version->brand ? array_intersect_key($priceRow, array_flip(['msrp', 'wholesale_price', 'distributor_price'])) : [];
             $source['parameter_conflicts'] = [];
