@@ -40,5 +40,11 @@
     "growth_bound": "One nullable string column per existing carrier master; no new rows or polling history.",
     "retention": "Retain verified mappings and explicit other fallback alongside canonical carrier records; preserve historical carrier identities.",
     "recovery": "Verify pre-release database backup; retain configured slug values before any schema rollback, and restore carrier mapping from the verified backup if required."
+  },
+  "2026_12_10_090000_create_independent_restock_shortfalls.php": {
+    "classification": "L1",
+    "growth_bound": "One shortfall per source restock order and SKU; at most one allocation per shortfall and subsequent order; no polling rows.",
+    "retention": "Retain source demand, allocation and actual fulfillment with business records; no age-based deletion.",
+    "recovery": "Verified pre-release database backup; restore both tables with restock orders, versions, products and warehouses. Preserve all confirmed allocations and cancellation audit before any schema rollback."
   }
 }
