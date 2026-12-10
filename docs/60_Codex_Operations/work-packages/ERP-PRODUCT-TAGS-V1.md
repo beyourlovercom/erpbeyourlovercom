@@ -11,3 +11,9 @@
 - R6 exact-head 007windows and CI tests are independent; no PASS until executed. R7 production release separately authorized.
 
 - Actual 007windows exact-head 0c6dcf50: Vite build PASS; PHP 18/18 (211 assertions) PASS after build; Vue 40/40 PASS. PHP HTTP tests now explicitly isolate Vite dependencies in CI, while the existing frontend CI builds real assets. Browser test added using the existing disposable SQLite harness; must still be executed. Existing authenticated ERP client GET a sampled variation returned HTTP 200, identity exact, manage_stock=false/backorders=no. No actual PUT or live storefront acceptance performed.
+
+## R6 evidence 2026-12-10
+- 007windows exact 298b437: PHP 18 tests / 211 assertions PASS. Windows E2E preflight correctly blocks the current NTFS runtime under the POSIX owner-only contract; no isolation gate relaxed.
+- US Mac independent checkout at exact 298b437, no production .env, locked dependencies: actual system Chrome Playwright browser PASS (1 test, 5.4s; E2E_CLEANUP=PASS). Desktop 1440x900: fifth shortcut, both entry links, detail tags, multi-select, save/reload, batch stop and queued status. Mobile 390x844: stopped lifecycle and all four sections visible. Disposable loopback SQLite only; no external stock writes.
+- Previous production stability CI 0c6dcf50 failed only six HTTP page tests from missing Vite manifest; 298b437 isolates Vite in those HTTP contracts. Separate build and browser tests still exercise actual assets. New Product Tags R6 workflow and product-test path triggers enforce exact-head CI.
+- R7 merge, production migration, enabling outbound, real Woo write/child-parent readback and employee tutorial remain out of R6 scope. Periodic protection is eventual, not instant.
