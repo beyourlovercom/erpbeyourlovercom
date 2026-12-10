@@ -2,13 +2,46 @@
 
 namespace App\Modules\Backup\Infrastructure;
 
+use App\Modules\Backup\Application\ApiCredentialRestoreProtection;
 use App\Modules\Backup\Application\Contracts\DatabaseRestorer;
+use App\Modules\Shell\Application\ApiProtection;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 final class MysqlDatabaseRestorer implements DatabaseRestorer
 {
     public function restore(string $dump): void
+    {
+        if (! ApiProtection::enforced()) {
+            $this->import($dump);
+
+            return;
+        }
+        // Also covers the formal Windows first-import runner, which invokes
+        // DatabaseRestorer directly rather than RestoreOrchestrator.
+        $protection = app(ApiCredentialRestoreProtection::class);
+        $target = $protection->snapshotTarget();
+        $isolated = dirname($dump).'/database-api-isolated-'.bin2hex(random_bytes(12)).'.sql.gz';
+        try {
+            $protection->sanitize($dump, $isolated);
+            $this->import($isolated);
+            $protection->restoreTarget($target);
+        } finally {
+            if (is_file($isolated) && ! is_link($isolated)) {
+                unlink($isolated);
+            }
+        }
+    }
+
+    /** Only the verified pre-restore snapshot rollback executor uses this.
+     * Its snapshot belongs to the exact same target before the failed import.
+     */
+    public function restoreVerifiedRollback(string $dump): void
+    {
+        $this->import($dump);
+    }
+
+    private function import(string $dump): void
     {
         $real = realpath($dump);
         if ($real === false || ! is_file($real) || is_link($dump) || ! str_ends_with($real, '.sql.gz')) {
@@ -41,9 +74,11 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
     {
         $environment = ['MYSQL_PWD' => $password];
         if (PHP_OS_FAMILY === 'Windows') {
-            foreach (['SystemRoot','WINDIR','TEMP','TMP'] as $name) {
+            foreach (['SystemRoot', 'WINDIR', 'TEMP', 'TMP'] as $name) {
                 $value = getenv($name);
-                if ($value !== false && $value !== '') $environment[$name] = $value;
+                if ($value !== false && $value !== '') {
+                    $environment[$name] = $value;
+                }
             }
         }
         // Do not wait on unread stdout/stderr pipes while streaming a large dump.
@@ -56,7 +91,11 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
 
         $input = gzopen($dump, 'rb');
         if ($input === false) {
-            foreach ($pipes as $pipe) if (is_resource($pipe)) fclose($pipe);
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
             proc_terminate($process);
             proc_close($process);
             throw new RuntimeException('Unable to read compressed database dump.');
@@ -65,16 +104,29 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
         try {
             while (! gzeof($input)) {
                 $chunk = gzread($input, 1024 * 1024);
-                if ($chunk === false) throw new RuntimeException('Unable to read compressed database dump.');
+                if ($chunk === false) {
+                    throw new RuntimeException('Unable to read compressed database dump.');
+                }
                 $this->writeAll($pipes[0], $chunk);
             }
             gzclose($input);
             fclose($pipes[0]);
-            if (proc_close($process) !== 0) throw new RuntimeException('MySQL restore failed.');
+            if (proc_close($process) !== 0) {
+                throw new RuntimeException('MySQL restore failed.');
+            }
         } catch (\Throwable $e) {
-            if (is_resource($input)) gzclose($input);
-            foreach ($pipes as $pipe) if (is_resource($pipe)) fclose($pipe);
-            if (is_resource($process)) { proc_terminate($process); proc_close($process); }
+            if (is_resource($input)) {
+                gzclose($input);
+            }
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            if (is_resource($process)) {
+                proc_terminate($process);
+                proc_close($process);
+            }
             throw $e;
         }
     }
@@ -84,7 +136,9 @@ final class MysqlDatabaseRestorer implements DatabaseRestorer
         $offset = 0;
         while ($offset < strlen($value)) {
             $written = fwrite($stream, substr($value, $offset));
-            if ($written === false || $written === 0) throw new RuntimeException('Unable to stream database restore.');
+            if ($written === false || $written === 0) {
+                throw new RuntimeException('Unable to stream database restore.');
+            }
             $offset += $written;
         }
     }
