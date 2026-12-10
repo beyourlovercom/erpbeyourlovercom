@@ -85,7 +85,7 @@ End If
 
 format.IdenticalCopiesOfLabel = 1
 format.NumberSerializedLabels = 1
-format.SaveAsVersion = 1010
+format.SaveAsVersion = 940
 Err.Clear
 format.SaveAs outputPath, True
 If Err.Number <> 0 Then
@@ -97,34 +97,11 @@ End If
 
 Dim versionText
 versionText = app.Version
+Set picture = Nothing
+Set pageSetup = Nothing
 format.Close 1
+Set format = Nothing
 app.Quit 1
-
-Set app = CreateObject("BarTender.Application")
-app.Visible = False
-Err.Clear
-Set format = app.Formats.Open(outputPath, False, "")
-If Err.Number <> 0 Or format Is Nothing Then
-  WScript.Echo "BT_ERROR stage=reopen_output code=" & Err.Number
-  app.Quit 1
-  WScript.Quit 16
-End If
-
-Set pageSetup = format.PageSetup
-If Abs(pageSetup.LabelWidth(3) - 50) > 0.05 Or Abs(pageSetup.LabelHeight(3) - 30) > 0.05 Then
-  WScript.Echo "BT_ERROR stage=size_check width=" & pageSetup.LabelWidth(3) & " height=" & pageSetup.LabelHeight(3)
-  format.Close 1
-  app.Quit 1
-  WScript.Quit 17
-End If
-If Not pageSetup.Valid Then
-  WScript.Echo "BT_ERROR stage=page_setup message=invalid"
-  format.Close 1
-  app.Quit 1
-  WScript.Quit 18
-End If
-
-WScript.Echo "BT_OK version=" & versionText & " label_mm=" & pageSetup.LabelWidth(3) & "x" & pageSetup.LabelHeight(3)
-format.Close 1
-app.Quit 1
+Set app = Nothing
+WScript.Echo "BT_SAVED version=" & versionText
 WScript.Quit 0

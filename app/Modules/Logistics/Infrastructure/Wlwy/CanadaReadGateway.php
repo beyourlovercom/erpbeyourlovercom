@@ -14,7 +14,7 @@ final class CanadaReadGateway
     public function read(WarehouseOpenApiConnection $connection, string $method, array $body): array
     {
         if (! in_array($method, ['com.basis.warehouse.getlist', 'com.basis.logistics.getlist',
-            'fu.wms.inventory.get', 'fu.wms.sku.getlist', 'fu.wms.outbound.getorderstatus', 'fu.wms.outbound.getBoxShippingNos'], true)
+            'fu.wms.inbound.getlist', 'fu.wms.inbound.getinboundlabel', 'fu.wms.inventory.get', 'fu.wms.sku.getlist', 'fu.wms.outbound.getorderstatus', 'fu.wms.outbound.getBoxShippingNos'], true)
             || $connection->provider !== 'wlwy' || $connection->oms_warehouse_code !== 'CA02') {
             throw new RuntimeException('CA_READ_SCOPE_INVALID');
         }
@@ -39,6 +39,25 @@ final class CanadaReadGateway
         }
 
         return $this->request($connection, 'fu.wms.outbound.create', $body);
+    }
+
+    /** Inbound write gate uses its own immutable exact claim; never retry a transport-uncertain request. */
+    public function createInbound(WarehouseOpenApiConnection $connection,array $body,int $orderId,string $claimToken):array
+    {
+        $claim=DB::table('ca_restock_inbounds')->where('order_id',$orderId)->first();
+        if(!app()->environment('production') || !config('wlwy.ca_inbound_create_enabled')
+            || (int)config('wlwy.ca_inbound_canary_order_id')!==$orderId
+            || !$claim || $claim->status!=='in_flight' || !hash_equals((string)$claim->claim_token,$claimToken)
+            || (int)$connection->warehouse_id!==(int)$claim->warehouse_id
+            || $connection->provider!=='wlwy' || $connection->oms_warehouse_code!=='CA02'
+            || ($body['to_warehouse_code']??null)!=='CA02' || ($body['from_warehouse_code']??null)!=='CA02'
+            || ($body['ref_no']??null)!==$claim->reference
+            || !hash_equals($claim->payload_hash,hash('sha256',json_encode($body,JSON_THROW_ON_ERROR))))
+            throw new RuntimeException('CA_INBOUND_CREATE_NOT_AUTHORIZED');
+        // Consume the claim atomically before transmitting; a direct replay cannot re-send.
+        if(DB::table('ca_restock_inbounds')->where('id',$claim->id)->where('status','in_flight')->where('claim_token',$claimToken)->update(['status'=>'uncertain','updated_at'=>now()])!==1)
+            throw new RuntimeException('CA_INBOUND_CLAIM_CONSUMED');
+        return $this->request($connection,'grl.wms.inbound.create',$body);
     }
 
     private function request(WarehouseOpenApiConnection $connection, string $method, array $body): array

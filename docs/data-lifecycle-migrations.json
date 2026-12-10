@@ -17,17 +17,17 @@
     "retention": "Keep business evidence and unresolved outcomes for the KOL lifetime; no automatic age-based deletion or replays.",
     "recovery": "Restore from verified database backup; reconcile any running or uncertain external write against the provider before retry. Temporary credentials are not recovered from SQL; use existing authorized credential recovery."
   },
-  "2026_12_08_103000_add_order_total_to_orders.php": {
-    "classification": "L1",
-    "growth_bound": "One nullable decimal column per existing business order; no new rows, no polling history.",
-    "retention": "Retain alongside canonical order and existing audit history; do not delete or reinterpret payment/refund evidence.",
-    "recovery": "Use verified pre-release database backup and preserve audited order total corrections; do not drop a populated column without preserving its business values."
-  },
   "2026_12_07_170000_create_independent_restock_orders.php": {
     "classification": "L1",
     "growth_bound": "One row per independent restock order and at most two immutable version rows per order; draft revisions update the order row.",
     "retention": "Retain business orders and version history; no age-based deletion.",
     "recovery": "Restore both tables from a verified database backup with warehouse and actor references; preserve immutable version payloads."
+  },
+  "2026_12_08_103000_add_order_total_to_orders.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable decimal column per existing business order; no new rows, no polling history.",
+    "retention": "Retain alongside canonical order and existing audit history; do not delete or reinterpret payment/refund evidence.",
+    "recovery": "Use verified pre-release database backup and preserve audited order total corrections; do not drop a populated column without preserving its business values."
   },
   "2026_12_08_170000_create_independent_restock_scm_links.php": {
     "classification": "L1",
@@ -59,10 +59,22 @@
     "retention": "Retain carrier configuration and existing carrier history.",
     "recovery": "Verified database backup; preserve configured templates before rollback."
   },
+  "2026_12_10_180000_create_ca_restock_inbounds.php": {
+    "classification": "L1",
+    "growth_bound": "One immutable inbound claim per confirmed restock order; one bounded PDF up to 8 MiB per claim; no polling history.",
+    "retention": "Retain provider identity, per-box evidence, claim and original PDF with restock record. No automatic deletion or overwriting.",
+    "recovery": "Verified database backup and restore with restock versions; disable inbound writes, reconcile uncertain claims against provider before resuming."
+  },
   "2026_12_10_180100_add_tracking_center_v1_guide.php": {
     "classification": "L1",
     "growth_bound": "At most one manual by unique slug, no overwrite of employee edits.",
     "retention": "Keep published guide and later staff edits; rollback does not delete.",
     "recovery": "Restore guide from verified DB backup; source manual retained in Git."
+  },
+  "2026_12_10_190000_add_independent_order_to_restock_document_jobs.php": {
+    "classification": "L1",
+    "growth_bound": "One blue-label task per final independent restock order; reuse existing bounded worker attempts and private artifact storage.",
+    "retention": "Keep immutable V2 task and output alongside original restock records.",
+    "recovery": "Verified database and private file backup; do not roll back while independent tasks exist."
   }
 }
