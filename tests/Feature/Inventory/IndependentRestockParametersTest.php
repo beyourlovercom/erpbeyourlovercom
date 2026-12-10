@@ -55,6 +55,8 @@ final class IndependentRestockParametersTest extends TestCase
             ['carton_no'=>3,'lines'=>[['product_id'=>$q->id,'qty'=>6]],'weight_kg'=>4.5,'length_cm'=>30,'width_cm'=>20,'height_cm'=>10],
             ['carton_no'=>4,'lines'=>[['product_id'=>$p->id,'qty'=>2],['product_id'=>$q->id,'qty'=>2]],'weight_kg'=>99,'length_cm'=>99,'width_cm'=>99,'height_cm'=>99],
         ];
+        $input['reconciliation_token']=app(\App\Modules\Inventory\Application\IndependentRestock\Reconciliation::class)->review($id,$input,$u)['token'];
+        $input['differences_confirmed']=true;
         $svc->save($input,$u,$id,'finalize');
         $data=$reader->forProductIds([$p->id,$q->id]);
         self::assertSame(0.9,$data[$p->id]['unit_weight_kg']);

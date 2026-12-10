@@ -85,6 +85,8 @@ final class IndependentRestockSupplyTest extends TestCase
         $this->putJson($url,$input)->assertOk();
         self::assertSame(204,$this->row($w,$p)['confirmed_preparing_qty'],'Unconfirmed draft must not change supply.');
         $input['revision']=2;$input['action']='finalize';
+        $input['reconciliation_token']=$this->postJson($url.'/reconciliation',$input)->assertOk()->json('token');
+        $input['differences_confirmed']=true;
         $this->putJson($url,$input)->assertOk();
         self::assertSame(180,$this->row($w,$p)['confirmed_preparing_qty']);
         self::assertSame($v1,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
@@ -95,6 +97,8 @@ final class IndependentRestockSupplyTest extends TestCase
         self::assertSame(180,$r['confirmed_preparing_qty']);
         self::assertSame(361,$r['unlinked_scm_qty']);
         self::assertSame(210,$r['formula_restock_qty']);
+        self::assertSame(24,$r['carryover_available_qty']);
+        self::assertSame(215,$r['final_restock_qty'],'Demand formula already includes this shortage; do not add twice.');
         $this->actingAs($this->employee(false))->postJson($url.'/scm',['batch_id'=>$b1])->assertForbidden();
         $this->actingAs($u)->postJson($url.'/scm',['batch_id'=>$too])->assertUnprocessable();
         $this->postJson($url.'/scm',['batch_id'=>$wrong])->assertUnprocessable();

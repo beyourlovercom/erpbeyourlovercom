@@ -155,7 +155,8 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertSame($old->created_at,$latest->created_at);
         $final=$data['versions'][0]['payload'];
         $final['cartons'][]=['carton_no'=>4,'lines'=>[['product_id'=>$c->id,'qty'=>5]]];
-        $this->putJson($url,$final+['revision'=>2,'action'=>'finalize'])->assertOk();
+        $review=$this->postJson($url.'/reconciliation',$final+['revision'=>2])->assertOk()->json('token');
+        $this->putJson($url,$final+['revision'=>2,'action'=>'finalize','differences_confirmed'=>true,'reconciliation_token'=>$review])->assertOk();
         $this->putJson($url,$input+['revision'=>3,'action'=>'revise_v1'])->assertStatus(409);
         self::assertSame($latest->payload,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
         $this->assertDatabaseCount('warehouse_inventory',0);
@@ -239,7 +240,8 @@ final class IndependentRestockIntegrationTest extends TestCase
         self::assertNull($draft->getSheet(1)->getCell('G6')->getValue());
         $draft->disconnectWorksheets();
         $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize'])->assertUnprocessable();
-        $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize','uncertainties_reviewed'=>true])->assertOk();
+        $review=$this->postJson($url.'/reconciliation',$actual+['revision'=>2])->assertOk()->json('token');
+        $this->putJson($url,$actual+['revision'=>2,'action'=>'finalize','uncertainties_reviewed'=>true,'differences_confirmed'=>true,'reconciliation_token'=>$review])->assertOk();
         $this->assertDatabaseCount('independent_restock_versions',2);
         self::assertSame($v1,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
         $final=json_decode(DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->value('payload'),true);
@@ -292,6 +294,9 @@ final class IndependentRestockIntegrationTest extends TestCase
         $input['action'] = 'finalize';
         $input['lines'][0]['actual_qty'] = 13;
         $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => $product->id, 'qty' => 13]]]];
+        $this->putJson($url.'/'.$id, $input)->assertUnprocessable();
+        $input['reconciliation_token']=$this->postJson($url.'/'.$id.'/reconciliation',$input)->assertOk()->json('token');
+        $input['differences_confirmed']=true;
         $this->putJson($url.'/'.$id, $input)->assertOk();
         self::assertSame($v1, DB::table('independent_restock_versions')->where('order_id', $id)->where('version', 1)->value('payload'));
         $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('versions.1.payload.lines.0.actual_qty', 13);
@@ -305,7 +310,11 @@ final class IndependentRestockIntegrationTest extends TestCase
         $product->update(['name'=>'Changed after version freeze']);
         DB::table('product_material_versions')->where('product_id',$product->id)->update(['material_name'=>'Changed after version freeze','material_code'=>'CHANGED']);
         DB::table('product_warehouse_skus')->where('product_id',$product->id)->update(['sku'=>'CHANGED']);
-        $v1Workbook = $this->readWorkbook($v1Url, 'RTEST-VERSIONS-V1-PI-PL.xlsx');
+        $v1Workbook = $this->readWorkbook($v1Url.'?original=1', 'RTEST-VERSIONS-V1-PI-PL.xlsx');
+        $corrected=$this->readWorkbook($v1Url,'RTEST-VERSIONS-V1-RECONCILED-PI-PL.xlsx');
+        self::assertSame(13,$corrected->getSheetByName('PI')->getCell('E5')->getValue());
+        self::assertEquals(1,$corrected->getSheetByName('PI')->getCell('G6')->getCalculatedValue());
+        $corrected->disconnectWorksheets();
         $v2Workbook = $this->readWorkbook($v2Url, 'RTEST-VERSIONS-V2-PI-PL.xlsx');
         self::assertSame(24, $v1Workbook->getSheetByName('PI')->getCell('E5')->getValue());
         self::assertSame(13, $v2Workbook->getSheetByName('PI')->getCell('E5')->getValue());

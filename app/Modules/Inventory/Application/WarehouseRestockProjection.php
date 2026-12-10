@@ -28,8 +28,10 @@ final class WarehouseRestockProjection
             ->selectRaw('order_items.product_id, SUM(order_items.quantity) as shipped_120d_qty')
             ->pluck('shipped_120d_qty', 'order_items.product_id');
 
+        $carryover=app(\App\Modules\Inventory\Application\IndependentRestock\Shortfalls::class)->totals((int)$warehouse->id);
+        $pendingIds=array_keys(array_filter($carryover,fn($r)=>$r['remaining']>0));
         $products = Product::query()
-            ->where('is_active', true)
+            ->where(fn($q)=>$q->where('is_active',true)->orWhereIn('id',$pendingIds))
             ->orderBy('sku')
             ->get(['id','sku','label_sku','label_description','name','weight_kg','shipping_weight_kg']);
 
@@ -41,7 +43,7 @@ final class WarehouseRestockProjection
 
         $supply = $this->supply->forWarehouse($warehouse);
         $parameters=$this->parameters->forProductIds($products->pluck('id')->all());
-        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters): array {
+        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters, $carryover): array {
             $stock = $inventory->get($product->id);
             $available = $stock ? max(0, (int) $stock->quantity_available) : 0;
             $shipped = max(0, (int) ($shipped120[$product->id] ?? 0));
@@ -58,6 +60,7 @@ final class WarehouseRestockProjection
             $labelSku = $configuredLabelSku !== '' ? $configuredLabelSku : $productSku;
             $configuredDescription = trim((string) ($product->label_description ?? ''));
 
+            $pending=$carryover[$product->id]??[];
             return [
                 'product_id' => $product->id,
                 'inventory_id' => $stock?->id,
@@ -66,7 +69,10 @@ final class WarehouseRestockProjection
                 'label_sku_is_override' => $configuredLabelSku !== '' && $configuredLabelSku !== $productSku,
                 'label_description' => $configuredDescription !== '' ? $configuredDescription : $product->name,
                 'name' => $product->name,
-                'final_restock_qty' => $formula + $manual,
+                'final_restock_qty' => max($formula + $manual,(int)($pending['available']??0)),
+                'carryover_pending_qty'=>(int)($pending['remaining']??0),
+                'carryover_reserved_qty'=>(int)($pending['reserved']??0),
+                'carryover_available_qty'=>(int)($pending['available']??0),
                 'formula_restock_qty' => $formula,
                 'confirmed_preparing_qty' => $preparing,
                 'confirmed_transit_qty' => $transit,
@@ -89,7 +95,7 @@ final class WarehouseRestockProjection
             'rule' => [
                 'history_days' => 120,
                 'formula' => 'MAX(过去4个月真实出货件数 - 当前可用库存 - 已确认备货 - 确定未上架数量, 0)',
-                'final_formula' => '公式应备货数 + 人工补充备货数量',
+                'final_formula' => 'MAX(公式应备货数 + 人工补充备货数量, 未占用待补数量)',
             ],
             'summary' => [
                 'products' => $rows->count(),
@@ -99,6 +105,8 @@ final class WarehouseRestockProjection
                 'supply_uncertain_units' => $rows->sum('supply_uncertain_qty'),
                 'unlinked_scm_units' => $rows->sum('unlinked_scm_qty'),
                 'manual_units' => $rows->sum('manual_restock_qty'),
+                'carryover_pending_units'=>$rows->sum('carryover_pending_qty'),
+                'carryover_available_units'=>$rows->sum('carryover_available_qty'),
                 'final_units' => $rows->sum('final_restock_qty'),
                 'products_to_restock' => $rows->where('final_restock_qty', '>', 0)->count(),
             ],

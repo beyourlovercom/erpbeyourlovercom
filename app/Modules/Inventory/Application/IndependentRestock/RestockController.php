@@ -27,6 +27,7 @@ final class RestockController
         $versions = DB::table('independent_restock_versions')->where('order_id', $id)->orderBy('version')->get();
         foreach ($versions as $version) { $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR); $version->pl_rows = PackingListRows::from($version->payload); }
         $detail = ['order' => $order, 'versions' => $versions];
+        if($order->status==='final')$detail['effective_pi']=$versions->firstWhere('version',2)?->payload;
         if ($order->status==='arranged') {
             $v1=$versions->firstWhere('version',1);
             $ids=array_unique(array_merge(array_column($order->draft_payload['lines']??[],'product_id'),array_column($v1?->payload['lines']??[],'product_id')));
@@ -37,20 +38,51 @@ final class RestockController
         return Inertia::render('Inventory/IndependentRestock', ['orders' => null, 'detail' => $detail, 'warehouses' => $this->warehouses(), 'canOperate' => Gate::allows('logistics.operate')]);
     }
 
-    public function download(int $id, int $version, RestockWorkbook $workbook)
+    public function download(Request $request,int $id, int $version, RestockWorkbook $workbook)
     {
         abort_unless(in_array($version, [1, 2], true), 404);
         $snapshot = DB::table('independent_restock_versions')->where('order_id', $id)->where('version', $version)->first();
         abort_unless($snapshot, 404);
         $payload = json_decode($snapshot->payload, true, 512, JSON_THROW_ON_ERROR);
-        $payload=DocumentSnapshot::completeMissingAddress($payload,DB::table('independent_restock_orders')->find($id));
+        $order=DB::table('independent_restock_orders')->find($id);
+        $reconciled=false;
+        if($version===1 && !$request->boolean('original') && $order?->status==='final'){
+            $final=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
+            if($final){
+                $actual=json_decode($final->payload,true,512,JSON_THROW_ON_ERROR);
+                if(isset($actual['reconciliation'])){
+                    $payload=$actual;
+                    $payload['v1_reconciled']=true;
+                    $reconciled=true;
+                }
+            }
+        }
+        $payload=DocumentSnapshot::completeMissingAddress($payload,$order);
         $payload['document_date'] ??= substr((string) $snapshot->created_at, 0, 10);
         $reference = preg_replace('/[^A-Za-z0-9._-]+/', '-', (string) ($payload['reference'] ?? ''));
         $reference = trim($reference, '.-') ?: 'restock-'.$id;
-        return response()->streamDownload(fn () => $workbook->output($payload, $version), $reference.'-V'.$version.($version===1&&($payload['v1_revision']??1)>1?'-R'.$payload['v1_revision']:'').'-PI-PL.xlsx', [
+        return response()->streamDownload(fn () => $workbook->output($payload, $version), $reference.'-V'.$version.($reconciled?'-RECONCILED':($version===1&&($payload['v1_revision']??1)>1?'-R'.$payload['v1_revision']:'' )).'-PI-PL.xlsx', [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control' => 'private, no-store',
         ]);
+    }
+
+    public function reconciliation(Request $request,int $id,Reconciliation $service)
+    {
+        return response()->json($service->review($id,$request->all(),$request->user()));
+    }
+
+    public function shortfalls(Request $request,Shortfalls $service)
+    {
+        $v=$request->validate(['warehouse_id'=>'required|integer|exists:warehouses,id']);
+        return response()->json($service->rows((int)$v['warehouse_id']));
+    }
+
+    public function cancelShortfall(Request $request,int $id,Shortfalls $service)
+    {
+        $v=$request->validate(['warehouse_id'=>'required|integer|exists:warehouses,id','available'=>'required|integer|min:1','acknowledged'=>'accepted']);
+        $service->cancelAvailable($id,(int)$v['warehouse_id'],(int)$v['available'],$request->user());
+        return response()->json(['id'=>$id]);
     }
 
     public function previewActual(Request $request,int $id,ActualCartons $cartons)
