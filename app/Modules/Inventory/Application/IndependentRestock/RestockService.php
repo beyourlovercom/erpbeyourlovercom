@@ -59,6 +59,9 @@ final class RestockService
                 'lines.*.reference_parameters' => ['nullable','array:units_per_carton,unit_length_cm,unit_width_cm,unit_height_cm,unit_weight_kg,carton_length_cm,carton_width_cm,carton_height_cm,carton_gross_weight_kg'],
                 'lines.*.reference_parameters.*' => ['nullable','numeric','gt:0','max:1000000'],
                 'lines.*.suggested_qty' => ['nullable','integer','min:0','max:1000000'],
+                'lines.*.parameter_edits' => ['sometimes','array:units_per_carton,code'],
+                'lines.*.parameter_edits.units_per_carton' => ['nullable','integer','min:1','max:1000000'],
+                'lines.*.parameter_edits.code' => ['nullable','string','max:191'],
                 'lines.*.code' => ['nullable', 'string', 'max:191'],
                 'cartons' => ['present', 'array', 'max:10000'],
                 'cartons.*.carton_no' => ['required', 'integer', 'min:1', 'distinct'],
@@ -122,6 +125,16 @@ final class RestockService
             if ($cartonFirst) {
                 $payload['v2_carton_first']=true;
                 $payload['uncertain_fields']=$input['uncertain_fields']??[];
+            }
+            // Only explicitly edited list fields are promoted, not stale prefills or historical V1 snapshots.
+            if($planning){
+                $editsByProduct=array_column($data['lines'],null,'product_id');
+                $sortedLines=$payload['lines'];usort($sortedLines,fn($a,$b)=>$a['product_id']<=>$b['product_id']);
+                foreach($sortedLines as $line){
+                    $edits=$editsByProduct[$line['product_id']]['parameter_edits']??[];
+                    $edits=array_intersect_key($line,$edits);
+                    if($edits)$this->parameters->rememberActual($line['product_id'],$edits,$data['reference'],$actor);
+                }
             }
             $payload = $this->documents->enrich($payload);
             if($action==='arrange') $payload['v1_revision']=1;

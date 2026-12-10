@@ -60,11 +60,13 @@ final class ProductLogisticsProjection
             elseif ($media && filter_var($media->source_url, FILTER_VALIDATE_URL) && str_starts_with($media->source_url,'https://')) $image = $media->source_url;
             $refs=$restock[$p->id]??[];
             $refDims=$this->dimensions($refs,'carton_');
+            $actualCarton=collect(['units_per_carton','carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'])->contains(fn($key)=>($refs['sources'][$key]??null)==='restock_actual');
+            $effectiveOuter=$actualCarton?$refDims:($outer??$refDims);
             $refUnit=array_map(fn($a)=>$refs['unit_'.$a.'_cm']??null,['length','width','height']);
             return [
                 'restock_unit_dimensions'=>in_array(null,$refUnit,true)?null:$this->display($refUnit),
                 'restock_unit_weight_kg'=>$refs['unit_weight_kg']??null,
-                'restock_parameter_source'=>in_array('restock_reference',$refs['sources']??[],true)?'含备货实测参考（未审核）':null,
+                'restock_parameter_source'=>in_array('restock_actual',$refs['sources']??[],true)?'含备货人工确认参数':(in_array('restock_reference',$refs['sources']??[],true)?'含备货实测参考（未审核）':null),
                 'id'=>$p->id, 'sku'=>$p->sku, 'material_name'=>$p->material_full_name ?: $p->name, 'image_url'=>$image,
                 'retail_dimensions'=>$this->display($boxDims), 'retail_volume_cm3'=>$boxDims ? array_product($boxDims) : null,
                 'retail_weight_kg'=>$this->positive($gross?->measurements['color_box_gross_kg'] ?? null) ?? $retailReference,
@@ -77,9 +79,9 @@ final class ProductLogisticsProjection
                 'shipping_measured_at'=>isset($standard['measured_at']) ? \Illuminate\Support\Carbon::parse($standard['measured_at'])->timezone('Asia/Shanghai')->format('Y-m-d H:i:s') : null,
                 'volume_weight_kg'=>null, 'billable_weight_kg'=>null, 'billing_basis'=>'未选择计费渠道',
                 'reference_weight_kg'=>$this->positive($p->shipping_weight_kg),
-                'carton_dimensions'=>$this->display($outer??$refDims), 'carton_cbm'=>($outer??$refDims) ? array_product($outer??$refDims)/1e6 : null,
-                'carton_weight_kg'=>$this->positive($cartonMeasures['carton_gross_weight_kg'] ?? null) ?? ($refs['carton_gross_weight_kg']??null),
-                'units_per_carton'=>$this->positive($cartonMeasures['units_per_carton'] ?? $profile?->units_per_carton) ?? ($refs['units_per_carton']??null),
+                'carton_dimensions'=>$this->display($effectiveOuter), 'carton_cbm'=>$effectiveOuter ? array_product($effectiveOuter)/1e6 : null,
+                'carton_weight_kg'=>$actualCarton?($refs['carton_gross_weight_kg']??null):($this->positive($cartonMeasures['carton_gross_weight_kg']??null)??($refs['carton_gross_weight_kg']??null)),
+                'units_per_carton'=>$actualCarton?($refs['units_per_carton']??null):($this->positive($cartonMeasures['units_per_carton']??$profile?->units_per_carton)??($refs['units_per_carton']??null)),
                 'estimated_carton_dimensions'=>$this->display($estimatedOuter),
                 'estimated_carton_cbm'=>$estimatedOuter ? array_product($estimatedOuter)/1e6 : null,
                 'retail_evidence_id'=>$box?->id, 'retail_weight_evidence_id'=>$gross?->id,
