@@ -7,6 +7,7 @@ use App\Modules\B2b\Experience\Controllers\WalletPortalController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->group(function () {
+    Route::get('/b2b/wallets/{book}/statement', [WalletController::class, 'statement'])->whereNumber('book')->middleware('throttle:10,1,b2b-wallet-statement');
     Route::get('/b2b/wallets', [WalletController::class, 'index'])->name('b2b.wallets');
     Route::post('/b2b/wallets/{book}/open', [WalletController::class, 'open'])->whereNumber('book')->middleware('throttle:10,1,b2b-wallet-open');
     Route::post('/b2b/wallets/{book}/recharge', [WalletController::class, 'recharge'])->whereNumber('book')->middleware('throttle:10,1,b2b-wallet-recharge');
@@ -58,6 +59,7 @@ Route::middleware(['web', 'throttle:30,1,b2b-shared-data'])->group(function () {
 Route::post('/b2b/shared/image', [C::class, 'sharedImage'])->middleware(['web', 'throttle:180,1,b2b-shared-image'])->name('b2b.shared.image');
 
 Route::middleware(['web', 'throttle:30,1,b2b-wallet-portal'])->group(function () {
+    Route::get('/b2b/wallet-portal/statement', [WalletPortalController::class, 'statement'])->middleware('throttle:10,1,b2b-wallet-customer-statement');
     Route::get('/b2b/wallet-portal', [WalletPortalController::class, 'page'])->name('b2b.wallet.portal');
     Route::post('/b2b/wallet-portal/login', [WalletPortalController::class, 'login'])->middleware('throttle:5,1,b2b-wallet-login');
     Route::post('/b2b/wallet-portal/logout', [WalletPortalController::class, 'logout']);

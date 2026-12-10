@@ -63,7 +63,12 @@ return new class extends Migration
             $t->index(['account_id', 'id'], 'b2b_we_account_id_idx');
         });
         DB::table('permissions')->insertOrIgnore(['key' => 'b2b.wallet.finance', 'label' => '代发预存款：财务确认与充值', 'created_at' => now(), 'updated_at' => now()]);
-        // Explicit grant only. No expansion of existing salesperson or finance roles.
+        // Only the existing named administrator and finance roles. No staff
+        // assignment, no salesperson grant, no expansion of accounting scope.
+        $permission = DB::table('permissions')->where('key', 'b2b.wallet.finance')->value('id');
+        foreach (DB::table('roles')->whereIn('key', ['role_preset_administrator', 'role_preset_finance'])->pluck('id') as $role) {
+            DB::table('permission_role')->insertOrIgnore(['role_id' => $role, 'permission_id' => $permission]);
+        }
     }
 
     public function down(): void

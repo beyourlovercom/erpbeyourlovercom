@@ -2,9 +2,10 @@
 
 namespace App\Modules\B2b\Application\Wallet;
 
-use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\B2b\Application\PriceBookService;
+use App\Modules\Finance\Application\AccountingFxSnapshotBridgeService;
 use App\Modules\Finance\Application\ShipmentFreightEvidenceReader;
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
@@ -241,10 +242,10 @@ final class DropshippingWallet
         return [$a, $w, $o];
     }
 
-    private function exactItems(object $w, Order $o): bool
+    private function exactItems(object $w, Order $o, bool $lock = false): bool
     {
         $expected = collect(json_decode($w->price_snapshot, true, flags: JSON_THROW_ON_ERROR))->map(fn ($r) => [(int) $r['product_id'], $r['sku'], (int) $r['quantity'], (int) $r['unit_cents']])->sortBy(fn ($r) => $r[0])->values()->all();
-        $actual = $o->items()->get()->map(fn ($r) => [(int) $r->fulfillmentSourceProductId(), $r->source_sku ?: $r->sku, (int) $r->quantity, self::cents((string) $r->unit_price)])->sortBy(fn ($r) => $r[0])->values()->all();
+        $actual = $o->items()->when($lock, fn ($q) => $q->lockForUpdate())->get()->map(fn ($r) => [(int) $r->fulfillmentSourceProductId(), $r->source_sku ?: $r->sku, (int) $r->quantity, self::cents((string) $r->unit_price)])->sortBy(fn ($r) => $r[0])->values()->all();
 
         return $o->currency === 'USD' && $expected === $actual;
     }
@@ -300,13 +301,13 @@ final class DropshippingWallet
         return $this->dispatchDecisions([$o])[$o->id] ?? null;
     }
 
-    private function decisionFor(Order $o, object $w): array
+    private function decisionFor(Order $o, object $w, bool $locked = false): array
     {
         $ok = false;
-        if (config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled') && $o->order_status === OrderStatus::PendingShipment && ! $o->trashed() && $o->archived_at === null && ! $o->isOperationallyArchived() && in_array($w->state, ['reserved', 'partial'], true) && $w->reserved_cents > 0 && $this->balances((int) $w->account_id, false)['available_cents'] >= 0) {
+        if (config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled') && $o->order_status === OrderStatus::PendingShipment && ! $o->trashed() && $o->archived_at === null && ! $o->isOperationallyArchived() && in_array($w->state, ['reserved', 'partial'], true) && $w->reserved_cents > 0 && $this->balances((int) $w->account_id, $locked)['available_cents'] >= 0) {
             try {
-                $root = $o->fulfillment_parent_id ? Order::findOrFail($o->fulfillment_parent_id) : $o;
-                $plan = $this->packagePlan($w, $root, false);
+                $root = $o->fulfillment_parent_id ? Order::query()->whereKey($o->fulfillment_parent_id)->when($locked, fn ($q) => $q->lockForUpdate())->firstOrFail() : $o;
+                $plan = $this->packagePlan($w, $root, $locked);
                 $part = $plan[$o->id] ?? null;
                 $ok = $part && ! DB::table('b2b_wallet_packages')->where('fulfillment_order_id', $o->id)->exists() && (int) $w->reserved_cents >= $part['product_cents'] + $part['quantity'] * (int) config('b2b_wallet.estimated_freight_cents_per_item');
             } catch (HttpException $e) {
@@ -315,6 +316,51 @@ final class DropshippingWallet
         }
 
         return ['allowed' => (bool) $ok, 'state' => $ok ? 'wallet_reserved' : 'wallet_hold', 'reason_code' => $ok ? 'wallet_reserved' : 'wallet_dispatch_hold', 'reason_label' => $ok ? '预存款已预占。' : '代发预存款未满足发货条件或履约入口尚未启用。'];
+    }
+
+    /** Serialize the final single-order admission with other account mutations.
+     * A later cost correction cannot retract a dispatch already admitted.
+     */
+    public function admitDispatch(Order $order): array
+    {
+        $rootId = (int) ($order->fulfillment_parent_id ?? $order->id);
+        $pointer = DB::table('b2b_wallet_orders')->where('order_id', $rootId)->first() ?? abort(409);
+
+        return DB::transaction(function () use ($pointer, $order) {
+            $a = $this->account((int) $pointer->account_id);
+            $w = DB::table('b2b_wallet_orders')->where('id', $pointer->id)->lockForUpdate()->firstOrFail();
+            $fresh = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $decision = $this->decisionFor($fresh, $w, true);
+            if ($this->balances((int) $a->id)['available_cents'] < 0) {
+                $decision = ['allowed' => false, 'state' => 'wallet_hold', 'reason_code' => 'wallet_dispatch_hold', 'reason_label' => '代发预存账户存在欠款，暂停新发货。'];
+            }
+
+            return $decision;
+        }, 3);
+    }
+
+    /** Confirmation is a physical fact, not a new dispatch. A previously funded
+     * package remains accountable even if another shipment later creates debt.
+     * Unfunded orders, replacements and changed identities remain blocked.
+     */
+    public function confirmationDecision(Order $o): ?array
+    {
+        $w = DB::table('b2b_wallet_orders')->where('order_id', $o->fulfillment_parent_id ?? $o->id)->first();
+        if (! $w) {
+            return null;
+        }
+        $ok = false;
+        if (config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled') && $o->order_status === OrderStatus::PendingShipment && ! $o->trashed() && $o->archived_at === null && ! $o->isOperationallyArchived() && in_array($w->state, ['reserved', 'partial'], true)) {
+            try {
+                $root = $o->fulfillment_parent_id ? Order::findOrFail($o->fulfillment_parent_id) : $o;
+                $part = $this->packagePlan($w, $root, false)[$o->id] ?? null;
+                $ok = $part && ! DB::table('b2b_wallet_packages')->where('fulfillment_order_id', $o->id)->exists() && (int) $w->reserved_cents >= $part['product_cents'] + $part['quantity'] * (int) config('b2b_wallet.estimated_freight_cents_per_item');
+            } catch (HttpException $e) {
+                $ok = false;
+            }
+        }
+
+        return ['allowed' => (bool) $ok, 'state' => $ok ? 'wallet_reserved' : 'wallet_hold', 'reason_code' => $ok ? 'wallet_reserved' : 'wallet_confirmation_hold', 'reason_label' => $ok ? '已预占包裹可登记真实出库。' : '无有效预占或商品身份不一致，禁止确认。'];
     }
 
     /** After a committed physical shipment, settle without replaying logistics. */
@@ -358,7 +404,7 @@ final class DropshippingWallet
      */
     private function packagePlan(object $w, Order $root, bool $lock = true): array
     {
-        abort_unless($this->exactItems($w, $root), 409, '原订单商品与价格快照不一致。');
+        abort_unless($this->exactItems($w, $root, $lock), 409, '原订单商品与价格快照不一致。');
         $children = $root->originalFulfillmentChildren()->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get();
         $orders = $children->isEmpty() ? collect([$root]) : $children;
         abort_if($children->isNotEmpty() && $root->shipment()->whereNotNull('shipped_at')->exists(), 409, '母单与子单均存在出库记录。');
@@ -391,12 +437,33 @@ final class DropshippingWallet
     }
 
     /** Provider evidence only; never charge operation/packing on top of customer price. */
-    private function fee(array $fees, object $shipment, int $qty): array
+    private function fee(array $fees, object $shipment, int $qty, Order $order, ?object $old): array
     {
         $matches = collect($fees)->where('shipment_id', $shipment->id)->values();
         $fee = $matches->count() === 1 ? $matches->first() : null;
-        if ($fee && $fee['currency'] === 'USD' && $fee['shipping'] !== null && in_array($fee['source'], ['confirmed_bill', 'moreplus_api_provisional'], true)) {
-            return [self::cents((string) $fee['shipping']), $fee['source'], array_intersect_key($fee, array_flip(['shipment_id', 'tracking', 'shipping', 'currency', 'source', 'observed_at', 'run_id', 'final_invoice']))];
+        if ($fee && $fee['shipping'] !== null && in_array($fee['source'], ['confirmed_bill', 'moreplus_api_provisional'], true)) {
+            $currency = strtoupper((string) $fee['currency']);
+            $evidence = array_intersect_key($fee, array_flip(['shipment_id', 'tracking', 'shipping', 'currency', 'source', 'observed_at', 'run_id', 'final_invoice']));
+            if ($currency === 'USD') {
+                return [self::cents((string) $fee['shipping']), $fee['source'], $evidence];
+            }
+            if ($fee['source'] === 'confirmed_bill') {
+                // Freeze the first verified conversion for this package/currency.
+                // Later corrections use the same rate; daily FX changes never debit a customer.
+                $prior = json_decode($old->freight_evidence ?? 'null', true);
+                $fx = ($prior['currency'] ?? null) === $currency ? ($prior['fx'] ?? null) : null;
+                if (! $fx) {
+                    $ref = app(AccountingFxSnapshotBridgeService::class)->preview($order, $currency, true);
+                    if (($ref['available'] ?? false) && ! ($ref['stale'] ?? true)) {
+                        $fx = array_intersect_key($ref, array_flip(['source_to_usd_rate', 'source_exchange_rate_date', 'source_exchange_rate_source']));
+                    }
+                }
+                if ($fx && isset($fx['source_to_usd_rate'],$fx['source_exchange_rate_date'],$fx['source_exchange_rate_source']) && bccomp((string) $fx['source_to_usd_rate'], '0', 8) > 0) {
+                    $evidence['fx'] = $fx;
+
+                    return [self::cents(bcmul((string) $fee['shipping'], (string) $fx['source_to_usd_rate'], 4)), $fee['source'], $evidence];
+                }
+            }
         }
 
         return [$qty * (int) config('b2b_wallet.estimated_freight_cents_per_item'), 'estimated', null];
@@ -427,7 +494,7 @@ final class DropshippingWallet
                 }
                 $seen++;
                 abort_unless(DB::table('shipments')->where('tracking_number', $s->tracking_number)->count() === 1, 409, '物流单号重复待核。');
-                [$cents,$source,$evidence] = $this->fee($fees, $s, $package['quantity']);
+                [$cents,$source,$evidence] = $this->fee($fees, $s, $package['quantity'], $root, $old);
                 if ($old) {
                     abort_unless((int) $old->shipment_id === (int) $s->id, 409, '已扣款包裹运单身份变化。');
                     $rank = ['estimated' => 0, 'moreplus_api_provisional' => 1, 'confirmed_bill' => 2];
@@ -436,7 +503,7 @@ final class DropshippingWallet
                         continue;
                     }
                     $delta = (int) $old->freight_cents - $cents;
-                    if ($delta === 0 && $source === $old->freight_source) {
+                    if ($delta === 0 && $source === $old->freight_source && $evidence === $prior) {
                         continue;
                     }
                     if ($delta !== 0) {
@@ -458,6 +525,8 @@ final class DropshippingWallet
             $reserve = (int) $w->product_cents - $goods + $remaining * (int) config('b2b_wallet.estimated_freight_cents_per_item');
             $source = $posted->pluck('freight_source')->unique()->count() === 1 && $remaining === 0 ? $posted->first()->freight_source : 'mixed';
             DB::table('b2b_wallet_orders')->where('id', $id)->update(['state' => $remaining === 0 ? 'charged' : 'partial', 'reserved_cents' => $reserve, 'shipment_id' => $posted->count() === 1 && count($plan) === 1 ? $posted->first()->shipment_id : null, 'freight_cents' => (int) $posted->sum('freight_cents') + $remaining * (int) config('b2b_wallet.estimated_freight_cents_per_item'), 'freight_source' => $source, 'updated_at' => now()]);
+
+            $this->resumeWaiting((int) $a->id);
 
             return $this->balances((int) $a->id);
         }, 3);
@@ -530,6 +599,46 @@ final class DropshippingWallet
         });
     }
 
+    public function staffStatement(User $actor, int $bookId): array
+    {
+        $book = $this->prices->book($bookId);
+        $this->view($actor, $book);
+
+        return DB::transaction(function () use ($book) {
+            $a = DB::table('b2b_wallet_accounts')->where('company_id', $book->company_id)->lockForUpdate()->first() ?? abort(404);
+
+            return $this->statementForAccount($a);
+        }, 3);
+    }
+
+    public function customerStatement(int $id, string $digest): array
+    {
+        return DB::transaction(function () use ($id, $digest) {
+            $a = DB::table('b2b_wallet_accounts')->where('id', $id)->lockForUpdate()->first();
+            abort_unless($a && $a->portal_digest && hash_equals($a->portal_digest, $digest) && $a->portal_expires_at > now('UTC')->format('Y-m-d H:i:s'), 403);
+
+            return $this->statementForAccount($a);
+        }, 3);
+    }
+
+    private function statementForAccount(object $a): array
+    {
+        $name = DB::table('companies')->where('id', $a->company_id)->whereNull('archived_at')->value('name');
+        abort_unless($name, 404);
+        $id = (int) $a->id;
+        $entries = DB::table('b2b_wallet_entries as e')->leftJoin('b2b_wallet_orders as w', 'w.id', '=', 'e.wallet_order_id')->leftJoin('orders as o', 'o.id', '=', 'w.order_id')
+            ->where('e.account_id', $id)->whereNotIn('e.kind', ['portal_issued', 'portal_revoked'])->orderBy('e.id')->get(['e.id', 'e.kind', 'e.amount_cents', 'e.created_at', 'o.erp_order_id']);
+        $orders = DB::table('b2b_wallet_orders as w')->join('orders as o', 'o.id', '=', 'w.order_id')->where('w.account_id', $id)->orderBy('w.id')->get(['o.erp_order_id', 'o.external_order_number', 'w.state', 'w.quantity', 'w.product_cents', 'w.freight_cents', 'w.freight_source', 'w.reserved_cents', 'w.created_at'])->map(function ($r) use ($id) {
+            $r->external_order_number = str_starts_with((string) $r->external_order_number, 'DS-'.$id.'-') ? substr($r->external_order_number, strlen('DS-'.$id.'-')) : '';
+
+            return $r;
+        });
+        $packages = DB::table('b2b_wallet_packages as p')->join('b2b_wallet_orders as w', 'w.id', '=', 'p.wallet_order_id')->join('orders as o', 'o.id', '=', 'w.order_id')->join('orders as f', 'f.id', '=', 'p.fulfillment_order_id')->join('shipments as s', 's.id', '=', 'p.shipment_id')
+            ->where('w.account_id', $id)->orderBy('p.id')->get(['o.erp_order_id', 'f.erp_order_id as fulfillment_order', 's.tracking_number', 's.shipped_at', 'p.quantity', 'p.product_cents', 'p.freight_cents', 'p.freight_source', 'p.freight_evidence']);
+
+        return ['company' => $name, 'as_of' => now('UTC')->toDateTimeString(), 'balances' => $this->balances($id), 'orders' => $orders, 'entries' => $entries, 'packages' => $packages];
+    }
+
     public function reverseRecharge(User $actor, int $bookId, int $entryId, string $reason): array
     {
         $this->finance($actor);
@@ -593,9 +702,9 @@ final class DropshippingWallet
             foreach (['shipout_dispatch_attempts', 'xlwms_dispatch_attempts', 'warehouse_dispatch_states'] as $table) {
                 abort_if(DB::table($table)->where('order_id', $o->id)->exists(), 409, '已有仓库发货证据。');
             }
-            abort_if(UsNyOutboundBatch::guarded((int) $o->id) || CanadaOutboundBatch::guarded((int) $o->id),409,'已有待执行的仓库批次。');
+            abort_if(UsNyOutboundBatch::guarded((int) $o->id) || CanadaOutboundBatch::guarded((int) $o->id), 409, '已有待执行的仓库批次。');
             $o->forceFill(['order_status' => OrderStatus::Cancelled, 'workflow_status' => null, 'workflow_revision' => (int) $o->workflow_revision + 1])->save();
-            DB::table('b2b_wallet_orders')->where('id',$id)->update(['state' => 'cancelled', 'reserved_cents' => 0, 'updated_at' => now()]);
+            DB::table('b2b_wallet_orders')->where('id', $id)->update(['state' => 'cancelled', 'reserved_cents' => 0, 'updated_at' => now()]);
             $this->entry((int) $a->id,$id,'order_cancelled',0,'cancel:'.$id,['reason' => $reason],$actor->id);
             $this->resumeWaiting((int) $a->id);
 

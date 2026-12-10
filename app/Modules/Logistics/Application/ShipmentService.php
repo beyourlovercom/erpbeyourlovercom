@@ -214,7 +214,7 @@ final class ShipmentService
 
                 return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync', 'financials', 'costEntries']);
             }
-            $this->paymentGate->assertAllowed($lockedOrder);
+            $this->paymentGate->assertConfirmationAllowed($lockedOrder);
             $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
             abort_if($verifiedShipOutAttemptId !== null && strtoupper((string) $shipment->warehouse?->code) !== 'US-LA',
                 409, 'OMS 核验对应的实际发货仓已变化，请重新核实。');

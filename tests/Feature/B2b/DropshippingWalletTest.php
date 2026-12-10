@@ -4,20 +4,31 @@ namespace Tests\Feature\B2b;
 
 use App\Models\Permission;
 use App\Models\Role;
-use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Finance\Application\FxReferenceSettingsService;
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
+use App\Modules\Logistics\Application\OverseaFiles\OverseaOutboundFileService;
+use App\Modules\Logistics\Application\ShipmentService;
+use App\Modules\Logistics\Application\ShipOut\ShipOutOutboundPayloadFactory;
+use App\Modules\Logistics\Application\Xlwms\SingleOrderPreview;
+use App\Modules\Logistics\Infrastructure\Models\Carrier;
+use App\Modules\Logistics\Infrastructure\Models\CarrierService;
+use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -204,8 +215,113 @@ endobj
         $this->get('/b2b/wallet-portal')->assertOk()->assertSee('Sign in')->assertDontSee('Fixture Split Dealer');
         $this->post('/b2b/wallet-portal/login', ['access_code' => $issued['code']])->assertRedirect('/b2b/wallet-portal');
         $this->get('/b2b/wallet-portal')->assertOk()->assertSee('Fixture Split Dealer')->assertSee('SPLIT-1')->assertDontSee('FIXTURE-002')->assertDontSee('Fixture finance note')->assertDontSee($issued['code']);
-        $w->issuePortal($finance,$book->id,true);
+        $customerFile = $this->get('/b2b/wallet-portal/statement')->assertOk()->assertDownload();
+        $staffFile = $this->actingAs($finance)->get("/b2b/wallets/{$book->id}/statement")->assertOk()->assertDownload();
+        foreach ([$customerFile, $staffFile] as $file) {
+            $path = tempnam(sys_get_temp_dir(), 'wallet-xlsx-');
+            try {
+                file_put_contents($path, $file->streamedContent());
+                $xlsx = IOFactory::createReader('Xlsx')->load($path);
+                $this->assertSame(['Summary', 'Ledger', 'Orders', 'Shipments'], $xlsx->getSheetNames());
+                $this->assertSame(30.0, (float) $xlsx->getSheetByName('Summary')->getCell('B5')->getValue());
+                $this->assertSame(3, $xlsx->getSheetByName('Orders')->getHighestDataRow());
+                $this->assertSame(3, $xlsx->getSheetByName('Shipments')->getHighestDataRow());
+                $this->assertSame(30.0, (float) $xlsx->getSheetByName('Ledger')->getCell('F'.$xlsx->getSheetByName('Ledger')->getHighestDataRow())->getValue());
+                $this->assertStringNotContainsString('FIXTURE-002', json_encode($xlsx->getSheetByName('Ledger')->toArray()));
+                $xlsx->disconnectWorksheets();
+            } finally {
+                unlink($path);
+            }
+        }
+        $this->actingAs($this->user(['orders.view']))->get("/b2b/wallets/{$book->id}/statement")->assertForbidden();
+        $w->issuePortal($finance, $book->id, true);
         $this->get('/b2b/wallet-portal')->assertSee('Sign in')->assertDontSee('Fixture Split Dealer');
+        $this->get('/b2b/wallet-portal/statement')->assertForbidden();
+
+    }
+
+    public function test_canonical_shipment_confirmation_posts_and_debt_blocks_new_dispatch(): void
+    {
+        config(['b2b_wallet.enabled' => true, 'b2b_wallet.dispatch_enabled' => true]);
+        Http::preventStrayRequests();
+        $sales = $this->user(['module.b2b']);
+        $finance = $this->user(['accounting.view', 'b2b.wallet.finance']);
+        $p = Product::create(['sku' => 'WALLET-CANONICAL-A', 'name' => 'Fixture', 'brand' => 'MOMONII', 'is_active' => true]);
+        $prices = app(PriceBookService::class);
+        $standard = (int) DB::table('b2b_price_books')->where('kind', 'standard')->value('id');
+        $prices->submit($sales, $standard, ['base_revision_id' => null, 'currency' => 'USD', 'rows' => [['product_id' => $p->id, 'catalogue_brand' => 'MOMONII', 'msrp' => '69', 'wholesale_price' => '37', 'distributor_price' => '30']], 'warehouse_ids' => []]);
+        $c = Company::create(['name' => 'Canonical wallet fixture', 'owner_id' => $sales->id, 'status' => 'prospect']);
+        $book = $prices->createBook($sales, 'dealer', $c->id);
+        $prices->submit($sales, $book->id, ['base_revision_id' => null, 'currency' => 'USD', 'rows' => [], 'warehouse_ids' => [], 'policy' => ['scope' => 'all', 'selected_ids' => [], 'excluded_ids' => [], 'inherit_terms' => true, 'price_mode' => 'dropshipping']]);
+        $w = app(DropshippingWallet::class);
+        $a = $w->open($finance, $book->id);
+        $w->recharge($finance, $a, '100', 'BANK-A', 'CANONICAL-1', '2026-01-01', 'Confirmed');
+        $address = ['recipient_name' => 'Fixture', 'phone' => '5550000000', 'country' => 'US', 'province_state' => 'CA', 'city' => 'Los Angeles', 'address_line_1' => 'Fixture 1', 'postal_code' => '90001'];
+        $items = [['product_id' => $p->id, 'quantity' => 1]];
+        $first = $w->createOrder($sales, $book->id, $address, $items, 'FIRST');
+        $second = $w->createOrder($sales, $book->id, $address, $items, 'SECOND');
+        $third = $w->createOrder($sales, $book->id, $address, $items, 'THIRD');
+        $gate = app(FulfillmentPaymentGate::class);
+        $o = Order::findOrFail($first->order_id);
+        $o2 = Order::findOrFail($second->order_id);
+        $o3 = Order::findOrFail($third->order_id);
+        $this->assertTrue($gate->evaluateDispatch($o)['allowed']);
+        $this->assertTrue($gate->evaluateDispatch($o2)['allowed']);
+        $this->assertFalse($gate->evaluateDispatch($o3)['allowed']);
+        $this->reject(409, fn () => $gate->assertConfirmationAllowed($o3));
+        $this->assertNotEmpty(app(DomesticDispatchEligibility::class)->blockers($o3));
+        foreach (['US-SM', 'US-NY', 'DE'] as $code) {
+            $preview = app(SingleOrderPreview::class)->forOrder($o3, false, false, $code);
+            $this->assertContains('wallet_dispatch_hold', $preview['blockers']);
+        }
+        try {
+            app(ShipOutOutboundPayloadFactory::class)->fromApprovedOrder($o3, 'fixture', now()->toDateString());
+            $this->fail('MorePlus should block');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('WALLET_DISPATCH_HOLD', $e->getMessage());
+        }
+        $wh = Warehouse::where('code', 'US-LA')->firstOrFail();
+        $carrier = Carrier::firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'is_active' => true]);
+        $service = CarrierService::firstOrCreate(['carrier_id' => $carrier->id, 'service_key' => 'priority'], ['service_value' => 'Priority', 'name_en' => 'Priority', 'is_active' => true, 'sort_order' => 1]);
+        $carrier->update(['default_service_id' => $service->id]);
+        foreach ([$o, $o2, $o3] as $order) {
+            $order->forceFill(['workflow_status' => 'sending'])->save();
+            $shipment = $order->shipment()->create(['warehouse_id' => $wh->id, 'shipment_status' => 'pending', 'warehouse_selection_source' => 'manual', 'carrier' => 'USPS', 'service' => 'Priority']);
+            OverseaWarehouseReview::create(['order_id' => $order->id, 'submitted_warehouse_id' => $wh->id, 'reviewed_warehouse_id' => $wh->id, 'reviewed_by' => $sales->id, 'reviewed_at' => now(), 'status' => 'approved']);
+        }
+        $this->reject(409, fn () => app(OverseaOutboundFileService::class)->export('us-moreplus', [$o3->fresh()->shipment]));
+        $o->shipment()->first()->billingEvidence()->create(['actual_cost' => '18.00', 'currency' => 'USD', 'data_source' => 'warehouse_bill_bridge:moreplus', 'billed_at' => now()]);
+        $shipper = app(ShipmentService::class);
+        $attributes = ['warehouse_id' => $wh->id, 'carrier' => 'USPS', 'service' => 'Priority', 'tracking_number' => 'FIXTURE-CANONICAL-1', 'shipped_at' => now()];
+        $shipper->markShipped($o, $attributes, $sales);
+        $this->assertDatabaseHas('b2b_wallet_orders', ['id' => $first->id, 'state' => 'charged', 'freight_cents' => 1800]);
+        $this->assertSame(['posted_cents' => 4400, 'reserved_cents' => 5000, 'available_cents' => -600], $w->summary($sales, $book->id)['balances']);
+        $this->assertFalse($gate->evaluateDispatch($o2->fresh())['allowed']);
+        $this->assertTrue($w->confirmationDecision($o2->fresh())['allowed']);
+        $this->reject(409, fn () => $gate->assertConfirmationAllowed($o3->fresh()));
+        $shipper->markShipped($o2, [...$attributes, 'tracking_number' => 'FIXTURE-CANONICAL-2'], $sales);
+        $this->assertDatabaseHas('b2b_wallet_orders', ['id' => $second->id, 'state' => 'charged', 'freight_cents' => 1200]);
+        $this->assertSame(['posted_cents' => -600, 'reserved_cents' => 0, 'available_cents' => -600], $w->summary($sales, $book->id)['balances']);
+        $shipper->markShipped($o2->fresh(), [...$attributes, 'tracking_number' => 'FIXTURE-CANONICAL-2'], $sales);
+        $this->assertDatabaseCount('b2b_wallet_packages', 2);
+        $this->assertDatabaseCount('b2b_wallet_entries', 3);
+        // Remove the intentionally forged unpaid shipment fixture; normal allocation is blocked before draft creation.
+        OverseaWarehouseReview::where('order_id', $o3->id)->delete();
+        $o3->shipment()->delete();
+        $w->recharge($finance, $a, '56', 'BANK-A', 'CANONICAL-2', '2026-01-01', 'Confirmed');
+        $this->assertTrue($gate->evaluateDispatch($o3->fresh())['allowed']);
+        // Non-USD authoritative bill uses the existing ERP accounting FX bridge.
+        $fx = app(FxReferenceSettingsService::class);
+        $fx->save(['USD' => 7, 'EUR' => 7.7], ['USD' => false, 'EUR' => false], $finance->id);
+        $bill = $o2->shipment()->first()->billingEvidence()->create(['actual_cost' => '10.00', 'currency' => 'EUR', 'data_source' => 'warehouse_bill_bridge:test', 'billed_at' => now()]);
+        $this->assertSame(['posted_cents' => 5100, 'reserved_cents' => 5000, 'available_cents' => 100], $w->settle($second->id));
+        $p = DB::table('b2b_wallet_packages')->where('wallet_order_id', $second->id)->first();
+        $this->assertSame('1.10000000', json_decode($p->freight_evidence, true)['fx']['source_to_usd_rate']);
+        $fx->save(['USD' => 7, 'EUR' => 8.4], ['USD' => false, 'EUR' => false], $finance->id);
+        $this->assertSame(['posted_cents' => 5100, 'reserved_cents' => 5000, 'available_cents' => 100], $w->settle($second->id));
+        $bill->update(['actual_cost' => '12.00', 'billed_at' => now()->addSecond()]);
+        $this->assertSame(['posted_cents' => 4880, 'reserved_cents' => 5000, 'available_cents' => -120],$w->settle($second->id));
+        $this->assertFalse($gate->evaluateDispatch($o3->fresh())['allowed']);
 
     }
 }

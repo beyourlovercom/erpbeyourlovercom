@@ -3,6 +3,7 @@
 namespace App\Modules\B2b\Experience\Controllers;
 
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
+use App\Modules\B2b\Application\Wallet\WalletStatement;
 use Illuminate\Http\Request;
 
 final class WalletPortalController
@@ -27,6 +28,15 @@ final class WalletPortalController
         }
 
         return response()->view('b2b.wallet-portal', ['wallet' => $data])->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'no-referrer')->header('X-Robots-Tag', 'noindex, nofollow');
+    }
+
+    public function statement(Request $r)
+    {
+        $this->enabled();
+        $s = $r->session()->get('b2b_wallet_portal');
+        abort_unless(is_array($s) && ($s['until'] ?? 0) > time() && isset($s['id'],$s['digest']), 403);
+
+        return app(WalletStatement::class)->download($this->wallet->customerStatement((int) $s['id'], (string) $s['digest']));
     }
 
     public function login(Request $r)

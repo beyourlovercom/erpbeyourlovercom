@@ -4,6 +4,7 @@ namespace App\Modules\B2b\Experience\Controllers;
 
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
+use App\Modules\B2b\Application\Wallet\WalletStatement;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -56,6 +57,13 @@ final class WalletController
         }
 
         return Inertia::render('B2b/Wallet', ['books' => $visible, 'book' => $book, 'summary' => $summary, 'canFinance' => $finance, 'canOrder' => $canOrder, 'products' => $products]);
+    }
+
+    public function statement(Request $r, int $book)
+    {
+        $this->access($r);
+
+        return app(WalletStatement::class)->download($this->wallet->staffStatement($r->user(), $book));
     }
 
     public function open(Request $r, int $book)
@@ -124,6 +132,6 @@ final class WalletController
         abort_unless($this->access($r), 403);
         $d = $r->validate(['revoke' => 'required|boolean', 'confirmed' => 'accepted']);
 
-        return response()->json($this->wallet->issuePortal($r->user(),$book,$d['revoke']))->header('Cache-Control','private, no-store');
+        return response()->json($this->wallet->issuePortal($r->user(), $book, $d['revoke']))->header('Cache-Control', 'private, no-store');
     }
 }

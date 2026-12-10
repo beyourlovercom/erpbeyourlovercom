@@ -49,6 +49,10 @@ final class FulfillmentPaymentGate
     public function evaluateDispatch(Model $order): array
     {
         $decision = $this->evaluate($order);
+        if (str_starts_with($decision['state'], 'wallet_') && $decision['allowed']) {
+            $canonical = $order instanceof Order ? $order : Order::query()->whereKey($order->getKey())->firstOrFail();
+            $decision = app(DropshippingWallet::class)->admitDispatch($canonical);
+        }
 
         return $this->dispatchDecision($decision);
     }
@@ -78,6 +82,15 @@ final class FulfillmentPaymentGate
     public function assertDispatchAllowed(Model $order): void
     {
         $decision = $this->evaluateDispatch($order);
+        abort_unless($decision['allowed'], 409, $decision['reason_label']);
+    }
+
+    /** Used only by canonical actual-shipment confirmation, never by allocation/export/send. */
+    public function assertConfirmationAllowed(Model $order): void
+    {
+        $canonical = $order instanceof Order ? $order : Order::query()->whereKey($order->getKey())->firstOrFail();
+        $decision = Schema::hasTable('b2b_wallet_orders') ? app(DropshippingWallet::class)->confirmationDecision($canonical) : null;
+        $decision ??= $this->decision($this->payments->state($canonical));
         abort_unless($decision['allowed'], 409, $decision['reason_label']);
     }
 
