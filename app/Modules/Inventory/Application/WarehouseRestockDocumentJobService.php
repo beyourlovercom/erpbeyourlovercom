@@ -190,14 +190,51 @@ final class WarehouseRestockDocumentJobService
         });
     }
 
-    public function claimNext(string $workerId): ?WarehouseRestockDocumentJob
+    /** Reuse the existing worker queue, but never let an old worker claim a 9.4-required job. */
+    public function requestIndependentBlueLabels(int $id,?Authenticatable $actor):array
     {
-        return DB::transaction(function () use ($workerId): ?WarehouseRestockDocumentJob {
+        return DB::transaction(function()use($id,$actor){
+            $order=DB::table('independent_restock_orders')->where('id',$id)->lockForUpdate()->first();
+            abort_unless($order&&$order->status==='final',409,'必须先确认 V2 PL');
+            $v=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
+            abort_unless($v,409);
+            $hash=hash('sha256',$v->payload);
+            $existing=WarehouseRestockDocumentJob::query()->where('independent_restock_order_id',$id)->where('document_kind',self::DOCUMENT_BLUE_LABELS)->first();
+            if($existing){
+                abort_unless(hash_equals($existing->plan_snapshot_checksum,$hash),409,'V2 快照不一致');
+                return ['job'=>$existing,'created'=>false];
+            }
+            $snapshot=json_decode($v->payload,true,512,JSON_THROW_ON_ERROR);
+            $w=Warehouse::findOrFail($order->warehouse_id);
+            $products=DB::table('products')->whereIn('id',array_column($snapshot['lines'],'product_id'))->get(['id','sku','label_sku','label_description','name'])->keyBy('id');
+            $items=[];$seen=[];
+            foreach($snapshot['lines'] as $line){
+                $p=$products->get($line['product_id']);$qty=(int)$line['actual_qty'];
+                $sku=trim((string)($p->label_sku??''))?:trim((string)($p->sku??''));
+                $desc=trim((string)($p->label_description??''))?:trim((string)($p->name??''));
+                if(!$p||$p->sku!==$line['sku']||$qty<1||$desc===''||!preg_match('/^[A-Za-z0-9._-]{1,128}$/D',$sku)||in_array(strtoupper($sku),$seen,true)||preg_match('/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i',$sku)||str_ends_with($sku,'.')||in_array($sku,['.','..'],true))
+                    throw ValidationException::withMessages(['blue_label_job'=>'产品蓝标资料不完整或重复，请先维护产品主档。']);
+                $seen[]=strtoupper($sku);
+                $items[]=['product_sku'=>$p->sku,'label_sku'=>$sku,'label_description'=>$desc,'product_name'=>$p->name,'restock_qty'=>$qty,'units_per_carton'=>null,'carton_count'=>null,'packaging_length_cm'=>null,'packaging_width_cm'=>null,'packaging_height_cm'=>null,'packaged_weight_kg'=>null,'quantity_available'=>0];
+            }
+            if(!$items||count($items)>500)throw ValidationException::withMessages(['blue_label_job'=>'无实际商品或超过500 SKU。']);
+            $reference='BLJ-IR-'.$id.'-'.substr((string)Str::ulid(),-10);
+            $payload=['schema_version'=>self::SCHEMA_VERSION,'job_id'=>$reference,'plan_reference'=>$order->reference,'plan_snapshot_checksum'=>$hash,'template_version'=>self::TEMPLATE_VERSION,'pi_template_version'=>'007-pi-sea-canonical-v1','warehouse_code'=>$w->code,'warehouse_name'=>$w->name,'confirmed_date'=>substr((string)$v->created_at,0,10),'items'=>$items];
+            $job=WarehouseRestockDocumentJob::create(['warehouse_id'=>$w->id,'restock_plan_id'=>null,'independent_restock_order_id'=>$id,'reference'=>$reference,'document_kind'=>self::DOCUMENT_BLUE_LABELS,'status'=>self::STATUS_QUEUED,'schema_version'=>self::SCHEMA_VERSION,'template_version'=>self::TEMPLATE_VERSION,'generator_version'=>self::GENERATOR_VERSION,'dispatch_mode'=>self::DISPATCH_MODE,'plan_snapshot_checksum'=>$hash,'payload_checksum'=>$this->checksum($payload),'payload'=>$payload,'attempt_count'=>0,'requested_by'=>$actor?->getAuthIdentifier(),'requested_at'=>now()]);
+            $this->audit->record($actor?AuditActor::user($actor,AuditSource::Web):AuditActor::system(AuditSource::InternalSystem),'inventory.restock_document_job.created',$job::class,$job->id,after:['reference'=>$reference,'independent_restock_order_id'=>$id,'items'=>count($items)]);
+            return ['job'=>$job,'created'=>true];
+        });
+    }
+
+    public function claimNext(string $workerId,bool $supportsBt94=false): ?WarehouseRestockDocumentJob
+    {
+        return DB::transaction(function () use ($workerId,$supportsBt94): ?WarehouseRestockDocumentJob {
             $this->recoverExpiredJobs();
 
             $job = WarehouseRestockDocumentJob::query()
                 ->where('document_kind', self::DOCUMENT_BLUE_LABELS)
                 ->where('status', self::STATUS_QUEUED)
+                ->when(!$supportsBt94,fn($q)=>$q->whereNull('independent_restock_order_id'))
                 ->where(function ($query): void {
                     $query->whereNull('next_attempt_at')
                         ->orWhere('next_attempt_at', '<=', now());
@@ -467,13 +504,13 @@ final class WarehouseRestockDocumentJobService
         WarehouseRestockDocumentJob $job,
         array $manifest,
     ): void {
-        $plan = $job->plan()->firstOrFail();
+        $planReference=$job->independent_restock_order_id ? $job->payload['plan_reference'] : (string)$job->plan()->firstOrFail()->reference;
 
         $required = [
             'schema_version' => 'byl.blue-label.output.v1',
             'generator_version' => self::GENERATOR_VERSION,
             'job_id' => $job->reference,
-            'plan_reference' => (string) $plan->reference,
+            'plan_reference' => $planReference,
             'plan_snapshot_checksum' => (string) $job->plan_snapshot_checksum,
             'template_version' => self::TEMPLATE_VERSION,
         ];
@@ -487,6 +524,7 @@ final class WarehouseRestockDocumentJobService
             }
         }
 
+        if($job->independent_restock_order_id && !str_contains((string)($manifest['runtime']['bartender']??''),'compatible=9.4'))throw ValidationException::withMessages(['worker_job'=>'需要 BarTender 9.4 兼容输出。']);
         $artifacts = $manifest['artifacts'] ?? null;
         if (! is_array($artifacts)) {
             throw ValidationException::withMessages([
@@ -521,6 +559,7 @@ final class WarehouseRestockDocumentJobService
             if (
                 ! hash_equals((string) $expected['product_sku'], (string) ($artifact['product_sku'] ?? ''))
                 || (int) $expected['restock_qty'] !== (int) ($artifact['restock_qty'] ?? 0)
+                || ($job->independent_restock_order_id && (string)($artifact['label_description']??'') !== (string)$expected['label_description'])
                 || (string) ($artifact['barcode'] ?? '') !== 'Code128B'
             ) {
                 throw ValidationException::withMessages([

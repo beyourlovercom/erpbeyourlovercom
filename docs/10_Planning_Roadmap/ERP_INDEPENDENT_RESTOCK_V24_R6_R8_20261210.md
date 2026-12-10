@@ -1,0 +1,6 @@
+# ERP1 备货 V2.4 — R6–R8 仓库 SKU、蓝标 Worker 与 ZIP
+
+- R6：复用已核对的仓库入库逐箱证据，按实际仓库 SKU ID 汇总打印数量，一 SKU 一页 70×40 pt Code128 标签。原始加拿大 17 SKU/204 件；排除非本次 PL 的 SF030C。数字 Code C 优化与独立 PDFium/ZXing 解码门禁，17/17 在203、300、600 DPI通过（初版203 DPI失败，已修复）。真实原件的中文品名缩略行暂未复刻；实物扫码确认后才开启 WLWY_CA_SKU_LABEL_APPROVED。无仓库 SKU ID 不生成。
+- R7：复用原 warehouse_restock_document_jobs、Worker token/claim/lease/heartbeat/回传及私有存储。新增独立备货单 FK，原 plan FK 可空；每个最终 V2 一个任务。仅带 9.4 兼容声明的升级 Worker 可领取新任务。冻结产品主档蓝标字段及真实 V2 数量，不混用仓库条码和蓝标。007windows 隔离 UAT：实际已审核仓库 SKU 映射 15/17，共182件；TL278A-GREEN 6件、VX617A 16件未找到审核映射，不猜测、不写生产主档。批量旧 COM reopen 曾失败，改为独立浏览器 profile、短临时路径、保存和独立 cscript 复验、有限重试及保留原始错误。最终15/15 BTW+PDF（30份），兼容头及全部 SHA256 通过；临时图片清理后抽样重新打开通过。工厂9.4实物打印尚待验收，正式 Worker 未替换。
+- R8：最终加拿大 V2 页面可预览/明确确认入库或关联既有 IC；同一入口下载箱唛、SKU ZIP、蓝标 ZIP、完整 ZIP。全包等待队列并自动轮询，箱唛选择不需要员工判断；最终 PI-PL.xlsx、箱唛.pdf、SKU标签、蓝标 BTW/PDF、打印数量.csv、manifest.json；冻结 V2 和文件哈希校验，不提前提供不完整 ZIP。原始 V1 保留。仅通过隔离模拟仓库和 Worker 回传集成测试及 Vue 测试，未进行生产页面人工 UAT。
+- 72 PHP tests / 1122 assertions; 7 Vue tests; 5 Node tests; typecheck/build/30-tab protection/lifecycle PASS。上阶段 CI 已通过，但本提交仍需精确 HEAD CI。未部署、未创建真实入库单、未改生产 SKU 映射或正式数据库。R9 需核实两项映射、一次真实新入库 canary、仓库实体打印及扫码、工厂 9.4 打印、旧 Worker 兼容及异常恢复；R10 备份、迁移、正式 Worker/ERP 发布及真实 PC/Mobile UAT。

@@ -27,7 +27,10 @@ final class RestockController
         $versions = DB::table('independent_restock_versions')->where('order_id', $id)->orderBy('version')->get();
         foreach ($versions as $version) { $version->payload = json_decode($version->payload, true, 512, JSON_THROW_ON_ERROR); $version->pl_rows = PackingListRows::from($version->payload); }
         $detail = ['order' => $order, 'versions' => $versions];
-        if($order->status==='final')$detail['effective_pi']=$versions->firstWhere('version',2)?->payload;
+        if($order->status==='final'){
+            $detail['effective_pi']=$versions->firstWhere('version',2)?->payload;
+            $detail['ca_inbound_available']=DB::table('warehouse_openapi_connections')->where('warehouse_id',$order->warehouse_id)->where('provider','wlwy')->where('oms_warehouse_code','CA02')->exists()&&!empty($detail['effective_pi']['cartons']);
+        }
         if ($order->status==='arranged') {
             $v1=$versions->firstWhere('version',1);
             $ids=array_unique(array_merge(array_column($order->draft_payload['lines']??[],'product_id'),array_column($v1?->payload['lines']??[],'product_id')));
