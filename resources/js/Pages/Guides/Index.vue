@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import catalog from '../../../content/manuals/help-center-catalog.json'
 import { Head, Link } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
@@ -12,7 +13,8 @@ const query = ref('')
 const selected = ref('')
 const typeLabel = (type:string) => ({ tutorial:'教程', video:'视频', manual:'手册' }[type] ?? type)
 // An explicit slug registry; unclassified existing records remain visible.
-const categories: Record<string,string> = { 'independent-restock-v1-v2': '库存与备货' }
+const categories: Record<string,string> = Object.fromEntries([...catalog.map(item => [item.slug, item.category]), ['independent-restock-v1-v2', '库存与备货']])
+const categoryOrder = [...new Set(catalog.map(item => item.category)), '其他教程']
 const category = (guide:Guide) => categories[guide.slug] ?? '其他教程'
 const groups = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase()
@@ -22,7 +24,7 @@ const groups = computed(() => {
     const key = category(guide)
     map.set(key,[...(map.get(key) ?? []),guide])
   }
-  return [...map.entries()].map(([name,articles])=>({name,articles}))
+  return [...map.entries()].map(([name,articles])=>({name,articles})).sort((a,b)=>categoryOrder.indexOf(a.name)-categoryOrder.indexOf(b.name))
 })
 const visibleGroups = computed(() => selected.value ? groups.value.filter(group=>group.name===selected.value) : groups.value)
 watch([query,()=>props.contentType],()=>{selected.value=''})

@@ -1,0 +1,679 @@
+{
+  "main_baseline": "0e4c84eabe42de8cd57528536982bb60dfce4466",
+  "count": 44,
+  "records": [
+    {
+      "slug": "start-dashboard",
+      "route": "/dashboard",
+      "category": "新员工入门",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/start-dashboard.png",
+      "sha256": "233a790c4be60b2020a75b5a3a61cad555f535728871446146e322594614278b",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-master",
+      "route": "/orders",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-master.png",
+      "sha256": "4a4befa093932a405896a61a57344b4f36eb9d5a65cd531027bffade796155b4",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-customers",
+      "route": "/customers/orders",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-customers.png",
+      "sha256": "c2b43e6ab3a5bbc453063e0e202716d0604894e8953877aacefef2b4679d77aa",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-kol",
+      "route": "/kol/orders",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-kol.png",
+      "sha256": "9b5e9268729a5116d86a0375b84fe3e3001a8694eaf6791ba1c86038d2ba00d5",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-collaboration",
+      "route": "/orders/collaboration",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-collaboration.png",
+      "sha256": "c7d7b42eb3c7643d4dfb34f4a58feb63f668ba67c1bb852a5efabf77e242bbb2",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-procurement",
+      "route": "/orders/procurement",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-procurement.png",
+      "sha256": "f5ca46a5e7f81c12110a0dd60717044e5e07f37ef708da0c4136b5c16de4bd33",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "orders-archive",
+      "route": "/orders/archive",
+      "category": "订单管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/orders-archive.png",
+      "sha256": "73c002a87ab984c1d0b05970ee1f2b8016967b14a718040032ae29f22ec487e5",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-allocation",
+      "route": "/logistics/wait-stock",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-allocation.png",
+      "sha256": "9d4f3a720da8140d175bade45254014f559b344d51e78de87410e29e5ec7d6a6",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-domestic",
+      "route": "/logistics/china",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-domestic.png",
+      "sha256": "da6d176339ea0473aa097f4514dd9e3513007bcbe323c393a352567d510e1a40",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-oversea",
+      "route": "/logistics/oversea",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-oversea.png",
+      "sha256": "ed6cec8a0e12eb6e990ee748a3025a4cc19ba083ee128fc700ea950ecba9af97",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-moreplus",
+      "route": "/logistics/oversea/us-moreplus",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-moreplus.png",
+      "sha256": "28d6b5b4326e138c6ff06427cd0b3128b3b0870f13555ad83a1205d4a7d69a8f",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-ny",
+      "route": "/logistics/oversea/us-ny",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-ny.png",
+      "sha256": "d876e79062629e057eacb9840c0408e00de2868bb1b764c54a18ee6ea2c95f24",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-3sm",
+      "route": "/logistics/oversea/us-3sm",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-3sm.png",
+      "sha256": "2bc712cdea41b5f329436c05c119645dcbe8aec3abb39eb74658d5e35eb2734b",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-de",
+      "route": "/logistics/oversea/de-tianyun",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-de.png",
+      "sha256": "4010bcd33bd45e00b40ecf85f39bdbc6412cd0336f4da7e38d2847aa71b837a7",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-ca",
+      "route": "/logistics/oversea/ca",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-ca.png",
+      "sha256": "aece06a2fc6b326f0e28b017aaf6157747a1cdc4b1c5d9002fefe28b64fee443",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-tingon",
+      "route": "/logistics/tingon",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-tingon.png",
+      "sha256": "92e4f12c6f519b4fce34712ad1468f6579103f6aa89b108f286dfbfdb721f01b",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-awaiting",
+      "route": "/logistics/awaiting-tracking",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-awaiting.png",
+      "sha256": "a17d011a0b62d1b83c988825bed6ef0e1b5642b406e78b1690bd9b6b6be929f0",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-transit",
+      "route": "/logistics/in-transit",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-transit.png",
+      "sha256": "6877d1db65c879365aa7b2ced6fd11a33a00dbf188a306c68790c3b97f167198",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "logistics-exceptions",
+      "route": "/logistics/exceptions",
+      "category": "国内与海外物流",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/logistics-exceptions.png",
+      "sha256": "1f1ddfe5176e83e7f6f6685371674eb09aec727515cc9640b6638b8f37cae175",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "sync-orders",
+      "route": "/sync/orders",
+      "category": "同步中心",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/sync-orders.png",
+      "sha256": "e5a3148091be4197aa4f8488ac367c17e67418a2636b5f00d78440b13ee90ee5",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "sync-warehouses",
+      "route": "/sync/warehouses",
+      "category": "同步中心",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/sync-warehouses.png",
+      "sha256": "1328a2dd01b6d631dfcf83cb4fbb5b1a475f1a7bcfacce1e1ea6074c1d86f2d2",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "sync-exports",
+      "route": "/sync/exports",
+      "category": "同步中心",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/sync-exports.png",
+      "sha256": "bbe4a114851331ecefd811566bb4f3dec266c68243aeca846477fbf79a28a264",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "inventory-overview",
+      "route": "/inventory",
+      "category": "库存与备货",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/inventory-overview.png",
+      "sha256": "ca84583c386c7b7fc66820f17a9ec4fb0ad6894d038fd4ecdba8223c3f1d3954",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "inventory-warehouses",
+      "route": "/inventory/list",
+      "category": "库存与备货",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/inventory-warehouses.png",
+      "sha256": "62fb316de2db5fdb7cb7284876e562ae9cc0820fe1dea70847d5174aef576ec2",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "inventory-products",
+      "route": "/inventory/products",
+      "category": "库存与备货",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/inventory-products.png",
+      "sha256": "b7e0beec95432f5ba0655a662c969b56bf95ae8eef0c889ffc763fd77722cb6d",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "inventory-sync",
+      "route": "/inventory/sync",
+      "category": "库存与备货",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/inventory-sync.png",
+      "sha256": "4e3ace4fc3111e726528e225626cade086db77497fd0532fac4f29bb1d0d22d7",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "products-list",
+      "route": "/products/list",
+      "category": "产品与 SKU",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/products-list.png",
+      "sha256": "d0f67ab9a7588c624aee0a068adffbc33a78fa742ffc0e45e6ecc797cebd0210",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "products-skus",
+      "route": "/products/skus",
+      "category": "产品与 SKU",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/products-skus.png",
+      "sha256": "abbc65113e4c662594c798635075f1e39750ebabb4138d7ae1fab29aa2e7511c",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "products-aliases",
+      "route": "/products/sku-aliases",
+      "category": "产品与 SKU",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/products-aliases.png",
+      "sha256": "f0ab995d6e2ed1e144fcfe39ead817722d89f920b442c4108e1da155b9bd91a6",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "products-weight",
+      "route": "/products/weight-evidence",
+      "category": "产品与 SKU",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/products-weight.png",
+      "sha256": "da9555c6f42782aeb6d39fe93a993b80af07d031ceb366eff15dd11dc58fe060",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-library",
+      "route": "/kol/library",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/kol-library.png",
+      "sha256": "cd7971a7299f1aa606aab24798fe3c65c5758d97a16d978b6eb7045ee9648110",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-create",
+      "route": "/kol/library/create",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/kol-create.png",
+      "sha256": "0374a2f0293af8e209c47a2b4864defb6a7e87b359f7613dca542690384b6b51",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-logistics",
+      "route": "/kol/logistics",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/kol-logistics.png",
+      "sha256": "ccde06630963f58bbe835237c69c7eb6fc90c315b091053e5a88d7f9443622e1",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-approvals",
+      "route": "/kol/approvals/kols",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "kol_manager",
+      "image": "/assets/guides/help-center-v1/kol-approvals.png",
+      "sha256": "d5a8f8b10ef31cfb58e890fe89535d852a65b27edf184098ee59ba41b018a5ed",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-content",
+      "route": "/kol/content",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/kol-content.png",
+      "sha256": "ba3af69be4507149dd269c30fe6dde755390f4909ed43e69edca7412cc8ce4a2",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "kol-affiliatewp",
+      "route": "/kol/affiliatewp",
+      "category": "网红管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/kol-affiliatewp.png",
+      "sha256": "63e7d830f4e0b8ee900db3beda47c8ff7363a616bdf0f28cf1a042b97cff8306",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "customers-library",
+      "route": "/customers/library",
+      "category": "客户管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/customers-library.png",
+      "sha256": "a8266265be9d64dc4efa03083eb66f27335887f873167cb8679d92b71dd73843",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "customers-groups",
+      "route": "/customers/groups",
+      "category": "客户管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/customers-groups.png",
+      "sha256": "2cb3c16418e5648a2b0a2149f2bfebc6a6b3caa610c91967958dce893989e9fc",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "customers-import",
+      "route": "/customers/import",
+      "category": "客户管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/customers-import.png",
+      "sha256": "31e9dbad3fa06d75fa13c1bf483397bfbcadbe72551545c13e9025b284b9dc2e",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "finance-overview",
+      "route": "/accounting",
+      "category": "财务与对账",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/finance-overview.png",
+      "sha256": "ba8235e50c529e5f21a791a373211bdffa5388eeda5447055e39bffbb564da4f",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "finance-order-costs",
+      "route": "/accounting/order-costs",
+      "category": "财务与对账",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/finance-order-costs.png",
+      "sha256": "03776136f86c960937bcf8435ecb4fb6eb68a039fc89daf94c908b5bb55a7793",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "finance-warehouse-billing",
+      "route": "/accounting/warehouse-billing",
+      "category": "财务与对账",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/finance-warehouse-billing.png",
+      "sha256": "5189a3d0cbc3d69258193345486e5dbfd1a852ee5cef1033c4cad08208e87389",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "admin-users",
+      "route": "/settings/users",
+      "category": "系统管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/admin-users.png",
+      "sha256": "44e8e4f4377b43c9dd20fb3a49f6436adebcfc1fc1232ab9f38574b2f37b4e8c",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    },
+    {
+      "slug": "admin-roles",
+      "route": "/settings/roles-permissions",
+      "category": "系统管理",
+      "capture": "PASS",
+      "capture_role": "synthetic_admin",
+      "image": "/assets/guides/help-center-v1/admin-roles.png",
+      "sha256": "6d0ffd813fec8acfef208516f332e1fa20a35ed3767be1e72f678c4aeec13410",
+      "scope": "authenticated read-only page and screenshot; mutations not executed"
+    }
+  ],
+  "guide_render_verification": {
+    "manuals": 45,
+    "categories": 10,
+    "images_loaded": 56,
+    "mobile_overflow": false,
+    "records": [
+      {
+        "slug": "admin-roles",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "admin-users",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "customers-groups",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "customers-import",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "customers-library",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "finance-order-costs",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "finance-overview",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "finance-warehouse-billing",
+        "images": 2,
+        "status": "PASS"
+      },
+      {
+        "slug": "independent-restock-v1-v2",
+        "images": 11,
+        "status": "PASS"
+      },
+      {
+        "slug": "inventory-overview",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "inventory-products",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "inventory-sync",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "inventory-warehouses",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-affiliatewp",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-approvals",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-content",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-create",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-library",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "kol-logistics",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-3sm",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-allocation",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-awaiting",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-ca",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-de",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-domestic",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-exceptions",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-moreplus",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-ny",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-oversea",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-tingon",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "logistics-transit",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-archive",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-collaboration",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-customers",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-kol",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-master",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "orders-procurement",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "products-aliases",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "products-list",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "products-skus",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "products-weight",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "start-dashboard",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "sync-exports",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "sync-orders",
+        "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "sync-warehouses",
+        "images": 1,
+        "status": "PASS"
+      }
+    ]
+  }
+}

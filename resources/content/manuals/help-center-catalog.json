@@ -1,0 +1,574 @@
+[
+  {
+    "slug": "start-dashboard",
+    "category": "新员工入门",
+    "title": "仪表盘与日常工作入口",
+    "route": "/dashboard",
+    "permission": "dashboard.view",
+    "summary": "查看待办与模块入口，按职责进入自己的业务队列。",
+    "steps": [
+      "先登录 ERP，进入仪表盘；按左侧菜单进入自己的业务模块。",
+      "每日开始先检查待办和业务列表，再进入具体订单或记录；没有权限的入口联系管理员。"
+    ],
+    "caution": "仪表盘不是实际发货凭证，业务处理以对应模块状态为准。"
+  },
+  {
+    "slug": "orders-master",
+    "category": "订单管理",
+    "title": "订单总表查询与列设置",
+    "route": "/orders",
+    "permission": "orders.view",
+    "summary": "使用官网订单号查找订单，查看客户、网红和履约子订单。",
+    "steps": [
+      "在订单总表按订单号或其他条件筛选；通过列设置选取所需字段。",
+      "打开目标记录，核对原始订单号、付款、订单与履约状态，避免把子单当成新销售。"
+    ],
+    "caution": "总表以检索为主；归档和回收站记录不进入正常发货队列。"
+  },
+  {
+    "slug": "orders-customers",
+    "category": "订单管理",
+    "title": "客户订单查询与核对",
+    "route": "/customers/orders",
+    "permission": "orders.view",
+    "summary": "定位官网客户订单并核实商品、地址及付款状态。",
+    "steps": [
+      "进入客户订单，输入官网订单号或筛选条件；检查搜索结果对应原单。",
+      "打开订单详情，核实地址、SKU、数量和付款，再交给有权限人员处理。"
+    ],
+    "caution": "同步异常先查原始官网订单，不重复手工建单。"
+  },
+  {
+    "slug": "orders-kol",
+    "category": "订单管理",
+    "title": "网红履约订单查询",
+    "route": "/kol/orders",
+    "permission": "orders.view",
+    "summary": "区分网红样品履约与客户销售订单。",
+    "steps": [
+      "进入网红订单，搜索对应网红或订单编号；核对负责人及样品。",
+      "打开订单记录查看商品和物流，按权限处理；只查看本人或团队授权范围。"
+    ],
+    "caution": "网红样品不等同于普通客户收入；不重复建单。"
+  },
+  {
+    "slug": "orders-collaboration",
+    "category": "订单管理",
+    "title": "合作订单与合作仓筛选",
+    "route": "/orders/collaboration",
+    "permission": "orders.view",
+    "summary": "查询合作仓履约记录，检查原单与子单关系。",
+    "steps": [
+      "进入合作订单，按合作关系、仓库或订单号定位记录。",
+      "核实真实履约仓及拆分关系，进入对应详情查询物流。"
+    ],
+    "caution": "该视图不复制订单；不得为了出现在列表中另外创建订单。"
+  },
+  {
+    "slug": "orders-procurement",
+    "category": "订单管理",
+    "title": "外采订单查询",
+    "route": "/orders/procurement",
+    "permission": "orders.view",
+    "summary": "定位外部仓履约订单和外采任务。",
+    "steps": [
+      "打开外采订单列表，按订单或商品条件定位。",
+      "核对外部仓、SKU 及数量，联系采购或外采负责人确认履约。"
+    ],
+    "caution": "不要把外采订单当作工厂现货直接发货。"
+  },
+  {
+    "slug": "orders-archive",
+    "category": "订单管理",
+    "title": "运营归档订单查找与恢复",
+    "route": "/orders/archive",
+    "permission": "orders.view",
+    "summary": "区分运营归档与删除，查找需要恢复的记录。",
+    "steps": [
+      "进入归档清单，搜索目标订单；确认归档原因和当前业务事实。",
+      "确有继续处理需求时，由有恢复权限的员工恢复，再确认目标队列。"
+    ],
+    "caution": "不要恢复已真实发出的订单以触发重复发货。"
+  },
+  {
+    "slug": "logistics-allocation",
+    "category": "国内与海外物流",
+    "title": "待分仓订单操作",
+    "route": "/logistics/wait-stock",
+    "permission": "logistics.view",
+    "summary": "按付款、库存和真实履约要求选择国内或海外仓。",
+    "steps": [
+      "打开待分仓，检查订单付款、商品、收货国和仓库库存；核实待分仓范围。",
+      "选择合适仓库并按页面确认；国内进入国内审核、海外进入海外审核。"
+    ],
+    "caution": "付款未确认、同步过期或库存不明时停止；不要绕过付款门禁。"
+  },
+  {
+    "slug": "logistics-domestic",
+    "category": "国内与海外物流",
+    "title": "国内发货与速达／纬狮交接",
+    "route": "/logistics/china",
+    "permission": "logistics.view",
+    "summary": "按审核、承运商、文件交换及单号回传完成国内履约。",
+    "steps": [
+      "查看国内发货各视图，核对订单和库存；按实际承运商及渠道安排。",
+      "导出对应速达或纬狮模板；收到返回文件后先预览原单号与转单号，再确认应用。"
+    ],
+    "caution": "缺货进入异常流程；仅实际发出的订单才能确认发货，最终由运营同步官网。"
+  },
+  {
+    "slug": "logistics-oversea",
+    "category": "国内与海外物流",
+    "title": "海外仓统一审核",
+    "route": "/logistics/oversea",
+    "permission": "logistics.view",
+    "summary": "完成统一海外审核，再进入具体仓库发货队列。",
+    "steps": [
+      "进入海外仓发货，核对待审核订单、仓库、付款及库存。",
+      "审核通过后到对应海外仓队列执行；缺货、错误仓库或地址异常按实际情况退回。"
+    ],
+    "caution": "审核通过不等于已发货；不要重复审发。"
+  },
+  {
+    "slug": "logistics-moreplus",
+    "category": "国内与海外物流",
+    "title": "美西 MorePlus 发货工作台",
+    "route": "/logistics/oversea/us-moreplus",
+    "permission": "logistics.view",
+    "summary": "核对 MorePlus 发货任务及仓库回执。",
+    "steps": [
+      "进入 MorePlus 仓工作台，定位已审核的订单，核对 SKU、地址及服务类型。",
+      "按当前工作台提供的文件或 API 流程处理；确认仓库回执及 Tracking 后核对 ERP 状态。"
+    ],
+    "caution": "API 未确认时先查询现有 OMS 记录，不重新提交；仅真实出库后确认。"
+  },
+  {
+    "slug": "logistics-ny",
+    "category": "国内与海外物流",
+    "title": "美东 US-NY 仓发货",
+    "route": "/logistics/oversea/us-ny",
+    "permission": "logistics.view",
+    "summary": "定位美东仓订单并核实仓库批次。",
+    "steps": [
+      "打开 US-NY，筛选已审核订单；核对仓库 SKU、库存及地址。",
+      "按页面支持的预览、批次提交与状态查询流程执行，核对返回运单号。"
+    ],
+    "caution": "批次状态未明确时不要重复提交；本教程不触发外部仓 API。"
+  },
+  {
+    "slug": "logistics-3sm",
+    "category": "国内与海外物流",
+    "title": "美国 3SM 仓发货",
+    "route": "/logistics/oversea/us-3sm",
+    "permission": "logistics.view",
+    "summary": "核查 3SM 工作台及仓库出库状态。",
+    "steps": [
+      "进入 3SM 仓，定位订单，检查仓库 SKU、地址及历史履约。",
+      "按当前提供的人工文件或仓库连接流程处理；核对既有仓库单据与物流号。"
+    ],
+    "caution": "重发、补发需走独立履约流程；不要因回执延迟重复建单。"
+  },
+  {
+    "slug": "logistics-de",
+    "category": "国内与海外物流",
+    "title": "德国天云仓发货",
+    "route": "/logistics/oversea/de-tianyun",
+    "permission": "logistics.view",
+    "summary": "核对德国仓发货任务及服务类型。",
+    "steps": [
+      "进入德国仓，选择已审核订单，检查收货地址、SKU 和库存。",
+      "按仓库工作台当前提供的批次预览、发送、查询或回填流程操作。"
+    ],
+    "caution": "核对 DHL 等实际服务和 Tracking；没有确认回执时先查旧批次。"
+  },
+  {
+    "slug": "logistics-ca",
+    "category": "国内与海外物流",
+    "title": "加拿大仓发货",
+    "route": "/logistics/oversea/ca",
+    "permission": "logistics.view",
+    "summary": "核实加拿大仓履约任务和真实单号。",
+    "steps": [
+      "进入加拿大仓，检查订单付款、收件资料、仓库 SKU 和库存。",
+      "根据仓库连接或人工交接入口处理；确认真实单号后核对发货状态。"
+    ],
+    "caution": "发货与备货入库不同，不将入库箱号当成客户物流号。"
+  },
+  {
+    "slug": "logistics-tingon",
+    "category": "国内与海外物流",
+    "title": "Tingon 合作代发",
+    "route": "/logistics/tingon",
+    "permission": "logistics.view",
+    "summary": "处理 Tingon 合作仓及其订单的人工履约。",
+    "steps": [
+      "进入 Tingon 发货，检查合作仓与订单范围，核对实际商品。",
+      "根据合作方发货证据录入真实 Tracking；核对 ERP 与原订单关系。"
+    ],
+    "caution": "不把合作方库存或未知单号猜测为已发货。"
+  },
+  {
+    "slug": "logistics-awaiting",
+    "category": "国内与海外物流",
+    "title": "已发待单号处理",
+    "route": "/logistics/awaiting-tracking",
+    "permission": "logistics.view",
+    "summary": "查找已经实际发货但缺失物流号的记录。",
+    "steps": [
+      "打开已发待单号队列，按订单号和仓库查找记录。",
+      "向仓库核实已有发货记录，获得真实承运商及 Tracking 后按授权录入。"
+    ],
+    "caution": "没有单号不代表需要重新发货；切勿编造物流号。"
+  },
+  {
+    "slug": "logistics-transit",
+    "category": "国内与海外物流",
+    "title": "运输中订单与物流查询",
+    "route": "/logistics/in-transit",
+    "permission": "logistics.view",
+    "summary": "查看运输中的订单和承运商单号。",
+    "steps": [
+      "打开运输中列表，查找目标订单并核对承运商及 Tracking。",
+      "有承运商查询链接时打开官网核查真实轨迹；根据实际记录处理异常。"
+    ],
+    "caution": "ERP 状态与承运商轨迹不一定实时同步，不自行标记签收。"
+  },
+  {
+    "slug": "logistics-exceptions",
+    "category": "国内与海外物流",
+    "title": "物流异常订单处理",
+    "route": "/logistics/exceptions",
+    "permission": "logistics.view",
+    "summary": "识别缺货、地址、单号及其他履约异常。",
+    "steps": [
+      "进入异常订单，定位记录并读取异常原因、仓库及历史操作。",
+      "联系对应责任人核实；只有原问题解除后才进行恢复或回退。"
+    ],
+    "caution": "保持真实异常记录，不以删除订单、重复发货或虚假单号消除异常。"
+  },
+  {
+    "slug": "sync-orders",
+    "category": "同步中心",
+    "title": "订单同步与已发未同步核查",
+    "route": "/sync/orders",
+    "permission": "sync.view",
+    "summary": "核对官网入站同步和物流号写回。",
+    "steps": [
+      "进入同步订单，检查连接、任务状态及订单筛选；核对已发未同步范围。",
+      "对实际已发且具有单号的目标订单，先核对原始官网 ID，再按页面授权触发同步并复查结果。"
+    ],
+    "caution": "不依赖 SKU 猜测订单身份；保留其他已有物流包裹，避免重复同步。"
+  },
+  {
+    "slug": "sync-warehouses",
+    "category": "同步中心",
+    "title": "仓库同步及库存健康检查",
+    "route": "/sync/warehouses",
+    "permission": "sync.view",
+    "summary": "核查仓库连接与最近库存同步记录。",
+    "steps": [
+      "进入同步仓库，找到目标仓及同步状态，检查最后成功时间。",
+      "异常时先确认连接及上次成功记录；由授权人员重试并核对库存结果。"
+    ],
+    "caution": "未成功同步不等于仓库零库存，避免据此误分仓。"
+  },
+  {
+    "slug": "sync-exports",
+    "category": "同步中心",
+    "title": "平台订单数据导出",
+    "route": "/sync/exports",
+    "permission": "sync.view",
+    "summary": "在不改变订单业务状态的情况下导出数据。",
+    "steps": [
+      "进入导出平台订单，选择适用平台及筛选范围。",
+      "核对导出范围后下载文件，检查订单号、数量和日期；按内部授权保存。"
+    ],
+    "caution": "导出不是发货或订单同步确认，文件包含业务资料须妥善保管。"
+  },
+  {
+    "slug": "inventory-overview",
+    "category": "库存与备货",
+    "title": "库存总览与仓库概况",
+    "route": "/inventory",
+    "permission": "inventory.view",
+    "summary": "检查库存概况及仓库状态。",
+    "steps": [
+      "进入库存总览，核对仓库和数量汇总；关注异常及最近更新。",
+      "从对应仓库或产品入口查看详细 SKU 与库存事实。"
+    ],
+    "caution": "总览只是汇总，不能把预计在途数量当可售库存。"
+  },
+  {
+    "slug": "inventory-warehouses",
+    "category": "库存与备货",
+    "title": "仓库清单与仓库详情",
+    "route": "/inventory/list",
+    "permission": "inventory.view",
+    "summary": "核对仓库地址、产品与库存汇总。",
+    "steps": [
+      "打开仓库清单，选择实际目标仓；核对仓库名称与代码。",
+      "进入仓库详情查看库存和业务记录；涉及地址维护由授权人员处理。"
+    ],
+    "caution": "不要混淆同地区不同仓库或把海外仓地址复制到错误单据。"
+  },
+  {
+    "slug": "inventory-products",
+    "category": "库存与备货",
+    "title": "跨仓产品库存与备货建议",
+    "route": "/inventory/products",
+    "permission": "inventory.view",
+    "summary": "按 SKU 检查跨仓数量与预计备货。",
+    "steps": [
+      "进入产品库存，按产品或 SKU 查询，核对仓库列和数量。",
+      "结合当前销量、已占用、在途和待补需求判断是否需要备货。"
+    ],
+    "caution": "建议数量不是实际已发货数量；最终以独立备货单和仓库事实为准。"
+  },
+  {
+    "slug": "inventory-sync",
+    "category": "库存与备货",
+    "title": "库存批量同步与导入校验",
+    "route": "/inventory/sync",
+    "permission": "inventory.operate",
+    "summary": "预览库存文件及差异，按授权确认同步。",
+    "steps": [
+      "选对仓库和同步模式，按页面要求使用粘贴、CSV 或 XLSX。",
+      "先预览匹配与异常，逐项核实 SKU 和数量；确认后查同步记录。"
+    ],
+    "caution": "全量与部分模式意义不同；不确认未知 SKU，不因局部失败覆盖其他库存。"
+  },
+  {
+    "slug": "products-list",
+    "category": "产品与 SKU",
+    "title": "产品主数据查询",
+    "route": "/products/list",
+    "permission": "products.view",
+    "summary": "使用 SKU 或品名定位产品主档。",
+    "steps": [
+      "打开产品列表，输入完整 SKU 或名称；核对产品身份及状态。",
+      "进入产品详情查看规格、材料或业务字段；需要修改时按权限编辑。"
+    ],
+    "caution": "SKU、型号、颜色不同不能仅凭相似名称合并。"
+  },
+  {
+    "slug": "products-skus",
+    "category": "产品与 SKU",
+    "title": "SKU 注册表与规范编码",
+    "route": "/products/skus",
+    "permission": "products.view",
+    "summary": "查找规范 SKU 与关联信息。",
+    "steps": [
+      "进入 SKU 页面，搜索完整编码或产品名，确认所属产品。",
+      "核对规范 SKU、仓库编码及已确认别名，不使用猜测的映射。"
+    ],
+    "caution": "不要将颜色、型号或不同规格视为同一商品。"
+  },
+  {
+    "slug": "products-aliases",
+    "category": "产品与 SKU",
+    "title": "SKU 别名与待解析队列",
+    "route": "/products/sku-aliases",
+    "permission": "products.view",
+    "summary": "核对未匹配的 SKU 并保持规范产品身份。",
+    "steps": [
+      "进入 SKU 别名，查看待解析记录及原始来源。",
+      "核对真实产品证据，只有一致时由授权员工解析或重新开放待核记录。"
+    ],
+    "caution": "未知别名保持待核，不通过近似字符批量猜测。"
+  },
+  {
+    "slug": "products-weight",
+    "category": "产品与 SKU",
+    "title": "产品重量证据查询",
+    "route": "/products/weight-evidence",
+    "permission": "products.view",
+    "summary": "检查重量来源与测量证据。",
+    "steps": [
+      "进入重量证据，按 SKU 查找产品及现有记录。",
+      "核对重量单位、证据来源及包装条件；有差异时联系测量负责人。"
+    ],
+    "caution": "不要把估计值当实际重量，也不要把单件与整箱重量混淆。"
+  },
+  {
+    "slug": "kol-library",
+    "category": "网红管理",
+    "title": "红人库搜索及负责人筛选",
+    "route": "/kol/library",
+    "permission": "kol.view",
+    "summary": "定位红人主数据及授权范围内的负责人。",
+    "steps": [
+      "进入红人库，按账号、平台、国家或负责人查找记录。",
+      "打开目标红人档案，核对账号身份及合作状态，避免重复登记。"
+    ],
+    "caution": "专员与经理的可见范围不同；不能因搜索不到就断定档案不存在。"
+  },
+  {
+    "slug": "kol-create",
+    "category": "网红管理",
+    "title": "新增网红资料",
+    "route": "/kol/library/create",
+    "permission": "kol.operate",
+    "summary": "录入真实社交身份及合作负责人。",
+    "steps": [
+      "进入新增网红，核对平台、账号名称和负责人；先检查是否已有档案。",
+      "填写真实已知资料、国家语言及合作类型，检查后保存。"
+    ],
+    "caution": "未知字段不要编造，账号重复先核实原档案。"
+  },
+  {
+    "slug": "kol-logistics",
+    "category": "网红管理",
+    "title": "网红物流进度查看",
+    "route": "/kol/logistics",
+    "permission": "kol.view",
+    "summary": "跟进授权范围内的网红样品物流。",
+    "steps": [
+      "进入网红物流进度，按目标订单或网红查找。",
+      "核对样品发货及 Tracking；需要操作发货时联系物流责任人。"
+    ],
+    "caution": "网红专员权限不等同于通用物流发货权限。"
+  },
+  {
+    "slug": "kol-approvals",
+    "category": "网红管理",
+    "title": "KOL 审批与合作准入",
+    "route": "/kol/approvals/kols",
+    "permission": "kol.approvals.manage",
+    "summary": "检查待审批红人资料与合作准入。",
+    "steps": [
+      "进入 KOL 审批列表，检查申请人、社交身份及相关资料。",
+      "按业务标准核对证据后通过或驳回，记录实际原因。"
+    ],
+    "caution": "资料不全应补充，不将审批通过视为已经付款或发货。"
+  },
+  {
+    "slug": "kol-content",
+    "category": "网红管理",
+    "title": "网红内容与发布记录",
+    "route": "/kol/content",
+    "permission": "kol.view",
+    "summary": "检查内容发布和实际发布证据。",
+    "steps": [
+      "进入内容与发布，按网红或合作记录定位内容。",
+      "核对实际发布平台、链接及证据，按权限更新记录。"
+    ],
+    "caution": "没有实际发布的内容不能标记已发布；留存真实证据。"
+  },
+  {
+    "slug": "kol-affiliatewp",
+    "category": "网红管理",
+    "title": "AffiliateWP 网红同步及绑定",
+    "route": "/kol/affiliatewp",
+    "permission": "kol.view",
+    "summary": "核查官网 AffiliateWP 账号与 ERP 红人关系。",
+    "steps": [
+      "进入 AffiliateWP，查找目标官网账号及绑定状态。",
+      "核对对应红人身份及实际链接；由授权人员处理绑定、审批或同步。"
+    ],
+    "caution": "不从账号名推断推广链接，使用官网返回的正式链接。"
+  },
+  {
+    "slug": "customers-library",
+    "category": "客户管理",
+    "title": "客户列表搜索与档案查询",
+    "route": "/customers/library",
+    "permission": "customers.view",
+    "summary": "按权限查询客户档案及订单关系。",
+    "steps": [
+      "打开客户列表，按已知身份或搜索条件定位。",
+      "进入客户详情核实联系资料、来源及订单关系；仅授权人员修改。"
+    ],
+    "caution": "不随意导出客户隐私或合并身份不一致的客户。"
+  },
+  {
+    "slug": "customers-groups",
+    "category": "客户管理",
+    "title": "客户分组查看与筛选",
+    "route": "/customers/groups",
+    "permission": "customers.view",
+    "summary": "查看动态客户分组及客户范围。",
+    "steps": [
+      "进入客户分组，选择目标分组并核对分组条件。",
+      "查看组内客户；必要时通过列设置调整展示，不改动客户原始身份。"
+    ],
+    "caution": "分组变化不等于客户记录被删除。"
+  },
+  {
+    "slug": "customers-import",
+    "category": "客户管理",
+    "title": "客户导入与预览",
+    "route": "/customers/import",
+    "permission": "customers.import + system.permissions.manage",
+    "summary": "使用 CSV/XLSX 进行受控客户导入。",
+    "steps": [
+      "进入客户导入，按模板准备资料并选择文件，先执行预览。",
+      "核对匹配、重复、必填字段和错误；通过后由授权人员确认导入。"
+    ],
+    "caution": "不上传未知来源个人资料；不通过重复导入解决普通筛选问题。"
+  },
+  {
+    "slug": "finance-overview",
+    "category": "财务与对账",
+    "title": "财务概览与数据健康",
+    "route": "/accounting",
+    "permission": "accounting.view",
+    "summary": "查看确认收入、成本和利润汇总。",
+    "steps": [
+      "进入财务概览，选择适用日期，核对统计范围。",
+      "关注成本缺失或待确认项，必要时进入订单利润追溯明细。"
+    ],
+    "caution": "缺失成本不是零，估算利润不能当最终结算结果。"
+  },
+  {
+    "slug": "finance-order-costs",
+    "category": "财务与对账",
+    "title": "订单利润与费用证据",
+    "route": "/accounting/order-costs",
+    "permission": "analysis.view",
+    "summary": "查看订单收入、成本、利润和差异。",
+    "steps": [
+      "进入订单利润，按日期、订单号或利润条件查找。",
+      "打开详情核对收入、产品成本、运费、费率和证据；仅授权财务修正有依据的费用。"
+    ],
+    "caution": "估算与已确认金额区分，避免仓库账单重复入账。"
+  },
+  {
+    "slug": "finance-warehouse-billing",
+    "category": "财务与对账",
+    "title": "MorePlus 仓库月度账单及自动对账",
+    "route": "/accounting/warehouse-billing",
+    "permission": "analysis.view",
+    "summary": "按 API 业务月份与出账月份核查 MorePlus 费用。",
+    "steps": [
+      "选择 API 业务月份和仓库出账月份，查看尾程、操作费和覆盖情况。",
+      "按已有仓库原件校验归档、差异筛选并下载 Excel，详细流程见现有财务手册。"
+    ],
+    "caution": "仓储 API 未覆盖不能当零；不重复入账或修改订单成本。"
+  },
+  {
+    "slug": "admin-users",
+    "category": "系统管理",
+    "title": "ERP 用户账号管理",
+    "route": "/settings/users",
+    "permission": "system.permissions.manage",
+    "summary": "维护员工账号、启停状态与角色。",
+    "steps": [
+      "进入设置中的用户，搜索员工，核对账号及启用状态。",
+      "按实际职责使用新增或编辑入口，设置合适角色；离职或误建账号按批准流程处理。"
+    ],
+    "caution": "不共享密码，不为普通员工授予管理员权限。"
+  },
+  {
+    "slug": "admin-roles",
+    "category": "系统管理",
+    "title": "角色与权限模板管理",
+    "route": "/settings/roles-permissions",
+    "permission": "system.permissions.manage",
+    "summary": "维护各岗位权限范围。",
+    "steps": [
+      "打开角色与权限，选择目标角色并核查已有权限。",
+      "按最小权限原则调整，经确认后保存；使用相应角色账号核对菜单和操作范围。"
+    ],
+    "caution": "菜单可见不等于有写入权限；不要为修复单页问题扩大整个角色权限。"
+  }
+]
