@@ -49,7 +49,7 @@ const props = defineProps<{
   canManageViews: boolean
   affiliateAccount?: {
     affiliate_id: number | null; wordpress_user_id: number | null; connection_key: string
-    provider_status?: string | null; provisioning_status?: string | null; origin?: string | null
+    affiliate_referral_url?: string | null; provider_status?: string | null; provisioning_status?: string | null; origin?: string | null
     last_error_code?: string | null
     coupon?: { provisioning_status?: string | null; provider_status?: string | null; last_error_code?: string | null } | null
   } | null
@@ -58,6 +58,15 @@ const props = defineProps<{
   affiliateReady?: boolean
   kolCreateFailureReason?: string | null
 }>()
+
+const affiliateLink = computed(() => {
+  const account = props.affiliateAccount
+  if (!account?.affiliate_id || !account.affiliate_referral_url) return null
+  try {
+    const url = new URL(account.affiliate_referral_url)
+    return url.protocol === 'https:' && !url.username && !url.password ? account.affiliate_referral_url : null
+  } catch { return null }
+})
 
 const affiliateIssue = computed(() => {
   const account = props.affiliateAccount
@@ -227,6 +236,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">♙</span><span>显示名称</span></dt><dd>{{ kol.display_name }}</dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">✉</span><span>邮箱</span></dt><dd>{{ kol.contact_email ?? '—' }}</dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">↗</span><span>Referral Link</span></dt><dd><a v-if="kol.kol_profile_url && /^https?:\/\//i.test(kol.kol_profile_url)" class="kol-profile-link" :href="kol.kol_profile_url" target="_blank" rel="noopener noreferrer" data-testid="kol-referral-link">{{ kol.kol_profile_url }}</a><span v-else>{{ kol.kol_profile_url || '—' }}</span></dd></div>
+              <div class="kol-basic-row"><dt><span class="kol-basic-icon">↗</span><span>Affiliate Link</span></dt><dd><a v-if="affiliateLink" class="kol-profile-link" :href="affiliateLink" target="_blank" rel="noopener noreferrer" data-testid="kol-affiliate-link">{{ affiliateLink }}</a><span v-else>—</span></dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">◎</span><span>国籍地</span></dt><dd>{{ countryLabel(kol.country_code) }}</dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">◉</span><span>语言</span></dt><dd>{{ languageLabel(kol.language) }}</dd></div>
               <div class="kol-basic-row"><dt><span class="kol-basic-icon">✚</span><span>合作类型</span></dt><dd>{{ cooperationLabel(kol.cooperation_type) }}</dd></div>

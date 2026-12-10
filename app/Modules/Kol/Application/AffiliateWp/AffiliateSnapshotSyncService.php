@@ -165,7 +165,20 @@ final class AffiliateSnapshotSyncService
             'user_email',
         );
 
-        return [
+        $linkFields = [];
+        // Older connectors omit these keys; do not erase already verified data.
+        if (array_key_exists('affiliate_referral_url', $item)) {
+            $url = $this->nullableString($item['affiliate_referral_url'], 512, 'affiliate_referral_url');
+            if ($url !== null && (! filter_var($url, FILTER_VALIDATE_URL) || parse_url($url, PHP_URL_SCHEME) !== 'https' || parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null)) {
+                throw new UnexpectedValueException('Invalid AffiliateWP referral URL.');
+            }
+            $linkFields['affiliate_referral_url'] = $url;
+        }
+        if (array_key_exists('affiliate_url_slug', $item)) {
+            $linkFields['affiliate_url_slug'] = $this->nullableString($item['affiliate_url_slug'], 60, 'affiliate_url_slug');
+        }
+
+        return array_merge($linkFields, [
             'affiliate_id' => $affiliateId,
             'wordpress_user_id' => $wordpressUserId,
             'wordpress_user_login' => $wordpressUserLogin,
@@ -173,7 +186,7 @@ final class AffiliateSnapshotSyncService
             'display_name' => $displayName,
             'email' => $email,
             'provider_status' => $providerStatus,
-        ];
+        ]);
     }
 
     private function positiveInteger(mixed $value, string $field): int
