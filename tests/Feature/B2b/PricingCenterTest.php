@@ -279,7 +279,7 @@ final class PricingCenterTest extends TestCase
         $path = $this->postJson("/b2b/data/books/$dealer/share", ['revoke' => false, 'reuse' => true])->assertOk()->json('path');
         $token = explode('#', $path)[1];
         $request = fn () => $this->postJson('/b2b/shared/data', ['token' => $token])->assertOk();
-        $request()->assertJsonPath('price_mode', 'dropshipping')->assertJsonPath('rows.0.unit_price', '38.00')->assertJsonPath('rows.0.moq', 1)->assertJsonPath('rows.0.tiers.msrp', '69.00')->assertJsonMissingPath('rows.0.tiers.distributor_price')->assertJsonMissingPath('rows.0.dropshipping_markup')->assertJsonMissingPath('terms.dropshipping_markup')->assertJsonMissingPath('policy');
+        $request()->assertJsonPath('price_mode', 'dropshipping')->assertJsonPath('rows.0.unit_price', '38.00')->assertJsonPath('rows.0.moq', 1)->assertJsonPath('rows.0.tiers.msrp', '69.00')->assertJsonPath('rows.0.tiers.distributor_price', '30.00')->assertJsonPath('rows.0.tiers.wholesale_price', '37.00')->assertJsonMissingPath('rows.0.dropshipping_markup')->assertJsonMissingPath('terms.dropshipping_markup')->assertJsonMissingPath('policy');
         $dr = $this->submit($staff, $dealer, [['product_id' => $b->id, 'sku' => $b->sku, 'dropshipping_markup' => '6.50']], $dr, ['policy' => [...$policy, 'dropshipping_markup' => '10']]);
         $request()->assertJsonPath('rows.0.unit_price', '40.00')->assertJsonPath('rows.1.unit_price', '68.50');
         $rows[0]['distributor_price'] = '31.25';
@@ -288,6 +288,9 @@ final class PricingCenterTest extends TestCase
         $request()->assertJsonPath('rows.0.unit_price', '41.25')->assertJsonPath('rows.1.unit_price', '69.50');
         $this->getJson("/b2b/data/books/$book")->assertJsonPath('published.payload.rows.0.dropshipping_price', '40.25');
         $this->postJson("/b2b/data/books/$dealer/submit", ['base_revision_id' => $dr, 'currency' => 'USD', 'policy' => $policy, 'rows' => [['product_id' => $b->id, 'sku' => $b->sku, 'dropshipping_markup' => '6', 'unit_price' => '65']]])->assertUnprocessable();
+        $dr = $this->submit($staff, $dealer, [], $dr, ['policy' => [...$policy, 'public_price_columns' => ['wholesale_price', 'distributor_price']]]);
+        $request()->assertJsonPath('rows.0.tiers.wholesale_price', '37.00')->assertJsonPath('rows.0.tiers.distributor_price', '31.25')->assertJsonMissingPath('rows.0.tiers.msrp')->assertJsonMissingPath('rows.0.unit_price')->assertJsonPath('show_unit_price', false);
+        $this->postJson("/b2b/data/books/$dealer/submit", ['base_revision_id' => $dr, 'currency' => 'USD', 'policy' => [...$policy, 'public_price_columns' => []], 'rows' => []])->assertUnprocessable();
         $dr = $this->submit($staff, $dealer, [['product_id' => $b->id, 'sku' => $b->sku, 'unit_price' => '65']], $dr, ['policy' => [...$policy, 'dropshipping_public_tiers' => 'none']]);
         $request()->assertJsonPath('rows.0.unit_price', '40.25')->assertJsonPath('rows.1.unit_price', '65.00')->assertJsonMissingPath('rows.0.tiers');
         $export = $this->get("/b2b/data/books/$dealer/export")->assertOk();
@@ -353,7 +356,7 @@ final class PricingCenterTest extends TestCase
         DB::table('b2b_source_workbooks')->insert(['brand' => 'BYL', 'filename' => 'test.xls', 'extension' => 'xls',
             'sha256' => str_repeat('a', 64), 'size_bytes' => 1, 'storage_path' => $path, 'uploaded_by' => $staff->id,
             'preview' => json_encode(['rows' => [
-                ['product_id' => $a->id, 'sku' => $a->sku, 'images' => [['id' => '1']]],
+                ['product_id' => null, 'sku' => $a->sku, 'images' => [['id' => '1']]],
                 ['product_id' => $b->id, 'sku' => $b->sku, 'images' => [['id' => '2']]],
             ]]), 'created_at' => now(), 'updated_at' => now()]);
         $this->submit($staff, $this->book(), [$this->row($a, ['catalogue_brand' => 'BYL', 'msrp' => '69', 'wholesale_price' => '25', 'distributor_price' => '17']), $this->row($b, ['catalogue_brand' => 'MOMONII', 'msrp' => '99', 'wholesale_price' => '35', 'distributor_price' => '27'])]);
