@@ -65,12 +65,6 @@
     "retention": "Retain provider identity, per-box evidence, claim and original PDF with restock record. No automatic deletion or overwriting.",
     "recovery": "Verified database backup and restore with restock versions; disable inbound writes, reconcile uncertain claims against provider before resuming."
   },
-  "2026_12_10_180100_add_tracking_center_v1_guide.php": {
-    "classification": "L1",
-    "growth_bound": "At most one manual by unique slug, no overwrite of employee edits.",
-    "retention": "Keep published guide and later staff edits; rollback does not delete.",
-    "recovery": "Restore guide from verified DB backup; source manual retained in Git."
-  },
   "2026_12_10_190000_add_independent_order_to_restock_document_jobs.php": {
     "classification": "L1",
     "growth_bound": "One blue-label task per final independent restock order; reuse existing bounded worker attempts and private artifact storage.",

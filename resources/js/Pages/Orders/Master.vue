@@ -202,7 +202,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
         </GlobalGrid>
         <template #fallback><div class="master-loading" role="status">正在加载订单总表…</div></template>
       </Suspense>
-      <p class="master-help">点击物流单号复制，点击查询图标在新窗口查看物流。操作说明见教程中心。</p>
+      <p class="master-help">点击物流单号复制，点击查询图标在新窗口查看物流。<a href="/guides/help/tracking-center-v1" target="_blank" rel="noopener noreferrer">物流查询操作指南 ↗</a></p>
       <p class="master-help">说明：真实订单状态始终只读；“工作状态”下拉统一使用订单权限和审计接口，不能凭显示名称生成发货或签收记录。运营归档保留历史；回收站仅管理员可查看。</p>
     </section>
   </PageLayout>

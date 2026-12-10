@@ -4,6 +4,8 @@
 
 ![物流单号复制及外链查询示意](/assets/guides/tracking-center-v1.svg)
 
+![隔离环境订单详情真实截图（模拟数据）](/assets/guides/tracking-center-v1-detail.png)
+
 ## 2. 查询来源
 
 ERP 根据实际订单记录的承运商选择查询地址。USPS、DHL、4PX、UPS、FedEx、Royal Mail、Canada Post 提供默认规则。其它物流商（如 Weship/纬狮、PostNL/佰事达、KingTrans/唐歌、中通、浩辛）如果没有确认的专用地址，查询图标明确标记为通用查询（17TRACK）。外链只在员工主动点击时打开；没有后台 API 请求。
