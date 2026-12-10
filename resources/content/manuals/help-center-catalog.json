@@ -533,12 +533,12 @@
     "caution": "估算与已确认金额区分，避免仓库账单重复入账。"
   },
   {
-    "slug": "finance-warehouse-billing",
+    "slug": "warehouse-billing-center-v1",
     "category": "财务与对账",
-    "title": "MorePlus 仓库月度账单及自动对账",
+    "title": "仓库月度账单及自动对账 V1.0",
     "route": "/accounting/warehouse-billing",
     "permission": "analysis.view",
-    "summary": "按 API 业务月份与出账月份核查 MorePlus 费用。",
+    "summary": "MorePlus 月度费用查询、API 快照、原件归档、差异核对及 Excel 下载。",
     "steps": [
       "选择 API 业务月份和仓库出账月份，查看尾程、操作费和覆盖情况。",
       "按已有仓库原件校验归档、差异筛选并下载 Excel，详细流程见现有财务手册。"

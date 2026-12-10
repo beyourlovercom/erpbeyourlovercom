@@ -15,15 +15,12 @@ if (!$actor->can('guides.manage')) throw new RuntimeException('Fixture actor can
 $service=app(KnowledgeBaseService::class);
 $items=json_decode(file_get_contents(resource_path('content/manuals/help-center-catalog.json')),true,512,JSON_THROW_ON_ERROR);
 if (count($items)!==44 || GuideArticle::count()!==0) throw new RuntimeException('Unexpected fixture state');
-if (\Illuminate\Support\Facades\Artisan::call('guides:import-restock-manual',['--actor-id'=>$actor->id,'--apply'=>true])!==0) throw new RuntimeException('Restock import failed');
-foreach ($items as $item) {
-    $slug=$item['slug'];
-    $body=file_get_contents(resource_path('content/manuals/'.$slug.'.md'));
-    $image=public_path('assets/guides/help-center-v1/'.$slug.'.png');
-    if (!is_string($body)||!is_file($image)||!str_contains($body,'/assets/guides/help-center-v1/'.$slug.'.png')) throw new RuntimeException('Missing content '.$slug);
-    $guide=$service->createGuide(['slug'=>$slug,'title'=>$item['title'],'content_type'=>'manual','summary'=>$item['summary'],'markdown_body'=>$body],$actor);
-    if ($guide->slug!==$slug) throw new RuntimeException('Slug mismatch '.$slug);
-    $service->setGuidePublished($guide,true,$actor);
+// Model the known production billing guide, then exercise the actual batch importer.
+$billing=$service->createGuide(['slug'=>'warehouse-billing-center-v1','title'=>'仓库月度账单及自动对账 V1.0','summary'=>'MorePlus 月度费用查询、API 快照、原件归档、差异核对及 Excel 下载。','content_type'=>'manual','markdown_body'=>file_get_contents(base_path('docs/finance/warehouse-billing-center-v1-manual.zh.md'))],$actor);
+$service->setGuidePublished($billing,true,$actor);
+foreach ([false,true,true] as $apply) {
+    if (\Illuminate\Support\Facades\Artisan::call('guides:import-help-center',['--actor-id'=>$actor->id,'--apply'=>$apply])!==0) throw new RuntimeException('Batch import failed');
 }
+if (GuideArticle::where('slug','warehouse-billing-center-v1')->sole()->id!==$billing->id) throw new RuntimeException('Billing identity changed');
 if (GuideArticle::published()->count()!==45) throw new RuntimeException('Expected 45 manuals');
 echo "DISPOSABLE_45_GUIDES_PUBLISHED\n";

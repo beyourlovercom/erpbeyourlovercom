@@ -24,14 +24,14 @@ final class KnowledgeBaseService
         return $guide;
     }
 
-    public function updateGuide(Model $guide, array $data, Authenticatable $actor): Model
+    public function updateGuide(Model $guide, array $data, Authenticatable $actor, AuditSource $source = AuditSource::Web): Model
     {
         $before = $guide->only(['slug', 'content_type', 'title', 'summary', 'markdown_body', 'video_url', 'status']);
         if (array_key_exists('slug', $data) || array_key_exists('title', $data)) {
             $data['slug'] = $this->uniqueSlug($data['slug'] ?? $data['title'], $guide->id);
         }
         $guide->fill([...$data, 'updated_by' => $actor->getAuthIdentifier()])->save();
-        $this->record($actor, 'guide.updated', $guide, $before, $guide->only(array_keys($before)));
+        $this->record($actor, 'guide.updated', $guide, $before, $guide->only(array_keys($before)), $source);
         return $guide->fresh();
     }
 

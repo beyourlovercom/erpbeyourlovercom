@@ -80,7 +80,13 @@
       "capture_role": "synthetic_admin",
       "image": "/assets/guides/help-center-v1/logistics-allocation.png",
       "sha256": "9d4f3a720da8140d175bade45254014f559b344d51e78de87410e29e5ec7d6a6",
-      "scope": "authenticated read-only page and screenshot; mutations not executed"
+      "scope": "authenticated read-only page and screenshot; mutations not executed",
+      "additional_images": [
+        {
+          "path": "/assets/guides/help-center-v1/allocation-confirm.png",
+          "sha256": "eec2e5cfdde1d9ea99d12aff2be4bf83bdefcf418dda5928d28fbcf9dff5769e"
+        }
+      ]
     },
     {
       "slug": "logistics-domestic",
@@ -90,7 +96,17 @@
       "capture_role": "synthetic_admin",
       "image": "/assets/guides/help-center-v1/logistics-domestic.png",
       "sha256": "da6d176339ea0473aa097f4514dd9e3513007bcbe323c393a352567d510e1a40",
-      "scope": "authenticated read-only page and screenshot; mutations not executed"
+      "scope": "authenticated read-only page and screenshot; mutations not executed",
+      "additional_images": [
+        {
+          "path": "/assets/guides/help-center-v1/domestic-speeda.png",
+          "sha256": "eb8e3f6e360a4e0d5e43dbcd8a492d30b5fdc724cd511859b38dfd851a983827"
+        },
+        {
+          "path": "/assets/guides/help-center-v1/domestic-weship.png",
+          "sha256": "ed80c7bf1dd08262d4c699bb6802b31c969540aa4e1e39f753f4081c7a4de17b"
+        }
+      ]
     },
     {
       "slug": "logistics-oversea",
@@ -110,7 +126,13 @@
       "capture_role": "synthetic_admin",
       "image": "/assets/guides/help-center-v1/logistics-moreplus.png",
       "sha256": "28d6b5b4326e138c6ff06427cd0b3128b3b0870f13555ad83a1205d4a7d69a8f",
-      "scope": "authenticated read-only page and screenshot; mutations not executed"
+      "scope": "authenticated read-only page and screenshot; mutations not executed",
+      "additional_images": [
+        {
+          "path": "/assets/guides/help-center-v1/moreplus-manual-confirm.png",
+          "sha256": "0b59fc89ba7880e027bbb5f2c7f64317f47c7597bff93e383e2305831c303d46"
+        }
+      ]
     },
     {
       "slug": "logistics-ny",
@@ -413,12 +435,12 @@
       "scope": "authenticated read-only page and screenshot; mutations not executed"
     },
     {
-      "slug": "finance-warehouse-billing",
+      "slug": "warehouse-billing-center-v1",
       "route": "/accounting/warehouse-billing",
       "category": "财务与对账",
       "capture": "PASS",
       "capture_role": "synthetic_admin",
-      "image": "/assets/guides/help-center-v1/finance-warehouse-billing.png",
+      "image": "/assets/guides/help-center-v1/warehouse-billing-center-v1.png",
       "sha256": "5189a3d0cbc3d69258193345486e5dbfd1a852ee5cef1033c4cad08208e87389",
       "scope": "authenticated read-only page and screenshot; mutations not executed"
     },
@@ -446,8 +468,9 @@
   "guide_render_verification": {
     "manuals": 45,
     "categories": 10,
-    "images_loaded": 56,
+    "images_loaded": 60,
     "mobile_overflow": false,
+    "contextual_links_verified": 6,
     "records": [
       {
         "slug": "admin-roles",
@@ -482,11 +505,6 @@
       {
         "slug": "finance-overview",
         "images": 1,
-        "status": "PASS"
-      },
-      {
-        "slug": "finance-warehouse-billing",
-        "images": 2,
         "status": "PASS"
       },
       {
@@ -551,7 +569,7 @@
       },
       {
         "slug": "logistics-allocation",
-        "images": 1,
+        "images": 2,
         "status": "PASS"
       },
       {
@@ -571,7 +589,7 @@
       },
       {
         "slug": "logistics-domestic",
-        "images": 1,
+        "images": 3,
         "status": "PASS"
       },
       {
@@ -581,7 +599,7 @@
       },
       {
         "slug": "logistics-moreplus",
-        "images": 1,
+        "images": 2,
         "status": "PASS"
       },
       {
@@ -672,6 +690,11 @@
       {
         "slug": "sync-warehouses",
         "images": 1,
+        "status": "PASS"
+      },
+      {
+        "slug": "warehouse-billing-center-v1",
+        "images": 2,
         "status": "PASS"
       }
     ]

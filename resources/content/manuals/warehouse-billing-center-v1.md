@@ -1,8 +1,6 @@
-# MorePlus 仓库月度账单及自动对账
-
 > 适用权限：analysis.view；同步或归档需要额外业务权限。图为隔离 ERP 合成测试资料。
 
-![仓库月度账单页面：真实隔离截图](/assets/guides/help-center-v1/finance-warehouse-billing.png)
+![仓库月度账单页面：真实隔离截图](/assets/guides/help-center-v1/warehouse-billing-center-v1.png)
 
 
 适用人员：财务及具备订单利润查看权限的员工。当前仅接入美西 MorePlus（US-LA）。

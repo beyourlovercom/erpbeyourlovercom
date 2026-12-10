@@ -134,6 +134,58 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->assertSame('independent-restock-v1-v2-2', $guide->fresh()->slug);
     }
 
+    public function test_batch_import_is_atomic_preview_first_and_contextual_access_is_scoped(): void
+    {
+        $manager = $this->userWith(['guides.manage','guides.view']);
+        $args = ['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-help-center',$args)->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles',0);
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles',45);
+        $auditCount = \Illuminate\Support\Facades\DB::table('audit_records')->count();
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles',45);
+        $this->assertSame($auditCount,\Illuminate\Support\Facades\DB::table('audit_records')->count());
+        $logistics = $this->userWith(['logistics.view']);
+        $this->actingAs($logistics)->get('/guides/help/logistics-domestic')->assertOk();
+        $this->get('/guides/help/finance-order-costs')->assertForbidden();
+        $this->get('/guides/manuals')->assertForbidden();
+        $this->get('/guides/help/no-such-guide')->assertNotFound();
+        $this->actingAs($this->userWith(['customers.import']))->get('/guides/help/customers-import')->assertForbidden();
+        $this->actingAs($manager)->get('/guides/help/finance-order-costs')->assertOk();
+        $edited = GuideArticle::where('slug','admin-roles')->firstOrFail();
+        $edited->update(['markdown_body'=>'Protected edit']);
+        GuideArticle::where('slug','start-dashboard')->delete();
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->assertFailed();
+        $this->assertDatabaseCount('guide_articles',44);
+        $this->assertSame('Protected edit',$edited->fresh()->markdown_body);
+        $this->assertDatabaseMissing('guide_articles',['slug'=>'start-dashboard']);
+    }
+
+    public function test_batch_adopts_only_exact_existing_billing_version_without_duplicate(): void
+    {
+        $manager=$this->userWith(['guides.manage']);
+        $service=app(\App\Modules\Guides\Application\KnowledgeBaseService::class);
+        $original=file_get_contents(base_path('docs/finance/warehouse-billing-center-v1-manual.zh.md'));
+        $guide=$service->createGuide(['slug'=>'warehouse-billing-center-v1','title'=>'仓库月度账单及自动对账 V1.0','summary'=>'MorePlus 月度费用查询、API 快照、原件归档、差异核对及 Excel 下载。','content_type'=>'manual','markdown_body'=>$original],$manager);
+        $guide=$service->setGuidePublished($guide,true,$manager);
+        $args=['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-help-center',$args)->expectsOutput('DRY RUN: batch new=44 updated=1 unchanged=0')->assertSuccessful();
+        $this->assertSame($original,$guide->fresh()->markdown_body);
+        $guide->update(['markdown_body'=>'Protected change']);
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->assertFailed();
+        $this->assertDatabaseCount('guide_articles',1);
+        $this->assertSame('Protected change',$guide->fresh()->markdown_body);
+        $guide->update(['markdown_body'=>$original]);
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->expectsOutput('APPLY: batch new=44 updated=1 unchanged=0')->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles',45);
+        $this->assertSame($guide->id,GuideArticle::where('slug','warehouse-billing-center-v1')->sole()->id);
+        $this->assertTrue($guide->fresh()->published_at->equalTo($guide->published_at));
+        $this->assertStringContainsString('warehouse-billing-center-v1.png',$guide->fresh()->markdown_body);
+        $this->assertDatabaseMissing('guide_articles',['slug'=>'finance-warehouse-billing']);
+        $this->artisan('guides:import-help-center',$args+['--apply'=>true])->expectsOutput('APPLY: batch new=0 updated=0 unchanged=45')->assertSuccessful();
+    }
+
     public function test_view_only_user_cannot_open_or_mutate_editor_routes(): void
     {
         $viewer = $this->userWith(['guides.view']);

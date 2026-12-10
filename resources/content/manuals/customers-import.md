@@ -1,5 +1,3 @@
-# 客户导入与预览
-
 > 适用权限：customers.import + system.permissions.manage（业务写入另有权限限制）。图为隔离 ERP 的合成测试资料，不是真实客户或仓库记录。
 
 ## 1. 打开页面
