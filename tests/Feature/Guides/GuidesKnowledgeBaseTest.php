@@ -73,7 +73,7 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $body = file_get_contents(resource_path('content/manuals/independent-restock-v1-v2.md'));
         $this->assertIsString($body);
         preg_match_all('~!\[[^\]]*\]\((/assets/guides/[^)]+)\)~', $body, $images);
-        $this->assertCount(8, $images[1]);
+        $this->assertCount(11, $images[1]);
         foreach ($images[1] as $path) {
             $this->assertFileExists(public_path(ltrim($path, '/')));
         }
@@ -86,6 +86,52 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->get('/guides/independent-restock-v1-v2/edit')->assertForbidden();
         $this->actingAs($this->userWith([]))->get('/guides/independent-restock-v1-v2')->assertForbidden();
         $this->actingAs($manager)->get('/guides/manuals')->assertOk()->assertInertia(fn (Assert $p) => $p->where('guides.0.slug', 'independent-restock-v1-v2'));
+    }
+
+    public function test_versioned_manual_import_is_preview_first_and_idempotent(): void
+    {
+        $manager = $this->userWith(['guides.view', 'guides.manage']);
+        $args = ['--actor-id' => $manager->id];
+        $this->artisan('guides:import-restock-manual', $args)->expectsOutput('DRY RUN: would create and publish one guide.')->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles', 0);
+        $this->artisan('guides:import-restock-manual', $args + ['--apply' => true])->assertSuccessful();
+        $guide = GuideArticle::query()->sole();
+        $this->assertSame('independent-restock-v1-v2', $guide->slug);
+        $this->assertSame('published', $guide->status);
+        $this->assertSame($manager->id, $guide->created_by);
+        $this->assertDatabaseHas('audit_records', ['action' => 'guide.created']);
+        $this->assertDatabaseHas('audit_records', ['action' => 'guide.published']);
+        $auditCount = \Illuminate\Support\Facades\DB::table('audit_records')->count();
+        $this->artisan('guides:import-restock-manual', $args + ['--apply' => true])->expectsOutput('UNCHANGED: already published.')->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles', 1);
+        $this->assertSame($auditCount, \Illuminate\Support\Facades\DB::table('audit_records')->count());
+        $this->assertTrue($guide->fresh()->published_at->equalTo($guide->published_at));
+    }
+
+    public function test_versioned_import_refuses_manual_edits_unpublishing_duplicates_and_unauthorized_actors(): void
+    {
+        $manager = $this->userWith(['guides.manage']);
+        $viewer = $this->userWith(['guides.view']);
+        $inactive = $this->userWith(['guides.manage']);
+        $inactive->update(['is_active' => false]);
+        foreach ([$viewer, $inactive] as $actor) {
+            $this->artisan('guides:import-restock-manual', ['--actor-id'=>$actor->id, '--apply'=>true])->assertFailed();
+        }
+        $this->assertDatabaseCount('guide_articles', 0);
+        $args = ['--actor-id'=>$manager->id, '--apply'=>true];
+        $this->artisan('guides:import-restock-manual', $args)->assertSuccessful();
+        $guide = GuideArticle::query()->sole();
+        $body = $guide->markdown_body;
+        $guide->update(['markdown_body'=>'Manual edit']);
+        $this->artisan('guides:import-restock-manual', $args)->assertFailed();
+        $this->assertSame('Manual edit', $guide->fresh()->markdown_body);
+        $guide->update(['markdown_body'=>$body, 'status'=>'draft', 'published_at'=>null]);
+        $this->artisan('guides:import-restock-manual', $args)->assertFailed();
+        $this->assertSame('draft', $guide->fresh()->status);
+        $guide->update(['slug'=>'independent-restock-v1-v2-2']);
+        $this->artisan('guides:import-restock-manual', $args)->assertFailed();
+        $this->assertDatabaseCount('guide_articles', 1);
+        $this->assertSame('independent-restock-v1-v2-2', $guide->fresh()->slug);
     }
 
     public function test_view_only_user_cannot_open_or_mutate_editor_routes(): void

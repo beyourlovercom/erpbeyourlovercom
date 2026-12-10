@@ -16,11 +16,11 @@ final class KnowledgeBaseService
 
     public function __construct(private readonly AuditRecorder $audit) {}
 
-    public function createGuide(array $data, Authenticatable $actor): Model
+    public function createGuide(array $data, Authenticatable $actor, AuditSource $source = AuditSource::Web): Model
     {
         $guideClass = self::GUIDE;
         $guide = $guideClass::create([...$data, 'slug' => $this->uniqueSlug($data['slug'] ?? $data['title']), 'status' => 'draft', 'published_at' => null, 'created_by' => $actor->getAuthIdentifier(), 'updated_by' => $actor->getAuthIdentifier()]);
-        $this->record($actor, 'guide.created', $guide, null, $guide->only(['slug', 'content_type', 'title', 'status']));
+        $this->record($actor, 'guide.created', $guide, null, $guide->only(['slug', 'content_type', 'title', 'status']), $source);
         return $guide;
     }
 
@@ -35,11 +35,11 @@ final class KnowledgeBaseService
         return $guide->fresh();
     }
 
-    public function setGuidePublished(Model $guide, bool $published, Authenticatable $actor): Model
+    public function setGuidePublished(Model $guide, bool $published, Authenticatable $actor, AuditSource $source = AuditSource::Web): Model
     {
         $before = $guide->only(['status', 'published_at']);
         $guide->forceFill(['status' => $published ? 'published' : 'draft', 'published_at' => $published ? now() : null, 'updated_by' => $actor->getAuthIdentifier()])->save();
-        $this->record($actor, $published ? 'guide.published' : 'guide.unpublished', $guide, $before, $guide->only(['status', 'published_at']));
+        $this->record($actor, $published ? 'guide.published' : 'guide.unpublished', $guide, $before, $guide->only(['status', 'published_at']), $source);
         return $guide->fresh();
     }
 
@@ -79,8 +79,8 @@ final class KnowledgeBaseService
         return $slug;
     }
 
-    private function record(Authenticatable $actor, string $action, object $entity, ?array $before, ?array $after): void
+    private function record(Authenticatable $actor, string $action, object $entity, ?array $before, ?array $after, AuditSource $source = AuditSource::Web): void
     {
-        $this->audit->record(AuditActor::user($actor, AuditSource::Web), $action, $entity::class, $entity->getKey(), before: $before, after: $after, reason: 'knowledge_base_content_change');
+        $this->audit->record(AuditActor::user($actor, $source), $action, $entity::class, $entity->getKey(), before: $before, after: $after, reason: 'knowledge_base_content_change');
     }
 }
