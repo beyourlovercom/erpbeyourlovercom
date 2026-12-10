@@ -48,6 +48,10 @@ try {
 
   execFileSync(chrome, [
     '--headless=new',
+    '--user-data-dir=' + path.join(tempDir, 'profile'),
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-mode',
     '--disable-gpu',
     '--no-sandbox',
     '--hide-scrollbars',
@@ -55,7 +59,7 @@ try {
     '--window-size=591,354',
     `--screenshot=${pngPath}`,
     url,
-  ], { stdio: 'pipe' })
+  ], { stdio: 'pipe', timeout: 60000, windowsHide: true })
 
   const pdf = writeExactPdfFromPng(pngPath, pdfPath, 50, 30)
   const result = {
@@ -74,5 +78,5 @@ try {
 
   process.stdout.write(JSON.stringify(result))
 } finally {
-  fs.rmSync(tempDir, { recursive: true, force: true })
+  try { fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) } catch (cleanup) { process.stderr.write('LABEL_RENDER_CLEANUP_WARNING '+cleanup.code+'\n') }
 }
