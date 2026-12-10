@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../Components/DataGrid/TrackingNumber.vue"
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { reactive,computed } from 'vue'
@@ -79,7 +80,7 @@ const pager=computed(()=>({...props.orders,per_page:20}))
           <div class="details">
             <span>仓库：{{ order.warehouse || (order.shipment_status === 'pending' ? '待分配' : '未记录') }}</span>
             <span>物流商：{{ order.carrier || '待确认' }}</span>
-            <span>单号：{{ order.tracking_number || '未填写' }}</span>
+            <span>单号：<TrackingNumber :value="order.tracking_number" :carrier="order.carrier"/></span>
             <span v-if="isManager">负责人：{{ order.owner || '—' }}</span>
           </div>
           <div class="card-foot"><span>发货时间：{{ order.shipped_at || (order.shipment_status === 'pending' ? '尚未发货' : '未记录') }}</span><Link :href="`/kol/orders/${order.id}`">查看订单</Link></div>

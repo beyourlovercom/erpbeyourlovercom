@@ -6,6 +6,8 @@ import { usePage } from '@inertiajs/vue3'
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { AgGridVue } from 'ag-grid-vue3'
 import OmsServerFloatingFilter from './OmsServerFloatingFilter.vue'
+import TrackingNumber from './TrackingNumber.vue'
+import { trackingColumn } from '../../lib/trackingLinks'
 import GridFieldSettings from './GridFieldSettings.vue'
 import { existingFieldCatalog,makeColumnDraft,type FieldGroups } from './gridFieldCatalog'
 import {
@@ -81,7 +83,11 @@ const flatten = (definitions: GridColumn[]): ColDef<GridRow>[] =>
   definitions.flatMap(column => 'children' in column && column.children
     ? flatten(column.children as GridColumn[]) : [column as ColDef<GridRow>])
 // Keep column definitions flat: no redundant first-level group header row.
-const leafColumns = computed(() => flatten(props.columns).map(col => {
+const leafColumns = computed(() => flatten(props.columns).map(original => {
+  const id=original.colId??original.field??''
+  const col=trackingColumn(id,original.field)&&!original.cellRenderer&&!original.cellRendererSelector
+    ? {...original,cellRenderer:TrackingNumber,cellRendererParams:{...original.cellRendererParams,suppressMouseEventHandling:(p:{event:Event})=>p.event.target instanceof Element&&!!p.event.target.closest('.erp-tracking-parts')},suppressKeyboardEvent:(p:Parameters<NonNullable<ColDef<GridRow>['suppressKeyboardEvent']>>[0])=>(p.event.target instanceof Element&&!!p.event.target.closest('.erp-tracking-parts'))||(original.suppressKeyboardEvent?.(p)??false)}
+    : original
   if (!props.serverPagination) return col
   const key = col.colId ?? col.field ?? ''
   const filterEnabled = props.serverFilterColumns?.includes(key) ?? false

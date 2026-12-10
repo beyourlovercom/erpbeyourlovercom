@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../../Components/DataGrid/TrackingNumber.vue"
 import { requestWorkspaceNavigation } from '../../../lib/workspaceNavigation'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
@@ -2324,7 +2325,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'service'"><select v-model="draft(row).service" :disabled="!canOperate || row.shipment_status === 'shipped' || !draft(row).carrier || inlineSaveBusy[row.order_id]" class="cell-select service" @change="saveService(row)"><option value="">请选择服务类型</option><option v-for="service in serviceOptionsFor(draft(row).carrier)" :key="service.id" :value="service.value">{{ service.label }}</option></select></template>
                 <template v-else-if="column.key === 'tracking'">
                 <div class="tracking-entry">
-                  <input v-model="draft(row).tracking_number" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="tracking-input" placeholder="填写真实 Tracking" @blur="saveTracking(row)" />
+                  <TrackingNumber v-if="row.tracking_number && (!canOperate || row.shipment_status === 'shipped')" :value="row.tracking_number" :carrier="row.carrier"/><input v-else v-model="draft(row).tracking_number" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="tracking-input" placeholder="填写真实 Tracking" @blur="saveTracking(row)" />
                   <button v-if="canOperate && warehouseKey==='us-moreplus' && ['pending','issued'].includes(view) && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="manual-ship-button" :disabled="!String(row.tracking_number??'').trim() || inlineSaveBusy[row.order_id]" @mousedown.prevent @click="confirmGridPendingShip(row.order_id,String(row.tracking_number??''))">确认发货</button>
                   <button v-if="canOperate && warehouseKey === 'us-3sm' && view === 'pending' && row.review_status === 'approved' && row.shipment_status === 'pending'" type="button" class="manual-ship-button" @mousedown.prevent @click="manualShipUsSm(row)">确认发货</button>
                 </div>

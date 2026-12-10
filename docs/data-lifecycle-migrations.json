@@ -52,5 +52,17 @@
     "growth_bound": "Each successful scan capped at 10,000 OMS orders; schedule at most 48 automatic scans per day plus throttled authorized manual scans. One observation per provider order per run; one original per warehouse and SHA256. Growth must be monitored before expanding scope.",
     "retention": "Retain all fee evidence versions and original invoice bytes pending explicit verified archive policy; no automatic deletion. Original financial records remain independent.",
     "recovery": "Verify database backup and private original file SHA256; preserve all successful scans and comparison archives before any schema rollback. Disable sync before recovery; do not reapply financial records."
+  },
+  "2026_12_10_180000_add_tracking_url_template_to_logistics_carriers.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable URL template per existing carrier, no tracking history or polling rows.",
+    "retention": "Retain carrier configuration and existing carrier history.",
+    "recovery": "Verified database backup; preserve configured templates before rollback."
+  },
+  "2026_12_10_180100_add_tracking_center_v1_guide.php": {
+    "classification": "L1",
+    "growth_bound": "At most one manual by unique slug, no overwrite of employee edits.",
+    "retention": "Keep published guide and later staff edits; rollback does not delete.",
+    "recovery": "Restore guide from verified DB backup; source manual retained in Git."
   }
 }

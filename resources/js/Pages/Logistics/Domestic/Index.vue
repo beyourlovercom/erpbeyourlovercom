@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../../Components/DataGrid/TrackingNumber.vue"
 import { requestWorkspaceNavigation } from '../../../lib/workspaceNavigation'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
@@ -1196,7 +1197,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                   <button type="button" class="primary" :disabled="!!inlineBusy[row.order_id] || !trackingDraft(row).trim() || !carrierReady(row)"
                     @mousedown.prevent @click="confirmInlineShip(row)">确认发货</button>
                 </div>
-                <span v-else>{{ row.tracking_number || (row.review_status==='pending' ? '待审核' : row.review_status==='stockout' ? '缺货' : row.review_status==='conflict' ? '状态待对账' : '—') }}</span>
+                <TrackingNumber v-else-if="row.tracking_number" :value="row.tracking_number" :carrier="row.carrier"/><span v-else>{{ row.review_status==='pending' ? '待审核' : row.review_status==='stockout' ? '缺货' : row.review_status==='conflict' ? '状态待对账' : '—' }}</span>
                 <small v-if="inlineErrors[row.order_id]" class="domestic-tracking-error">{{ inlineErrors[row.order_id] }}</small>
                 <small v-else-if="inlineBusy[row.order_id]" class="domestic-tracking-note">处理中…</small>
                 <small v-else-if="inlineSaved[row.order_id]" class="domestic-tracking-note">{{ inlineSaved[row.order_id] }} · 尚未发货</small>

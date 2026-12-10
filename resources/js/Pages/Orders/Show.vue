@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../Components/DataGrid/TrackingNumber.vue"
 import CountrySelect from '../../Components/CountrySelect.vue';
 
 import { Head, router, useForm, usePage } from '@inertiajs/vue3'
@@ -1372,7 +1373,7 @@ onBeforeUnmount(() => {
                         <small>{{ segment.shipment.service ?? '—' }}</small>
                       </div>
                     </td>
-                    <td><span class="ord-tracking-number">{{ segment.shipment.tracking_number ?? '—' }}</span></td>
+                    <td><TrackingNumber :value="segment.shipment.tracking_number" :carrier="segment.shipment.carrier" /></td>
                     <td>
                       <div class="ord-fulfillment-row-actions">
                         <button v-if="(allocationUi?.can_partial_reallocate && segment.can_reallocate)||(allocationUi?.can_staff_transfer && segment.can_request_unsubmitted_transfer)" type="button" class="erp-btn erp-btn-secondary ord-ship-action" @click="openPartialReallocation(segment)">调整分仓</button>
@@ -1405,7 +1406,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="ord-fulfillment-item">
                 <small class="ord-fulfillment-label">追踪号</small>
-                <strong class="ord-fulfillment-value">{{ order.shipment?.tracking_number ?? '—' }}</strong>
+                <TrackingNumber :value="order.shipment?.tracking_number" :carrier="order.shipment?.carrier" />
               </div>
               <div class="ord-fulfillment-item">
                 <small class="ord-fulfillment-label">网站同步</small>

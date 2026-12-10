@@ -40,6 +40,7 @@ class HandleInertiaRequests extends Middleware
             ] : null),
             // Only execute shared shell queries when Inertia actually requests these props.
             // Partial reloads of a table/order must not re-query navigation and notifications.
+            'trackingRules' => fn () => $user ? \App\Modules\Logistics\Application\TrackingLinkRules::forBrowser() : [],
             'shellNavigation' => fn () => $user ? app(ErpShellNavigation::class)->for($user) : [],
             'notificationCenter' => fn () => $user ? app(NotificationCenterProjector::class)->summary($user) : ['unread_count'=>0, 'items'=>[]],
             'flash' => [

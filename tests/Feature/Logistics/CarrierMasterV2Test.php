@@ -183,6 +183,7 @@ final class CarrierMasterV2Test extends TestCase
             'name_en' => '4PX',
             'display_name' => '速达国际',
             'aftership_slug' => 'other',
+            'tracking_url_template' => 'https://track.4px.com/#/result/0/{tracking_number}',
             'is_active' => true,
             'default_service_id' => $newDefault->id,
             'services' => $services->map(fn ($service): array => [
@@ -205,6 +206,7 @@ final class CarrierMasterV2Test extends TestCase
         self::assertSame('速达国际', $carrier->display_name);
         self::assertSame('速达国际', $carrier->displayName());
         self::assertSame('other', $carrier->aftership_slug);
+        self::assertSame('https://track.4px.com/#/result/0/{tracking_number}', $carrier->tracking_url_template);
         self::assertSame('other', app(\App\Modules\Logistics\Application\AfterShipCarrierCatalog::class)->slug('4px express'));
 
         self::assertSame($newDefault->id, $carrier->default_service_id);

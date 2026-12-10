@@ -217,3 +217,6 @@ Owner PASS 原始 b2b-management-preview-v3.html，指出 #1054 真实页面与�
 | /b2b/share/global、/b2b/share/m | 已发布 SKU 精确匹配原件图片回退、加载/失效状态文案 | 待验收 | 图片修复待发布 |
 
 隔离浏览器 1500/1024 px 五路由 PASS；48 PHP tests / 906 assertions，typecheck/build/30 Tab guard PASS。真实原件隔离环境两个品牌 41/3 款，原件与更新版下载 200，全部 44 个公开图片请求 200。未宣称实际 Owner 页面视觉 PASS。保留全局 UI 标准与正式发布门禁；无新增数据库字段、无 ERP2、无新的报价初始化逻辑或模板导出器。
+
+### Tracking Center V1.0 (#1111)
+Owner 交互预览 PASS；复用 GlobalGrid/OmsGrid、现有承运商编辑器和 Guides，不改变列表布局或权限。仅增加表格内单号复制、外链查询及配置。真实 Local/Owner UAT、精确 HEAD CI、合并和 Production 仍分别验收。

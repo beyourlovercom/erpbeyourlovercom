@@ -295,6 +295,7 @@ const customerRows = computed<GridListRow[]>(() => props.orders.data.map(order =
       ? order.collaboration_tracking.carriers.map(carrier => props.carrierLabels?.[carrier] ?? carrier).join(' / ')
       : (props.carrierLabels?.[order.collaboration_tracking.carrier ?? ''] ?? order.collaboration_tracking.carrier ?? '—'))
     : (order.shipment?.carrier ? (props.carrierLabels?.[order.shipment.carrier] ?? order.shipment.carrier) : '—'),
+  tracking_carrier: order.collaboration_tracking ? (order.collaboration_tracking.carriers.length===1?order.collaboration_tracking.carriers[0]:null) : order.shipment?.carrier,
   tracking: order.collaboration_tracking ? (order.collaboration_tracking.tracking_number ?? '—') : (order.shipment?.tracking_number ?? '—'),
   shipment_notification: order.shipment_notification_status ?? '—',
   status: order.workflow_status_projection?.zh ?? order.order_status_label,

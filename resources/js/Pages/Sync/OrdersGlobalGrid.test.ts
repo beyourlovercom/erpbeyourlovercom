@@ -5,6 +5,7 @@ import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@inertiajs/vue3', () => ({
+  usePage: () => ({props:{trackingRules:[]}}),
   Head: { props: ['title'], template: '<title>{{title}}</title>' },
   router: { get, post },
 }))

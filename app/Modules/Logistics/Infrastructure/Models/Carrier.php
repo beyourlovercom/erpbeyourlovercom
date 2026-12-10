@@ -10,7 +10,7 @@ final class Carrier extends Model
 {
     protected $table = 'logistics_carriers';
 
-    protected $fillable = ['name', 'name_en', 'name_zh', 'display_name', 'aftership_slug', 'default_service_id', 'is_active', 'created_by', 'updated_by'];
+    protected $fillable = ['name', 'name_en', 'name_zh', 'display_name', 'aftership_slug', 'tracking_url_template', 'default_service_id', 'is_active', 'created_by', 'updated_by'];
 
     protected function casts(): array
     {
