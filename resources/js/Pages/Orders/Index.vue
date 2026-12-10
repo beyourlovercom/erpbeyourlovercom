@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useWorkspaceNavigation } from '../../lib/workspaceNavigation'
+const {warm: warmWorkspace, cancelWarm: cancelWorkspaceWarm, cachedClick: cachedWorkspaceClick}=useWorkspaceNavigation()
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../lib/countryStandard'
@@ -369,8 +371,8 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
           <template v-if="orderScope === 'collaboration'">
             <div class="collaboration-workspaces"><h2>{{ heading }}</h2>
               <nav aria-label="合作商工作台" class="collaboration-partner-tabs">
-                <Link :href="partnerWorkspaceUrl('')" class="view-tab" :class="{active: !props.filters.partner_id}">全部合作商</Link>
-                <Link v-for="partner in pinnedCollaborationPartners" :key="partner.id" :href="partnerWorkspaceUrl(String(partner.id))" class="view-tab" :class="{active: String(props.filters.partner_id ?? '') === String(partner.id)}">{{ partner.name }}</Link>
+                <Link :href="partnerWorkspaceUrl('')" @mouseenter="warmWorkspace(partnerWorkspaceUrl(''))" @mouseleave="cancelWorkspaceWarm" @click.capture="cachedWorkspaceClick($event,partnerWorkspaceUrl(''))" class="view-tab" :class="{active: !props.filters.partner_id}">全部合作商</Link>
+                <Link v-for="partner in pinnedCollaborationPartners" :key="partner.id" :href="partnerWorkspaceUrl(String(partner.id))" @mouseenter="warmWorkspace(partnerWorkspaceUrl(String(partner.id)))" @mouseleave="cancelWorkspaceWarm" @click.capture="cachedWorkspaceClick($event,partnerWorkspaceUrl(String(partner.id)))" class="view-tab" :class="{active: String(props.filters.partner_id ?? '') === String(partner.id)}">{{ partner.name }}</Link>
                 <select aria-label="更多合作商" :value="activePartner && otherCollaborationPartners.some(p=>p.id===activePartner?.id) ? filters.partner_id : filters.partner_id === 'unassigned' ? 'unassigned' : ''" @change="router.get(partnerWorkspaceUrl(($event.target as HTMLSelectElement).value))">
                   <option value="">更多合作商</option><option v-for="p in otherCollaborationPartners" :key="p.id" :value="String(p.id)">{{ p.name }}</option><option value="unassigned">待确认（历史）</option>
                 </select>

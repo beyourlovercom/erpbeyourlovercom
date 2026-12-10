@@ -1,0 +1,48 @@
+name: ERP Performance V2 CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'resources/js/lib/workspace*.ts'
+      - 'resources/js/Components/AppShell/**'
+      - 'resources/js/Pages/Logistics/**'
+      - 'resources/js/Pages/Inventory/**'
+      - 'resources/js/Pages/Orders/**'
+      - 'app/Http/Middleware/HandleInertiaRequests.php'
+      - 'config/view.php'
+      - 'ops/production/runtime/**'
+      - 'tests/e2e/shell/workspace-performance.spec.ts'
+      - 'tests/e2e/support/run-e2e.mjs'
+      - '.github/workflows/erp-performance-v2.yml'
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,bcmath,pdo_sqlite,sqlite3,zip
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test -- resources/js/lib/workspaceKeepAlivePilot.test.ts resources/js/lib/workspaceTabs.test.ts resources/js/lib/workspaceViewState.test.ts resources/js/lib/workspaceHotCache.test.ts resources/js/Components/AppShell/GlobalNavigation.test.ts
+      - run: node --test ops/production/runtime/nginx-asset-routing.test.mjs
+      - run: php artisan test --filter='test_workspace_pilot_lease_is_scoped_to_permissions_and_requires_explicit_production_enablement|DomesticInertiaPartialPerformanceTest'
+      - run: bash ops/production/runtime/benchmark-performance-caches.sh
+      - name: Install isolated Playwright Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/erp-performance-playwright/1.62.1
+        run: npx playwright install --with-deps chromium
+      - name: Real browser workspace regression
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/erp-performance-playwright/1.62.1
+          BYL_E2E_SUITE: workspace-performance
+        run: npm run test:e2e

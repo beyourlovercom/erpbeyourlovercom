@@ -32,6 +32,19 @@ export const safeWorkspaceHref = (raw: string): string | null => {
   } catch { return null }
 }
 
+// Laravel may reorder scalar query parameters in the canonical page URL.
+ // Only ordinary unique scalar keys can share a cache identity; repeated or
+ // structured parameters retain the exact raw address and ordering.
+export const workspaceSnapshotIdentity = (href:string):string|null => {
+  const safe=safeWorkspaceHref(href)
+  if(!safe)return null
+  const url=new URL(safe,'https://erp-workspace.invalid')
+  const keys=[...url.searchParams.keys()]
+  if(keys.some(key=>!(/^[A-Za-z0-9_]+$/).test(key))||new Set(keys).size!==keys.length)return safe
+  url.searchParams.sort()
+  return url.pathname+url.search+url.hash
+}
+
 export const workspaceKey = (href: string): string | null => {
   const safe = safeWorkspaceHref(href)
   if (!safe) return null

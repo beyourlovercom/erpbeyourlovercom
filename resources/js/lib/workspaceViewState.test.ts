@@ -104,3 +104,16 @@ describe('ERP V4 D5 visual state restore', () => {
     window.sessionStorage.clear()
   })
 })
+
+it('retains independent exact-URL scroll state across local tabs',()=>{
+  const cache=new WorkspaceViewState()
+  document.body.innerHTML='<div class="shell-content"></div>'
+  const el=document.querySelector<HTMLElement>('.shell-content')!
+  const a='/inventory/products?view=warehouse',b='/inventory/products?view=logistics'
+  el.scrollLeft=43;cache.capture(a,1,document,window,100)
+  el.scrollLeft=90;cache.capture(b,1,document,window,101)
+  expect(cache.snapshot(a,1,102)?.scrolls['.shell-content'].left).toBe(43)
+  expect(cache.snapshot(b,1,102)?.scrolls['.shell-content'].left).toBe(90)
+  cache.evict('/inventory/products')
+  expect(cache.size).toBe(0)
+})

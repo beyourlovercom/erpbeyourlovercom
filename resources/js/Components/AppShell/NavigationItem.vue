@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3'
+import { useWorkspaceNavigation } from '../../lib/workspaceNavigation'
+const {warm,cancelWarm,cachedClick}=useWorkspaceNavigation()
 import type { ShellNavigationItem } from '../../types/navigation'
 
 defineProps<{ item: ShellNavigationItem; currentPath: string; collapsed: boolean }>()
@@ -16,7 +18,7 @@ const hasActiveChild = (item: ShellNavigationItem, currentPath: string): boolean
 
 <template>
   <div class="shell-navigation-group">
-    <Link v-if="!item.group" :href="item.path" class="shell-primary-link" :class="{ 'is-active': isActive(item, currentPath) }" :aria-current="isActive(item, currentPath) ? 'page' : undefined" :aria-label="collapsed ? item.label : undefined" :title="collapsed ? item.label : undefined">
+    <Link v-if="!item.group" :href="item.path" @mouseenter="warm(item.path)" @mouseleave="cancelWarm" @focus="warm(item.path)" @blur="cancelWarm" @click.capture="cachedClick($event,item.path)" class="shell-primary-link" :class="{ 'is-active': isActive(item, currentPath) }" :aria-current="isActive(item, currentPath) ? 'page' : undefined" :aria-label="collapsed ? item.label : undefined" :title="collapsed ? item.label : undefined">
       <span class="shell-nav-marker" aria-hidden="true"></span>
       <span class="shell-primary-emoji" aria-hidden="true">{{ item.emoji ?? '' }}</span>
       <span class="shell-primary-label">{{ item.label }}</span>

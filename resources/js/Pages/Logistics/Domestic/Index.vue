@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestWorkspaceNavigation } from '../../../lib/workspaceNavigation'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
@@ -702,12 +703,11 @@ const switchView = (view:string) => {
   const mode = view === props.view
     ? (props.globalGridPilotEnabled ? '1' : '0')
     : (['review','stockout','pending','frozen','today','today-4px','today-weship','exceptions','all'].includes(view) ? '1' : '0')
-  router.visit('/logistics/china?view=' + encodeURIComponent(view)
+  const href='/logistics/china?view=' + encodeURIComponent(view)
     + '&global_grid=' + mode
     + (view === props.view && mode === '1' && domesticGridSearch.value
-      ? '&search='+encodeURIComponent(domesticGridSearch.value) : ''), {
-    preserveScroll:true,preserveState:true,
-  })
+      ? '&search='+encodeURIComponent(domesticGridSearch.value) : '')
+  if(!requestWorkspaceNavigation(href))router.visit(href,{preserveScroll:true,preserveState:true})
 }
 const reviewBusy = ref(false)
 const reviewError = ref('')

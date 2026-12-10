@@ -44,6 +44,9 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
+    if (process.env.BYL_E2E_SUITE === 'workspace-performance') {
+        Object.assign(env,{ERP_WORKSPACE_KEEPALIVE_PILOT:'true',ERP_WORKSPACE_KEEPALIVE_EXPANDED:'true'})
+    }
     if (process.env.BYL_E2E_SUITE === 'kol-smart-local') {
         Object.assign(env, {
             ANDY_CORE_UAT_FAKE: 'true',
@@ -73,7 +76,7 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -86,7 +89,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'module-rbac'
+    const testArgs = suite === 'workspace-performance'
+        ? [playwrightCli,'test','tests/e2e/shell/workspace-performance.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'module-rbac'
         ? [playwrightCli, 'test', 'tests/e2e/authorization/module-rbac.spec.ts', '--project=chromium', '--timeout=45000']
         : suite === 'order-contact'
         ? [playwrightCli, 'test', 'tests/e2e/orders/order-contact-browser.spec.ts', '--project=chromium', '--timeout=45000']
@@ -114,7 +119,7 @@ async function runFoundation() {
     await runManagedChild(process.execPath, testArgs, {
         env,
         signal: abortController.signal,
-        timeout: ['kol-role','kol-smart-local'].includes(suite) ? 360_000 : ['oms-import', 'orders-master', 'global-grid', 'rejection-visual'].includes(suite) ? 360_000 : 120_000,
+        timeout: ['kol-role','kol-smart-local'].includes(suite) ? 360_000 : ['oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'workspace-performance'].includes(suite) ? 360_000 : 120_000,
     });
     if (suite === 'kol-smart-local') {
         await runManagedChild('php', ['tests/e2e/support/verify-kol-smart-local.php'], {env, signal: abortController.signal});
