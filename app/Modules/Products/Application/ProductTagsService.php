@@ -98,6 +98,7 @@ final class ProductTagsService
         $product->sale_sync_revision = $revision;
         $product->sale_sync_outbox_id = $intent->id;
         $product->sale_sync_checked_at = null;
+        $product->sale_sync_verified_status = null;
     }
 
     public function retrySale(Product $product, Authenticatable $actor): void
@@ -105,7 +106,8 @@ final class ProductTagsService
         DB::transaction(function () use ($product, $actor): void {
             $current = Product::query()->lockForUpdate()->findOrFail($product->id);
             $intent = $this->saleIntents([$current])[$current->id] ?? null;
-            if (!$intent || $intent->status->value !== 'failed') {
+            if (!$intent || $intent->status->value !== 'failed'
+                || $intent->connection_key !== (string) config('services.woocommerce.connection_key', 'beyourlover.com')) {
                 throw ValidationException::withMessages(['sale_sync' => '当前没有失败的官网同步任务，请刷新页面。']);
             }
             $oldId = $current->sale_sync_outbox_id;
@@ -122,6 +124,14 @@ final class ProductTagsService
         if (!$intent) return $goal.' · 尚未核实';
         if ($intent->status->value === 'pending' && $intent->last_error_code) return $goal.' · 等待重试';
         if ($intent->status->value === 'failed') return $goal.' · 同步失败（'.$intent->last_error_code.'）';
+        if ($intent->status->value === 'completed') {
+            return match ($product->sale_sync_verified_status) {
+                'outofstock' => 'Sold Out · 上次回读',
+                'instock' => 'In Stock · 上次回读',
+                'mixed' => '部分规格 Sold Out · 上次回读',
+                default => '已处理 · 当前状态未核实',
+            };
+        }
         return $goal.' · '.match ($intent->status->value) {
             'pending' => '等待官网同步',
             'processing' => '同步中',

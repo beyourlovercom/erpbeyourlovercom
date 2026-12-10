@@ -27,6 +27,11 @@ final class ProductTagPolicy
         'bundle' => '组合款',
     ];
 
+    public static function excludesRestockSuggestions(?string $lifecycle): bool
+    {
+        return $lifecycle === 'clearance' || self::requiresSoldOut($lifecycle);
+    }
+
     public static function requiresSoldOut(?string $lifecycle): bool
     {
         return in_array($lifecycle, ['paused', 'discontinued', 'obsolete'], true);

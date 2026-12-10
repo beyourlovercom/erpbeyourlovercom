@@ -57,11 +57,16 @@ final class ProductSaleSyncService
                 $token = (string)$claimed->lock_token;
                 try {
                     $product = $this->current($claimed);
-                    $this->applyProduct($product, $connection, $claimed);
-                    $this->current($claimed);
-                    $this->outbox->complete($claimed->id, $token);
-                    Product::query()->whereKey($product->id)->where('sale_sync_outbox_id',$claimed->id)
-                        ->update(['sale_sync_checked_at'=>now()]);
+                    $verified = $this->applyProduct($product, $connection, $claimed);
+                    DB::transaction(function () use ($claimed,$token,$verified):void {
+                        $product = Product::query()->lockForUpdate()->findOrFail((int)$claimed->payload['product_id']);
+                        $this->current($claimed);
+                        $product->sale_sync_checked_at=now();
+                        $product->sale_sync_attempted_at=now();
+                        $product->sale_sync_verified_status=$verified;
+                        $product->save();
+                        $this->outbox->complete($claimed->id,$token);
+                    });
                     $stats['completed']++;
                 } catch (Throwable $e) {
                     $code = $this->errorCode($e);
@@ -100,14 +105,42 @@ final class ProductSaleSyncService
             $ref['provider']==='woocommerce' && $ref['connection_key']===$connection));
     }
 
-    private function applyProduct(Product $product, string $connection, $intent): void
+    private function applyProduct(Product $product, string $connection, $intent): string
     {
-        $families = $this->resolver->familyIds($this->productRefs($product, $connection));
+        $refs = $this->productRefs($product,$connection);
+        $families = $this->resolver->familyIds($refs);
+        $scope = [];
+        $verified = [];
+        // Preflight all families and all selected reference identities before
+        // making a single write. A disappearing variation is not success.
         foreach ($families as $parentId) {
             $this->current($intent);
-            $family = $this->family($connection, $parentId);
-            $this->applyFamily($connection, $parentId, $family, $intent);
+            $family = $this->family($connection,$parentId);
+            foreach ($refs as $ref) {
+                $id=(int)$ref['reference'];
+                if ($ref['reference_type']==='product' && $id===$parentId) {
+                    $scope[$id]=[$parentId,null];
+                } elseif ($ref['reference_type']==='variation' && isset($family['children'][$id])) {
+                    $scope[$id]=[$parentId,$id];
+                }
+            }
         }
+        if (count($scope)!==count($refs)) throw new RuntimeException('woo_reference_changed');
+        foreach ($families as $parentId) {
+            $this->current($intent);
+            $this->applyFamily($connection,$parentId,$this->family($connection,$parentId),$intent);
+        }
+        // Verify effective state again after parent/child synchronization.
+        foreach ($scope as [$parentId,$variationId]) {
+            $this->current($intent);
+            $status=$this->gateway->readSaleTarget($parentId,$variationId)['stock_status']??null;
+            if (!in_array($status,['instock','outofstock'],true)
+                || (($intent->payload['desired_sold_out']??false) && $status!=='outofstock')) {
+                throw new RuntimeException('woo_readback_failed');
+            }
+            $verified[]=$status;
+        }
+        return count(array_unique($verified))===1?$verified[0]:'mixed';
     }
 
     /**
@@ -278,13 +311,17 @@ final class ProductSaleSyncService
     private function reconcile(string $connection, array $stats): array
     {
         $products = Product::query()->whereIn('lifecycle_status',['paused','discontinued','obsolete'])
-            ->whereNotNull('sale_sync_outbox_id')->orderBy('sale_sync_checked_at')->orderBy('id')->limit(10)->get();
+            ->whereIn('sale_sync_outbox_id',SyncOutbox::query()->select('id')->where('operation',self::OPERATION)
+                ->where('connection_key',$connection)->where('status','completed'))
+            ->orderBy('sale_sync_attempted_at')->orderBy('id')->limit(10)->get();
         $intents = $this->tags->saleIntents($products);
         foreach ($products as $p) {
             $intent=$intents[$p->id]??null;
             if (!$intent || $intent->connection_key!==$connection || $intent->status->value!=='completed') continue;
             try {
                 $this->current($intent);
+                Product::query()->whereKey($p->id)->where('sale_sync_outbox_id',$intent->id)
+                    ->update(['sale_sync_attempted_at'=>now()]);
                 $drift=false;
                 foreach ($this->resolver->familyIds($this->productRefs($p,$connection)) as $parentId) {
                     $family=$this->family($connection,$parentId);
@@ -304,6 +341,7 @@ final class ProductSaleSyncService
                         $stats['requeued']++;
                     } else {
                         $current->sale_sync_checked_at=now();
+                        $current->sale_sync_verified_status='outofstock';
                         $stats['checked']++;
                     }
                     $current->save();

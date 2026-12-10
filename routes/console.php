@@ -248,7 +248,7 @@ if ((bool) config('services.woocommerce.product_sale_sync_enabled', false)) {
     Schedule::command('products:sync-sale-state --apply --no-interaction')
         ->everyFiveMinutes()->name('products.woocommerce.sale.outbound')->withoutOverlapping(15)->onOneServer();
     Schedule::command('products:sync-sale-state --reconcile --apply --no-interaction')
-        ->hourly()->name('products.woocommerce.sale.reconcile')->withoutOverlapping(55)->onOneServer();
+        ->everyFifteenMinutes()->name('products.woocommerce.sale.reconcile')->withoutOverlapping(15)->onOneServer();
 }
 
 if ((bool) config('services.woocommerce.order_sync_enabled', false)) {

@@ -1,9 +1,11 @@
-# ERP Product Tags V1.0 — R0–R5 development work package
+# ERP Product Tags V1.0 — development work package (PR #1125)
 
-- Owner scope: product workbench fifth shortcut after 69 barcode, product submenu after weight evidence, Product360 four groups.
-- Existing Products model, ProductService search/pagination, inventory reader, AuditRecorder, permissions and SyncOutbox are reused.
-- Odoo-style internal tags: many-to-many, unique name, color, sequence, active flag. Canonical lifecycle is separate. Legacy null values must not infer saleability.
-- R1–R4 code is a development candidate; tests and independent 007windows UAT not yet passed.
-- R5 foundation records the current lifecycle decision and versioned product-sale outbox atomically. No queue consumer or scheduler is enabled by this change. HTTP adapter exposes a scoped exact-ID stock-status write with independent GET readback; no quantity, backorder, price or publish-state updates.
-- R5 release blocker: verify Woo write permission and durable website stock-status protection, including managed-stock and backorder variants. Verify actual parent mapping for variation-only identities (existing external references do not store parent ID for each variation). Restore using the actual storefront inventory rule, not an invented threshold. Implement and test outbox worker, stale-intent rejection, retry, and restore only after those contracts are confirmed. No production API writes, credentials changes, or stock changes in this branch.
-- Do not merge or deploy before R5 and R6 closure and separate R7 release gate.
+- Owner scope: workbench fifth shortcut after 69 barcode, product submenu after weight evidence, Product360 four groups.
+- Existing Products, ProductService search/pagination, inventory reader, AuditRecorder, permissions and SyncOutbox are reused.
+- Odoo-style tags: many-to-many, unique name, color, sequence, active flag. Canonical lifecycle is separate. Legacy null values do not infer saleability.
+- R5 code: current versioned intent, bounded serial consumer, exact family resolution by Woo variation arrays, preflight, baseline capture before mutation, only stock_status PUT, GET verification, retry and stale-intent rejection. No quantity, manage_stock, backorders, prices, publishing or order changes.
+- Restore preserves a pre-existing remote Sold Out; otherwise reopens a previously in-stock exact target only with known positive ERP fulfillment-available inventory. Unknown stock is not zero or permission to reopen. Parent and independent variation owners are evaluated separately. API connection changes must be reconciled, not guessed.
+- Restock: exclude clearance/paused/discontinued/obsolete from automatic recommendations; keep manual request/shortfall facts and permit manual selection with warning.
+- Production read-only evidence 2026-12-10: Woo catalog 246 (224 simple, 22 variable), all top-level manage_stock=false/backorders=no; 196 instock, 50 outofstock. 68 remote variation IDs; 36 ERP variation refs resolved, 33 share parent owner and 3 have independent ERP owner. A direct variation GET returned HTTP 445; variation transport and individual stock ownership remain unverified. No production writes or API credential changes.
+- Scheduled write gate WOO_PRODUCT_SALE_SYNC_ENABLED defaults false. Reconciliation checks up to 10 protected completed products every 15 minutes; this is eventual drift repair, NOT an instantaneous storefront veto. Any external direct website stock update can be visible until rechecked. Do not claim durable instant protection or enable production before verifying stock ownership and native Woo child/parent synchronization in isolated tests and actual website environment.
+- R6 exact-head 007windows and CI tests are independent; no PASS until executed. R7 production release separately authorized.
