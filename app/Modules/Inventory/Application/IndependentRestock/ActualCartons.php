@@ -43,7 +43,7 @@ final class ActualCartons
             foreach(['weight_kg','length_cm','width_cm','height_cm'] as $field)
                 $box[$field]=isset($box[$field])?(float)$box[$field]:null;
         }unset($box);
-        if($final && !$boxes) $this->fail('请至少录入一个实际箱子。');
+        if($final && !$boxes && ($input['allow_empty_actual']??false)!==true) $this->fail('没有实际箱子；若全部缺货，请明确确认全部结转。');
         if($final && !empty($data['uncertain_fields']) && ($input['uncertainties_reviewed']??false)!==true)
             $this->fail('请先人工核实 AI 待确认事项。');
         if(count($qty)>500) $this->fail('实际 SKU 数量超过500。');

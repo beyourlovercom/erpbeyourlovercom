@@ -27,6 +27,7 @@ final class IndependentRestockServiceTest extends TestCase
         Schema::create('packaging_measurement_records', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('status'); $t->string('packaging_method_key')->nullable(); foreach (['packaging_length_cm','packaging_width_cm','packaging_height_cm','packaged_weight_kg'] as $c) $t->decimal($c, 12, 3)->nullable(); $t->timestamp('measured_at')->nullable(); });
         Schema::create('product_parameter_submissions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('created_by'); $t->unsignedBigInteger('task_id')->nullable(); $t->string('status'); $t->json('measurements')->nullable(); $t->json('accessories')->nullable(); $t->text('notes')->nullable(); $t->timestamp('submitted_at')->nullable(); $t->timestamp('reviewed_at')->nullable(); $t->timestamps(); });
         (require database_path('migrations/2026_12_07_170000_create_independent_restock_orders.php'))->up();
+        (require database_path('migrations/2026_12_10_090000_create_independent_restock_shortfalls.php'))->up();
         DB::table('users')->insert(['id' => 1]);
         DB::table('warehouses')->insert(['id' => 1]);
         DB::table('products')->insert(['id' => 1, 'sku' => 'REAL-SKU']);
@@ -91,7 +92,10 @@ final class IndependentRestockServiceTest extends TestCase
         self::assertSame('REAL-SKU', json_decode($v1, true)['lines'][0]['sku']);
         $input['revision'] = 1; $input['lines'][0]['actual_qty'] = 13;
         $input['cartons'] = [['carton_no' => 1, 'lines' => [['product_id' => 1, 'qty' => 13]]]];
-        $service->save($input, $this->actor(), $id, 'finalize');
+        $actor=$this->actor();
+        $input['reconciliation_token']=app(\App\Modules\Inventory\Application\IndependentRestock\Reconciliation::class)->review($id,$input,$actor)['token'];
+        $input['differences_confirmed']=true;
+        $service->save($input, $actor, $id, 'finalize');
         self::assertSame($v1, DB::table('independent_restock_versions')->where('version', 1)->value('payload'));
         self::assertSame(13, json_decode(DB::table('independent_restock_versions')->where('version', 2)->value('payload'), true)['lines'][0]['actual_qty']);
         self::assertSame('final', DB::table('independent_restock_orders')->value('status'));

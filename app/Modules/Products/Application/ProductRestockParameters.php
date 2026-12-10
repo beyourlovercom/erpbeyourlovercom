@@ -10,10 +10,11 @@ use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
-/** Reusable, explicitly unreviewed restock references in the existing product parameter register. */
+/** Effective restock facts and historical references in the existing product parameter register. */
 final class ProductRestockParameters
 {
     public const STATUS = 'restock_ref';
+    public const ACTUAL = 'restock_actual';
     public const FIELDS = ['units_per_carton','unit_length_cm','unit_width_cm','unit_height_cm','unit_weight_kg','carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'];
 
     public const MEASUREMENT_KEYS = ['unit_length_cm'=>'package_length_cm','unit_width_cm'=>'package_width_cm','unit_height_cm'=>'package_height_cm','unit_weight_kg'=>'color_box_gross_kg'];
@@ -41,13 +42,14 @@ final class ProductRestockParameters
         $ids=array_values(array_unique(array_map('intval',$ids)));
         if (!$ids) return [];
         $profiles=DB::table('product_packaging_profiles')->where('is_active',true)->whereIn('product_id',$ids)->orderByDesc('id')->get()->unique('product_id')->keyBy('product_id');
-        $history=ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['approved',self::STATUS])->orderByDesc('id')->get()->groupBy('product_id');
+        $history=ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['approved',self::STATUS,self::ACTUAL])->orderByDesc('id')->get()->groupBy('product_id');
         $standards=$this->standards->forProductIds($ids);
         $out=[];
         foreach($ids as $id){
             $records=$history->get($id,collect());
             $approved=$records->where('status','approved')->sortByDesc('reviewed_at');
             $references=$records->where('status',self::STATUS);
+            $actual=$records->where('status',self::ACTUAL);
             $result=array_fill_keys(self::FIELDS,null);
             $sources=[];
             $put=function(string $key,mixed $v,string $source)use(&$result,&$sources){
@@ -56,9 +58,21 @@ final class ProductRestockParameters
                 $result[$key]=$key==='units_per_carton'?(int)$v:(float)$v;
                 $sources[$key]=$source;
             };
+            foreach($actual as $r)$put('units_per_carton',$r->measurements['units_per_carton']??null,'restock_actual');
             foreach($approved as $r)$put('units_per_carton',$r->measurements['units_per_carton']??null,'approved');
             $put('units_per_carton',$profiles->get($id)?->units_per_carton,'profile');
             foreach($references as $r)$put('units_per_carton',$r->measurements['units_per_carton']??null,'restock_reference');
+            $result['code']=null;
+            $cartonGenerationOpen=true;
+            foreach($actual as $r){
+                $m=$r->measurements??[];
+                if($result['code']===null && filled($m['restock_code']??null))$result['code']=$m['restock_code'];
+                foreach(['unit_length_cm','unit_width_cm','unit_height_cm','unit_weight_kg'] as $key)$put($key,$m[self::MEASUREMENT_KEYS[$key]]??null,'restock_actual');
+                if(isset($m['units_per_carton'])&&(int)$m['units_per_carton']!==$result['units_per_carton'])$cartonGenerationOpen=false;
+                if($cartonGenerationOpen&&$result['units_per_carton']!==null&&(int)($m['units_per_carton']??0)===$result['units_per_carton']){
+                    foreach(['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key)$put($key,$m[$key]??null,'restock_actual');
+                }
+            }
             $standard=$standards[$id]??[];
             foreach(['length','width','height'] as $axis)$put('unit_'.$axis.'_cm',$standard['packaging_'.$axis.'_cm']??null,'approved_shipping');
             $put('unit_weight_kg',$standard['packaged_weight_kg']??null,'approved_shipping');
@@ -81,6 +95,39 @@ final class ProductRestockParameters
             $out[$id]=$result;
         }
         return $out;
+    }
+
+    /** Explicit employee edits become effective restock facts; factory review records remain immutable. */
+    public function rememberActual(int $productId,array $candidate,string $reference,Authenticatable $actor,?array $expected=null): void
+    {
+        DB::transaction(function()use($productId,$candidate,$reference,$actor,$expected){
+            if(!DB::table('products')->where('id',$productId)->lockForUpdate()->first())return;
+            $current=$this->forProductIds([$productId])[$productId];
+            if($expected!==null && array_key_exists('units_per_carton',$expected) && (int)($expected['units_per_carton']??0)!==(int)($current['units_per_carton']??0))
+                throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'每箱数量已被其他员工修改，请重新打开参数弹窗核对。']);
+            $new=[];
+            foreach(self::FIELDS as $key){
+                $value=$candidate[$key]??null;
+                if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
+                if($key==='units_per_carton'&&floor((float)$value)!==(float)$value)continue;
+                if(!str_starts_with($key,'carton_')&&($current[$key]===null||(float)$current[$key]!=(float)$value))$new[$key]=$key==='units_per_carton'?(int)$value:(float)$value;
+            }
+            $pack=$new['units_per_carton']??$current['units_per_carton'];
+            foreach(self::FIELDS as $key){
+                if(!str_starts_with($key,'carton_'))continue;
+                $value=$candidate[$key]??null;
+                if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
+                if(!$pack)throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'请填写整箱对应的每箱数量。']);
+                if(isset($new['units_per_carton'])||$current[$key]===null||(float)$current[$key]!=(float)$value){$new[$key]=(float)$value;$new['units_per_carton']=(int)$pack;}
+            }
+            $code=trim((string)($candidate['code']??''));
+            if($code!==''&&$code!==($current['code']??null))$new['code']=$code;
+            if(!$new)return;
+            $canonical=[];
+            foreach($new as $key=>$value)$canonical[$key==='code'?'restock_code':(self::MEASUREMENT_KEYS[$key]??$key)]=$value;
+            $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::ACTUAL,'measurements'=>$canonical,'accessories'=>[],'notes'=>'备货人工确认实际参数：'.$reference,'submitted_at'=>now()]);
+            $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.actual_saved',ProductParameterSubmission::class,$record->id,['product_id'=>$productId,'measurements'=>array_intersect_key($current,$new)],['product_id'=>$productId,'measurements'=>$new,'reference'=>$reference]);
+        });
     }
 
     /** Fill missing fields only. An ordinary restock never creates approved measurements. */

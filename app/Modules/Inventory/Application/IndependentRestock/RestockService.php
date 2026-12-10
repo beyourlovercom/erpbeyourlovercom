@@ -12,7 +12,7 @@ use Illuminate\Validation\ValidationException;
 
 final class RestockService
 {
-    public function __construct(private readonly AuditRecorder $audit, private readonly DocumentSnapshot $documents, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
+    public function __construct(private readonly AuditRecorder $audit, private readonly DocumentSnapshot $documents, private readonly Shortfalls $shortfalls, private readonly Reconciliation $reconciliation, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
     public function newReference(): string
     {
@@ -33,6 +33,8 @@ final class RestockService
             if (! in_array($action, ['save', 'arrange', 'revise_v1', 'finalize'], true) || ($action === 'arrange' && (! $order || $order->status !== 'draft')) || (in_array($action, ['revise_v1','finalize'],true) && (! $order || $order->status !== 'arranged'))) {
                 abort(409, '当前状态不允许此操作。');
             }
+            if($order && in_array($action,['arrange','revise_v1','finalize'],true)) $this->shortfalls->lock((int)($action==='arrange'?($input['warehouse_id']??$order->warehouse_id):$order->warehouse_id));
+            $review=null;
             // The ERP reference is not the carrier tracking number. Empty input never forces manual numbering.
             if (!isset($input['reference']) || (is_string($input['reference']) && trim($input['reference']) === '')) {
                 $input['reference'] = $order->reference ?? $this->newReference();
@@ -44,7 +46,9 @@ final class RestockService
             if ($cartonFirst) {
                 $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
                 abort_unless($v1,409,'缺少 V1 版本。');
-                $input=app(ActualCartons::class)->derive($input,json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR),$action==='finalize');
+                $original=json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR);
+                $input=app(ActualCartons::class)->derive($input,$original,$action==='finalize');
+                if($action==='finalize')$review=$this->reconciliation->requireConfirmation($id,$input,$actor);
             }
             $data = Validator::make($input, [
                 'reference' => ['required', 'string', 'max:96', 'unique:independent_restock_orders,reference'.($id ? ','.$id : '')],
@@ -58,7 +62,12 @@ final class RestockService
                 'lines.*.actual_qty' => [!$planning ? 'required' : 'nullable', 'integer', 'min:0', 'max:1000000'],
                 'lines.*.reference_parameters' => ['nullable','array:units_per_carton,unit_length_cm,unit_width_cm,unit_height_cm,unit_weight_kg,carton_length_cm,carton_width_cm,carton_height_cm,carton_gross_weight_kg'],
                 'lines.*.reference_parameters.*' => ['nullable','numeric','gt:0','max:1000000'],
+                'lines.*.carryover_requested_qty'=>['nullable','integer','min:0','max:1000000'],
+                'lines.*.carryover_warehouse_id'=>['nullable','integer','exists:warehouses,id'],
                 'lines.*.suggested_qty' => ['nullable','integer','min:0','max:1000000'],
+                'lines.*.parameter_edits' => ['sometimes','array:units_per_carton,code'],
+                'lines.*.parameter_edits.units_per_carton' => ['nullable','integer','min:1','max:1000000'],
+                'lines.*.parameter_edits.code' => ['nullable','string','max:191'],
                 'lines.*.code' => ['nullable', 'string', 'max:191'],
                 'cartons' => ['present', 'array', 'max:10000'],
                 'cartons.*.carton_no' => ['required', 'integer', 'min:1', 'distinct'],
@@ -79,7 +88,7 @@ final class RestockService
             foreach ($data['lines'] as $line) {
                 $productId = (int) $line['product_id'];
                 $pack = isset($line['units_per_carton']) ? (int) $line['units_per_carton'] : ($known[$productId]['units_per_carton']??null);
-                $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => !$planning ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null, 'reference_parameters'=>$line['reference_parameters']??[], 'suggested_qty'=>$line['suggested_qty']??null];
+                $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => !$planning ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null, 'reference_parameters'=>$line['reference_parameters']??[], 'suggested_qty'=>$line['suggested_qty']??null,'carryover_requested_qty'=>$line['carryover_requested_qty']??null,'carryover_warehouse_id'=>$line['carryover_warehouse_id']??null];
             }
             $cartons = $data['cartons'];
             if (in_array($action,['arrange','revise_v1'],true) && $cartons === []) {
@@ -123,6 +132,16 @@ final class RestockService
                 $payload['v2_carton_first']=true;
                 $payload['uncertain_fields']=$input['uncertain_fields']??[];
             }
+            // Only explicitly edited list fields are promoted, not stale prefills or historical V1 snapshots.
+            if($planning){
+                $editsByProduct=array_column($data['lines'],null,'product_id');
+                $sortedLines=$payload['lines'];usort($sortedLines,fn($a,$b)=>$a['product_id']<=>$b['product_id']);
+                foreach($sortedLines as $line){
+                    $edits=$editsByProduct[$line['product_id']]['parameter_edits']??[];
+                    $edits=array_intersect_key($line,$edits);
+                    if($edits)$this->parameters->rememberActual($line['product_id'],$edits,$data['reference'],$actor);
+                }
+            }
             $payload = $this->documents->enrich($payload);
             if($action==='arrange') $payload['v1_revision']=1;
             if($priorV1){
@@ -132,6 +151,9 @@ final class RestockService
                 $payload['v1_updated_at']=now()->toIso8601String();
             }
             if ($action === 'finalize') {
+                $payload['reconciliation']=[...$review,'confirmed_by'=>$actor->getAuthIdentifier(),'confirmed_at'=>now()->toIso8601String()];
+                $payload['reconciliation']['carryover']=$this->shortfalls->reconcile((int)$order->warehouse_id,$id,Supply::quantities($original),Supply::quantities($payload));
+                $payload['original_v1_revision']=$original['v1_revision']??1;
                 foreach ($payload['lines'] as $line) {
                     $candidate=$line['reference_parameters'];
                     // Only use unanimously recorded full, single-SKU carton values as standard references.
@@ -153,6 +175,15 @@ final class RestockService
             } else {
                 $values += ['current_revision' => 0, 'created_by' => $actor->getAuthIdentifier(), 'created_at' => now()];
                 $id = DB::table('independent_restock_orders')->insertGetId($values);
+            }
+            if(in_array($action,['arrange','revise_v1'],true)){
+                $requested=[];
+                foreach($payload['lines'] as $line)if(!empty($line['carryover_requested_qty'])){
+                    if((int)($line['carryover_warehouse_id']??0)!==(int)$data['warehouse_id'])
+                        throw ValidationException::withMessages(['carryover'=>'结转需求属于原目标仓库，请重新读取当前仓库待补需求。']);
+                    $requested[$line['product_id']]=$line['carryover_requested_qty'];
+                }
+                $this->shortfalls->reserve((int)$data['warehouse_id'],$id,Supply::quantities($payload),$requested);
             }
             if ($action==='revise_v1') {
                 DB::table('independent_restock_versions')->where('id',$priorV1->id)->update(['payload'=>$values['draft_payload'],'actor_id'=>$actor->getAuthIdentifier()]);

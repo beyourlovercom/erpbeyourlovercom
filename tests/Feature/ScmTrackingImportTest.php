@@ -58,7 +58,8 @@ class ScmTrackingImportTest extends TestCase
         $input=['reference'=>$reference,'warehouse_id'=>$warehouse->id,'transport_mode'=>'sea','lines'=>$lines,'cartons'=>$cartons];
         $id=$this->postJson($url,$input)->assertCreated()->json('id');
         $this->putJson($url.'/'.$id,$input+['revision'=>0,'action'=>'arrange'])->assertOk();
-        $this->putJson($url.'/'.$id,$input+['revision'=>1,'action'=>'finalize'])->assertOk();
+        $token=$this->postJson($url.'/'.$id.'/reconciliation',$input+['revision'=>1])->assertOk()->json('token');
+        $this->putJson($url.'/'.$id,$input+['revision'=>1,'action'=>'finalize','differences_confirmed'=>true,'reconciliation_token'=>$token])->assertOk();
         return $id;
     }
     private function restockFixture(string $code='US-LA'): array

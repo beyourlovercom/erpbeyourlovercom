@@ -50,6 +50,7 @@ const props = defineProps<{
   b2bStandard?: {revision_id:number|null;published:Record<string,any>|null;pending:Record<string,any>|null;pending_revision_id:number|null;can_edit:boolean;reviewed_at:string|null}|null
   approvedParameterMeasurements?: Record<string,string>
   sharedPackagingMeasurements?: Record<string,number|null>
+  restockDocumentCode?: string|null
   approvedAccessories?: {name:string;quantity:number|string;unit:string;notes:string|null}[]
   factoryUserOptions?: {id:number;name:string}[]
   packagingProfile?: {
@@ -327,6 +328,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数总览'" class="erp-form-card" role="tabpanel" tabindex="0">
         <div class="product360-inline-head">
           <h3>产品参数总览</h3>
+          <span v-if="restockDocumentCode">备货单代码：{{ restockDocumentCode }}</span>
           <div v-if="canOperate" class="product360-inline-actions">
             <template v-if="parametersEditing">
               <button type="button" class="mvp-button mvp-button-secondary" :disabled="parametersForm.processing" @click="cancelParametersEdit">取消</button>

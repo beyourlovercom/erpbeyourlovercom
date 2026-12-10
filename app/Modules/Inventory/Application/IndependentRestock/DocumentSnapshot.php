@@ -29,7 +29,7 @@ final class DocumentSnapshot
             $product = $products->get($id);
             $material = $materials->get($id);
             $unique = $material && $material->count() === 1 ? $material->first() : null;
-            $line['code'] = filled($line['code'] ?? null) ? $line['code'] : ($unique?->material_code ?? null);
+            $line['code'] = filled($line['code'] ?? null) ? $line['code'] : ($standards[$id]['code'] ?? $unique?->material_code ?? null);
             // V2 actual PL uses exactly the inventory matrix display name, never a handwritten alias.
             $line['description'] = ($payload['v2_carton_first']??false)
                 ? self::inventoryName($product)
@@ -42,11 +42,11 @@ final class DocumentSnapshot
                 $params[$key] = $this->positive($params[$key] ?? null) ?? ($standard[$key] ?? null);
             }
             $params['units_per_carton'] = $line['units_per_carton'] ?? $params['units_per_carton'];
-            if ((int)$params['units_per_carton'] !== (int)($standard['units_per_carton'] ?? 0)) {
-                // A different case pack must not inherit another case's physical dimensions.
-                foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key) {
-                    $params[$key] = (int)($line['reference_parameters']['units_per_carton'] ?? 0) === (int)$params['units_per_carton'] ? $this->positive($line['reference_parameters'][$key] ?? null) : null;
-                }
+            // Carton facts belong to the case quantity that produced them, not a later edit.
+            foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key) {
+                $sameLinePack=(int)($line['reference_parameters']['units_per_carton']??0)===(int)$params['units_per_carton'];
+                $sameStandardPack=(int)($standard['units_per_carton']??0)===(int)$params['units_per_carton'];
+                $params[$key]=($sameLinePack?$this->positive($line['reference_parameters'][$key]??null):null)??($sameStandardPack?($standard[$key]??null):null);
             }
             $line['reference_parameters'] = $params;
             $dims = array_map(fn ($key) => $this->positive($params[$key] ?? null), ['unit_length_cm','unit_width_cm','unit_height_cm']);
