@@ -20,6 +20,7 @@ const links = [
   { title:'状态设置', description:'业务状态管理', href:'/settings/statuses', path:'M9 6h12 M9 12h12 M9 18h12 M3 5l1 1 2-2 M3 11l1 1 2-2 M3 17l1 1 2-2' },
   { title:'备份与迁移', description:'系统备份及恢复', href:'/settings/backup', path:'M3 4h18v5H3z M5 9v12h14V9 M10 13h4' },
   { title:'数据库管理', description:'容量、增长趋势及自动归档策略', href:'/settings/database/', path:'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0' },
+  { title:'API 管理', description:'接口资产、保护状态及授权管理', href:'/setting/api', path:'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11 M9 12l2 2 4-4' },
 ]
 const releases = computed(() => props.recentReleases.length ? props.recentReleases : props.currentRelease ? [props.currentRelease] : [])
 </script>
@@ -86,7 +87,7 @@ const releases = computed(() => props.recentReleases.length ? props.recentReleas
 .setting-icon{flex:none;color:var(--byl-accent)}.link-copy{flex:1;min-width:0;display:grid;gap:var(--byl-space-4)}
 .link-copy strong{color:var(--byl-text);font-size:var(--byl-font-size-14);font-weight:var(--byl-font-weight-semibold)}
 .link-copy small{color:var(--byl-text-muted);font-size:var(--byl-font-size-12)}
-.database-entry{grid-column:1/-1}.entry-action,.history-link{color:var(--byl-accent);font-size:var(--byl-font-size-12);white-space:nowrap}
+.database-entry{min-width:0}.entry-action,.history-link{color:var(--byl-accent);font-size:var(--byl-font-size-12);white-space:nowrap}
 .release-heading{display:flex;justify-content:space-between;align-items:center;gap:var(--byl-space-8);margin-bottom:var(--byl-space-8)}
 .release-heading h3{margin:0}.history-link{text-decoration:none}
 .release-row{display:flex;align-items:center;gap:var(--byl-space-12);padding:var(--byl-space-12) 0;border-top:1px solid var(--byl-border-subtle);text-decoration:none;color:var(--byl-text);font-size:var(--byl-font-size-14)}

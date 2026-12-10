@@ -20,6 +20,7 @@ final class WooCommerceOrderStatusOutboundService
     /** @return array<string,mixed> */
     public function pushOne(Order $order, bool $verifyRemote = false, ?Authenticatable $recoveryActor = null, bool $deferTrackingEvidence = false, ?string $expectedIntentKey = null): array
     {
+        $apiPaused=app(\App\Modules\Shell\Application\WooApiCircuit::class)->paused();
         $aggregate = $this->aggregateStatus->reconcile($order);
         /** @var Order $root */
         $root = $aggregate['root'];
@@ -59,7 +60,7 @@ final class WooCommerceOrderStatusOutboundService
         }
         $wooStatus = (string) $aggregate['woo_status'];
         $needsEvidence = in_array($wooStatus, ['completed', 'completed-delivered'], true);
-        if ($needsEvidence && ! $deferTrackingEvidence) {
+        if ($needsEvidence && ! $deferTrackingEvidence && !$apiPaused) {
             $reason = $this->unverifiedTrackingReason($root, $providerOrderId);
             if ($reason !== null) {
                 return ['status' => 'blocked_tracking_not_verified', 'aggregate' => $aggregate['aggregate'],
@@ -88,6 +89,9 @@ final class WooCommerceOrderStatusOutboundService
             'max_attempts' => 3,
         ]);
 
+        if ($apiPaused) {
+            return ['status'=>'retry_wait','aggregate'=>$aggregate['aggregate'],'woo_status'=>$wooStatus,'outbox'=>$record];
+        }
         if ($recoveryActor !== null && $verifyRemote) {
             $record = $this->outbox->reopenWooFailure($record, $recoveryActor);
         }
@@ -147,6 +151,9 @@ final class WooCommerceOrderStatusOutboundService
 
             return ['status' => 'unsupported', 'aggregate' => $aggregate['aggregate'], 'woo_status' => $wooStatus, 'outbox' => $failed];
         } catch (Throwable $exception) {
+            if (\App\Modules\Shell\Application\ApiProtection::enforced() && \App\Modules\Shell\Application\WooApiCircuit::authenticationFailure($exception)) {
+                return ['status'=>'retry_scheduled','outbox'=>$this->outbox->deferWooAuthentication($claimed->id,$lockToken),'aggregate'=>$aggregate['aggregate'],'woo_status'=>$wooStatus];
+            }
             if ((int) $claimed->attempts < (int) $claimed->max_attempts) {
                 $retry = $this->outbox->retry($claimed->id, $lockToken, 'woocommerce_status_write_failed', $exception->getMessage());
 

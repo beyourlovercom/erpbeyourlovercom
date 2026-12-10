@@ -19,6 +19,12 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadWordPressConnectorSettings();
+        app(\App\Modules\Shell\Application\ApiConfigVault::class)->apply();
+        \Illuminate\Support\Facades\Queue::before(function (): void {
+            $this->loadWordPressConnectorSettings();
+            app(\App\Modules\Shell\Application\ApiConfigVault::class)->apply();
+        });
+        \Illuminate\Support\Facades\Http::globalMiddleware(app(\App\Modules\Shell\Application\WooApiCircuit::class)->middleware());
     }
 
     private function loadWordPressConnectorSettings(): void

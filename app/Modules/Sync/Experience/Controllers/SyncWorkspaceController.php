@@ -120,6 +120,7 @@ final class SyncWorkspaceController
             'emailTemplates' => $emailTemplates,
             'permissions' => [
                 'can_manage_connection' => (bool) $user?->can('sync.operate'),
+                'connection_locked' => \App\Modules\Shell\Application\ApiProtection::enforced(),
                 'can_sync_subscribers' => (bool) ($user?->can('sync.operate') && $user?->can('marketing.operate')),
                 'can_sync_kol' => (bool) ($user?->can('sync.operate') && $user?->can('kol.affiliates.manage')),
                 'can_sync_payouts' => (bool) ($user?->can('sync.operate') && $user?->can('kol.payouts.manage')),
@@ -129,6 +130,7 @@ final class SyncWorkspaceController
 
     public function saveWordPressConnector(Request $request): RedirectResponse
     {
+        abort_if(\App\Modules\Shell\Application\ApiProtection::enforced(), 403, 'API 配置已锁定，请进入 API 管理中心。');
         $data = $request->validate([
             'site_url' => ['required', 'string', 'url', 'max:255'],
             'connection_key' => ['required', 'string', 'max:191'],
@@ -503,6 +505,9 @@ final class SyncWorkspaceController
             'last_health_payload' => json_encode($payload, JSON_UNESCAPED_SLASHES),
             'updated_at' => now(),
         ];
+        if (! $existing && \App\Modules\Shell\Application\ApiProtection::enforced()) {
+            return;
+        }
         if (! $existing) {
             $values += [
                 'id' => 1,

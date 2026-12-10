@@ -16,6 +16,8 @@ describe('Basic settings and independent database management', () => {
     expect(wrapper.text()).toContain('2026-09-07')
     expect(wrapper.find('#database-health').exists()).toBe(false)
     expect(wrapper.findAll('a[href="/settings/database/"]')).toHaveLength(1)
+    expect(wrapper.findAll('a[href="/setting/api"]')).toHaveLength(1)
+    expect(wrapper.get('a[href="/settings/database/"]').element.nextElementSibling?.getAttribute('href')).toBe('/setting/api')
     for (const path of ['users','roles-permissions','fx','warehouses','statuses','backup','changelog']) expect(wrapper.find('a[href="/settings/'+path+'"]').exists()).toBe(true)
     expect(wrapper.find('a[href="/settings/changelog?date=2026-09-07"]').exists()).toBe(true)
     expect(wrapper.find('a[href="/settings/changelog/create"]').exists()).toBe(false)

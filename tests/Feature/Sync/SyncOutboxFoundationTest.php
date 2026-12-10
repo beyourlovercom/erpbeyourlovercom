@@ -697,6 +697,23 @@ class SyncOutboxFoundationTest extends TestCase
     }
 
     /** @return array<string, mixed> */
+    public function test_woo_authentication_protection_preserves_pending_intent_and_attempt_budget(): void
+    {
+        $service = $this->service();
+        $record = $service->enqueue($this->intent([
+            'operation' => 'woocommerce.tracking_outbound',
+            'provider_key' => 'woocommerce',
+        ]));
+        $claimed = $service->claim($record->id);
+        $deferred = $service->deferWooAuthentication($record->id, $claimed->lock_token);
+        $this->assertSame(SyncOutboxStatus::Pending, $deferred->status);
+        $this->assertSame(0, $deferred->attempts);
+        $this->assertSame($record->payload, $deferred->payload);
+        $this->assertSame('woo_api_auth_protected', $deferred->last_error_code);
+        $this->assertNull($deferred->lock_token);
+        $this->assertTrue($deferred->available_at->isFuture());
+    }
+
     private function intent(array $overrides = []): array
     {
         return [

@@ -60,6 +60,11 @@ final class ConfigureXlwmsInventoryApiCommand extends Command
             return $configured ? self::SUCCESS : self::FAILURE;
         }
 
+        if (\App\Modules\Shell\Application\ApiProtection::enforced()) {
+            $this->error('API credentials are locked. Use the Owner API management page.');
+            return self::FAILURE;
+        }
+
         if (! defined('STDIN') || ! function_exists('stream_isatty') || ! stream_isatty(STDIN)) {
             $this->error('Credential setup requires an interactive, trusted local terminal. No stdin pipes or remote automation.');
             return self::FAILURE;

@@ -209,6 +209,27 @@ final class SyncOutboxService
         });
     }
 
+    public function deferWooAuthentication(int $id, string $lockToken): Model
+    {
+        return DB::transaction(function () use ($id,$lockToken): Model {
+            $record=$this->lockedProcessingRecord($id,$lockToken);
+            if ($record->provider_key!=='woocommerce' || !in_array($record->operation,['woocommerce.tracking_outbound','woocommerce.order_status_outbound'],true)) {
+                throw SyncOutboxWriteException::transitionNotAllowed();
+            }
+            $before=$this->auditMetadata($record);
+            $now=CarbonImmutable::now()->startOfSecond();
+            $this->assertSingleMutation(DB::table('sync_outbox')->where('id',$id)->where('status',SyncOutboxStatus::Processing->value)->where('lock_token',$lockToken)->update([
+                'status'=>SyncOutboxStatus::Pending->value,'attempts'=>max(0,(int)$record->attempts-1),
+                'available_at'=>$now->addMinutes(5),'locked_at'=>null,'lock_token'=>null,
+                'completed_at'=>null,'failed_at'=>null,'last_error_code'=>'woo_api_auth_protected',
+                'last_error_message'=>'WooCommerce authentication protection; intent preserved.','updated_at'=>$now,
+            ]));
+            $updated=$this->readRecord($id);
+            $this->auditTransition($updated,'sync.outbox.retry_scheduled',$before,'woo_api_auth_protected');
+            return $updated;
+        });
+    }
+
     public function retry(int $id, string $lockToken, string $errorCode, string $errorMessage): Model
     {
         return DB::transaction(function () use ($id, $lockToken, $errorCode, $errorMessage): Model {

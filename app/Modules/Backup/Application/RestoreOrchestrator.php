@@ -97,6 +97,15 @@ final readonly class RestoreOrchestrator
             }
 
             if ($portable) $this->verifySnapshot($snapshot, $workspace, $request->mode);
+            $databasePath=$package.'/database.sql.gz';
+            $apiTarget=null;
+            if (\App\Modules\Shell\Application\ApiProtection::enforced()) {
+                $apiProtection=app(ApiCredentialRestoreProtection::class);
+                $apiTarget=$apiProtection->snapshotTarget();
+                $sanitized=$workspace.'/database-api-isolated.sql.gz';
+                $apiProtection->sanitize($databasePath,$sanitized);
+                $databasePath=$sanitized;
+            }
             $run = $advance($run, RestoreState::Restoring, [
                 'pre_restore_snapshot_run_uuid' => $snapshot->runUuid,
                 'pre_restore_snapshot_path' => $snapshotPath,
@@ -104,7 +113,11 @@ final readonly class RestoreOrchestrator
                 'pre_restore_snapshot_size' => $snapshotSize,
             ]);
             $destructive = true;
-            $this->database->restore($package.'/database.sql.gz');
+            $this->database->restore($databasePath);
+            if ($apiTarget!==null) {
+                $apiProtection->restoreTarget($apiTarget);
+                unset($apiTarget);
+            }
             if ($request->mode === RestoreMode::Full) {
                 $this->storage->restore($package.'/storage.tar.zst');
             }
