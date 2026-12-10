@@ -84,6 +84,7 @@ return [
         ['key' => 'products-skus', 'label' => 'SKU', 'path' => '/products/skus', 'route' => 'products.skus', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'products-sku-aliases', 'label' => 'SKU别名', 'path' => '/products/sku-aliases', 'route' => 'products.sku-aliases', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'products-weight-evidence', 'label' => '重量证据', 'path' => '/products/weight-evidence', 'route' => 'products.weight-evidence.index', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
+        ['key' => 'products-tags', 'label' => '产品标签', 'path' => '/products/tags', 'route' => 'products.tags.index', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
     ]],
     ['key' => 'guides', 'label' => '指南', 'emoji' => '📖', 'path' => '/guides', 'route' => 'shell.guides', 'permission' => 'guides.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false, 'children' => [
         ['key' => 'guides-index', 'label' => '全部教程', 'path' => '/guides', 'route' => 'shell.guides', 'permission' => 'guides.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
