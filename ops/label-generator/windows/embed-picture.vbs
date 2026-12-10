@@ -85,7 +85,7 @@ End If
 
 format.IdenticalCopiesOfLabel = 1
 format.NumberSerializedLabels = 1
-format.SaveAsVersion = 1010
+format.SaveAsVersion = 940
 Err.Clear
 format.SaveAs outputPath, True
 If Err.Number <> 0 Then
@@ -124,7 +124,7 @@ If Not pageSetup.Valid Then
   WScript.Quit 18
 End If
 
-WScript.Echo "BT_OK version=" & versionText & " label_mm=" & pageSetup.LabelWidth(3) & "x" & pageSetup.LabelHeight(3)
+WScript.Echo "BT_OK version=" & versionText & " compatible=9.4 label_mm=" & pageSetup.LabelWidth(3) & "x" & pageSetup.LabelHeight(3)
 format.Close 1
 app.Quit 1
 WScript.Quit 0

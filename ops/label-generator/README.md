@@ -35,7 +35,7 @@ SHA-256:
 047e69f0645ac7f20b42a6ac23cdc78e3cf16945d367e6bd80ab713621409a82
 ```
 
-The master is a clean BarTender 10.1 document with one embedded Picture object.
+The master is a clean BarTender 10.1 document with one embedded Picture object. Factory output is explicitly saved as BarTender 9.4 (CompatibleVersion=9.4; ArchiveVersion=88411); the 10.1 runtime remains installed. The generated header is checked before a job can succeed. Physical factory 9.4 SR3 open/print acceptance is required before rollout.
 The runtime replaces that Picture with generated artwork and saves a new independent `.btw`.
 The output `.btw` remains reopenable after the temporary PNG is deleted.
 

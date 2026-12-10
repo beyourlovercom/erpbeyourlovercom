@@ -1,0 +1,43 @@
+"""Verify every expected warehouse Pack ID independently from rendered PDF pages.
+Requires a dedicated Python environment with pinned pypdfium2, Pillow, zxing-cpp.
+Input paths and expected carton list are local files only. No network or print.
+"""
+import json
+import sys
+import pypdfium2 as pdfium
+import zxingcpp
+
+def main():
+    pdf, proof_file = sys.argv[1:3]
+    proof = json.load(open(proof_file, encoding="utf-8"))
+    expected = {b["pack_id"]: {r["sku_id"] for r in b["lines"]} for b in proof["boxes"]}
+    if not expected or len(expected) != len(proof["boxes"]):
+        raise ValueError("duplicate expected Pack ID")
+    seen = set()
+    doc = pdfium.PdfDocument(pdf)
+    try:
+        if len(doc) != len(expected):
+            raise ValueError("wrong PDF page count")
+        for page in doc:
+            w,h=page.get_size()
+            if not (80 <= w <= 1000 and 80 <= h <= 1000):
+                raise ValueError("unexpected page dimensions")
+            bitmap=page.render(scale=300/72)
+            im=bitmap.to_pil()
+            codes = {c.text for c in zxingcpp.read_barcodes(im) if c.valid}
+            packs = codes & expected.keys()
+            if len(packs) != 1:
+                raise ValueError("missing or ambiguous Pack ID")
+            pack = next(iter(packs))
+            if pack in seen or codes - ({pack} | expected[pack]):
+                raise ValueError("duplicate or unrelated barcode")
+            seen.add(pack)
+            bitmap.close()
+            page.close()
+    finally:
+        doc.close()
+    if seen != set(expected):
+        raise ValueError("incomplete")
+    print("CARTON_PDF_VERIFIED", len(seen))
+if __name__ == "__main__":
+    main()

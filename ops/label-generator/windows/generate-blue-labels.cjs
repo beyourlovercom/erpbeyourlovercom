@@ -104,6 +104,8 @@ try {
 
     fs.rmSync(png, { force: true })
     requireFile(btw, `${labelSku} BTW`)
+    const header = fs.readFileSync(btw).subarray(0, 512).toString('ascii')
+    if (!header.includes('Document: CompatibleVersion=9.4; ArchiveVersion=88411')) throw new Error('Factory BarTender 9.4 compatibility header missing')
     requireFile(pdf, `${labelSku} PDF`)
     if (fs.statSync(btw).size < 1024) throw new Error(`${labelSku} BTW is unexpectedly small`)
     if (fs.statSync(pdf).size < 1024) throw new Error(`${labelSku} PDF is unexpectedly small`)
