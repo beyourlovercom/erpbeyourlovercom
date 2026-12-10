@@ -66,6 +66,28 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->assertDatabaseHas('audit_records',['action'=>'guide.published']);
     }
 
+    public function test_restock_manual_is_accessible_to_logistics_without_granting_other_guides(): void
+    {
+        $manager = $this->userWith(['guides.view', 'guides.manage']);
+        $service = app(\App\Modules\Guides\Application\KnowledgeBaseService::class);
+        $body = file_get_contents(resource_path('content/manuals/independent-restock-v1-v2.md'));
+        $this->assertIsString($body);
+        preg_match_all('~!\[[^\]]*\]\((/assets/guides/[^)]+)\)~', $body, $images);
+        $this->assertCount(8, $images[1]);
+        foreach ($images[1] as $path) {
+            $this->assertFileExists(public_path(ltrim($path, '/')));
+        }
+        $guide = $service->createGuide(['slug'=>'independent-restock-v1-v2','title'=>'海外仓备货 V1 / V2 图文操作教程','content_type'=>'manual','markdown_body'=>$body], $manager);
+        $logistics = $this->userWith(['logistics.view']);
+        $this->actingAs($logistics)->get('/guides/independent-restock-v1-v2')->assertNotFound();
+        $service->setGuidePublished($guide, true, $manager);
+        $this->actingAs($logistics)->get('/guides/independent-restock-v1-v2')->assertOk()->assertInertia(fn (Assert $p) => $p->component('Guides/Show')->where('guide.slug', 'independent-restock-v1-v2')->where('html', fn (string $html) => str_contains($html, '/assets/guides/restock-v1-v2/01-start.png'))->where('canManage', false));
+        $this->get('/guides/manuals')->assertForbidden();
+        $this->get('/guides/independent-restock-v1-v2/edit')->assertForbidden();
+        $this->actingAs($this->userWith([]))->get('/guides/independent-restock-v1-v2')->assertForbidden();
+        $this->actingAs($manager)->get('/guides/manuals')->assertOk()->assertInertia(fn (Assert $p) => $p->where('guides.0.slug', 'independent-restock-v1-v2'));
+    }
+
     public function test_view_only_user_cannot_open_or_mutate_editor_routes(): void
     {
         $viewer = $this->userWith(['guides.view']);

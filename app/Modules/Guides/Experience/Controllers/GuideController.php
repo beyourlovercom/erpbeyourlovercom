@@ -30,6 +30,13 @@ final class GuideController
         return $this->listing($request, 'manual', '操作手册');
     }
 
+    public function restockManual(Request $request): Response
+    {
+        abort_unless($request->user()?->can('guides.view') || $request->user()?->can('logistics.view'), 403);
+        $guide = GuideArticle::query()->published()->where('slug', 'independent-restock-v1-v2')->firstOrFail();
+        return $this->show($request, $guide);
+    }
+
     public function show(Request $request, GuideArticle $guide): Response
     {
         $canManage = $request->user()?->can('guides.manage') ?? false;

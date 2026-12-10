@@ -13,6 +13,8 @@ Route::middleware(['web', 'auth', 'can:guides.manage'])->group(function (): void
     Route::get('/guides/create', [GuideController::class, 'create'])->name('guides.create');
 });
 
+Route::middleware(['web', 'auth'])->get('/guides/independent-restock-v1-v2', [GuideController::class, 'restockManual'])->name('guides.restock-manual');
+
 Route::middleware(['web', 'auth', 'can:guides.view'])->group(function (): void {
     Route::get('/guides', [GuideController::class, 'index'])->name('shell.guides');
     Route::get('/guides/videos', [GuideController::class, 'videos'])->name('guides.videos');
