@@ -133,19 +133,13 @@ final class PricingController
         $rows = $rows->filter(fn ($row) => $live->get($row['product_id']) === $row['sku'] && (! $brand || PriceBookService::catalogueBrand($row) === $brand));
         $standard = $b->kind === 'standard';
         $drop = ($payload['policy']['price_mode'] ?? 'dealer') === 'dropshipping';
-        $tierMode = $payload['policy']['dropshipping_public_tiers'] ?? 'msrp';
-        $columns = ['msrp' => 'MSRP (USD)', 'wholesale_price' => 'Wholesale (USD)', 'distributor_price' => 'Distributor (USD)'];
-        if ($standard) {
-            $columns['dropshipping_price'] = 'Dropshipping (USD)';
-        } elseif ($drop) {
-            $columns = $tierMode === 'all' ? $columns : ($tierMode === 'msrp' ? array_intersect_key($columns, ['msrp' => true]) : []);
-        } elseif (empty($payload['terms']['show_standard_prices'])) {
-            $columns = [];
-        }
+        $visible = PriceBookService::visiblePriceColumns($b, $payload);
+        $showUnit = ! $standard && in_array($drop ? 'dropshipping_price' : 'unit_price', $visible, true);
+        $columns = array_intersect_key(['msrp' => 'MSRP (USD)', 'wholesale_price' => 'Wholesale (USD)', 'distributor_price' => 'Distributor (USD)', 'dropshipping_price' => 'Dropshipping (USD)'], array_flip(array_diff($visible, $drop ? ['dropshipping_price'] : [])));
         $sheetBook = new Spreadsheet;
         $sheet = $sheetBook->getActiveSheet();
         $sheet->setTitle('Price list');
-        $headers = ['SKU', 'Product', ...array_values($columns), ...($standard ? [] : [$drop ? 'Dropshipping Price (USD)' : 'Your Price (USD)']), ...($standard || $drop ? ['Dropshipping MOQ', 'Shipping'] : ['MOQ'])];
+        $headers = ['SKU', 'Product', ...array_values($columns), ...($showUnit ? [$drop ? 'Dropshipping Price (USD)' : 'Your Price (USD)'] : []), ...($standard || $drop ? ['Dropshipping MOQ', 'Shipping'] : ['MOQ'])];
         $sheet->fromArray($headers, null, 'A1');
         $rowNum = 2;
         foreach ($rows as $row) {
@@ -154,7 +148,7 @@ final class PricingController
             foreach (array_keys($columns) as $key) {
                 $values[] = $tiers[$key] ?? '';
             }
-            if (! $standard) {
+            if ($showUnit) {
                 $values[] = $row['unit_price'];
             }
             if ($standard || $drop) {
@@ -165,7 +159,7 @@ final class PricingController
             }
             foreach ($values as $i => $value) {
                 $cell = Coordinate::stringFromColumnIndex($i + 1).$rowNum;
-                $priceEnd = 2 + count($columns) + ($standard ? 0 : 1);
+                $priceEnd = 2 + count($columns) + ($showUnit ? 1 : 0);
                 if ($i >= 2 && $i < $priceEnd && $value !== '') {
                     $sheet->setCellValueExplicit($cell, (float) $value, DataType::TYPE_NUMERIC);
                     $sheet->getStyle($cell)->getNumberFormat()->setFormatCode('0.00');

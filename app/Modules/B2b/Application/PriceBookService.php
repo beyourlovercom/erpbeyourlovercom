@@ -31,6 +31,33 @@ final class PriceBookService
 
     public const DEFAULT_DROPSHIPPING_MARKUP = '8.00';
 
+    public const PRICE_COLUMNS = ['msrp', 'wholesale_price', 'distributor_price', 'dropshipping_price'];
+
+    /** Explicit column selections are authoritative; legacy restrictions remain valid until edited. */
+    public static function visiblePriceColumns(object $book, array $payload): array
+    {
+        if (in_array($book->kind, ['standard', 'brand_share'], true)) {
+            return self::PRICE_COLUMNS;
+        }
+        if ($book->kind !== 'dealer') {
+            return ['unit_price'];
+        }
+        $policy = $payload['policy'] ?? [];
+        $drop = ($policy['price_mode'] ?? 'dealer') === 'dropshipping';
+        if (isset($policy['public_price_columns'])) {
+            return array_values(array_intersect($drop ? self::PRICE_COLUMNS : [...self::PRICE_COLUMNS, 'unit_price'], $policy['public_price_columns']));
+        }
+        if ($drop) {
+            return match ($policy['dropshipping_public_tiers'] ?? 'all') {
+                'none' => ['dropshipping_price'],
+                'msrp' => ['msrp', 'dropshipping_price'],
+                default => self::PRICE_COLUMNS,
+            };
+        }
+
+        return ! empty($payload['terms']['show_standard_prices']) ? ['msrp', 'wholesale_price', 'distributor_price', 'unit_price'] : ['unit_price'];
+    }
+
     public static function dropshippingPrice(string $base, string $markup): string
     {
         return number_format(((int) round((float) $base * 100) + (int) round((float) $markup * 100)) / 100, 2, '.', '');
@@ -124,13 +151,13 @@ final class PriceBookService
                 return [...$row, 'unit_price' => $override['unit_price'] ?? $price,
                     'price_override' => isset($override['unit_price']) || ($dropshipping && isset($override['dropshipping_markup'])), 'moq' => $dropshipping ? 1 : ($override['moq'] ?? null),
                     'reference_price' => $row['distributor_price'], 'reference_revision_id' => (int) $standard->id,
-                    'public_tiers' => array_intersect_key($row, array_flip(['msrp', 'wholesale_price', 'distributor_price']))];
+                    'public_tiers' => array_intersect_key($row, array_flip(self::PRICE_COLUMNS))];
             })->values()->all();
         if ($policy['inherit_terms']) {
             $payload['terms'] = $standard?->payload['terms'] ?? [];
         }
         if ($dropshipping) {
-            $payload['terms']['show_standard_prices'] = ($policy['dropshipping_public_tiers'] ?? 'msrp') !== 'none';
+            $payload['terms']['show_standard_prices'] = count(array_diff(self::visiblePriceColumns($book, $payload), ['dropshipping_price'])) > 0;
         }
 
         return $payload;
@@ -262,7 +289,7 @@ final class PriceBookService
             'products' => $rows->filter(fn ($row) => $live->get($row['product_id'])?->sku === $row['sku'])
                 ->map(fn ($row) => [...$live->get($row['product_id'])->only(['id', 'sku', 'name', 'brand']),
                     'specifications' => $row['specifications'] ?? '', 'features' => $row['features'] ?? '', 'catalogue_brand' => self::catalogueBrand($row),
-                    'reference' => ['distributor_price' => $row['distributor_price'], 'dropshipping_price' => $row['dropshipping_price'], 'currency' => 'USD', 'revision_id' => (int) $revision->id]])
+                    'reference' => ['msrp' => $row['msrp'], 'wholesale_price' => $row['wholesale_price'], 'distributor_price' => $row['distributor_price'], 'dropshipping_price' => $row['dropshipping_price'], 'currency' => 'USD', 'revision_id' => (int) $revision->id]])
                 ->sortBy('sku')->values()->all(),
         ];
     }
@@ -472,18 +499,27 @@ final class PriceBookService
             'policy.price_mode' => 'sometimes|in:dealer,dropshipping',
             'policy.dropshipping_markup' => ['nullable', 'string', 'regex:/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/D'],
             'policy.dropshipping_public_tiers' => 'sometimes|in:msrp,all,none',
+            'policy.public_price_columns' => 'sometimes|array|min:1|max:5',
+            'policy.public_price_columns.*' => 'required|string|distinct|in:msrp,wholesale_price,distributor_price,dropshipping_price,unit_price',
             'rows' => 'present|array|max:500', 'rows.*.product_id' => 'required|integer|distinct|min:1',
             'rows.*.sku' => 'required|string|max:255',
             'rows.*.unit_price' => ['nullable', 'string', 'regex:/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/D'],
             'rows.*.moq' => 'nullable|integer|min:1|max:1000000',
             'rows.*.dropshipping_markup' => ['nullable', 'string', 'regex:/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/D'],
         ])->validate();
-        $policy = array_intersect_key($d['policy'], array_flip(['scope', 'selected_ids', 'excluded_ids', 'inherit_terms', 'price_mode', 'dropshipping_markup', 'dropshipping_public_tiers']));
+        $policy = array_intersect_key($d['policy'], array_flip(['scope', 'selected_ids', 'excluded_ids', 'inherit_terms', 'price_mode', 'dropshipping_markup', 'dropshipping_public_tiers', 'public_price_columns']));
         $dropshipping = ($policy['price_mode'] ?? 'dealer') === 'dropshipping';
         if (! $dropshipping) {
             unset($policy['dropshipping_markup'], $policy['dropshipping_public_tiers']);
         } else {
-            $policy['dropshipping_public_tiers'] ??= 'msrp';
+            $policy['dropshipping_public_tiers'] ??= 'all';
+        }
+        if (isset($policy['public_price_columns'])) {
+            abort_if($dropshipping && in_array('unit_price', $policy['public_price_columns'], true), 422, '代发专属价请选择 Dropshipping 列。');
+            unset($policy['dropshipping_public_tiers']);
+        } elseif ($dropshipping && ! $book->published_revision_id && ! array_key_exists('dropshipping_public_tiers', $d['policy'])) {
+            $policy['public_price_columns'] = $dropshipping ? self::PRICE_COLUMNS : [...self::PRICE_COLUMNS, 'unit_price'];
+            unset($policy['dropshipping_public_tiers']);
         }
         $policy['selected_ids'] = array_map('intval', $policy['selected_ids']);
         $policy['excluded_ids'] = array_map('intval', $policy['excluded_ids']);
@@ -776,13 +812,26 @@ final class PriceBookService
         $paths = [];
         $disk = Storage::disk('local');
         $sources = DB::table('b2b_source_workbooks')->whereIn('brand', array_keys($wanted))
-            ->orderByDesc('id')->get(['brand', 'storage_path', 'preview']);
+            ->orderByDesc('id')->get(['id', 'brand', 'storage_path', 'preview']);
+        $skus = collect($wanted)->flatMap(fn ($items) => array_values($items))->unique();
+        $liveExact = Product::query()->businessCatalog()->where('is_active', true)->whereIn('sku', $skus)->get(['id', 'sku'])->groupBy('sku');
+        $mappings = DB::table('b2b_source_mappings')->whereIn('source_version_id', $sources->pluck('id'))->get()->groupBy('source_version_id');
         foreach ($sources as $source) {
             if (! preg_match('~^b2b-source-workbooks/[0-9a-f-]{36}\.xlsx?$~D', $source->storage_path)) {
                 continue;
             }
-            foreach (json_decode($source->preview, true, flags: JSON_THROW_ON_ERROR)['rows'] as $row) {
+            $sourceRows = json_decode($source->preview, true, flags: JSON_THROW_ON_ERROR)['rows'];
+            $counts = collect($sourceRows)->countBy('sku');
+            $sourceMappings = $mappings->get($source->id, collect())->keyBy('row_index');
+            foreach ($sourceRows as $index => $row) {
                 $id = (int) ($row['product_id'] ?? 0);
+                if (! $id && $counts->get($row['sku']) === 1) {
+                    $matches = $liveExact->get($row['sku'], collect());
+                    $mapping = $sourceMappings->get($index);
+                    if ($matches->count() === 1 && (! $mapping || ($mapping->state === 'approved' && (int) $mapping->product_id === (int) $matches->first()->id && $mapping->product_sku === $row['sku']))) {
+                        $id = (int) $matches->first()->id;
+                    }
+                }
                 if (isset($paths[$id]) || ! isset($wanted[$source->brand][$id])
                     || $row['sku'] !== $wanted[$source->brand][$id]) {
                     continue;
@@ -890,17 +939,22 @@ final class PriceBookService
         }
         unset($terms['dropshipping_markup']);
         $dropshipping = $book->kind === 'dealer' && ($payload['policy']['price_mode'] ?? 'dealer') === 'dropshipping';
-        $tierMode = $payload['policy']['dropshipping_public_tiers'] ?? 'msrp';
+        $visible = self::visiblePriceColumns($book, $payload);
+        $showUnit = in_array($dropshipping ? 'dropshipping_price' : 'unit_price', $visible, true);
+        $standardColumns = array_diff($visible, $dropshipping ? ['unit_price', 'dropshipping_price'] : ['unit_price']);
         if ($dropshipping) {
-            $terms['show_standard_prices'] = $tierMode !== 'none';
+            $terms['show_standard_prices'] = count($standardColumns) > 0;
             $terms['dropshipping_shipping_note'] = 'Shipping costs are charged separately based on the destination and fulfillment warehouse.';
+        }
+        if ($book->kind === 'dealer') {
+            $terms['show_standard_prices'] = count($standardColumns) > 0;
         }
         if (in_array($book->kind, ['standard', 'brand_share'], true)) {
             $terms['dropshipping_shipping_note'] = 'Dropshipping MOQ: 1 unit. Shipping costs are charged separately.';
         }
         $sourceImages = $book->kind === 'partner' ? [] : $this->sourceImagePaths($rows->filter(fn ($row) => ! $images->get($row['product_id'], collect())->contains(fn ($m) => $this->localImage($m))));
         $productLinks = $book->kind === 'partner' ? [] : $this->publicProductLinks($rows);
-        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $terms, $book, $sourceImages, $productLinks, $dropshipping, $tierMode) {
+        $publicRows = $rows->map(function ($r) use ($warehouses, $stock, $images, $book, $sourceImages, $productLinks, $showUnit, $standardColumns) {
             $result = array_intersect_key($r, array_flip(['sku', 'name', 'brand', 'unit_price', 'specifications', 'features']));
             $catalogueBrand = self::catalogueBrand($r);
             if ($catalogueBrand && $book->kind !== 'partner') {
@@ -921,8 +975,11 @@ final class PriceBookService
             }
             if ($book->kind === 'dealer') {
                 $result['moq'] = $r['moq'] ?? null;
-                if (! empty($terms['show_standard_prices'])) {
-                    $result['tiers'] = array_intersect_key($r['public_tiers'] ?? [], array_flip($dropshipping && $tierMode === 'msrp' ? ['msrp'] : ['msrp', 'wholesale_price', 'distributor_price']));
+                if (! $showUnit) {
+                    unset($result['unit_price']);
+                }
+                if ($standardColumns) {
+                    $result['tiers'] = array_intersect_key($r['public_tiers'] ?? [], array_flip($standardColumns));
                 }
             }
             $perWarehouse = collect($stock[$r['product_id']] ?? [])->keyBy('warehouse_id');
@@ -936,7 +993,7 @@ final class PriceBookService
         }
 
         return ['title' => $book->kind === 'standard' ? 'B2B Product Catalogue' : $this->title($book), 'currency' => $payload['currency'], 'version' => (int) $revision->id,
-            'published_at' => $revision->reviewed_at, 'terms' => $terms, 'kind' => $book->kind === 'brand_share' ? 'standard' : $book->kind, 'price_mode' => $dropshipping ? 'dropshipping' : 'dealer', 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
+            'published_at' => $revision->reviewed_at, 'terms' => $terms, 'kind' => $book->kind === 'brand_share' ? 'standard' : $book->kind, 'price_mode' => $dropshipping ? 'dropshipping' : 'dealer', 'show_unit_price' => $showUnit, 'rows' => $publicRows, 'warehouses' => $warehouses, 'fees' => $fees];
     }
 
     public function record(User $actor, string $event, int $bookId, ?array $before, ?array $after): void
