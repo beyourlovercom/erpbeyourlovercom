@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from '@inertiajs/core'
-import { clearPilotPages, forgetPilotPage, getPilotPage, isPilotPage, markPilotRestore, PILOT_MAX_AGE_MS, PILOT_MAX_INSTANCES, pilotCatalogue, pilotVisitStarted, pilotVisitFinished, pilotWriteStarted, pilotWriteFinished, pilotCachedKeys, rememberPilotPage } from './workspaceKeepAlivePilot'
+import { clearPilotPages, forgetPilotPage, getPilotPage, isPilotPage, markPilotRestore, PILOT_MAX_AGE_MS, PILOT_MAX_INSTANCES, pilotCatalogue, pilotVisitStarted, pilotVisitFinished, pilotNavigationBusy, pilotWriteStarted, pilotWriteFinished, pilotCachedKeys, rememberPilotPage } from './workspaceKeepAlivePilot'
 const page = (url:string,userId=1,version='v1',enabled=true) => ({
   url,component:url.split('?')[0]==='/orders'?'Orders/Master':'Orders/Index',version,
   props:{workspaceKeepAlivePilot:enabled,workspaceKeepAliveLease:{scope:'a'.repeat(64),issuedAt:Date.now(),full:true},auth:{user:{id:userId}},orders:{data:[{id:userId}]},errors:{}},
@@ -65,4 +65,63 @@ describe('T0 isolated order page instance pilot',()=>{
     rememberPilotPage(page('/kol/orders',2,'v1'))
     expect(pilotCachedKeys.value).toEqual(['/kol/orders'])
   })
+})
+
+describe('V2 exact URL data leases and retained components',()=>{
+  it('keeps bounded independent query variants with one retained component',()=>{
+    const now=Date.now()
+    const make=(view:string)=>{
+      const p=page('/logistics/oversea/us-ny?view='+view)
+      p.component='Logistics/Oversea/Show';p.props.workspaceKeepAliveExpanded=true
+      p.props.workspaceKeepAliveLease={scope:'a'.repeat(64),issuedAt:now,full:true}
+      return p
+    }
+    for(const view of ['review','pending','shipped','all'])rememberPilotPage(make(view),now)
+    expect(pilotCachedKeys.value).toEqual(['/logistics/oversea/us-ny'])
+    expect(getPilotPage('/logistics/oversea/us-ny?view=review',1,'v1','a'.repeat(64),now)).toBeNull()
+    expect(getPilotPage('/logistics/oversea/us-ny?view=pending',1,'v1','a'.repeat(64),now)).not.toBeNull()
+    expect(getPilotPage('/logistics/oversea/us-ny?view=pending&search=x',1,'v1','a'.repeat(64),now)).toBeNull()
+    expect(getPilotPage('/logistics/oversea/us-ny?view=pending',1,'v1','a'.repeat(64),now+30001)).toBeNull()
+    expect(pilotCachedKeys.value).toEqual(['/logistics/oversea/us-ny'])
+    pilotWriteFinished({},'/logistics/oversea/us-ny')
+    expect(getPilotPage('/logistics/oversea/us-ny?view=all',1,'v1','a'.repeat(64),now)).toBeNull()
+  })
+  it('never promotes an uncached partial response into a reusable full snapshot',()=>{
+    const p=page('/orders?view=pending')
+    p.props.workspaceKeepAliveLease={scope:'a'.repeat(64),issuedAt:Date.now(),full:false}
+    rememberPilotPage(p)
+    expect(getPilotPage(p.url,1,'v1','a'.repeat(64))).toBeNull()
+  })
+  it('restarts its clock and rejects previous query variants on permission change',()=>{
+    const now=Date.now(),p=page('/orders?view=a')
+    rememberPilotPage(p,now)
+    const next=page('/orders?view=b')
+    next.props.workspaceKeepAliveLease={scope:'b'.repeat(64),issuedAt:now+1000,full:true}
+    rememberPilotPage(next,now+1000)
+    expect(getPilotPage(p.url,1,'v1','a'.repeat(64),now+1000)).toBeNull()
+    expect(getPilotPage(next.url,1,'v1','b'.repeat(64),now+1000)).not.toBeNull()
+  })
+})
+
+it('matches server-canonical scalar order but never different query values or duplicate ordering',()=>{
+  const now=Date.now(),p=page('/logistics/china?global_grid=1&view=review')
+  p.component='Logistics/Domestic/Index';p.props.workspaceKeepAliveExpanded=true
+  p.props.workspaceKeepAliveLease={scope:'a'.repeat(64),issuedAt:now,full:true}
+  rememberPilotPage(p,now)
+  expect(getPilotPage('/logistics/china?view=review&global_grid=1',1,'v1','a'.repeat(64),now)?.href).toBe(p.url)
+  expect(getPilotPage('/logistics/china?view=review&global_grid=0',1,'v1','a'.repeat(64),now)).toBeNull()
+  const q=page('/orders?view=a&view=b')
+  rememberPilotPage(q,now)
+  expect(getPilotPage('/orders?view=b&view=a',1,'v1','a'.repeat(64),now)).toBeNull()
+})
+
+it('reports pending authoritative visits and writes without relaxing navigation protection',()=>{
+  const visit={},write={}
+  expect(pilotNavigationBusy.value).toBe(false)
+  pilotVisitStarted(visit);pilotWriteStarted(write)
+  expect(pilotNavigationBusy.value).toBe(true)
+  pilotVisitFinished(visit)
+  expect(pilotNavigationBusy.value).toBe(true)
+  pilotWriteFinished(write,null)
+  expect(pilotNavigationBusy.value).toBe(false)
 })

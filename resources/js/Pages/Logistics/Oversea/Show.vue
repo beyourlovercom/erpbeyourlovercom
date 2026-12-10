@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestWorkspaceNavigation } from '../../../lib/workspaceNavigation'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel, orderMaterialNames } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
@@ -1043,7 +1044,7 @@ const pageTitle = computed(() => props.warehouse ? `海外仓发货 · ${props.w
 const warehousePortal = computed(() => resolveWarehousePortal(props.warehouse?.url ?? ''))
 const basePath = computed(() => props.warehouse ? props.warehouse.url : '/logistics/oversea')
 type GridQueryValue = string|number|null|undefined
-const gridNavigate = (overrides:Record<string,GridQueryValue> = {}, path = basePath.value) => {
+const gridNavigate = (overrides:Record<string,GridQueryValue> = {}, path = basePath.value, reuseWorkspace=false) => {
   const params:Record<string,GridQueryValue> = {
     view:props.view, page:props.rows.current_page, per_page:props.rows.per_page||50,
     global_grid:gridEnabled.value?'1':'0',search:gridSearchText.value,
@@ -1053,13 +1054,14 @@ const gridNavigate = (overrides:Record<string,GridQueryValue> = {}, path = baseP
   }
   const query = new URLSearchParams()
   Object.entries(params).forEach(([key,value])=>{if(value!==null&&value!==undefined&&value!=='')query.set(key,String(value))})
-  router.visit(path+'?'+query.toString(),{preserveScroll:true,preserveState:true})
+  const href=path+'?'+query.toString()
+  if(!reuseWorkspace||!requestWorkspaceNavigation(href))router.visit(href,{preserveScroll:true,preserveState:true})
 }
 const switchView = (view:string) => {
   if(view!=='pending') {shipoutBatchSelection.value=[];shipoutBatchPreview.value=null}
-  gridNavigate({view,page:1})
+  gridNavigate({view,page:1},basePath.value,true)
 }
-const switchWarehouse = (url:string) => gridNavigate({page:1},url)
+const switchWarehouse = (url:string) => gridNavigate({page:1},url,true)
 const toggleGrid = () => gridNavigate({global_grid:gridEnabled.value?'0':'1',page:1})
 const searchGrid = (value:string) => {gridSearchText.value=value;gridNavigate({search:value,page:1})}
 const sortGrid = (sort:{colId:string;direction:'asc'|'desc'|null}) => gridNavigate({

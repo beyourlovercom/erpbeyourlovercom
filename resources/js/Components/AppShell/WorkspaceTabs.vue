@@ -4,7 +4,8 @@ import { router, usePage } from '@inertiajs/vue3'
 import type { Page } from '@inertiajs/core'
 import { workspaceHotCache, workspaceHotStatus, WORKSPACE_HOT_FRESH_MS } from '../../lib/workspaceHotCache'
 import { workspaceViewState } from '../../lib/workspaceViewState'
-import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
+import { WORKSPACE_NAVIGATION_EVENT } from '../../lib/workspaceNavigation'
+import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, pilotNavigationBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
   visitWorkspaceTab, workspaceKey, toggleWorkspacePin, pinnedFirst, moveWorkspaceTab, type WorkspaceTab, WORKSPACE_TAB_LIMIT,
@@ -231,7 +232,7 @@ const open = (tab: WorkspaceTab) => {
   if (pilotEnabled && pilotBusy()) { notice.value = '正在完成当前请求，请稍后切换'; return }
   const pilot = pilotEnabled && getPilotPage(tab.href, props.userId, page.version, pilotLease(page as unknown as Page)?.scope??null)
   if (pilot) {
-    pilotRestoringRoute = workspaceViewState.snapshot(tab.href,props.userId) ? tab.href : null
+    pilotRestoringRoute = workspaceViewState.snapshot(pilot.href,props.userId) ? pilot.href : null
     markPilotRestore(tab.key)
     const visit = {url:pilot.href,component:pilot.component,props:{...pilot.props,auth:page.props.auth,shellNavigation:page.props.shellNavigation,notificationCenter:page.props.notificationCenter,flash:{}},preserveState:true,preserveScroll:true,flash:{},rememberedState:{},
       onSuccess:()=>{void nextTick(restoreViewState)}}
@@ -275,6 +276,18 @@ const open = (tab: WorkspaceTab) => {
     return
   }
   router.visit(tab.href, { preserveState: false, preserveScroll: false })
+}
+// Sidebar and local tabs use the same permission-bound snapshot and dirty guard.
+const onWorkspaceNavigation=(event:Event)=>{
+  if(!mounted||!ready.value||page.props.workspaceKeepAlivePilot!==true||hotStatus.value!=='idle'||pilotBusy())return
+  const href=(event as CustomEvent<{href?:string}>).detail?.href
+  if(typeof href!=='string'||href===props.currentUrl)return
+  const key=workspaceKey(href)
+  const tab=tabs.value.find(t=>t.key===key)
+  if(!tab||!isPilotTarget(href,page.props.workspaceKeepAliveExpanded===true))return
+  if(!getPilotPage(href,props.userId,page.version,pilotLease(page as unknown as Page)?.scope??null))return
+  event.preventDefault()
+  open({...tab,href})
 }
 const close = (tab: WorkspaceTab) => {
   if (tab.pinned) { notice.value = '请先取消固定，再关闭该标签'; return }
@@ -343,6 +356,7 @@ let stopNavigationListener: (() => void) | undefined
 onMounted(() => {
   mounted = true
   reloadForUser()
+  window.addEventListener(WORKSPACE_NAVIGATION_EVENT,onWorkspaceNavigation)
   window.addEventListener('erp:workspace-dirty', onDirtyEvent)
   window.addEventListener('erp:workspace-grid-layout-ready', onGridLayoutReady)
   const stop = router.on('navigate', event => {
@@ -363,6 +377,7 @@ onBeforeUnmount(() => {
   if (restoreFrame !== null) cancelAnimationFrame(restoreFrame)
   beforeRouteChange()
   stopNavigationListener?.()
+  window.removeEventListener(WORKSPACE_NAVIGATION_EVENT,onWorkspaceNavigation)
   window.removeEventListener('erp:workspace-dirty', onDirtyEvent)
   window.removeEventListener('erp:workspace-grid-layout-ready', onGridLayoutReady)
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -370,7 +385,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <nav v-if="ready && tabs.length" class="erp-workspace-tabs" aria-label="ERP 工作标签">
+  <nav v-if="ready && tabs.length" class="erp-workspace-tabs" aria-label="ERP 工作标签" :aria-busy="page.props.workspaceKeepAlivePilot===true && pilotNavigationBusy">
     <div ref="strip" class="erp-workspace-tab-strip">
       <div
         v-for="tab in tabs" :key="tab.key" class="erp-workspace-tab"
@@ -403,6 +418,7 @@ onBeforeUnmount(() => {
     <span v-if="hotStatus === 'validating'" class="erp-workspace-validation" role="status">正在校验最新数据…</span>
     <button v-if="hotStatus === 'failed'" class="erp-workspace-retry" type="button" @click="retryValidation">校验失败 · 重试</button>
     <span v-if="notice.includes('账号同步失败')" class="erp-workspace-validation" role="status" :title="notice">工作区同步失败</span>
+    <span v-else-if="pilotNavigationBusy && notice.includes('正在完成当前请求')" class="erp-workspace-validation" role="status">{{ notice }}</span>
     <span v-else class="sr-only" role="status" aria-live="polite">{{ notice }}</span>
   </nav>
 </template>

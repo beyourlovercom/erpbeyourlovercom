@@ -25,7 +25,7 @@ class HandleInertiaRequests extends Middleware
         ];
         $hasFeedback = collect($flash)->contains(fn ($value): bool => is_string($value) && trim($value) !== '');
         $workspaceProduction = app()->environment('production') && config('workspace_keepalive.production_enabled') === true;
-        $workspacePilot = $user !== null && ($workspaceProduction || (app()->environment(['local', 'testing']) && config('workspace_keepalive.pilot') === true));
+        $workspacePilot = $user !== null && ($workspaceProduction || (app()->environment(['local', 'testing', 'local-migration']) && config('workspace_keepalive.pilot') === true));
 
 
         return [

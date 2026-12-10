@@ -2,9 +2,11 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import GlobalNavigation from './GlobalNavigation.vue'
 
+const mockPage=vi.hoisted(()=>({props:{workspaceKeepAlivePilot:false,workspaceKeepAliveExpanded:false}}))
 vi.mock('@inertiajs/vue3', () => ({
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
   router: { post: vi.fn() },
+  usePage: () => mockPage,
 }))
 
 const user = { id: 1, name: 'Test User', email: 'test@example.com' }
@@ -106,5 +108,28 @@ describe('GlobalNavigation', () => {
     const childLink = wrapper.get('a[href="/accounting/expense-analysis/2025-actual"]')
     expect(childLink.classes()).toContain('is-active')
     expect(childLink.attributes('aria-current')).toBe('page')
+  })
+})
+
+describe('V2 workspace navigation',()=>{
+  it('uses the existing workspace only for accepted plain clicks',()=>{
+    mockPage.props.workspaceKeepAlivePilot=true
+    const accepted=vi.fn((event:Event)=>event.preventDefault())
+    window.addEventListener('erp:workspace-sidebar-open',accepted)
+    const wrapper=mount(GlobalNavigation,{props:{items:defaults,currentPath:'/dashboard',mobileHidden:false,collapsed:false,user}})
+    try{
+      const link=wrapper.get('a[href="/inventory"]').element
+      const plain=new MouseEvent('click',{button:0,bubbles:true,cancelable:true})
+      link.dispatchEvent(plain)
+      expect(accepted).toHaveBeenCalledTimes(1)
+      expect((accepted.mock.calls[0][0] as CustomEvent).detail.href).toBe('/inventory')
+      expect(plain.defaultPrevented).toBe(true)
+      link.addEventListener('click',event=>event.preventDefault(),{once:true})
+      link.dispatchEvent(new MouseEvent('click',{button:0,ctrlKey:true,bubbles:true,cancelable:true}))
+      expect(accepted).toHaveBeenCalledTimes(1)
+    }finally{
+      wrapper.unmount();window.removeEventListener('erp:workspace-sidebar-open',accepted)
+      mockPage.props.workspaceKeepAlivePilot=false
+    }
   })
 })
