@@ -16,6 +16,9 @@ test('sidebar and local inventory tabs reuse permission-scoped exact snapshots',
   await expect(page.locator('.erp-workspace-tabs')).toBeVisible()
   const nav=page.locator('.shell-primary-nav')
   const go=async(path:string)=>{
+    // The existing business concurrency guard must remain active until login
+    // and authoritative page visits finish; measure only an available click.
+    await expect(page.locator('.erp-workspace-tabs')).toHaveAttribute('aria-busy','false')
     const start=Date.now()
     await nav.locator('a[href="'+path+'"]').first().click()
     await expect.poll(()=>new URL(page.url()).pathname).toBe(path)
@@ -72,6 +75,7 @@ test('domestic and overseas local view navigation retains correct route identity
     // Switch from a different view before recording the review URL. Clicking
     // the already-active initial review can use a different explicit grid mode.
     for(const [button,view] of [[second,'stockout'],[first,'review'],[second,'stockout']] as const){
+      await expect(page.locator('.erp-workspace-tabs')).toHaveAttribute('aria-busy','false')
       await button.click()
       await expect.poll(()=>new URL(page.url()).searchParams.get('view')).toBe(view)
       await expect(button).toHaveClass(/active/)

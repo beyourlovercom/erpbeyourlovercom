@@ -8,6 +8,7 @@ vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
   router: { get, post, delete: del, reload },
+  usePage: () => ({props:{workspaceKeepAlivePilot:false,workspaceKeepAliveExpanded:false}}),
 }))
 vi.mock('../../Layouts/AuthenticatedLayout.vue', () => ({ default: { props: ['title', 'breadcrumbs'], template: '<div><slot /></div>' } }))
 

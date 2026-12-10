@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from '@inertiajs/core'
-import { clearPilotPages, forgetPilotPage, getPilotPage, isPilotPage, markPilotRestore, PILOT_MAX_AGE_MS, PILOT_MAX_INSTANCES, pilotCatalogue, pilotVisitStarted, pilotVisitFinished, pilotWriteStarted, pilotWriteFinished, pilotCachedKeys, rememberPilotPage } from './workspaceKeepAlivePilot'
+import { clearPilotPages, forgetPilotPage, getPilotPage, isPilotPage, markPilotRestore, PILOT_MAX_AGE_MS, PILOT_MAX_INSTANCES, pilotCatalogue, pilotVisitStarted, pilotVisitFinished, pilotNavigationBusy, pilotWriteStarted, pilotWriteFinished, pilotCachedKeys, rememberPilotPage } from './workspaceKeepAlivePilot'
 const page = (url:string,userId=1,version='v1',enabled=true) => ({
   url,component:url.split('?')[0]==='/orders'?'Orders/Master':'Orders/Index',version,
   props:{workspaceKeepAlivePilot:enabled,workspaceKeepAliveLease:{scope:'a'.repeat(64),issuedAt:Date.now(),full:true},auth:{user:{id:userId}},orders:{data:[{id:userId}]},errors:{}},
@@ -113,4 +113,15 @@ it('matches server-canonical scalar order but never different query values or du
   const q=page('/orders?view=a&view=b')
   rememberPilotPage(q,now)
   expect(getPilotPage('/orders?view=b&view=a',1,'v1','a'.repeat(64),now)).toBeNull()
+})
+
+it('reports pending authoritative visits and writes without relaxing navigation protection',()=>{
+  const visit={},write={}
+  expect(pilotNavigationBusy.value).toBe(false)
+  pilotVisitStarted(visit);pilotWriteStarted(write)
+  expect(pilotNavigationBusy.value).toBe(true)
+  pilotVisitFinished(visit)
+  expect(pilotNavigationBusy.value).toBe(true)
+  pilotWriteFinished(write,null)
+  expect(pilotNavigationBusy.value).toBe(false)
 })

@@ -5,7 +5,7 @@ import type { Page } from '@inertiajs/core'
 import { workspaceHotCache, workspaceHotStatus, WORKSPACE_HOT_FRESH_MS } from '../../lib/workspaceHotCache'
 import { workspaceViewState } from '../../lib/workspaceViewState'
 import { WORKSPACE_NAVIGATION_EVENT } from '../../lib/workspaceNavigation'
-import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
+import { isPilotPage, getPilotPage, forgetPilotPage, clearPilotPages, pilotCachedKeys, pilotLease, pilotBusy, pilotNavigationBusy, isPilotTarget, markPilotRestore } from '../../lib/workspaceKeepAlivePilot'
 import {
   closeWorkspaceTab, restoreWorkspaceTabs, storageKeyForUser,
   visitWorkspaceTab, workspaceKey, toggleWorkspacePin, pinnedFirst, moveWorkspaceTab, type WorkspaceTab, WORKSPACE_TAB_LIMIT,
@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <nav v-if="ready && tabs.length" class="erp-workspace-tabs" aria-label="ERP 工作标签">
+  <nav v-if="ready && tabs.length" class="erp-workspace-tabs" aria-label="ERP 工作标签" :aria-busy="page.props.workspaceKeepAlivePilot===true && pilotNavigationBusy">
     <div ref="strip" class="erp-workspace-tab-strip">
       <div
         v-for="tab in tabs" :key="tab.key" class="erp-workspace-tab"
@@ -418,6 +418,7 @@ onBeforeUnmount(() => {
     <span v-if="hotStatus === 'validating'" class="erp-workspace-validation" role="status">正在校验最新数据…</span>
     <button v-if="hotStatus === 'failed'" class="erp-workspace-retry" type="button" @click="retryValidation">校验失败 · 重试</button>
     <span v-if="notice.includes('账号同步失败')" class="erp-workspace-validation" role="status" :title="notice">工作区同步失败</span>
+    <span v-else-if="pilotNavigationBusy && notice.includes('正在完成当前请求')" class="erp-workspace-validation" role="status">{{ notice }}</span>
     <span v-else class="sr-only" role="status" aria-live="polite">{{ notice }}</span>
   </nav>
 </template>

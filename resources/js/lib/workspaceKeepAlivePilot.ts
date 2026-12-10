@@ -194,12 +194,15 @@ let serverOffset:number|null=null
 let restoringKey:string|null=null
 const activeWrites=new Set<object>()
 const activeVisits=new Set<object>()
+const activityEpoch=ref(0)
 export const pilotBusy=()=>activeVisits.size>0||activeWrites.size>0
-export function pilotVisitStarted(visit:object){activeVisits.add(visit)}
-export function pilotVisitFinished(visit:object){activeVisits.delete(visit)}
-export function pilotWriteStarted(request:object){activeWrites.add(request)}
+export const pilotNavigationBusy=computed(()=>{void activityEpoch.value;return pilotBusy()})
+export function pilotVisitStarted(visit:object){activeVisits.add(visit);activityEpoch.value++}
+export function pilotVisitFinished(visit:object){activeVisits.delete(visit);activityEpoch.value++}
+export function pilotWriteStarted(request:object){activeWrites.add(request);activityEpoch.value++}
 export function pilotWriteFinished(request:object,currentKey:string|null){
   activeWrites.delete(request)
+  activityEpoch.value++
   for(const [href,snapshot] of snapshots){
     if(snapshot.key!==currentKey)snapshots.delete(href)
     else snapshot.capturedAt=Number.NEGATIVE_INFINITY
