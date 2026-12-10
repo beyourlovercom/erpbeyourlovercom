@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestWorkspaceNavigation } from '../../lib/workspaceNavigation'
 import { Head, Link, router, usePage } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -91,9 +92,10 @@ const switchView = (target:InventoryView) => {
   view.value=target
   remember()
   // Inertia visit retains the canonical path without a full-page reload.
-  router.get('/inventory/products', target==='warehouse'
-    ? {...currentFilters(),view:target,global_grid:warehouseGrid.value?'1':'0'} : {view:target},
-    {preserveState:true,replace:true,preserveScroll:true})
+  const params=target==='warehouse'
+    ? {...currentFilters(),view:target,global_grid:warehouseGrid.value?'1':'0'} : {view:target}
+  const href='/inventory/products?'+new URLSearchParams(params as Record<string,string>).toString()
+  if(!requestWorkspaceNavigation(href))router.get('/inventory/products',params,{preserveState:true,replace:true,preserveScroll:true})
 }
 watch(()=>props.inventoryView,next=>{ if(next) { view.value=next; remember() } })
 watch([search,warehouse,stockStatus],()=>{if(view.value==='warehouse')remember()})

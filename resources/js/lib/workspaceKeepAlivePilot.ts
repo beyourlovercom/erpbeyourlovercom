@@ -1,6 +1,6 @@
 import type { Page } from '@inertiajs/core'
 import { computed, defineComponent, inject, ref, watch, type InjectionKey, type Component } from 'vue'
-import { safeWorkspaceHref, workspaceKey } from './workspaceTabs'
+import { safeWorkspaceHref, workspaceKey, workspaceSnapshotIdentity } from './workspaceTabs'
 
 // T0/T1 isolated proof only. Never enabled by the production environment.
 export const corePilotRoutes=['/orders','/customers/orders','/kol/orders']
@@ -176,23 +176,38 @@ export function pilotLease(page:Page):Lease|null {
   const lease=page.props.workspaceKeepAliveLease as Lease|undefined
   return lease && typeof lease.scope==='string' && /^[a-f0-9]{64}$/.test(lease.scope) && Number.isFinite(lease.issuedAt) ? lease : null
 }
-type Snapshot = { href: string; component: string; props: Page['props']; userId: number; version: string | null; scope:string; issuedAt:number; capturedAt:number; bytes:number }
+type Snapshot = { href: string; key:string; component: string; props: Page['props']; userId: number; version: string | null; scope:string; issuedAt:number; capturedAt:number; bytes:number }
+// Retain one component per workspace key, but admit several exact query
+// snapshots independently. Expiring data never authorizes client replay.
 const snapshots = new Map<string, Snapshot>()
 const epoch = ref(0)
-export const pilotCachedKeys = computed(() => { void epoch.value; return [...snapshots.keys()] })
+const componentKeys=()=>[...new Set([...snapshots.values()].map(s=>s.key))]
+export const pilotCachedKeys = computed(() => { void epoch.value; return componentKeys() })
+export const PILOT_MAX_VARIANTS=16
+export const PILOT_MAX_VARIANTS_PER_COMPONENT=3
+export const PILOT_OPERATIONAL_AGE_MS=30_000
+export function pilotDataMaxAge(href:string){
+  return /^\/(?:orders|customers\/orders|kol\/orders|logistics|inventory|sync)(?:\/|\?|$)/.test(href)
+    ? PILOT_OPERATIONAL_AGE_MS : PILOT_MAX_AGE_MS
+}
 let serverOffset:number|null=null
 let restoringKey:string|null=null
 const activeWrites=new Set<object>()
 const activeVisits=new Set<object>()
+const activityEpoch=ref(0)
 export const pilotBusy=()=>activeVisits.size>0||activeWrites.size>0
-export function pilotVisitStarted(visit:object){activeVisits.add(visit)}
-export function pilotVisitFinished(visit:object){activeVisits.delete(visit)}
-export function pilotWriteStarted(request:object){activeWrites.add(request)}
+export const pilotNavigationBusy=computed(()=>{void activityEpoch.value;return pilotBusy()})
+export function pilotVisitStarted(visit:object){activeVisits.add(visit);activityEpoch.value++}
+export function pilotVisitFinished(visit:object){activeVisits.delete(visit);activityEpoch.value++}
+export function pilotWriteStarted(request:object){activeWrites.add(request);activityEpoch.value++}
 export function pilotWriteFinished(request:object,currentKey:string|null){
   activeWrites.delete(request)
-  for(const key of snapshots.keys()) if(key!==currentKey) forgetPilotPage(key)
-  const active=currentKey?snapshots.get(currentKey):undefined
-  if(active)active.capturedAt=Number.NEGATIVE_INFINITY
+  activityEpoch.value++
+  for(const [href,snapshot] of snapshots){
+    if(snapshot.key!==currentKey)snapshots.delete(href)
+    else snapshot.capturedAt=Number.NEGATIVE_INFINITY
+  }
+  epoch.value++
 }
 export function markPilotRestore(key:string){restoringKey=key}
 export function isPilotTarget(href:string,expanded=false){const key=workspaceKey(href);return !!key && (expanded?pilotRoutes:corePilotRoutes).includes(key)}
@@ -204,29 +219,40 @@ export function rememberPilotPage(page: Page,now=Date.now()) {
   const previous = snapshots.values().next().value as Snapshot|undefined
   if (previous && (previous.userId !== userId || previous.version !== page.version || previous.scope!==lease.scope)) clearPilotPages()
   if(restoringKey===key){restoringKey=null;return}
-  const existing=snapshots.get(key)
+  const identity=workspaceSnapshotIdentity(href)!
+  const existing=snapshots.get(identity)
   if(serverOffset===null)serverOffset=lease.issuedAt-now
   const capturedAt=lease.full ? Math.min(now,lease.issuedAt-serverOffset) : existing?.capturedAt??Number.NEGATIVE_INFINITY
-  // A client visit or replay of the same server lease cannot renew freshness.
   const age=existing?.issuedAt===lease.issuedAt?existing.capturedAt:capturedAt
   try {
     const encoded = JSON.stringify(page.props),bytes=new TextEncoder().encode(encoded).length
     if (bytes > 5_000_000) { forgetPilotPage(key); return }
-    snapshots.delete(key)
-    snapshots.set(key,{href,component:page.component,props:JSON.parse(encoded),userId,version:page.version,scope:lease.scope,issuedAt:lease.issuedAt,capturedAt:age,bytes})
-    while(snapshots.size>PILOT_MAX_INSTANCES||[...snapshots.values()].reduce((total,s)=>total+s.bytes,0)>PILOT_MAX_BYTES){
+    snapshots.delete(identity)
+    snapshots.set(identity,{href,key,component:page.component,props:JSON.parse(encoded),userId,version:page.version,scope:lease.scope,issuedAt:lease.issuedAt,capturedAt:age,bytes})
+    const variants=[...snapshots.values()].filter(s=>s.key===key)
+    for(const s of variants.slice(0,Math.max(0,variants.length-PILOT_MAX_VARIANTS_PER_COMPONENT)))snapshots.delete(workspaceSnapshotIdentity(s.href)!)
+    while(componentKeys().length>PILOT_MAX_INSTANCES){
+      const oldest=snapshots.values().next().value
+      if(!oldest)break
+      forgetPilotPage(oldest.key)
+    }
+    while(snapshots.size>PILOT_MAX_VARIANTS||[...snapshots.values()].reduce((total,s)=>total+s.bytes,0)>PILOT_MAX_BYTES){
       const first=snapshots.keys().next().value
-      if(!first||first===key)break
+      if(!first||first===identity)break
       snapshots.delete(first)
     }
     epoch.value++
   } catch { forgetPilotPage(key) }
 }
 export function getPilotPage(href:string,userId:number,version:string|null,scope:string|null,now=Date.now()) {
-  const key=workspaceKey(href), s=key?snapshots.get(key):undefined
-  if(!s||!key||!scope||s.href!==href||s.userId!==userId||s.version!==version||s.scope!==scope||now-s.capturedAt>PILOT_MAX_AGE_MS||pilotBusy()) return null
-  snapshots.delete(key);snapshots.set(key,s)
+  const safe=workspaceSnapshotIdentity(href),s=safe?snapshots.get(safe):undefined
+  if(!s||!safe||!scope||s.userId!==userId||s.version!==version||s.scope!==scope||now-s.capturedAt>pilotDataMaxAge(safe)||pilotBusy()) return null
+  snapshots.delete(safe);snapshots.set(safe,s)
   return s
 }
-export function forgetPilotPage(key:string) { if(snapshots.delete(key)) epoch.value++ }
-export function clearPilotPages() { snapshots.clear(); restoringKey=null; epoch.value++ }
+export function forgetPilotPage(key:string) {
+  let changed=false
+  for(const [href,s] of snapshots)if(s.key===key){snapshots.delete(href);changed=true}
+  if(changed)epoch.value++
+}
+export function clearPilotPages() { snapshots.clear(); restoringKey=null;serverOffset=null;epoch.value++ }

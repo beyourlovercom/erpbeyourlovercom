@@ -1,4 +1,4 @@
-import { safeWorkspaceHref, workspaceKey } from './workspaceTabs'
+import { safeWorkspaceHref, workspaceKey, workspaceSnapshotIdentity } from './workspaceTabs'
 
 /**
  * D5 restores *view state*, not confidential form content.
@@ -55,8 +55,9 @@ export class WorkspaceViewState {
       windowX: bounded(win.scrollX), windowY: bounded(win.scrollY),
       scrolls,
     }
-    this.snapshots.delete(key)
-    this.snapshots.set(key, value)
+    const identity=workspaceSnapshotIdentity(safe)!
+    this.snapshots.delete(identity)
+    this.snapshots.set(identity, value)
     while (this.snapshots.size > WORKSPACE_VIEW_LIMIT) {
       const first = this.snapshots.keys().next().value
       if (first) this.snapshots.delete(first)
@@ -66,12 +67,12 @@ export class WorkspaceViewState {
   }
 
   snapshot(href: string, userId: number, now = Date.now()): WorkspaceViewSnapshot | null {
-    const key = workspaceKey(href)
-    const value = key ? this.snapshots.get(key) : undefined
-    if (!key || !value) return null
-    if (value.userId !== userId || value.href !== href ||
+    const identity = workspaceSnapshotIdentity(href)
+    const value = identity ? this.snapshots.get(identity) : undefined
+    if (!identity || !value) return null
+    if (value.userId !== userId || workspaceSnapshotIdentity(value.href) !== identity ||
         now - value.capturedAt > WORKSPACE_VIEW_MAX_AGE_MS) {
-      this.snapshots.delete(key)
+      this.snapshots.delete(identity)
       return null
     }
     return value
@@ -95,7 +96,9 @@ export class WorkspaceViewState {
     return true
   }
 
-  evict(key: string): void { this.snapshots.delete(key) }
+  evict(key: string): void {
+    for(const [href,value] of this.snapshots)if(value.key===key)this.snapshots.delete(href)
+  }
 
   // Scroll positions only, at most 30 entries. No form fields, selected
   // orders, row data or authentication tokens are stored. Best-effort per-tab.
@@ -130,8 +133,9 @@ export class WorkspaceViewState {
         if (!p || typeof p !== 'object') continue
         scrolls[selector] = { left: bounded(p.left), top: bounded(p.top) }
       }
-      this.snapshots.delete(key)
-      this.snapshots.set(key, {
+      const identity=workspaceSnapshotIdentity(safe)!
+      this.snapshots.delete(identity)
+      this.snapshots.set(identity, {
         key, href: safe, userId, capturedAt: item.capturedAt,
         windowX: bounded(item.windowX ?? 0), windowY: bounded(item.windowY ?? 0),
         scrolls,
