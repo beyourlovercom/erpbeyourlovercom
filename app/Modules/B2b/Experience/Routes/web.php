@@ -2,9 +2,13 @@
 
 use App\Modules\B2b\Experience\Controllers\PricingController as C;
 use App\Modules\B2b\Experience\Controllers\SourceWorkbookController as W;
+use App\Modules\B2b\Experience\Controllers\WalletController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->group(function () {
+    Route::get('/b2b/wallets', [WalletController::class, 'index'])->name('b2b.wallets');
+    Route::post('/b2b/wallets/{book}/open', [WalletController::class, 'open'])->whereNumber('book')->middleware('throttle:10,1,b2b-wallet-open');
+    Route::post('/b2b/wallets/{book}/recharge', [WalletController::class, 'recharge'])->whereNumber('book')->middleware('throttle:10,1,b2b-wallet-recharge');
     Route::get('/b2b', [C::class, 'page'])->name('b2b.index')->defaults('mode', 'standard')->middleware('can:b2b.view');
     Route::get('/b2b/dealers', [C::class, 'page'])->name('b2b.dealers')->defaults('mode', 'dealer')->middleware('can:b2b.view');
     Route::get('/b2b/quotes', [C::class, 'page'])->name('b2b.quotes')->defaults('mode', 'quotes')->middleware('can:b2b.view');
