@@ -1,0 +1,160 @@
+<?php
+
+namespace Tests\Feature\Finance;
+
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use App\Modules\Finance\Application\ShipmentFreightEvidenceReader;
+use App\Modules\Finance\Application\WarehouseBillingCenter;
+use App\Modules\Finance\Application\WarehouseBillingEvidence;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use Tests\TestCase;
+
+final class WarehouseBillingCenterTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function userWith(array $permissions): User
+    {
+        $role = Role::create(['key' => 'billing-'.uniqid(), 'label' => 'Billing test']);
+        foreach ($permissions as $key) {
+            $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $u = User::factory()->create(['is_active' => true]);
+        $u->roles()->attach($role);
+
+        return $u;
+    }
+
+    private function source(string $id = '1001', string $tracking = 'TRACK001', string $outbound = 'OB-001', int $status = 4, string $shipping = '11.08', string $handling = '0.70', ?string $date = '2026-11-10 18:16:06'): array
+    {
+        return WarehouseBillingEvidence::projectOrder([
+            'orderId' => $id, 'orderNO' => 'ORDER-'.$id, 'status' => $status, 'orderDate' => '2026-10-30 00:00:00', 'recipientName' => 'PRIVATE-NAME',
+            'shipTo' => 'PRIVATE-ADDRESS', 'shipmentList' => [['shipmentId' => 'SHIP-'.$id, 'warehouseId' => '1265864414750314497', 'trackingNumber' => $tracking, 'outboundNO' => $outbound,
+                'outboundStatus' => $status, 'labelStatus' => 4, 'shippedTime' => $date, 'shippingRate' => $shipping, 'feesDetail' => json_encode(['shippingCharge' => $shipping, 'fulfillCharge' => $handling]),
+                'rate' => bcadd($shipping, $handling, 4), 'productList' => [['omsSku' => 'TEST-SKU', 'qty' => 1]]]],
+        ]);
+    }
+
+    private function invoiceFile(): string
+    {
+        $book = new Spreadsheet;
+        $s = $book->getActiveSheet();
+        $s->setTitle('Invoice');
+        $s->fromArray([['INVOICE #', 'IN-TEST'], ['BILL TO'], ['(57893)HC26-3'], ['INVOICE DATE', '2026-12-08'], ['TRANSACTION TYPE', 'TOTAL AMOUNT'], ['Shipping', '12.08'], ['Parcel Outbound', '0.70'], ['Storage', '2.50'], ['SUBTOTAL', '15.28'], ['TOTAL', '15.28']]);
+        $headers = ['Outbound Order #', 'Transaction #', 'Transaction Amount', 'Amount Due', 'SKU', 'Qty', 'Charge Item Name', 'Charge Amount', 'Order #', 'Transaction Date', 'Tracking #'];
+        foreach (['Parcel Outbound' => ['TR-2', '0.70', 'handling'], 'Shipping' => ['TR-1', '12.08', 'shipping']] as $name => $v) {
+            $sheet = $book->createSheet()->setTitle($name);
+            $sheet->fromArray($headers, null, 'A1');
+            $sheet->fromArray(['出库单', '交易号', '金额', '待付', 'SKU', '数量', '名称', '费用', 'Order #', '日期', '运单'], null, 'A2');
+            $sheet->fromArray(['OB-001', $v[0], $v[1], $v[1], 'TEST-SKU', 1, $v[2], $v[1], 'ORDER-1001', '2026-11-10', 'TRACK001'], null, 'A3');
+        }
+        $sheet = $book->createSheet(2)->setTitle('Storage');
+        $sheet->fromArray(['Transaction #', 'Transaction Amount', 'Amount Due', 'Storage Date', 'Charge Item Name', 'Charge Amount', 'TR Create Time', 'Payment Status', 'Billing Status'], null, 'A1');
+        $sheet->fromArray(['交易号', '金额', '待付', '日期', '名称', '费用', '创建', '支付', '结算'], null, 'A2');
+        $sheet->fromArray(['TR-3', '2.50', '2.50', '2026-11-10', 'storage', '2.50', '2026-11-11', 'Unpaid', 'Billed'], null, 'A3');
+        $path = sys_get_temp_dir().'/warehouse-bill-'.uniqid().'.xlsx';
+        (new Xlsx($book))->save($path);
+        $book->disconnectWorksheets();
+
+        return $path;
+    }
+
+    public function test_snapshot_history_conflicts_zero_and_exact_identity_are_fail_closed(): void
+    {
+        $svc = app(WarehouseBillingCenter::class);
+        $w = $svc->warehouse();
+        $a = $this->source();
+        $this->assertStringNotContainsString('PRIVATE', json_encode($a));
+        $svc->record($w, [$a, $this->source('1002', 'TRACK002', 'OB-002', 3, '19.67', '0', null)]);
+        $first = $svc->month($w->id, '2026-11');
+        $this->assertSame('11.0800', $first['shipping']);
+        $this->assertSame('0.7000', $first['handling']);
+        $this->assertNull($first['storage']);
+        $this->assertSame('19.6700', $svc->feeForShipment($w->id, 'TRACK002', 'ORDER-1002')['shipping']);
+        $this->assertNull($svc->feeForShipment($w->id, 'TRACK002', 'WRONG'));
+        $this->assertNull($svc->feeForShipment($w->id, 'TRACK002', 'ORDER-1002', 'WRONG'));
+        $svc->record($w, [$this->source('1002', 'TRACK002', 'OB-002', 6, '0', '0', null)]);
+        $this->assertSame('11.0800', $svc->month($w->id, '2026-11')['shipping']);
+        $this->assertTrue($svc->month($w->id, '2026-11')['rows'][0]['historical']);
+        $this->assertNull($svc->feeForShipment($w->id, 'TRACK002', 'ORDER-1002'));
+        $svc->record($w, [$a, $this->source('1003', 'TRACK001', 'OB-003')]);
+        $this->assertNull($svc->month($w->id, '2026-11')['shipping']);
+        $this->assertSame(2, $svc->month($w->id, '2026-11')['review_count']);
+        $this->assertSame('11.0800', $svc->month($w->id, '2026-11', (int) $first['run']->id)['shipping']);
+        $this->assertDatabaseCount('warehouse_api_cost_runs', 3);
+        $this->assertDatabaseCount('shipment_carrier_billing', 0);
+    }
+
+    public function test_archive_independent_reconciliation_export_and_permissions(): void
+    {
+        $this->withoutVite();
+        Storage::fake('local');
+        $staff = $this->userWith(['analysis.view', 'accounting.view']);
+        $read = $this->userWith(['analysis.view']);
+        $outside = $this->userWith(['orders.view']);
+        $svc = app(WarehouseBillingCenter::class);
+        $w = $svc->warehouse();
+        $svc->record($w, [$this->source(), $this->source('1002', 'TRACK002', 'OB-002')]);
+        $path = $this->invoiceFile();
+        try {
+            $base = '/accounting/warehouse-billing';
+            $this->actingAs($outside)->get($base)->assertForbidden();
+            $upload = fn () => new UploadedFile($path, 'bill.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+            $this->actingAs($read)->postJson($base.'/upload', ['bill' => $upload()])->assertForbidden();
+            $id = $this->actingAs($staff)->postJson($base.'/upload', ['bill' => $upload()])->assertCreated()->json('id');
+            $this->postJson($base.'/upload', ['bill' => $upload()])->assertCreated()->assertJsonPath('id', $id);
+            $this->assertDatabaseCount('warehouse_billing_comparison_files', 1);
+            $c = $svc->reconcile($w->id, '2026-11', $id);
+            $this->assertSame(1, $c['counts']['difference']);
+            $this->assertSame(1, $c['counts']['matched']);
+            $this->assertSame(1, $c['counts']['storage_api_unavailable']);
+            $this->assertSame(2, $c['counts']['api_only_period_unverified']);
+            $this->assertSame('1.0000', collect($c['rows'])->firstWhere('status', 'difference')['difference']);
+            $this->actingAs($read)->get($base.'?month=2026-11&invoice_month=2026-12&invoice='.$id)->assertOk()->assertInertia(fn (Assert $p) => $p->component('Finance/WarehouseBilling')->where('report.shipping', '22.1600')->where('comparison.invoice.id', $id)->where('canWrite', false));
+            $this->get($base.'/original/'.$id)->assertOk()->assertDownload('bill.xlsx');
+            $res = $this->get($base.'/export?month=2026-11&invoice='.$id)->assertOk();
+            $tmp = tempnam(sys_get_temp_dir(), 'billing-export');
+            try {
+                file_put_contents($tmp, $res->streamedContent());
+                $book = IOFactory::createReader('Xlsx')->load($tmp);
+                $this->assertSame(['Invoice', 'Parcel Outbound', 'Storage', 'Shipping', 'Coverage', 'Reconciliation'], $book->getSheetNames());
+                $this->assertEquals(11.08, $book->getSheetByName('Shipping')->getCell('H2')->getValue());
+                $this->assertNull($book->getSheetByName('Storage')->getCell('F2')->getValue());
+                $this->assertSame('TRACK001', $book->getSheetByName('Shipping')->getCell('K2')->getValue());
+            } finally {
+                @unlink($tmp);
+            }
+            $this->assertDatabaseCount('shipment_carrier_billing', 0);
+            $this->assertDatabaseCount('warehouse_bill_import_batches', 0);
+            $this->actingAs($outside)->get($base.'/original/'.$id)->assertForbidden();
+            $this->actingAs($staff)->postJson($base.'/sync')->assertStatus(409);
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function test_finance_reader_prefers_billed_cost_without_posting(): void
+    {
+        $svc = app(WarehouseBillingCenter::class);
+        $w = $svc->warehouse();
+        $o = Order::query()->create(['internal_order_number' => 'SYN-BILLING', 'erp_order_id' => 'ORDER-1001', 'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => '2026-11-10', 'order_status' => 'shipped', 'currency' => 'USD']);
+        $s = $o->shipment()->create(['warehouse_id' => $w->id, 'shipment_status' => 'shipped', 'tracking_number' => 'TRACK001']);
+        $s->billingEvidence()->create(['actual_cost' => '12.34', 'currency' => 'USD', 'data_source' => 'warehouse_bill_bridge:moreplus']);
+        $svc->record($w, [$this->source()]);
+        $reader = app(ShipmentFreightEvidenceReader::class);
+        $r = $reader->forOrder($o);
+        $this->assertSame('12.3400', $r[0]['shipping']);
+        $this->assertTrue($r[0]['final_invoice']);
+        $this->assertSame('confirmed_bill', $r[0]['source']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+}

@@ -1,8 +1,10 @@
 <?php
 
+use App\Models\User;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Finance\Application\WarehouseBillingCenter;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
@@ -664,3 +666,38 @@ if (config('data_lifecycle.schedule_enabled', true)) {
     Schedule::command('erp:data-lifecycle --scheduled')->dailyAt('03:30')->timezone('Asia/Shanghai')
         ->name('erp.data-lifecycle.daily')->withoutOverlapping(60);
 }
+
+// Append-only warehouse API cost evidence; independent of final accounting.
+Artisan::command('warehouse-billing:sync-moreplus', function (): int {
+    if (! app()->environment('production') || ! config('warehouse_billing.moreplus_sync_enabled')) {
+        $this->warn('BILLING_SYNC_DISABLED');
+
+        return Command::FAILURE;
+    }
+    try {
+        $this->line(json_encode(app(WarehouseBillingCenter::class)->sync(), JSON_THROW_ON_ERROR));
+
+        return Command::SUCCESS;
+    } catch (Throwable $e) {
+        $this->error('BILLING_SYNC_FAILED');
+
+        return Command::FAILURE;
+    }
+});
+if (app()->environment('production') && config('warehouse_billing.moreplus_sync_enabled') && config('warehouse_billing.schedule_enabled')) {
+    Schedule::command('warehouse-billing:sync-moreplus')->everyThirtyMinutes()->name('warehouse-billing.moreplus')->withoutOverlapping(15)->onOneServer();
+}
+
+// Explicit finance operator only, run at R8 after database migration.
+Artisan::command('warehouse-billing:archive-existing-moreplus {actor}', function (): int {
+    if (! app()->environment('production') || ! config('warehouse_billing.moreplus_sync_enabled') || ! ctype_digit((string) $this->argument('actor'))) {
+        return Command::FAILURE;
+    }
+    $actor = User::find((int) $this->argument('actor'));
+    if (! $actor || ! $actor->is_active || ! $actor->can('accounting.view') || ! $actor->can('analysis.view')) {
+        return Command::FAILURE;
+    }
+    $this->line(json_encode(app(WarehouseBillingCenter::class)->archiveExisting($actor->id), JSON_THROW_ON_ERROR));
+
+    return Command::SUCCESS;
+});
