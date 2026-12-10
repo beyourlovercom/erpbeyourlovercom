@@ -6,14 +6,18 @@ use App\Modules\Finance\Application\Contracts\ConfirmedLossReader;
 use App\Modules\Finance\Application\EstimatedProfitProjectionService;
 use App\Modules\Finance\Application\OrderAnalysisService;
 use App\Modules\Finance\Application\OrderProfitExplanationService;
-use App\Modules\Orders\Infrastructure\Models\Order;
-use App\Modules\Orders\Application\OrderWorkflowStatus;
+use App\Modules\Finance\Application\ShipmentFreightEvidenceReader;
+use App\Modules\Orders\Application\OrderFieldRegistry;
+use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Shell\Application\UserUiPreferenceService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class OrderAnalysisController
 {
@@ -44,9 +48,10 @@ final class OrderAnalysisController
         $pagination = $paginator->toArray();
         unset($pagination['data']);
 
-        $orderFields=app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request,$paginator->getCollection(),'grid.finance.order-profit.v2');
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $paginator->getCollection(), 'grid.finance.order-profit.v2');
+
         return Inertia::render('Finance/OrderAnalysis', [
-            'orderFields'=>$orderFields,
+            'orderFields' => $orderFields,
             // Preserve the inherited `orders[]` Inertia contract while exposing pagination separately.
             'orders' => $orders,
             'pagination' => $pagination,
@@ -70,6 +75,7 @@ final class OrderAnalysisController
 
         return Inertia::render('Finance/OrderProfitShow', [
             'explanation' => $this->explanations->explain($order),
+            'warehouseFreightEvidence' => app(ShipmentFreightEvidenceReader::class)->forOrder($order),
             'financeFacts' => [
                 'id' => $order->id,
                 'erp_order_id' => $order->erp_order_id,
@@ -84,7 +90,7 @@ final class OrderAnalysisController
         ]);
     }
 
-    public function update(Request $request, Order $order): \Illuminate\Http\RedirectResponse
+    public function update(Request $request, Order $order): RedirectResponse
     {
         $fields = array_fill_keys($this->analysis->fields(), ['nullable', 'numeric', 'decimal:0,2', 'min:0']);
         $data = $request->validate([
@@ -96,7 +102,7 @@ final class OrderAnalysisController
         return back()->with('success', '成本利润已更新');
     }
 
-    public function export(Request $request): \Symfony\Component\HttpFoundation\StreamedResponse
+    public function export(Request $request): StreamedResponse
     {
         $query = $this->filteredOrders($request)->reorder()->orderBy('id');
 
@@ -278,8 +284,8 @@ final class OrderAnalysisController
             'provider_order_status' => $order->financials?->provider_order_status,
             'workflow_status_projection' => $this->workflowProjection($order),
             'workflow_revision' => (int) $order->workflow_revision,
-            'can_edit_workflow_status' => app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['can_edit'],
-            'workflow_status_options' => app(\App\Modules\Orders\Application\OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['options'],
+            'can_edit_workflow_status' => app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['can_edit'],
+            'workflow_status_options' => app(OrderWorkflowStatusPolicy::class)->for($order, auth()->user())['options'],
             'provider_reconciliation_status' => $order->financials?->reconciliation_status,
             'paid_at' => $order->financials?->paid_at?->toIso8601String(),
             'summary' => array_merge($summary, [

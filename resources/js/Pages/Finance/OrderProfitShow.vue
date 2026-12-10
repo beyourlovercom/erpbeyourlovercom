@@ -101,7 +101,7 @@ type Explanation = {
     formula: CostLine[]
 }
 
-const props = defineProps<{ explanation: Explanation; financeFacts: FinanceFactRow; financeFields: string[] }>()
+const props = defineProps<{ explanation: Explanation; financeFacts: FinanceFactRow; financeFields: string[]; warehouseFreightEvidence?: Array<{shipment_id:number;tracking:string;shipping:string|null;handling:string|null;currency:string|null;source:string;final_invoice:boolean;observed_at:string|null;api?:{shipping:string;handling:string|null;observed_at:string}|null}> }>()
 const drawerOpen = ref(false)
 const e = computed(() => props.explanation)
 const money = (amount: string | null | undefined, currency: string | null | undefined) => amount === null || amount === undefined ? '—' : `${currency ?? e.value.order.currency} ${amount}`
@@ -270,6 +270,11 @@ const settlementStatusLabel = (val: string) => ({ confirmed: '已确认', incomp
                 </table></div>
             </section>
 
+            <section v-if="warehouseFreightEvidence?.length" class="cost-section">
+                <div class="section-head"><h2>仓库运费证据 <small>（只读，不重复计入利润）</small></h2><Link href="/accounting/warehouse-billing">仓库月度账单 / 对账</Link></div>
+                <p class="rule-note">正式账单优先；MorePlus API 为待账单校正的费用证据。缺失不等于零，不自动修改确认利润。</p>
+                <div class="table-wrap"><table><thead><tr><th>运单号</th><th>运费</th><th>操作费</th><th>数据来源</th><th>API 独立费用</th><th>观测日期</th></tr></thead><tbody><tr v-for="r in warehouseFreightEvidence" :key="r.shipment_id"><td>{{r.tracking}}</td><td>{{money(r.shipping,r.currency)}}</td><td>{{money(r.handling,r.currency)}}</td><td>{{r.final_invoice?'正式账单':r.source==='moreplus_api_provisional'?'API · 待校正':'未取得'}}</td><td>{{r.api?money(r.api.shipping,'USD'):'—'}}</td><td>{{r.observed_at??'—'}}</td></tr></tbody></table></div>
+            </section>
             <section class="cost-section replacement-loss-section">
                 <div class="section-head"><h2>3. 售后补发损失 <small>（R1 / R2… 独立增量成本，归回父订单）</small></h2><strong>{{ money(e.replacement_loss.amount, e.replacement_loss.currency) }}</strong></div>
                 <p class="rule-note">补发不会增加销售收入；只汇总本次补发新增的商品货本、仓库成本、头程/操作费和尾程费。原始 A/B/C 物流成本不会再次计入。</p>

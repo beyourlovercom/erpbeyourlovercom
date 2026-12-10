@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Infrastructure\ShipOut;
 
+use App\Modules\Finance\Application\WarehouseBillingEvidence;
 use App\Modules\Logistics\Application\ShipOut\ShipOutFailureReason;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -285,6 +286,22 @@ final class ShipOutProductionReadOnlyGateway
             'curPageNo' => $page,
             'pageSize' => $size,
         ], $page, $size);
+    }
+
+    /** Finance projection of the same authorized history scope; no recipient data returned. */
+    public function billingHistoryPage(int $page, int $size = 100): array
+    {
+        if (! app()->environment('production') || ! config('warehouse_billing.moreplus_sync_enabled')
+            || config('shipout.production_warehouse_id') !== '1265864414750314497'
+            || config('shipout.production_client_org_id') !== '57893'
+            || $page < 1 || $size < 1 || $size > 100) {
+            throw new RuntimeException('BILLING_API_SCOPE_DENIED');
+        }
+        $raw = $this->page(self::ORDER_LIST, ['warehouseId' => config('shipout.production_warehouse_id'),
+            'version' => 'v2', 'curPageNo' => $page, 'pageSize' => $size], $page, $size);
+
+        return ['total' => $raw['total'], 'records' => array_map(
+            [WarehouseBillingEvidence::class, 'projectOrder'], $raw['records'])];
     }
 
     /** @return array{records:list<array<string,mixed>>,total:int} */
