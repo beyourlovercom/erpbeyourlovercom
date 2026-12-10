@@ -53,6 +53,18 @@
     "retention": "Retain all fee evidence versions and original invoice bytes pending explicit verified archive policy; no automatic deletion. Original financial records remain independent.",
     "recovery": "Verify database backup and private original file SHA256; preserve all successful scans and comparison archives before any schema rollback. Disable sync before recovery; do not reapply financial records."
   },
+  "2026_12_10_180000_create_ca_restock_inbounds.php": {
+    "classification": "L1",
+    "growth_bound": "One immutable inbound claim per confirmed restock order; one bounded PDF up to 8 MiB per claim; no polling history.",
+    "retention": "Retain provider identity, per-box evidence, claim and original PDF with restock record. No automatic deletion or overwriting.",
+    "recovery": "Verified database backup and restore with restock versions; disable inbound writes, reconcile uncertain claims against provider before resuming."
+  },
+  "2026_12_10_190000_add_independent_order_to_restock_document_jobs.php": {
+    "classification": "L1",
+    "growth_bound": "One blue-label task per final independent restock order; reuse existing bounded worker attempts and private artifact storage.",
+    "retention": "Keep immutable V2 task and output alongside original restock records.",
+    "recovery": "Verified database and private file backup; do not roll back while independent tasks exist."
+  },
   "2026_12_10_180000_create_product_tags.php": {
     "classification": "L1",
     "growth_bound": "Two nullable master fields per product, one row per distinct internal tag and at most one relation per product/tag pair. No polling rows.",

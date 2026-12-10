@@ -20,6 +20,7 @@ test('manual gift plus inactive product with unverified provider stock saves all
   await expect(gift).toContainText('人工库存例外')
   const submit=modal.getByRole('button',{name:/确认费用并分仓|费用未知 · 继续分仓|确认人工分配并提交/})
   await expect(submit).toBeEnabled()
+  if(process.env.BYL_E2E_VISUAL_EVIDENCE_DIR) await modal.screenshot({path:process.env.BYL_E2E_VISUAL_EVIDENCE_DIR+'/allocation-confirm.png'})
   const response=page.waitForResponse(r=>r.url().includes('/fulfillment-allocation/manual') && r.request().method()==='POST')
   await submit.click()
   expect((await response).status()).toBe(200)

@@ -15,7 +15,7 @@ final class BlueLabelWorkerController extends Controller
 
     public function claim(Request $request): JsonResponse
     {
-        $job = $this->jobs->claimNext($this->workerId($request));
+        $job = $this->jobs->claimNext($this->workerId($request),$request->header("X-BYL-Label-Compatibility")==="9.4");
 
         return response()->json([
             'job' => $job ? $this->jobs->workerPayload($job) : null,

@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 final class WarehouseRestockDocumentJob extends Model
 {
     protected $fillable = [
-        'warehouse_id', 'restock_plan_id', 'reference', 'document_kind', 'status',
+        'warehouse_id', 'restock_plan_id', 'independent_restock_order_id', 'reference', 'document_kind', 'status',
         'schema_version', 'template_version', 'generator_version', 'dispatch_mode',
         'plan_snapshot_checksum', 'payload_checksum', 'payload', 'attempt_count', 'next_attempt_at',
         'worker_id', 'claimed_at', 'lease_expires_at', 'started_at', 'last_heartbeat_at',
