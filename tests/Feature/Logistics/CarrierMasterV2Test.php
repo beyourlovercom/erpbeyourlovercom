@@ -29,6 +29,27 @@ final class CarrierMasterV2Test extends TestCase
         self::assertSame('USPS Priority Mail', $carrier->defaultService?->service_value);
     }
 
+    public function test_aftership_catalog_keeps_exact_verified_defaults_and_other_fallback(): void
+    {
+        $catalog = app(\App\Modules\Logistics\Application\AfterShipCarrierCatalog::class);
+        self::assertSame('deppon', $catalog->slug('德邦'));
+        self::assertSame('360lion', $catalog->slug('Weship'));
+        self::assertSame('360lion', $catalog->slug('纬狮'));
+        self::assertSame('other', $catalog->slug('KingTrans'));
+        self::assertSame('other', $catalog->slug('唐歌'));
+        self::assertSame('other', $catalog->slug('Unknown Carrier'));
+        self::assertSame('usps', $catalog->slug('USPS'));
+    }
+
+    public function test_new_unmapped_carrier_remains_other_and_awaits_directory_review(): void
+    {
+        $user = $this->operator();
+        $this->actingAs($user)->post('/logistics/carriers', ['name' => 'New Unmapped Express'])->assertRedirect();
+        $carrier = Carrier::query()->where('name', 'New Unmapped Express')->firstOrFail();
+        self::assertNull($carrier->aftership_slug);
+        self::assertSame('other', app(\App\Modules\Logistics\Application\AfterShipCarrierCatalog::class)->slug($carrier->name));
+    }
+
     public function test_catalog_defaults_are_carrier_specific_and_dhl_can_use_domestic_context(): void
     {
         $catalog = app(CarrierServiceCatalog::class);
@@ -161,6 +182,7 @@ final class CarrierMasterV2Test extends TestCase
             'name_zh' => '速达物流',
             'name_en' => '4PX',
             'display_name' => '速达国际',
+            'aftership_slug' => 'other',
             'is_active' => true,
             'default_service_id' => $newDefault->id,
             'services' => $services->map(fn ($service): array => [
@@ -182,6 +204,9 @@ final class CarrierMasterV2Test extends TestCase
         self::assertSame('4PX', $carrier->name_en);
         self::assertSame('速达国际', $carrier->display_name);
         self::assertSame('速达国际', $carrier->displayName());
+        self::assertSame('other', $carrier->aftership_slug);
+        self::assertSame('other', app(\App\Modules\Logistics\Application\AfterShipCarrierCatalog::class)->slug('4px express'));
+
         self::assertSame($newDefault->id, $carrier->default_service_id);
         self::assertSame('SD标准挂号-带电（默认）', $newDefault->fresh()->name_zh);
     }

@@ -1,3 +1,11 @@
+# OWNER-FROZEN ERP1 TRACKING SYNC COMPATIBILITY V1.1（2026-12-10）
+
+**Rule ID: ERP1_WOO_TRACKING_ORDER_IDENTITY_CARRIER_MASTER_V11.** Tracking writeback is identified by the canonical WooCommerce connection + original root order ID and actual shipment Tracking, not by product SKU or mandatory Woo line-item IDs. Human replacements, deleted or added gifts, split/composite SKUs and full replacement must never be blocked solely by missing, stale or already-bound product-line associations. Preserve trustworthy existing bindings as optional enrichment; if unavailable or rejected before any remote write, use an order-level AfterShip package without guessing IDs or overwriting other packages. Keep canonical payment, actual shipped facts, root/child linkage, protected remote states, genuine carrier/Tracking conflicts, archive scope, independent permissions, idempotency, and complete-family readback before Completed. Never modify website products, inventory, fulfillment or API credentials to recover Tracking. No automatic re-shipping.
+
+The existing logistics carrier master owns editable AfterShip Slug; all Woo write/read paths use the same resolver. Retain historical names and aliases; seed only reliable mappings (Weship/纬狮 = 360lion; 德邦 = deppon; KingTrans/唐歌 = other pending a verified official counterpart). For unfamiliar carriers, check the official AfterShip directory and record its actual slug or explicitly use Others (other) when no reliable match exists. An unreviewed name uses other without blocking actual Tracking, but remains visibly pending directory review; never guess a carrier or reverse-map other into a particular company. No extra API credentials or carrier connections may be created by this workflow. Preserve already verified packages and never overwrite carrier conflicts automatically. ERP1 only. CI, isolated tests, schema backup, and actual production readback are distinct release gates.
+
+---
+
 # OWNER-FROZEN ERP1 UNIFIED ARCHITECTURE V1.0（2026-12-09）
 
 **Rule ID: ERP1_UNIFIED_ARCHITECTURE_V1. Permanent reuse-first development rule.**

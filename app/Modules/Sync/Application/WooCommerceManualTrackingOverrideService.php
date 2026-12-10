@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Application;
 
+use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -186,7 +187,7 @@ final class WooCommerceManualTrackingOverrideService
                 'quantity' => (int) $item->quantity,
             ])->all();
             if ($order->items->contains(fn ($item) => (int) $item->woocommerce_component_index > 0)) {
-                $lineItems = WooCompositeTrackingBindings::forPackage($order, $root);
+                $lineItems = WooCompositeTrackingBindings::optionalForPackage($order, $root);
             } elseif (count(array_unique(array_column($lineItems, 'id'))) !== count($lineItems)) {
                 $lineItems = [];
             }
@@ -194,7 +195,8 @@ final class WooCommerceManualTrackingOverrideService
 
         // Never bypass protected WooCommerce statuses. The gateway checks
         // remote status again before writing, covering status races.
-        $tracking = $this->gateway->syncTracking(
+        $tracking = WooOrderPackageTrackingWriter::write(
+            $this->gateway,
             $providerId, $slug, $number, $shipDate, $lineItems
         );
         if (! ($tracking['verified'] ?? false)) {
@@ -333,17 +335,6 @@ final class WooCommerceManualTrackingOverrideService
 
     private function carrierSlug(string $carrier): string
     {
-        $normalized = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', $carrier)) ?? $carrier));
-        foreach ((array) config('erp_logistics.carriers', []) as $definition) {
-            $aliases = [...(array) ($definition['aliases'] ?? []), (string) ($definition['value'] ?? '')];
-            foreach ($aliases as $alias) {
-                $value = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', (string) $alias)) ?? (string) $alias));
-                if ($normalized !== '' && $value === $normalized) {
-                    return (string) $definition['aftership_slug'];
-                }
-            }
-        }
-
-        return 'other';
+        return app(AfterShipCarrierCatalog::class)->slug($carrier);
     }
 }

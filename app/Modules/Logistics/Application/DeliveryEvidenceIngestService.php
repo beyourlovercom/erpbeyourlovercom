@@ -189,20 +189,9 @@ final class DeliveryEvidenceIngestService
 
     private function afterShipSlug(string $carrier): ?string
     {
-        $carrier = strtolower(trim($carrier));
-        foreach ((array) config('erp_logistics.carriers', []) as $definition) {
-            $names = [strtolower(trim((string) ($definition['value'] ?? '')))];
-            foreach ((array) ($definition['aliases'] ?? []) as $alias) {
-                $names[] = strtolower(trim((string) $alias));
-            }
-            if (in_array($carrier, $names, true)) {
-                $slug = trim((string) ($definition['aftership_slug'] ?? ''));
+        $slug = app(AfterShipCarrierCatalog::class)->slug($carrier);
 
-                return $slug === '' ? null : $slug;
-            }
-        }
-
-        return null;
+        return $slug === 'other' ? null : $slug;
     }
 
     /** @return array<string,mixed> */

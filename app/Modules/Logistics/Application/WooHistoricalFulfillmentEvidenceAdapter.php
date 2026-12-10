@@ -180,7 +180,7 @@ final class WooHistoricalFulfillmentEvidenceAdapter
 
     private function canonicalCarrier(string $slug): ?string
     {
-        if ($slug === '') {
+        if ($slug === '' || $slug === 'other') {
             return null;
         }
         foreach ($this->carrierCatalog() as $carrier) {

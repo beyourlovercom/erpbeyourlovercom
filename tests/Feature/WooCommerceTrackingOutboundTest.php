@@ -183,21 +183,22 @@ final class WooCommerceTrackingOutboundTest extends TestCase
         $this->assertSame(1, $gateway->calls);
     }
 
-    public function test_unknown_carrier_is_blocked_before_remote_write(): void
+    public function test_unknown_carrier_uses_other_and_missing_line_item_identity_does_not_block_tracking(): void
     {
         $gateway = new FakeWooCommerceTrackingGateway;
         $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
-        [, $order] = $this->scenario(carrier: 'Mystery Logistics');
+        [$user, $order] = $this->scenario(carrier: 'Mystery Logistics');
+        $order->items()->update(['woocommerce_line_item_id' => null]);
 
-        $this->expectException(\DomainException::class);
-        $this->expectExceptionMessage('尚未配置 AfterShip provider slug');
+        $service = app(WooCommerceTrackingOutboundService::class);
+        $this->assertSame('other', $service->describeOrder($order->fresh())['provider_slug']);
+        $this->assertSame([], $service->describeOrder($order->fresh())['line_items']);
+        $this->assertSame('completed', $service->pushOne($order->fresh(), $user)['status']);
+        $this->assertSame('other', $gateway->publishedPackages[7001][0]['provider']);
+        $shipmentId = $order->fresh()->shipment->id;
+        $actual = app(\App\Modules\Logistics\Application\LogisticsTrackingListStatus::class)->forShipments([$shipmentId], true);
+        $this->assertTrue($actual[$shipmentId]['verified_remote_tracking']);
 
-        try {
-            app(WooCommerceTrackingOutboundService::class)->pushOne($order, null);
-        } finally {
-            $this->assertSame(0, $gateway->calls);
-            $this->assertDatabaseCount('sync_outbox', 0);
-        }
     }
 
     public function test_manual_button_reconciles_legacy_metadata_only_intent_without_500_or_duplicate_outbox(): void

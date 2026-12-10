@@ -34,5 +34,11 @@
     "growth_bound": "One link per existing SCM batch; no polling rows.",
     "retention": "Retain link evidence with both business records.",
     "recovery": "Restore from verified DB backup together with independent order versions and SCM batch identity."
+  },
+  "2026_12_10_090000_add_aftership_slug_to_logistics_carriers.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable string column per existing carrier master; no new rows or polling history.",
+    "retention": "Retain verified mappings and explicit other fallback alongside canonical carrier records; preserve historical carrier identities.",
+    "recovery": "Verify pre-release database backup; retain configured slug values before any schema rollback, and restore carrier mapping from the verified backup if required."
   }
 }

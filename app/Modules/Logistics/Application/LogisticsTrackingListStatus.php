@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\ManualSyncStatus;
@@ -198,6 +199,7 @@ final class LogisticsTrackingListStatus
             }
         }
 
+        $carrierMasters = Carrier::query()->get(['name', 'name_en', 'name_zh', 'aftership_slug']);
         foreach ($providerByShipment as $shipmentId => $providerOrderId) {
             $snapshot = $snapshots[$providerOrderId] ?? null;
             $shipment = $shipmentFacts->get($shipmentId);
@@ -230,7 +232,7 @@ final class LogisticsTrackingListStatus
                 continue;
             }
 
-            $expectedProvider = $this->providerSlugForCarrier((string) $shipment->carrier);
+            $expectedProvider = AfterShipCarrierCatalog::fromMasters((string) $shipment->carrier, $carrierMasters);
             $matchingProvider = array_filter($matches, fn (array $item): bool => $expectedProvider !== ''
                 && trim((string) ($item['provider'] ?? '')) !== ''
                 && trim((string) ($item['provider'] ?? '')) === $expectedProvider
@@ -262,23 +264,6 @@ final class LogisticsTrackingListStatus
     private function remoteSnapshotCacheKey(string $connection, int $providerOrderId): string
     {
         return 'erp:woo-tracking-snapshot:v1:'.sha1($connection).':'.$providerOrderId;
-    }
-
-    private function providerSlugForCarrier(string $carrier): string
-    {
-        $normalize = static fn (string $value): string => strtolower(trim(preg_replace(
-            '/\\s+/', ' ', str_replace(['_', '-'], ' ', $value),
-        ) ?? $value));
-        $normalized = $normalize($carrier);
-        foreach ((array) config('erp_logistics.carriers', []) as $definition) {
-            foreach ([...(array) ($definition['aliases'] ?? []), (string) ($definition['value'] ?? '')] as $alias) {
-                if ($normalized !== '' && $normalized === $normalize((string) $alias)) {
-                    return (string) ($definition['aftership_slug'] ?? '');
-                }
-            }
-        }
-
-        return '';
     }
 
     /** @param array{status:string,reason:?string}|null $outbox */

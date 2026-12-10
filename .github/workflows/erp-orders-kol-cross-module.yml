@@ -5,6 +5,17 @@ on:
     branches: [main]
     paths:
       - 'app/Modules/Orders/**'
+      - 'app/Modules/Sync/**'
+      - 'app/Modules/Logistics/Application/AfterShipCarrierCatalog.php'
+      - 'app/Modules/Logistics/Application/LogisticsTrackingListStatus.php'
+      - 'app/Modules/Logistics/Experience/Controllers/CarrierController.php'
+      - 'app/Modules/Logistics/Infrastructure/Models/Carrier.php'
+      - 'resources/js/Pages/Logistics/Carriers/**'
+      - 'config/erp_logistics.php'
+      - 'database/migrations/*aftership_slug*'
+      - 'tests/Feature/HttpWooCommerceTrackingGatewayTest.php'
+      - 'tests/Feature/Logistics/CarrierMasterV2Test.php'
+      - 'tests/Feature/WooCommerceTrackingOutboundTest.php'
       - 'app/Modules/Logistics/Application/AllocationFreezeLifecycle.php'
       - 'app/Modules/Logistics/Application/ShipmentService.php'
       - 'app/Modules/Logistics/Application/Domestic/DomesticReviewDecisionService.php'
@@ -95,5 +106,9 @@ jobs:
         run: php artisan test tests/Feature/Orders tests/Feature/Kol
       - name: Composite SKU inbound, reconciliation and tracking regression
         run: php artisan test tests/Feature/WooCommerceInboundTest.php tests/Feature/WooCommerceAutomaticOrderSyncTest.php tests/Feature/WooCommerceTrackingOutboundTest.php
+      - name: Tracking order-identity and shared carrier mapping regression
+        run: |
+          php artisan test tests/Feature/HttpWooCommerceTrackingGatewayTest.php tests/Feature/Logistics/CarrierMasterV2Test.php tests/Feature/LogisticsTrackingPushControllerTest.php tests/Feature/Logistics/LogisticsTrackingListStatusTest.php tests/Feature/Logistics/DeliveryEvidenceIngestTest.php
+          npx vitest run resources/js/Pages/Logistics/Carriers/Index.test.ts resources/js/Pages/Logistics/Carriers/Show.test.ts
       - name: Diff check
         run: git diff --check origin/main...HEAD
