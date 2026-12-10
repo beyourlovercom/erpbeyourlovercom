@@ -10,6 +10,7 @@ use App\Modules\B2b\Application\OriginalXlsxPriceExport;
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\PriceListReader;
 use App\Modules\B2b\Application\SourceWorkbookImages;
+use App\Modules\Products\Application\ProductService;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use Illuminate\Http\Request;
@@ -33,8 +34,58 @@ final class SourceWorkbookController
     {
         $preview = json_decode($version->preview, true, flags: JSON_THROW_ON_ERROR);
         $mappings = DB::table('b2b_source_mappings')->where('source_version_id', $version->id)->get()->keyBy('row_index');
-        $productIds = collect(array_column($preview['rows'], 'product_id'))->merge($mappings->where('state', 'approved')->pluck('product_id'))->filter()->unique()->values();
+        // Original workbooks are immutable; resolve against the live catalogue on each read.
+        $key = fn ($sku) => mb_strtolower(trim((string) $sku));
+        $keys = collect($preview['rows'])->pluck('sku')->map($key)->unique()->values();
+        $occupied = Product::query()->whereIn(DB::raw('LOWER(TRIM(sku))'), $keys)->pluck('sku')->map($key)->flip();
+        $exact = Product::query()->businessCatalog()->where('is_active', true)
+            ->whereIn(DB::raw('LOWER(TRIM(sku))'), $keys)->get(['id', 'sku', 'name'])->groupBy(fn ($p) => $key($p->sku));
+        // Approved row mappings are durable evidence; reuse only earlier versions of the same brand.
+        $history = [];
+        $oldMappings = DB::table('b2b_source_mappings as m')
+            ->join('b2b_source_workbooks as w', 'w.id', '=', 'm.source_version_id')
+            ->where('w.brand', $version->brand)->where('w.id', '<', $version->id)
+            ->where('m.state', 'approved')->get(['m.*', 'w.preview']);
+        foreach ($oldMappings as $old) {
+            $oldRow = json_decode($old->preview, true, flags: JSON_THROW_ON_ERROR)['rows'][$old->row_index] ?? null;
+            if ($oldRow && $keys->contains($key($oldRow['sku']))) {
+                $history[$key($oldRow['sku'])][] = $old;
+            }
+        }
+        $productIds = $exact->flatten(1)->pluck('id')
+            ->merge($mappings->where('state', 'approved')->pluck('product_id'))
+            ->merge(collect($history)->flatten(1)->pluck('product_id'))->filter()->unique()->values();
         $products = Product::query()->businessCatalog()->where('is_active', true)->whereIn('id', $productIds)->get(['id', 'sku', 'name'])->keyBy('id');
+        $plan = [];
+        $historical = [];
+        foreach ($preview['rows'] as $index => $source) {
+            $mapping = $mappings->get($index);
+            $matches = $exact->get($key($source['sku']), collect());
+            $candidate = null;
+            if ($mapping && $mapping->state === 'approved') {
+                $p = $products->get($mapping->product_id);
+                if ($p && $p->sku === $mapping->product_sku && ($matches->isEmpty() || ($matches->count() === 1 && $matches->first()->id === $p->id))) {
+                    $candidate = $p;
+                }
+            } elseif (! $mapping) {
+                if ($matches->count() === 1 && (! $source['product_id'] || $source['product_id'] === (int) $matches->first()->id)) {
+                    $candidate = $matches->first();
+                } elseif ($matches->isEmpty() && ! $source['product_id'] && ! $occupied->has($key($source['sku']))) {
+                    $prior = collect($history[$key($source['sku'])] ?? []);
+                    $identities = $prior->map(fn ($m) => $m->product_id.':'.$m->product_sku)->unique();
+                    if ($identities->count() === 1) {
+                        $m = $prior->first();
+                        $p = $products->get($m->product_id);
+                        if ($p && $p->sku === $m->product_sku) {
+                            $candidate = $p;
+                            $historical[$index] = $m;
+                        }
+                    }
+                }
+            }
+            $plan[$index] = $candidate;
+        }
+        $counts = collect($plan)->filter()->countBy(fn ($p) => $p->id);
         $published = collect();
         $measurements = collect();
         if ($includeConflicts) {
@@ -46,14 +97,13 @@ final class SourceWorkbookController
         foreach ($preview['rows'] as $index => &$source) {
             $mapping = $mappings->get($index);
             $source['mapping'] = $mapping ? ['state' => $mapping->state, 'product_id' => $mapping->product_id, 'product_sku' => $mapping->product_sku, 'reason' => $mapping->reason, 'review_note' => $mapping->review_note] : null;
-            $product = null;
-            if ($source['product_id']) {
-                $candidate = $products->get($source['product_id']);
-                $product = $candidate && mb_strtolower($candidate->sku) === mb_strtolower($source['sku']) ? $candidate : null;
-            } elseif ($mapping && $mapping->state === 'approved') {
-                $candidate = $products->get($mapping->product_id);
-                $product = $candidate && $candidate->sku === $mapping->product_sku ? $candidate : null;
+            $product = $plan[$index];
+            if ($product && $counts->get($product->id) !== 1) {
+                $product = null;
             }
+            $source['can_create'] = ! $product && ! $mapping && ! $source['product_id']
+                && ! $occupied->has($key($source['sku'])) && empty($history[$key($source['sku'])]);
+            $source['match_method'] = $product ? (isset($historical[$index]) ? 'history' : ($mapping ? 'manual' : 'exact')) : null;
             $source['product_id'] = $product?->id;
             $source['name'] = $product?->name;
             $source['resolved_sku'] = $product?->sku;
@@ -82,6 +132,12 @@ final class SourceWorkbookController
         unset($source);
         $preview['issues'] = array_values(array_filter($preview['issues'], fn ($issue) => ! isset($resolved[$issue['sheet'].':'.$issue['row']])));
 
+        foreach ($preview['rows'] as $source) {
+            if (! $source['product_id'] && ! collect($preview['issues'])->contains(fn ($i) => $i['sheet'] === $source['source_sheet'] && $i['row'] === $source['source_row'])) {
+                $preview['issues'][] = ['sheet' => $source['source_sheet'], 'row' => $source['source_row'], 'sku' => $source['sku'], 'reason' => '当前商品身份未唯一匹配，请人工核对。'];
+            }
+        }
+
         return $preview;
     }
 
@@ -94,9 +150,12 @@ final class SourceWorkbookController
             $v = DB::table('b2b_source_workbooks')->where('id', $version)->lockForUpdate()->first() ?? abort(404);
             $raw = json_decode($v->preview, true, flags: JSON_THROW_ON_ERROR);
             $source = $raw['rows'][$d['index']] ?? abort(422, '原件行不存在或价格无效。');
-            abort_if($source['product_id'], 422, '原件已有精确匹配，不允许另行映射。');
+            $live = $this->resolvedPreview($v, false);
+            abort_if($live['rows'][$d['index']]['product_id'], 422, '原件已有有效匹配，不允许另行映射。');
             $p = Product::query()->businessCatalog()->where('is_active', true)->findOrFail($d['product_id']);
-            abort_if(collect($raw['rows'])->contains(fn ($row) => $row['product_id'] === (int) $p->id), 422, '该产品已在本原件中精确匹配，禁止重复。');
+            $exact = Product::query()->businessCatalog()->where('is_active', true)->whereRaw('LOWER(TRIM(sku)) = ?', [mb_strtolower(trim($source['sku']))])->pluck('id');
+            abort_if($exact->isNotEmpty() && ($exact->count() !== 1 || (int) $exact->first() !== (int) $p->id), 422, '存在精确 SKU 或身份冲突，禁止映射至其他商品。');
+            abort_if(collect($live['rows'])->contains(fn ($row) => $row['product_id'] === (int) $p->id), 422, '该产品已在本原件中精确匹配，禁止重复。');
             $existing = DB::table('b2b_source_mappings')->where('source_version_id', $version)->where('row_index', $d['index'])->first();
             abort_if($existing && $existing->state !== 'rejected', 409, '该行已有待审或已批准映射。');
             abort_if(DB::table('b2b_source_mappings')->where('source_version_id', $version)->where('product_id', $p->id)->where('row_index', '!=', $d['index'])->exists(), 409, '该产品已有其他原件行映射。');
@@ -110,6 +169,31 @@ final class SourceWorkbookController
             $prices->record($r->user(), 'source_mapping_confirmed', $book->id, null, ['source_version_id' => $version, 'index' => $d['index'], 'product_id' => $p->id, 'reason' => $d['reason']]);
 
             return response()->json(['ok' => true], 201);
+        });
+    }
+
+    public function createProduct(Request $r, int $version, ProductService $products, PriceBookService $prices)
+    {
+        $this->guard($r, true);
+        abort_unless($r->user()->can('products.operate'), 403);
+        $d = $r->validate(['index' => 'required|integer|min:0', 'name' => 'required|string|max:255']);
+
+        return DB::transaction(function () use ($r, $version, $d, $products, $prices) {
+            $v = DB::table('b2b_source_workbooks')->where('id', $version)->lockForUpdate()->first() ?? abort(404);
+            $source = $this->resolvedPreview($v, false)['rows'][$d['index']] ?? abort(422);
+            abort_unless($source['can_create'], 409, '已有商品或历史身份冲突，请先核对。');
+            abort_if(trim($d['name']) === '', 422, '请填写商品名称。');
+            $sku = trim($source['sku']);
+            abort_if(Product::query()->whereRaw('LOWER(TRIM(sku)) = ?', [mb_strtolower($sku)])->exists(), 409, 'SKU 已存在，请重新匹配。');
+            try {
+                $p = $products->createManual(['sku' => $sku, 'name' => trim($d['name']), 'brand' => $v->brand === 'BYL' ? 'BEYOURLOVER' : 'MOMONII', 'is_active' => true]);
+            } catch (\RuntimeException $e) {
+                abort(422, $e->getMessage());
+            }
+            $book = DB::table('b2b_price_books')->where('identity_key', 'standard')->firstOrFail();
+            $prices->record($r->user(), 'source_product_created', $book->id, null, ['source_version_id' => $version, 'index' => $d['index'], 'product_id' => $p->id, 'sku' => $sku]);
+
+            return response()->json(['product_id' => $p->id], 201);
         });
     }
 
