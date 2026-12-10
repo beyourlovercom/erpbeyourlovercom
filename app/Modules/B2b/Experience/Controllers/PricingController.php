@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 final class PricingController
@@ -110,8 +114,82 @@ final class PricingController
         $format = fn ($v) => $v ? ['id' => (int) $v->id, 'payload' => $this->service->effectivePayload($b, $v), 'submitted_by' => (int) $v->submitted_by, 'reviewed_at' => $v->reviewed_at] : null;
 
         return response()->json(['book' => $this->service->summary($b), 'published' => $format($published), 'pending' => $format($pending), 'can_edit' => $this->service->canEdit($r->user(), $b),
+            'dropshipping_cost_basis' => $b->kind === 'standard' ? PriceBookService::DROPSHIPPING_COSTS : null,
+            'cost_details_url' => $b->kind === 'standard' && $r->user()->can('analysis.view') ? route('accounting.order-costs', [], false) : null,
             'default_terms' => $b->kind === 'dealer' && ! $published ? $this->service->approvedCatalogue()['terms'] : [],
             'warehouses' => $b->kind === 'standard' ? [] : collect(app(InventoryAvailabilityReader::class)->activeWarehouses())->map(fn ($w) => ['id' => $w['id'], 'name' => $w['name']])->values()]);
+    }
+
+    /** New derived price list; archived XLS/XLSX originals are never rewritten. */
+    public function export(Request $r, int $book)
+    {
+        $b = $this->service->book($book);
+        abort_unless(in_array($b->kind, ['standard', 'dealer'], true) && $this->service->canView($r->user(), $b), 403);
+        $brand = $r->validate(['brand' => 'nullable|in:BYL,MOMONII'])['brand'] ?? null;
+        $revision = $this->service->revision($b) ?? abort(409, '尚未发布报价。');
+        $payload = $this->service->effectivePayload($b, $revision);
+        $rows = collect($payload['rows']);
+        $live = Product::query()->businessCatalog()->where('is_active', true)->whereIn('id', $rows->pluck('product_id'))->pluck('sku', 'id');
+        $rows = $rows->filter(fn ($row) => $live->get($row['product_id']) === $row['sku'] && (! $brand || PriceBookService::catalogueBrand($row) === $brand));
+        $standard = $b->kind === 'standard';
+        $drop = ($payload['policy']['price_mode'] ?? 'dealer') === 'dropshipping';
+        $tierMode = $payload['policy']['dropshipping_public_tiers'] ?? 'msrp';
+        $columns = ['msrp' => 'MSRP (USD)', 'wholesale_price' => 'Wholesale (USD)', 'distributor_price' => 'Distributor (USD)'];
+        if ($standard) {
+            $columns['dropshipping_price'] = 'Dropshipping (USD)';
+        } elseif ($drop) {
+            $columns = $tierMode === 'all' ? $columns : ($tierMode === 'msrp' ? array_intersect_key($columns, ['msrp' => true]) : []);
+        } elseif (empty($payload['terms']['show_standard_prices'])) {
+            $columns = [];
+        }
+        $sheetBook = new Spreadsheet;
+        $sheet = $sheetBook->getActiveSheet();
+        $sheet->setTitle('Price list');
+        $headers = ['SKU', 'Product', ...array_values($columns), ...($standard ? [] : [$drop ? 'Dropshipping Price (USD)' : 'Your Price (USD)']), ...($standard || $drop ? ['Dropshipping MOQ', 'Shipping'] : ['MOQ'])];
+        $sheet->fromArray($headers, null, 'A1');
+        $rowNum = 2;
+        foreach ($rows as $row) {
+            $values = [$row['sku'], $row['name']];
+            $tiers = $standard ? $row : ($row['public_tiers'] ?? []);
+            foreach (array_keys($columns) as $key) {
+                $values[] = $tiers[$key] ?? '';
+            }
+            if (! $standard) {
+                $values[] = $row['unit_price'];
+            }
+            if ($standard || $drop) {
+                $values[] = '1';
+                $values[] = 'Actual shipping charged separately';
+            } else {
+                $values[] = (string) ($row['moq'] ?? '');
+            }
+            foreach ($values as $i => $value) {
+                $cell = Coordinate::stringFromColumnIndex($i + 1).$rowNum;
+                $priceEnd = 2 + count($columns) + ($standard ? 0 : 1);
+                if ($i >= 2 && $i < $priceEnd && $value !== '') {
+                    $sheet->setCellValueExplicit($cell, (float) $value, DataType::TYPE_NUMERIC);
+                    $sheet->getStyle($cell)->getNumberFormat()->setFormatCode('0.00');
+                } else {
+                    $sheet->setCellValueExplicit($cell, (string) $value, DataType::TYPE_STRING);
+                }
+            }
+            $rowNum++;
+        }
+        $last = Coordinate::stringFromColumnIndex(count($headers));
+        $sheet->getStyle("A1:{$last}1")->getFont()->setBold(true);
+        $sheet->freezePane('C2');
+        $sheet->setAutoFilter("A1:{$last}".max(1, $rowNum - 1));
+        foreach (range(1, count($headers)) as $i) {
+            $sheet->getColumnDimensionByColumn($i)->setWidth($i === 2 ? 38 : 24);
+        }
+
+        return response()->streamDownload(function () use ($sheetBook) {
+            try {
+                (new Xlsx($sheetBook))->save('php://output');
+            } finally {
+                $sheetBook->disconnectWorksheets();
+            }
+        }, 'B2B-'.($brand ?? $b->kind).'-V'.$revision->id.'.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private, no-store']);
     }
 
     public function brandShares(Request $r)
@@ -123,12 +201,14 @@ final class PricingController
     {
         $brand = $r->validate(['brand' => 'required|in:BYL,MOMONII'])['brand'];
         $this->service->issueBrandShare($r->user(), $brand);
+
         return response()->json(['path' => '/b2b/share/'.($brand === 'BYL' ? 'global' : 'm')])->header('Cache-Control', 'private, no-store');
     }
 
     public function approvedCatalogue(Request $r)
     {
         abort_unless($r->user()->can('b2b.view'), 403);
+
         return response()->json($this->service->approvedCatalogue());
     }
 
@@ -141,6 +221,12 @@ final class PricingController
             ->where(fn ($q) => $q->where('sku', 'like', '%'.$d['search'].'%')->orWhere('name', 'like', '%'.$d['search'].'%'))
             ->orderBy('sku')->limit(50)->get(['id', 'sku', 'name', 'brand']);
         $refs = $this->service->references($products->pluck('id')->all());
+        if ($d['kind'] === 'partner') {
+            foreach ($refs as &$ref) {
+                unset($ref['dropshipping_price']);
+            }
+            unset($ref);
+        }
 
         return response()->json(['products' => $products->map(fn ($p) => [...$p->only(['id', 'sku', 'name', 'brand']), 'reference' => $refs[(string) $p->id] ?? null])]);
     }
@@ -224,6 +310,7 @@ final class PricingController
                 $r->session()->put($key, $grant);
             }
         }
+
         return [$this->service->publicShareToken($book, $token), $slug === null ? ($d['share_id'] ?? null) : null];
     }
 

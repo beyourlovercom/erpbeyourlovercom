@@ -27,6 +27,7 @@ final class ProductStandardPrice
         $pending = $this->prices->revision($book, 'pending');
 
         return [
+            'dropshipping_markup' => $revision?->payload['terms']['dropshipping_markup'] ?? PriceBookService::DEFAULT_DROPSHIPPING_MARKUP,
             'revision_id' => $revision?->id,
             'published' => $row,
             'pending' => collect($pending?->payload['rows'] ?? [])->firstWhere('product_id', $product->id),

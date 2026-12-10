@@ -29,6 +29,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::post('/b2b/data/companies', [C::class, 'createCompany'])->middleware('throttle:30,1,b2b-company')->name('b2b.company.store');
     Route::post('/b2b/data/books', [C::class, 'createBook'])->middleware('throttle:30,1,b2b-book')->name('b2b.book.store');
     Route::get('/b2b/data/books/{book}', [C::class, 'show'])->whereNumber('book')->name('b2b.book.show');
+    Route::get('/b2b/data/books/{book}/export', [C::class, 'export'])->whereNumber('book')->middleware('throttle:20,1,b2b-export')->name('b2b.book.export');
     Route::post('/b2b/data/books/{book}/submit', [C::class, 'submit'])->whereNumber('book')->middleware('throttle:20,1,b2b-submit')->name('b2b.book.submit');
     Route::post('/b2b/data/books/{book}/review', [C::class, 'review'])->whereNumber('book')->middleware('throttle:30,1,b2b-review')->name('b2b.book.review');
     Route::post('/b2b/data/books/{book}/short-share', [C::class, 'configureShortShare'])->whereNumber('book')->middleware('throttle:15,1,b2b-short-share');
