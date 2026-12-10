@@ -28,6 +28,7 @@ final class IndependentRestockServiceTest extends TestCase
         Schema::create('product_parameter_submissions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('created_by'); $t->unsignedBigInteger('task_id')->nullable(); $t->string('status'); $t->json('measurements')->nullable(); $t->json('accessories')->nullable(); $t->text('notes')->nullable(); $t->timestamp('submitted_at')->nullable(); $t->timestamp('reviewed_at')->nullable(); $t->timestamps(); });
         (require database_path('migrations/2026_12_07_170000_create_independent_restock_orders.php'))->up();
         (require database_path('migrations/2026_12_10_090000_create_independent_restock_shortfalls.php'))->up();
+        (require database_path('migrations/2026_12_10_180000_create_ca_restock_inbounds.php'))->up();
         DB::table('users')->insert(['id' => 1]);
         DB::table('warehouses')->insert(['id' => 1]);
         DB::table('products')->insert(['id' => 1, 'sku' => 'REAL-SKU']);

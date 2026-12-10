@@ -1316,7 +1316,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $order = Order::query()->create([
             'internal_order_number' => 'ALLOC-'.uniqid(),
-            'erp_order_id' => '007-0911-'.random_int(10000, 99999),
+            'erp_order_id' => sprintf('007-0911-%05d', 10000 + (int) Order::query()->max('id')),
             'source_type' => 'manual',
             'order_kind' => 'customer',
             'external_order_number' => 'EXT-'.uniqid(),

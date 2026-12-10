@@ -47,8 +47,10 @@ requireFile(jobPath, 'job')
 requireFile(templatePath, 'BarTender master')
 const renderScript = path.join(runtimeDir, 'render-label.cjs')
 const embedScript = path.join(runtimeDir, 'embed-picture.vbs')
+const verifyScript = path.join(runtimeDir, 'verify-btw.vbs')
 requireFile(renderScript, 'render-label.cjs')
 requireFile(embedScript, 'embed-picture.vbs')
+requireFile(verifyScript, 'verify-btw.vbs')
 
 const cscript = path.join(process.env.WINDIR || 'C:\\Windows', 'SysWOW64', 'cscript.exe')
 requireFile(cscript, '32-bit cscript')
@@ -94,16 +96,31 @@ try {
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     const render = JSON.parse(renderRaw.trim())
 
-    const btOutput = execFileSync(cscript, ['//nologo', embedScript, templatePath, png, btw], {
+    const shortBtw = path.join(temp, 'label-' + artifacts.length + '.btw')
+    const saved = execFileSync(cscript, ['//nologo', embedScript, templatePath, png, shortBtw], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, windowsHide: true,
     }).trim()
-    const btOk = btOutput.split(/\r?\n/).find((line) => line.startsWith('BT_OK'))
+    if (!saved.includes('BT_SAVED')) throw new Error('BarTender save did not succeed')
+    let btOk = null, verifyError = null
+    for (let attempt=0;attempt<3;attempt++) {
+      // A separate cscript process is required to release legacy COM references.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500*(attempt+1))
+      try {
+        const btOutput = execFileSync(cscript, ['//nologo', verifyScript, shortBtw], { encoding:'utf8', stdio:['ignore','pipe','pipe'], timeout:60000, windowsHide:true }).trim()
+        btOk = btOutput.split(/\r?\n/).find(line => line.startsWith('BT_OK'))
+        if (btOk) break
+      } catch (e) { verifyError=e }
+    }
+    if (!btOk && verifyError) throw verifyError
+    if (btOk) fs.copyFileSync(shortBtw, btw)
     if (!btOk) throw new Error(`BarTender did not return BT_OK for ${labelSku}`)
     if (!bartenderRuntime) bartenderRuntime = btOk
 
     fs.rmSync(png, { force: true })
     requireFile(btw, `${labelSku} BTW`)
+    const header = fs.readFileSync(btw).subarray(0, 512).toString('ascii')
+    if (!header.includes('Document: CompatibleVersion=9.4; ArchiveVersion=88411')) throw new Error('Factory BarTender 9.4 compatibility header missing')
     requireFile(pdf, `${labelSku} PDF`)
     if (fs.statSync(btw).size < 1024) throw new Error(`${labelSku} BTW is unexpectedly small`)
     if (fs.statSync(pdf).size < 1024) throw new Error(`${labelSku} PDF is unexpectedly small`)
@@ -141,8 +158,9 @@ try {
   fs.renameSync(staging, outputDir)
   process.stdout.write(`BLUE_LABEL_JOB_OK job_id=${job.job_id} items=${job.items.length} output=${outputDir}\n`)
 } catch (error) {
-  fs.rmSync(staging, { recursive: true, force: true })
+  process.stderr.write('BLUE_LABEL_GENERATION_ERROR '+String(error.stdout || '')+' '+String(error.stderr || error.message || error)+'\n')
+  try { fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) } catch (cleanup) { process.stderr.write('BLUE_LABEL_STAGING_CLEANUP_WARNING '+cleanup.code+'\n') }
   throw error
 } finally {
-  fs.rmSync(temp, { recursive: true, force: true })
+  try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) } catch (cleanup) { process.stderr.write('BLUE_LABEL_TEMP_CLEANUP_WARNING '+cleanup.code+'\n') }
 }

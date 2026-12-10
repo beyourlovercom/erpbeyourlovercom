@@ -46,6 +46,11 @@ final class WarehouseRestockPackageService
             throw ValidationException::withMessages(['worker_artifact' => '蓝标文件 SHA-256 不匹配。']);
         }
 
+        if($job->independent_restock_order_id){
+            $header=file_get_contents($real,false,null,0,512);
+            if(($kind==='btw'&&!str_contains((string)$header,'Document: CompatibleVersion=9.4; ArchiveVersion=88411'))||($kind==='pdf'&&!str_starts_with((string)$header,'%PDF-')))
+                throw ValidationException::withMessages(['worker_artifact'=>'蓝标文件格式或9.4兼容版本错误。']);
+        }
         $path = $this->artifactPath($job, $kind, $labelSku);
         $disk = Storage::disk('local');
 
@@ -96,7 +101,13 @@ final class WarehouseRestockPackageService
         }
 
         $piPath = $root.'/PI.xlsx';
-        $piBytes = $this->generatePi($job);
+        if($job->independent_restock_order_id){
+            $v=\Illuminate\Support\Facades\DB::table('independent_restock_versions')->where('order_id',$job->independent_restock_order_id)->where('version',2)->first();
+            abort_unless($v&&hash_equals($job->plan_snapshot_checksum,hash('sha256',$v->payload)),409);
+            $book=app(\App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook::class)->build(json_decode($v->payload,true,512,JSON_THROW_ON_ERROR),2);
+            $tmp=tempnam(sys_get_temp_dir(),'restock-v2-');
+            try{(new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($tmp);$piBytes=file_get_contents($tmp);}finally{$book->disconnectWorksheets();@unlink($tmp);}
+        }else $piBytes = $this->generatePi($job);
         if (! $disk->put($piPath, $piBytes)) {
             throw ValidationException::withMessages(['worker_job' => 'PI.xlsx 写入失败。']);
         }
@@ -136,7 +147,7 @@ final class WarehouseRestockPackageService
                     (string) $disk->get($this->artifactPath($job, 'btw', $labelSku)),
                 );
                 $zip->addFromString(
-                    'sku标签/'.$labelSku.'.pdf',
+                    ($job->independent_restock_order_id?'蓝标/':'sku标签/').$labelSku.'.pdf',
                     (string) $disk->get($this->artifactPath($job, 'pdf', $labelSku)),
                 );
             }
@@ -207,7 +218,7 @@ final class WarehouseRestockPackageService
         return 'inventory/restock-documents/'.$job->reference;
     }
 
-    private function artifactPath(
+    public function artifactPath(
         WarehouseRestockDocumentJob $job,
         string $kind,
         string $labelSku,
