@@ -6,6 +6,7 @@ use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\WooCommerceOrderStatusUnsupportedException;
 use App\Modules\Sync\Application\WooCommerceTrackingConflictException;
+use App\Modules\Sync\Application\WooCommerceLineBindingConflictException;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
@@ -223,7 +224,7 @@ final class HttpWooCommerceTrackingGateway implements WooCommerceTrackingBatchIn
 
             $claimed = array_column($this->lineBindings($item), 'id');
             if (array_intersect($requestedIds, $claimed) !== []) {
-                throw new WooCommerceTrackingConflictException('WooCommerce line item is already assigned to another tracking package.');
+                throw new WooCommerceLineBindingConflictException('WooCommerce line item is already assigned to another tracking package.');
             }
         }
         if (count($matchingIndexes) > 1) {
@@ -394,8 +395,8 @@ final class HttpWooCommerceTrackingGateway implements WooCommerceTrackingBatchIn
     private function readOrder(int $providerOrderId): array
     {
         $payload = $this->client()->get($this->orderUrl($providerOrderId))->throw()->json();
-        if (! is_array($payload)) {
-            throw new RuntimeException('WooCommerce order response is invalid.');
+        if (! is_array($payload) || (int) ($payload['id'] ?? 0) !== $providerOrderId) {
+            throw new RuntimeException('WooCommerce order response identity is invalid.');
         }
 
         return $payload;
@@ -437,16 +438,16 @@ final class HttpWooCommerceTrackingGateway implements WooCommerceTrackingBatchIn
             $id = (int) ($binding['id'] ?? 0);
             $quantity = (int) ($binding['quantity'] ?? 0);
             if ($id <= 0 || $quantity <= 0 || isset($seen[$id])) {
-                throw new WooCommerceTrackingConflictException('WooCommerce line-item binding is invalid or duplicated.');
+                throw new WooCommerceLineBindingConflictException('WooCommerce line-item binding is invalid or duplicated.');
             }
             $seen[$id] = true;
             $item = $remote->get($id);
             if (! is_array($item)) {
-                throw new WooCommerceTrackingConflictException("WooCommerce line item {$id} is not present on the root order.");
+                throw new WooCommerceLineBindingConflictException("WooCommerce line item {$id} is not present on the root order.");
             }
             $remoteQuantity = (int) ($item['quantity'] ?? 0);
             if ($remoteQuantity < $quantity) {
-                throw new WooCommerceTrackingConflictException("WooCommerce line item {$id} quantity is lower than the ERP package quantity.");
+                throw new WooCommerceLineBindingConflictException("WooCommerce line item {$id} quantity is lower than the ERP package quantity.");
             }
             $resolved[] = ['id' => $id, 'quantity' => $quantity];
         }

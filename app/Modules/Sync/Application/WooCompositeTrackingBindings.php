@@ -7,6 +7,16 @@ use Illuminate\Database\Eloquent\Model;
 
 final class WooCompositeTrackingBindings
 {
+    /** Optional enrichment only. A real package never requires a Woo product line. */
+    public static function optionalForPackage(Model $order, Model $root): array
+    {
+        try {
+            return self::forPackage($order, $root);
+        } catch (DomainException) {
+            return [];
+        }
+    }
+
     /** @return list<array{id:int,quantity:int}> */
     public static function forPackage(Model $order, Model $root): array
     {

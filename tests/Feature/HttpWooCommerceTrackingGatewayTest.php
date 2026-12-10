@@ -227,6 +227,58 @@ final class HttpWooCommerceTrackingGatewayTest extends TestCase
         }
     }
 
+    public function test_business_write_falls_back_to_order_level_for_claimed_line_without_losing_existing_package(): void
+    {
+        $a = $this->tracking('usps', 'TRACK-A', [1001]);
+        $b = $this->tracking('4px', 'TRACK-B', []);
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/7001')
+            ->push($this->remoteOrder([$a]), 200)
+            ->push($this->remoteOrder([$a]), 200)
+            ->push(['id' => 7001], 200)
+            ->push($this->remoteOrder([$a, $b]), 200);
+
+        $result = \App\Modules\Sync\Application\WooOrderPackageTrackingWriter::write(
+            app(HttpWooCommerceTrackingGateway::class), 7001, '4px', 'TRACK-B', '2026-09-15', [['id' => 1001, 'quantity' => 1]],
+        );
+
+        self::assertTrue($result['verified']);
+        self::assertSame(2, $result['package_count']);
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'PUT'
+            && collect($request->data()['meta_data'] ?? [])->firstWhere('key', '_aftership_tracking_items')['value'][0] === $a
+            && collect($request->data()['meta_data'] ?? [])->firstWhere('key', '_aftership_tracking_items')['value'][1]['line_items'] === []);
+        self::assertCount(1, Http::recorded(fn (Request $request) => $request->method() === 'PUT'));
+    }
+
+    public function test_business_write_does_not_fallback_on_conflicting_carrier(): void
+    {
+        $a = $this->tracking('usps', 'TRACK-A', [1001]);
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/7001' => Http::response($this->remoteOrder([$a]), 200)]);
+        $this->expectException(WooCommerceTrackingConflictException::class);
+        try {
+            \App\Modules\Sync\Application\WooOrderPackageTrackingWriter::write(
+                app(HttpWooCommerceTrackingGateway::class), 7001, '4px', 'TRACK-A', '2026-09-15', [['id' => 1001, 'quantity' => 1]],
+            );
+        } finally {
+            Http::assertNotSent(fn (Request $request) => $request->method() === 'PUT');
+        }
+    }
+
+    public function test_order_identity_mismatch_never_writes_tracking(): void
+    {
+        $wrong = $this->remoteOrder();
+        $wrong['id'] = 9999;
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/7001' => Http::response($wrong, 200)]);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('identity is invalid');
+        try {
+            \App\Modules\Sync\Application\WooOrderPackageTrackingWriter::write(
+                app(HttpWooCommerceTrackingGateway::class), 7001, 'other', 'TRACK-B', '2026-09-15', [],
+            );
+        } finally {
+            Http::assertNotSent(fn (Request $request) => $request->method() === 'PUT');
+        }
+    }
+
     public function test_order_status_sync_is_idempotent_and_verified(): void
     {
         Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/7001')

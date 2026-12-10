@@ -52,6 +52,8 @@ type CarrierMaster = {
   name_en: string | null
   name_zh: string | null
   display_name: string
+  aftership_slug?: string | null
+  aftership_needs_review?: boolean
   custom_display_name: string | null
   is_active: boolean
   default_service_id: number | null
@@ -93,7 +95,7 @@ const editorError = ref('')
 const carrierForm = reactive<CarrierMaster>({ ...props.carrierMaster, services: props.carrierMaster.services.map(row => ({ ...row })) })
 const defaultServiceKey = ref(props.carrierMaster.services.find(row => row.id === props.carrierMaster.default_service_id)?.service_key ?? '')
 const syncCarrierForm = () => {
-  Object.assign(carrierForm, { ...props.carrierMaster, services: props.carrierMaster.services.map(row => ({ ...row })) })
+  Object.assign(carrierForm, { ...props.carrierMaster, aftership_slug: props.carrierMaster.aftership_needs_review ? '' : props.carrierMaster.aftership_slug, services: props.carrierMaster.services.map(row => ({ ...row })) })
   defaultServiceKey.value = props.carrierMaster.services.find(row => row.id === props.carrierMaster.default_service_id)?.service_key ?? ''
 }
 const openEditor = () => { syncCarrierForm(); editorError.value = ''; editorOpen.value = true }
@@ -116,6 +118,7 @@ const saveCarrier = () => {
   router.patch(`/logistics/carriers/${encodeURIComponent(props.carrier)}`, {
     name_zh: carrierForm.name_zh,
     name_en: carrierForm.name_en,
+    aftership_slug: carrierForm.aftership_slug || null,
     display_name: carrierForm.custom_display_name,
     is_active: carrierForm.is_active,
     default_service_id: carrierForm.default_service_id,
@@ -201,6 +204,7 @@ const saveCarrier = () => {
             <label>是否启用<div class="toggle-line"><button type="button" class="switch" :class="{ on: carrierForm.is_active }" @click="carrierForm.is_active = !carrierForm.is_active"><span></span></button><strong>{{ carrierForm.is_active ? '已启用' : '已停用' }}</strong></div><small>停用后不再用于新订单发货，历史数据不受影响</small></label>
             <label>中文名称 *<input v-model="carrierForm.name_zh" placeholder="例如：速达"></label>
             <label>英文名称 *<input v-model="carrierForm.name_en" placeholder="例如：4PX"></label>
+            <label>AfterShip Slug<input v-model.trim="carrierForm.aftership_slug" maxlength="100" pattern="[a-z0-9][a-z0-9-]*" placeholder="other"><small>请核对 <a href="https://www.aftership.com/docs/tracking/others/supported-couriers" target="_blank" rel="noopener noreferrer">AfterShip 官方目录</a>；无可靠匹配填 other，留空则暂用 Others 并标记待核查。</small></label>
             <label class="span-2">前台显示名<input v-model="carrierForm.custom_display_name" maxlength="128" placeholder="留空时默认显示中英文名称，例如：速达" aria-label="前台显示名"><small>可自由编辑；仅用于 ERP 页面与 ERP 自有表格展示，不影响内部标识、第三方模板和服务渠道</small></label>
           </div>
         </section>

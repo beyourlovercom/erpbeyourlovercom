@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
+use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
 use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
@@ -40,6 +41,8 @@ final class CarrierController
         $carriers = $masters->map(fn (Carrier $carrier): array => [
             'id' => $carrier->id,
             'name' => $carrier->name,
+            'aftership_slug' => $carrier->aftership_slug ?: AfterShipCarrierCatalog::defaultSlug($carrier->name),
+            'aftership_needs_review' => $carrier->aftership_slug === null && AfterShipCarrierCatalog::seedSlug($carrier->name) === null,
             'display_name' => $carrier->displayName(),
             'is_active' => $carrier->is_active,
             ...$this->summary($shipments->get($carrier->name, collect())),
@@ -65,6 +68,7 @@ final class CarrierController
                 },
             ],
             'name_en' => ['nullable', 'string', 'max:128'],
+            'aftership_slug' => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
         ]);
 
         $carrier = DB::transaction(function () use ($request, $validated): Carrier {
@@ -73,6 +77,7 @@ final class CarrierController
             $isChinese = preg_match('/\p{Han}/u', $name) === 1;
             $carrier = Carrier::query()->create([
                 'name' => $name,
+                'aftership_slug' => $validated['aftership_slug'] ?? AfterShipCarrierCatalog::seedSlug($name),
                 'name_en' => $english !== '' ? $english : ($isChinese ? null : $name),
                 'name_zh' => $isChinese ? $name : null,
                 'display_name' => $name,
@@ -147,6 +152,7 @@ final class CarrierController
         $payload = $request->validate([
             'name_zh' => ['required', 'string', 'max:128'],
             'name_en' => ['required', 'string', 'max:128'],
+            'aftership_slug' => ['sometimes', 'nullable', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
             'display_name' => ['nullable', 'string', 'max:128'],
             'is_active' => ['required', 'boolean'],
             'default_service_id' => ['nullable', 'integer'],
@@ -207,6 +213,7 @@ final class CarrierController
             $master->forceFill([
                 'name_zh' => trim((string) $payload['name_zh']),
                 'name_en' => trim((string) $payload['name_en']),
+                'aftership_slug' => array_key_exists('aftership_slug', $payload) ? $payload['aftership_slug'] : $master->aftership_slug,
                 'display_name' => array_key_exists('display_name', $payload)
                     ? (trim((string) ($payload['display_name'] ?? '')) ?: null)
                     : $master->display_name,
@@ -226,6 +233,8 @@ final class CarrierController
             'id' => (int) $carrier->id,
             'name' => $carrier->name,
             'name_en' => $carrier->name_en,
+            'aftership_slug' => $carrier->aftership_slug ?: AfterShipCarrierCatalog::defaultSlug($carrier->name),
+            'aftership_needs_review' => $carrier->aftership_slug === null && AfterShipCarrierCatalog::seedSlug($carrier->name) === null,
             'name_zh' => $carrier->name_zh,
             'custom_display_name' => $carrier->display_name,
             'display_name' => $carrier->displayName(),

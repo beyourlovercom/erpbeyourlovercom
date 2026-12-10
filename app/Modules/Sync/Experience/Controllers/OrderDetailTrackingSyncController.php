@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Experience\Controllers;
 
+use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Infrastructure\WooCommerce\HttpWooCommerceTrackingGateway;
 use Illuminate\Http\JsonResponse;
@@ -35,17 +36,7 @@ final class OrderDetailTrackingSyncController
             return response()->json(['message' => '缺少可信的 WooCommerce 订单引用。'], 422);
         }
         $carrier = (string) $order->shipment?->carrier;
-        $normalized = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', $carrier)) ?? $carrier));
-        $slug = 'other';
-        foreach ((array) config('erp_logistics.carriers', []) as $definition) {
-            foreach ([...(array) ($definition['aliases'] ?? []), (string) ($definition['value'] ?? '')] as $alias) {
-                $value = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', (string) $alias)) ?? (string) $alias));
-                if ($normalized !== '' && $value === $normalized) {
-                    $slug = (string) $definition['aftership_slug'];
-                    break 2;
-                }
-            }
-        }
+        $slug = app(AfterShipCarrierCatalog::class)->slug($carrier);
         try {
             $result = $gateway->forceSyncSingleTracking(
                 (int) $reference->reference,

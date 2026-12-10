@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Application;
 
+use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -68,7 +69,8 @@ final class WooCommerceTrackingOutboundService
                     if (in_array($remoteStatus, ['cancelled', 'refunded', 'failed', 'on-hold', 'trash'], true)) {
                         return ['status' => 'conflict', 'outbox' => $record];
                     }
-                    $remoteTracking = $this->gateway->syncTracking(
+                    $remoteTracking = WooOrderPackageTrackingWriter::write(
+                        $this->gateway,
                         $prepared['provider_order_id'],
                         $prepared['provider_slug'],
                         $prepared['tracking_number'],
@@ -143,7 +145,8 @@ final class WooCommerceTrackingOutboundService
         $lockToken = (string) $claimed->lock_token;
 
         try {
-            $remote = $this->gateway->syncTracking(
+            $remote = WooOrderPackageTrackingWriter::write(
+                $this->gateway,
                 $prepared['provider_order_id'],
                 $prepared['provider_slug'],
                 $prepared['tracking_number'],
@@ -255,7 +258,10 @@ final class WooCommerceTrackingOutboundService
             throw new DomainException('发货记录缺少物流商、Tracking 或发货时间。');
         }
 
-        $lineItems = WooCompositeTrackingBindings::forPackage($order, $root);
+        // Tracking belongs to the verified Woo order, not to an ERP SKU.
+        // Valid historical bindings are optional enrichment; a manual gift,
+        // replacement or split must never prevent a real shipment writeback.
+        $lineItems = WooCompositeTrackingBindings::optionalForPackage($order, $root);
 
         $descriptor = $this->gateway->descriptor();
         if (! ($descriptor['configured'] ?? false)) {
@@ -321,24 +327,7 @@ final class WooCommerceTrackingOutboundService
 
     private function resolveCarrier(string $carrier): string
     {
-        $normalized = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', $carrier)) ?? $carrier));
-
-        foreach ((array) config('erp_logistics.carriers', []) as $definition) {
-            $aliases = (array) ($definition['aliases'] ?? []);
-            $value = trim((string) ($definition['value'] ?? ''));
-            if ($value !== '') {
-                $aliases[] = $value;
-            }
-
-            foreach ($aliases as $alias) {
-                $normalizedAlias = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', (string) $alias)) ?? (string) $alias));
-                if ($normalized === $normalizedAlias) {
-                    return (string) $definition['aftership_slug'];
-                }
-            }
-        }
-
-        throw new DomainException("物流商 {$carrier} 尚未配置 AfterShip provider slug。只有显式映射的物流商可以自动写回。");
+        return app(AfterShipCarrierCatalog::class)->slug($carrier);
     }
 
     private function forgetRemoteTrackingSnapshot(int $providerOrderId): void

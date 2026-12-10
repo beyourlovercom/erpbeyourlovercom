@@ -305,6 +305,9 @@ final class ProductionUatFulfillmentCorrectionService
 
     private function carrierForProvider(string $provider): ?string
     {
+        if (in_array(strtolower(trim($provider)), ['', 'other'], true)) {
+            return null;
+        }
         foreach ((array) config('erp_logistics.carriers', []) as $definition) {
             if (strtolower(trim((string) ($definition['aftership_slug'] ?? ''))) === strtolower(trim($provider))) {
                 $carrier = trim((string) ($definition['value'] ?? ''));
