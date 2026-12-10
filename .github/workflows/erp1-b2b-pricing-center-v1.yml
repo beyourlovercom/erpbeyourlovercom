@@ -54,6 +54,10 @@ jobs:
         env:
           BYL_E2E_BROWSER: ''
         run: node tests/e2e/support/run-b2b-pricing-owner-uat.mjs
+      - name: Wallet staff and customer browser isolation
+        env:
+          BYL_E2E_BROWSER: ''
+        run: node tests/e2e/support/run-b2b-wallet-uat.mjs
       - name: Joint Amazon collaboration browser preflight
         env:
           ERP_AMAZON_FBM_DEV_ENABLED: 'true'

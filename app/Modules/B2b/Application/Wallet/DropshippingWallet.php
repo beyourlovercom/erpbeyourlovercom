@@ -2,7 +2,7 @@
 
 namespace App\Modules\B2b\Application\Wallet;
 
-use App\Models\User;
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\Finance\Application\ShipmentFreightEvidenceReader;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;

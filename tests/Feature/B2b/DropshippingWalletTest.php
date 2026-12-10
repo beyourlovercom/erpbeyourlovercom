@@ -4,7 +4,7 @@ namespace Tests\Feature\B2b;
 
 use App\Models\Permission;
 use App\Models\Role;
-use App\Models\User;
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\B2b\Application\PriceBookService;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Customers\Infrastructure\Models\Company;
@@ -34,7 +34,7 @@ final class DropshippingWalletTest extends TestCase
         }
         $u->roles()->attach($r);
 
-        return $u;
+        return User::query()->findOrFail($u->id);
     }
 
     private function reject(int $status, callable $fn): void
