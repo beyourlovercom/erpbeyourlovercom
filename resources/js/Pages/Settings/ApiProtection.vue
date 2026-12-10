@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref } from 'vue'
 import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type Asset = { id:string; name:string; category:string; host:string|null; configured:boolean; partial?:boolean; storage:string; editable:boolean; locked:boolean; last_verified:string|null; health?:string|null; write_health?:string|null; fields?:{key:string;label:string}[] }
@@ -10,7 +10,9 @@ const unlockAgain=ref(''), envValues=ref<Record<string,string>>({})
 const categories=computed(()=>[...new Set(props.assets.map(a=>a.category))])
 const rows=computed(()=>props.assets.filter(a=>(!category.value||a.category===category.value)&&[a.name,a.host,a.id].join(' ').toLowerCase().includes(search.value.toLowerCase())))
 function reset(){envValues.value={};unlockAgain.value='';password.value='';unlockPassword.value='';key.value='';secret.value='';confirm.value=false;unlocked.value=false}
-function choose(a:Asset){reset();selected.value=a;message.value=''}
+onBeforeUnmount(reset)
+onDeactivated(reset)
+function choose(a:Asset){if(busy.value)return;reset();selected.value=a;message.value=''}
 async function unlock(){if(!selected.value||!confirm.value)return;busy.value=true;message.value='';try{await axios.post('/setting/api/unlock',{scope:selected.value.id,password:password.value,unlock_password:unlockPassword.value,confirm:true},{headers:{Accept:'application/json'}});unlocked.value=true;confirm.value=false}catch{message.value='解锁失败或尚未配置 Owner 授权。'}finally{password.value='';unlockPassword.value='';busy.value=false}}
 async function initialize(){if(!confirm.value)return;busy.value=true;try{await axios.post('/setting/api/initialize',{password:password.value,unlock_password:unlockPassword.value,unlock_password_confirmation:unlockAgain.value,confirm:true},{headers:{Accept:'application/json'}});window.location.reload()}catch{message.value='初始化未确认，请核对密码及授权。'}finally{reset();busy.value=false}}
 async function save(){if(!selected.value||!confirm.value||!unlocked.value)return;busy.value=true;try{if(selected.value.fields?.length&&selected.value.id!=='andy-core'){await axios.put('/setting/api/environment/'+selected.value.id,{values:Object.fromEntries(Object.entries(envValues.value).filter(([,v])=>v.trim()!=='')),confirm:true},{headers:{Accept:'application/json'}})}else{await axios.put((selected.value.id==='andy-core'?'/setting/api/andy-core':'/setting/api/warehouse/'+selected.value.id.replace('warehouse-','')),{app_key:key.value,app_secret:secret.value,confirm:true},{headers:{Accept:'application/json'}})};message.value='已保存，自动重新上锁。请重新核验连接。'}catch{message.value='保存未确认，请重新核对并解锁。'}finally{reset();busy.value=false}}
@@ -26,7 +28,7 @@ async function save(){if(!selected.value||!confirm.value||!unlocked.value)return
         <p>目标环境凭证库：{{ vaultStatus==='ready'?'已封存':vaultStatus==='unavailable'?'不可用（禁止使用未核验凭证）':'尚未配置' }}。站点身份和连接地址不随凭证轮换。</p>
         <form v-if="owner&&canInitialize&&!selected" @submit.prevent="initialize" class="fields"><label>当前登录密码<input v-model="password" type="password" autocomplete="current-password" required/></label><label>设置独立解锁密码（至少 10 字符）<input v-model="unlockPassword" type="password" autocomplete="new-password" minlength="10" required/></label><label>重复独立密码<input v-model="unlockAgain" type="password" autocomplete="new-password" required/></label><label><input v-model="confirm" type="checkbox"/> 确认本人初始化独立 API 解锁授权</label><button class="mvp-button mvp-button-primary" :disabled="busy||!confirm">初始化 Owner 授权</button><p v-if="message">{{ message }}</p></form>
         <div class="filters"><input v-model="search" placeholder="搜索 API 名称、域名" aria-label="搜索 API"/><select v-model="category" aria-label="API 分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{ c }}</option></select></div>
-        <div class="scroll"><table><thead><tr><th>接口</th><th>分类</th><th>域名</th><th>凭证</th><th>保护</th><th>连接状态 / 最近核验</th><th>操作</th></tr></thead><tbody><tr v-for="a in rows" :key="a.id"><td>{{ a.name }}<small>{{ a.storage }}</small></td><td>{{ a.category }}</td><td>{{ a.host||'—' }}</td><td>{{ a.configured?'已配置（隐藏）':a.partial?'部分配置':'未配置' }}</td><td>🔒 已锁定</td><td>{{ a.health||'待核验' }}<small>{{ a.write_health||'' }}</small><small>{{ a.last_verified||'未记录' }}</small></td><td><button class="mvp-button" @click="choose(a)">详情</button></td></tr></tbody></table></div>
+        <div class="scroll"><table><thead><tr><th>接口</th><th>分类</th><th>域名</th><th>凭证</th><th>保护</th><th>连接状态 / 最近核验</th><th>操作</th></tr></thead><tbody><tr v-for="a in rows" :key="a.id"><td>{{ a.name }}<small>{{ a.storage }}</small></td><td>{{ a.category }}</td><td>{{ a.host||'—' }}</td><td>{{ a.configured?'已配置（隐藏）':a.partial?'部分配置':'未配置' }}</td><td>🔒 已锁定</td><td>{{ a.health||'待核验' }}<small>{{ a.write_health||'' }}</small><small>{{ a.last_verified||'未记录' }}</small></td><td><button class="mvp-button" @click="choose(a)" :disabled="busy">详情</button></td></tr></tbody></table></div>
       </article>
       <article v-if="selected" class="mvp-card api-card">
         <h3>{{ selected.name }}</h3><p>{{ selected.storage }} · {{ selected.configured?'已配置':'未配置' }} · {{ unlocked?'本次修改授权有效':'已锁定' }}</p>

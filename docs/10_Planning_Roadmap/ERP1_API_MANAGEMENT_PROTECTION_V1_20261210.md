@@ -21,3 +21,9 @@ Status: release candidate; not a production acceptance record.
 - API inventory: 16 groups plus four existing warehouse connection rows; no invented customer connections.
 - Canonical historical database backup credential-isolation preflight passed without database restore or source modification.
 - Focused joint regressions, frontend build and CI tracked in the pull request. No production credential changed.
+
+## R6/R8 continuation evidence (2026-12-10)
+- Both failed CI jobs at 8fa93272 stopped on routes/console.php Pint; fixed in 6a498cce. The actual Windows first-import script calls DatabaseRestorer directly; protection now lives in the native adapter. The exact same-target authenticated rollback uses its separate verified-snapshot path.
+- Native MySQL 8.4.11 synthetic import on US Mac mini passed: existing target credentials preserved, warehouse identity remapped, empty target credential tables isolated, target rollback and business rows verified; isolated temporary SQL removed.
+- 007windows exact-code bundle verified, Windows native PHP credential-filter fixture passed. Dedicated MySQL test on an unused loopback port could not verify the connection under the current host policy. The temporary server and datadir were removed. The authorized port 3320 is occupied by the existing business instance; no stop, firewall change, or live database test is permitted for this rehearsal. Windows native full restore remains unverified.
+- Latest production main PR1109 merged into the branch; production not switched. Owner binding and existing four warehouse rows verified read-only. WordPress Connector currently has no persisted DB configuration row, so its environment fallback is also included in the seal.
