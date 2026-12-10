@@ -114,6 +114,18 @@ class AffiliateSnapshotSyncTest extends TestCase
         self::assertSame('present', $alice->reconciliation_status);
     }
 
+    public function test_sync_reads_provider_link_without_guessing_from_username_and_preserves_legacy_omissions(): void
+    {
+        $base = ['affiliate_id' => 101, 'user_id' => 5001, 'username' => 'different-login', 'status' => 'active'];
+        $url = 'https://test.example.com/ref/custom-creator/';
+        $gateway = $this->gatewayReturning([array_merge($base, ['affiliate_url_slug' => 'custom-creator', 'affiliate_referral_url' => $url])]);
+        (new AffiliateSnapshotSyncService($gateway))->sync('test.example.com', $this->manager());
+        (new AffiliateSnapshotSyncService($this->gatewayReturning([$base])))->sync('test.example.com', $this->manager());
+        $account = KolAffiliateAccount::where('affiliate_id', 101)->firstOrFail();
+        self::assertSame($url, $account->affiliate_referral_url);
+        self::assertSame('custom-creator', $account->affiliate_url_slug);
+    }
+
     public function test_multi_page_snapshot_is_fully_fetched_before_apply(): void
     {
         $mock = Mockery::mock(AffiliateWpGateway::class);
