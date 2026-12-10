@@ -156,8 +156,8 @@ final class PriceBookService
         if ($policy['inherit_terms']) {
             $payload['terms'] = $standard?->payload['terms'] ?? [];
         }
-        if ($dropshipping) {
-            $payload['terms']['show_standard_prices'] = count(array_diff(self::visiblePriceColumns($book, $payload), ['dropshipping_price'])) > 0;
+        if ($dropshipping || isset($policy['public_price_columns'])) {
+            $payload['terms']['show_standard_prices'] = count(array_diff(self::visiblePriceColumns($book, $payload), $dropshipping ? ['dropshipping_price'] : ['unit_price'])) > 0;
         }
 
         return $payload;
