@@ -2,7 +2,7 @@
 
 This directory contains the fixed, non-AI blue-label runtime used by the ERP execution chain.
 
-The business source of truth is the confirmed `WarehouseRestockPlan` snapshot.
+The business source of truth is either the confirmed `WarehouseRestockPlan` snapshot (existing workflow), or the immutable final independent-restock V2 PL snapshot (Canada V2.4). The worker queue, lease, retry and private artifact storage are shared.
 Codex / Desktop Commander may dispatch the runtime, but they do **not** decide SKU,
 quantity, description, packaging data, or label identity.
 
@@ -90,7 +90,7 @@ Important rules:
 From PowerShell:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\generate-blue-labels.ps1 -JobPath .\contracts\blue-label-job-v1.example.json -OutputDir C:\Temp\BL-UAT-001
+node .\windows\generate-blue-labels.cjs --job .\contracts\blue-label-job-v1.example.json --output C:\Temp\BL-UAT-001
 ```
 
 A successful run prints:
@@ -98,6 +98,8 @@ A successful run prints:
 ```text
 BLUE_LABEL_JOB_OK job_id=<id> items=<n> output=<path>
 ```
+
+Independent-restock jobs require the upgraded dispatcher header X-BYL-Label-Compatibility: 9.4. The renderer uses an isolated headless browser profile; save and reopen are separate cscript processes with bounded retries to avoid legacy COM lifetime races. Old workers may continue to claim original plan jobs.
 
 Outputs are immutable. If `OutputDir` already exists, the runtime fails instead of overwriting it.
 

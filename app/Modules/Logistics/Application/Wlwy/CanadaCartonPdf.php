@@ -14,27 +14,28 @@ final class CanadaCartonPdf
         $safe=str_replace(['\\','(',')'],['\\\\','\\(','\\)'],$text);
         return "BT /F1 $size Tf 1 0 0 1 $x ".(350-$y)." Tm ($safe) Tj ET\n";
     }
-    private static function barcode(string $text,float $y,float $height):string
+    public static function barcode(string $text,float $y,float $height,float $pageWidth=350,float $pageHeight=350,float $available=310,float $minModule=0.7,float $shift=0):string
     {
         if(!preg_match('/^[A-Za-z0-9._-]{1,45}$/D',$text))throw new RuntimeException('CA_LABEL_BARCODE_INVALID');
         // Use Code C for numeric suffix; B for initial prefix or odd digit.
-        $values=[104];$prefix=$text;$digits='';
+        $prefix=$text;$digits='';
         if(preg_match('/^(.*?)([0-9]{6,})$/D',$text,$m)){
             $prefix=$m[1];$digits=$m[2];
             if(strlen($digits)%2){$prefix.=$digits[0];$digits=substr($digits,1);}
         }
+        $values=[$prefix===''&&$digits!==''?105:104];
         foreach(str_split($prefix) as $ch)$values[]=ord($ch)-32;
-        if($digits!==''){$values[]=99;foreach(str_split($digits,2) as $pair)$values[]=(int)$pair;}
-        $checksum=104;for($i=1;$i<count($values);$i++)$checksum+=$i*$values[$i];
+        if($digits!==''){if($prefix!=='')$values[]=99;foreach(str_split($digits,2) as $pair)$values[]=(int)$pair;}
+        $checksum=$values[0];for($i=1;$i<count($values);$i++)$checksum+=$i*$values[$i];
         $values[]=$checksum%103;$values[]=106;
         $patterns=explode(' ',self::PATTERNS);$units=20;
         foreach($values as $v)$units+=array_sum(str_split($patterns[$v]));
-        $module=min(1.42,310/$units);
-        if($module<0.7)throw new RuntimeException('CA_LABEL_BARCODE_TOO_DENSE');
-        $x=(350-$units*$module)/2+10*$module;$out='';
+        $module=min(1.42,$available/$units);
+        if($module<$minModule)throw new RuntimeException('CA_LABEL_BARCODE_TOO_DENSE');
+        $x=($pageWidth-$units*$module)/2+10*$module+$shift;$out='';
         foreach($values as $v){$black=true;foreach(str_split($patterns[$v]) as $digit){
             $w=(int)$digit*$module;
-            if($black)$out.=sprintf("%.4F %.4F %.4F %.4F re f\n",$x,350-$y-$height,$w,$height);
+            if($black)$out.=sprintf("%.4F %.4F %.4F %.4F re f\n",$x,$pageHeight-$y-$height,$w,$height);
             $x+=$w;$black=!$black;
         }}
         return $out;

@@ -35,4 +35,14 @@ final class CanadaInboundController
             return response($r['pdf'],200,['Content-Type'=>'application/pdf','Content-Disposition'=>'attachment; filename="restock-'.$id.'-carton-labels.pdf"','Cache-Control'=>'private, no-store']);
         });
     }
+    public function documents(int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->status($id)));}
+    public function requestBlue(Request $request,int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->requestBlue($id,$request->user()),202));}
+    public function downloadDocuments(Request $request,int $id,string $kind,CanadaRestockDocuments $svc){
+        abort_unless(in_array($kind,['all','sku','blue'],true),404);
+        return $this->safely(function()use($request,$id,$kind,$svc){
+            $r=$svc->download($id,$kind,$request->user());
+            if($r['status']!=='ready')return response()->json($r,202)->header('Retry-After',(string)$r['retry_after']);
+            return response($r['zip'],200,['Content-Type'=>'application/zip','Content-Disposition'=>'attachment; filename="restock-'.$id.'-'.$kind.'.zip"','Cache-Control'=>'private, no-store']);
+        });
+    }
 }

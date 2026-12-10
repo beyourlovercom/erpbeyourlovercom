@@ -10,6 +10,12 @@ on:
       - 'database/migrations/*ca_restock_inbounds*'
       - 'ops/label-generator/**'
       - 'app/Modules/Inventory/Application/IndependentRestock/**'
+      - 'app/Modules/Inventory/Application/WarehouseRestockDocumentJobService.php'
+      - 'app/Modules/Inventory/Application/WarehouseRestockPackageService.php'
+      - 'app/Modules/Inventory/Experience/Controllers/BlueLabelWorkerController.php'
+      - 'app/Modules/Inventory/Infrastructure/Models/WarehouseRestockDocumentJob.php'
+      - 'resources/js/Pages/Inventory/CanadaRestockDocuments*'
+      - 'database/migrations/*restock_document_jobs*'
       - 'app/Modules/Products/Application/ProductRestockParameters.php'
       - 'app/Modules/Products/Application/ProductLogisticsProjection.php'
       - 'resources/js/Pages/Inventory/RestockPackingGrid.vue'
@@ -52,8 +58,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: ln -s Pages resources/js/pages
       - run: npm run build
-      - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Inventory/IndependentRestockServiceTest.php tests/Feature/Inventory/IndependentRestockIntegrationTest.php tests/Feature/Inventory/IndependentRestockSupplyTest.php tests/Feature/Inventory/IndependentRestockParametersTest.php tests/Feature/Inventory/IndependentRestockReconciliationTest.php tests/Feature/Logistics/CanadaInboundRestockTest.php tests/Feature/Inventory/ProductInventoryLogisticsTest.php tests/Feature/Inventory/WarehouseRestockPlanTest.php tests/Feature/Inventory/WarehouseRestockUnitsPerCartonTest.php tests/Unit/Inventory/IndependentRestockPackingTest.php tests/Unit/Inventory/IndependentRestockWorkbookTest.php
-      - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts resources/js/Components/DataGrid
+      - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Inventory/IndependentRestockServiceTest.php tests/Feature/Inventory/IndependentRestockIntegrationTest.php tests/Feature/Inventory/IndependentRestockSupplyTest.php tests/Feature/Inventory/IndependentRestockParametersTest.php tests/Feature/Inventory/IndependentRestockReconciliationTest.php tests/Feature/Logistics/CanadaInboundRestockTest.php tests/Feature/Inventory/BlueLabelPackageV1Test.php tests/Feature/Inventory/BlueLabelWorkerProtocolTest.php tests/Feature/Inventory/BlueLabelWorkerReliabilityV1Test.php tests/Feature/Inventory/ProductInventoryLogisticsTest.php tests/Feature/Inventory/WarehouseRestockPlanTest.php tests/Feature/Inventory/WarehouseRestockUnitsPerCartonTest.php tests/Unit/Inventory/IndependentRestockPackingTest.php tests/Unit/Inventory/IndependentRestockWorkbookTest.php
+      - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/CanadaRestockDocuments.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts resources/js/Components/DataGrid
       - run: npm run typecheck
       - name: Production route scope
         run: |

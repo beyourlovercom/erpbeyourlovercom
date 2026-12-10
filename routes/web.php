@@ -26,11 +26,14 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/{id}/versions/{version}/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'download'])->whereNumber('id')->whereNumber('version');
     Route::get('/{id}/scm', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'scm'])->whereNumber('id');
     Route::get('/{id}/actual-draft/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'downloadActualDraft'])->whereNumber('id');
+    Route::get('/{id}/ca-inbound/documents', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'documents'])->whereNumber('id');
     Route::get('/{id}/ca-inbound', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'status'])->whereNumber('id');
     Route::middleware('can:logistics.operate')->group(function (): void {
         Route::post('/{id}/ca-inbound/preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'preview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/submit', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'submit'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/refresh', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'refresh'])->whereNumber('id');
+        Route::post('/{id}/ca-inbound/blue', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'requestBlue'])->whereNumber('id');
+        Route::post('/{id}/ca-inbound/documents/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'downloadDocuments'])->whereNumber('id')->whereIn('kind',['all','sku','blue']);
         Route::post('/{id}/ca-inbound/labels', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'label'])->whereNumber('id');
         Route::post('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'store']);
         Route::put('/products/{product}/parameters', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'saveSharedParameters'])->whereNumber('product');

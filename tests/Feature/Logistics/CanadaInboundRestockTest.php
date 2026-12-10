@@ -37,8 +37,8 @@ final class CanadaInboundRestockTest extends TestCase
             DB::table('product_warehouse_skus')->insert(['product_id'=>$pid,'warehouse_id'=>$w->id,'sku'=>$sku,'is_active'=>true,'verified_at'=>now()]);
         }
         $this->snapshot=['reference'=>'RESTOCK-TEST-1','warehouse_id'=>$w->id,'transport_mode'=>'sea','lines'=>[
-            ['product_id'=>101,'sku'=>'ERP-A','warehouse_sku'=>'CA-A','warehouse_sku_verified'=>true,'actual_qty'=>16],
-            ['product_id'=>102,'sku'=>'ERP-B','warehouse_sku'=>'CA-B','warehouse_sku_verified'=>true,'actual_qty'=>3]],
+            ['product_id'=>101,'sku'=>'ERP-101','warehouse_sku'=>'CA-A','warehouse_sku_verified'=>true,'actual_qty'=>16],
+            ['product_id'=>102,'sku'=>'ERP-102','warehouse_sku'=>'CA-B','warehouse_sku_verified'=>true,'actual_qty'=>3]],
             'cartons'=>[
                 ['carton_no'=>1,'weight_kg'=>10,'length_cm'=>50,'width_cm'=>40,'height_cm'=>30,'lines'=>[['product_id'=>101,'qty'=>10],['product_id'=>102,'qty'=>2]]],
                 ['carton_no'=>2,'weight_kg'=>8,'length_cm'=>50,'width_cm'=>40,'height_cm'=>30,'lines'=>[['product_id'=>101,'qty'=>6],['product_id'=>102,'qty'=>1]]]]];
@@ -191,5 +191,59 @@ final class CanadaInboundRestockTest extends TestCase
         $bytes=(new CanadaCartonPdf)->render($proof,true);app(CanadaPdfVerifier::class)->verify($bytes,$proof);
         $proof['boxes'][0]['pack_id']='INCORRECT';
         $this->expectExceptionMessage('CA_LABEL_BARCODE_VERIFICATION_FAILED');app(CanadaPdfVerifier::class)->verify($bytes,$proof);
+    }
+    public function test_worker_queue_and_complete_zip_reuse_v2_and_provider_sku():void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $this->bind();
+        $first=$this->postJson($this->base.'/blue')->assertStatus(202)->assertJsonPath('status','queued')->json();
+        $this->postJson($this->base.'/blue')->assertStatus(202)->assertJsonPath('reference',$first['reference']);
+        $this->assertDatabaseCount('warehouse_restock_document_jobs',1);
+        $service=app(\App\Modules\Inventory\Application\WarehouseRestockDocumentJobService::class);
+        self::assertNull($service->claimNext('legacy-worker'));
+        $job=$service->claimNext('bt94-worker',true);
+        self::assertNotNull($job);self::assertSame($this->id,(int)$job->independent_restock_order_id);
+        self::assertSame(16,$job->payload['items'][0]['restock_qty']);
+        $this->postJson($this->base.'/documents/all')->assertStatus(202);
+        $service->start($job->reference,'bt94-worker');
+        $manifest=['schema_version'=>'byl.blue-label.output.v1','generator_version'=>'blue-label-runtime-v1','job_id'=>$job->reference,'plan_reference'=>$job->payload['plan_reference'],'plan_snapshot_checksum'=>$job->plan_snapshot_checksum,'template_version'=>'blue-label-picture-master-v1','runtime'=>['bartender'=>'BT_OK version=10.1 compatible=9.4'],'artifacts'=>[]];
+        foreach($job->payload['items'] as $item){
+            $sku=$item['label_sku'];$a=$item+['barcode'=>'Code128B','label_size_mm'=>[50,30]];
+            foreach(['btw','pdf'] as $kind){
+                $bytes=$kind==='btw'?'Document: CompatibleVersion=9.4; ArchiveVersion=88411 fixture':'%PDF-1.4 fixture';
+                $a[$kind.'_sha256']=hash('sha256',$bytes);
+                $service->storeArtifact($job->reference,'bt94-worker',$kind,$sku,\Illuminate\Http\UploadedFile::fake()->createWithContent($sku.'.'.$kind,$bytes),$a[$kind.'_sha256']);
+            }
+            $manifest['artifacts'][]=$a;
+        }
+        $service->complete($job->reference,'bt94-worker',$manifest,'C:\\UAT');
+        $verify=\Mockery::mock(CanadaPdfVerifier::class);$verify->shouldReceive('verify')->times(3);
+        $this->app->instance(CanadaPdfVerifier::class,$verify);
+        $response=$this->post($this->base.'/documents/all')->assertOk()->assertHeader('Content-Type','application/zip');
+        $path=tempnam(sys_get_temp_dir(),'ca-zip-test-');file_put_contents($path,$response->getContent());
+        $zip=new \ZipArchive();
+        try{
+            self::assertTrue($zip->open($path));
+            foreach(['PI-PL.xlsx','箱唛.pdf','SKU标签/CA-A.pdf','SKU标签/CA-B.pdf','蓝标/ERP-101.btw','蓝标/ERP-101.pdf','蓝标/ERP-102.btw','蓝标/ERP-102.pdf','打印数量.csv','manifest.json'] as $name)self::assertNotFalse($zip->getFromName($name),$name);
+            self::assertSame(10,$zip->numFiles);
+            $m=json_decode($zip->getFromName('manifest.json'),true);
+            self::assertSame(19,array_sum(array_column($m['sku_labels'],'quantity')));
+            self::assertSame('8000000001',$m['sku_labels'][0]['sku_id']);
+            self::assertSame('erp',$m['carton_label_source']);
+            foreach($m['files'] as $name=>$hash)self::assertSame($hash,hash('sha256',$zip->getFromName($name)));
+            $zip->close();
+        }finally{@unlink($path);}
+        Gate::define('logistics.operate',fn()=>false);
+        $this->post($this->base.'/documents/all')->assertForbidden();
+    }
+    public function test_sku_pdf_real_decoder_if_available():void
+    {
+        $python=getenv('BYL_CA_TEST_PDF_PYTHON');
+        if(!$python)$this->markTestSkipped('Dedicated PDF verifier environment is not configured');
+        config(['wlwy.ca_inbound_pdf_python'=>$python]);
+        $rows=app(\App\Modules\Logistics\Application\Wlwy\CanadaSkuLabels::class)->artifacts($this->proof());
+        self::assertCount(2,$rows);
+        self::assertSame(19,array_sum(array_column($rows,'quantity')));
+        self::assertSame('8000000001',$rows[0]['sku_id']);
     }
 }

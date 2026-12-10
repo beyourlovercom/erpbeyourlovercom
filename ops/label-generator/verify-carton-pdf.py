@@ -10,6 +10,22 @@ import zxingcpp
 def main():
     pdf, proof_file = sys.argv[1:3]
     proof = json.load(open(proof_file, encoding="utf-8"))
+    if proof.get("kind") == "sku":
+        doc = pdfium.PdfDocument(pdf)
+        try:
+            if len(doc) != 1: raise ValueError("SKU PDF page count")
+            page = doc[0]
+            w,h=page.get_size()
+            if abs(w-70)>0.1 or abs(h-40)>0.1: raise ValueError("SKU label dimensions")
+            for dpi in (203,300,600):
+                bitmap=page.render(scale=dpi/72)
+                codes={c.text for c in zxingcpp.read_barcodes(bitmap.to_pil()) if c.valid}
+                if codes!={proof["sku_id"]}: raise ValueError(f"SKU barcode mismatch at {dpi} DPI")
+                bitmap.close()
+            page.close()
+        finally: doc.close()
+        print("SKU_PDF_VERIFIED 1")
+        return
     expected = {b["pack_id"]: {r["sku_id"] for r in b["lines"]} for b in proof["boxes"]}
     if not expected or len(expected) != len(proof["boxes"]):
         raise ValueError("duplicate expected Pack ID")
