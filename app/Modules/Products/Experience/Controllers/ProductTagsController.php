@@ -77,6 +77,12 @@ final class ProductTagsController
         return back()->with('success', '所选产品标签已保存');
     }
 
+    public function retrySale(Request $request, Product $product): RedirectResponse
+    {
+        $this->tags->retrySale($product, $request->user());
+        return back()->with('success', '官网状态同步已重新排队');
+    }
+
     public function storeDefinition(Request $request): RedirectResponse
     {
         $this->tags->saveDefinition(null, $this->definitionData($request), $request->user());

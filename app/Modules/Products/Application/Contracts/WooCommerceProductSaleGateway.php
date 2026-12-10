@@ -10,4 +10,10 @@ interface WooCommerceProductSaleGateway
 {
     /** @return array{verified:bool,written:bool} */
     public function markOutOfStock(int $productId, ?int $variationId = null): array;
+
+    /** Read the exact product/variation, without inferring any identity from SKU. */
+    public function readSaleTarget(int $productId, ?int $variationId = null): array;
+
+    /** Write only stock_status on an explicitly identified non-managed target. */
+    public function setSaleStatus(int $productId, ?int $variationId, string $status): array;
 }

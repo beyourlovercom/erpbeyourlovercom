@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { useForm } from '@inertiajs/vue3'
+import { Link, useForm } from '@inertiajs/vue3'
 import { protectedLifecycle, type ProductTagsDetail } from './productTags'
 const props = defineProps<{detail: ProductTagsDetail; canOperate: boolean}>()
 const form = useForm({lifecycle_status: props.detail.product.lifecycle_status, supply_type: props.detail.product.supply_type, tag_ids: [...props.detail.product.tag_ids]})
@@ -40,7 +40,7 @@ function save() {
         <div class="tag-row"><span v-for="label in stockChoices" :key="label" class="tag-chip stock" :class="{selected:detail.product.stock_labels.includes(label)}">{{label}}</span><span v-for="label in detail.product.stock_labels.filter(x=>!stockChoices.includes(x))" :key="label" class="tag-chip stock">{{label}}</span></div>
         <p class="tag-note">补货在途、库存积压仅在有真实业务依据时显示为已识别状态。</p>
       </section>
-      <section class="tag-footer"><span>官网销售状态：{{detail.product.woo_sale_state}}</span><button v-if="canOperate" type="submit" class="mvp-button mvp-button-primary" :disabled="form.processing||!form.isDirty">{{form.processing?'保存中…':'保存产品标签'}}</button></section>
+      <section class="tag-footer"><span>官网销售状态：{{detail.product.woo_sale_state}} <small v-if="detail.product.woo_checked_at">最近核实：{{detail.product.woo_checked_at}}</small></span><Link v-if="canOperate&&detail.product.woo_sync_status==='failed'" :href="'/products/'+detail.product.id+'/tags/retry-sale-sync'" method="post" as="button" class="mvp-button mvp-button-secondary" preserve-scroll>重试官网同步</Link><button v-if="canOperate" type="submit" class="mvp-button mvp-button-primary" :disabled="form.processing||!form.isDirty">{{form.processing?'保存中…':'保存产品标签'}}</button></section>
       <p v-for="(error,key) in form.errors" :key="key" role="alert" class="tag-error">{{error}}</p>
     </form>
   </article>

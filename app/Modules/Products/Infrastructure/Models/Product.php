@@ -137,6 +137,8 @@ class Product extends Model
     }
 
     protected $casts = [
+        'sale_sync_state' => 'array',
+        'sale_sync_checked_at' => 'immutable_datetime',
         'material_name_manual_override' => 'boolean',
         'woocommerce_product_id' => 'integer',
         'is_active' => 'boolean',

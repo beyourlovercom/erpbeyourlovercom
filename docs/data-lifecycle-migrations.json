@@ -64,5 +64,11 @@
     "growth_bound": "Two fields per product; reuse existing outbox with one intent per explicit saleability revision, no per-poll rows.",
     "retention": "Retain decision and sync evidence; never discard unresolved intent or automatically recreate a completed external action.",
     "recovery": "Disable outbound consumer before restore; preserve lifecycle and intent linkage, reconcile current Woo state before retrying."
+  },
+  "2026_12_10_180200_add_product_sale_control_state.php": {
+    "classification": "L1",
+    "growth_bound": "One bounded baseline map per canonical ERP parent product, one entry per affected Woo target; no polling rows. Last checked timestamp is overwritten.",
+    "retention": "Keep current sale-control baseline while any linked target is protected; restore and clear an entry only after verified release. Existing outbox and audit history remain independent.",
+    "recovery": "Disable outbound and reconcile jobs; restore from verified backup and compare exact Woo target states before releasing any protection."
   }
 }

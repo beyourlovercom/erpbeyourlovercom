@@ -38,6 +38,8 @@ return [
         'timeout' => (int) env('WOO_TIMEOUT_SECONDS', 15),
         'completed_delivered_status' => env('WOO_COMPLETED_DELIVERED_STATUS', 'completed-delivered'),
         'product_sync_enabled' => (bool) env('WOO_PRODUCT_SYNC_ENABLED', false),
+        // Explicit R7 release gate; an isolated ERP restore must not write production.
+        'product_sale_sync_enabled' => (bool) env('WOO_PRODUCT_SALE_SYNC_ENABLED', false),
         'order_sync_enabled' => (bool) env('WOO_ORDER_SYNC_ENABLED', false),
         'media_allowed_hosts' => env('WOO_MEDIA_ALLOWED_HOSTS', ''),
         'media_max_bytes' => max(1, (int) env('WOO_MEDIA_MAX_BYTES', 10485760)),

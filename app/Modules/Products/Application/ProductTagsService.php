@@ -46,6 +46,8 @@ final class ProductTagsService
             'stock_labels' => $this->stockLabels($stockRows),
             // Never report a remote sale state from a local lifecycle choice.
             'woo_sale_state' => $this->saleState($product, $saleIntent),
+            'woo_sync_status' => $saleIntent?->status->value,
+            'woo_checked_at' => $product->sale_sync_checked_at?->toIso8601String(),
         ];
     }
 
@@ -78,10 +80,48 @@ final class ProductTagsService
         return $result;
     }
 
+    public function enqueueSaleDecision(Product $product, bool $blocked): void
+    {
+        $revision = (int) $product->sale_sync_revision + 1;
+        $connection = (string) config('services.woocommerce.connection_key', 'beyourlover.com');
+        $intent = $this->outbox->enqueue([
+            'idempotency_key' => 'woo-product-sale:'.hash('sha256', $connection.'|'.$product->id.'|'.$revision),
+            'operation' => 'woocommerce.product_sale_outbound',
+            'aggregate_type' => 'product',
+            'aggregate_id' => (string) $product->id,
+            'provider_key' => 'woocommerce',
+            'connection_key' => $connection,
+            'payload' => ['product_id' => (int) $product->id, 'revision' => $revision,
+                'desired_sold_out' => $blocked],
+            'max_attempts' => 3,
+        ]);
+        $product->sale_sync_revision = $revision;
+        $product->sale_sync_outbox_id = $intent->id;
+        $product->sale_sync_checked_at = null;
+    }
+
+    public function retrySale(Product $product, Authenticatable $actor): void
+    {
+        DB::transaction(function () use ($product, $actor): void {
+            $current = Product::query()->lockForUpdate()->findOrFail($product->id);
+            $intent = $this->saleIntents([$current])[$current->id] ?? null;
+            if (!$intent || $intent->status->value !== 'failed') {
+                throw ValidationException::withMessages(['sale_sync' => '当前没有失败的官网同步任务，请刷新页面。']);
+            }
+            $oldId = $current->sale_sync_outbox_id;
+            $this->enqueueSaleDecision($current, ProductTagPolicy::requiresSoldOut($current->lifecycle_status));
+            $current->save();
+            $this->audit->record(AuditActor::user($actor, AuditSource::Web), 'product.sale_sync.retried',
+                Product::class, $current->id, ['outbox_id'=>$oldId], ['outbox_id'=>$current->sale_sync_outbox_id], 'explicit_product_sale_retry');
+        });
+    }
+
     private function saleState(Product $product, ?SyncOutbox $intent): string
     {
         $goal = ProductTagPolicy::requiresSoldOut($product->lifecycle_status) ? '目标 Sold Out' : '按库存销售';
         if (!$intent) return $goal.' · 尚未核实';
+        if ($intent->status->value === 'pending' && $intent->last_error_code) return $goal.' · 等待重试';
+        if ($intent->status->value === 'failed') return $goal.' · 同步失败（'.$intent->last_error_code.'）';
         return $goal.' · '.match ($intent->status->value) {
             'pending' => '等待官网同步',
             'processing' => '同步中',
@@ -168,21 +208,7 @@ final class ProductTagsService
                 if ($oldBlocked !== $newBlocked) {
                     // Persist the staff decision and durable intent together. No HTTP
                     // call from the interactive product grid or detail request.
-                    $revision = (int) $product->sale_sync_revision + 1;
-                    $connection = (string) config('services.woocommerce.connection_key', 'beyourlover.com');
-                    $intent = $this->outbox->enqueue([
-                        'idempotency_key' => 'woo-product-sale:'.hash('sha256', $connection.'|'.$product->id.'|'.$revision),
-                        'operation' => 'woocommerce.product_sale_outbound',
-                        'aggregate_type' => 'product',
-                        'aggregate_id' => (string) $product->id,
-                        'provider_key' => 'woocommerce',
-                        'connection_key' => $connection,
-                        'payload' => ['product_id' => (int) $product->id, 'revision' => $revision,
-                            'desired_sold_out' => $newBlocked],
-                        'max_attempts' => 3,
-                    ]);
-                    $product->sale_sync_revision = $revision;
-                    $product->sale_sync_outbox_id = $intent->id;
+                    $this->enqueueSaleDecision($product, $newBlocked);
                 }
                 if ($product->isDirty()) {
                     $product->save();

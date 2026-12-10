@@ -67,6 +67,7 @@ Route::middleware(['web', 'auth', 'can:products.view'])->group(function (): void
 
 Route::middleware(['web', 'auth', 'can:products.operate'])->group(function (): void {
     Route::post('/products/tags/bulk', [ProductTagsController::class, 'bulk'])->name('products.tags.bulk');
+    Route::post('/products/{product}/tags/retry-sale-sync', [ProductTagsController::class, 'retrySale'])->whereNumber('product')->name('products.tags.retry-sale');
     Route::patch('/products/{product}/tags', [ProductTagsController::class, 'update'])->whereNumber('product')->name('products.tags.update');
     Route::post('/products/tags/definitions', [ProductTagsController::class, 'storeDefinition'])->middleware('can:system.permissions.manage')->name('products.tags.definitions.store');
     Route::patch('/products/tags/definitions/{tag}', [ProductTagsController::class, 'updateDefinition'])->whereNumber('tag')->middleware('can:system.permissions.manage')->name('products.tags.definitions.update');
