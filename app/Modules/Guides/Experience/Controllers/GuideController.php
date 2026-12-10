@@ -30,6 +30,24 @@ final class GuideController
         return $this->listing($request, 'manual', '操作手册');
     }
 
+    public function restockManual(Request $request): Response
+    {
+        abort_unless($request->user()?->can('guides.view') || $request->user()?->can('logistics.view'), 403);
+        $guide = GuideArticle::query()->published()->where('slug', 'independent-restock-v1-v2')->firstOrFail();
+        return $this->show($request, $guide);
+    }
+
+    public function contextualManual(Request $request, string $slug): Response
+    {
+        $catalog = json_decode(file_get_contents(resource_path('content/manuals/help-center-catalog.json')), true, 512, JSON_THROW_ON_ERROR);
+        $entry = collect($catalog)->firstWhere('slug', $slug);
+        abort_unless($entry, 404);
+        $user = $request->user();
+        abort_unless($user && ($user->can('guides.view') || collect(explode(' + ', $entry['permission']))->every(fn ($permission) => $user->can($permission))), 403);
+        $guide = GuideArticle::query()->published()->where('slug', $slug)->firstOrFail();
+        return $this->show($request, $guide);
+    }
+
     public function show(Request $request, GuideArticle $guide): Response
     {
         $canManage = $request->user()?->can('guides.manage') ?? false;

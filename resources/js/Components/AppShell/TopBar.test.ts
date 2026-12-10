@@ -108,3 +108,17 @@ describe('TopBar global search', () => {
     expect(wrapper.find('.shell-topbar-trailing [aria-label="全局搜索"]').exists()).toBe(true)
   })
 })
+
+describe('contextual help', () => {
+  it('maps query variants and changes help target with the active route', async () => {
+    const wrapper = mount(TopBar,{props:{title:'业务',breadcrumbs:[],mobileExpanded:false,helpPath:'/logistics/china?view=today-4px'}})
+    expect(wrapper.find('.shell-help-link').attributes('href')).toBe('/guides/help/logistics-domestic')
+    expect(wrapper.find('.shell-help-link').attributes('target')).toBe('_blank')
+    await wrapper.setProps({helpPath:'/accounting/warehouse-billing'})
+    expect(wrapper.find('.shell-help-link').attributes('href')).toBe('/guides/help/warehouse-billing-center-v1')
+    await wrapper.setProps({helpPath:'/logistics/independent-restock/123'})
+    expect(wrapper.find('.shell-help-link').attributes('href')).toBe('/guides/independent-restock-v1-v2')
+    await wrapper.setProps({helpPath:'/guides/manuals'})
+    expect(wrapper.find('.shell-help-link').exists()).toBe(false)
+  })
+})
