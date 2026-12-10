@@ -10,6 +10,7 @@ final class ShellServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->scoped(\App\Modules\Shell\Application\ApiProtection::class);
         $this->app->bind('App\\Support\\ErpShellNavigation', ErpShellNavigation::class);
         $this->app->bind('App\\Support\\LegacyErpNavigationPaths', LegacyErpNavigationPaths::class);
     }

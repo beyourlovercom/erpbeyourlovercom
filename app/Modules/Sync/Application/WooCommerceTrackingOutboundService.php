@@ -39,6 +39,10 @@ final class WooCommerceTrackingOutboundService
     public function pushOne(Model $order, ?Authenticatable $actor, bool $verifyRemote = false, bool $syncOrderStatus = true, bool $allowLegacyTrackingContract = false, bool $recoverFailure = false): array
     {
         $prepared = $this->prepare($order);
+        if (app(\App\Modules\Shell\Application\WooApiCircuit::class)->paused()) {
+            $record=$this->outbox->enqueue($prepared['intent'],$allowLegacyTrackingContract);
+            return ['status'=>'retry_wait','outbox'=>$record];
+        }
         $deferStatusEvidence = ! $verifyRemote && config('tracking_sync_v2.oversea_immediate_enabled', false)
             && in_array(strtoupper((string) $order->shipment?->warehouse?->code), ['US-LA', 'US-NY', 'US-SM', 'DE', 'CA'], true);
         if ($recoverFailure && (! $actor || ! $verifyRemote)) {
@@ -163,6 +167,9 @@ final class WooCommerceTrackingOutboundService
 
             return ['status' => 'conflict', 'outbox' => $failed];
         } catch (Throwable $exception) {
+            if (\App\Modules\Shell\Application\ApiProtection::enforced() && \App\Modules\Shell\Application\WooApiCircuit::authenticationFailure($exception)) {
+                return ['status'=>'retry_scheduled','outbox'=>$this->outbox->deferWooAuthentication($claimed->id,$lockToken)];
+            }
             if ((int) $claimed->attempts < (int) $claimed->max_attempts) {
                 $retry = $this->outbox->retry(
                     $claimed->id,

@@ -14,6 +14,13 @@ on:
       - 'tests/Feature/Marketing/WordPressSubscriberSyncTest.php'
       - 'tests/Feature/Marketing/HttpWordPressSubscriberGatewayTest.php'
       - 'app/Modules/Sync/**'
+      - 'app/Modules/Shell/Application/Api*.php'
+      - 'app/Modules/Shell/Application/WooApiCircuit*.php'
+      - 'app/Modules/Shell/Experience/Controllers/ApiProtectionController.php'
+      - 'app/Modules/Backup/Application/ApiCredentialRestoreProtection.php'
+      - 'tests/Feature/Settings/**'
+      - 'config/api_protection.php'
+      - 'resources/js/Pages/Settings/ApiProtection.vue'
       - 'app/Providers/AppServiceProvider.php'
       - 'database/migrations/2026_08_31_091500_create_wordpress_connector_settings_table.php'
       - 'resources/js/Pages/Sync/WpApi.vue'
@@ -66,3 +73,6 @@ jobs:
           tests/Feature/SyncWorkspaceTest.php
           tests/Feature/Sync/WordPressConnectorReadOrchestrationTest.php
           tests/Unit/Sync/EmailTemplateSnapshotReaderTest.php
+
+      - name: API protection focused gate
+        run: php artisan test tests/Feature/Settings tests/Feature/Sync/SyncOutboxFoundationTest.php tests/Feature/WooCommerceTrackingOutboundTest.php tests/Unit/Backup/RestoreOrchestratorTest.php

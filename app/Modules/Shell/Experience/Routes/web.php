@@ -13,6 +13,16 @@ Route::middleware(['web', 'auth'])->prefix('/ui/preferences')->name('ui.preferen
         ->where('namespace', '[A-Za-z0-9._:-]+')->name('update');
 });
 
+Route::middleware(['web','auth','can:system.permissions.manage'])->group(function (): void {
+    Route::get('/setting/api', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'index'])->name('settings.api');
+    Route::get('/settings/api', fn () => redirect()->route('settings.api'));
+    Route::post('/setting/api/initialize', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'initialize'])->middleware('throttle:5,1');
+    Route::put('/setting/api/environment/{scope}', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateEnvironment'])->where('scope','[a-z0-9-]+')->middleware('throttle:10,1');
+    Route::post('/setting/api/unlock', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'unlock'])->middleware('throttle:10,1');
+    Route::put('/setting/api/andy-core', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateWordPress'])->middleware('throttle:10,1');
+    Route::put('/setting/api/warehouse/{id}', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateWarehouse'])->whereNumber('id')->middleware('throttle:10,1');
+});
+
 $legacyPaths = app(LegacyErpNavigationPaths::class);
 $formalPaths = collect(config('erp_shell_navigation'))->pluck('path')->map($legacyPaths->normalize(...))->all();
 $implementedPaths = [

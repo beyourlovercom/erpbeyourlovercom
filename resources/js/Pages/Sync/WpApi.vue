@@ -20,7 +20,7 @@ type EmailTemplates = {
   count:number; items:EmailTemplate[]; error_code?:string; message?:string
 }
 type ResourceKey = 'subscribers'|'affiliates'|'coupons'|'referrals'|'payouts'
-type Permissions = { can_manage_connection:boolean; can_sync_subscribers:boolean; can_sync_kol:boolean; can_sync_payouts:boolean }
+type Permissions = { connection_locked?:boolean; can_manage_connection:boolean; can_sync_subscribers:boolean; can_sync_kol:boolean; can_sync_payouts:boolean }
 
 const props = defineProps<{
   connection:Connection
@@ -88,15 +88,15 @@ const runSummary = (key:ResourceKey) => {
           <span class="status-pill" :class="props.connection.configured ? 'is-ok' : 'is-muted'">{{ props.connection.configured ? '已配置' : '未配置' }}</span>
         </div>
         <div class="form-grid">
-          <label><span>Site URL</span><input v-model="connectionForm.site_url" type="url" :disabled="!props.permissions.can_manage_connection" placeholder="https://localdev.beyourlover.com" /></label>
-          <label><span>Connection Key</span><input v-model="connectionForm.connection_key" type="text" :disabled="!props.permissions.can_manage_connection" /></label>
-          <label><span>Key ID</span><input v-model="connectionForm.key_id" type="text" :disabled="!props.permissions.can_manage_connection" /></label>
-          <label><span>Shared Secret</span><input v-model="connectionForm.shared_secret" type="password" autocomplete="new-password" :disabled="!props.permissions.can_manage_connection" :placeholder="props.connection.secret_set ? '已保存，留空保持不变' : '输入 Shared Secret'" /></label>
+          <label><span>Site URL</span><input v-model="connectionForm.site_url" type="url" :disabled="props.permissions.connection_locked || !props.permissions.can_manage_connection" placeholder="https://localdev.beyourlover.com" /></label>
+          <label><span>Connection Key</span><input v-model="connectionForm.connection_key" type="text" :disabled="props.permissions.connection_locked || !props.permissions.can_manage_connection" /></label>
+          <label><span>Key ID</span><input v-model="connectionForm.key_id" type="text" :disabled="props.permissions.connection_locked || !props.permissions.can_manage_connection" /></label>
+          <label><span>Shared Secret</span><input v-model="connectionForm.shared_secret" type="password" autocomplete="new-password" :disabled="props.permissions.connection_locked || !props.permissions.can_manage_connection" :placeholder="props.connection.secret_set ? '已保存，留空保持不变' : '输入 Shared Secret'" /></label>
         </div>
-        <label class="check-row"><input v-model="connectionForm.verify_tls" type="checkbox" :disabled="!props.permissions.can_manage_connection" /><span>验证 TLS 证书</span></label>
+        <label class="check-row"><input v-model="connectionForm.verify_tls" type="checkbox" :disabled="props.permissions.connection_locked || !props.permissions.can_manage_connection" /><span>验证 TLS 证书</span></label>
         <div class="form-footer">
           <p>Secret 保存后不会再次显示，也不会返回到前端。</p>
-          <button class="mvp-button mvp-button-primary" :disabled="connectionForm.processing || !props.permissions.can_manage_connection" @click="saveConnection">{{ connectionForm.processing ? '保存中…' : '保存连接' }}</button>
+          <button class="mvp-button mvp-button-primary" :disabled="connectionForm.processing || props.permissions.connection_locked || !props.permissions.can_manage_connection" @click="saveConnection">{{ connectionForm.processing ? '保存中…' : '保存连接' }}</button>
         </div>
         <div v-if="Object.keys(connectionForm.errors).length" class="error-box"><p v-for="(message, key) in connectionForm.errors" :key="key">{{ message }}</p></div>
       </section>

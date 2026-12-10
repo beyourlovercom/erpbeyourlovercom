@@ -9,6 +9,22 @@ final class WarehouseOpenApiConnection extends Model
 {
     protected $table = 'warehouse_openapi_connections';
 
+    protected static function booted(): void
+    {
+        static::saving(function (self $row): void {
+            if (\App\Modules\Shell\Application\ApiProtection::enforced()
+                && (!$row->exists || $row->isDirty(['warehouse_id','provider','app_key_encrypted','app_secret_encrypted','oms_warehouse_code']))
+                && !app(\App\Modules\Shell\Application\ApiProtection::class)->permitsWarehouseWrite($row->exists ? (int)$row->id : null)) {
+                throw new \DomainException('API credential configuration is locked.');
+            }
+        });
+        static::deleting(function (): void {
+            if (\App\Modules\Shell\Application\ApiProtection::enforced()) {
+                throw new \DomainException('API credential configuration is locked.');
+            }
+        });
+    }
+
     protected $fillable = [
         'warehouse_id', 'provider', 'app_key_encrypted', 'app_secret_encrypted',
         'oms_warehouse_code', 'last_verified_at',

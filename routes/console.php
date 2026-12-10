@@ -24,7 +24,10 @@ use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Application\Xlwms\UsNyTrackingRefresh;
 use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
+use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Shell\Application\ApiConfigVault;
+use App\Modules\Shell\Application\WooApiCircuit;
 use App\Modules\Sync\Application\Contracts\SyncOrchestrationRepository;
 use App\Modules\Sync\Application\OrderSyncProgressSnapshot;
 use App\Modules\Sync\Application\SyncOrchestrationService;
@@ -249,6 +252,40 @@ if ((bool) config('services.woocommerce.order_sync_enabled', false)) {
 
 // Tracking is an independent outbound channel. A cutover snapshot is mandatory;
 // enabling this never drains historical failed/pending Tracking intents.
+Artisan::command('api-protection:seal-environment {--path=}', function (): int {
+    try {
+        app(ApiConfigVault::class)->seal((string) $this->option('path'));
+        $this->info('API_VAULT_SEALED');
+
+        return Command::SUCCESS;
+    } catch (Throwable) {
+        $this->error('API_VAULT_SEAL_FAILED');
+
+        return Command::FAILURE;
+    }
+})->purpose('Seal existing API config into an environment-local encrypted vault; never overwrite.');
+
+Artisan::command('api-protection:woo-probe', function (): int {
+    $circuit = app(WooApiCircuit::class);
+    $health = $circuit->state();
+    if (! $health['read_paused'] && ! $health['write_paused']) {
+        return Command::SUCCESS;
+    }
+    try {
+        $probe = app(WooCommerceOrderGateway::class)->probe();
+        if ($probe['ok'] ?? false) {
+            $circuit->offerWriteTrial();
+        }
+    } catch (Throwable) {
+        // Only circuit metadata is retained; no raw response, credentials or body.
+    }
+
+    return Command::SUCCESS;
+})->purpose('Probe paused Woo read authentication without changing any order or API credential.');
+if (app()->environment('production')) {
+    Schedule::command('api-protection:woo-probe')->everyFiveMinutes()->name('api-protection.woo-probe')->withoutOverlapping(10)->onOneServer();
+}
+
 Artisan::command('tracking:retry-woocommerce {--apply}', function (): int {
     $baseline = (string) config('tracking_sync_v2.min_outbox_id', '');
     $shipmentBaseline = (string) config('tracking_sync_v2.min_shipment_id', '');

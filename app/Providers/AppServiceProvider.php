@@ -3,8 +3,12 @@
 namespace App\Providers;
 
 use App\Http\RequestPerformance;
+use App\Modules\Shell\Application\ApiConfigVault;
+use App\Modules\Shell\Application\WooApiCircuit;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Throwable;
@@ -18,11 +22,20 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        app(ApiConfigVault::class)->apply();
         $this->loadWordPressConnectorSettings();
+        Queue::before(function (): void {
+            app(ApiConfigVault::class)->apply();
+            $this->loadWordPressConnectorSettings();
+        });
+        Http::globalMiddleware(app(WooApiCircuit::class)->middleware());
     }
 
     private function loadWordPressConnectorSettings(): void
     {
+        if (config('api_protection.vault_status') === 'unavailable') {
+            return;
+        }
         try {
             if (! Schema::hasTable('wordpress_connector_settings')) {
                 return;

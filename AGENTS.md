@@ -429,3 +429,7 @@ When a target project's explicit Owner-approved local rule conflicts with this p
 - Production apply is OFF by default; source changes/UI releases and historical cleanup require controlled authorization, verified backups, separate mirror filesystem and a recovery rehearsal. Do not imply space is physically reclaimed until measured; table rebuilds require separate maintenance approval.
 - The admin Database Health surface is read-only. Report actual measured capacity, actual maintenance state and missing prerequisites; never fabricate savings or enable destructive action through the UI.
 - Canonical implementation and operating runbook: docs/10_Planning_Roadmap/ERP1_DATA_LIFECYCLE_V1_20261204.md.
+
+
+## ERP1 API protection permanent governance (2026-12-10)
+All application API credentials default locked; exact Owner identity, current login password, independent password, and explicit per-API single-use authorization are mandatory for changes. Chat approval is not an unlock. Deployment, automation, CLI and ordinary administrators must never rotate API credentials. Keep encrypted vault and identity pin destination-local, outside release and backup; restore must preserve destination credential identities and must not activate source credentials. Authentication protection must preserve business intents and must not trigger automatic credential change. See docs/10_Planning_Roadmap/ERP1_API_MANAGEMENT_PROTECTION_V1_20261210.md for release gates and scope limits. Do not claim production acceptance without evidence.

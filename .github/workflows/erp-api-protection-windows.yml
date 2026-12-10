@@ -1,0 +1,31 @@
+name: ERP API protection native Windows
+
+on:
+  pull_request:
+    paths:
+      - 'app/Modules/Backup/**'
+      - 'app/Modules/Shell/Application/ApiProtection.php'
+      - 'scripts/verify-api-restore-native.php'
+      - 'scripts/verify-api-restore-windows.ps1'
+      - '.github/workflows/erp-api-protection-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-windows-api-restore:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, mbstring, zlib, fileinfo, gd, zip, intl
+          coverage: none
+      - name: Install locked PHP dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Native Windows MySQL credential isolation
+        shell: pwsh
+        run: ./scripts/verify-api-restore-windows.ps1
