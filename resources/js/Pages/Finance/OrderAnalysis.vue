@@ -281,6 +281,7 @@ const financePager=computed(()=>({...props.pagination,per_page:50}))
     <Head v-if="!inPilotHost" title="订单利润 · BYL ERP" />
     <PageLayout title="订单利润" :breadcrumbs="['BYL ERP', '算账', '订单利润']">
         <section class="mvp-page">
+            <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><Link class="mvp-button" href="/accounting/warehouse-billing">仓库月度账单 / 对账</Link></div>
             <div class="mvp-page-heading">
                 <div>
                     <p class="mvp-kicker">FINANCE / ORDER PROFIT</p>
