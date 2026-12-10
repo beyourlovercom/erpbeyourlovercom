@@ -161,6 +161,7 @@ const currentPath = computed(() => page.url.split('?')[0])
         :sidebar-collapsed="sidebarCollapsed"
         :user="page.props.auth.user"
         :notification-center="page.props.notificationCenter"
+        :help-path="page.url"
         @toggle-mobile="toggleMobile"
         @toggle-sidebar="toggleSidebar"
       />
