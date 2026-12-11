@@ -47,7 +47,8 @@ final class RestockGapDecision
             if ($before && $after && (int)(new DateTimeImmutable($before))->diff(new DateTimeImmutable($after))->format('%r%a') >= self::DELAY_DAYS) {
                 return ['state'=>'needs_action','reason'=>'eta_delayed'];
             }
-            if ($after && $after <= $today && ($now['quantity'] ?? 0) > 0) {
+            if ($after && $after <= $today && ($now['quantity'] ?? 0) > 0
+                && ($before !== $after || ($accepted['accepted_on'] ?? '') < $after)) {
                 return ['state'=>'needs_action','reason'=>'putaway_overdue'];
             }
         }
