@@ -23,5 +23,8 @@ return new class extends Migration {
             $t->unique(['warehouse_id','customer','sku'],'ca_sku_identity_unique');
         });
     }
-    public function down():void {Schema::dropIfExists('ca_sku_registrations');}
+    public function down():void {
+        if(Schema::hasTable('ca_sku_registrations')&&\Illuminate\Support\Facades\DB::table('ca_sku_registrations')->exists())throw new \RuntimeException('CA_SKU_REGISTRATION_EVIDENCE_EXISTS');
+        Schema::dropIfExists('ca_sku_registrations');
+    }
 };
