@@ -147,7 +147,10 @@ final class DomesticLogisticsController
         $trackingStatuses = app(LogisticsTrackingListStatus::class)->forShipments($rows->getCollection()
             ->map(fn (Order $order): int => (int) $order->shipment?->id)->all());
         $orderFields = app(OrderFieldRegistry::class)->forPage($request, $rows->getCollection(), 'grid.logistics.domestic.'.$view.'.global.v1');
-        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts, $canLogisticsView && $view !== 'outsource'));
+        $speedaStates = $view === 'pending' ? DB::table('warehouse_dispatch_states')
+            ->where('provider', 'speeda')->whereIn('shipment_id', $rows->getCollection()->pluck('shipment.id')->filter()->all())
+            ->get(['shipment_id', 'status', 'failure_code', 'provider_order_no'])->keyBy('shipment_id') : collect();
+        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts, $canLogisticsView && $view !== 'outsource') + ['speeda_dispatch' => $speedaStates->get((int) $order->shipment?->id)]);
 
         // Inertia partial row reloads do not need nine independent view counts.
         // Keep every count identical on full loads and when viewCounts is requested.
@@ -196,6 +199,8 @@ final class DomesticLogisticsController
                 'noop_count' => $preview['noop_count'],
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
+            'speedaDispatch' => ['enabled' => app(\App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch::class)->enabled(),
+                'label_enabled' => app()->environment('testing') && config('speeda_outbound.label_enabled', false)],
             'providerStatus' => [
                 '4px' => ['export_ready' => true, 'return_ready' => true, 'label' => '速达'],
                 'weship' => ['export_ready' => true, 'return_ready' => true, 'label' => '纬狮', 'note' => '纬狮独立保留原 24 列模板 · XLSX 下载 · XLS/XLSX 回传'],

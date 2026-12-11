@@ -2,7 +2,9 @@
 
 namespace App\Modules\Logistics\Infrastructure\Speeda;
 
+use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\Domestic\SpeedaApiPayloadFactory;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\Models\WarehouseDispatchState;
@@ -68,7 +70,7 @@ final class HualeiGateway
     }
 
     /** Internal transport; no HTTP route or scheduled live create in R3/R4 candidate. */
-    public function createCandidate(int $orderId, array $declarations, string $dutyType, int $pieces): array
+    public function createCandidate(int $orderId, array $declarations, string $dutyType, int $pieces, ?string $expectedFingerprint = null): array
     {
         // R5 must add provider reconciliation, coordinated carrier-change fencing and scoped worker.
         // Until then this transport is executable only inside isolated tests.
@@ -80,9 +82,12 @@ final class HualeiGateway
         // Validate locally before any authentication or carrier request.
         $payload = $factory->prepare($orderId, $declarations, $dutyType, $pieces);
         $auth = $this->authenticate();
-        $state = DB::transaction(function () use ($orderId, $declarations, $dutyType, $pieces, $factory, $payload): WarehouseDispatchState {
+        $state = DB::transaction(function () use ($orderId, $declarations, $dutyType, $pieces, $factory, $payload, $expectedFingerprint): WarehouseDispatchState {
             $order = Order::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
             $shipment = Shipment::query()->where('order_id', $orderId)->lockForUpdate()->firstOrFail();
+            if ($expectedFingerprint !== null && ! hash_equals($expectedFingerprint, app(SpeedaPendingDispatch::class)->fingerprint($order->load(['shipment.warehouse', 'items.product', 'address'])))) {
+                throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+            }
             if ($factory->prepare($orderId, $declarations, $dutyType, $pieces) !== $payload) {
                 throw new RuntimeException('SPEEDA_ORDER_CHANGED');
             }
@@ -96,16 +101,31 @@ final class HualeiGateway
         });
         // The committed claim survives a process exit or unknown HTTP outcome.
         try {
-            $r = $this->json($url, ['param' => json_encode($payload + $auth, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
-            if (! in_array($r['ack'] ?? null, [true, 'true'], true)
-                || ! ctype_digit((string) ($r['order_id'] ?? ''))
-                || ($r['reference_number'] ?? null) !== $payload['order_customerinvoicecode']) {
-                throw new RuntimeException('SPEEDA_CREATE_NOT_VERIFIED');
-            }
-            DB::transaction(function () use ($state, $r): void {
+            // Reacquire the canonical order and shipment write locks for the final
+            // carrier check AND bounded POST. Carrier edits cannot race this request.
+            $r = DB::transaction(function () use ($orderId, $state, $factory, $expectedFingerprint, $url, $payload, $auth): array {
+                $order = Order::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
+                $shipment = Shipment::query()->where('order_id', $orderId)->lockForUpdate()->firstOrFail();
+                $order->load(['shipment.warehouse', 'items.product', 'address']);
+                $factory->verifiedService($order);
+                if ((int) $shipment->id !== (int) $state->shipment_id
+                    || (int) $shipment->warehouse_id !== (int) $state->warehouse_id
+                    || filled($shipment->tracking_number)
+                    || app(DomesticDispatchEligibility::class)->blockers($order) !== []
+                    || ($expectedFingerprint !== null && ! hash_equals($expectedFingerprint, app(SpeedaPendingDispatch::class)->fingerprint($order)))) {
+                    throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+                }
+                $r = $this->json($url, ['param' => json_encode($payload + $auth, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+                if (! in_array($r['ack'] ?? null, [true, 'true'], true)
+                    || ! ctype_digit((string) ($r['order_id'] ?? ''))
+                    || ($r['reference_number'] ?? null) !== $payload['order_customerinvoicecode']) {
+                    throw new RuntimeException('SPEEDA_CREATE_NOT_VERIFIED');
+                }
                 $state->update(['status' => 'oms_unverified', 'provider_order_no' => (string) $r['order_id'],
                     'last_checked_at' => now()]);
                 $this->event($state, 'in_flight', 'speeda_create_ack');
+
+                return $r;
             });
         } catch (\Throwable $e) {
             DB::transaction(function () use ($state): void {

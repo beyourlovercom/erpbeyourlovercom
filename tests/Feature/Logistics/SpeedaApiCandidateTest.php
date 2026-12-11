@@ -2,7 +2,12 @@
 
 namespace Tests\Feature\Logistics;
 
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -10,6 +15,7 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 final class SpeedaApiCandidateTest extends TestCase
@@ -37,19 +43,21 @@ final class SpeedaApiCandidateTest extends TestCase
         ]);
     }
 
-    private function order(string $carrier = '4PX'): Order
+    private function order(string $carrier = '4PX', int $number = 99999): Order
     {
         $c = Carrier::query()->where('name', '4PX')->firstOrFail();
         $s = $c->services()->where('service_value', 'SD标准挂号-带电')->firstOrFail();
-        $o = Order::create(['internal_order_number' => 'SPEEDA-SYNTHETIC', 'erp_order_id' => 'C99999-007',
+        $o = Order::create(['internal_order_number' => 'SPEEDA-SYNTHETIC-'.$number, 'erp_order_id' => 'C'.$number.'-007',
             'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => now()->toDateString(),
             'order_status' => 'pending_shipment', 'currency' => 'USD']);
         $o->address()->create(['country' => 'US', 'recipient_name' => 'Synthetic', 'phone' => '000',
             'city' => 'Test City', 'postal_code' => '99999', 'address_line_1' => 'Test Road']);
-        $p = Product::create(['sku' => 'SYNTHETIC', 'name' => 'Synthetic', 'source_type' => 'manual', 'product_type' => 'simple']);
+        $p = Product::firstOrCreate(['sku' => 'SYNTHETIC'], ['name' => 'Synthetic', 'source_type' => 'manual', 'product_type' => 'simple']);
         $o->items()->create(['sku' => 'SYNTHETIC', 'product_id' => $p->id, 'product_summary' => 'Synthetic', 'quantity' => 2, 'unit_price' => 10, 'line_revenue' => 20]);
         $o->shipment()->create(['warehouse_id' => Warehouse::query()->where('code', 'FACTORY')->firstOrFail()->id,
-            'shipment_status' => 'pending', 'carrier' => $carrier, 'service' => $s->service_value, 'carrier_service_id' => $s->id]);
+            'shipment_status' => 'pending', 'carrier_selection_source' => 'manual', 'carrier' => $carrier, 'service' => $s->service_value, 'carrier_service_id' => $s->id]);
+
+        $o->operationalMarkers()->create(['marker' => 'domestic_reviewed', 'marked_at' => now()]);
 
         return $o;
     }
@@ -171,5 +179,132 @@ final class SpeedaApiCandidateTest extends TestCase
             $this->assertSame('SPEEDA_EXISTING_DISPATCH_RECONCILE_FIRST', $e->getMessage());
         }
         $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+    }
+
+    private function pendingPolicy(): void
+    {
+        $this->setupGateway();
+        config([
+            'speeda_outbound.pending_enabled' => true,
+            'speeda_outbound.declarations' => ['SYNTHETIC' => ['title' => 'Synthetic item', 'unit_cents' => 600, 'currency' => 'USD']],
+            'speeda_outbound.parcel_policies' => ['SD标准挂号-带电' => ['duty_type' => 'DDU', 'pieces' => 1]],
+        ]);
+    }
+
+    private function operator(bool $operate = true): User
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        $role = Role::create(['key' => 'speeda-test-'.uniqid(), 'label' => 'Synthetic logistics']);
+        foreach ($operate ? ['logistics.view', 'logistics.operate'] : ['logistics.view'] as $key) {
+            $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $user->roles()->attach($role);
+
+        return $user;
+    }
+
+    public function test_pending_page_mixed_batch_only_enqueues_exact_speeda(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        $b = $this->order('Weship', 99998);
+        $c = $this->order('DHL', 99997);
+        $d = $this->order('中通', 99996);
+        $e = $this->order('USPS', 99995);
+        $f = $this->order('', 99994);
+        $actor = $this->operator();
+        $this->actingAs($actor)->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id, $b->id, $c->id, $d->id, $e->id, $f->id], 'preview' => false])
+            ->assertOk()->assertJsonPath('rows.0.status', 'queued')->assertJsonPath('rows.1.status', 'skipped')
+            ->assertJsonPath('rows.2.status', 'skipped')->assertJsonPath('rows.3.status', 'skipped')
+            ->assertJsonPath('rows.4.status', 'skipped')->assertJsonPath('rows.5.status', 'skipped');
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, 1);
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, fn ($j) => $j->orderId === $a->id && $j->actorId === $actor->id);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('warehouse_dispatch_states', 0);
+    }
+
+    public function test_disabled_and_readonly_user_cannot_queue_or_print(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        $this->actingAs($this->operator(false))->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id], 'preview' => false])->assertForbidden();
+        $this->getJson('/logistics/china/orders/'.$a->id.'/speeda-label')->assertForbidden();
+        config(['speeda_outbound.pending_enabled' => false]);
+        $this->actingAs($this->operator())->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id], 'preview' => false])
+            ->assertOk()->assertJsonPath('preview', true)->assertJsonPath('rows.0.status', 'ready');
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
+    public function test_worker_rechecks_carrier_after_queue_and_does_not_call_speeda(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $plan = $dispatch->plan($a->id);
+        $this->assertSame('ready', $plan['status']);
+        $a->shipment()->update(['carrier' => 'Weship']);
+        $r = $dispatch->process($a->id, $plan['fingerprint'], $this->operator()->id);
+        $this->assertSame('blocked', $r['status']);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('warehouse_dispatch_states', 0);
+    }
+
+    public function test_worker_creates_only_selected_order_without_marking_shipped(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $plan = $dispatch->plan($a->id);
+        $this->assertSame('ready', $plan['status']);
+        $r = $dispatch->process($a->id, $plan['fingerprint'], $this->operator()->id);
+        $this->assertSame('accepted', $r['status']);
+        $this->assertSame('pending', $a->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($a->shipment()->firstOrFail()->shipped_at);
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $a->shipment()->firstOrFail()->id, 'provider' => 'speeda', 'status' => 'oms_unverified']);
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+    }
+
+    public function test_auto_scan_has_explicit_cutover_and_skips_other_carriers(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $this->order('4PX', 99998);
+        $a = $this->order();
+        $this->order('Weship', 99997);
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $this->assertSame([], $dispatch->scan());
+        config(['speeda_outbound.auto_enabled' => true, 'speeda_outbound.auto_min_shipment_id' => $a->shipment()->firstOrFail()->id]);
+        $result = $dispatch->scan();
+        $this->assertSame([$a->id], array_column($result, 'order_id'));
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, 1);
+        Http::assertNothingSent();
+    }
+
+    public function test_missing_declaration_policy_does_not_guess_values_or_enqueue(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        config(['speeda_outbound.declarations' => []]);
+        $r = app(SpeedaPendingDispatch::class)->submit([$a->id], $this->operator()->id, false);
+        $this->assertSame('blocked', $r[0]['status']);
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
+    public function test_pending_page_uses_same_view_and_exposes_safe_status(): void
+    {
+        $this->pendingPolicy();
+        $this->withoutVite();
+        config(['inertia.testing.ensure_pages_exist' => false]);
+        $this->order();
+        $this->actingAs($this->operator())->get('/logistics/china?view=pending')->assertOk()->assertInertia(
+            fn ($page) => $page->component('Logistics/Domestic/Index')->where('view', 'pending')->where('speedaDispatch.enabled', true)
+                ->where('rows.data.0.speeda_dispatch', null)
+        );
+        Http::assertNothingSent();
     }
 }

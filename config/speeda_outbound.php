@@ -7,5 +7,11 @@ return [
     'username' => env('SPEEDA_API_USERNAME', ''),
     'password' => env('SPEEDA_API_PASSWORD', ''),
     'create_enabled' => env('SPEEDA_CREATE_ENABLED', false),
+    'pending_enabled' => env('SPEEDA_PENDING_ENABLED', false),
+    'auto_enabled' => env('SPEEDA_AUTO_ENABLED', false),
+    'auto_min_shipment_id' => env('SPEEDA_AUTO_MIN_SHIPMENT_ID'),
+    // Empty until the approved declaration and parcel rules are supplied.
+    'declarations' => [],
+    'parcel_policies' => [],
     'label_enabled' => env('SPEEDA_LABEL_ENABLED', false),
 ];

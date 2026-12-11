@@ -741,3 +741,14 @@ Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
 if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
+
+// R5 candidate. Real production activation remains hard-disabled pending R5.4.
+Artisan::command('logistics:speeda-pending-scan', function (): int {
+    $rows = app(\App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch::class)->scan();
+    $this->line(json_encode(['considered' => count($rows)], JSON_THROW_ON_ERROR));
+
+    return Command::SUCCESS;
+});
+if (app()->environment('testing') && config('speeda_outbound.auto_enabled') && config('speeda_outbound.pending_enabled')) {
+    Schedule::command('logistics:speeda-pending-scan')->everyFiveMinutes()->name('speeda.pending.scan')->withoutOverlapping(10)->onOneServer();
+}
