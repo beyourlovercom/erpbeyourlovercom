@@ -122,12 +122,13 @@ describe('Product 360 V2 P0 — old nine-tabs no-loss', () => {
     expect(w.find('[data-product360-subtab="参数总览"]').attributes('aria-selected')).toBe('true')
   })
 
-  it('preserves old 概览 sales/KOL comparison, inventory/weight and Woo summary', () => {
+  it('preserves 概览 sales/KOL comparison and inventory/weight without Woo summary', () => {
     const w = make()
     expect(w.text()).toContain('销售 / 网红发货 对比')
     expect(w.text()).toContain('网红发货摘要')
     expect(w.text()).toContain('US-LA')
-    expect(w.text()).toContain('Woo Short')
+    expect(w.text()).not.toContain('Woo Short')
+    expect(w.text()).not.toContain('WooCommerce 摘要')
     expect(w.text()).toContain('1.25 kg')
   })
 

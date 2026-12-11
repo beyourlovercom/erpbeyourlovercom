@@ -5,6 +5,8 @@ import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import B2bStandardEditor from '../../Components/Products/B2bStandardEditor.vue'
 import PackagingEditor from '../../Components/Products/PackagingEditor.vue'
+import ProductTagsEditor from '../../Components/Products/ProductTagsEditor.vue'
+import type { ProductTagsDetail } from '../../Components/Products/productTags'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
 
 type ExternalReference = { provider: string; connection_key: string; reference: string; reference_type: string }
@@ -32,6 +34,7 @@ type SkuAlias = { id: number; alias_sku: string; source_type: string; source_ref
 
 const props = defineProps<{
   product: Record<string, any>
+  productTags?: ProductTagsDetail
   externalReferences: ExternalReference[]
   skuAliases: SkuAlias[]
   sales: { units_30d: number; order_count_30d: number; units_90d: number; order_count_90d: number; lifetime_units: number; lifetime_order_count: number; revenue_by_currency: { currency: string; revenue: number }[]; recent_orders: Order[] }
@@ -323,7 +326,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
           <article class="erp-form-card product360-summary-card"><div class="product360-summary-head"><span class="product360-summary-icon product360-summary-icon-logistics">物</span><h3>物流摘要</h3></div><p>净重：{{ weight(product.weight_kg) }} · 运重：{{ weight(product.shipping_weight_kg) }}</p><p>尺寸：{{ [product.length_cm, product.width_cm, product.height_cm].every(v => v !== null && v !== undefined) ? `${product.length_cm} × ${product.width_cm} × ${product.height_cm} cm` : '—' }}</p></article>
           <article class="erp-form-card product360-summary-card"><div class="product360-summary-head"><span class="product360-summary-icon product360-summary-icon-stock">库</span><h3>库存摘要</h3></div><div v-if="inventory.length" class="product360-stock-summary"><span v-for="row in inventory" :key="row.warehouse_id">{{ row.warehouse_name }}：{{ row.quantity_available === null ? '库存未知' : `${row.quantity_available} 可用` }}</span></div><p v-else class="mvp-empty">暂无活跃仓库库存数据</p></article>
         </div>
-        <article class="erp-form-card product360-woo-overview"><div class="product360-summary-head"><span class="product360-summary-icon">W</span><h3>WooCommerce 摘要</h3></div><template v-if="woo"><p>{{ display(woo.short_description || woo.description) }}</p><p>状态：{{ display(woo.provider_status) }} · 分类：{{ woo.categories.join('、') || '—' }} · 最近同步：{{ date(woo.last_synced_at) }}</p></template><p v-else class="mvp-empty">暂无 WooCommerce 产品数据</p></article>
+        <ProductTagsEditor v-if="productTags" :detail="productTags" :can-operate="canOperate" />
       </div>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数总览'" class="erp-form-card" role="tabpanel" tabindex="0">
         <div class="product360-inline-head">
@@ -579,7 +582,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
 .product360-image img { width: 100%; height: 100%; border-radius: 10px; object-fit: cover; }
 .product360-thumbnails { display: flex; gap: 4px; margin-top: 6px; max-width: 104px; overflow: auto; }
 .product360-thumbnails img { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 4px; object-fit: cover; }
-.product360-woo-overview { margin-bottom: 0 !important; }
+.product360-overview :deep(.product-tag-editor) { margin-bottom: 0; }
 .product360-woo-description { white-space: pre-wrap; line-height: 1.6; }
 .product360-sync-history { margin-top: 18px; border-top: 1px solid #e3e7ea; padding-top: 12px; }
 .product360-sync-history h4 { margin: 0 0 8px; }

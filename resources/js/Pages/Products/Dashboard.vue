@@ -170,6 +170,9 @@ const applySearch = () => {
         <a class="product-home-shortcut" href="/products/list?attention=missing_barcode_69">
           <span class="shortcut-icon">＃</span><span><strong>69 条码</strong><small>查看缺少制造商识别码的 SKU</small></span>
         </a>
+        <a class="product-home-shortcut" href="/products/tags">
+          <span class="shortcut-icon">签</span><span><strong>产品标签</strong><small>产品状态与经营标签</small></span>
+        </a>
       </div>
 
       <div class="product-home-main">
@@ -270,7 +273,9 @@ const applySearch = () => {
 .product-home-section-head{display:flex;align-items:baseline;gap:14px;margin:21px 0 11px}
 .product-home-section-head h3,.product-home-panel-head h3{font-size:15px;font-weight:720;margin:0}
 .product-home-section-head span{font-size:11px;color:#879097}
-.product-home-shortcuts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.product-home-shortcuts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+@media(max-width:1350px){.product-home-shortcuts{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}}
+@media(max-width:480px){.product-home-shortcuts{grid-template-columns:1fr}}
 .product-home-shortcut{display:flex;align-items:center;gap:11px;background:#fff;border:1px solid #e5e7e9;border-radius:10px;padding:15px;text-decoration:none;color:#263038;min-width:0}
 .product-home-shortcut:hover,.product-home-task:hover{border-color:#cda6b2;background:#fffbfc}
 .shortcut-icon{display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:9px;background:#f7edf1;color:#84334f;font-weight:700;font-size:20px}

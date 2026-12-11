@@ -54,7 +54,7 @@ describe('P0: failed AffiliateWP creation remains actionable', () => {
 describe('KOL profile referral link projection', () => {
   it('shows the stored KOL profile URL in basic information, rather than the affiliate slug', () => {
     const basicInfo = source.slice(source.indexOf('<dl class="kol-basic-list">'), source.indexOf('</dl>', source.indexOf('<dl class="kol-basic-list">')))
-    expect(basicInfo).toContain('Referral Link')
+    expect(basicInfo).toContain('联系URL')
     expect(basicInfo).toContain(':href="kol.kol_profile_url"')
     expect(basicInfo).toContain('{{ kol.kol_profile_url }}')
     expect(basicInfo).toContain("kol.kol_profile_url || '—'")
@@ -67,7 +67,7 @@ describe('KOL profile referral link projection', () => {
 describe('KOL AffiliateWP link projection', () => {
   it('renders the provider URL separately after the social referral link', () => {
     const basicInfo = source.slice(source.indexOf('<dl class="kol-basic-list">'), source.indexOf('</dl>', source.indexOf('<dl class="kol-basic-list">')))
-    expect(basicInfo.indexOf('Affiliate Link')).toBeGreaterThan(basicInfo.indexOf('Referral Link'))
+    expect(basicInfo.indexOf('Affiliate Link')).toBeGreaterThan(basicInfo.indexOf('联系URL'))
     expect(basicInfo).toContain(':href="affiliateLink"')
     expect(basicInfo).toContain('data-testid="kol-affiliate-link"')
     expect(source).toContain('account.affiliate_referral_url')

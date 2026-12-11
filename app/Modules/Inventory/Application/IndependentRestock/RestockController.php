@@ -153,11 +153,13 @@ final class RestockController
         if (mb_strlen($query) < 1 && empty($input['ids'])) return response()->json([]);
         $products = DB::table('products')->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
             $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%')->orWhere('material_full_name','like','%'.$query.'%');
-        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name']);
+        }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name','lifecycle_status']);
         $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
         foreach ($products as $product) {
             $fact=$facts->get($product->id,[]);
             $product->inventory_description=DocumentSnapshot::inventoryName($product);
+            $product->restock_warning=\App\Modules\Products\Application\ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status)
+                ? '产品已停售或清仓，请确认人工备货需求。' : null;
             $product->reference_parameters=$fact['reference_parameters']??[];
             $product->units_per_carton=$product->reference_parameters['units_per_carton']??null;
             foreach(['warehouse_sku','description','code'] as $key)$product->$key=$fact[$key]??null;

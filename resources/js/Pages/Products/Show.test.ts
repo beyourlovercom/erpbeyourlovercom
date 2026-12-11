@@ -162,7 +162,7 @@ describe('Products/Show Product360', () => {
     expect(mapped.text()).toContain('Woo 同步：未同步')
     const manual = mount(Show, { props: { ...baseProps, product: { ...baseProps.product, woo_sync_status: 'not_configured' }, externalReferences: [] } })
     expect(manual.text()).toContain('Woo 同步：未配置')
-    expect(manual.text()).toContain('暂无 WooCommerce 产品数据')
+    expect(manual.text()).not.toContain('WooCommerce 摘要')
   })
 
   it('shows provider snapshot evidence and sync history while preserving M1.4 external refs', async () => {
@@ -171,7 +171,7 @@ describe('Products/Show Product360', () => {
       woo: { provider_status: 'publish', categories: ['Category A', 'Category B'], description: 'Provider description', short_description: 'Short provider description', variation_count: 2, provider_created_at: '2026-08-01T10:00:00Z', provider_modified_at: '2026-09-03T08:00:00Z', last_synced_at: '2026-09-03T09:00:00Z', connection_key: 'shop-a' },
       wooSyncHistory: [{ status: 'succeeded', result_code: 'updated', error_message: null, completed_at: '2026-09-03T09:00:00Z', run_id: 15 }],
     } })
-    expect(wrapper.find('#product360-0').text()).toContain('Short provider description')
+    expect(wrapper.find('#product360-0').text()).not.toContain('Short provider description')
     await openPanel(wrapper, '产品参数', '渠道与 SKU')
     const panel = wrapper.find('#product360-5')
     expect(panel.text()).toContain('shop-a')

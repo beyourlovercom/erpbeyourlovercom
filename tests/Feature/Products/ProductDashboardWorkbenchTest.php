@@ -17,6 +17,13 @@ final class ProductDashboardWorkbenchTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // HTTP/props contract is independent of the separately tested Vite build.
+        $this->withoutVite();
+    }
+
     private function userWith(array $permissions): User
     {
         $user = User::factory()->create(['is_active' => true]);

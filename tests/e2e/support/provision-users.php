@@ -161,6 +161,10 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         'is_active' => true,
     ]);
 
+    if (getenv('BYL_E2E_SUITE') === 'product-tags') {
+        Product::query()->create(['sku'=>'E2E-SKU-0002','name'=>'E2E Synthetic Second Product','source_type'=>'manual','is_active'=>true]);
+    }
+
     $role = Role::query()->create(['key' => 'super_admin', 'label' => 'E2E Super Admin']);
     $authorized = User::query()->create([
         'name' => 'E2E Authorized',

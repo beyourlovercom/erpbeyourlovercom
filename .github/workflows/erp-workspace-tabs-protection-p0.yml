@@ -27,6 +27,8 @@ jobs:
         run: |
           npm run build
           node ops/production/verify-workspace-tabs-build.mjs
+      - name: Product tags entry and Product360 component regressions
+        run: npm test -- resources/js/Pages/Products/Dashboard.test.ts resources/js/Pages/Products/Show.test.ts resources/js/Pages/Products/Show.v2.test.ts
       - name: Test that a disabled tab bundle fails build protection
         run: node --test ops/production/verify-workspace-tabs-build.test.mjs
       - name: Verify build-time all-staff rollout constants remain frozen
