@@ -211,6 +211,14 @@ final class OrderWarehouseRouting
                 && ($shipment?->warehouse_id === null ? null : (int) $shipment->warehouse_id) === $targetWarehouseId) {
                 return $this->project($locked);
             }
+            if ($locked->fulfillment_role === 'replacement' && $locked->fulfillment_parent_id !== null && $warehouse !== null) {
+                $updated = app(PendingFulfillmentReallocationService::class)->reallocate(
+                    $locked, (int) $warehouse->getKey(), $actor, null, $stockExceptionAcknowledged
+                );
+
+                return [...$this->project($updated->fresh(['shipment.warehouse'])),
+                    'cost_review_pending' => $updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING];
+            }
             AllocationCostReviewHold::assertReleased($locked);
             abort_if($locked->fulfillment_parent_id === null && $targetWarehouseId !== null
                 && app(AllocationCostReviewSettings::class)->current(true)['enabled'],

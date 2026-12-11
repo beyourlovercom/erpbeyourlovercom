@@ -29,6 +29,9 @@ final class AutomaticAllocationEligibilityService
         ?array $paymentDecision = null,
         ?bool $entryAllowedForPreview = null,
     ): array {
+        if ($order->fulfillment_role === 'replacement') {
+            return $this->blocked('BLOCKED_OTHER', 'replacement_manual_route', '补发订单请人工选择所属分仓，保留独立履约编号。');
+        }
         if ($order->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING) {
             return $this->blocked('COST_REVIEW_PENDING', 'administrator_cost_review_required', '等待管理员分仓费用审核。');
         }

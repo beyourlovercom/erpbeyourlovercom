@@ -191,7 +191,17 @@ final class PendingFulfillmentReallocationService
                 ->firstOrFail();
             abort_if($child->isOperationallyArchived(), 409, '归档订单不能重新分仓。');
 
-            abort_unless($child->fulfillment_parent_id !== null && (string) ($child->fulfillment_role ?? '') !== 'replacement', 422, '只有原始拆分履约可以单独调整分仓');
+            $replacement = $child->fulfillment_role === 'replacement';
+            abort_unless($child->fulfillment_parent_id !== null, 422, '只有独立履约子单可以单独调整分仓');
+            if ($replacement) {
+                abort_unless(! $verifiedCancellation && ! $unsubmittedTransfer
+                    && preg_match('/^R[1-9][0-9]*$/', (string) $child->fulfillment_suffix)
+                    && UnsubmittedFulfillmentEvidence::hasNoExternalClaim($child), 409, '补发订单存在仓库提交或物流证据，请先核对。');
+                abort_if($child->allocation_frozen || in_array($child->workflow_status, OrderManualHoldStatus::CODES, true)
+                    || $child->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists()
+                    || $child->procurementOrder()->where('origin', 'external')->whereNull('released_at')->exists(),
+                    409, '请先解除补发订单人工异常、冻结或外采限制。');
+            }
             abort_unless($child->fulfillment_suffix !== null, 422, '履约缺少拆分后缀');
             $this->assertPending($child);
             app(FulfillmentPaymentGate::class)->assertAllowed($child);
@@ -211,16 +221,17 @@ final class PendingFulfillmentReallocationService
             }
             $parent = $child->fulfillmentParent;
             abort_unless($parent, 422, '找不到父订单');
+            abort_if($replacement && ($parent->isOperationallyArchived() || $parent->archived_at !== null), 409, '原订单已归档。');
             AllocationCostReviewHold::assertReleased($parent);
             $siblings = $parent->originalFulfillmentChildren;
-            abort_unless($verifiedCancellation || $unsubmittedTransfer || $siblings->count() > 1, 409, '单履约订单请使用整单重新分仓');
+            abort_unless($replacement || $verifiedCancellation || $unsubmittedTransfer || $siblings->count() > 1, 409, '单履约订单请使用整单重新分仓');
             // The old partial-flow gate is correct for ordinary segments, but
             // an explicitly reset A/B child must not become impossible to route
             // merely because its sibling has not shipped yet.
             $reactivatedUnassignedChild = $child->workflow_status === 'pending_allocation'
                 || ($child->routing_warehouse_code === 'UNASSIGNED'
                     && ($child->shipment === null || $child->shipment->warehouse_id === null));
-            abort_unless($verifiedCancellation || $unsubmittedTransfer || $reactivatedUnassignedChild
+            abort_unless($replacement || $verifiedCancellation || $unsubmittedTransfer || $reactivatedUnassignedChild
                 || $siblings->contains(fn (Order $segment): bool => $segment->getKey() !== $child->getKey() && $this->logisticsStarted($segment)),
                 409, '所有履约都尚未进入物流，请使用整单重新分仓');
             if (! $verifiedCancellation) {
@@ -247,9 +258,16 @@ final class PendingFulfillmentReallocationService
                     'source_code' => (string) $warehouse->code,
                 ])->all(),
             );
+            if ($replacement) {
+                abort_unless(app(WarehouseRoutingPolicy::class)->destinationAllowed($child->address?->country, (string) $warehouse->code),
+                    422, '所选仓库不支持补发订单的收货国家。');
+                $this->stockGate->assertAcknowledged($child, $child->items->map(fn ($item) => [
+                    'order_item_id' => (int) $item->id, 'source_code' => (string) $warehouse->code,
+                ])->all(), $stockExceptionAcknowledged);
+            }
             $canonicalCode = strtoupper(trim((string) $warehouse->code));
             $route = $canonicalCode === 'FACTORY'
-                ? [] : $this->carrierRouting->warehouseRoute($parent->address?->country, $canonicalCode);
+                ? [] : $this->carrierRouting->warehouseRoute($replacement ? $child->address?->country : $parent->address?->country, $canonicalCode);
             $carrier = trim((string) ($route['carrier'] ?? ''));
             $service = trim((string) ($route['service'] ?? ''));
 
@@ -336,11 +354,13 @@ final class PendingFulfillmentReallocationService
                 ])->save();
             }
 
-            $this->updateAllocationSnapshot($parent, $child, $warehouse, $carrier !== '' ? $carrier : null, $service !== '' ? $service : null, $actor, $note, $stockWarnings);
-            if ($unsubmittedTransfer) {
+            if (! $replacement) {
+                $this->updateAllocationSnapshot($parent, $child, $warehouse, $carrier !== '' ? $carrier : null, $service !== '' ? $service : null, $actor, $note, $stockWarnings);
+            }
+            if ($replacement || $unsubmittedTransfer) {
                 $updated->operationalMarkers()->whereIn('marker', ['domestic_reviewed', 'domestic_stockout', 'stockout', WarehouseExceptionResolution::RETRY_RELEASED])->delete();
             }
-            $this->syncRoutingAndReview($updated, $warehouse, $actor, $previousRoute, $verifiedCancellation || $unsubmittedTransfer);
+            $this->syncRoutingAndReview($updated, $warehouse, $actor, $previousRoute, $replacement || $verifiedCancellation || $unsubmittedTransfer);
 
             $fresh = $updated->fresh(['items', 'shipment.warehouse', 'fulfillmentParent']);
             $this->audit->record(
@@ -491,7 +511,7 @@ final class PendingFulfillmentReallocationService
         $baseline = $policy->assess(true, (float) $review['threshold_usd'], $quote->quote($child, $allocation->plan_snapshot, $actor), $rate)['estimated_total_usd'];
         $rows = [];
         $unverified = 0;
-        $country = $child->fulfillmentParent?->address?->country;
+        $country = $child->fulfillment_role === 'replacement' ? $child->address?->country : $child->fulfillmentParent?->address?->country;
         $warehouses = Warehouse::query()->where('is_active', true)->whereIn('code', config('warehouse_master.fulfillment_codes', []))->get();
         foreach ($warehouses as $warehouse) {
             $code = strtoupper((string) $warehouse->code);

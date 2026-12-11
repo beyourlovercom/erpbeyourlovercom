@@ -29,6 +29,95 @@ final class PendingFulfillmentReallocationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_replacement_returns_to_allocation_and_routes_independently_of_original_family(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);
+        [$parent, $a, $b, $ny] = $this->splitScenario();
+        $parent->forceFill(['order_status' => 'completed'])->save();
+        $parentBefore = $parent->fresh()->getAttributes();
+        $allocationBefore = $parent->fulfillmentAllocation()->firstOrFail()->getAttributes();
+        $aBefore = $a->shipment()->firstOrFail()->getAttributes();
+        $bBefore = $b->shipment()->firstOrFail()->getAttributes();
+        $replacement = $this->child($parent, 'R1', $parent->items()->firstOrFail(), $ny, 'pending', null);
+        $replacement->forceFill(['fulfillment_role' => 'replacement', 'workflow_status' => 'exception'])->save();
+        $replacement->items()->update(['unit_price' => '0.00', 'line_revenue' => '0.00']);
+        $replacement->address()->create($parent->address->only(['recipient_name','country','province_state','city','address_line_1','postal_code']));
+        $this->actingAs($user)->patchJson('/orders/'.$replacement->id.'/workflow-status', [
+            'workflow_status' => 'pending_allocation', 'expected_workflow_revision' => 0,
+        ])->assertOk()->assertJsonPath('workflow_status.code', 'pending_allocation');
+        $replacement->refresh();
+        $this->withoutVite();
+        config(['inertia.testing.ensure_pages_exist' => false]);
+        $this->get('/logistics/wait-stock?global_grid=1&search='.$replacement->erp_order_id)->assertOk()
+            ->assertInertia(fn (\Inertia\Testing\AssertableInertia $page) => $page->where('orders.total', 1)
+                ->where('orders.data.0.id', $replacement->id)
+                ->where('orders.data.0.replacement_manual_route', true)
+                ->where('orders.data.0.order_url', '/customers/orders/'.$replacement->id));
+        $this->assertSame('pending_allocation', app(\App\Modules\Orders\Application\OrderProgressResolver::class)->resolve($replacement));
+        $this->assertSame(1, app(\App\Modules\Logistics\Application\LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($replacement->id)->count());
+        $this->assertSame(0, app(\App\Modules\Orders\Application\OrderProgressQuery::class)->applyPhase(Order::query(), 'exception')->whereKey($replacement->id)->count());
+        $this->patchJson('/orders/'.$replacement->id.'/workflow-status', [
+            'workflow_status' => 'sending', 'expected_workflow_revision' => (int) $replacement->workflow_revision,
+        ])->assertStatus(409);
+        $replacement->forceFill(['workflow_status' => 'sending'])->save();
+        $this->assertSame('pending_allocation', app(\App\Modules\Orders\Application\OrderProgressResolver::class)->resolve($replacement->fresh()));
+        $this->assertSame(1, app(\App\Modules\Orders\Application\OrderProgressQuery::class)->pendingAllocation(Order::query())->whereKey($replacement->id)->count());
+        $this->assertSame(0, app(\App\Modules\Orders\Application\OrderProgressQuery::class)->readyForShipment(Order::query())->whereKey($replacement->id)->count());
+        $this->patchJson('/orders/'.$replacement->id.'/warehouse-route', [
+            'warehouse_code' => 'US-NY', 'expected_routing_revision' => (int) $replacement->routing_revision,
+            'stock_exception_acknowledged' => true,
+        ])->assertOk()->assertJsonPath('routing_warehouse.code', 'US-NY');
+        $replacement->refresh();
+        $this->assertSame('pending_review', $replacement->workflow_status);
+        $this->assertSame((int) $ny->id, (int) $replacement->shipment->warehouse_id);
+        $this->assertSame('R1', $replacement->fulfillment_suffix);
+        $this->assertSame($parentBefore, $parent->fresh()->getAttributes());
+        $this->assertSame($allocationBefore, $parent->fulfillmentAllocation()->firstOrFail()->getAttributes());
+        $this->assertSame($aBefore, $a->shipment()->firstOrFail()->getAttributes());
+        $this->assertSame($bBefore, $b->shipment()->firstOrFail()->getAttributes());
+        $replacement->shipment()->update(['tracking_number' => 'DO-NOT-RESET']);
+        $this->patchJson('/orders/'.$replacement->id.'/workflow-status', [
+            'workflow_status' => 'pending_allocation', 'expected_workflow_revision' => (int) $replacement->workflow_revision,
+        ])->assertStatus(409);
+        $this->patchJson('/orders/'.$replacement->id.'/warehouse-route', [
+            'warehouse_code' => 'FACTORY', 'expected_routing_revision' => (int) $replacement->routing_revision,
+            'stock_exception_acknowledged' => true,
+        ])->assertStatus(409);
+        $this->assertSame('DO-NOT-RESET', $replacement->shipment()->value('tracking_number'));
+    }
+
+    public function test_replacement_cost_review_keeps_original_allocation_and_applies_only_after_approval(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        [$parent, $a, $b, $ny] = $this->splitScenario();
+        $before = $parent->fulfillmentAllocation()->firstOrFail()->getAttributes();
+        $replacement = $this->child($parent, 'R2', $parent->items()->firstOrFail(), $ny, 'pending', null);
+        $replacement->forceFill(['fulfillment_role' => 'replacement', 'workflow_status' => 'exception'])->save();
+        $replacement->items()->update(['unit_price' => '0.00', 'line_revenue' => '0.00']);
+        $replacement->address()->create($parent->address->only(['recipient_name','country','province_state','city','address_line_1','postal_code']));
+        $this->actingAs($user)->patchJson('/orders/'.$replacement->id.'/workflow-status', [
+            'workflow_status' => 'pending_allocation', 'expected_workflow_revision' => 0,
+        ])->assertOk();
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
+        Http::fake();
+        $url = '/orders/'.$replacement->id.'/warehouse-route';
+        $payload = ['warehouse_code' => 'US-NY', 'expected_routing_revision' => (int) $replacement->fresh()->routing_revision, 'stock_exception_acknowledged' => true];
+        $this->actingAs($user)->patchJson($url, $payload)->assertOk()->assertJsonPath('routing_warehouse.cost_review_pending', true);
+        $this->assertNull($replacement->shipment()->value('warehouse_id'));
+        $this->assertTrue(AllocationCostReviewHold::blocks($replacement));
+        $fingerprint = $replacement->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
+        $this->actingAs($admin)->postJson('/logistics/allocation-cost-review/'.$replacement->id.'/decide', [
+            'decision' => 'approve', 'note' => '补发费用已审核', 'fingerprint' => $fingerprint,
+        ])->assertOk()->assertJsonPath('status', 'submitted');
+        $this->assertSame((int) $ny->id, (int) $replacement->shipment()->value('warehouse_id'));
+        $this->assertSame('pending_review', $replacement->fresh()->workflow_status);
+        $this->assertSame($before, $parent->fulfillmentAllocation()->firstOrFail()->getAttributes());
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
+    }
+
     public function test_only_pending_child_can_move_after_sibling_has_shipped_and_parent_snapshot_is_updated(): void
     {
         $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
