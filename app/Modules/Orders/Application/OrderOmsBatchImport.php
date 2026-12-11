@@ -222,7 +222,11 @@ final class OrderOmsBatchImport
         self::importKind($importType);
         self::assertPartner($importType, $partnerId);
         try {
-            if ($format === 'amazon_fbm') {
+            if ($format === 'chunyi_canonical') {
+                abort_unless($importType === 'collaboration' && $partnerId === (int) ChunyiWorkspaceAccess::partner()->id, 403);
+                ChunyiWorkspaceAccess::authorize($actor);
+                $parsed = json_decode(file_get_contents($file->getRealPath()), true, 512, JSON_THROW_ON_ERROR);
+            } elseif ($format === 'amazon_fbm') {
                 if (! AmazonFbmAdapter::enabled() || $importType !== 'collaboration') {
                     throw ValidationException::withMessages(['file' => 'Amazon 导入仅在授权开发环境合作订单中启用。']);
                 }
@@ -562,7 +566,7 @@ final class OrderOmsBatchImport
                 $order['source_type'] = OrderSourceType::from($importType)->value;
                 $order['collaboration_partner_id'] = $partnerId;
                 $result = $this->orders->create($order, $items, $actor);
-                if ($format === 'amazon_fbm') {
+                if ($format === 'amazon_fbm' || ($format === 'chunyi_canonical' && collect($items)->every(fn ($item) => filled($item['amazon_order_item_id'] ?? null)))) {
                     $result->externalReferences()->create([
                         'provider' => 'amazon_fbm',
                         'connection_key' => (string) $partnerId,

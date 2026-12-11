@@ -106,5 +106,11 @@
     "growth_bound": "One durable claim per warehouse, customer and exact ERP SKU; refresh updates the same claim, no polling rows.",
     "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
     "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
+  },
+  "2026_12_11_160000_create_chunyi_external_role.php": {
+    "classification": "L1",
+    "growth_bound": "One dedicated role, no automatic account assignments.",
+    "retention": "Keep identity role while assigned.",
+    "recovery": "Existing role backup; refuse rollback while assigned."
   }
 }
