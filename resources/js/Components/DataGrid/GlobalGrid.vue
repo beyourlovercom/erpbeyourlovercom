@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<{
   filterValues?: Record<string, string>
   showSearch?: boolean
   enableSelection?: boolean
+  pageLocalSelection?: boolean
   cellTextSelection?: boolean
   selectedOrderIds?: number[]
   clientCsvExport?: boolean
@@ -101,8 +102,8 @@ const emit = defineEmits<{
       :search-placeholder="searchPlaceholder ?? '搜索全部记录...'"
       :enable-selection="enableSelection"
       :cell-text-selection="cellTextSelection"
-      :selection-order-key="enableSelection ? rowIdentityKey : undefined"
-      :selected-order-ids="selectedOrderIds"
+      :selection-order-key="enableSelection && !pageLocalSelection ? rowIdentityKey : undefined"
+      :selected-order-ids="pageLocalSelection ? undefined : selectedOrderIds"
       :allow-all-rows="false"
       :show-client-csv-export="clientCsvExport"
       preference-scope="account"
