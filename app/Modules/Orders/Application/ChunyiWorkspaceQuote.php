@@ -10,14 +10,37 @@ final class ChunyiWorkspaceQuote
 {
     public function __construct(private readonly PriceBookService $prices) {}
 
+    /** Explicit binding to the existing B2B dealer record, never another partner book. */
+    public function dealerBook(bool $lock = false): ?object
+    {
+        $companyId = (int) config('chunyi_workspace.company_id', 1);
+        $company = DB::table('companies')->where('id', $companyId)->where('name', '春意')->whereNull('archived_at')->first();
+        if (! $company) {
+            return null;
+        }
+
+        return DB::table('b2b_price_books')->where('kind', 'dealer')->where('company_id', $companyId)
+            ->where('identity_key', 'dealer:'.$companyId)->when($lock, fn ($q) => $q->lockForUpdate())->first();
+    }
+
+    public function canViewInternal($user): bool
+    {
+        $book = $this->dealerBook();
+
+        return $book !== null && $this->prices->canView($user, $book);
+    }
+
     public function current(bool $lock = false): array
     {
-        $partner = ChunyiWorkspaceAccess::partner();
-        $books = DB::table('b2b_price_books')->where('kind', 'partner')->where('partner_id', $partner->id)->when($lock, fn ($q) => $q->lockForUpdate())->get();
-        if ($books->count() !== 1) {
-            return ['revision' => null, 'rows' => [], 'message' => '尚未找到唯一有效的春意已发布合作报价，请内部人员核对原报价。'];
+        ChunyiWorkspaceAccess::partner();
+        $book = $this->dealerBook($lock);
+        if (! $book) {
+            return ['revision' => null, 'rows' => [], 'message' => '尚未找到 B2B 经销商管理中的春意专属报价。'];
         }
-        $book = $books->first();
+        // Dealer publication locks dealer then standard; use the same order if dynamic pricing is enabled.
+        if ($lock) {
+            DB::table('b2b_price_books')->where('identity_key', 'standard')->lockForUpdate()->firstOrFail();
+        }
         $r = $this->prices->revision($book);
         if (! $r || ($r->payload['currency'] ?? null) !== 'USD') {
             return ['revision' => null, 'rows' => [], 'message' => '春意报价尚未发布或币种待核。'];

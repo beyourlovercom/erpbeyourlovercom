@@ -4,6 +4,7 @@ namespace Tests\Feature\Orders;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Customers\Infrastructure\Models\Company;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
@@ -29,7 +30,9 @@ final class ChunyiWorkspaceV3Test extends TestCase
     private function quote(int $partner, Product $p, string $price = '28.00'): int
     {
         $now = now();
-        $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'partner', 'identity_key' => 'partner:'.$partner, 'partner_id' => $partner, 'created_at' => $now, 'updated_at' => $now]);
+        $company = Company::create(['name' => '春意', 'owner_id' => 1, 'status' => 'prospect']);
+        config(['chunyi_workspace.company_id' => $company->id]);
+        $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => $now, 'updated_at' => $now]);
         $r = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'state' => 'published', 'payload' => json_encode(['currency' => 'USD', 'rows' => [['product_id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'unit_price' => $price]]]), 'submitted_by' => 1, 'created_at' => $now, 'updated_at' => $now]);
         DB::table('b2b_price_books')->where('id', $id)->update(['published_revision_id' => $r]);
 
@@ -121,8 +124,27 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $preview = $this->post($base.'/import/preview', ['file' => $file(), 'format' => 'standard'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('preview.0.unit_price', '29.00')->json();
         $this->post($base.'/import/confirm', ['file' => $file(), 'format' => 'standard', 'token' => $preview['token'], 'confirmed' => '1'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('created', 1);
         $export = $this->get($base.'/order/export?partner_id='.$j->id)->assertOk()->assertDownload('CY-orders.csv')->streamedContent();
-        $this->assertStringNotContainsString('JENNY-SECRET',$export);
-        $this->assertStringContainsString('10376936035852902',$export);
-        $this->assertDatabaseCount('orders',2);
+        $this->assertStringNotContainsString('JENNY-SECRET', $export);
+        $this->assertStringContainsString('10376936035852902', $export);
+        $this->assertDatabaseCount('orders', 2);
+    }
+
+    public function test_chunyi_legacy_quote_entry_redirects_and_cannot_create_second_book(): void
+    {
+        $this->withoutVite();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $j = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
+        $p = Product::create(['sku' => 'CY-V3-LEGACY-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::firstOrCreate(['key' => 'super_admin'], ['label' => 'Super Admin']));
+        $revision = $this->quote($cy->id, $p);
+        $bookId = DB::table('b2b_price_revisions')->where('id', $revision)->value('book_id');
+
+        $this->actingAs($admin)->get('/orders/collaboration/pricing?partner_id='.$cy->id)->assertRedirect('/b2b/dealers?book_id='.$bookId);
+        $this->get('/b2b/dealers?book_id='.$bookId)->assertOk()->assertInertia(fn (Assert $a) => $a->where('dealerBookId', (int) $bookId));
+        $this->getJson('/b2b/data/entities?kind=partner')->assertOk()->assertJsonMissing(['code' => 'CHUNYI']);
+        $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $cy->id])->assertUnprocessable();
+        $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $j->id])->assertCreated();
+        $this->assertDatabaseMissing('b2b_price_books', ['kind' => 'partner', 'partner_id' => $cy->id]);
     }
 }

@@ -30,6 +30,7 @@ use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
+use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\CollaborationShipmentTracking;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\KolOrderAccessScope;
@@ -195,6 +196,7 @@ final class OrderController
             'canCollaborationAccounting' => $request->user()->can('accounting.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
+            'canChunyiPricing' => $request->route('fixed_partner') === 'CHUNYI' && app(ChunyiWorkspaceQuote::class)->canViewInternal($request->user()),
             'canPartnerPricing' => $scope === 'collaboration' && $request->user()->can('b2b.partner.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'canManageShipmentNotifications' => $scope === 'collaboration' && OrderService::canManageShipmentNotifications($request->user()),
             'canExport' => $canExport,

@@ -36,7 +36,7 @@ final class ChunyiWorkspaceController
     {
         $external = Access::external($r->user());
 
-        return ['canImport' => $external || OrderOmsAvailability::import($r->user()), 'canPrice' => $external || $r->user()->can('b2b.partner.view') || $r->user()->can('b2b.approve'), 'canAccounting' => $external || $r->user()->can('accounting.view')];
+        return ['canImport' => $external || OrderOmsAvailability::import($r->user()), 'canPrice' => $external || $this->quotes->canViewInternal($r->user()), 'canAccounting' => $external || $r->user()->can('accounting.view')];
     }
 
     public function order(Request $r)
@@ -93,7 +93,7 @@ final class ChunyiWorkspaceController
     {
         $this->access($r);
         if (! Access::external($r->user())) {
-            abort_unless($r->user()->can('b2b.partner.view') || $r->user()->can('b2b.approve'), 403);
+            abort_unless($this->quotes->canViewInternal($r->user()), 403);
         }
 
         return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'price', 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
@@ -221,11 +221,11 @@ final class ChunyiWorkspaceController
     {
         $this->access($r);
         if (! Access::external($r->user())) {
-            abort_unless($r->user()->can('accounting.view'),403);
+            abort_unless($r->user()->can('accounting.view'), 403);
 
             return app(ChunyiAccountingController::class)->export($r);
         }
 
-        return app(ChunyiSettlementWorkbook::class)->download($this->finance($r,true));
+        return app(ChunyiSettlementWorkbook::class)->download($this->finance($r, true));
     }
 }

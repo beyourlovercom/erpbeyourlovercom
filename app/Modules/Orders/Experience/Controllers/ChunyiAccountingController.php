@@ -5,6 +5,7 @@ namespace App\Modules\Orders\Experience\Controllers;
 use App\Modules\Orders\Application\ChunyiBillArchive;
 use App\Modules\Orders\Application\ChunyiMonthlySettlement;
 use App\Modules\Orders\Application\ChunyiSettlementWorkbook;
+use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -27,7 +28,7 @@ final class ChunyiAccountingController
 
     public function index(Request $r)
     {
-        return Inertia::render('Orders/ChunyiAccounting', ['report' => $this->report($r), 'archives' => $this->archives->listing(), 'canArchive' => $r->user()->can('analysis.view'), 'canImport' => OrderOmsAvailability::import($r->user()), 'canPrice' => $r->user()->can('b2b.partner.view') || $r->user()->can('b2b.approve')]);
+        return Inertia::render('Orders/ChunyiAccounting', ['report' => $this->report($r), 'archives' => $this->archives->listing(), 'canArchive' => $r->user()->can('analysis.view'), 'canImport' => OrderOmsAvailability::import($r->user()), 'canPrice' => app(ChunyiWorkspaceQuote::class)->canViewInternal($r->user())]);
     }
 
     public function export(Request $r)
