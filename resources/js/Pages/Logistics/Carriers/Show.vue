@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../../Components/DataGrid/TrackingNumber.vue"
 import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
 import { currentContactQuery } from '../../../Components/Orders/orderContactQuery'
@@ -52,6 +53,7 @@ type CarrierMaster = {
   name_en: string | null
   name_zh: string | null
   display_name: string
+  tracking_url_template?: string | null
   aftership_slug?: string | null
   aftership_needs_review?: boolean
   custom_display_name: string | null
@@ -119,6 +121,7 @@ const saveCarrier = () => {
     name_zh: carrierForm.name_zh,
     name_en: carrierForm.name_en,
     aftership_slug: carrierForm.aftership_slug || null,
+    tracking_url_template: carrierForm.tracking_url_template || null,
     display_name: carrierForm.custom_display_name,
     is_active: carrierForm.is_active,
     default_service_id: carrierForm.default_service_id,
@@ -181,7 +184,7 @@ const saveCarrier = () => {
           <thead><tr><th v-for="column in grid.visibleColumns" :key="column.key">{{ column.label }}</th><ColumnSettingsHeader :columns="grid.columns" :required-keys="['order_number']" :sync-state="grid.syncState" @toggle="grid.toggle" @start-drag="grid.startDrag" @drop="grid.drop" @reset="grid.reset" /></tr></thead>
           <tbody>
             <tr v-for="row in shipments.data" :key="row.id">
-              <td v-for="column in grid.visibleColumns" :key="column.key"><template v-if="column.key === 'order_number'"><Link v-if="row.order_url" :href="row.order_url" class="mvp-link"><strong>{{ row.erp_order_id ?? '—' }}</strong></Link><span v-else><strong>{{ row.erp_order_id ?? '—' }}</strong></span></template><template v-else-if="column.key === 'contact'">{{ row.contact_user_name ?? '未分配' }}</template><template v-else-if="column.key === 'shipped_at'">{{ dateTime(row.shipped_at) }}</template><template v-else-if="column.key === 'order_kind'">{{ orderKind(row.order_kind) }}</template><template v-else-if="column.key === 'warehouse'">{{ row.warehouse_name ?? '—' }}</template><template v-else-if="column.key === 'destination'">{{ orderCountryLabel(row.destination_country) }}</template><template v-else-if="column.key === 'channel'"><span class="service-cell">{{ row.service_display_name ?? row.service ?? '—' }}</span></template><template v-else-if="column.key === 'tracking'">{{ row.tracking_number ?? '—' }}</template><template v-else-if="column.key === 'items'" class="items-cell"><template v-for="item in row.items" :key="item.product_url ?? item.sku"><Link v-if="item.product_url" :href="item.product_url" class="mvp-link">{{ item.sku || item.product_summary || '未命名' }}</Link><span v-else>{{ item.sku || item.product_summary || '未命名' }}</span> × {{ item.quantity }}；</template></template><template v-else-if="column.key === 'weight'">{{ row.chargeable_weight_kg === null ? '—' : `${Number(row.chargeable_weight_kg).toFixed(3)} kg` }}</template><template v-else-if="column.key === 'cost'">{{ rowMoney(row) }}</template><template v-else-if="column.key === 'shipment_status'">{{ row.shipment_status ?? '—' }}</template><template v-else-if="column.key === 'delivery_status'">{{ row.delivery_status ?? '—' }}</template><template v-else-if="column.key === 'handler'">{{ row.handler_name ?? '—' }}</template><template v-else-if="column.key === 'recipient'">{{ row.recipient_name ?? '—' }}</template><template v-else-if="column.key === 'billing'">{{ row.billing_document_number ?? row.provider_reference ?? '—' }}</template><template v-else-if="column.key === 'source'">{{ row.data_source ?? '—' }}</template><template v-else><details v-if="row.raw_evidence"><summary>查看</summary><pre>{{ JSON.stringify(row.raw_evidence, null, 2) }}</pre></details><span v-else>—</span></template></td>
+              <td v-for="column in grid.visibleColumns" :key="column.key"><template v-if="column.key === 'order_number'"><Link v-if="row.order_url" :href="row.order_url" class="mvp-link"><strong>{{ row.erp_order_id ?? '—' }}</strong></Link><span v-else><strong>{{ row.erp_order_id ?? '—' }}</strong></span></template><template v-else-if="column.key === 'contact'">{{ row.contact_user_name ?? '未分配' }}</template><template v-else-if="column.key === 'shipped_at'">{{ dateTime(row.shipped_at) }}</template><template v-else-if="column.key === 'order_kind'">{{ orderKind(row.order_kind) }}</template><template v-else-if="column.key === 'warehouse'">{{ row.warehouse_name ?? '—' }}</template><template v-else-if="column.key === 'destination'">{{ orderCountryLabel(row.destination_country) }}</template><template v-else-if="column.key === 'channel'"><span class="service-cell">{{ row.service_display_name ?? row.service ?? '—' }}</span></template><template v-else-if="column.key === 'tracking'"><TrackingNumber :value="row.tracking_number" :carrier="carrier"/></template><template v-else-if="column.key === 'items'" class="items-cell"><template v-for="item in row.items" :key="item.product_url ?? item.sku"><Link v-if="item.product_url" :href="item.product_url" class="mvp-link">{{ item.sku || item.product_summary || '未命名' }}</Link><span v-else>{{ item.sku || item.product_summary || '未命名' }}</span> × {{ item.quantity }}；</template></template><template v-else-if="column.key === 'weight'">{{ row.chargeable_weight_kg === null ? '—' : `${Number(row.chargeable_weight_kg).toFixed(3)} kg` }}</template><template v-else-if="column.key === 'cost'">{{ rowMoney(row) }}</template><template v-else-if="column.key === 'shipment_status'">{{ row.shipment_status ?? '—' }}</template><template v-else-if="column.key === 'delivery_status'">{{ row.delivery_status ?? '—' }}</template><template v-else-if="column.key === 'handler'">{{ row.handler_name ?? '—' }}</template><template v-else-if="column.key === 'recipient'">{{ row.recipient_name ?? '—' }}</template><template v-else-if="column.key === 'billing'">{{ row.billing_document_number ?? row.provider_reference ?? '—' }}</template><template v-else-if="column.key === 'source'">{{ row.data_source ?? '—' }}</template><template v-else><details v-if="row.raw_evidence"><summary>查看</summary><pre>{{ JSON.stringify(row.raw_evidence, null, 2) }}</pre></details><span v-else>—</span></template></td>
             </tr>
             <tr v-if="shipments.data.length === 0"><td :colspan="grid.visibleColumns.length" class="mvp-empty">暂无该物流商物流记录。</td></tr>
           </tbody>
@@ -205,6 +208,7 @@ const saveCarrier = () => {
             <label>中文名称 *<input v-model="carrierForm.name_zh" placeholder="例如：速达"></label>
             <label>英文名称 *<input v-model="carrierForm.name_en" placeholder="例如：4PX"></label>
             <label>AfterShip Slug<input v-model.trim="carrierForm.aftership_slug" maxlength="100" pattern="[a-z0-9][a-z0-9-]*" placeholder="other"><small>请核对 <a href="https://www.aftership.com/docs/tracking/others/supported-couriers" target="_blank" rel="noopener noreferrer">AfterShip 官方目录</a>；无可靠匹配填 other，留空则暂用 Others 并标记待核查。</small></label>
+            <label class="span-2">物流查询 URL 模板<input v-model.trim="carrierForm.tracking_url_template" maxlength="500" placeholder="https://物流官网/track?number={tracking_number}"><small>必须为 HTTPS；使用一次 {tracking_number}。留空使用系统默认规则，未知渠道使用明确标注的通用查询。</small></label>
             <label class="span-2">前台显示名<input v-model="carrierForm.custom_display_name" maxlength="128" placeholder="留空时默认显示中英文名称，例如：速达" aria-label="前台显示名"><small>可自由编辑；仅用于 ERP 页面与 ERP 自有表格展示，不影响内部标识、第三方模板和服务渠道</small></label>
           </div>
         </section>

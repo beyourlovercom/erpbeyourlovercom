@@ -54,6 +54,30 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->actingAs($viewer)->get('/guides/manuals')->assertOk()->assertInertia(fn (Assert $p) => $p->has('guides', 1)->where('guides.0.content_type','manual'));
     }
 
+    public function test_tracking_manual_is_audited_preview_first_idempotent_and_contextual(): void
+    {
+        $manager = $this->userWith(['guides.manage','guides.view']);
+        $viewer = $this->userWith(['orders.view']);
+        $args = ['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-tracking-manual', ['--actor-id'=>$viewer->id,'--apply'=>true])->assertFailed();
+        $this->artisan('guides:import-tracking-manual', $args)->assertSuccessful();
+        $this->assertDatabaseMissing('guide_articles', ['slug'=>'tracking-center-v1']);
+        $this->artisan('guides:import-tracking-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseHas('audit_records', ['action'=>'guide.published']);
+        $this->artisan('guides:import-tracking-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles', 1);
+        $this->actingAs($viewer)->get('/guides/help/tracking-center-v1')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->component('Guides/Show')->where('guide.status', 'published')
+            ->where('html', fn (string $html): bool => str_contains($html, '复制完整号码')
+                && str_contains($html, '/assets/guides/tracking-center-v1-detail.png')));
+        $this->get('/guides/manuals')->assertForbidden();
+        $this->actingAs($this->userWith(['inventory.view']))->get('/guides/help/tracking-center-v1')->assertForbidden();
+        $guide = GuideArticle::where('slug','tracking-center-v1')->sole();
+        $guide->update(['markdown_body'=>'Protected edit']);
+        $this->artisan('guides:import-tracking-manual', $args+['--apply'=>true])->assertFailed();
+        $this->assertSame('Protected edit',$guide->fresh()->markdown_body);
+    }
+
     public function test_manager_creates_updates_and_publishes_markdown_without_a_second_content_truth(): void
     {
         $manager = $this->userWith(['guides.view','guides.manage']);

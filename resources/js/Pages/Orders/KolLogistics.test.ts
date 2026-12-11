@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import KolLogistics from './KolLogistics.vue'
 
 vi.mock('@inertiajs/vue3', () => ({
+  usePage: () => ({props:{trackingRules:[]}}),
   Head: { props: ['title'], template: '<div />' },
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
   router: { get: vi.fn() },

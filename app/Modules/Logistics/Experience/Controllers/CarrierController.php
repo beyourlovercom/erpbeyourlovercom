@@ -153,6 +153,13 @@ final class CarrierController
             'name_zh' => ['required', 'string', 'max:128'],
             'name_en' => ['required', 'string', 'max:128'],
             'aftership_slug' => ['sometimes', 'nullable', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
+            'tracking_url_template' => ['sometimes', 'nullable', 'string', 'max:500',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (! \App\Modules\Logistics\Application\TrackingLinkRules::validTemplate((string) $value)) {
+                        $fail('请输入 HTTPS 查询地址，且仅在路径、查询参数或片段中使用一次 {tracking_number}。');
+                    }
+                },
+            ],
             'display_name' => ['nullable', 'string', 'max:128'],
             'is_active' => ['required', 'boolean'],
             'default_service_id' => ['nullable', 'integer'],
@@ -214,6 +221,7 @@ final class CarrierController
                 'name_zh' => trim((string) $payload['name_zh']),
                 'name_en' => trim((string) $payload['name_en']),
                 'aftership_slug' => array_key_exists('aftership_slug', $payload) ? $payload['aftership_slug'] : $master->aftership_slug,
+                'tracking_url_template' => array_key_exists('tracking_url_template', $payload) ? $payload['tracking_url_template'] : $master->tracking_url_template,
                 'display_name' => array_key_exists('display_name', $payload)
                     ? (trim((string) ($payload['display_name'] ?? '')) ?: null)
                     : $master->display_name,
@@ -233,6 +241,7 @@ final class CarrierController
             'id' => (int) $carrier->id,
             'name' => $carrier->name,
             'name_en' => $carrier->name_en,
+            'tracking_url_template' => $carrier->tracking_url_template,
             'aftership_slug' => $carrier->aftership_slug ?: AfterShipCarrierCatalog::defaultSlug($carrier->name),
             'aftership_needs_review' => $carrier->aftership_slug === null && AfterShipCarrierCatalog::seedSlug($carrier->name) === null,
             'name_zh' => $carrier->name_zh,
