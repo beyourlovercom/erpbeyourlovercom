@@ -18,7 +18,7 @@ final class GoogleDocsBlogImporter
         $response = Http::withToken($token)->acceptJson()->withoutRedirecting()->connectTimeout(5)->timeout(30)
             ->get('https://docs.googleapis.com/v1/documents/'.$source['id'], ['includeTabsContent' => 'true']);
         if (! $response->successful() || ! is_array($response->json())) {
-            throw new RuntimeException('Google Docs read failed; verify sharing with the ERP service account.');
+            throw new RuntimeException('Google Docs read failed; verify the approved writer OAuth account has access.');
         }
         $article = (new GoogleDocsArticleParser)->parse($response->json(), $source['tab']);
         $media = ['cover' => $this->image($cover)];
@@ -79,29 +79,34 @@ final class GoogleDocsBlogImporter
 
     private function accessToken(): string
     {
-        $path = (string) config('blog_publishing.google_service_account_file');
-        if ($path === '' || ! is_readable($path)) {
-            throw new RuntimeException('Google Docs read-only service account is not configured.');
+        $id = trim((string) config('blog_publishing.google_client_id'));
+        $secret = trim((string) config('blog_publishing.google_client_secret'));
+        $refresh = trim((string) config('blog_publishing.google_refresh_token'));
+        if ($id === '' || $secret === '' || $refresh === '') {
+            throw new RuntimeException('Google Docs read-only OAuth is not configured.');
         }
-        $data = json_decode((string) file_get_contents($path), true);
-        if (! is_array($data) || ($data['type'] ?? '') !== 'service_account' || empty($data['private_key']) || empty($data['client_email'])) {
-            throw new RuntimeException('Invalid Google Docs service account configuration.');
-        }
-        $base64 = static fn (string $x): string => rtrim(strtr(base64_encode($x), '+/', '-_'), '=');
-        $now = time();
-        $jwt = $base64(json_encode(['alg' => 'RS256', 'typ' => 'JWT'], JSON_THROW_ON_ERROR)).'.'.$base64(json_encode([
-            'iss' => $data['client_email'], 'scope' => 'https://www.googleapis.com/auth/documents.readonly',
-            'aud' => 'https://oauth2.googleapis.com/token', 'iat' => $now, 'exp' => $now + 3600,
-        ], JSON_THROW_ON_ERROR));
-        if (! openssl_sign($jwt, $signature, $data['private_key'], OPENSSL_ALGO_SHA256)) {
-            throw new RuntimeException('Google Docs service account signature failed.');
-        }
-        $response = Http::asForm()->withoutRedirecting()->connectTimeout(5)->timeout(20)->post('https://oauth2.googleapis.com/token', [
-            'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion' => $jwt.'.'.$base64($signature),
-        ]);
+
+        // Use the existing approved Docs OAuth authority, not Google Ads or a new account.
+        $response = Http::asForm()->withoutRedirecting()->connectTimeout(5)->timeout(20)
+            ->post('https://oauth2.googleapis.com/token', [
+                'grant_type' => 'refresh_token',
+                'client_id' => $id,
+                'client_secret' => $secret,
+                'refresh_token' => $refresh,
+            ]);
         $token = $response->json('access_token');
         if (! $response->successful() || ! is_string($token) || $token === '') {
-            throw new RuntimeException('Google Docs service account authentication failed.');
+            throw new RuntimeException('Google Docs OAuth refresh failed.');
+        }
+        // The approved grant has Docs read-only and optional Drive metadata read-only.
+        // Reject broader scopes if Google returns the scope set on refresh.
+        $scope = $response->json('scope');
+        if (is_string($scope) && trim($scope) !== '') {
+            $scopes = preg_split('/\s+/', trim($scope));
+            if (! in_array('https://www.googleapis.com/auth/documents.readonly', $scopes, true)
+                || array_diff($scopes, ['https://www.googleapis.com/auth/documents.readonly', 'https://www.googleapis.com/auth/drive.metadata.readonly'])) {
+                throw new RuntimeException('Google Docs OAuth scope does not match the approved read-only grant.');
+            }
         }
 
         return $token;

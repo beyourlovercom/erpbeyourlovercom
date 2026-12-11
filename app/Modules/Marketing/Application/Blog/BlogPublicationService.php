@@ -24,7 +24,10 @@ final class BlogPublicationService
 
     public function configured(): bool
     {
-        if (! config('blog_publishing.enabled') || ! is_readable((string) config('blog_publishing.google_service_account_file'))
+        if (! config('blog_publishing.enabled')
+            || trim((string) config('blog_publishing.google_client_id')) === ''
+            || trim((string) config('blog_publishing.google_client_secret')) === ''
+            || trim((string) config('blog_publishing.google_refresh_token')) === ''
             || (int) config('blog_publishing.author_id') < 1
             || trim((string) config('services.andy_core.key_id')) === ''
             || trim((string) config('services.andy_core.shared_secret')) === '') {

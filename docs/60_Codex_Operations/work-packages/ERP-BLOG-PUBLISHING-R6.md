@@ -2,16 +2,17 @@
 
 Scope frozen: no new product functionality. Default-off WordPress and ERP switches remain off until verified.
 
-## Google Docs authorization (owner-controlled, once)
+## Google Docs authorization (existing approved authority)
 
-1. Select the company-controlled Google Cloud project, enable the Google Docs API (docs.googleapis.com), and create a dedicated service account (erp-blog-publisher). Do not grant project Owner/Editor or domain-wide delegation for this use.
-2. Provision the service account's JSON credential through the Google Cloud Console. Transfer it securely to the existing ERP runtime user only; keep it outside repositories, web roots, chat, logs, screenshots and unencrypted backups. Use a private directory mode 0700 and file mode 0600. Do not copy another application credential.
-3. Share only the approved article folder or documents with this service account as Viewer. The ERP OAuth assertion uses documents.readonly. A Google Drive ChatGPT connection is not the ERP credential.
-4. For ERP local/isolated validation set ERP_BLOG_GOOGLE_SERVICE_ACCOUNT_FILE to the absolute private file path. Set ERP_BLOG_WORDPRESS_AUTHOR_ID only after checking the actual author on the target WordPress site. Keep ERP_BLOG_PUBLISHING_ENABLED=false while validating credentials.
+Historical handoff 2026-10-07 identifies YBY ERP Content Docs OAuth (project shining-haiku-509602-r3), managed by the designated Google Cloud administrator, with Docs and Drive APIs enabled and OAuth app In production. Writer OAuth is the approved separate Google account; scopes are documents.readonly and drive.metadata.readonly. Do not reuse the Google Ads project or a disabled account. Do not create another service account or project.
+
+The prior local Content ERP still has the three OAuth environment variables configured. This does not establish a current valid refresh or authorize exporting those secrets. Provision the approved grant through the owner's secure credential process into the BYL ERP runtime's mode-0600 private environment:
+GOOGLE_DOCS_CLIENT_ID, GOOGLE_DOCS_CLIENT_SECRET, GOOGLE_DOCS_REFRESH_TOKEN.
+No credential bytes, access tokens, or signed URLs belong in chat, Git, logs, screenshots or unencrypted backups. Do not modify the old Content ERP. Keep ERP_BLOG_PUBLISHING_ENABLED=false and set ERP_BLOG_WORDPRESS_AUTHOR_ID only after checking the actual author on the target WordPress site.
 
 ## Read-only authorization preflight
 
-Use the isolated ERP checkout, its own dependencies and no production environment or database. Run the existing GoogleDocsBlogImporter against the approved document, with a small synthetic valid PNG as cover. Record only title/slug, the number of tags, inline images and links, and success/failure; do not log the token, assertion, private key, image download URLs, or article body. Confirm the document is accessible with the Viewer service account, not with a human Google account. Verify actual image sizes. Missing or denied credentials are a BLOCKED result, never PASS.
+Use the isolated ERP checkout, its own dependencies and no production environment or database. Run the existing GoogleDocsBlogImporter against the approved document, with a small synthetic valid PNG as cover. Record only title/slug, the number of tags, inline images and links, and success/failure; do not log the token, assertion, private key, image download URLs, or article body. Confirm the document is accessible with the approved read-only writer OAuth grant, not ChatGPT's connected Google Drive account. Verify actual image sizes. Missing or denied credentials are a BLOCKED result, never PASS.
 
 ## Release sequence
 

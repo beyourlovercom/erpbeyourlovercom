@@ -18,10 +18,6 @@ final class BlogPublicationWorkflowTest extends TestCase
 {
     use RefreshDatabase;
 
-    private string $credential;
-
-    private string $publicKey;
-
     private const Source = 'https://docs.google.com/document/d/syntheticBlogDoc123/edit?tab=t.0';
 
     private const Secret = 'synthetic-only-connector-secret';
@@ -34,15 +30,11 @@ final class BlogPublicationWorkflowTest extends TestCase
     {
         parent::setUp();
         $this->withoutVite();
-        $this->credential = tempnam(sys_get_temp_dir(), 'erp-blog-ci-');
-        chmod($this->credential, 0600);
-        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
-        self::assertTrue(openssl_pkey_export($key, $private));
-        $this->publicKey = openssl_pkey_get_details($key)['key'];
-        file_put_contents($this->credential, json_encode(['type' => 'service_account', 'client_email' => 'synthetic@example.test', 'private_key' => $private], JSON_THROW_ON_ERROR));
         config([
             'blog_publishing.enabled' => true,
-            'blog_publishing.google_service_account_file' => $this->credential,
+            'blog_publishing.google_client_id' => 'synthetic-client',
+            'blog_publishing.google_client_secret' => 'synthetic-client-secret',
+            'blog_publishing.google_refresh_token' => 'synthetic-refresh-token',
             'blog_publishing.author_id' => 17,
             'services.andy_core.url' => 'https://'.self::Host,
             'services.andy_core.connection_key' => self::Host,
@@ -51,14 +43,6 @@ final class BlogPublicationWorkflowTest extends TestCase
         ]);
         Storage::fake('local');
         Http::preventStrayRequests();
-    }
-
-    protected function tearDown(): void
-    {
-        if (isset($this->credential) && is_file($this->credential)) {
-            unlink($this->credential);
-        }
-        parent::tearDown();
     }
 
     private function user(array $permissions = ['marketing.view', 'marketing.operate']): User
@@ -104,15 +88,12 @@ final class BlogPublicationWorkflowTest extends TestCase
         $published = [];
         Http::fake(function (Request $r) use ($duplicate, $state, &$published) {
             if ($r->url() === 'https://oauth2.googleapis.com/token') {
-                self::assertSame('urn:ietf:params:oauth:grant-type:jwt-bearer', $r['grant_type']);
-                [$header, $claims, $sig] = explode('.', $r['assertion']);
-                $decoded = json_decode(base64_decode(strtr($claims, '-_', '+/')), true);
-                self::assertSame('https://www.googleapis.com/auth/documents.readonly', $decoded['scope']);
-                self::assertSame('synthetic@example.test', $decoded['iss']);
-                self::assertSame('https://oauth2.googleapis.com/token', $decoded['aud']);
-                self::assertSame(1, openssl_verify($header.'.'.$claims, base64_decode(strtr($sig, '-_', '+/')), $this->publicKey, OPENSSL_ALGO_SHA256));
+                self::assertSame('refresh_token', $r['grant_type']);
+                self::assertSame('synthetic-client', $r['client_id']);
+                self::assertSame('synthetic-client-secret', $r['client_secret']);
+                self::assertSame('synthetic-refresh-token', $r['refresh_token']);
 
-                return Http::response(['access_token' => 'synthetic-token']);
+                return Http::response(['access_token' => 'synthetic-token', 'scope' => 'https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.metadata.readonly']);
             }
             if (str_starts_with($r->url(), 'https://docs.googleapis.com/v1/documents/syntheticBlogDoc123?')) {
                 self::assertSame('Bearer synthetic-token', $r->header('Authorization')[0]);
@@ -159,7 +140,7 @@ final class BlogPublicationWorkflowTest extends TestCase
         return app(BlogPublicationService::class)->submit($user->id, self::Source, base64_decode(self::Png));
     }
 
-    public function test_private_credential_scope_and_duplicate_abandon_has_no_wordpress_write(): void
+    public function test_readonly_oauth_and_duplicate_abandon_has_no_wordpress_write(): void
     {
         $this->fakeProviders();
         $user = $this->user();
@@ -203,6 +184,20 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertSame(90, $job->overwrite_post_id);
         $service->drain();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
+    public function test_oauth_grant_with_write_scope_is_rejected_before_document_or_wordpress_access(): void
+    {
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response([
+                'access_token' => 'synthetic-token',
+                'scope' => 'https://www.googleapis.com/auth/documents',
+            ]),
+        ]);
+        $job = $this->submit($this->user());
+        self::assertSame('import_failed', $job->status);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn (Request $r) => str_starts_with($r->url(), 'https://docs.googleapis.com/') || str_contains($r->url(), '/blog/'));
     }
 
     public function test_permissions_and_feature_switch_fail_closed(): void
