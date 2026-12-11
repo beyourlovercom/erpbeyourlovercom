@@ -22,8 +22,13 @@ final class CanadaInboundController
     }
     public function submit(Request $request,int $id,CanadaInboundService $svc)
     {
-        $v=$request->validate(['transport'=>'nullable|in:S,A,E','snapshot_hash'=>'required|regex:/^[a-f0-9]{64}$/','payload_hash'=>'required|regex:/^[a-f0-9]{64}$/','acknowledged'=>'accepted','existing_consignment_no'=>'nullable|regex:/^[A-Za-z0-9._-]{1,32}$/']);
-        return $this->safely(fn()=>response()->json($svc->submit($id,$v['snapshot_hash'],$v['payload_hash'],$v['transport']??null,(int)$request->user()->getAuthIdentifier(),$v['existing_consignment_no']??null)));
+        $v=$request->validate(['transport'=>'nullable|in:S,A,E','snapshot_hash'=>'required|regex:/^[a-f0-9]{64}$/','payload_hash'=>'required|regex:/^[a-f0-9]{64}$/','acknowledged'=>'accepted','sku_profiles'=>'nullable|array|max:1000','existing_consignment_no'=>'nullable|regex:/^[A-Za-z0-9._-]{1,32}$/']);
+        return $this->safely(fn()=>response()->json($svc->submit($id,$v['snapshot_hash'],$v['payload_hash'],$v['transport']??null,(int)$request->user()->getAuthIdentifier(),$v['existing_consignment_no']??null,$v['sku_profiles']??[])));
+    }
+    public function skuPreview(int $id,CanadaInboundService $svc){return $this->safely(fn()=>response()->json($svc->skuPreview($id)));}
+    public function skuRegister(Request $request,int $id,CanadaInboundService $svc){
+        $v=$request->validate(['snapshot_hash'=>'required|regex:/^[a-f0-9]{64}$/','sku_profiles'=>'nullable|array|max:1000','acknowledged'=>'accepted']);
+        return $this->safely(fn()=>response()->json($svc->skuRegister($id,$v['snapshot_hash'],$v['sku_profiles']??[],(int)$request->user()->getAuthIdentifier())));
     }
     public function status(int $id,CanadaInboundService $svc){return $this->safely(fn()=>response()->json($svc->status($id)));}
     public function refresh(int $id,CanadaInboundService $svc){return $this->safely(fn()=>response()->json($svc->refresh($id)));}

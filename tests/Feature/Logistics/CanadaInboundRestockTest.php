@@ -21,6 +21,8 @@ final class CanadaInboundRestockTest extends TestCase
     private string $labelMode='failed';
     private string $createMode='success';
     private array $createFixture=[];
+    private bool $skuRegistered=false;
+    private string $skuCreateMode='success';
     protected function setUp():void
     {
         parent::setUp();
@@ -33,7 +35,7 @@ final class CanadaInboundRestockTest extends TestCase
         $w=Warehouse::create(['slug'=>'ca-inbound-fixture','code'=>'CAFIX','name'=>'Fixture']);
         WarehouseOpenApiConnection::create(['warehouse_id'=>$w->id,'provider'=>'wlwy','oms_warehouse_code'=>'CA02','app_key_encrypted'=>'fixture-key','app_secret_encrypted'=>'fixture-secret']);
         foreach([101=>'CA-A',102=>'CA-B'] as $pid=>$sku){
-            DB::table('products')->insert(['id'=>$pid,'sku'=>'ERP-'.$pid,'name'=>'Fixture '.$pid,'is_active'=>true]);
+            DB::table('products')->insert(['id'=>$pid,'sku'=>'ERP-'.$pid,'name'=>'Fixture '.$pid,'is_active'=>true,'has_battery'=>false]);
             DB::table('product_warehouse_skus')->insert(['product_id'=>$pid,'warehouse_id'=>$w->id,'sku'=>$sku,'is_active'=>true,'verified_at'=>now()]);
         }
         $this->snapshot=['reference'=>'RESTOCK-TEST-1','warehouse_id'=>$w->id,'transport_mode'=>'sea','lines'=>[
@@ -54,9 +56,25 @@ final class CanadaInboundRestockTest extends TestCase
         Http::fake(function($req){
             parse_str(parse_url($req->url(),PHP_URL_QUERY),$query);$method=$query['method']??'unknown';$this->calls[]=$method;
             if($method==='fu.wms.inbound.getlist')return Http::response(['result'=>'1','data'=>['total'=>$this->remote?1:0,'consignmentlist'=>$this->remote?[$this->remote]:[]]]);
+            if($method==='fu.wms.sku.getlist'&&config('wlwy.ca_sku_registration_enabled')){
+                $available=['ERP-101'=>'8000000101'];if($this->skuRegistered)$available['ERP-102']='8000000102';
+                $requested=$req->data()['lstsku'];
+                $rows=[];foreach($available as $sku=>$id)if(in_array($sku,$requested,true))$rows[]=['sku_code'=>$sku,'customer_code'=>'TEST1','sku_id'=>$id,'status'=>'C','include_batch'=>'N','expired_date'=>'N','sn_rule_code'=>null];
+                return Http::response(['result'=>'1','data'=>['skulist'=>$rows]]);
+            }
+            if($method==='fu.wms.sku.create'){
+                self::assertSame('ERP-102',$req->data()['sku_code']);self::assertSame('TEST1',$req->data()['customer_code']);
+                self::assertArrayNotHasKey('product_code',$req->data());
+                if($this->skuCreateMode==='wrong_response')return Http::response(['result'=>'1','data'=>['sku_id'=>'8000000102','sku_code'=>'OTHER']]);
+                if($this->skuCreateMode==='timeout')throw new \Illuminate\Http\Client\ConnectionException('fixture timeout');
+                $this->skuRegistered=true;
+                return Http::response(['result'=>'1','data'=>['sku_id'=>'8000000102','sku_code'=>'ERP-102']]);
+            }
             if($method==='fu.wms.sku.getlist')return Http::response(['result'=>'1','data'=>['skulist'=>array_map(fn($sku)=>['sku_code'=>$sku,'customer_code'=>'TEST1','sku_id'=>'8000000001','include_batch'=>'N','expired_date'=>'N','sn_rule_code'=>null],['CA-A','CA-B'])]]);
             if($method==='grl.wms.inbound.create'){
-                self::assertEquals(CanadaInboundContract::payload($this->snapshot,'RESTOCK-TEST-1'),$req->data());
+                $expected=$this->snapshot;
+                if(config('wlwy.ca_sku_registration_enabled'))foreach($expected['lines'] as &$line)$line['warehouse_sku']=$line['sku'];
+                self::assertEquals(CanadaInboundContract::payload($expected,'RESTOCK-TEST-1'),$req->data());
                 if($this->createMode==='timeout')throw new \Illuminate\Http\Client\ConnectionException('fixture transport timeout');
                 $this->remote=$this->createFixture;
                 return Http::response(['result'=>'1','data'=>['consignment_no'=>$this->remote['consignment_no']]]);
@@ -67,6 +85,85 @@ final class CanadaInboundRestockTest extends TestCase
             }
             throw new RuntimeException('Unexpected network request: '.$method);
         });
+    }
+    private function enableRegistration():void{
+        $this->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class]);
+        $this->withSession(['_token'=>'ca-sku-test-token'])->withHeader('X-CSRF-TOKEN','ca-sku-test-token');
+        config(['wlwy.ca_sku_registration_enabled'=>true,'wlwy.ca_sku_registration_canary_order_id'=>$this->id]);
+        $this->app->instance('env','production');
+    }
+    private function skuProfile():array{
+        return ['sku_name'=>'ERP 102','weight'=>673,'length'=>25,'width'=>18,'height'=>10,'wrapping'=>'H','appearance'=>'RS','logistics_package'=>'Y','package_material'=>'PA','include_battery'=>'N','acknowledged'=>true];
+    }
+    public function test_canonical_sku_registration_without_inbound_and_no_duplicate():void
+    {
+        $this->enableRegistration();
+        $p=$this->postJson($this->base.'/sku-preview')->assertOk()->assertJsonPath('sku_catalog.0.status','ready')->assertJsonPath('sku_catalog.1.status','missing')->json();
+        $r=['snapshot_hash'=>$p['snapshot_hash'],'sku_profiles'=>['ERP-102'=>$this->skuProfile()],'acknowledged'=>true];
+        $this->postJson($this->base.'/sku-register',$r)->assertOk()->assertJsonPath('sku_catalog.1.status','ready');
+        $this->postJson($this->base.'/sku-register',$r)->assertOk();
+        $this->assertDatabaseHas('ca_sku_registrations',['sku'=>'ERP-102','status'=>'verified','remote_sku_id'=>'8000000102']);
+        $this->assertDatabaseHas('product_warehouse_skus',['product_id'=>102,'sku'=>'CA-B']);
+        $this->assertDatabaseCount('ca_restock_inbounds',0);$this->assertDatabaseCount('warehouse_inventory',0);
+        self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.sku.create')));
+        self::assertNotContains('grl.wms.inbound.create',$this->calls);
+    }
+    public function test_registration_timeout_never_resends_and_recovers_by_readback():void
+    {
+        $this->enableRegistration();$this->skuCreateMode='timeout';
+        $p=$this->postJson($this->base.'/sku-preview')->assertOk()->json();
+        $r=['snapshot_hash'=>$p['snapshot_hash'],'sku_profiles'=>['ERP-102'=>$this->skuProfile()],'acknowledged'=>true];
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        $this->assertDatabaseHas('ca_sku_registrations',['sku'=>'ERP-102','status'=>'uncertain']);
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        $this->skuRegistered=true;
+        $this->postJson($this->base.'/sku-register',$r)->assertOk()->assertJsonPath('sku_catalog.1.status','ready');
+        $this->assertDatabaseHas('ca_sku_registrations',['sku'=>'ERP-102','status'=>'verified']);
+        self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.sku.create')));
+    }
+    public function test_short_existing_sku_is_valid_but_short_create_is_not():void
+    {
+        $snapshot=$this->snapshot;
+        DB::table('products')->where('id',101)->update(['sku'=>'M2']);
+        $snapshot['lines'][0]['sku']='M2';
+        $s=app(\App\Modules\Logistics\Application\Wlwy\CanadaSkuRegistration::class)->canonical($snapshot);
+        self::assertSame('M2',$s['lines'][0]['warehouse_sku']);
+        $this->expectExceptionMessage('CA_SKU_CREATE_CODE_UNSUPPORTED');
+        \App\Modules\Logistics\Application\Wlwy\CanadaSkuRegistration::payload('M2','TEST1',$this->skuProfile());
+    }
+    public function test_registration_wrong_create_response_never_resends():void
+    {
+        $this->enableRegistration();$this->skuCreateMode='wrong_response';
+        $p=$this->postJson($this->base.'/sku-preview')->assertOk()->json();
+        $r=['snapshot_hash'=>$p['snapshot_hash'],'sku_profiles'=>['ERP-102'=>$this->skuProfile()],'acknowledged'=>true];
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        $this->assertDatabaseHas('ca_sku_registrations',['sku'=>'ERP-102','status'=>'uncertain']);
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.sku.create')));
+    }
+    public function test_registration_incomplete_battery_and_wrong_canary_fail_closed():void
+    {
+        $this->enableRegistration();
+        DB::table('products')->where('id',102)->update(['has_battery'=>true]);
+        $p=$this->postJson($this->base.'/sku-preview')->assertOk()->json();
+        $profile=$this->skuProfile();$profile['include_battery']='Y';
+        $r=['snapshot_hash'=>$p['snapshot_hash'],'sku_profiles'=>['ERP-102'=>$profile],'acknowledged'=>true];
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        config(['wlwy.ca_sku_registration_canary_order_id'=>999]);
+        $this->postJson($this->base.'/sku-register',$r)->assertUnprocessable();
+        $this->assertDatabaseCount('ca_sku_registrations',0);
+        self::assertNotContains('fu.wms.sku.create',$this->calls);
+    }
+    public function test_new_inbound_uses_canonical_skus_and_registers_missing_first():void
+    {
+        $this->enableRegistration();
+        config(['wlwy.ca_inbound_create_enabled'=>true,'wlwy.ca_inbound_canary_order_id'=>$this->id]);
+        $this->createFixture=$this->remote;foreach($this->createFixture['lstsku'] as &$line){$line['sku_code']=$line['sku_code']==='CA-A'?'ERP-101':'ERP-102';$line['sku_id']=$line['sku_code']==='ERP-101'?'8000000101':'8000000102';}unset($line);
+        $this->remote=[];$p=$this->preview();
+        self::assertSame('ERP-101',$p['payload']['iconsignment_sku'][0]['sku_code']);
+        $this->postJson($this->base.'/submit',['snapshot_hash'=>$p['snapshot_hash'],'payload_hash'=>$p['payload_hash'],'acknowledged'=>true,'sku_profiles'=>['ERP-102'=>$this->skuProfile()]])->assertOk()->assertJsonPath('status','verified');
+        self::assertLessThan(array_search('grl.wms.inbound.create',$this->calls),array_search('fu.wms.sku.create',$this->calls));
+        $this->assertDatabaseCount('ca_sku_registrations',1);$this->assertDatabaseCount('ca_restock_inbounds',1);
     }
     private function preview():array{return $this->postJson($this->base.'/preview')->assertOk()->json();}
     private function bind():void{
@@ -112,9 +209,16 @@ final class CanadaInboundRestockTest extends TestCase
         $this->postJson($this->base.'/submit',['snapshot_hash'=>$p['snapshot_hash'],'payload_hash'=>$p['payload_hash'],'acknowledged'=>true])->assertForbidden();
         $this->postJson($this->base.'/labels')->assertForbidden();
     }
+    private function useExactLegacyFixture():void{
+        foreach($this->snapshot['lines'] as &$line){
+            DB::table('products')->where('id',$line['product_id'])->update(['sku'=>$line['warehouse_sku']]);
+            $line['sku']=$line['warehouse_sku'];
+        }unset($line);
+        DB::table('independent_restock_versions')->where('order_id',$this->id)->where('version',2)->update(['payload'=>json_encode($this->snapshot)]);
+    }
     public function test_fake_create_one_claim_and_exact_readback():void
     {
-        $p=$this->preview();$this->createFixture=$this->remote;$this->remote=[];
+        $this->useExactLegacyFixture();$p=$this->preview();$this->createFixture=$this->remote;$this->remote=[];
         $this->app->instance('env','production');
         config(['wlwy.ca_inbound_create_enabled'=>true,'wlwy.ca_inbound_canary_order_id'=>$this->id]);
         $request=['snapshot_hash'=>$p['snapshot_hash'],'payload_hash'=>$p['payload_hash'],'acknowledged'=>true];
@@ -127,7 +231,7 @@ final class CanadaInboundRestockTest extends TestCase
     }
     public function test_fake_uncertain_create_is_never_retried():void
     {
-        $p=$this->preview();$this->createFixture=$this->remote;$this->remote=[];$this->createMode='timeout';
+        $this->useExactLegacyFixture();$p=$this->preview();$this->createFixture=$this->remote;$this->remote=[];$this->createMode='timeout';
         $this->app->instance('env','production');
         config(['wlwy.ca_inbound_create_enabled'=>true,'wlwy.ca_inbound_canary_order_id'=>$this->id]);
         $request=['snapshot_hash'=>$p['snapshot_hash'],'payload_hash'=>$p['payload_hash'],'acknowledged'=>true];

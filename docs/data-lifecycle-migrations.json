@@ -94,5 +94,11 @@
     "growth_bound": "One private original per SHA256, max 8 MiB / 10002 detail rows; append-only operation-fee revision per authorized adjustment; all uploads and adjustments throttled.",
     "retention": "Immutable original historical bill and exact order/tracking index; preserve audited operation fee revisions. No automatic deletion or accounting posting.",
     "recovery": "Verify database and private file backup SHA256; refuse destructive rollback with archived data."
+  },
+  "2026_12_11_170000_create_ca_sku_registrations.php": {
+    "classification": "L1",
+    "growth_bound": "One durable claim per warehouse, customer and exact ERP SKU; refresh updates the same claim, no polling rows.",
+    "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
+    "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
   }
 }

@@ -13,6 +13,8 @@ return [
     'ca_min_order_id' => (int) env('WLWY_CA_MIN_ORDER_ID', 0),
     'ca_tracking_enabled' => env('WLWY_CA_TRACKING_ENABLED', false),
     // Independent inbound operations are deliberately separate from outbound shipment switches.
+    'ca_sku_registration_enabled' => env('WLWY_CA_SKU_REGISTRATION_ENABLED', false),
+    'ca_sku_registration_canary_order_id' => (int) env('WLWY_CA_SKU_REGISTRATION_CANARY_ORDER_ID', 0),
     'ca_inbound_create_enabled' => env('WLWY_CA_INBOUND_CREATE_ENABLED', false),
     'ca_inbound_canary_order_id' => (int) env('WLWY_CA_INBOUND_CANARY_ORDER_ID', 0),
     'ca_inbound_fallback_approved' => env('WLWY_CA_INBOUND_FALLBACK_APPROVED', false),
