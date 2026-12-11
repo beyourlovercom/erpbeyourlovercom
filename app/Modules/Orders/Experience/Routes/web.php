@@ -70,6 +70,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/orders/collaboration/cy/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.cy.template');
     Route::post('/orders/collaboration/cy/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.cy.preview');
     Route::post('/orders/collaboration/cy/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.cy.confirm');
+    Route::get('/orders/collaboration/cy/inventory', [ChunyiWorkspaceController::class, 'inventory'])->name('orders.collaboration.cy.inventory');
     Route::get('/orders/collaboration/cy/price', [ChunyiWorkspaceController::class, 'price'])->name('orders.collaboration.cy.price');
     Route::get('/orders/collaboration/cy/order', [ChunyiWorkspaceController::class, 'order'])->name('orders.collaboration.cy.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
     Route::get('/orders/collaboration/cy/order/export', [ChunyiWorkspaceController::class, 'export'])->name('orders.collaboration.cy.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
