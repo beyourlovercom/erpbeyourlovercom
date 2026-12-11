@@ -35,6 +35,9 @@ final class HualeiGateway
     public function authenticate(): array
     {
         $url = $this->secureUrl('base_url', '/selectAuth.htm');
+        if (! str_starts_with($url, 'https://')) {
+            throw new RuntimeException('SPEEDA_SECURE_ENDPOINT_REQUIRED');
+        }
         $username = (string) config('speeda_outbound.username');
         $password = (string) config('speeda_outbound.password');
         if ($username === '' || $password === '') {
@@ -277,6 +280,11 @@ final class HualeiGateway
     private function secureUrl(string $key, string $path): string
     {
         $base = rtrim((string) config('speeda_outbound.'.$key), '/');
+        $legacy = ['base_url' => 'http://1.116.252.239:8082', 'print_url' => 'http://1.116.252.239:8089'];
+        if (config('speeda_outbound.allow_legacy_http', false)
+            && ($legacy[$key] ?? null) === $base && $path !== '/selectAuth.htm') {
+            return $base.$path;
+        }
         $u = parse_url($base);
         if (! is_array($u) || ($u['scheme'] ?? '') !== 'https' || empty($u['host'])
             || isset($u['user'], $u['pass']) || isset($u['user']) || isset($u['pass'])

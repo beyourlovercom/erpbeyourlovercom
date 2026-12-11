@@ -1,9 +1,10 @@
 <?php
 
 return [
-    // The carrier must supply a verified TLS endpoint before sending credentials or PII.
-    'base_url' => env('SPEEDA_SECURE_API_URL', ''),
-    'print_url' => env('SPEEDA_SECURE_PRINT_URL', ''),
+    // Owner-approved legacy carrier transport, restricted to exact endpoints.
+    'base_url' => env('SPEEDA_API_URL', env('SPEEDA_SECURE_API_URL', '')),
+    'print_url' => env('SPEEDA_PRINT_URL', env('SPEEDA_SECURE_PRINT_URL', '')),
+    'allow_legacy_http' => env('SPEEDA_ALLOW_LEGACY_HTTP', false),
     // Carrier-issued identifiers, configured locally; never commit live values.
     'customer_id' => env('SPEEDA_CUSTOMER_ID', ''),
     'customer_userid' => env('SPEEDA_CUSTOMER_USERID', ''),

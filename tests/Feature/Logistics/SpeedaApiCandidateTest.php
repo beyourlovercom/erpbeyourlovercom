@@ -446,4 +446,40 @@ final class SpeedaApiCandidateTest extends TestCase
         }
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm') || str_ends_with($request->url(), '/createOrderApi.htm'));
     }
+
+    public function test_owner_approved_legacy_http_uses_only_exact_carrier_endpoint_and_fixed_ids(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.base_url' => 'http://1.116.252.239:8082',
+            'speeda_outbound.print_url' => 'http://1.116.252.239:8089',
+            'speeda_outbound.allow_legacy_http' => true,
+            'speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '202']);
+        Http::fake([
+            'http://1.116.252.239:8082/getProductList.htm' => Http::response([['product_id' => '2902', 'product_shortname' => 'SD标准挂号-带电']]),
+            'http://1.116.252.239:8082/getOrderTrackingNumber.htm' => fn () => Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm'))->isNotEmpty()
+                ? Http::response(['status' => '200', 'order_id' => '12345', 'order_customerinvoicecode' => 'C99999-007', 'order_serveinvoicecode' => 'TEST123456'])
+                : Http::response(['status' => false, 'msg' => '单号不存在']),
+            'http://1.116.252.239:8082/createOrderApi.htm' => Http::response(['ack' => 'true', 'order_id' => '12345', 'reference_number' => 'C99999-007', 'tracking_number' => 'TEST123456']),
+            'http://1.116.252.239:8089/order/FastRpt/PDF_NEW.aspx' => Http::response("%PDF-1.4\n%%EOF", 200, ['Content-Type' => 'application/pdf']),
+        ]);
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $this->assertSame('tracking_verified', $g->reconcileCandidate($a->id));
+        $this->assertStringStartsWith('%PDF-', $g->labelForOrder($a->id));
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm'));
+        try {
+            $g->authenticate();
+            $this->fail('Password authentication permitted over HTTP');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
+        }
+        config(['speeda_outbound.base_url' => 'http://1.116.252.239:8089']);
+        try {
+            $g->productId('SD标准挂号-带电');
+            $this->fail('Wrong port accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
+        }
+    }
 }
