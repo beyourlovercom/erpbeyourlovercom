@@ -1,0 +1,213 @@
+<?php
+
+namespace App\Modules\Logistics\Infrastructure\Speeda;
+
+use App\Modules\Logistics\Application\Domestic\SpeedaApiPayloadFactory;
+use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Logistics\Infrastructure\Models\WarehouseDispatchState;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+
+final class HualeiGateway
+{
+    /** No persisted channel catalogue, only the currently selected ERP service. */
+    public function productId(string $service): string
+    {
+        $rows = $this->json($this->secureUrl('base_url', '/getProductList.htm'), []);
+        $matches = array_values(array_filter($rows, fn ($row) => is_array($row)
+            && ($row['product_shortname'] ?? null) === $service
+            && preg_match('/^[1-9][0-9]*$/D', (string) ($row['product_id'] ?? ''))));
+        if (count($matches) !== 1 || preg_match('/测试|勿动|迁移/u', $service)) {
+            throw new RuntimeException('SPEEDA_CHANNEL_NOT_UNIQUE_OR_UNAVAILABLE');
+        }
+
+        return (string) $matches[0]['product_id'];
+    }
+
+    /** Credentials are never placed in the URL or returned to the caller. */
+    public function authenticate(): array
+    {
+        $url = $this->secureUrl('base_url', '/selectAuth.htm');
+        $username = (string) config('speeda_outbound.username');
+        $password = (string) config('speeda_outbound.password');
+        if ($username === '' || $password === '') {
+            throw new RuntimeException('SPEEDA_CREDENTIALS_MISSING');
+        }
+        $r = $this->json($url, ['username' => $username, 'password' => $password]);
+        if (! in_array($r['ack'] ?? null, [true, 'true'], true)
+            || ! ctype_digit((string) ($r['customer_id'] ?? ''))
+            || ! ctype_digit((string) ($r['customer_userid'] ?? ''))) {
+            throw new RuntimeException('SPEEDA_AUTH_FAILED');
+        }
+
+        return ['customer_id' => (string) $r['customer_id'], 'customer_userid' => (string) $r['customer_userid']];
+    }
+
+    public function lookup(string $reference): array
+    {
+        if (! preg_match('/^[A-Za-z0-9-]{4,80}$/D', $reference)) {
+            throw new RuntimeException('SPEEDA_REFERENCE_INVALID');
+        }
+        $r = $this->json($this->secureUrl('base_url', '/getOrderTrackingNumber.htm'), ['documentCode' => $reference]);
+        if ((string) ($r['status'] ?? '') !== '200'
+            || ($r['order_customerinvoicecode'] ?? null) !== $reference
+            || ! ctype_digit((string) ($r['order_id'] ?? ''))) {
+            throw new RuntimeException('SPEEDA_ORDER_NOT_VERIFIED');
+        }
+
+        return [
+            'order_id' => (string) $r['order_id'],
+            'reference' => $reference,
+            'tracking_number' => trim((string) ($r['order_serveinvoicecode'] ?? '')),
+            'transfer_number' => trim((string) ($r['order_transfercode'] ?? '')),
+        ];
+    }
+
+    /** Internal transport; no HTTP route or scheduled live create in R3/R4 candidate. */
+    public function createCandidate(int $orderId, array $declarations, string $dutyType, int $pieces): array
+    {
+        // R5 must add provider reconciliation, coordinated carrier-change fencing and scoped worker.
+        // Until then this transport is executable only inside isolated tests.
+        if (! app()->environment('testing') || ! config('speeda_outbound.create_enabled', false)) {
+            throw new RuntimeException('SPEEDA_CREATE_DISABLED');
+        }
+        $factory = app(SpeedaApiPayloadFactory::class);
+        $url = $this->secureUrl('base_url', '/createOrderApi.htm');
+        // Validate locally before any authentication or carrier request.
+        $payload = $factory->prepare($orderId, $declarations, $dutyType, $pieces);
+        $auth = $this->authenticate();
+        $state = DB::transaction(function () use ($orderId, $declarations, $dutyType, $pieces, $factory, $payload): WarehouseDispatchState {
+            $order = Order::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
+            $shipment = Shipment::query()->where('order_id', $orderId)->lockForUpdate()->firstOrFail();
+            if ($factory->prepare($orderId, $declarations, $dutyType, $pieces) !== $payload) {
+                throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+            }
+            $state = WarehouseDispatchState::create([
+                'shipment_id' => $shipment->id, 'order_id' => $order->id, 'warehouse_id' => $shipment->warehouse_id,
+                'provider' => 'speeda', 'status' => 'in_flight', 'last_checked_at' => now(),
+            ]);
+            $this->event($state, null, 'speeda_create_claimed');
+
+            return $state;
+        });
+        // The committed claim survives a process exit or unknown HTTP outcome.
+        try {
+            $r = $this->json($url, ['param' => json_encode($payload + $auth, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+            if (! in_array($r['ack'] ?? null, [true, 'true'], true)
+                || ! ctype_digit((string) ($r['order_id'] ?? ''))
+                || ($r['reference_number'] ?? null) !== $payload['order_customerinvoicecode']) {
+                throw new RuntimeException('SPEEDA_CREATE_NOT_VERIFIED');
+            }
+            DB::transaction(function () use ($state, $r): void {
+                $state->update(['status' => 'oms_unverified', 'provider_order_no' => (string) $r['order_id'],
+                    'last_checked_at' => now()]);
+                $this->event($state, 'in_flight', 'speeda_create_ack');
+            });
+        } catch (\Throwable $e) {
+            DB::transaction(function () use ($state): void {
+                $state->update(['status' => 'exception', 'failure_code' => 'speeda_create_outcome_unknown', 'last_checked_at' => now()]);
+                $this->event($state, 'in_flight', 'speeda_create_outcome_unknown');
+            });
+            throw new RuntimeException('SPEEDA_CREATE_RECONCILE_REQUIRED');
+        }
+
+        return ['order_id' => (string) $r['order_id'], 'reference' => $r['reference_number'],
+            'tracking_number' => trim((string) ($r['tracking_number'] ?? '')),
+            'delayed' => ($r['is_delay'] ?? '') === 'Y' || (string) ($r['product_tracknoapitype'] ?? '') === '3'];
+    }
+
+    private function event(WarehouseDispatchState $state, ?string $previous, string $code): void
+    {
+        DB::table('warehouse_dispatch_events')->insert([
+            'shipment_id' => $state->shipment_id, 'provider' => 'speeda', 'previous_status' => $previous,
+            'status' => $state->status, 'provider_order_no' => $state->provider_order_no,
+            'event_code' => $code, 'created_at' => now(),
+        ]);
+    }
+
+    public function labelForOrder(int $orderId): string
+    {
+        if (! config('speeda_outbound.label_enabled', false)) {
+            throw new RuntimeException('SPEEDA_LABEL_DISABLED');
+        }
+        $order = Order::query()->with('shipment.warehouse')->findOrFail($orderId);
+        $shipment = $order->shipment;
+        if ($shipment?->carrier !== '4PX' || strtoupper((string) $shipment?->warehouse?->code) !== 'FACTORY'
+            || blank($shipment->tracking_number) || $order->trashed() || $order->isOperationallyArchived()) {
+            throw new RuntimeException('SPEEDA_LABEL_SCOPE_MISMATCH');
+        }
+        $reference = app(WarehouseOrderReference::class)->warehouse($order);
+        $remote = $this->lookup($reference);
+        if ($remote['tracking_number'] !== $shipment->tracking_number) {
+            throw new RuntimeException('SPEEDA_LABEL_TRACKING_MISMATCH');
+        }
+
+        return $this->label($remote['order_id']);
+    }
+
+    private function label(string $providerOrderId): string
+    {
+        if (! config('speeda_outbound.label_enabled', false) || ! ctype_digit($providerOrderId)) {
+            throw new RuntimeException('SPEEDA_LABEL_DISABLED_OR_INVALID');
+        }
+        $r = $this->post($this->secureUrl('print_url', '/order/FastRpt/PDF_NEW.aspx'), [
+            'PrintType' => 'lab10_10', 'order_id' => $providerOrderId,
+        ]);
+        $bytes = $r->body();
+        if (! str_starts_with($bytes, '%PDF-') || ! str_ends_with(rtrim($bytes), '%%EOF')
+            || strlen($bytes) > 8000000 || ! str_contains(strtolower($r->header('Content-Type')), 'application/pdf')) {
+            throw new RuntimeException('SPEEDA_LABEL_INVALID_PDF');
+        }
+
+        return $bytes;
+    }
+
+    private function secureUrl(string $key, string $path): string
+    {
+        $base = rtrim((string) config('speeda_outbound.'.$key), '/');
+        $u = parse_url($base);
+        if (! is_array($u) || ($u['scheme'] ?? '') !== 'https' || empty($u['host'])
+            || isset($u['user'], $u['pass']) || isset($u['user']) || isset($u['pass'])
+            || isset($u['query']) || isset($u['fragment']) || ! empty($u['path'])) {
+            throw new RuntimeException('SPEEDA_SECURE_ENDPOINT_REQUIRED');
+        }
+
+        return $base.$path;
+    }
+
+    private function post(string $url, array $params): Response
+    {
+        try {
+            $r = Http::asForm()->connectTimeout(4)->timeout(15)
+                ->withOptions(['allow_redirects' => false])->post($url, $params);
+        } catch (\Throwable) {
+            throw new RuntimeException('SPEEDA_REMOTE_OUTCOME_UNKNOWN');
+        }
+        if ($r->status() !== 200) {
+            throw new RuntimeException('SPEEDA_REMOTE_HTTP_FAILED');
+        }
+
+        return $r;
+    }
+
+    private function json(string $url, array $params): array
+    {
+        $body = $this->post($url, $params)->body();
+        if (strlen($body) > 2000000) {
+            throw new RuntimeException('SPEEDA_RESPONSE_TOO_LARGE');
+        }
+        if (! mb_check_encoding($body, 'UTF-8')) {
+            $body = mb_convert_encoding($body, 'UTF-8', 'GB18030');
+        }
+        $data = json_decode($body, true);
+        if (! is_array($data)) {
+            throw new RuntimeException('SPEEDA_INVALID_RESPONSE');
+        }
+
+        return $data;
+    }
+}
