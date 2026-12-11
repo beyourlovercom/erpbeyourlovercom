@@ -86,6 +86,22 @@ final class CanadaInboundRestockTest extends TestCase
             throw new RuntimeException('Unexpected network request: '.$method);
         });
     }
+    public function test_print_test_download_is_admin_and_fixed_order_only():void
+    {
+        $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
+        $u=auth()->user();
+        self::assertFalse($svc::authorized($u,4));
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertForbidden();
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>'administrator'],['label'=>'Administrator']);
+        $u->roles()->attach($role);
+        self::assertTrue($svc::authorized($u,4));
+        self::assertFalse($svc::authorized($u,5));
+        $this->get('/logistics/independent-restock/5/ca-inbound/test-download/all')->assertForbidden();
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertStatus(409);
+        self::assertFalse($svc::available($u,4));
+        $this->assertDatabaseCount('ca_restock_inbounds',0);$this->assertDatabaseCount('ca_sku_registrations',0);
+        self::assertSame([],$this->calls);
+    }
     private function enableRegistration():void{
         $this->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class]);
         $this->withSession(['_token'=>'ca-sku-test-token'])->withHeader('X-CSRF-TOKEN','ca-sku-test-token');
