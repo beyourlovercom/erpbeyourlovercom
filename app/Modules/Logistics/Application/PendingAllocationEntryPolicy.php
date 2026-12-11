@@ -24,6 +24,7 @@ final class PendingAllocationEntryPolicy
                 ->orWhere(function (Builder $ordinary): void {
                     // KOL fulfillment orders require no manager approval or date cutoff.
                     $ordinary->where('order_kind', 'kol_fulfillment')
+                        ->orWhere('fulfillment_role', 'replacement')
                         ->orWhere(function (Builder $customer): void {
                             $customer->where('order_kind', 'customer')
                                 ->where(function (Builder $sources): void {
