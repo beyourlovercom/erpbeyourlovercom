@@ -1,0 +1,70 @@
+<?php
+namespace App\Modules\Logistics\Application\Wlwy;
+
+use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Identity\Application\RolePreset;
+use App\Modules\Identity\Application\AuthorizationKeys;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use ZipArchive;
+
+/** Temporary, fixed evidence-only download. No provider calls, jobs or business writes. */
+final class CanadaRestockPrintTest
+{
+    private const ORDER=4;
+    private const SNAPSHOT='a9b360fa011fc7b6df44a768c14520ca7b9cf836424eab3eb90efeddbb52b344';
+    private const FILES=[
+        'warehouse'=>['ERP-CA-R9-WAREHOUSE-PRINT-TEST-ONLY.zip','bcbe64f4801eb7ee6b4771d361138062552fcbbe2de1b3c1abc7ffef784c85db'],
+        'factory'=>['R9-FACTORY-PRINT-TEST-ONLY.zip','7288256268eeee2f0fa65bff4854c8ca0bdc64c9d4a61bf6bff1c95de69c3e61'],
+    ];
+    public static function authorized(?User $user,int $id):bool
+    {
+        if($id!==self::ORDER||!$user?->is_active||!Gate::forUser($user)->allows('logistics.view')||!Gate::forUser($user)->allows('logistics.operate'))return false;
+        $roles=$user->roles()->pluck('key');
+        return !$roles->contains('chunyi_external')&&$roles->intersect([RolePreset::Administrator->roleKey(),AuthorizationKeys::SuperAdmin->value])->isNotEmpty();
+    }
+    private static function matchesSnapshot(int $id):bool
+    {
+        $order=DB::table('independent_restock_orders')->where('id',$id)->first();
+        if(!$order||$order->status!=='final'||$order->reference!=='007-BH-20261208-BF9049D4EB')return false;
+        if(!DB::table('warehouse_openapi_connections')->where('warehouse_id',$order->warehouse_id)->where('provider','wlwy')->where('oms_warehouse_code','CA02')->exists())return false;
+        $v=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
+        return $v&&hash_equals(self::SNAPSHOT,hash('sha256',$v->payload));
+    }
+    private static function paths():?array
+    {
+        $root=storage_path('app/private/restock-print-test-20261211');
+        $out=[];
+        foreach(self::FILES as $key=>[$name,$sha]){
+            $path=$root.'/'.$name;
+            if(!is_file($path)||is_link($path)||!is_readable($path)||filesize($path)>1024*1024||!hash_equals($sha,(string)hash_file('sha256',$path)))return null;
+            $out[$key]=$path;
+        }
+        return $out;
+    }
+    public static function available(?User $user,int $id):bool
+    {
+        return self::authorized($user,$id)&&self::matchesSnapshot($id)&&self::paths()!==null;
+    }
+    public function download(?User $user,int $id,string $kind)
+    {
+        abort_unless(self::authorized($user,$id),403);
+        abort_unless(self::matchesSnapshot($id),409,'测试资料与当前备货版本不一致');
+        $paths=self::paths();
+        abort_unless($paths,404,'测试资料尚未准备');
+        $headers=['Content-Type'=>'application/zip','Cache-Control'=>'private, no-store','X-Content-Type-Options'=>'nosniff'];
+        if(isset($paths[$kind]))return response()->download($paths[$kind],basename($paths[$kind]),$headers);
+        abort_unless($kind==='all',404);
+        $tmp=tempnam(sys_get_temp_dir(),'restock-print-test-');
+        abort_unless($tmp,503);
+        chmod($tmp,0600);
+        try{
+            $zip=new ZipArchive();
+            if($zip->open($tmp,ZipArchive::OVERWRITE)!==true)throw new \RuntimeException('Cannot assemble test ZIP');
+            foreach($paths as $path)if(!$zip->addFile($path,basename($path)))throw new \RuntimeException('Cannot add test archive');
+            $zip->addFromString('TEST-ONLY.txt',"TEST ONLY — NOT FOR SHIPMENT\nCartons 4 and 6 have unresolved SKU differences. No live receiving or inventory posting. Warehouse and factory packages contain print-only samples. Obtain physical scan receipts before activation. Official PI/PL is available separately in ERP.\n");
+            if(!$zip->close())throw new \RuntimeException('Cannot close test archive');
+            return response()->download($tmp,'ERP-A3-PRINT-TEST-ONLY.zip',$headers)->deleteFileAfterSend(true);
+        }catch(\Throwable $e){@unlink($tmp);throw $e;}
+    }
+}

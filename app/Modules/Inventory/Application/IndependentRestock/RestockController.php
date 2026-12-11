@@ -31,6 +31,7 @@ final class RestockController
             $detail['effective_pi']=$versions->firstWhere('version',2)?->payload;
             $detail['ca_inbound_available']=DB::table('warehouse_openapi_connections')->where('warehouse_id',$order->warehouse_id)->where('provider','wlwy')->where('oms_warehouse_code','CA02')->exists()&&!empty($detail['effective_pi']['cartons']);
         }
+        $detail['ca_test_download_available']=($detail['ca_inbound_available']??false)&&\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::available($request->user(),$id);
         if ($order->status==='arranged') {
             $v1=$versions->firstWhere('version',1);
             $ids=array_unique(array_merge(array_column($order->draft_payload['lines']??[],'product_id'),array_column($v1?->payload['lines']??[],'product_id')));
