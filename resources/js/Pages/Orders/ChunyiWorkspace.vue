@@ -23,10 +23,10 @@ columns.push({colId:'actions',headerName:'操作',minWidth:100,sortable:false,ce
 const exportOrders=computed(()=>base+'/order/export?'+new URLSearchParams({view_state:selected.value,search:props.filters?.search??''}))
 const fields=[['external_order_number','来源订单号'],['order_date','下单日期'],['sku','SKU'],['quantity','数量'],['recipient_name','收件人'],['phone','电话'],['country','国家'],['province_state','州 / 省'],['city','城市'],['address_line_1','地址'],['address_line_2','地址2'],['postal_code','邮编'],['email','邮箱（选填）'],['order_note','备注']]
 const empty=()=>Object.fromEntries(fields.map(([k])=>[k,k==='quantity'?'1':'']))
-const mode=ref('paste'),raw=ref(''),rows=ref<Row[]>([empty()]),file=ref<File|null>(null),format=ref('standard'),result=ref<{preview:any[];errors:{row:number;message:string}[];token:string|null;count:number;quote_revision:number}|null>(null),busy=ref(false),message=ref(''),confirmed=ref(false)
+const mode=ref('amazon'),raw=ref(''),rows=ref<Row[]>([empty()]),file=ref<File|null>(null),format=ref('amazon_fbm'),result=ref<{preview:any[];errors:{row:number;message:string}[];token:string|null;count:number;quote_revision:number}|null>(null),busy=ref(false),message=ref(''),confirmed=ref(false)
 const aliases:Record<string,string>={'订单号':'external_order_number','客户订单号':'external_order_number','来源订单号':'external_order_number','日期':'order_date','下单日期':'order_date','ds':'order_date','SKU':'sku','数量':'quantity','收件人':'recipient_name','电话':'phone','电话号码':'phone','国家':'country','州':'province_state','省':'province_state','城市':'city','地址':'address_line_1','地址2':'address_line_2','邮编':'postal_code','邮箱':'email','备注':'order_note'}
 function reset(){result.value=null;confirmed.value=false;message.value=''}
-function changeMode(v:string){mode.value=v;reset()}
+function changeMode(v:string){if(busy.value)return;mode.value=v;file.value=null;format.value=v==='amazon'?'amazon_fbm':'standard';reset()}
 function parse(){
  reset();const lines=raw.value.trim().split(/\r?\n/).filter(Boolean)
  if(!lines.length){message.value='请先粘贴订单内容';return}
@@ -45,7 +45,7 @@ function parse(){
 }
 function body(commit:boolean){
  const d=new FormData()
- if(mode.value==='file'){if(!file.value)throw Error('请选择文件');d.append('file',file.value);d.append('format',format.value)}
+ if(mode.value==='file'||mode.value==='amazon'){if(!file.value)throw Error('请选择文件');d.append('file',file.value);d.append('format',format.value)}
  else rows.value.forEach((r,i)=>fields.forEach(([k])=>d.append('rows['+i+']['+k+']',r[k]??'')))
  if(commit){d.append('token',result.value?.token??'');d.append('confirmed','1')}
  return d
@@ -76,11 +76,11 @@ const stockClass=(n:number|null)=>n===null?'stock-unknown':n===0?'stock-zero':n<
 <main v-if="tab==='import'">
 <h2>导入 / 复制订单</h2><p class="muted">确认创建后进入春意订单列表；ERP 内部团队负责分仓发货。</p>
 <p v-if="quote?.message" class="notice">{{quote.message}}</p>
-<div class="choices"><button v-for="[v,label] in [['paste','复制粘贴订单'],['file','上传订单文件'],['manual','手工创建订单']]" :key="v" :class="{active:mode===v}" @click="changeMode(v)">{{label}}</button></div>
+<div class="choices"><button v-for="[v,label] in [['amazon','Amazon 订单导入'],['paste','复制粘贴订单'],['file','上传订单文件'],['manual','手工创建订单']]" :key="v" :class="{active:mode===v}" @click="changeMode(v)">{{label}}</button></div>
 <section v-if="mode==='paste'" class="panel"><label>粘贴原始订单信息<textarea v-model="raw" rows="7" @input="reset" placeholder="支持含表头的 Excel 多行复制，或订单号：… / SKU：… 等逐行字段；多笔用空行分隔。"></textarea></label><button class="mvp-button" @click="parse">解析订单信息</button></section>
-<section v-if="mode==='file'" class="panel"><label>文件格式<select v-model="format" @change="reset"><option value="standard">标准 Excel / 春意订单表</option><option value="amazon_fbm">Amazon FBM 原始报表</option></select></label><input type="file" accept=".xlsx,.txt,.csv,.tsv" @change="file=($event.target as HTMLInputElement).files?.[0]??null;reset()"><a :href="base+'/import/template'">下载标准 Excel 模板</a></section>
-<section v-if="mode!=='file'" class="panel scroll"><table><thead><tr><th v-for="[k,label] in fields" :key="k">{{label}}</th><th>操作</th></tr></thead><tbody><tr v-for="(row,i) in rows" :key="i"><td v-for="[k] in fields" :key="k"><input v-model="row[k]" :type="k==='order_date'?'date':'text'" :aria-label="k+'-'+i" @input="reset"></td><td><button class="mvp-button" @click="rows.splice(i,1);reset()">删除</button></td></tr></tbody></table><button class="mvp-button" @click="rows.push(empty());reset()">添加商品行</button><small>同一来源订单号可录入多个 SKU 行；订单首行需完整地址。</small></section>
-<button class="mvp-button mvp-button-primary" :disabled="busy||!quote?.revision" @click="submit()">预检订单</button>
+<section v-if="mode==='amazon'||mode==='file'" :key="mode" class="panel"><h3>{{mode==='amazon'?'上传 Amazon FBM 原始报表':'上传标准订单表'}}</h3><p class="muted" v-if="mode==='amazon'">直接上传 Amazon 导出的待发货订单文件，不需转换格式。自动匹配已发布春意报价，保留原始订单号及商品行编号。</p><label>选择订单文件 <input type="file" accept=".xlsx,.txt,.csv,.tsv" :disabled="busy" @change="file=($event.target as HTMLInputElement).files?.[0]??null;reset()"></label><a v-if="mode==='file'" :href="base+'/import/template'">下载标准 Excel 模板</a></section>
+<section v-if="mode!=='file'&&mode!=='amazon'" class="panel scroll"><table><thead><tr><th v-for="[k,label] in fields" :key="k">{{label}}</th><th>操作</th></tr></thead><tbody><tr v-for="(row,i) in rows" :key="i"><td v-for="[k] in fields" :key="k"><input v-model="row[k]" :type="k==='order_date'?'date':'text'" :aria-label="k+'-'+i" @input="reset"></td><td><button class="mvp-button" @click="rows.splice(i,1);reset()">删除</button></td></tr></tbody></table><button class="mvp-button" @click="rows.push(empty());reset()">添加商品行</button><small>同一来源订单号可录入多个 SKU 行；订单首行需完整地址。</small></section>
+<button class="mvp-button mvp-button-primary" :disabled="busy||!quote?.revision||((mode==='file'||mode==='amazon')&&!file)" @click="submit()">预检订单</button>
 <section v-if="result" class="panel scroll"><h3>预检 {{result.count}} 笔订单 · 报价版本 {{result.quote_revision}}</h3><p v-for="e in result.errors" :key="e.row+e.message" class="notice">第 {{e.row}} 行：{{e.message}}</p><table><thead><tr><th>来源订单</th><th>收件人</th><th>SKU × 数量</th><th>合作单价 USD</th></tr></thead><tbody><tr v-for="r in result.preview" :key="r.row"><td>{{r.order_number}}</td><td>{{r.customer}}</td><td>{{r.sku_detail}}</td><td>{{r.unit_price}}</td></tr></tbody></table><label v-if="result.token"><input type="checkbox" v-model="confirmed">已核对订单及当前合作价格</label><button class="mvp-button mvp-button-primary" :disabled="busy||!confirmed||!result.token" @click="submit(true)">确认创建春意订单</button></section>
 <p v-if="message" role="status" class="notice">{{message}} <Link :href="base+'/order'">查看订单列表</Link></p>
 </main>

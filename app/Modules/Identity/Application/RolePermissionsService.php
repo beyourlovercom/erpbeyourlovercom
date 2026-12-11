@@ -39,10 +39,14 @@ final class RolePermissionsService
     }
 
     /**
-     * @param list<string> $permissionKeys
+     * @param  list<string>  $permissionKeys
      */
     public function updatePreset(RolePreset $preset, array $permissionKeys, Authenticatable $actor, ?array $expected = null): void
     {
+        if ($preset === RolePreset::ChunyiExternal && $permissionKeys !== []) {
+            throw new \InvalidArgumentException('CY 专属角色不允许授予全局权限。');
+        }
+
         DB::transaction(function () use ($preset, $permissionKeys, $actor, $expected): void {
             $roleClass = self::ROLE_CLASS;
             $permissionClass = self::PERMISSION_CLASS;

@@ -62,7 +62,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/orders/collaboration/cy', function (Request $r) {
         ChunyiWorkspaceAccess::authorize($r->user());
 
-        return redirect('/orders/collaboration/cy/order');
+        return redirect(ChunyiWorkspaceAccess::external($r->user()) ? '/orders/collaboration/cy/import' : '/orders/collaboration/cy/order');
     })->name('orders.collaboration.cy');
     Route::get('/orders/collaboration/cy/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.cy.import');
     Route::get('/orders/collaboration/cy/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.cy.edit');
