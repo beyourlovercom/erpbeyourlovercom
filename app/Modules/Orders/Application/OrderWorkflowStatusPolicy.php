@@ -70,6 +70,9 @@ final class OrderWorkflowStatusPolicy
             } elseif (DomesticShippingHold::isHeld($order->workflow_status)) {
                 $allowed = false;
             }
+            if ($order->fulfillment_role === 'replacement' && $code === 'sending' && ! $shipment?->warehouse_id) {
+                $allowed = false;
+            }
             if ($customer && ($splitParent || $dispatchFacts)
                 && in_array($code, ['pending_allocation', 'pending_review', 'sending', 'out_of_stock'], true)) {
                 $allowed = false;
@@ -77,6 +80,7 @@ final class OrderWorkflowStatusPolicy
             $disabledReason = null;
             if (! $allowed) {
                 $disabledReason = match (true) {
+                    $order->fulfillment_role === 'replacement' && $code === 'sending' && ! $shipment?->warehouse_id => '补发订单尚未分仓，请先选择实际发货仓库',
                     $splitParent && in_array($code, ['pending_allocation', 'pending_review', 'sending', 'out_of_stock'], true) => '拆单母订单仅汇总，请操作子订单',
                     $dispatchFacts && in_array($code, ['pending_allocation', 'pending_review', 'sending', 'out_of_stock'], true) => '已存在实际发货记录，请使用专用履约流程',
                     $blocked => '归档、回收站或上级归档订单不能直接修改工作状态',
