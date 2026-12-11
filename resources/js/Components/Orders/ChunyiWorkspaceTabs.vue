@@ -8,6 +8,7 @@ const base='/orders/collaboration/cy'
 <Link v-if="canImport" :href="base+'/import'" :class="{active:active==='import'}">导入 / 复制订单</Link>
 <Link :href="base+'/order'" :class="{active:active==='order'}">春意订单列表</Link>
 <Link v-if="canPrice" :href="base+'/price'" :class="{active:active==='price'}">合作报价</Link>
+<Link v-if="canPrice" :href="base+'/inventory'" :class="{active:active==='inventory'}">合作库存</Link>
 <Link v-if="canAccounting" :href="base+'/accounting'" :class="{active:active==='accounting'}">财务结算</Link>
 </nav>
 </template>

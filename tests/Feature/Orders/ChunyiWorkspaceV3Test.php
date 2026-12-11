@@ -5,6 +5,7 @@ namespace Tests\Feature\Orders;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
@@ -197,5 +198,31 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->assertSame(['28.00', '28.00'], $order->items->pluck('unit_price')->all());
         $this->assertDatabaseHas('order_external_references', ['order_id' => $order->id, 'provider' => 'amazon_fbm']);
         $this->assertDatabaseCount('orders', 2);
+    }
+
+    public function test_inventory_only_projects_quoted_skus_and_authorized_warehouses(): void
+    {
+        $this->withoutVite();
+        $user = $this->external();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $p = Product::create(['sku' => 'CY-STOCK-FIX', 'name' => 'Fixture stock', 'brand' => 'BYL', 'is_active' => true]);
+        $other = Product::create(['sku' => 'OTHER-PRIVATE-SKU', 'name' => 'Unquoted', 'brand' => 'BYL', 'is_active' => true]);
+        $revision = $this->quote($cy->id, $p, $user);
+        $reader = \Mockery::mock(InventoryAvailabilityReader::class);
+        $reader->shouldReceive('activeWarehouses')->andReturn([['id' => 1, 'code' => 'US-LA'], ['id' => 2, 'code' => 'US-NY'], ['id' => 3, 'code' => 'DE']]);
+        $reader->shouldReceive('forProductIds')->with([(int) $p->id])->andReturn([$p->id => [
+            ['warehouse_id' => 1, 'quantity_available' => 7, 'quantity_on_hand' => 20, 'quantity_reserved' => 13, 'can_auto_allocate' => true, 'stock_gate_reason' => null],
+            ['warehouse_id' => 2, 'quantity_available' => 0, 'can_auto_allocate' => true, 'stock_gate_reason' => 'oms_sku_not_confirmed'],
+            ['warehouse_id' => 3, 'quantity_available' => 999, 'can_auto_allocate' => true, 'stock_gate_reason' => null],
+        ], $other->id => [['warehouse_id' => 1, 'quantity_available' => 999, 'can_auto_allocate' => true]]]);
+        $this->app->instance(InventoryAvailabilityReader::class, $reader);
+        $this->actingAs($user)->get('/orders/collaboration/cy/inventory?warehouse=DE&product_id='.$other->id)->assertOk()
+            ->assertInertia(fn (Assert $a) => $a->component('Orders/ChunyiWorkspace')->where('tab', 'inventory')
+                ->where('stockReport.quote_revision', $revision)->has('stockReport.rows', 1)
+                ->has('stockReport.warehouses', 2)->where('stockReport.warehouses.0.code', 'US-NY')->where('stockReport.warehouses.1.code', 'US-LA')
+                ->where('stockReport.rows.0.sku', $p->sku)->where('stockReport.rows.0.stock.US-NY', null)->where('stockReport.rows.0.stock.US-LA', 7)
+                ->where('stockReport.rows.0.total', null)->missing('stockReport.rows.0.stock.DE')->missing('stockReport.rows.0.quantity_on_hand'));
+        $this->get('/inventory')->assertForbidden();
+        $this->actingAs(User::factory()->create(['is_active' => true]))->get('/orders/collaboration/cy/inventory')->assertForbidden();
     }
 }

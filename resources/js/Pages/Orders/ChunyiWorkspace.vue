@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import { Head, Link, router,usePage } from '@inertiajs/vue3'
+import { Head, Link, router } from '@inertiajs/vue3'
 import { computed,ref,defineAsyncComponent } from 'vue'
 import axios from 'axios'
 import type {ColDef} from 'ag-grid-community'
-import ChunyiWorkspaceTabs from '../../Components/Orders/ChunyiWorkspaceTabs.vue'
+import ChunyiMinimalLayout from '../../Components/Orders/ChunyiMinimalLayout.vue'
 const GlobalGrid=defineAsyncComponent(()=>import('../../Components/DataGrid/GlobalGrid.vue'))
+type StockReport={warehouses:{code:string;name:string}[];rows:{sku:string;name:string;stock:Record<string,number|null>;total:number|null}[];quote_revision:number|null;as_of:string;message:string}
 type Row=Record<string,string>
 type Quote={revision:number|null;rows:{sku:string;name:string;unit_price:string}[];message:string}
 type Pager={data:Record<string,unknown>[];current_page:number;last_page:number;per_page:number;total:number}
 type Report={month:string;timezone:string;earliest_order:string|null;totals:{orders:number;goods_cents:number;actual_cents:number;api_cents:number;estimate_cents:number;operation_cents:number;total_cents:number;review_count:number};rows:{order_id:number;erp_order_id:string;sku:string;quantity:number;shipped_at:string;goods_cents:number;actual_cents:number|null;api_cents:number|null;estimate_cents:number;operation_cents:number;total_cents:number}[];review:{shipment_id:number;erp_order_id:string;reason:string}[]}
-const props=defineProps<{tab:string;external:boolean;quote?:Quote;orders?:Pager;counts?:Record<string,number>;filters?:Record<string,string>;report?:Report;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean}>()
+const props=defineProps<{tab:string;external:boolean;quote?:Quote;orders?:Pager;counts?:Record<string,number>;filters?:Record<string,string>;report?:Report;stockReport?:StockReport;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean}>()
 const base='/orders/collaboration/cy'
-const page=usePage()
-const name=computed(()=>((page.props.auth as {user?:{name:string}}|undefined)?.user?.name??''))
 const views=[['all','全部订单'],['pending','待发货'],['shipped','已发货']]
 const selected=computed(()=>props.filters?.view_state??'all')
 const filter=(data:Record<string,string|number>)=>router.get(base+'/order',{...props.filters,...data},{preserveScroll:true})
@@ -64,12 +63,16 @@ async function submit(commit=false){
 const month=ref(props.report?.month??''),timezone=ref(props.report?.timezone??'UTC')
 const money=(n:number|null|undefined)=>n==null?'—':'$'+(n/100).toFixed(2)
 const accountingUrl=computed(()=>base+'/accounting/export?'+new URLSearchParams({month:props.report?.month??'',timezone:props.report?.timezone??'UTC'}))
+const stockSearch=ref(''),stockFilter=ref('all')
+const stockRows=computed(()=> (props.stockReport?.rows??[]).filter(r=>{
+ const any=Object.values(r.stock).some(n=>n!==null&&n>0)
+ return (r.sku+' '+r.name).toLowerCase().includes(stockSearch.value.trim().toLowerCase())&&(stockFilter.value==='all'||(stockFilter.value==='available'?any:stockFilter.value==='unknown'?r.total===null:r.total===0))
+}))
+const stockClass=(n:number|null)=>n===null?'stock-unknown':n===0?'stock-zero':n<10?'stock-low':'stock-ok'
 </script>
 <template>
 <Head title="春意合作工作台"/>
-<div class="cy-shell">
-<header><div class="identity"><span class="mark">CY</span><div><h1>春意合作工作台</h1><small>BYL ERP · 月结合作商</small></div></div><div>{{name}} <Link v-if="external" href="/logout" method="post" as="button" class="mvp-button">退出登录</Link><Link v-else href="/orders/collaboration" class="mvp-button">返回 ERP</Link></div></header>
-<ChunyiWorkspaceTabs :active="tab" :can-import="external||canImport" :can-price="external||canPrice" :can-accounting="external||canAccounting"/>
+<ChunyiMinimalLayout :active="tab" :external="external" :can-import="canImport" :can-price="canPrice" :can-accounting="canAccounting">
 <main v-if="tab==='import'">
 <h2>导入 / 复制订单</h2><p class="muted">确认创建后进入春意订单列表；ERP 内部团队负责分仓发货。</p>
 <p v-if="quote?.message" class="notice">{{quote.message}}</p>
@@ -87,9 +90,16 @@ const accountingUrl=computed(()=>base+'/accounting/export?'+new URLSearchParams(
 <GlobalGrid namespace="grid.orders.chunyi.external.v1" title="春意订单列表" :columns="columns" :rows="orders.data" :page="orders" :required-column-ids="['order_number']" :search="filters?.search??''" :sort="{colId:filters?.sort??'date',direction:filters?.direction==='asc'?'asc':'desc'}" @page-change="p=>filter({page:p})" @page-size-change="s=>filter({per_page:s,page:1})" @search-change="s=>filter({search:s,page:1})" @sort-change="s=>filter({sort:s.colId,direction:s.direction??'desc',page:1})"><template #actions><a class="mvp-button" :href="exportOrders">导出当前视图 CSV</a></template></GlobalGrid>
 </main>
 <main v-if="tab==='price'"><h2>春意合作报价</h2><p class="muted">直接读取已发布合作报价，不显示内部价格。暂估尾程 USD 12/单。</p><p v-if="quote?.message" class="notice">{{quote.message}}</p><section class="panel scroll"><table><thead><tr><th>SKU</th><th>产品</th><th>合作单价 USD</th></tr></thead><tbody><tr v-for="r in quote?.rows" :key="r.sku"><td>{{r.sku}}</td><td>{{r.name}}</td><td>${{r.unit_price}}</td></tr></tbody></table></section></main>
+<main v-if="tab==='inventory'&&stockReport">
+<div class="actions"><div><h2>合作商品库存</h2><p class="muted">仅显示当前合作报价商品及授权仓库的 ERP 可用库存；非独占库存。</p></div><button class="mvp-button" @click="router.reload({only:['stockReport']})">刷新库存</button></div>
+<p v-if="stockReport.message" class="notice">{{stockReport.message}}</p>
+<div class="choices"><button v-for="[v,label] in [['all','全部商品'],['available','有货商品'],['empty','缺货商品'],['unknown','待核对']]" :key="v" :class="{active:stockFilter===v}" @click="stockFilter=v">{{label}}</button><input v-model="stockSearch" placeholder="搜索 SKU / 产品" aria-label="搜索库存商品"></div>
+<section class="panel scroll"><table><thead><tr><th>SKU</th><th>产品</th><th v-for="w in stockReport.warehouses" :key="w.code">{{w.name}}</th><th>合计</th></tr></thead><tbody><tr v-for="r in stockRows" :key="r.sku"><td>{{r.sku}}</td><td>{{r.name}}</td><td v-for="w in stockReport.warehouses" :key="w.code" :class="stockClass(r.stock[w.code])">{{r.stock[w.code]??'待核对'}}</td><td :class="stockClass(r.total)">{{r.total??'待核对'}}</td></tr><tr v-if="!stockRows.length"><td :colspan="stockReport.warehouses.length+3">暂无符合条件的商品</td></tr></tbody></table></section>
+<p class="muted">ERP 查询时间：{{new Date(stockReport.as_of).toLocaleString()}}（不是仓库实时同步时间）。0 = 当前无可用库存；待核对 = 未确认或不可用，不计入合计。</p>
+</main>
 <main v-if="tab==='accounting'&&report"><h2>财务结算</h2><p class="notice">复核稿，非正式付款通知。ERP 最早订单 {{report.earliest_order??'无'}}；API 与暂估费用仍待核销。</p><section class="panel actions"><label>账期 <input type="month" v-model="month"></label><label>时区 <select v-model="timezone"><option>UTC</option><option>Asia/Shanghai</option></select></label><button class="mvp-button" @click="router.get(base+'/accounting',{month,timezone})">查询</button><a class="mvp-button mvp-button-primary" :href="accountingUrl">下载财务 Excel</a></section><div class="choices"><div v-for="[k,label] in [['goods_cents','商品货本'],['actual_cents','正式尾程'],['api_cents','API尾程'],['estimate_cents','暂估尾程'],['operation_cents','操作费'],['total_cents','合计试算']]" :key="k" class="metric">{{label}} <strong>{{money((report.totals as any)[k])}}</strong></div></div><section class="panel scroll"><table><thead><tr><th>订单</th><th>商品</th><th>出库时间 UTC</th><th>货本</th><th>正式尾程</th><th>API尾程</th><th>暂估</th><th>操作费</th><th>合计</th></tr></thead><tbody><tr v-for="r in report.rows" :key="r.order_id"><td>{{r.erp_order_id}}</td><td>{{r.sku}} × {{r.quantity}}</td><td>{{r.shipped_at}}</td><td>{{money(r.goods_cents)}}</td><td>{{money(r.actual_cents)}}</td><td>{{money(r.api_cents)}}</td><td>{{money(r.estimate_cents)}}</td><td>{{money(r.operation_cents)}}</td><td>{{money(r.total_cents)}}</td></tr></tbody></table><p>待复核：{{report.totals.review_count}} 笔</p></section></main>
-</div>
+</ChunyiMinimalLayout>
 </template>
 <style scoped>
 .cy-shell{min-height:100vh;background:#f6f7fa;padding:24px;max-width:1800px;margin:auto;color:#242b3a}.cy-shell header,.identity,.actions{display:flex;align-items:center;gap:14px;justify-content:space-between}.identity{justify-content:flex-start}.mark{background:#47365f;color:white;font-weight:700;padding:12px;border-radius:8px}.cy-shell h1{font-size:22px;margin:0}.cy-shell h2{font-size:18px;margin:12px 0}.cy-shell header{margin-bottom:20px}.muted,small{color:#64748b;font-size:12px}.panel{background:white;border:1px solid #dfe3eb;border-radius:8px;padding:14px;margin:12px 0}.choices{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}.choices button,.metric{border:1px solid #dfe3eb;background:white;padding:13px 20px;border-radius:8px}.choices button.active{border-color:#7563b5;color:#6751a6;background:#f0ebfb}.choices strong,.metric strong{display:block;font-size:20px;margin-top:6px}.notice{background:#fffaf0;color:#855e20;padding:12px;border-radius:6px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:9px;border-bottom:1px solid #e8ebf0;text-align:left}th{background:#f8fafc;color:#566175}input:not([type=checkbox]),textarea,select{border:1px solid #d6dbe5;border-radius:5px;padding:8px}textarea{width:100%;display:block;margin:8px 0}td input{width:140px}.panel label{margin-right:12px}.actions{flex-wrap:wrap;justify-content:flex-start}@media(max-width:600px){.cy-shell{padding:12px}.cy-shell h1{font-size:17px}.choices button{padding:10px}.cy-shell header{align-items:flex-start}}
-</style>
+.stock-zero{color:#b42318;font-weight:600}.stock-low{color:#b54708;font-weight:600}.stock-ok{color:#18794e;font-weight:600}.stock-unknown{color:#667085}</style>
