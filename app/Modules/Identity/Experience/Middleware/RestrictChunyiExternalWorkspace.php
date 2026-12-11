@@ -18,7 +18,7 @@ final class RestrictChunyiExternalWorkspace
         if (in_array($name, ['root', 'dashboard'], true) && $request->isMethod('GET')) {
             return redirect()->route('orders.collaboration.cy.order');
         }
-        if (in_array($name, ['orders.collaboration.cy', 'orders.collaboration.cy.order', 'orders.collaboration.cy.import', 'orders.collaboration.cy.preview', 'orders.collaboration.cy.confirm', 'orders.collaboration.cy.template', 'orders.collaboration.cy.price', 'orders.collaboration.cy.accounting', 'orders.collaboration.cy.accounting.export', 'orders.collaboration.cy.export', 'orders.collaboration.cy.edit', 'orders.collaboration.cy.update', 'logout'], true)) {
+        if (in_array($name, ['orders.collaboration.cy', 'orders.collaboration.cy.order', 'orders.collaboration.cy.import', 'orders.collaboration.cy.preview', 'orders.collaboration.cy.confirm', 'orders.collaboration.cy.template', 'orders.collaboration.cy.price', 'orders.collaboration.cy.inventory', 'orders.collaboration.cy.accounting', 'orders.collaboration.cy.accounting.export', 'orders.collaboration.cy.export', 'orders.collaboration.cy.edit', 'orders.collaboration.cy.update', 'logout'], true)) {
             return $next($request);
         }
         if ($request->is('ui/preferences/grid.orders.chunyi.external.v1') && in_array($request->method(), ['GET', 'PUT'], true)) {

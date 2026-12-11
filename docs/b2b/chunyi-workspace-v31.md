@@ -1,0 +1,7 @@
+# Chunyi workspace V3.1 — minimal layout and scoped stock
+
+Owner scope: unified minimal shell for the existing four pages plus fifth inventory page. Preserve internal canonical order grid, finance permissions and archive controls; no order, quote, stock or fulfillment writes.
+Stock path /orders/collaboration/cy/inventory, fixed server-side allowed US-NY and US-LA only, currently published dealer quote SKUs only. Reuse InventoryAvailabilityReader allocation quantity, never raw QOH/reservation or costs. Unknown/unconfirmed/blocked stock shown as pending verification, not false zero. Totals omitted if any cell unknown. Query timestamp is ERP read time, not live provider sync. Shared stock not a reservation. Search and stock status filters, manual refresh. No broad external permissions, no schema migration, no new sync job. Other partner configuration not yet implemented.
+Internal users must retain existing scoped dealer quote visibility; external Chunyi identity uses existing restricted route allowlist. Direct requests cannot override product/warehouse scope.
+Production read-only check 2026-12-11: quote revision 7, seven products; US-NY and US-LA verified. Runtime baseline 043dd7e5. No production changes.
+Local feature regression 29 tests / 800 assertions pass, typecheck and build pass. New browser verification pending (execution safety check blocked attempted script); exact-head CI and release gates pending.

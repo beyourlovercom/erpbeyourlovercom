@@ -6,6 +6,7 @@ use App\Modules\Orders\Application\ChunyiMonthlySettlement;
 use App\Modules\Orders\Application\ChunyiSettlementWorkbook;
 use App\Modules\Orders\Application\ChunyiWorkspaceAccess as Access;
 use App\Modules\Orders\Application\ChunyiWorkspaceIntake;
+use App\Modules\Orders\Application\ChunyiWorkspaceInventory;
 use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
@@ -87,6 +88,18 @@ final class ChunyiWorkspaceController
             }
             fclose($out);
         }, 'CY-orders.csv', ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'private,no-store']);
+    }
+
+    public function inventory(Request $r)
+    {
+        $this->access($r);
+        if (! Access::external($r->user())) {
+            abort_unless($this->quotes->canViewInternal($r->user()), 403);
+        }
+        $report = app(ChunyiWorkspaceInventory::class)->current();
+
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'inventory', 'stockReport' => $report, 'external' => Access::external($r->user()), ...$this->nav($r)])
+            ->toResponse($r)->header('Cache-Control', 'private, no-store');
     }
 
     public function price(Request $r)
