@@ -107,6 +107,12 @@
     "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
     "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
   },
+  "2026_12_11_160000_create_chunyi_external_role.php": {
+    "classification": "L1",
+    "growth_bound": "One dedicated role, no automatic account assignments.",
+    "retention": "Keep identity role while assigned.",
+    "recovery": "Existing role backup; refuse rollback while assigned."
+  },
   "2026_12_11_173000_create_inventory_restock_gap_cases.php": {
     "classification": "L2",
     "growth_bound": "One current risk case per warehouse and canonical product; one estimate per warehouse and linked source identity. No poll-event rows. Meaningful transitions and operator actions use existing audit records.",

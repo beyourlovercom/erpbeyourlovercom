@@ -47,7 +47,7 @@ type DerivedOrderRecord = { order_id:number; erp_order_id:string|null; contact_u
 type ExistingAllocation = { status:string; decision_source:'system_recommendation'|'manual'; selected_plan_key:string|null; decision_note:string|null; plan_snapshot:(Plan & { derived_orders?:DerivedOrderRecord[];cost_confirmation?:AllocationCost })|null; submitted_at:string|null }
 type CarrierRoute = { carrier:string|null; carrier_label:string|null; service:string|null; automatic:boolean }
 type AllocationRejection = { source:string; reason:string; by:string|null; at:string|null }
-type Order = { allocation_frozen?:boolean; read_only_parent?:boolean; assigned_history?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
+type Order = { replacement_manual_route?:boolean; allocation_frozen?:boolean; read_only_parent?:boolean; assigned_history?:boolean; country_display?:string; germany_warehouse_eligible?:boolean; can_edit_items?:boolean; items_revision?:string; currency?:string; reallocation_token?:string|null; reallocation_generation?:number|null; order_kind?:string; workflow_status_projection?:{code:string;en:string;zh:string;color:string;source:string;mutable?:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; routing_warehouse?:{code:string;name:string;source:string;revision:number}; allocation_rejection?: AllocationRejection|null; id:number; erp_order_id:string|null; contact_user_name?:string|null; external_order_number?:string|null; order_url:string|null; order_date?:string|null; amount?:string|null; amount_currency?:string|null; amount_source?:string|null; source_type?:string|null; order_status?:string|null; order_kind_label?:string|null; owner_label?:string|null; recipient_name:string|null; phone:string|null; country:string|null; province_state:string|null; city:string|null; address_line_1:string|null; address_line_2:string|null; postal_code:string|null; us_fulfillment_zone:Zone|null; carrier_routes:Record<string,CarrierRoute>; item_count:number; items:Item[]; allocation_decision:AllocationDecision; fulfillment_allocation:ExistingAllocation|null; domestic_reject_reason?:string|null }
 type Warehouse = { id:number; slug:string; code:string; name:string; country_code:string|null; can_auto_allocate:boolean }
 type CarrierOption = { value:string; label:string }
 type Paginated<T> = { data:T[]; current_page:number; last_page:number; per_page:number; total:number }
@@ -346,7 +346,7 @@ const allocationGridColumns: ColDef<GridListRow>[] = [
     pinned:'right',
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>{
       const order=props.orders.data.find(item=>item.id===r.id)
-      return order ? [{label:processed(order)?'查看记录':'查看方案',onClick:()=>openPlan(order)}] : []
+      return order ? [{label:order.replacement_manual_route?'补发分仓':processed(order)?'查看记录':'查看方案',onClick:()=>openPlan(order)}] : []
     }}}),
 ]
 // Keep the visual warning across normal and pinned cells without changing
@@ -384,7 +384,7 @@ const processed = (order:Order) => !props.reviewMode && Boolean(order.read_only_
   || (order.fulfillment_allocation?.status === 'submitted' && !order.allocation_rejection))
 const hasGift = (order:Order) => order.items.some(item => item.is_gift)
 const guidanceById = computed(() => new Map(props.orders.data.map(order =>
-  [order.id, allocationGuidance(order, props.warehouses.filter(w=>warehouseAllowed(order,w.code)), processed(order))] as const)))
+  [order.id, order.replacement_manual_route && !props.reviewMode && !processed(order) ? { ...allocationGuidance(order, props.warehouses.filter(w=>warehouseAllowed(order,w.code)), false), group:'manual' as const, title:'补发订单 · 人工分仓', status:'待分仓' } : allocationGuidance(order, props.warehouses.filter(w=>warehouseAllowed(order,w.code)), processed(order))] as const)))
 const guidanceFor = (order:Order) => guidanceById.value.get(order.id)!
 const newlyProcessed = computed(() => props.orders.data.filter(order => localSubmitted[order.id] && !(order.fulfillment_allocation?.status === 'submitted' && !order.allocation_rejection)).length)
 const counts = computed(() => ({
@@ -440,7 +440,7 @@ watch(()=>props.orders.data,()=>{
 const selectedBulkOrders = computed(()=>props.orders.data.filter(order=>selectedBulkOrderIds.value.includes(order.id)))
 function eligibleForBatch(order:Order,action:string):boolean {
   if (action==='archive') return props.canArchive===true && !order.allocation_frozen
-  if(order.read_only_parent||order.allocation_frozen)return false
+  if(order.read_only_parent||order.allocation_frozen||order.replacement_manual_route)return false
   if (processed(order) || !order.items.length || hasGift(order)) return false
   if (action==='recommend') return !!order.allocation_decision.can_use_recommendation
     && !!order.allocation_decision.recommended_plan_key
@@ -589,6 +589,7 @@ function ensureManual(order:Order){
   }
 }
 function openPlan(order:Order){
+  if(order.replacement_manual_route && !props.reviewMode && order.order_url){ router.visit(order.order_url); return }
   closeReplacement()
   replacementSelections[order.id] ||= {}
   selectedOrderId.value=order.id; decisionNote.value=draftNotes[order.id]??order.fulfillment_allocation?.decision_note??''; submitError.value=''; ensureManual(order)
@@ -1067,7 +1068,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
           <td><template v-if="order.country==='US'"><div>{{ countryDisplay(order) }}</div><span :class="['zone-chip',order.us_fulfillment_zone?.zone??'unknown']">{{ zoneShort(order) }}</span><div class="zone-priority">{{ zonePriorityLabel(order.us_fulfillment_zone) }}</div></template><span v-else>{{ countryDisplay(order) }}</span></td>
           <td class="advice-cell"><span :class="['advice-heading',guidanceFor(order).kind]">{{ guidanceFor(order).title }}</span></td>
           <td><span :class="['status-chip',guidanceFor(order).kind]">{{ guidanceFor(order).status }}</span></td>
-          <td class="sticky-action"><button class="primary compact" @click="openPlan(order)">{{ processed(order)?'查看记录':'查看方案' }}</button></td>
+          <td class="sticky-action"><button class="primary compact" @click="openPlan(order)">{{ order.replacement_manual_route?'补发分仓':processed(order)?'查看记录':'查看方案' }}</button></td>
         </tr>
         <tr v-if="!filteredOrders.length"><td colspan="10" class="empty">当前分类暂无订单</td></tr>
       </tbody></table>

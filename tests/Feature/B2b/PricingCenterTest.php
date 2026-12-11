@@ -87,7 +87,7 @@ final class PricingCenterTest extends TestCase
         $this->actingAs($ops)->getJson('/b2b/data/products?kind=partner&search=TEST-B2B-SF036C')->assertOk()->assertJsonPath('products.0.reference.distributor_price', '17.00')->assertJsonMissingPath('products.0.wholesale_price');
         $this->getJson("/b2b/data/books/$book")->assertForbidden();
         $this->get('/b2b')->assertForbidden();
-        $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
+        $partner = OrderCollaborationPartner::query()->where('code', 'AMAZON_JENNY')->firstOrFail();
         $pid = $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $partner->id])->assertCreated()->json('book.id');
         $fees = ['operation_cost' => '1', 'estimated_shipping' => '12', 'tier_1' => '8', 'tier_2' => '7', 'tier_3' => '6', 'tier_4' => '5', 'promotion_price' => '1', 'promotion_enabled' => true, 'effective_month' => now('Asia/Shanghai')->format('Y-m')];
         $pRev = $this->submit($ops, $pid, [$this->row($product, ['unit_price' => '18', 'reference_revision_id' => $draft])], null, ['fees' => $fees]);

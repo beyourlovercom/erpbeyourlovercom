@@ -127,6 +127,9 @@ final class OrderCoreStatusTransitionService
                     ]);
                 }
             }
+            if ($locked->fulfillment_role === 'replacement' && $command === 'sending' && $unallocated) {
+                throw new HttpException(409, '补发订单尚未分仓，请先选择实际发货仓库。');
+            }
             switch ($command) {
                 case DomesticShippingHold::MISSING_INFO:
                 case DomesticShippingHold::TRACKING_STOCKOUT:
@@ -139,6 +142,13 @@ final class OrderCoreStatusTransitionService
                     $locked->workflow_status = $target;
                     break;
                 case 'pending_allocation':
+                    if ($locked->fulfillment_role === 'replacement') {
+                        abort_unless(\App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence::hasNoExternalClaim($locked)
+                            && ($shipment === null || ($shipment->shipment_status === 'pending' && blank($shipment->tracking_number)
+                                && $shipment->shipped_at === null)), 409, '补发订单已有物流或仓库记录，请先核对后再退回分仓。');
+                        abort_if(\App\Modules\Logistics\Application\AllocationCostReviewHold::blocks($locked)
+                            || $locked->procurementOrder()->where('origin', 'external')->whereNull('released_at')->exists(), 409, '请先处理费用审核或外采记录。');
+                    }
                     if ($locked->originalFulfillmentChildren->isNotEmpty()) {
                         throw new HttpException(409, '拆单订单已有独立物流记录，请先在履约发货中逐段复核后再重新分仓。');
                     }

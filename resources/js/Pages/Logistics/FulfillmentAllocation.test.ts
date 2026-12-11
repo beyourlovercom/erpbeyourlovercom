@@ -16,7 +16,7 @@ vi.mock('../../lib/allocationCostConfirmation', async importOriginal => ({
 vi.mock('@inertiajs/vue3', () => ({
   Head: { template: '<span />' },
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
-  router: { reload: vi.fn(), get: vi.fn(), patch:vi.fn() },
+  router: { reload: vi.fn(), get: vi.fn(), patch:vi.fn(), visit:vi.fn() },
 }))
 vi.mock('../../Layouts/AuthenticatedLayout.vue', () => ({
   default: { template: '<main><slot /></main>' },
@@ -152,6 +152,26 @@ enableAutoUnmount(afterEach)
 afterEach(() => {
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+describe('Replacement pending allocation', () => {
+  it('opens the independent replacement detail instead of a root allocation plan', async () => {
+    const replacement = {...systemOrder, id:8956, erp_order_id:'SYNTHETIC-R1',
+      order_url:'/customers/orders/8956', replacement_manual_route:true,
+      routing_warehouse:{code:'UNASSIGNED',name:'未分仓',source:'manual',revision:6}}
+    vi.mocked(router.visit).mockClear()
+    const wrapper = mountPage({...props, orders:{...props.orders,data:[replacement],total:1},
+      pendingTotal:1, globalGridPilotEnabled:false, canEditWarehouseRoute:true,
+      warehouseRouteOptions:[{code:'UNASSIGNED',name:'未分仓'},{code:'US-NY',name:'美东纽约仓'}]})
+    await flushPromises()
+    expect(wrapper.find('.allocation-table tbody tr').text()).toContain('补发订单 · 人工分仓')
+    expect(wrapper.find('select[aria-label="订单所属分仓"]').exists()).toBe(true)
+    const action = wrapper.get('.allocation-table .sticky-action button')
+    expect(action.text()).toBe('补发分仓')
+    await action.trigger('click')
+    expect(router.visit).toHaveBeenCalledWith('/customers/orders/8956')
+    expect(document.body.querySelector('.plan-modal')).toBeNull()
+  })
 })
 
 describe('Rejected overseas legacy allocation compatibility', () => {
