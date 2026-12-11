@@ -13,7 +13,7 @@ final class WarehouseRestockProjection
 {
     public function __construct(private readonly \App\Modules\Inventory\Application\IndependentRestock\Supply $supply, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
-    public function forWarehouse(Warehouse $warehouse): array
+    public function forWarehouse(Warehouse $warehouse, bool $includeForecastBatches = false): array
     {
         $inventory = WarehouseInventory::query()
             ->where('warehouse_id', $warehouse->id)
@@ -42,9 +42,9 @@ final class WarehouseRestockProjection
             ->get(['id','product_id','units_per_carton'])
             ->keyBy('product_id');
 
-        $supply = $this->supply->forWarehouse($warehouse);
+        $supply = $this->supply->forWarehouse($warehouse,$includeForecastBatches);
         $parameters=$this->parameters->forProductIds($products->pluck('id')->all());
-        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters, $carryover): array {
+        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters, $carryover, $includeForecastBatches): array {
             $stock = $inventory->get($product->id);
             $available = $stock ? max(0, (int) $stock->quantity_available) : 0;
             $shipped = max(0, (int) ($shipped120[$product->id] ?? 0));
@@ -79,6 +79,7 @@ final class WarehouseRestockProjection
                 'carryover_reserved_qty'=>(int)($pending['reserved']??0),
                 'carryover_available_qty'=>(int)($pending['available']??0),
                 'formula_restock_qty' => $formula,
+                ...($includeForecastBatches ? ['forecast_batches'=>$open['forecast_batches']??[]] : []),
                 'confirmed_preparing_qty' => $preparing,
                 'confirmed_transit_qty' => $transit,
                 'supply_uncertain_qty' => (int)($open['uncertain'] ?? 0),
