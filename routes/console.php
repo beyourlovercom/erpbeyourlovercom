@@ -7,6 +7,8 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\WarehouseBillingCenter;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
+use App\Modules\Inventory\Application\RestockGapCases;
+use App\Modules\Inventory\Application\RestockGapSource;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
@@ -742,24 +744,26 @@ if (app()->environment('production') && config('b2b_wallet.enabled') && config('
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
 
-
 // Advisory stock-gap monitoring; explicitly enabled after isolated UAT.
 Artisan::command('inventory:refresh-restock-gaps', function (
-    \App\Modules\Inventory\Application\RestockGapSource $source,
-    \App\Modules\Inventory\Application\RestockGapCases $cases
+    RestockGapSource $source,
+    RestockGapCases $cases
 ): int {
-    if (!config('restock_gap.enabled')) return 0;
-    $failed=false;
-    foreach($source->warehouses() as $warehouse){
+    if (! config('restock_gap.enabled')) {
+        return 0;
+    }
+    $failed = false;
+    foreach ($source->warehouses() as $warehouse) {
         try {
             $cases->refresh($warehouse);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             report($e);
-            $failed=true;
+            $failed = true;
             $this->error('Restock gap refresh failed: '.$warehouse->code);
         }
     }
-    return $failed?1:0;
+
+    return $failed ? 1 : 0;
 });
 if (config('restock_gap.enabled')) {
     Schedule::command('inventory:refresh-restock-gaps --no-interaction')->dailyAt('08:00')
