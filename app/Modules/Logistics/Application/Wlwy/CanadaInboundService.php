@@ -9,7 +9,7 @@ use RuntimeException;
 
 final class CanadaInboundService
 {
-    public function __construct(private readonly CanadaReadGateway $gateway){}
+    public function __construct(private readonly CanadaReadGateway $gateway,private readonly CanadaSkuRegistration $registration){}
     private function context(int $id):array
     {
         $order=DB::table('independent_restock_orders')->where('id',$id)->first();
@@ -27,6 +27,15 @@ final class CanadaInboundService
         [$order,$version,$c,$customer]=$this->context($id);
         $snapshot=json_decode($version->payload,true,512,JSON_THROW_ON_ERROR);
         $reference=$order->reference;$proof=null;
+        $claim=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
+        $canonical=config('wlwy.ca_sku_registration_enabled')&&!$claim;
+        if($canonical)$snapshot=$this->registration->canonical($snapshot);
+        if($claim){
+            $body=json_decode($claim->request_payload,true,512,JSON_THROW_ON_ERROR);
+            if($existing!==null&&$claim->consignment_no!==$existing)throw new RuntimeException('CA_INBOUND_EXISTING_CLAIM_CONFLICT');
+            if($transport!==null&&$body['transport_type']!==$transport)throw new RuntimeException('CA_INBOUND_TRANSPORT_CONFLICT');
+            return ['sku_catalog'=>null,'snapshot_hash'=>hash('sha256',$version->payload),'payload_hash'=>self::hash($body),'payload'=>$body,'existing_consignment_no'=>$claim->consignment_no,'existing_proof'=>null];
+        }
         if($existing!==null){
             $rows=$this->lookup($c,['consignment_no'=>$existing]);
             if(count($rows)!==1||($rows[0]['consignment_no']??null)!==$existing||!is_string($rows[0]['ref_no']??null))throw new RuntimeException('CA_INBOUND_EXISTING_NOT_FOUND');
@@ -34,8 +43,27 @@ final class CanadaInboundService
             $body=CanadaInboundContract::payload($snapshot,$reference,$transport);
             $proof=CanadaInboundContract::verify($rows[0],$body,$customer);
         }else $body=CanadaInboundContract::payload($snapshot,$reference,$transport);
-        return ['snapshot_hash'=>hash('sha256',$version->payload),'payload_hash'=>self::hash($body),'payload'=>$body,'existing_consignment_no'=>$proof['consignment_no']??null,'existing_proof'=>$proof];
+        $catalog=$canonical&&!$existing?$this->registration->inspect($c,$snapshot,$customer):null;
+        return ['sku_catalog'=>$catalog,'snapshot_hash'=>hash('sha256',$version->payload),'payload_hash'=>self::hash($body),'payload'=>$body,'existing_consignment_no'=>$proof['consignment_no']??null,'existing_proof'=>$proof];
     }
+    /** Independent catalog preparation is safe even if an existing IC needs warehouse correction. */
+    public function skuPreview(int $id):array
+    {
+        if(!config('wlwy.ca_sku_registration_enabled'))throw new RuntimeException('CA_SKU_CREATE_NOT_AUTHORIZED');
+        [, $version,$c,$customer]=$this->context($id);
+        $snapshot=$this->registration->canonical(json_decode($version->payload,true,512,JSON_THROW_ON_ERROR));
+        return ['snapshot_hash'=>hash('sha256',$version->payload),'sku_catalog'=>$this->registration->inspect($c,$snapshot,$customer)];
+    }
+    public function skuRegister(int $id,string $snapshotHash,array $profiles,int $actor):array
+    {
+        if(!CanadaSkuRegistration::allowed($id))throw new RuntimeException('CA_SKU_CREATE_NOT_AUTHORIZED');
+        [, $version,$c,$customer]=$this->context($id);
+        if(!hash_equals(hash('sha256',$version->payload),$snapshotHash))throw new RuntimeException('CA_INBOUND_PREVIEW_STALE');
+        $snapshot=$this->registration->canonical(json_decode($version->payload,true,512,JSON_THROW_ON_ERROR));
+        $this->registration->ensure($c,$snapshot,$customer,$profiles,$actor,$id,$snapshotHash);
+        return $this->skuPreview($id);
+    }
+
     private static function hash(array $body):string{return hash('sha256',json_encode($body,JSON_THROW_ON_ERROR));}
     private function lookup(WarehouseOpenApiConnection $c,array $query):array
     {
@@ -45,7 +73,7 @@ final class CanadaInboundService
         return $rows;
     }
     /** Explicit single-order submission; existing exact reference can be recovered without creating again. */
-    public function submit(int $id,string $snapshotHash,string $payloadHash,?string $transport,int $actor,?string $existing=null):array
+    public function submit(int $id,string $snapshotHash,string $payloadHash,?string $transport,int $actor,?string $existing=null,array $profiles=[]):array
     {
         [$order,$version,$c,$customer]=$this->context($id);
         $p=$this->preview($id,$transport,$existing);$body=$p['payload'];
@@ -65,7 +93,11 @@ final class CanadaInboundService
         if(!$proof){
             if(!app()->environment('production')||!config('wlwy.ca_inbound_create_enabled')||(int)config('wlwy.ca_inbound_canary_order_id')!==$id)throw new RuntimeException('CA_INBOUND_CREATE_DISABLED');
             $snapshot=json_decode($version->payload,true,512,JSON_THROW_ON_ERROR);
-            foreach($snapshot['lines'] as $line){
+            if(config('wlwy.ca_sku_registration_enabled')){
+                $snapshot=$this->registration->canonical($snapshot);
+                $this->registration->ensure($c,$snapshot,$customer,$profiles,$actor,$id,$snapshotHash);
+            }else foreach($snapshot['lines'] as $line){
+                if(($line['sku']??null)!==($line['warehouse_sku']??null))throw new RuntimeException('CA_SKU_CANONICAL_CONFLICT');
                 $m=DB::table('product_warehouse_skus')->where('warehouse_id',$order->warehouse_id)->where('product_id',$line['product_id'])->where('is_active',true)->whereNotNull('verified_at')->pluck('sku')->all();
                 if($m!==[$line['warehouse_sku']])throw new RuntimeException('CA_INBOUND_SKU_MAPPING_CHANGED');
             }
@@ -117,7 +149,7 @@ final class CanadaInboundService
     {
         [$order]=$this->context($id);
         $r=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
-        return $r?['status'=>$r->status,'consignment_no'=>$r->consignment_no,'remote_status'=>$r->remote_status,'label_ready'=>filled($r->label_sha256)]:['status'=>'not_created','label_ready'=>false];
+        return $r?['status'=>$r->status,'consignment_no'=>$r->consignment_no,'remote_status'=>$r->remote_status,'label_ready'=>filled($r->label_sha256),'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')]:['status'=>'not_created','label_ready'=>false,'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')];
     }
     public function labelContext(int $id):array
     {
