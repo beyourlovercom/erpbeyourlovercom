@@ -51,6 +51,7 @@ final class GoogleDocsArticleParser
         $metadata = [];
         $labels = ['seo title' => 'seo_title', 'slug' => 'slug', 'category' => 'category', 'tags' => 'tags', 'meta description' => 'meta_description', 'focus keyword' => 'focus_keyword'];
         $title = null;
+        $heading = '';
         $parts = [];
         $images = [];
         $list = null;
@@ -82,8 +83,12 @@ final class GoogleDocsArticleParser
                     throw new RuntimeException('Expected metadata followed by an H1 article title.');
                 }
                 $title = $plain;
+                $heading = $title;
 
                 continue;
+            }
+            if (preg_match('/^HEADING_[1-6]$/', $style) && $plain !== '') {
+                $heading = $plain;
             }
             $html = '';
             foreach ($elements as $e) {
@@ -113,7 +118,15 @@ final class GoogleDocsArticleParser
                     }
                     $key = 'image-'.(count($images) + 1);
                     $images[$key] = $uri;
-                    $html .= '<img src="BLOG_MEDIA_'.$key.'_END" alt="'.self::escape((string) ($object['description'] ?? $object['title'] ?? '')).'">';
+                    $alt = trim((string) ($object['description'] ?? ''));
+                    if ($alt === '') {
+                        $alt = trim((string) ($object['title'] ?? ''));
+                    }
+                    if ($alt === '') {
+                        $alt = 'Illustration for '.preg_replace('/^\d+\.\s*/u', '', $heading);
+                    }
+                    $alt = mb_substr($alt, 0, 180);
+                    $html .= '<img src="BLOG_MEDIA_'.$key.'_END" alt="'.self::escape($alt).'">';
                 } else {
                     throw new RuntimeException('Unsupported article element; import stopped to avoid losing content.');
                 }

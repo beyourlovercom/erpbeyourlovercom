@@ -4,6 +4,7 @@ namespace Tests\Unit\Marketing;
 
 use App\Modules\Marketing\Application\Blog\BlogPublishingTime;
 use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
+use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsExportImages;
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 
@@ -29,6 +30,30 @@ final class BlogPublishingRulesTest extends TestCase
         self::assertStringContainsString('<a href="https://example.test/">Link</a>', $a['html']);
         self::assertStringContainsString('BLOG_MEDIA_image-1_END', $a['html']);
         self::assertCount(1, $a['images']);
+        self::assertStringContainsString('alt="Illustration for Article title"', $a['html']);
+    }
+
+    public function test_zip_mapping_uses_html_order_and_rejects_changed_article(): void
+    {
+        $zip = new \ZipArchive;
+        $path = tempnam(sys_get_temp_dir(), 'synthetic-blog-order-');
+        try {
+            self::assertTrue($zip->open($path, \ZipArchive::OVERWRITE));
+            $zip->addFromString('article.html', '<html><body><h1>Article</h1><p>Before</p><img src="images/image4.png"><p>Between</p><img src="images/image1.png"><p>After</p></body></html>');
+            $zip->addFromString('images/image1.png', 'second image bytes');
+            $zip->addFromString('images/image4.png', 'first image bytes');
+            $zip->close();
+            $bytes = file_get_contents($path);
+        } finally {
+            unlink($path);
+        }
+        $article = ['title' => 'Article', 'html' => '<p>Before</p><img src="BLOG_MEDIA_image-1_END"><p>Between</p><img src="BLOG_MEDIA_image-2_END"><p>After</p>',
+            'images' => ['image-1' => 'placeholder', 'image-2' => 'placeholder']];
+        $reader = new GoogleDocsExportImages;
+        self::assertSame(['image-1' => 'first image bytes', 'image-2' => 'second image bytes'], $reader->extract($bytes, $article));
+        $article['html'] = str_replace('Between', 'Changed', $article['html']);
+        $this->expectExceptionMessage('Google Docs export does not match article text and image positions.');
+        $reader->extract($bytes, $article);
     }
 
     public function test_rejects_non_google_source(): void

@@ -28,6 +28,8 @@ use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Application\Xlwms\UsNyTrackingRefresh;
 use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
 use App\Modules\Marketing\Application\Blog\BlogPublicationService;
+use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
+use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Shell\Application\ApiConfigVault;
@@ -742,6 +744,58 @@ Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
 if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
+
+// Release-only read probe: use the normal importer, never persist a job or contact WordPress.
+Artisan::command('marketing:verify-blog-import {url}', function (): int {
+    if (! app()->environment('testing') || config('database.default') !== 'sqlite'
+        || config('database.connections.sqlite.database') !== ':memory:' || config('blog_publishing.enabled')) {
+        $this->error('BLOG_PREFLIGHT_REQUIRES_ISOLATED_DISABLED_RUNTIME');
+
+        return Command::FAILURE;
+    }
+    try {
+        $source = GoogleDocsArticleParser::source((string) $this->argument('url'));
+        $image = imagecreatetruecolor(48, 48);
+        ob_start();
+        imagepng($image);
+        $cover = ob_get_clean();
+        imagedestroy($image);
+        $article = app(GoogleDocsBlogImporter::class)->import($source, $cover);
+        $this->line(json_encode([
+            'status' => 'PASS',
+            'slug' => $article['slug'],
+            'category' => $article['category'],
+            'tags' => count($article['tags']),
+            'inline_images' => count($article['media']) - 1,
+            'links' => substr_count($article['html'], '<a '),
+            'list_items' => substr_count($article['html'], '<li>'),
+            'seo_fields' => array_keys($article['seo']),
+        ], JSON_THROW_ON_ERROR));
+
+        return Command::SUCCESS;
+    } catch (Throwable $e) {
+        $allowed = [
+            'Google Docs read-only OAuth is not configured.',
+            'Google Docs OAuth refresh failed.',
+            'Google Docs OAuth scope does not match the approved read-only grant.',
+            'Google Docs read failed; verify the approved writer OAuth account has access.',
+            'Unsupported Google Docs image host.',
+            'Google Docs inline image download failed.',
+            'Google Docs ZIP export requires approved Drive read-only access.',
+            'Google Docs export ZIP exceeds 10 MB.',
+            'Google Docs export does not match article text and image positions.',
+            'Inline image exceeds 3 MB.',
+            'Total article images exceed 12 MB.',
+            'Images must be bounded JPEG, PNG or WebP, max 3 MB each.',
+            'Requested Google Docs tab is missing.',
+            'Unsupported article element; import stopped to avoid losing content.',
+            'Unsupported document structure; import stopped to avoid losing content.',
+        ];
+        $this->error(in_array($e->getMessage(), $allowed, true) || preg_match('/^Google Docs inline image download failed \(HTTP [1-5][0-9]{2}\)\.$/D', $e->getMessage()) ? $e->getMessage() : 'BLOG_PREFLIGHT_FAILED: '.get_class($e));
+
+        return Command::FAILURE;
+    }
+});
 
 Artisan::command('marketing:drain-blog-publications', function (): void {
     app(BlogPublicationService::class)->drain();

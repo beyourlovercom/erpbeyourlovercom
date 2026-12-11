@@ -6,6 +6,8 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Marketing\Application\Blog\BlogPublicationService;
+use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
+use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
 use App\Modules\Marketing\Infrastructure\Models\BlogPublication;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -104,6 +106,12 @@ final class BlogPublicationWorkflowTest extends TestCase
             if ($r->url() === 'https://docs.google.com/synthetic-image') {
                 self::assertFalse($r->hasHeader('Authorization'));
 
+                return Http::response('', 302, ['Location' => 'https://lh3.googleusercontent.com/synthetic-image']);
+            }
+            if ($r->url() === 'https://lh3.googleusercontent.com/synthetic-image') {
+                self::assertFalse($r->hasHeader('Authorization'));
+                self::assertFalse($r->hasHeader('Cookie'));
+
                 return Http::response(base64_decode(self::Png), 200, ['Content-Type' => 'image/png']);
             }
             $path = parse_url($r->url(), PHP_URL_PATH);
@@ -184,6 +192,58 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertSame(90, $job->overwrite_post_id);
         $service->drain();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
+    public function test_zip_fallback_is_bounded_and_preserves_image_order(): void
+    {
+        config(['blog_publishing.drive_export_enabled' => true]);
+        $zip = new \ZipArchive;
+        $path = tempnam(sys_get_temp_dir(), 'synthetic-blog-export-');
+        try {
+            self::assertTrue($zip->open($path, \ZipArchive::OVERWRITE));
+            $zip->addFromString('article.html', '<html><body><h1>SEO Title: Search title</h1><h1>Article title</h1><p>Body text</p><p><img src="images/image4.png"></p></body></html>');
+            $zip->addFromString('images/image4.png', base64_decode(self::Png));
+            $zip->close();
+            $archive = file_get_contents($path);
+        } finally {
+            unlink($path);
+        }
+        Http::fake(function (Request $r) use ($archive) {
+            if ($r->url() === 'https://oauth2.googleapis.com/token') {
+                return Http::response(['access_token' => 'synthetic-token', 'scope' => 'https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.readonly']);
+            }
+            if (str_starts_with($r->url(), 'https://docs.googleapis.com/v1/documents/')) {
+                return Http::response($this->doc());
+            }
+            if ($r->url() === 'https://docs.google.com/synthetic-image') {
+                return Http::response('', 403);
+            }
+            if (str_starts_with($r->url(), 'https://www.googleapis.com/drive/v3/files/syntheticBlogDoc123/export?')) {
+                self::assertSame('Bearer synthetic-token', $r->header('Authorization')[0]);
+
+                return Http::response($archive, 200, ['Content-Type' => 'application/zip']);
+            }
+            self::fail('Unexpected provider request');
+        });
+        $source = GoogleDocsArticleParser::source(self::Source);
+        $article = app(GoogleDocsBlogImporter::class)->import($source, base64_decode(self::Png));
+        self::assertCount(2, $article['media']);
+        self::assertSame(self::Png, $article['media']['image-1']);
+        self::assertStringContainsString('Illustration for Article title', $article['html']);
+        Http::assertSentCount(4);
+    }
+
+    public function test_unapproved_image_redirect_is_not_followed(): void
+    {
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'synthetic-token', 'scope' => 'https://www.googleapis.com/auth/documents.readonly']),
+            'https://docs.googleapis.com/v1/documents/*' => Http::response($this->doc()),
+            'https://docs.google.com/synthetic-image' => Http::response('', 302, ['Location' => 'https://unapproved.example.test/image']),
+        ]);
+        $job = $this->submit($this->user());
+        self::assertSame('import_failed', $job->status);
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'unapproved.example.test') || str_contains($r->url(), '/export'));
     }
 
     public function test_oauth_grant_with_write_scope_is_rejected_before_document_or_wordpress_access(): void

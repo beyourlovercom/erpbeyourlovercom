@@ -21,3 +21,13 @@ Use the isolated ERP checkout, its own dependencies and no production environmen
 - On actual Google authorization, validate the original document against the isolated importer; exercise duplicate overwrite/new/abandon with synthetic Dev articles only. A published duplicate is not an implicit authorization to overwrite.
 - Only after these gates pass: merge and deploy using established release procedure, verify release identity, then enable both switches and confirm a real scheduled job with a read-back. If an external write is uncertain, reconcile by job key; do not resubmit.
 - Rollback: disable both switches first; preserve database and private snapshot evidence; do not drop populated tables or automatically replay jobs.
+
+## R6.2 media acquisition correction
+
+The approved source export was verified independently as a 2,235,724-byte HTML ZIP with 4 PNGs, 29 linked runs and 3 list items. The four images occur in HTML order image1, image4, image2, image3. The five non-whitespace body text segments between images match the Docs API source exactly. Never map image files by alphabetical order.
+
+The previous real importer failed on HTTP 302. The importer now follows at most three HTTPS redirects within the Google Docs/googleusercontent allowlist, without bearer tokens or cookies on image URLs. WordPress derives local filenames from supplied ALT, saves actual attachment ALT/title and verifies them. Missing ALT is a contextual candidate based on the heading, not image recognition.
+
+Official Drive HTML ZIP export is implemented as an optional fallback, disabled by default (ERP_BLOG_DRIVE_EXPORT_ENABLED=false). It requires a separately approved Drive read-only grant; the existing metadata-only grant does not authorize export. Do not change Google Cloud scopes or refresh tokens automatically. ZIP processing is bounded, never extracts paths, and requires exact normalized body text and image-order matching against the Docs API snapshot. If the existing Docs grant works after the redirect fix, leave the fallback disabled.
+
+For live readback use the existing testing-only marketing:verify-blog-import command in an isolated runtime with SQLite :memory:, default-off publishing, and the approved environment configured by the operator. This command makes no ERP database or WordPress writes. Never record private OAuth values, image URLs or raw document contents. A blocked or unexecuted live call is not PASS. Prior actual Google OAuth and body parse succeeded; post-fix live image fetch still needs a receipt.

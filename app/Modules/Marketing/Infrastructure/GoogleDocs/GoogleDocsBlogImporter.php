@@ -3,6 +3,8 @@
 namespace App\Modules\Marketing\Infrastructure\GoogleDocs;
 
 use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -23,8 +25,22 @@ final class GoogleDocsBlogImporter
         $article = (new GoogleDocsArticleParser)->parse($response->json(), $source['tab']);
         $media = ['cover' => $this->image($cover)];
         $total = strlen($cover);
-        foreach ($article['images'] as $key => $url) {
-            $bytes = $this->downloadImage($url);
+        $images = [];
+        try {
+            foreach ($article['images'] as $key => $url) {
+                $images[$key] = $this->downloadImage($url);
+                if (array_sum(array_map('strlen', $images)) + strlen($cover) > self::MaxTotal) {
+                    throw new RuntimeException('Total article images exceed 12 MB.');
+                }
+            }
+        } catch (RuntimeException $error) {
+            if (! config('blog_publishing.drive_export_enabled')) {
+                throw $error;
+            }
+            // Official export only; the user must authorize the extra read-only scope.
+            $images = $this->exportImages($source['id'], $token, $article);
+        }
+        foreach ($images as $key => $bytes) {
             $total += strlen($bytes);
             if ($total > self::MaxTotal) {
                 throw new RuntimeException('Total article images exceed 12 MB.');
@@ -35,6 +51,29 @@ final class GoogleDocsBlogImporter
         $article['media'] = $media;
 
         return $article;
+    }
+
+    private function exportImages(string $id, string $token, array $article): array
+    {
+        $response = Http::withToken($token)->withoutRedirecting()->connectTimeout(5)->timeout(45)
+            ->withOptions(['stream' => true])->get('https://www.googleapis.com/drive/v3/files/'.$id.'/export', ['mimeType' => 'application/zip']);
+        $stream = $response->toPsrResponse()->getBody();
+        $bytes = '';
+        try {
+            if (! $response->successful()) {
+                throw new RuntimeException('Google Docs ZIP export requires approved Drive read-only access.');
+            }
+            while (! $stream->eof()) {
+                $bytes .= $stream->read(65536);
+                if (strlen($bytes) > 10485760) {
+                    throw new RuntimeException('Google Docs export ZIP exceeds 10 MB.');
+                }
+            }
+        } finally {
+            $stream->close();
+        }
+
+        return (new GoogleDocsExportImages)->extract($bytes, $article);
     }
 
     private function image(string $bytes): string
@@ -50,16 +89,25 @@ final class GoogleDocsBlogImporter
 
     private function downloadImage(string $url): string
     {
-        $p = parse_url($url);
-        $host = strtolower($p['host'] ?? '');
-        if (($p['scheme'] ?? '') !== 'https' || isset($p['user']) || isset($p['pass']) || isset($p['port'])
-            || ! ($host === 'googleusercontent.com' || str_ends_with($host, '.googleusercontent.com') || $host === 'docs.google.com')) {
-            throw new RuntimeException('Unsupported Google Docs image host.');
-        }
-        // Never follow redirects or send the Docs bearer token to a media URL.
-        $response = Http::withoutRedirecting()->connectTimeout(5)->timeout(30)->withOptions(['stream' => true])->get($url);
-        if (! $response->successful()) {
-            throw new RuntimeException('Google Docs inline image download failed.');
+        // Follow at most three HTTPS redirects within the Google image allowlist.
+        // Never attach the Docs bearer token, cookies, or forward to a login page.
+        for ($hop = 0; $hop <= 3; $hop++) {
+            $p = parse_url($url);
+            $host = strtolower($p['host'] ?? '');
+            if (($p['scheme'] ?? '') !== 'https' || isset($p['user']) || isset($p['pass']) || isset($p['port'])
+                || ! ($host === 'googleusercontent.com' || str_ends_with($host, '.googleusercontent.com') || $host === 'docs.google.com')) {
+                throw new RuntimeException('Unsupported Google Docs image host.');
+            }
+            $response = Http::withoutRedirecting()->connectTimeout(5)->timeout(30)->withOptions(['stream' => true])->get($url);
+            if ($response->successful()) {
+                break;
+            }
+            $location = $response->header('Location');
+            $response->toPsrResponse()->getBody()->close();
+            if (! in_array($response->status(), [301, 302, 303, 307, 308], true) || ! is_string($location) || $location === '' || $hop === 3) {
+                throw new RuntimeException('Google Docs inline image download failed (HTTP '.$response->status().').');
+            }
+            $url = (string) UriResolver::resolve(new Uri($url), new Uri($location));
         }
         $stream = $response->toPsrResponse()->getBody();
         $bytes = '';
@@ -103,8 +151,12 @@ final class GoogleDocsBlogImporter
         $scope = $response->json('scope');
         if (is_string($scope) && trim($scope) !== '') {
             $scopes = preg_split('/\s+/', trim($scope));
+            $allowed = ['https://www.googleapis.com/auth/documents.readonly', 'https://www.googleapis.com/auth/drive.metadata.readonly'];
+            if (config('blog_publishing.drive_export_enabled')) {
+                $allowed[] = 'https://www.googleapis.com/auth/drive.readonly';
+            }
             if (! in_array('https://www.googleapis.com/auth/documents.readonly', $scopes, true)
-                || array_diff($scopes, ['https://www.googleapis.com/auth/documents.readonly', 'https://www.googleapis.com/auth/drive.metadata.readonly'])) {
+                || array_diff($scopes, $allowed)) {
                 throw new RuntimeException('Google Docs OAuth scope does not match the approved read-only grant.');
             }
         }
