@@ -4,6 +4,7 @@ namespace App\Modules\Products\Infrastructure\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -58,6 +59,11 @@ class Product extends Model
     {
         return $query->where(fn ($q) => $q->whereNull('products.sku')
             ->orWhereRaw('UPPER(TRIM(products.sku)) NOT LIKE ?', ['00W%']));
+    }
+
+    public function tags(): BelongsToMany
+    {
+        return $this->belongsToMany(ProductTag::class, 'product_tag_relations')->orderBy('product_tags.sequence')->orderBy('product_tags.id');
     }
 
     public function skuAliases(): HasMany
@@ -131,6 +137,9 @@ class Product extends Model
     }
 
     protected $casts = [
+        'sale_sync_state' => 'array',
+        'sale_sync_checked_at' => 'immutable_datetime',
+        'sale_sync_attempted_at' => 'immutable_datetime',
         'material_name_manual_override' => 'boolean',
         'woocommerce_product_id' => 'integer',
         'is_active' => 'boolean',

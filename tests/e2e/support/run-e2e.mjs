@@ -76,7 +76,7 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -89,7 +89,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'workspace-performance'
+    const testArgs = suite === 'product-tags'
+        ? [playwrightCli,'test','tests/e2e/shell/product-tags.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'workspace-performance'
         ? [playwrightCli,'test','tests/e2e/shell/workspace-performance.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'module-rbac'
         ? [playwrightCli, 'test', 'tests/e2e/authorization/module-rbac.spec.ts', '--project=chromium', '--timeout=45000']

@@ -460,6 +460,7 @@ final class ProductController
             });
 
         return Inertia::render('Products/Show', [
+            'productTags' => app(\App\Modules\Products\Application\ProductTagsService::class)->detail($product, $inventoryRows),
             'product' => [
                 'id' => (int) $product->id,
                 'name' => $product->name,

@@ -5,6 +5,8 @@ import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import ColumnSettingsHeader from '../../Components/DataGrid/ColumnSettingsHeader.vue'
 import B2bStandardEditor from '../../Components/Products/B2bStandardEditor.vue'
 import PackagingEditor from '../../Components/Products/PackagingEditor.vue'
+import ProductTagsEditor from '../../Components/Products/ProductTagsEditor.vue'
+import type { ProductTagsDetail } from '../../Components/Products/productTags'
 import { useAccountGridPreferences, type GridColumnDefinition } from '../../Composables/useAccountGridPreferences'
 
 type ExternalReference = { provider: string; connection_key: string; reference: string; reference_type: string }
@@ -32,6 +34,7 @@ type SkuAlias = { id: number; alias_sku: string; source_type: string; source_ref
 
 const props = defineProps<{
   product: Record<string, any>
+  productTags?: ProductTagsDetail
   externalReferences: ExternalReference[]
   skuAliases: SkuAlias[]
   sales: { units_30d: number; order_count_30d: number; units_90d: number; order_count_90d: number; lifetime_units: number; lifetime_order_count: number; revenue_by_currency: { currency: string; revenue: number }[]; recent_orders: Order[] }
@@ -314,6 +317,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
 
 
       <div v-if="activeTab === '概览'" id="product360-0" class="product360-overview" role="tabpanel" tabindex="0">
+        <ProductTagsEditor v-if="productTags" :detail="productTags" :can-operate="canOperate" />
         <div class="product360-overview-top">
           <article class="erp-form-card product360-summary-card product360-summary-sales"><div class="product360-summary-head"><span class="product360-summary-icon">售</span><h3>销售摘要</h3></div><div class="product360-kpis"><div><small>近 30 天</small><strong>{{ sales.units_30d }}<small class="product360-unit">件</small></strong><span>{{ sales.order_count_30d }} 笔订单</span></div><div><small>近 90 天</small><strong>{{ sales.units_90d }}<small class="product360-unit">件</small></strong><span>{{ sales.order_count_90d }} 笔订单</span></div><div><small>累计</small><strong>{{ sales.lifetime_units }}<small class="product360-unit">件</small></strong><span>{{ sales.lifetime_order_count }} 笔订单</span></div></div></article>
           <article class="erp-form-card product360-summary-card product360-summary-kol"><div class="product360-summary-head"><span class="product360-summary-icon">发</span><h3>网红发货摘要</h3><span class="product360-summary-help" title="仅统计已实际发货的 KOL 履约订单，按发货日期与当前产品数量聚合">ⓘ</span></div><div class="product360-kpis"><div><small>近 30 天</small><strong>{{ kolShipping.units_30d }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.shipment_count_30d }} 笔发货</span></div><div><small>近 90 天</small><strong>{{ kolShipping.units_90d }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.shipment_count_90d }} 笔发货</span></div><div><small>累计</small><strong>{{ kolShipping.lifetime_units }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.lifetime_shipment_count }} 笔发货</span></div></div></article>

@@ -3,6 +3,7 @@
 use App\Modules\Products\Experience\Controllers\MonthlyInventoryCostImportController;
 use App\Modules\Products\Experience\Controllers\ProductBarcode69ImportController;
 use App\Modules\Products\Experience\Controllers\ProductController;
+use App\Modules\Products\Experience\Controllers\ProductTagsController;
 use App\Modules\Products\Experience\Controllers\ProductInlineParameterController;
 use App\Modules\Products\Experience\Controllers\ProductMaterialNameImportController;
 use App\Modules\Products\Experience\Controllers\ProductPackagingProfileController;
@@ -53,6 +54,7 @@ Route::middleware(['web', 'auth', 'can:products.operate'])->group(function (): v
 Route::middleware(['web', 'auth', 'can:products.view'])->group(function (): void {
     Route::get('/products', [ProductController::class, 'dashboard'])->name('products.dashboard');
     Route::get('/products/list', [ProductController::class, 'index'])->name('products.list');
+    Route::get('/products/tags', [ProductTagsController::class, 'index'])->name('products.tags.index');
     Route::get('/products/list/export', [ProductController::class, 'export'])->name('products.list.export');
     Route::get('/products/skus/export', [ProductSkuController::class, 'export'])->name('products.skus.export');
     Route::get('/products/skus', [ProductSkuController::class, 'index'])->name('products.skus');
@@ -64,6 +66,11 @@ Route::middleware(['web', 'auth', 'can:products.view'])->group(function (): void
 });
 
 Route::middleware(['web', 'auth', 'can:products.operate'])->group(function (): void {
+    Route::post('/products/tags/bulk', [ProductTagsController::class, 'bulk'])->name('products.tags.bulk');
+    Route::post('/products/{product}/tags/retry-sale-sync', [ProductTagsController::class, 'retrySale'])->whereNumber('product')->name('products.tags.retry-sale');
+    Route::patch('/products/{product}/tags', [ProductTagsController::class, 'update'])->whereNumber('product')->name('products.tags.update');
+    Route::post('/products/tags/definitions', [ProductTagsController::class, 'storeDefinition'])->middleware('can:system.permissions.manage')->name('products.tags.definitions.store');
+    Route::patch('/products/tags/definitions/{tag}', [ProductTagsController::class, 'updateDefinition'])->whereNumber('tag')->middleware('can:system.permissions.manage')->name('products.tags.definitions.update');
     // Weight evidence mutations
     Route::post('/products/weight-evidence', [ProductWeightEvidenceController::class, 'store'])->name('products.weight-evidence.store');
     Route::post('/products/weight-evidence/{id}/adopt', [ProductWeightEvidenceController::class, 'adopt'])->name('products.weight-evidence.adopt');
