@@ -5,9 +5,11 @@ namespace App\Modules\Orders\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\Contracts\ConfirmedLossReader;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Orders\Application\Inbound\NormalizedInboundOrder;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\Contracts\ProductExternalReferenceRepository;
 use App\Modules\Products\Application\Contracts\ProductRepository;
 use App\Modules\Products\Application\SkuIdentityResolver;
@@ -264,6 +266,7 @@ final class OrderService
     {
         return DB::transaction(function () use ($order, $attributes, $items, $actor, $reason, $priceOnly): Model {
             $lockedOrder = $order->newQuery()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
+            abort_if($lockedOrder instanceof Order && DropshippingWallet::linked($lockedOrder), 409, '代发预存款订单须通过专用流程处理，禁止修改已锁定价格。');
             $before = $this->auditData($lockedOrder);
             $before['address'] = $lockedOrder->address?->toArray();
             $before['items'] = $lockedOrder->items()->get()->toArray();
@@ -305,6 +308,12 @@ final class OrderService
                         $payload['source_product_summary'] = $resolved['product_summary'];
                         $payload['resolved_fulfillment_sku'] = null;
                         $payload['final_sku'] = null;
+                        if ($lockedOrder->fulfillment_role === 'replacement' && $existingItem
+                            && (int) $existingItem->product_id !== (int) $item['product_id']) {
+                            // A replacement SKU is not the original Woo purchased line.
+                            $payload['woocommerce_line_item_id'] = null;
+                            $payload['woocommerce_component_index'] = 0;
+                        }
                     }
                     if ($existingItem) {
                         $existingItem->update($payload);

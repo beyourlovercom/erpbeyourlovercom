@@ -1,0 +1,19 @@
+# ERP Product Tags V1.0 — development work package (PR #1125)
+
+- Owner scope: workbench fifth shortcut after 69 barcode, product submenu after weight evidence, Product360 four groups.
+- Existing Products, ProductService search/pagination, inventory reader, AuditRecorder, permissions and SyncOutbox are reused.
+- Odoo-style tags: many-to-many, unique name, color, sequence, active flag. Canonical lifecycle is separate. Legacy null values do not infer saleability.
+- R5 code: current versioned intent, bounded serial consumer, exact family resolution by Woo variation arrays, preflight, baseline capture before mutation, only stock_status PUT, GET verification, retry and stale-intent rejection. No quantity, manage_stock, backorders, prices, publishing or order changes.
+- Restore preserves a pre-existing remote Sold Out; otherwise reopens a previously in-stock exact target only with known positive ERP fulfillment-available inventory. Unknown stock is not zero or permission to reopen. Parent and independent variation owners are evaluated separately. API connection changes must be reconciled, not guessed.
+- Restock: exclude clearance/paused/discontinued/obsolete from automatic recommendations; keep manual request/shortfall facts and permit manual selection with warning.
+- Production read-only evidence 2026-12-10: Woo catalog 246 (224 simple, 22 variable), all top-level manage_stock=false/backorders=no; 196 instock, 50 outofstock. 68 remote variation IDs; 36 ERP variation refs resolved, 33 share parent owner and 3 have independent ERP owner. A direct variation GET returned HTTP 445; variation transport and individual stock ownership remain unverified. No production writes or API credential changes.
+- Scheduled write gate WOO_PRODUCT_SALE_SYNC_ENABLED defaults false. Reconciliation checks up to 10 protected completed products every 15 minutes; this is eventual drift repair, NOT an instantaneous storefront veto. Any external direct website stock update can be visible until rechecked. Do not claim durable instant protection or enable production before verifying stock ownership and native Woo child/parent synchronization in isolated tests and actual website environment.
+- R6 exact-head 007windows and CI tests are independent; no PASS until executed. R7 production release separately authorized.
+
+- Actual 007windows exact-head 0c6dcf50: Vite build PASS; PHP 18/18 (211 assertions) PASS after build; Vue 40/40 PASS. PHP HTTP tests now explicitly isolate Vite dependencies in CI, while the existing frontend CI builds real assets. Browser test added using the existing disposable SQLite harness; must still be executed. Existing authenticated ERP client GET a sampled variation returned HTTP 200, identity exact, manage_stock=false/backorders=no. No actual PUT or live storefront acceptance performed.
+
+## R6 evidence 2026-12-10
+- 007windows exact 298b437: PHP 18 tests / 211 assertions PASS. Windows E2E preflight correctly blocks the current NTFS runtime under the POSIX owner-only contract; no isolation gate relaxed.
+- US Mac independent checkout at exact 298b437, no production .env, locked dependencies: actual system Chrome Playwright browser PASS (1 test, 5.4s; E2E_CLEANUP=PASS). Desktop 1440x900: fifth shortcut, both entry links, detail tags, multi-select, save/reload, batch stop and queued status. Mobile 390x844: stopped lifecycle and all four sections visible. Disposable loopback SQLite only; no external stock writes.
+- Previous production stability CI 0c6dcf50 failed only six HTTP page tests from missing Vite manifest; 298b437 isolates Vite in those HTTP contracts. Separate build and browser tests still exercise actual assets. New Product Tags R6 workflow and product-test path triggers enforce exact-head CI.
+- R7 merge, production migration, enabling outbound, real Woo write/child-parent readback and employee tutorial remain out of R6 scope. Periodic protection is eventual, not instant.

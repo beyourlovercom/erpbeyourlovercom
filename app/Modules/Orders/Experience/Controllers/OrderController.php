@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Experience\Controllers;
 
 use App\Modules\Audit\Application\OrderAuditProjection;
+use App\Modules\Finance\Application\ActualShipmentCostSummary;
 use App\Modules\Finance\Application\OrderAnalysisService;
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Kol\Application\KolAffiliateIdentity;
@@ -27,6 +28,7 @@ use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Application\CollaborationShipmentTracking;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\KolOrderAccessScope;
@@ -37,6 +39,7 @@ use App\Modules\Orders\Application\OrderContactProjection;
 use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderItemAmendmentPreflight;
 use App\Modules\Orders\Application\OrderKind;
+use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderPackagingReferenceProjection;
@@ -182,7 +185,9 @@ final class OrderController
             ])->values()->all(),
             'savedViews' => $this->views->forUser('orders', (int) $request->user()->getAuthIdentifier(), false),
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
-            'canAmazonFbm' => $scope === 'collaboration' && \App\Modules\Orders\Application\Amazon\AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
+            'canAmazonFbm' => $scope === 'collaboration' && AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
+            'fixedCollaborationPartner' => $request->route('fixed_partner'),
+            'canCollaborationAccounting' => $request->user()->can('accounting.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
             'canPartnerPricing' => $scope === 'collaboration' && $request->user()->can('b2b.partner.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
@@ -497,7 +502,7 @@ final class OrderController
             'carrierOptions' => $this->carrierServices->options(),
             'canViewProfit' => ! $isDerived && ($request->user()?->can('analysis.view') ?? false),
             'actualShipmentCosts' => ($request->user()?->can('analysis.view') ?? false)
-                ? app(\App\Modules\Finance\Application\ActualShipmentCostSummary::class)->forOrder($order) : null,
+                ? app(ActualShipmentCostSummary::class)->forOrder($order) : null,
             'kolProfile' => $this->kolProfileForOrder($request, $order),
             'canMarkOperational' => ! $isDerived && ! $order->isOperationallyArchived() && ($request->user()?->can('orders.edit') ?? false),
             'isDomesticFactory' => strtoupper(trim((string) $order->shipment?->warehouse?->code)) === 'FACTORY',
@@ -511,6 +516,11 @@ final class OrderController
             'workflowStatusOptions' => app(OrderWorkflowStatusPolicy::class)->for($order, $request->user())['options'],
             'canEditOrder' => ! $order->isOperationallyArchived() && $order->archived_at === null
                 && ($request->user()?->can('orders.content.update') ?? false),
+            'canEditReplacementItems' => $isDerived && $order->fulfillment_role === 'replacement'
+                && ($request->user()?->can('orders.content.update') ?? false)
+                && $this->replacementItemsEditable($order, $authority),
+            'replacementItemRevision' => $isDerived && $order->fulfillment_role === 'replacement'
+                ? OrderItemAmendmentPreflight::revisionForItems($order->items) : null,
             'canSyncChildAddresses' => ! $isDerived && $order->originalFulfillmentChildren()->exists()
                 && ! $order->isOperationallyArchived() && $order->archived_at === null
                 && ($request->user()?->can('orders.content.update') ?? false),
@@ -730,8 +740,14 @@ final class OrderController
 
     public function previewItemAmendment(Request $request, Order $order): JsonResponse
     {
-        $this->authorizeKind($request, $order);
-        KolOrderAccessScope::authorize($request->user(), $order);
+        if ($order->order_kind === OrderKind::FulfillmentDerived && $order->fulfillment_role === 'replacement') {
+            $authority = $this->detailAuthority($request, $order);
+            KolOrderAccessScope::authorize($request->user(), $authority);
+            abort_unless($this->replacementItemsEditable($order, $authority), 409, '补发订单已有发货或待核实仓库记录，请先核对履约事实。');
+        } else {
+            $this->authorizeKind($request, $order);
+            KolOrderAccessScope::authorize($request->user(), $order);
+        }
         abort_if($order->isOperationallyArchived(), 409, '订单已归档，不能编辑商品。');
         $data = $request->validate($this->itemAmendmentRules());
 
@@ -740,6 +756,9 @@ final class OrderController
 
     public function update(Request $request, Order $order): RedirectResponse
     {
+        if ($order->order_kind === OrderKind::FulfillmentDerived && $order->fulfillment_role === 'replacement') {
+            return $this->updateReplacementItems($request, $order);
+        }
         $this->authorizeKind($request, $order);
         KolOrderAccessScope::authorize($request->user(), $order);
         abort_if($order->isOperationallyArchived(), 409, '运营归档订单为只读，不能编辑。');
@@ -776,6 +795,62 @@ final class OrderController
         });
 
         return back()->with('success', '订单已更新');
+    }
+
+    private function replacementItemsEditable(Order $order, Order $authority): bool
+    {
+        return ! $order->trashed() && ! $authority->trashed()
+            && $order->archived_at === null && $authority->archived_at === null
+            && ! $order->isOperationallyArchived() && ! $authority->isOperationallyArchived()
+            && $order->order_status === OrderStatus::PendingShipment
+            && ($order->shipment === null || $order->shipment->shipment_status === 'pending')
+            && \App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence::hasNoExternalClaim($order);
+    }
+
+    private function updateReplacementItems(Request $request, Order $order): RedirectResponse
+    {
+        $authority = $this->detailAuthority($request, $order);
+        KolOrderAccessScope::authorize($request->user(), $authority);
+        $rules = array_intersect_key($this->updateRules($order), array_flip([
+            'recipient_name', 'phone', 'country', 'province_state', 'city',
+            'address_line_1', 'address_line_2', 'postal_code', 'amendment_reason', 'expected_revision',
+        ]));
+        $data = $request->validate([
+            ...$rules, ...$this->itemAmendmentRules(),
+            'items.*.unit_price' => ['required', 'numeric', 'min:0', 'max:0'],
+        ]);
+        $items = $data['items'];
+        $reason = trim((string) ($data['amendment_reason'] ?? ''));
+        $revision = $data['expected_revision'] ?? null;
+        unset($data['items'], $data['amendment_reason'], $data['expected_revision']);
+        DB::transaction(function () use ($request, $order, $authority, $data, $items, $reason, $revision): void {
+            $parent = Order::query()->whereKey($authority->id)->lockForUpdate()->firstOrFail();
+            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            KolOrderAccessScope::authorize($request->user(), $parent);
+            abort_unless($locked->fulfillment_role === 'replacement' && (int) $locked->fulfillment_parent_id === (int) $parent->id
+                && $this->replacementItemsEditable($locked, $parent), 409, '补发订单已有发货或待核实仓库记录，请先核对履约事实。');
+            $before = $locked->items()->get()->keyBy('id');
+            // A new physical product must not retain the old product description.
+            foreach ($items as &$item) {
+                $old = $before->get($item['id'] ?? null);
+                if ($old && (int) $old->product_id !== (int) $item['product_id']) {
+                    $item['product_summary'] = null;
+                }
+                $item['unit_price'] = '0.00';
+            }
+            unset($item);
+            $preview = $this->itemAmendmentPreflight->preview($locked, $items, false);
+            abort_if($revision !== null && $revision !== $preview['expected_revision'], 409, '订单商品已变化，请刷新后重试。');
+            if (! $preview['can_save_direct']) {
+                throw ValidationException::withMessages(['items' => $preview['issues'][0] ?? '补发商品不能直接修改。']);
+            }
+            $updated = $this->orders->update($locked, $data, $items, $request->user(), $reason ?: '售后补发商品调整', ! $preview['fulfillment_changed']);
+            if ($preview['fulfillment_changed']) {
+                app(ManualOrderItemAmendment::class)->refresh($updated, $before, $request->user());
+            }
+        });
+
+        return back()->with('success', '补发订单商品已更新');
     }
 
     public function setOperationalMarker(Request $request, Order $order, string $marker): RedirectResponse
@@ -989,6 +1064,11 @@ final class OrderController
 
     private function partnerFilter(Request $request): ?string
     {
+        if ($request->route('fixed_partner') === 'CHUNYI') {
+            abort_if(KolOrderAccessScope::isKolOnly($request->user()), 403);
+
+            return (string) OrderCollaborationPartner::query()->where('code', 'CHUNYI')->where('is_active', true)->firstOrFail()->id;
+        }
         $filter = $request->query('partner_id');
         if (! is_string($filter) || $filter === '') {
             return null;

@@ -7,7 +7,7 @@ vi.mock('./OmsGrid.vue', () => ({
   default: {
     name:'OmsGrid',
     props:['namespace','title','columns','rows','requiredColumnIds','serverPagination',
-      'rowIdentityKey','showSearch','enableSelection','cellTextSelection','allowAllRows','showClientCsvExport','preferenceScope','legacyPreferenceNamespaces','defaultPinnedRight'],
+      'rowIdentityKey','showSearch','enableSelection','selectionOrderKey','selectedOrderIds','cellTextSelection','allowAllRows','showClientCsvExport','preferenceScope','legacyPreferenceNamespaces','defaultPinnedRight'],
     emits:['page-change','page-size-change','sort-change','search-change','column-search-change'],
     template:'<section data-testid="underlying-oms"><slot name="actions"/></section>',
   },
@@ -75,6 +75,17 @@ describe('Global Grid V1 shared contract', () => {
     const underlying = wrapper.findComponent({ name: 'OmsGrid' })
     expect(underlying.props('enableSelection')).toBe(true)
     expect(underlying.props('cellTextSelection')).toBe(true)
+  })
+
+  it('supports current-page native selection without feeding selected IDs back into the grid', () => {
+    const local=mount(GlobalGrid,{props:{...props,enableSelection:true,pageLocalSelection:true,selectedOrderIds:[1]}})
+    const underlying=local.findComponent({name:'OmsGrid'})
+    expect(underlying.props('enableSelection')).toBe(true)
+    expect(underlying.props('selectionOrderKey')).toBeUndefined()
+    expect(underlying.props('selectedOrderIds')).toBeUndefined()
+    const controlled=mount(GlobalGrid,{props:{...props,enableSelection:true,selectedOrderIds:[1]}})
+    expect(controlled.findComponent({name:'OmsGrid'}).props('selectionOrderKey')).toBe('id')
+    expect(controlled.findComponent({name:'OmsGrid'}).props('selectedOrderIds')).toEqual([1])
   })
 
   it('forwards only data navigation intents, not business mutation actions', () => {

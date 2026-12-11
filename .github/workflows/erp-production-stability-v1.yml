@@ -11,6 +11,10 @@ on:
       - 'database/migrations/**'
       - 'tests/Architecture/MySqlProductionCompatibilityTest.php'
       - 'tests/Feature/ProductionStability/**'
+      - 'tests/Feature/Products/ProductTags*Test.php'
+      - 'tests/Feature/Products/ProductSaleSyncServiceTest.php'
+      - 'tests/Feature/Products/WooCommerceProductSaleGatewayTest.php'
+      - 'tests/Feature/Products/ProductDashboardWorkbenchTest.php'
       - 'tests/Feature/Finance/AccountingContinuousDeltaTest.php'
       - 'tests/Feature/InventoryHistoricalWarehouseBillOrderPreviewTest.php'
       - 'tests/Feature/InventorySpeedaUsNyBillProviderV1Test.php'
@@ -50,6 +54,8 @@ jobs:
         run: php artisan test tests/Feature/ProductionStability/LogisticsWaitStockQueryBudgetTest.php
       - name: ERP1 R5.3 registry row authority and layout persistence (SQLite)
         run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Auth/AuthHomeContractTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php tests/Feature/Finance/WarehouseBillingCenterTest.php
+      - name: Product Tags V1 exact workflow, Woo HTTP fake and lifecycle state tests
+        run: php artisan test tests/Feature/Products/ProductTagsFoundationTest.php tests/Feature/Products/ProductTagsWorkflowTest.php tests/Feature/Products/WooCommerceProductSaleGatewayTest.php tests/Feature/Products/ProductSaleSyncServiceTest.php tests/Feature/Products/ProductDashboardWorkbenchTest.php
       - name: Shell permission query-budget regression gate
         run: php artisan test tests/Feature/AppShellNavigationTest.php --filter=shell_navigation_permission_resolution_has_bounded_query_count
 

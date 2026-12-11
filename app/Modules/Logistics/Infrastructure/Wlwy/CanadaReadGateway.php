@@ -60,6 +60,26 @@ final class CanadaReadGateway
         return $this->request($connection,'grl.wms.inbound.create',$body);
     }
 
+    /** One exact SKU claim, consumed before any network write. */
+    public function createSku(WarehouseOpenApiConnection $connection,array $body,int $claimId,string $token,int $orderId):array
+    {
+        $claim=DB::table('ca_sku_registrations')->where('id',$claimId)->first();
+        $order=DB::table('independent_restock_orders')->where('id',$orderId)->first();
+        $version=DB::table('independent_restock_versions')->where('order_id',$orderId)->where('version',2)->first();
+        if(!\App\Modules\Logistics\Application\Wlwy\CanadaSkuRegistration::allowed($orderId)
+            ||!$order||$order->status!=='final'||!$version||!$claim||(int)$claim->order_id!==$orderId
+            ||!hash_equals($claim->snapshot_hash,hash('sha256',$version->payload))
+            ||!$claim||$claim->status!=='in_flight'||!hash_equals($claim->claim_token,$token)
+            ||(int)$claim->warehouse_id!==(int)$connection->warehouse_id||$connection->provider!=='wlwy'||$connection->oms_warehouse_code!=='CA02'
+            ||$claim->sku!==($body['sku_code']??null)||$claim->customer!==($body['customer_code']??null)
+            ||$claim->customer!==(string)config('wlwy.ca_customer_code')
+            ||!hash_equals($claim->payload_hash,hash('sha256',json_encode($body,JSON_THROW_ON_ERROR))))
+            throw new RuntimeException('CA_SKU_CREATE_NOT_AUTHORIZED');
+        if(DB::table('ca_sku_registrations')->where('id',$claimId)->where('status','in_flight')->where('claim_token',$token)->update(['status'=>'uncertain','updated_at'=>now()])!==1)
+            throw new RuntimeException('CA_SKU_REGISTRATION_PENDING');
+        return $this->request($connection,'fu.wms.sku.create',$body);
+    }
+
     private function request(WarehouseOpenApiConnection $connection, string $method, array $body): array
     {
         $key = (string) $connection->app_key_encrypted;

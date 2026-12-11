@@ -1,0 +1,75 @@
+import { expect, test } from '@playwright/test';
+import { loginThroughUi, syntheticUsers } from '../support/auth-helpers';
+
+test('Product Tags V1 desktop entries, detail labels, bulk stop and mobile layout', async ({page}) => {
+    await page.setViewportSize({width:1440,height:900});
+    await loginThroughUi(page, syntheticUsers().authorized);
+    await page.goto('/products');
+    const shortcuts=page.locator('.product-home-shortcuts a');
+    await expect(shortcuts).toHaveCount(5);
+    await expect(shortcuts.nth(3)).toContainText('69 条码');
+    await expect(shortcuts.nth(4)).toContainText('产品标签');
+    await expect(page.locator('a[href="/products/tags"]')).toHaveCount(2);
+    await shortcuts.nth(4).click();
+    await expect(page).toHaveURL(/\/products\/tags/);
+    await expect(page.getByTestId('erp-global-grid-v1')).toBeVisible();
+    const sku=page.getByRole('link',{name:'E2E-SKU-0001',exact:true});
+    await expect(sku).toBeVisible();
+    const rowId=await sku.locator('xpath=ancestor::*[@row-id][1]').getAttribute('row-id');
+    await page.getByRole('button',{name:'编辑经营标签 E2E-SKU-0001'}).click();
+    await page.getByRole('dialog',{name:'编辑产品标签'}).getByRole('button',{name:'爆款',exact:true}).click();
+    await page.getByRole('dialog',{name:'编辑产品标签'}).getByRole('button',{name:'利润款',exact:true}).click();
+    await page.getByRole('button',{name:'批量应用'}).click();
+    await expect(page.getByRole('dialog',{name:'编辑产品标签'})).toHaveCount(0);
+    await sku.click();
+    const editor=page.locator('.product-tag-editor');
+    await expect(editor).toBeVisible();
+    await editor.getByRole('button',{name:'正常销售',exact:true}).click();
+    await expect(editor.getByRole('button',{name:'爆款',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(editor.getByRole('button',{name:'利润款',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(page.getByRole('heading',{name:'WooCommerce 摘要'})).toHaveCount(0);
+    await expect(page.locator('.product360-overview > :last-child')).toHaveClass(/product-tag-editor/);
+    await editor.getByRole('button',{name:'外采款',exact:true}).click();
+    await editor.getByRole('button',{name:'保存产品标签'}).click();
+    await expect(editor.getByRole('button',{name:'保存产品标签'})).toBeDisabled();
+    await page.reload();
+    await expect(editor.getByRole('button',{name:'爆款',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(editor.getByRole('button',{name:'利润款',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(editor.getByRole('button',{name:'外采款',exact:true})).toHaveAttribute('aria-pressed','true');
+    const detailUrl=page.url();
+    await page.goto('/products/tags');
+    await expect(page.getByTestId('erp-global-grid-v1')).toBeVisible();
+    const sku2=page.getByRole('link',{name:'E2E-SKU-0002',exact:true});
+    await expect(sku2).toBeVisible();
+    const selectRow=(id:string|null)=>page.locator('.ag-row[row-id="'+id+'"] .ag-selection-checkbox').first();
+    await selectRow(rowId).click();
+    await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
+    const rowId2=await sku2.locator('xpath=ancestor::*[@row-id][1]').getAttribute('row-id');
+    await selectRow(rowId2).click();
+    await expect(page.getByText('已选 2 项',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'批量编辑标签'}).click();
+    await page.getByLabel('批量操作',{exact:true}).selectOption('add_tag');
+    await page.getByRole('dialog',{name:'编辑产品标签'}).getByRole('button',{name:'潜力款',exact:true}).click();
+    await page.getByRole('dialog',{name:'编辑产品标签'}).getByRole('button',{name:'新品',exact:true}).click();
+    await page.getByRole('button',{name:'批量应用'}).click();
+    await expect(page.getByRole('dialog',{name:'编辑产品标签'})).toHaveCount(0);
+    for(const skuName of ['E2E-SKU-0001','E2E-SKU-0002']){
+      await expect(page.getByRole('button',{name:'编辑经营标签 '+skuName})).toContainText('潜力款');
+      await expect(page.getByRole('button',{name:'编辑经营标签 '+skuName})).toContainText('新品');
+    }
+    await selectRow(rowId).click();
+    await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'选择批量停产'}).click();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'批量应用'}).click();
+    await expect(page.getByRole('button',{name:'编辑生命周期 E2E-SKU-0001'})).toContainText('已停产');
+    await expect(page.getByRole('button',{name:'编辑生命周期 E2E-SKU-0002'})).toContainText('未分类');
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(detailUrl);
+    await expect(editor.getByRole('button',{name:'已停产',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(editor).toContainText('等待官网同步');
+    for (const section of ['生命周期 · 单选','经营标签 · 多选','供应来源 · 单选','库存状态 · 现有数据自动识别']) {
+        await expect(editor.getByRole('heading',{name:section})).toBeVisible();
+    }
+    await expect(editor.getByRole('button',{name:'保存产品标签'})).toBeVisible();
+});

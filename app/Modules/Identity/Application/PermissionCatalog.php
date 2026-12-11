@@ -109,6 +109,7 @@ final class PermissionCatalog
                 'label' => '财务',
                 'permissions' => [
                     ['key' => 'accounting.view', 'label' => '查看财务'],
+                    ['key' => 'b2b.wallet.finance', 'label' => '代发预存款：财务确认与充值（独立授权）'],
                     ['key' => 'analysis.view', 'label' => '查看分析报表'],
                 ],
             ],

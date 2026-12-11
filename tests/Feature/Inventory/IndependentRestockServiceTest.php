@@ -20,7 +20,7 @@ final class IndependentRestockServiceTest extends TestCase
         self::assertSame(':memory:', DB::connection()->getDatabaseName());
         Schema::create('users', function (Blueprint $t) { $t->id(); $t->boolean('is_active')->default(true); });
         Schema::create('warehouses', function (Blueprint $t) { $t->id(); $t->string('name')->default('测试仓'); });
-        Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); $t->string('material_full_name')->nullable(); });
+        Schema::create('products', function (Blueprint $t) { $t->id(); $t->string('sku')->nullable(); $t->string('name')->default('测试商品'); $t->string('material_full_name')->nullable(); $t->string('lifecycle_status', 32)->nullable(); });
         Schema::create('product_packaging_profiles', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->boolean('is_active'); $t->unsignedInteger('units_per_carton')->nullable(); $t->unsignedBigInteger('current_measurement_record_id')->nullable(); $t->string('preset_key')->nullable(); $t->string('custom_method')->nullable(); });
         Schema::create('product_warehouse_skus', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->unsignedBigInteger('warehouse_id'); $t->string('sku'); $t->boolean('is_active'); $t->timestamp('verified_at')->nullable(); });
         Schema::create('product_material_versions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('product_id'); $t->string('material_code'); $t->string('material_name'); $t->boolean('factory_stock_approved'); $t->timestamp('verified_at')->nullable(); });
@@ -79,7 +79,9 @@ final class IndependentRestockServiceTest extends TestCase
         \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => true);
         $this->actingAs($user)->withHeaders(['X-Inertia' => 'true'])->get('/logistics/independent-restock')
             ->assertOk()->assertJsonPath('component', 'Inventory/IndependentRestock');
-        $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.units_per_carton', 12);
+        $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.units_per_carton', 12)->assertJsonPath('0.restock_warning', null);
+        DB::table('products')->where('id', 1)->update(['lifecycle_status' => 'discontinued']);
+        $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.restock_warning', '产品已停售或清仓，请确认人工备货需求。');
     }
 
     public function test_snapshots_are_immutable_and_final_quantities_are_independent(): void
