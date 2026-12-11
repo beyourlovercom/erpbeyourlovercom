@@ -2,96 +2,74 @@
 
 namespace App\Modules\Orders\Experience\Controllers;
 
+use App\Modules\Orders\Application\ChunyiBillArchive;
 use App\Modules\Orders\Application\ChunyiMonthlySettlement;
+use App\Modules\Orders\Application\ChunyiSettlementWorkbook;
 use App\Modules\Orders\Application\KolOrderAccessScope;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
-use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
-use PhpOffice\PhpSpreadsheet\Cell\DataType;
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 final class ChunyiAccountingController
 {
-    public function __construct(private readonly ChunyiMonthlySettlement $settlement) {}
+    public function __construct(private readonly ChunyiMonthlySettlement $settlement, private readonly ChunyiBillArchive $archives) {}
 
-    private function report(Request $r): array
+    private function report(Request $r, bool $export = false): array
     {
         abort_if(KolOrderAccessScope::isKolOnly($r->user()), 403);
-        $d = $r->validate(['month' => 'nullable|date_format:Y-m', 'timezone' => 'nullable|in:UTC,Asia/Shanghai', 'estimate' => 'nullable|numeric|min:0|max:10000', 'operation' => 'nullable|numeric|min:0|max:10000']);
+        $d = $r->validate(['month' => 'nullable|date_format:Y-m', 'timezone' => 'nullable|in:UTC,Asia/Shanghai',  'operation' => 'nullable|numeric|min:0|max:10000']);
 
-        return $this->settlement->report($d['month'] ?? now('UTC')->subMonthNoOverflow()->format('Y-m'), $d['timezone'] ?? 'UTC', (int) round((float) ($d['estimate'] ?? 12) * 100), (int) round((float) ($d['operation'] ?? 1) * 100));
+        return $this->settlement->report($d['month'] ?? now('UTC')->subMonthNoOverflow()->format('Y-m'), $d['timezone'] ?? 'UTC', 1200, (int) round((float) ($d['operation'] ?? 1) * 100), $export);
     }
 
     public function index(Request $r)
     {
-        return Inertia::render('Orders/ChunyiAccounting', ['report' => $this->report($r)]);
+        return Inertia::render('Orders/ChunyiAccounting', ['report' => $this->report($r), 'archives' => $this->archives->listing(), 'canArchive' => $r->user()->can('analysis.view')]);
     }
 
     public function export(Request $r)
     {
-        $d = $this->report($r);
-        $w = new Spreadsheet;
-        $s = $w->getActiveSheet();
-        $s->setTitle('跨部门结算单');
-        $t = $d['totals'];
-        $this->fill($s, ['费用项目', '金额 USD', '说明'], [
-            ['结算单', '春意 · '.$d['month'], '复核试算，非正式收款凭证'],
-            ['账期时区', $d['timezone'], '发货日期归属月份'],
-            ['读取时间 UTC', $d['as_of'], '实时查询，未封账'],
-            ['ERP最早订单', $d['earliest_order'], '可能缺少历史资料'],
-            ['已计费订单数', $t['orders'], '待复核另列'],
-            ['商品货本', $t['goods_cents'] / 100, '历史订单单价'],
-            ['正式账单尾程', $t['actual_cents'] / 100, '已核销 '.$t['confirmed_count'].' 单'],
-            ['API尾程', $t['api_cents'] / 100, '暂定 '.$t['api_count'].' 单'],
-            ['暂估尾程', $t['estimate_cents'] / 100, '暂估 '.$t['estimated_count'].' 单'],
-            ['操作费', $t['operation_cents'] / 100, '试算输入，未确认费率'],
-            ['合计应收（试算）', $t['total_cents'] / 100, '未确认折扣、付款及税费不计入'],
-            ['待复核包裹', $t['review_count'], '拆单/补发/异常未计入'],
-        ]);
-        $s = $w->createSheet()->setTitle('财务订单明细');
-        $this->fill($s, ['ERP订单号', '原始订单号', '下单日期', 'SKU', '品名', '数量', '发货日期 UTC', '发货仓', '物流商', '运单编码', '货本单价', '货本金额', '已核销尾程', 'API尾程', '暂估尾程', '操作费', '合计应收（试算）', '费用来源', '凭证观察 UTC'],
-            array_map(fn ($r) => [$r['erp_order_id'], $r['external_order_number'], $r['order_date'], $r['sku'], $r['name'], $r['quantity'], $r['shipped_at'], $r['warehouse'], $r['carrier'], $r['tracking_number'], $r['unit_cents'] === null ? null : $r['unit_cents'] / 100, $r['goods_cents'] / 100, $r['actual_cents'] === null ? null : $r['actual_cents'] / 100, $r['api_cents'] === null ? null : $r['api_cents'] / 100, $r['estimate_cents'] / 100, $r['operation_cents'] / 100, $r['total_cents'] / 100, $r['fee_source'], $r['observed_at']], $d['rows']), [11, 12, 13, 14, 15, 16, 17]);
-        $s = $w->createSheet()->setTitle('物流费用');
-        $this->fill($s, ['ERP订单号', 'Shipment ID', '发货仓', '物流商', '运单编码', '正式账单', 'API费用', '暂估', '费用来源', '观察时间 UTC'],
-            array_map(fn ($r) => [$r['erp_order_id'], $r['shipment_id'], $r['warehouse'], $r['carrier'], $r['tracking_number'], $r['actual_cents'] === null ? null : $r['actual_cents'] / 100, $r['api_cents'] === null ? null : $r['api_cents'] / 100, $r['estimate_cents'] / 100, $r['fee_source'], $r['observed_at']], $d['rows']), [6, 7, 8]);
-        $s = $w->createSheet()->setTitle('待核对');
-        $this->fill($s, ['ERP订单号', 'Shipment ID', '发货时间 UTC', '物流商', '运单', '复核说明'],
-            array_map(fn ($r) => [$r['erp_order_id'], $r['shipment_id'], $r['shipped_at'], $r['carrier'], $r['tracking_number'], $r['reason']], $d['review']));
-
-        return response()->streamDownload(function () use ($w) {
-            try {
-                (new Xlsx($w))->save('php://output');
-            } finally {
-                $w->disconnectWorksheets();
-            }
-        }, 'CY-'.$d['month'].'-settlement-review.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private, no-store']);
+        return app(ChunyiSettlementWorkbook::class)->download($this->report($r, true));
     }
 
-    private function fill($s, array $headers, array $rows, array $money = []): void
+    public function archive(Request $r)
     {
-        $s->fromArray($headers, null, 'A1');
-        $n = 2;
-        foreach ($rows as $row) {
-            foreach ($row as $i => $v) {
-                if ($v === null) {
-                    continue;
-                }$cell = Coordinate::stringFromColumnIndex($i + 1).$n;
-                $s->setCellValueExplicit($cell, $v, is_int($v) || is_float($v) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
+        abort_if(KolOrderAccessScope::isKolOnly($r->user()), 403);
+        abort_unless($r->user()->can('analysis.view'), 403);
+        $d = $r->validate(['month' => 'required|date_format:Y-m', 'file' => 'required|file|mimes:xlsx|max:8192', 'confirmed' => 'accepted']);
+
+        return response()->json($this->archives->upload($r->file('file'), $d['month'], (int) $r->user()->id), 201);
+    }
+
+    public function operationFee(Request $r, int $order)
+    {
+        abort_if(KolOrderAccessScope::isKolOnly($r->user()), 403);
+        abort_unless($r->user()->can('analysis.view'), 403);
+        $d = $r->validate(['amount' => ['required', 'string', 'regex:/^\d{1,4}(?:\.\d{1,2})?$/D'], 'reason' => 'required|string|min:3|max:500', 'confirmed' => 'accepted']);
+
+        return DB::transaction(function () use ($r, $order, $d) {
+            $partner = OrderCollaborationPartner::where('code', 'CHUNYI')->where('is_active', true)->lockForUpdate()->firstOrFail();
+            $o = Order::where('collaboration_partner_id', $partner->id)->whereNull('fulfillment_parent_id')->whereKey($order)->lockForUpdate()->firstOrFail();
+            $s = $o->shipment()->first();
+            abort_unless($s && $s->shipped_at && in_array($s->shipment_status, ['shipped', 'completed', 'delivered', 'exception'], true) && filled($s->tracking_number), 409, '仅可调整真实出库订单的操作费。');
+            abort_if($o->originalFulfillmentChildren()->exists() || $this->archives->matches($o->external_order_number, $s->tracking_number), 409, '拆单或已归档结算订单不得直接修改。');
+            $cents = (int) bcmul($d['amount'], '100', 0);
+            $prior = DB::table('chunyi_operation_fee_revisions')->where('order_id', $o->id)->orderByDesc('id')->lockForUpdate()->first();
+            if ($prior && (int) $prior->amount_cents === $cents && $prior->reason === $d['reason']) {
+                return response()->json(['id' => $prior->id], 200);
             }
-            $n++;
-        }
-        $last = Coordinate::stringFromColumnIndex(count($headers));
-        $s->freezePane('A2');
-        $s->getStyle("A1:{$last}1")->getFont()->setBold(true);
-        foreach (range(1, count($headers)) as $i) {
-            $s->getColumnDimensionByColumn($i)->setWidth($i === 1 ? 26 : 24);
-        }
-        foreach ($money as $i) {
-            $col = Coordinate::stringFromColumnIndex($i);
-            if ($n > 2) {
-                $s->getStyle($col.'2:'.$col.($n - 1))->getNumberFormat()->setFormatCode('0.00');
-            }
-        }
+            $id = DB::table('chunyi_operation_fee_revisions')->insertGetId(['order_id' => $o->id, 'amount_cents' => $cents, 'reason' => $d['reason'], 'actor_id' => $r->user()->id, 'created_at' => now('UTC')]);
+
+            return response()->json(['id' => $id], 201);
+        }, 3);
+    }
+
+    public function original(Request $r, int $archive)
+    {
+        abort_if(KolOrderAccessScope::isKolOnly($r->user()), 403);
+
+        return $this->archives->download($archive);
     }
 }

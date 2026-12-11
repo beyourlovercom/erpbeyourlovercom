@@ -8,8 +8,13 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 final class ChunyiMonthlyWorkspaceTest extends TestCase
@@ -63,15 +68,78 @@ final class ChunyiMonthlyWorkspaceTest extends TestCase
         try {
             file_put_contents($path, $file->streamedContent());
             $book = IOFactory::createReader('Xlsx')->load($path);
-            $this->assertSame(['跨部门结算单', '财务订单明细', '物流费用', '待核对'], $book->getSheetNames());
-            $this->assertSame(3, $book->getSheetByName('财务订单明细')->getHighestDataRow());
-            $this->assertSame('10376936035852001', $book->getSheetByName('财务订单明细')->getCell('B2')->getValue());
-            $this->assertSame('s', $book->getSheetByName('财务订单明细')->getCell('B2')->getDataType());
+            $this->assertSame(['2026年007-春意跨部门结算单', '11月财务订单明细', '仓库发货明细'], $book->getSheetNames());
+            $this->assertSame(4, $book->getSheetByName('11月财务订单明细')->getHighestDataRow());
+            $this->assertSame('10376936035852001', $book->getSheetByName('11月财务订单明细')->getCell('D2')->getValue());
+            $this->assertSame('s', $book->getSheetByName('11月财务订单明细')->getCell('D2')->getDataType());
+            $this->assertSame(79.52, round((float) $book->getSheet(0)->getCell('G27')->getCalculatedValue(), 2));
+            $this->assertSame('=ROUND(E2*R2,2)', $book->getSheet(1)->getCell('U2')->getValue());
             $book->disconnectWorksheets();
         } finally {
             unlink($path);
         }
-        $this->assertDatabaseCount('orders',4);
+        $this->get('/orders/collaboration/cy/accounting?month=2026-11&estimate=1')->assertOk()->assertInertia(fn (Assert $p) => $p->where('report.totals.estimate_cents', 1200));
+        $this->assertDatabaseCount('orders', 4);
+        $this->assertDatabaseCount('b2b_wallet_entries', 0);
+    }
+
+    public function test_archive_original_hash_and_duplicate_guard(): void
+    {
+        $this->withoutVite();
+        Storage::fake('local');
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $o = $this->fixture($cy->id, '005', '2026-11-27 08:00:00', '9.52');
+        $reader = $this->user(['orders.view', 'accounting.view']);
+        $admin = $this->user(['orders.view', 'accounting.view', 'analysis.view']);
+        $path = tempnam(sys_get_temp_dir(), 'cy-historical-');
+        $book = new Spreadsheet;
+        $book->getActiveSheet()->setTitle('2026年007-春意跨部门结算单');
+        $s = $book->createSheet()->setTitle('10月财务订单明细');
+        $s->fromArray(['ds', 'sku', '订单号', '数量', '发货日期', '发货仓', '运单编码', '货本单价', '尾程运费', '暂估尾程运费', '操作费', '合计应收']);
+        $s->setCellValue('B2', 'FIXTURE-SKU');
+        $s->setCellValueExplicit('C2', $o->external_order_number, DataType::TYPE_STRING);
+        $s->setCellValue('D2', 1);
+        $s->setCellValueExplicit('G2', 'FIX-TRACK-005', DataType::TYPE_STRING);
+        (new Xlsx($book))->save($path);
+        $book->disconnectWorksheets();
+        $bytes = file_get_contents($path);
+        $hash = hash('sha256', $bytes);
+        try {
+            $upload = fn () => new UploadedFile($path, 'CY-historical.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+            $base = '/orders/collaboration/cy/accounting';
+            $this->actingAs($reader)->post($base.'/archives', ['month' => '2026-10', 'file' => $upload(), 'confirmed' => '1'], ['Accept' => 'application/json'])->assertForbidden();
+            $first = $this->actingAs($admin)->post($base.'/archives', ['month' => '2026-10', 'file' => $upload(), 'confirmed' => '1'], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('row_count', 1)->assertJsonPath('duplicate', false)->json('id');
+            $this->post($base.'/archives', ['month' => '2026-10', 'file' => $upload(), 'confirmed' => '1'], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('duplicate', true);
+            $this->post($base.'/archives', ['month' => '2026-09', 'file' => $upload(), 'confirmed' => '1'], ['Accept' => 'application/json'])->assertStatus(409);
+            $this->get($base.'/archives/'.$first)->assertOk()->assertDownload('CY-historical.xlsx');
+            $this->assertSame($bytes, Storage::disk('local')->get('chunyi-bill-archives/'.$hash.'.xlsx'));
+            $this->postJson($base.'/operation-fee/'.$o->id, ['amount' => '2.00', 'reason' => 'Multi item fee', 'confirmed' => true])->assertStatus(409);
+            $this->get($base.'?month=2026-11')->assertOk()->assertInertia(fn (Assert $p) => $p->where('report.totals.orders', 0)->where('report.totals.review_count', 1)->where('report.totals.total_cents', 0));
+            $this->assertDatabaseCount('chunyi_bill_archives', 1);
+            $this->assertDatabaseCount('chunyi_bill_archive_rows', 1);
+            $this->assertDatabaseCount('orders', 1);
+            $this->assertDatabaseCount('b2b_wallet_entries', 0);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function test_operation_revision_is_separate_and_auditable(): void
+    {
+        $this->withoutVite();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $aj = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
+        $o = $this->fixture($cy->id, '007', '2026-11-27 08:00:00', '9.52');
+        $other = $this->fixture($aj->id, '008', '2026-11-27 08:00:00', '9.52');
+        $o->items()->update(['quantity' => 2, 'line_revenue' => '56.00']);
+        $base = '/orders/collaboration/cy/accounting';
+        $body = ['amount' => '2.00', 'reason' => 'Confirmed two item handling', 'confirmed' => true];
+        $this->actingAs($this->user(['orders.view', 'accounting.view']))->postJson($base.'/operation-fee/'.$o->id, $body)->assertForbidden();
+        $this->actingAs($this->user(['orders.view', 'accounting.view', 'analysis.view']))->postJson($base.'/operation-fee/'.$other->id, $body)->assertNotFound();
+        $id = $this->postJson($base.'/operation-fee/'.$o->id, $body)->assertCreated()->json('id');
+        $this->postJson($base.'/operation-fee/'.$o->id, $body)->assertOk()->assertJsonPath('id', $id);
+        $this->get($base.'?month=2026-11')->assertOk()->assertInertia(fn (Assert $p) => $p->where('report.totals.goods_cents',5600)->where('report.totals.operation_cents',200)->where('report.totals.total_cents',6752)->where('report.totals.multi_item_count',0));
+        $this->assertDatabaseCount('chunyi_operation_fee_revisions',1);
         $this->assertDatabaseCount('b2b_wallet_entries',0);
     }
 }
