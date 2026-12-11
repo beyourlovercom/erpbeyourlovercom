@@ -2,6 +2,8 @@
 namespace App\Modules\Logistics\Application\Wlwy;
 
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Identity\Application\RolePreset;
+use App\Modules\Identity\Application\AuthorizationKeys;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use ZipArchive;
@@ -19,7 +21,7 @@ final class CanadaRestockPrintTest
     {
         if($id!==self::ORDER||!$user?->is_active||!Gate::forUser($user)->allows('logistics.view')||!Gate::forUser($user)->allows('logistics.operate'))return false;
         $roles=$user->roles()->pluck('key');
-        return !$roles->contains('chunyi_external')&&$roles->intersect(['administrator','super_admin'])->isNotEmpty();
+        return !$roles->contains('chunyi_external')&&$roles->intersect([RolePreset::Administrator->roleKey(),AuthorizationKeys::SuperAdmin->value])->isNotEmpty();
     }
     private static function matchesSnapshot(int $id):bool
     {

@@ -92,7 +92,7 @@ final class CanadaInboundRestockTest extends TestCase
         $u=auth()->user();
         self::assertFalse($svc::authorized($u,4));
         $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertForbidden();
-        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>'administrator'],['label'=>'Administrator']);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Administrator->roleKey()],['label'=>'Administrator']);
         $u->roles()->attach($role);
         self::assertTrue($svc::authorized($u,4));
         self::assertFalse($svc::authorized($u,5));
