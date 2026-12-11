@@ -43,8 +43,8 @@ final class RolePermissionsService
      */
     public function updatePreset(RolePreset $preset, array $permissionKeys, Authenticatable $actor, ?array $expected = null): void
     {
-        if ($preset === RolePreset::ChunyiExternal && $permissionKeys !== []) {
-            throw new \InvalidArgumentException('CY 专属角色不允许授予全局权限。');
+        if ($preset === RolePreset::DealerExternal && $permissionKeys !== []) {
+            throw new \InvalidArgumentException('经销商角色不允许授予全局权限。');
         }
 
         DB::transaction(function () use ($preset, $permissionKeys, $actor, $expected): void {

@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 final class UserService
 {
@@ -58,11 +59,13 @@ final class UserService
             ]);
             $role = $this->ensureRole($preset);
             $user->roles()->sync([$role->id]);
+            $binding = $this->applyDealerBinding($user, $preset, $attributes);
+
             $this->record($actor, 'user.created', $user, after: [
                 'name' => $user->name,
                 'email' => $user->email,
                 'is_active' => $user->is_active,
-                'role' => $preset->value,
+                'role' => $preset->value, 'dealer_binding' => $binding,
             ], reason: 'user_provisioned');
 
             return $user->fresh('roles');
@@ -155,23 +158,31 @@ final class UserService
         });
     }
 
-    public function setRolePreset(Model $user, RolePreset $preset, Authenticatable $actor): Model
+    public function setRolePreset(Model $user, RolePreset $preset, Authenticatable $actor, array $attributes = []): Model
     {
-        return DB::transaction(function () use ($user, $preset, $actor): Model {
+        return DB::transaction(function () use ($user, $preset, $actor, $attributes): Model {
             $locked = $user->newQuery()->whereKey($user->getKey())->lockForUpdate()->firstOrFail();
             $before = $this->rolePresetValue($locked);
+            $wasDealer = DealerAccountAccess::external($locked);
+            $previous = $wasDealer ? DealerAccountAccess::binding($locked) : null;
+
             $role = $this->ensureRole($preset);
             $locked->roles()->sync([$role->id]);
+            $binding = $this->applyDealerBinding($locked, $preset, $attributes);
+            if ($wasDealer || $preset === RolePreset::DealerExternal) {
+                $locked->forceFill(['permission_mode' => 'role'])->save();
+                $locked->customPermissions()->detach();
+            }
             $this->guardTotalPermissionsHolders($locked);
             $after = $preset->value;
-            $this->record($actor, 'user.role_changed', $locked, before: ['role' => $before], after: ['role' => $after], reason: 'role_preset_assigned');
+            $this->record($actor, 'user.role_changed', $locked, before: ['role' => $before, 'dealer_binding' => $previous ? (array) $previous : null], after: ['role' => $after, 'dealer_binding' => $binding], reason: 'role_preset_assigned');
 
             return $locked->fresh('roles');
         });
     }
 
     /**
-     * @param list<string> $permissionKeys
+     * @param  list<string>  $permissionKeys
      */
     public function setPermissions(Model $user, string $mode, array $permissionKeys, Authenticatable $actor): Model
     {
@@ -189,6 +200,9 @@ final class UserService
 
             $locked = $userClass::query()->whereKey($user->getKey())->lockForUpdate()->firstOrFail();
 
+            if (DealerAccountAccess::external($locked) && ($mode !== 'role' || $permissionKeys !== [])) {
+                throw new \InvalidArgumentException('经销商使用专属数据范围，不能设置全局权限。');
+            }
             $beforeMode = $locked->permission_mode;
             $beforeKeys = $locked->customPermissions()->pluck('key')->sort()->values()->all();
 
@@ -253,6 +267,21 @@ final class UserService
             || $shipmentClass::query()->where('handled_by', $id)->exists()
             || $manualSyncClass::query()->where('synced_by', $id)->exists()
             || $companyClass::query()->where('owner_id', $id)->exists();
+    }
+
+    private function applyDealerBinding(Model $user, RolePreset $preset, array $attributes): ?array
+    {
+        if ($preset !== RolePreset::DealerExternal) {
+            if (Schema::hasTable('dealer_account_bindings')) {
+                DB::table('dealer_account_bindings')->where('user_id', $user->id)->delete();
+            }
+
+            return null;
+        }
+        $binding = DealerAccountAccess::validateBinding($attributes);
+        DB::table('dealer_account_bindings')->upsert([['user_id' => $user->id, ...$binding, 'created_at' => now(), 'updated_at' => now()]], ['user_id'], ['company_id', 'landing_key', 'updated_at']);
+
+        return $binding;
     }
 
     /** Seed permissions only for newly created roles; leave existing role templates untouched. */

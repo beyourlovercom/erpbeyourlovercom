@@ -87,7 +87,7 @@ final class PermissionMatrixTest extends TestCase
         foreach (RolePreset::cases() as $preset) {
             $user = $this->userWithPreset($preset);
 
-            if ($preset === RolePreset::ChunyiExternal) {
+            if ($preset === RolePreset::DealerExternal) {
                 $this->assertFalse($user->hasPermission('products.view'));
                 $this->assertFalse($user->hasPermission('inventory.view'));
 
@@ -254,7 +254,7 @@ final class PermissionMatrixTest extends TestCase
 
         foreach (RolePreset::cases() as $preset) {
             $keys = PermissionCatalog::allKeys();
-            $validKeys = $preset === RolePreset::ChunyiExternal ? [] : array_slice($keys, 0, 2);
+            $validKeys = $preset === RolePreset::DealerExternal ? [] : array_slice($keys, 0, 2);
 
             $this->actingAs($admin)->put("/settings/roles-permissions/{$preset->value}", [
                 'permissions' => $validKeys,

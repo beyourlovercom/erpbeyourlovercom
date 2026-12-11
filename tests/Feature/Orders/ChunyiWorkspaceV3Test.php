@@ -30,7 +30,12 @@ final class ChunyiWorkspaceV3Test extends TestCase
     private function external(): User
     {
         $u = User::factory()->create(['is_active' => true]);
-        $u->roles()->attach(Role::where('key', 'chunyi_external')->firstOrFail());
+        $u->roles()->attach(Role::where('key', 'dealer_external')->firstOrFail());
+
+        $company = Company::create(['name' => '春意', 'owner_id' => $u->id, 'status' => 'prospect']);
+        config(['chunyi_workspace.company_id' => $company->id]);
+        DB::table('b2b_price_books')->insert(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('dealer_account_bindings')->insert(['user_id' => $u->id, 'company_id' => $company->id, 'landing_key' => 'cy.import', 'created_at' => now(), 'updated_at' => now()]);
 
         return $u->fresh();
     }
@@ -38,9 +43,9 @@ final class ChunyiWorkspaceV3Test extends TestCase
     private function quote(int $partner, Product $p, User $actor, string $price = '28.00'): int
     {
         $now = now();
-        $company = Company::create(['name' => '春意', 'owner_id' => $actor->id, 'status' => 'prospect']);
+        $company = Company::where('name', '春意')->first() ?? Company::create(['name' => '春意', 'owner_id' => $actor->id, 'status' => 'prospect']);
         config(['chunyi_workspace.company_id' => $company->id]);
-        $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => $now, 'updated_at' => $now]);
+        $id = DB::table('b2b_price_books')->where('identity_key', 'dealer:'.$company->id)->value('id') ?? DB::table('b2b_price_books')->insertGetId(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => $now, 'updated_at' => $now]);
         $r = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'state' => 'published', 'payload' => json_encode(['currency' => 'USD', 'rows' => [['product_id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'unit_price' => $price]]]), 'submitted_by' => $actor->id, 'created_at' => $now, 'updated_at' => $now]);
         DB::table('b2b_price_books')->where('id', $id)->update(['published_revision_id' => $r]);
 
@@ -234,12 +239,15 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->withoutVite();
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::firstOrCreate(['key' => 'super_admin'], ['label' => 'Super Admin']));
-        $this->actingAs($admin)->get('/settings/users/create')->assertOk()->assertInertia(fn (Assert $a) => $a->where('rolePresets.'.(count(RolePreset::cases()) - 1).'.value', 'chunyi_external'));
+        $this->actingAs($admin)->get('/settings/users/create')->assertOk()->assertInertia(fn (Assert $a) => $a->where('rolePresets.'.(count(RolePreset::cases()) - 1).'.value', 'dealer'));
+        $company = Company::create(['name' => '春意', 'owner_id' => $admin->id, 'status' => 'prospect']);
+        config(['chunyi_workspace.company_id' => $company->id]);
+        DB::table('b2b_price_books')->insert(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => now(), 'updated_at' => now()]);
         $password = Str::random(24);
         $email = 'cy-fixture-'.Str::random(8).'@example.test';
-        $this->post('/settings/users', ['name' => 'CY Fixture', 'email' => $email, 'password' => $password, 'password_confirmation' => $password, 'role' => 'chunyi_external'])->assertRedirect('/settings/users');
+        $this->post('/settings/users', ['name' => 'CY Fixture', 'email' => $email, 'password' => $password, 'password_confirmation' => $password, 'role' => 'dealer', 'dealer_company_id' => $company->id, 'dealer_landing_key' => 'cy.import'])->assertRedirect('/settings/users');
         $cy = User::where('email', $email)->firstOrFail();
-        $this->assertSame(['chunyi_external'], $cy->roles()->pluck('key')->all());
+        $this->assertSame(['dealer_external'], $cy->roles()->pluck('key')->all());
         $this->assertFalse($cy->hasPermission('orders.view'));
         $this->assertTrue(Hash::check($password, $cy->password));
     }
@@ -258,5 +266,34 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->get('/orders/collaboration/cy')->assertRedirect('/orders/collaboration/cy/import');
         $this->get('/settings/users')->assertForbidden();
         $this->get('/inventory')->assertForbidden();
+    }
+
+    public function test_dealer_company_controls_allowed_landing_and_cy_scope(): void
+    {
+        $this->withoutVite();
+        $cy = $this->external();
+        $binding = DB::table('dealer_account_bindings')->where('user_id', $cy->id)->firstOrFail();
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::firstOrCreate(['key' => 'super_admin'], ['label' => 'Super Admin']));
+        $other = Company::create(['name' => 'Other Dealer Fixture', 'owner_id' => $admin->id, 'status' => 'prospect']);
+        DB::table('b2b_price_books')->insert(['kind' => 'dealer', 'identity_key' => 'dealer:'.$other->id, 'company_id' => $other->id, 'created_at' => now(), 'updated_at' => now()]);
+        $this->actingAs($admin)->get('/settings/users/'.$cy->id.'/edit')->assertOk()->assertInertia(fn (Assert $a) => $a->where('user.role.preset', 'dealer')->where('user.dealer_company_id', (int) $binding->company_id)->where('user.dealer_landing_key', 'cy.import'));
+        $this->postJson('/settings/users/'.$cy->id.'/role', ['role' => 'dealer', 'dealer_company_id' => $other->id, 'dealer_landing_key' => 'cy.price'])->assertUnprocessable();
+        $this->postJson('/settings/users/'.$cy->id.'/role', ['role' => 'dealer', 'dealer_company_id' => $binding->company_id, 'dealer_landing_key' => 'https://example.test'])->assertUnprocessable();
+        $this->assertDatabaseHas('dealer_account_bindings', ['user_id' => $cy->id, 'company_id' => $binding->company_id, 'landing_key' => 'cy.import']);
+        $this->post('/settings/users/'.$cy->id.'/role', ['role' => 'dealer', 'dealer_company_id' => $binding->company_id, 'dealer_landing_key' => 'cy.inventory'])->assertRedirect('/settings/users');
+        $this->actingAs($cy->fresh())->get('/dashboard')->assertRedirect('/orders/collaboration/cy/inventory');
+        $this->get('/orders/collaboration/cy')->assertRedirect('/orders/collaboration/cy/inventory');
+        $this->get('/orders/collaboration/cy/import')->assertOk();
+        $this->actingAs($admin->fresh())->post('/settings/users/'.$cy->id.'/role', ['role' => 'dealer', 'dealer_company_id' => $other->id, 'dealer_landing_key' => 'pending'])->assertRedirect('/settings/users');
+        $this->actingAs($cy->fresh())->get('/dashboard')->assertRedirect('/dealer/workspace');
+        $this->get('/dealer/workspace')->assertOk()->assertInertia(fn (Assert $a) => $a->component('Identity/DealerPending'));
+        foreach (['import', 'price', 'order', 'inventory', 'accounting', 'order/export', 'accounting/export'] as $path) {
+            $this->get('/orders/collaboration/cy/'.$path.'?company_id='.$binding->company_id)->assertForbidden();
+        }
+        $this->postJson('/orders/collaboration/cy/import/confirm', ['rows' => []])->assertForbidden();
+        $this->get('/settings/users')->assertForbidden();
+        $this->get('/b2b/dealers')->assertForbidden();
+        $this->actingAs($admin->fresh())->postJson('/settings/users/'.$cy->id.'/permissions', ['mode' => 'custom', 'permissions' => ['orders.view']])->assertUnprocessable();
     }
 }
