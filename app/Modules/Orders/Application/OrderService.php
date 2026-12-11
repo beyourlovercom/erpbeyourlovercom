@@ -579,6 +579,8 @@ final class OrderService
                                     ->whereHas('shipment.warehouse', fn ($w) => $w->where('code', 'TINGON'))
                                     ->orWhereHas('originalFulfillmentChildren.shipment.warehouse',
                                         fn ($w) => $w->where('code', 'TINGON'))))))))
+            ->when(($filters['chunyi_view_state'] ?? null) === 'pending', fn ($q) => $q->where('order_status', 'pending_shipment'))
+            ->when(($filters['chunyi_view_state'] ?? null) === 'shipped', fn ($q) => $q->whereIn('order_status', ['shipped', 'completed', 'completed_delivered']))
             ->when($filters['collaboration_partner_filter'] ?? null, fn ($query, string $partner) => $partner === 'unassigned'
                 ? $query->whereNull('collaboration_partner_id')
                 : $query->where('collaboration_partner_id', (int) $partner))

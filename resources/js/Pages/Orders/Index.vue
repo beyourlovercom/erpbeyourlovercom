@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ChunyiWorkspaceTabs from "../../Components/Orders/ChunyiWorkspaceTabs.vue"
 import { useWorkspaceNavigation } from '../../lib/workspaceNavigation'
 const {warm: warmWorkspace, cancelWarm: cancelWorkspaceWarm, cachedClick: cachedWorkspaceClick}=useWorkspaceNavigation()
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
@@ -42,6 +43,7 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   collaborationUnnotifiedCount?: number | null
   canManageShipmentNotifications?: boolean
   canPartnerPricing?: boolean
+  canChunyiPricing?: boolean
   fixedCollaborationPartner?: string|null
   canCollaborationAccounting?: boolean
   savedViews: SavedView[]
@@ -63,6 +65,7 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
 }>()
 
 const filters = reactive({
+  view_state: props.filters.view_state ?? 'all',
   search: props.filters.search ?? '',
   source_type: props.filters.source_type ?? '',
   partner_id: props.filters.partner_id ?? '',
@@ -380,10 +383,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
                   <option value="">更多合作商</option><option v-for="p in otherCollaborationPartners" :key="p.id" :value="String(p.id)">{{ p.name }}</option><option value="unassigned">待确认（历史）</option>
                 </select>
               </nav>
-              <nav v-if="fixedCollaborationPartner==='CHUNYI'" aria-label="春意子页面" class="collaboration-partner-tabs">
-                <Link href="/orders/collaboration/cy/order" class="view-tab active">订单管理</Link>
-                <Link v-if="canCollaborationAccounting" href="/orders/collaboration/cy/accounting" class="view-tab">月度财务结算</Link>
-              </nav>
+              <div v-if="fixedCollaborationPartner==='CHUNYI'"><ChunyiWorkspaceTabs active="order" :can-import="canImportOmsOrders" :can-price="canChunyiPricing" :can-accounting="canCollaborationAccounting"/><nav class="collaboration-partner-tabs"><Link :href="basePath+'?view_state=all'" :class="['view-tab',{active:filters.view_state==='all'}]">全部订单</Link><Link :href="basePath+'?view_state=pending'" :class="['view-tab',{active:filters.view_state==='pending'}]">待发货</Link><Link :href="basePath+'?view_state=shipped'" :class="['view-tab',{active:filters.view_state==='shipped'}]">已发货</Link></nav></div>
             </div>
           </template>
           <template v-else><p v-if="orderKind !== 'customer'" class="mvp-kicker">订单核心</p><h2>{{ heading }}</h2><p v-if="orderKind !== 'customer'">统一维护 Website、KOL 和 Manual Other 订单。</p></template>
@@ -392,7 +392,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
           <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
           <OrderOmsTransfer v-if="orderScope === 'collaboration'" :can-amazon="canAmazonFbm" :default-partner-id="activePartner ? String(activePartner.id) : undefined" :default-partner-code="activePartner?.code" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
-          <Link v-if="canPartnerPricing && orderScope === 'collaboration'" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
+          <Link v-if="canPartnerPricing && orderScope === 'collaboration' && fixedCollaborationPartner !== 'CHUNYI' && activePartner?.code !== 'CHUNYI'" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
           <Link v-if="canManageTrash" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import ChunyiWorkspaceTabs from "../../Components/Orders/ChunyiWorkspaceTabs.vue"
 import { Head, Link, router } from '@inertiajs/vue3'
 import { ref,computed } from 'vue'
 import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type Row={order_id:number;erp_order_id:string;external_order_number:string;sku:string;quantity:number;shipped_at:string;warehouse:string;carrier:string;tracking_number:string;goods_cents:number;actual_cents:number|null;api_cents:number|null;estimate_cents:number;operation_cents:number;total_cents:number;fee_source:string;operation_review:boolean;operation_revision:{id:number;reason:string;created_at:string}|null}
-const props=defineProps<{report:{partner:string;month:string;timezone:string;earliest_order:string|null;placed_count:number;estimate_cents:number;operation_cents:number;as_of:string;rows:Row[];review:{shipment_id:number;erp_order_id:string;tracking_number:string;reason:string}[];totals:{orders:number;quantity:number;goods_cents:number;actual_cents:number;api_cents:number;estimate_cents:number;operation_cents:number;total_cents:number;confirmed_count:number;api_count:number;estimated_count:number;review_count:number;multi_item_count:number}};archives:{id:number;billing_month:string;original_name:string;row_count:number;duplicate_count:number}[];canArchive:boolean}>()
+const props=defineProps<{report:{partner:string;month:string;timezone:string;earliest_order:string|null;placed_count:number;estimate_cents:number;operation_cents:number;as_of:string;rows:Row[];review:{shipment_id:number;erp_order_id:string;tracking_number:string;reason:string}[];totals:{orders:number;quantity:number;goods_cents:number;actual_cents:number;api_cents:number;estimate_cents:number;operation_cents:number;total_cents:number;confirmed_count:number;api_count:number;estimated_count:number;review_count:number;multi_item_count:number}};archives:{id:number;billing_month:string;original_name:string;row_count:number;duplicate_count:number}[];canArchive:boolean;canImport?:boolean;canPrice?:boolean}>()
 const month=ref(props.report.month),timezone=ref(props.report.timezone),operation=ref(props.report.operation_cents/100)
 const base='/orders/collaboration/cy/accounting'
 const params=computed(()=>({month:month.value,timezone:timezone.value,operation:String(operation.value)}))
@@ -24,7 +25,7 @@ async function saveFee(){if(!adjustment.value||!adjustmentConfirmed.value||archi
 <template>
  <Head title="春意 · 月度财务结算"/>
  <AuthenticatedLayout title="春意 · 月度财务结算" :breadcrumbs="['BYL ERP','合作订单','春意','月度财务结算']">
- <section class="mvp-page cy-accounting">
+ <section class="mvp-page cy-accounting"><ChunyiWorkspaceTabs active="accounting" :can-import="canImport??false" :can-price="canPrice??false"/>
   <header class="mvp-page-heading"><div><h2>春意 · 月度财务结算</h2><p>复核稿 · 非正式收款凭证</p></div><div class="mvp-actions"><Link href="/orders/collaboration/cy/order" class="mvp-button">订单管理</Link><a :href="exportUrl" class="mvp-button mvp-button-primary">导出财务 Excel</a></div></header>
   <div class="mvp-card filters"><label>账期 <input v-model="month" type="month"></label><label>账期时区 <select v-model="timezone"><option>UTC</option><option>Asia/Shanghai</option></select></label><label>暂估运费 USD/单 <input value="12.00" readonly aria-label="固定暂估尾程 12 美元每单"></label><label>操作费试算 USD/单 <input v-model.number="operation" type="number" min="0" max="10000" step=".01"></label><button class="mvp-button" @click="load">查询</button></div>
   <div class="mvp-card notice">现存最早订单：{{report.earliest_order??'无'}} · 本月下单 {{report.placed_count}} 笔 · 数据读取 UTC {{report.as_of}}。暂估尾程固定 USD 12/单；操作费为试算参数，多件订单 {{report.totals.multi_item_count}} 笔需复核。API运费不是最终账单。拆单、补发和证据异常另列待核，不计入金额；未核实付款、税费或折扣。</div>
