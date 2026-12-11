@@ -11,6 +11,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAccountOnboardingV2;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -744,8 +745,10 @@ if (app()->environment('production') && config('b2b_wallet.enabled') && config('
 
 // R5 candidate. Real production activation remains hard-disabled pending R5.4.
 Artisan::command('logistics:speeda-pending-scan', function (): int {
-    $rows = app(\App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch::class)->scan();
-    $this->line(json_encode(['considered' => count($rows)], JSON_THROW_ON_ERROR));
+    $service = app(SpeedaPendingDispatch::class);
+    $rows = $service->scan();
+    $readback = $service->refreshAccepted();
+    $this->line(json_encode(['considered' => count($rows), 'readback' => count($readback)], JSON_THROW_ON_ERROR));
 
     return Command::SUCCESS;
 });

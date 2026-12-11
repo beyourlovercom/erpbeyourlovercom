@@ -13,6 +13,7 @@ use App\Modules\Logistics\Application\Domestic\DomesticTodayOrdersExporter;
 use App\Modules\Logistics\Application\Domestic\DomesticTrackingReturnReader;
 use App\Modules\Logistics\Application\Domestic\DomesticTrackingReturnService;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
 use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
@@ -199,7 +200,7 @@ final class DomesticLogisticsController
                 'noop_count' => $preview['noop_count'],
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
-            'speedaDispatch' => ['enabled' => app(\App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch::class)->enabled(),
+            'speedaDispatch' => ['enabled' => app(SpeedaPendingDispatch::class)->enabled(),
                 'label_enabled' => app()->environment('testing') && config('speeda_outbound.label_enabled', false)],
             'providerStatus' => [
                 '4px' => ['export_ready' => true, 'return_ready' => true, 'label' => '速达'],

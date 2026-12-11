@@ -114,9 +114,40 @@ final class SpeedaPendingDispatch
         $order = Order::query()->with(['shipment.warehouse', 'items.product', 'address'])->findOrFail($id);
         $facts = $this->declarationFacts($order, $order->shipment->service);
         // Existing transport retains durable claim and testing-only fence.
-        $result = app(HualeiGateway::class)->createCandidate($id, $facts['declarations'], $facts['duty_type'], $facts['pieces'], $fingerprint);
+        $gateway = app(HualeiGateway::class);
+        $result = $gateway->createCandidate($id, $facts['declarations'], $facts['duty_type'], $facts['pieces'], $fingerprint);
+        try {
+            $readback = $gateway->reconcileCandidate($id);
+        } catch (\Throwable) {
+            // ACK is durable. A failed readback is not permission to create again.
+            $readback = 'waiting_readback';
+        }
 
-        return ['status' => 'accepted', 'provider_order_id' => $result['order_id']];
+        return ['status' => 'accepted', 'provider_order_id' => $result['order_id'], 'readback' => $readback];
+    }
+
+    /** Reconcile persisted ACKs only; does not create, ship or contact other carriers. */
+    public function refreshAccepted(): array
+    {
+        if (! $this->enabled()) {
+            return [];
+        }
+        $ids = WarehouseDispatchState::query()->where('provider', 'speeda')->where('status', 'oms_unverified')
+            ->whereNotNull('provider_order_no')->orderBy('last_checked_at')->orderBy('id')->limit(25)->get();
+        $result = [];
+        foreach ($ids as $state) {
+            try {
+                $status = app(HualeiGateway::class)->reconcileCandidate((int) $state->order_id);
+            } catch (\Throwable) {
+                $status = 'waiting_readback';
+            }
+            // Rotate deferred orders, so a failed readback cannot starve the next batch.
+            WarehouseDispatchState::query()->whereKey($state->id)->where('status', 'oms_unverified')
+                ->update(['last_checked_at' => now()]);
+            $result[] = ['order_id' => $state->order_id, 'status' => $status];
+        }
+
+        return $result;
     }
 
     public function fingerprint(Order $order): string

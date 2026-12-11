@@ -119,6 +119,7 @@ const speedaLabel=(row:Row)=>{
   if(row.carrier!=='4PX')return '不适用'
   const state=row.speeda_dispatch?.status
   if(state==='in_flight')return '推单结果待核实'
+  if(state==='tracking_verified')return '单号已核实 · 待发货'
   if(state==='oms_unverified')return '已获建单回执 · 待核实'
   if(state==='exception')return '异常 · 核对原单'
   if(row.tracking_number)return '已有单号'

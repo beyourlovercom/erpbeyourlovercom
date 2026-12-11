@@ -6,6 +6,7 @@ use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\Domestic\SpeedaApiPayloadFactory;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
+use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\Models\WarehouseDispatchState;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -49,12 +50,30 @@ final class HualeiGateway
         return ['customer_id' => (string) $r['customer_id'], 'customer_userid' => (string) $r['customer_userid']];
     }
 
-    public function lookup(string $reference): array
+    private function referenceResponse(string $reference): array
     {
         if (! preg_match('/^[A-Za-z0-9-]{4,80}$/D', $reference)) {
             throw new RuntimeException('SPEEDA_REFERENCE_INVALID');
         }
-        $r = $this->json($this->secureUrl('base_url', '/getOrderTrackingNumber.htm'), ['documentCode' => $reference]);
+
+        return $this->json($this->secureUrl('base_url', '/getOrderTrackingNumber.htm'), ['documentCode' => $reference]);
+    }
+
+    public function assertReferenceAbsent(string $reference): void
+    {
+        $r = $this->referenceResponse($reference);
+        // Observed anonymous negative response. Account-scoped meaning is not
+        // certified; createCandidate remains hard restricted to tests.
+        if (! in_array($r['status'] ?? null, [false, 'false'], true)
+            || ($r['msg'] ?? null) !== '单号不存在'
+            || filled($r['order_id'] ?? null) || filled($r['order_customerinvoicecode'] ?? null)) {
+            throw new RuntimeException('SPEEDA_REFERENCE_EXISTS_OR_UNKNOWN');
+        }
+    }
+
+    public function lookup(string $reference): array
+    {
+        $r = $this->referenceResponse($reference);
         if ((string) ($r['status'] ?? '') !== '200'
             || ($r['order_customerinvoicecode'] ?? null) !== $reference
             || ! ctype_digit((string) ($r['order_id'] ?? ''))) {
@@ -115,6 +134,7 @@ final class HualeiGateway
                     || ($expectedFingerprint !== null && ! hash_equals($expectedFingerprint, app(SpeedaPendingDispatch::class)->fingerprint($order)))) {
                     throw new RuntimeException('SPEEDA_ORDER_CHANGED');
                 }
+                $this->assertReferenceAbsent($payload['order_customerinvoicecode']);
                 $r = $this->json($url, ['param' => json_encode($payload + $auth, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
                 if (! in_array($r['ack'] ?? null, [true, 'true'], true)
                     || ! ctype_digit((string) ($r['order_id'] ?? ''))
@@ -128,9 +148,11 @@ final class HualeiGateway
                 return $r;
             });
         } catch (\Throwable $e) {
-            DB::transaction(function () use ($state): void {
-                $state->update(['status' => 'exception', 'failure_code' => 'speeda_create_outcome_unknown', 'last_checked_at' => now()]);
-                $this->event($state, 'in_flight', 'speeda_create_outcome_unknown');
+            $code = $e instanceof RuntimeException && $e->getMessage() === 'SPEEDA_REFERENCE_EXISTS_OR_UNKNOWN'
+                ? 'speeda_reference_exists_or_unknown' : 'speeda_create_outcome_unknown';
+            DB::transaction(function () use ($state, $code): void {
+                $state->update(['status' => 'exception', 'failure_code' => $code, 'last_checked_at' => now()]);
+                $this->event($state, 'in_flight', $code);
             });
             throw new RuntimeException('SPEEDA_CREATE_RECONCILE_REQUIRED');
         }
@@ -138,6 +160,54 @@ final class HualeiGateway
         return ['order_id' => (string) $r['order_id'], 'reference' => $r['reference_number'],
             'tracking_number' => trim((string) ($r['tracking_number'] ?? '')),
             'delayed' => ($r['is_delay'] ?? '') === 'Y' || (string) ($r['product_tracknoapitype'] ?? '') === '3'];
+    }
+
+    /** Only reconcile our own persisted ACK. Never adopt an unrelated remote order. */
+    public function reconcileCandidate(int $orderId): string
+    {
+        if (! app()->environment('testing') || ! config('speeda_outbound.create_enabled')) {
+            throw new RuntimeException('SPEEDA_READBACK_DISABLED');
+        }
+
+        return DB::transaction(function () use ($orderId): string {
+            $order = Order::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
+            $shipment = Shipment::query()->where('order_id', $orderId)->lockForUpdate()->firstOrFail();
+            $order->load(['shipment.warehouse', 'items.product', 'address']);
+            app(SpeedaApiPayloadFactory::class)->verifiedService($order);
+            if (app(DomesticDispatchEligibility::class)->blockers($order) !== []) {
+                throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+            }
+            $state = WarehouseDispatchState::query()->where('shipment_id', $shipment->id)
+                ->where('provider', 'speeda')->whereIn('status', ['oms_unverified', 'tracking_verified'])
+                ->lockForUpdate()->first();
+            if (! $state || blank($state->provider_order_no)
+                || (int) $state->warehouse_id !== (int) $shipment->warehouse_id) {
+                throw new RuntimeException('SPEEDA_ACK_REQUIRED');
+            }
+            $remote = $this->lookup(app(WarehouseOrderReference::class)->warehouse($order));
+            if ($remote['order_id'] !== (string) $state->provider_order_no) {
+                throw new RuntimeException('SPEEDA_PROVIDER_ID_MISMATCH');
+            }
+            $number = $remote['tracking_number'];
+            if ($number === '') {
+                return 'waiting_tracking';
+            }
+            if (! preg_match('/^[A-Za-z0-9][A-Za-z0-9._:\/+\-]{0,127}$/D', $number)
+                || (filled($shipment->tracking_number) && $shipment->tracking_number !== $number)
+                || Shipment::query()->where('tracking_number', $number)->where('id', '!=', $shipment->id)->exists()) {
+                throw new RuntimeException('SPEEDA_TRACKING_CONFLICT');
+            }
+            if ($shipment->tracking_number !== $number) {
+                app(ShipmentService::class)->saveDraft($order, ['tracking_number' => $number], null);
+            }
+            if ($state->status !== 'tracking_verified') {
+                $previous = $state->status;
+                $state->update(['status' => 'tracking_verified', 'last_checked_at' => now(), 'failure_code' => null]);
+                $this->event($state, $previous, 'speeda_tracking_verified');
+            }
+
+            return 'tracking_verified';
+        });
     }
 
     private function event(WarehouseDispatchState $state, ?string $previous, string $code): void
@@ -162,7 +232,9 @@ final class HualeiGateway
         }
         $reference = app(WarehouseOrderReference::class)->warehouse($order);
         $remote = $this->lookup($reference);
-        if ($remote['tracking_number'] !== $shipment->tracking_number) {
+        $state = WarehouseDispatchState::query()->where('shipment_id', $shipment->id)->where('provider', 'speeda')->first();
+        if (($state && (string) $state->provider_order_no !== $remote['order_id'])
+            || $remote['tracking_number'] !== $shipment->tracking_number) {
             throw new RuntimeException('SPEEDA_LABEL_TRACKING_MISMATCH');
         }
 
