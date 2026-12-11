@@ -41,10 +41,10 @@ test('Product Tags V1 desktop entries, detail labels, bulk stop and mobile layou
     await expect(page.getByTestId('erp-global-grid-v1')).toBeVisible();
     const sku2=page.getByRole('link',{name:'E2E-SKU-0002',exact:true});
     await expect(sku2).toBeVisible();
-    const rowId2=await sku2.locator('xpath=ancestor::*[@row-id][1]').getAttribute('row-id');
     const selectRow=(id:string|null)=>page.locator('.ag-row[row-id="'+id+'"] .ag-selection-checkbox').first();
     await selectRow(rowId).click();
-    await selectRow(rowId2).click();
+    await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
+    await page.locator('.ag-header-select-all').click();
     await expect(page.getByText('已选 2 项',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'批量编辑标签'}).click();
     await page.getByLabel('批量操作',{exact:true}).selectOption('add_tag');

@@ -18,7 +18,11 @@ type Action='lifecycle'|'supply'|'add_tag'|'remove_tag'
 const gridRows=computed<Row[]>(()=>props.products.data.map(p=>({...p, lifecycle_label:p.lifecycle_status?props.lifecycles[p.lifecycle_status]:'未分类',supply_label:p.supply_type?props.supplyTypes[p.supply_type]:'未分类',tag_label:p.tags.map(t=>t.name+(t.is_active?'':'（停用）')).join('、')||'—',stock_label:p.stock_labels.join('、')})))
 const pager=computed(()=>({current_page:props.products.current_page,last_page:props.products.last_page,per_page:props.products.per_page,total:props.products.total}))
 function filter(page=1){selection.value=[];router.get('/products/tags',{...filters.value,page},{preserveState:true,preserveScroll:true,replace:true})}
-function selectRows(rows:Row[]){selection.value=rows.map(r=>Number(r.id)).filter(id=>props.products.data.some(p=>p.id===id))}
+const requiredColumns=['sku','name']
+function selectRows(rows:Row[]){
+  const next=[...new Set(rows.map(r=>Number(r.id)).filter(id=>props.products.data.some(p=>p.id===id)))].sort((a,b)=>a-b)
+  if(next.length!==selection.value.length||next.some((id,i)=>id!==selection.value[i]))selection.value=next
+}
 const editIds=ref<number[]>([])
 const editOpen=ref(false)
 const batch=useForm({product_ids:[] as number[],action:'lifecycle' as Action,value:'',tag_ids:[] as number[]})
@@ -82,7 +86,7 @@ function saveDefinition(){
           <p v-for="(error,key) in definition.errors" :key="key" role="alert">{{error}}</p>
         </form>
       </details>
-      <GlobalGrid namespace="grid.products.tags.v1" title="产品标签" :rows="gridRows" :columns="columns" :required-column-ids="['sku','name']" :page="pager"
+      <GlobalGrid namespace="grid.products.tags.v1" title="产品标签" :rows="gridRows" :columns="columns" :required-column-ids="requiredColumns" :page="pager"
         :search="filters.search" search-placeholder="搜索 SKU / 产品名称 / 69码" :enable-selection="canOperate" :selected-order-ids="selection" :default-pinned-right="0"
         @selection-change="selectRows" @search-change="value=>{filters.search=value;filter()}" @page-change="filter" @page-size-change="size=>{if(size!=='all'){filters.per_page=size;filter()}}">
         <template #actions>
