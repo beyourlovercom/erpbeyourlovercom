@@ -77,6 +77,11 @@ class User extends Authenticatable
                 : $roles->flatMap(fn (Role $role) => $role->permissions->pluck('key'))->unique()->values()->all();
         }
 
+        if ($roles->contains('key', 'chunyi_external')) {
+            $superAdmin = false;
+            $keys = [];
+        }
+
         return $this->permissionStateCache = [
             'super_admin' => $superAdmin,
             'permissions' => array_fill_keys(ModulePermissionCatalog::expand($keys), true),

@@ -13,7 +13,7 @@ final class RoleAwareLoginResponse implements LoginResponseContract
         if (ChunyiWorkspaceAccess::external($request->user())) {
             $request->session()->forget('url.intended');
 
-            return $request->wantsJson() ? response()->json(['two_factor' => false, 'redirect' => route('orders.collaboration.cy.order')]) : redirect()->route('orders.collaboration.cy.order');
+            return $request->wantsJson() ? response()->json(['two_factor' => false, 'redirect' => route('orders.collaboration.cy.import')]) : redirect()->route('orders.collaboration.cy.import');
         }
         if ($request->wantsJson()) {
             return response()->json(['two_factor' => false]);

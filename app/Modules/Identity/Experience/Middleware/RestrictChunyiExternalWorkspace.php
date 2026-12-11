@@ -16,7 +16,7 @@ final class RestrictChunyiExternalWorkspace
         }
         $name = $request->route()?->getName();
         if (in_array($name, ['root', 'dashboard'], true) && $request->isMethod('GET')) {
-            return redirect()->route('orders.collaboration.cy.order');
+            return redirect()->route('orders.collaboration.cy.import');
         }
         if (in_array($name, ['orders.collaboration.cy', 'orders.collaboration.cy.order', 'orders.collaboration.cy.import', 'orders.collaboration.cy.preview', 'orders.collaboration.cy.confirm', 'orders.collaboration.cy.template', 'orders.collaboration.cy.price', 'orders.collaboration.cy.inventory', 'orders.collaboration.cy.accounting', 'orders.collaboration.cy.accounting.export', 'orders.collaboration.cy.export', 'orders.collaboration.cy.edit', 'orders.collaboration.cy.update', 'logout'], true)) {
             return $next($request);

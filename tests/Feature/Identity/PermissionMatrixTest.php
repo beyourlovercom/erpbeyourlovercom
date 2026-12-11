@@ -5,6 +5,7 @@ namespace Tests\Feature\Identity;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Identity\Application\ModulePermissionCatalog;
 use App\Modules\Identity\Application\PermissionCatalog;
 use App\Modules\Identity\Application\RolePreset;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
@@ -86,6 +87,12 @@ final class PermissionMatrixTest extends TestCase
         foreach (RolePreset::cases() as $preset) {
             $user = $this->userWithPreset($preset);
 
+            if ($preset === RolePreset::ChunyiExternal) {
+                $this->assertFalse($user->hasPermission('products.view'));
+                $this->assertFalse($user->hasPermission('inventory.view'));
+
+                continue;
+            }
             $this->assertTrue($user->hasPermission('products.view'), $preset->value.' must view products');
             $this->assertTrue($user->hasPermission('inventory.view'), $preset->value.' must view inventory');
             if (in_array($preset, [RolePreset::Administrator, RolePreset::Operations, RolePreset::B2bSales], true)) {
@@ -105,7 +112,7 @@ final class PermissionMatrixTest extends TestCase
         $this->assertSame('B2B 业务员', $preset->label());
         $this->assertSame(['module.b2b', 'module.inventory', 'module.products', 'b2b.approve'], $preset->permissions());
         $user = $this->userWithPreset($preset);
-        $expected = \App\Modules\Identity\Application\ModulePermissionCatalog::expand($preset->permissions());
+        $expected = ModulePermissionCatalog::expand($preset->permissions());
         foreach (PermissionCatalog::allKeys() as $key) {
             $this->assertSame(($key === 'dashboard.view' || in_array($key, $expected, true)), $user->hasPermission($key), $key);
         }
@@ -247,7 +254,7 @@ final class PermissionMatrixTest extends TestCase
 
         foreach (RolePreset::cases() as $preset) {
             $keys = PermissionCatalog::allKeys();
-            $validKeys = array_slice($keys, 0, 2);
+            $validKeys = $preset === RolePreset::ChunyiExternal ? [] : array_slice($keys, 0, 2);
 
             $this->actingAs($admin)->put("/settings/roles-permissions/{$preset->value}", [
                 'permissions' => $validKeys,
@@ -348,7 +355,7 @@ final class PermissionMatrixTest extends TestCase
 
     public function test_module_catalog_covers_registered_rights_and_does_not_inherit_admin(): void
     {
-        $catalog = \App\Modules\Identity\Application\ModulePermissionCatalog::class;
+        $catalog = ModulePermissionCatalog::class;
         $modules = $catalog::modules();
         $all = [...array_keys($modules), ...$catalog::independentKeys()];
         foreach ($modules as $module) {
@@ -397,7 +404,7 @@ final class PermissionMatrixTest extends TestCase
         $migration = require database_path('migrations/2026_12_01_020000_grant_erp1_business_module_permissions.php');
         $migration->up();
         $migration->up();
-        $this->assertEqualsCanonicalizing(['legacy.extra', ...\App\Modules\Identity\Application\ModulePermissionCatalog::operationsGrants()], $role->permissions()->pluck('key')->all());
+        $this->assertEqualsCanonicalizing(['legacy.extra', ...ModulePermissionCatalog::operationsGrants()], $role->permissions()->pluck('key')->all());
         $this->assertTrue($ops->fresh()->hasPermission('orders.import'));
         $this->assertFalse($custom->fresh()->hasPermission('orders.import'));
         $this->assertFalse($staff->fresh()->hasPermission('orders.import'));

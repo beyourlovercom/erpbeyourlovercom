@@ -5,6 +5,7 @@ namespace Tests\Feature\Orders;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Identity\Application\RolePreset;
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -13,6 +14,8 @@ use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
@@ -57,7 +60,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $j = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
         $p = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
         $base = '/orders/collaboration/cy';
-        $this->actingAs($u)->get('/dashboard')->assertRedirect($base.'/order');
+        $this->actingAs($u)->get('/dashboard')->assertRedirect($base.'/import');
         $this->get('/orders/collaboration')->assertForbidden();
         $this->get('/orders/collaboration/pricing?partner_id='.$j->id)->assertForbidden();
         $this->get('/accounting')->assertForbidden();
@@ -224,5 +227,36 @@ final class ChunyiWorkspaceV3Test extends TestCase
                 ->where('stockReport.rows.0.total', null)->missing('stockReport.rows.0.stock.DE')->missing('stockReport.rows.0.quantity_on_hand'));
         $this->get('/inventory')->assertForbidden();
         $this->actingAs(User::factory()->create(['is_active' => true]))->get('/orders/collaboration/cy/inventory')->assertForbidden();
+    }
+
+    public function test_owner_can_provision_cy_role_and_login_lands_on_intake(): void
+    {
+        $this->withoutVite();
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::firstOrCreate(['key' => 'super_admin'], ['label' => 'Super Admin']));
+        $this->actingAs($admin)->get('/settings/users/create')->assertOk()->assertInertia(fn (Assert $a) => $a->where('rolePresets.'.(count(RolePreset::cases()) - 1).'.value', 'chunyi_external'));
+        $password = Str::random(24);
+        $email = 'cy-fixture-'.Str::random(8).'@example.test';
+        $this->post('/settings/users', ['name' => 'CY Fixture', 'email' => $email, 'password' => $password, 'password_confirmation' => $password, 'role' => 'chunyi_external'])->assertRedirect('/settings/users');
+        $cy = User::where('email', $email)->firstOrFail();
+        $this->assertSame(['chunyi_external'], $cy->roles()->pluck('key')->all());
+        $this->assertFalse($cy->hasPermission('orders.view'));
+        $this->assertTrue(Hash::check($password, $cy->password));
+    }
+
+    public function test_cy_login_lands_on_intake_even_with_other_intended_url(): void
+    {
+        $this->withoutVite();
+        $cy = $this->external();
+        $password = Str::random(24);
+        $cy->update(['password' => Hash::make($password)]);
+        $email = $cy->email;
+        $response = $this->withSession(['url.intended' => '/settings/users'])->post('/login', ['email' => $email, 'password' => $password]);
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame(url('/orders/collaboration/cy/import'), $response->headers->get('Location'));
+        $this->get('/orders/collaboration/cy/import')->assertOk()->assertInertia(fn (Assert $a) => $a->where('tab', 'import')->where('external', true));
+        $this->get('/orders/collaboration/cy')->assertRedirect('/orders/collaboration/cy/import');
+        $this->get('/settings/users')->assertForbidden();
+        $this->get('/inventory')->assertForbidden();
     }
 }
