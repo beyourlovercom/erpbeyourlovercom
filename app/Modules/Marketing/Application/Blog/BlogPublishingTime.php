@@ -1,7 +1,10 @@
 <?php
+
 namespace App\Modules\Marketing\Application\Blog;
+
 use DateTimeImmutable;
 use DateTimeZone;
+
 final class BlogPublishingTime
 {
     public static function nextSlot(DateTimeImmutable $now): string
@@ -11,6 +14,7 @@ final class BlogPublishingTime
         if ($slot <= $local) {
             $slot = $slot->modify('+1 day');
         }
+
         return $slot->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
     }
 }

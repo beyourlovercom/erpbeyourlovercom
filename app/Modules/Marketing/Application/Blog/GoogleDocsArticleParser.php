@@ -1,21 +1,25 @@
 <?php
+
 namespace App\Modules\Marketing\Application\Blog;
+
 use RuntimeException;
+
 final class GoogleDocsArticleParser
 {
     public static function source(string $url): array
     {
         $p = parse_url(trim($url));
-        if (!$p || ($p['scheme'] ?? '') !== 'https' || ($p['host'] ?? '') !== 'docs.google.com'
+        if (! $p || ($p['scheme'] ?? '') !== 'https' || ($p['host'] ?? '') !== 'docs.google.com'
             || isset($p['user']) || isset($p['pass']) || isset($p['port'])
-            || !preg_match('#^/document/d/([A-Za-z0-9_-]{10,150})(?:/(?:edit|view|preview))?/?$#D', $p['path'] ?? '', $m)) {
+            || ! preg_match('#^/document/d/([A-Za-z0-9_-]{10,150})(?:/(?:edit|view|preview))?/?$#D', $p['path'] ?? '', $m)) {
             throw new RuntimeException('Invalid Google Docs URL.');
         }
         parse_str($p['query'] ?? '', $query);
         $tab = $query['tab'] ?? null;
-        if ($tab !== null && (!is_string($tab) || !preg_match('/^t\.[A-Za-z0-9_-]+$/D', $tab))) {
+        if ($tab !== null && (! is_string($tab) || ! preg_match('/^t\.[A-Za-z0-9_-]+$/D', $tab))) {
             throw new RuntimeException('Invalid Google Docs tab.');
         }
+
         return ['id' => $m[1], 'tab' => $tab, 'url' => 'https://docs.google.com/document/d/'.$m[1].'/edit'.($tab ? '?tab='.$tab : '')];
     }
 
@@ -33,13 +37,14 @@ final class GoogleDocsArticleParser
             }
             $result += self::tabs($tab['childTabs'] ?? []);
         }
+
         return $result;
     }
 
     public function parse(array $document, ?string $tabId): array
     {
         $tabs = self::tabs($document['tabs'] ?? []);
-        if ($tabId !== null && !isset($tabs[$tabId])) {
+        if ($tabId !== null && ! isset($tabs[$tabId])) {
             throw new RuntimeException('Requested Google Docs tab is missing.');
         }
         $tab = $tabId !== null ? $tabs[$tabId] : ($tabs ? reset($tabs) : $document);
@@ -53,7 +58,7 @@ final class GoogleDocsArticleParser
             if (isset($element['sectionBreak'])) {
                 continue;
             }
-            if (!isset($element['paragraph'])) {
+            if (! isset($element['paragraph'])) {
                 throw new RuntimeException('Unsupported document structure; import stopped to avoid losing content.');
             }
             $p = $element['paragraph'];
@@ -70,12 +75,14 @@ final class GoogleDocsArticleParser
                         throw new RuntimeException('Duplicate document metadata field.');
                     }
                     $metadata[$key] = trim($m[2]);
+
                     continue;
                 }
                 if ($style !== 'HEADING_1') {
                     throw new RuntimeException('Expected metadata followed by an H1 article title.');
                 }
                 $title = $plain;
+
                 continue;
             }
             $html = '';
@@ -86,13 +93,13 @@ final class GoogleDocsArticleParser
                     $text = str_replace("\n", '<br>', $text);
                     $s = $run['textStyle'] ?? [];
                     foreach (['bold' => 'strong', 'italic' => 'em', 'underline' => 'u', 'strikethrough' => 's'] as $flag => $tag) {
-                        if (!empty($s[$flag]) && $text !== '') {
+                        if (! empty($s[$flag]) && $text !== '') {
                             $text = '<'.$tag.'>'.$text.'</'.$tag.'>';
                         }
                     }
-                    if (!empty($s['link']['url'])) {
+                    if (! empty($s['link']['url'])) {
                         $url = $s['link']['url'];
-                        if (!is_string($url) || !preg_match('#^https?://#i', $url)) {
+                        if (! is_string($url) || ! preg_match('#^https?://#i', $url)) {
                             throw new RuntimeException('Unsupported document hyperlink.');
                         }
                         $text = '<a href="'.self::escape($url).'">'.$text.'</a>';
@@ -101,7 +108,7 @@ final class GoogleDocsArticleParser
                 } elseif (isset($e['inlineObjectElement']['inlineObjectId'])) {
                     $object = $tab['inlineObjects'][$e['inlineObjectElement']['inlineObjectId']]['inlineObjectProperties']['embeddedObject'] ?? [];
                     $uri = $object['imageProperties']['contentUri'] ?? null;
-                    if (!is_string($uri) || count($images) >= 11) {
+                    if (! is_string($uri) || count($images) >= 11) {
                         throw new RuntimeException('Inline image unavailable or image count exceeds 11.');
                     }
                     $key = 'image-'.(count($images) + 1);
@@ -116,6 +123,7 @@ final class GoogleDocsArticleParser
                     $parts[] = '</'.$list.'>';
                     $list = null;
                 }
+
                 continue;
             }
             if (isset($p['bullet'])) {
@@ -124,7 +132,7 @@ final class GoogleDocsArticleParser
                     throw new RuntimeException('Nested lists are not supported in V1.');
                 }
                 $level = $tab['lists'][$b['listId']]['listProperties']['nestingLevels'][0] ?? [];
-                $kind = !empty($level['glyphType']) && $level['glyphType'] !== 'GLYPH_TYPE_UNSPECIFIED' ? 'ol' : 'ul';
+                $kind = ! empty($level['glyphType']) && $level['glyphType'] !== 'GLYPH_TYPE_UNSPECIFIED' ? 'ol' : 'ul';
                 if ($list !== $kind) {
                     if ($list !== null) {
                         $parts[] = '</'.$list.'>';
@@ -133,6 +141,7 @@ final class GoogleDocsArticleParser
                     $list = $kind;
                 }
                 $parts[] = '<li>'.$html.'</li>';
+
                 continue;
             }
             if ($list !== null) {
@@ -152,13 +161,14 @@ final class GoogleDocsArticleParser
         }
         $slug = $metadata['slug'];
         $html = implode("\n", $parts);
-        if (!$title || strlen($title) > 200 || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug) || strlen($slug) > 180 || $html === '' || strlen($html) > 524288) {
+        if (! $title || strlen($title) > 200 || ! preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug) || strlen($slug) > 180 || $html === '' || strlen($html) > 524288) {
             throw new RuntimeException('Invalid title, slug or article length.');
         }
         $tags = array_values(array_unique(array_filter(array_map('trim', explode(',', $metadata['tags'])))));
-        if (!$tags || count($tags) > 50) {
+        if (! $tags || count($tags) > 50) {
             throw new RuntimeException('Invalid tag count.');
         }
+
         return ['title' => $title, 'slug' => $slug, 'category' => $metadata['category'], 'tags' => $tags, 'seo' => array_intersect_key($metadata, array_flip(['seo_title', 'meta_description', 'focus_keyword'])), 'html' => $html, 'images' => $images];
     }
 }

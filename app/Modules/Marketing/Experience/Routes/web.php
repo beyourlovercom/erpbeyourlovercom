@@ -2,6 +2,7 @@
 
 use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
 use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
+use App\Modules\Marketing\Experience\Controllers\BlogPublicationController;
 use App\Modules\Marketing\Experience\Controllers\MarketingController;
 use Illuminate\Support\Facades\Route;
 
@@ -11,10 +12,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
 Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): void {
     Route::get('/marketing', [MarketingController::class, 'overview'])->name('shell.marketing');
-    Route::get('/marketing/blog-publishing', [\App\Modules\Marketing\Experience\Controllers\BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');
+    Route::get('/marketing/blog-publishing', [BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');
     Route::middleware('can:marketing.operate')->group(function (): void {
-        Route::post('/marketing/blog-publishing', [\App\Modules\Marketing\Experience\Controllers\BlogPublicationController::class, 'store'])->name('marketing.blog-publishing.store');
-        Route::post('/marketing/blog-publishing/{blogPublication}/decision', [\App\Modules\Marketing\Experience\Controllers\BlogPublicationController::class, 'decide'])->name('marketing.blog-publishing.decide');
+        Route::post('/marketing/blog-publishing', [BlogPublicationController::class, 'store'])->name('marketing.blog-publishing.store');
+        Route::post('/marketing/blog-publishing/{blogPublication}/decision', [BlogPublicationController::class, 'decide'])->name('marketing.blog-publishing.decide');
     });
     Route::get('/marketing/subscribers', [MarketingController::class, 'subscribers'])->name('marketing.subscribers');
     Route::get('/marketing/newsletters', fn () => app(MarketingController::class)->planned('newsletters'))->name('marketing.newsletters');

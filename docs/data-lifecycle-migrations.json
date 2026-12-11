@@ -70,5 +70,11 @@
     "growth_bound": "One account per company, one commitment per root order, one charge record per original physical shipment, one posting per bank receipt and per shipment plus corrections and credential audit events.",
     "retention": "Append-only financial evidence and private receipt bytes; no automatic deletion. Financial and order links restrict deletion.",
     "recovery": "Disable wallet and dispatch before recovery; backup ledger and immutable snapshots; refuse destructive rollback if nonempty."
+  },
+  "2026_12_11_040000_create_marketing_blog_publications.php": {
+    "classification": "L2",
+    "growth_bound": "One row per submitted blog job and one private immutable snapshot, max 12 MiB binary images plus 512 KiB HTML before encoding; no polling rows.",
+    "retention": "Keep publication and duplicate-decision evidence; retain private snapshots until an explicit verified archive policy is approved. No automatic deletion or replay.",
+    "recovery": "Disable publishing before restoring verified database and private storage backups; verify snapshot hash and reconcile uncertain external writes with WordPress before resuming."
   }
 }

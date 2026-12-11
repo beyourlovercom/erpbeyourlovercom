@@ -27,6 +27,7 @@ use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Application\Xlwms\UsNyTrackingRefresh;
 use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
+use App\Modules\Marketing\Application\Blog\BlogPublicationService;
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Shell\Application\ApiConfigVault;
@@ -735,10 +736,10 @@ if (app()->environment('production') && config('b2b_wallet.enabled') && config('
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
 
-\Illuminate\Support\Facades\Artisan::command('marketing:drain-blog-publications', function (): void {
-    app(\App\Modules\Marketing\Application\Blog\BlogPublicationService::class)->drain();
+Artisan::command('marketing:drain-blog-publications', function (): void {
+    app(BlogPublicationService::class)->drain();
 });
 if (config('blog_publishing.enabled')) {
-    \Illuminate\Support\Facades\Schedule::command('marketing:drain-blog-publications')
+    Schedule::command('marketing:drain-blog-publications')
         ->everyMinute()->name('marketing.blog-publications')->withoutOverlapping(15)->onOneServer()->runInBackground();
 }

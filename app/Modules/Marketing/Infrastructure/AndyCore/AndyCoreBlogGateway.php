@@ -1,37 +1,42 @@
 <?php
+
 namespace App\Modules\Marketing\Infrastructure\AndyCore;
+
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use RuntimeException;
+
 final class AndyCoreBlogGateway
 {
     public function host(): string
     {
         $url = rtrim((string) config('services.andy_core.url'), '/');
         $p = parse_url($url);
-        if (!$p || ($p['scheme'] ?? '') !== 'https' || empty($p['host']) || isset($p['user']) || isset($p['pass'])
-            || isset($p['port']) || isset($p['query']) || isset($p['fragment']) || !empty($p['path'])) {
+        if (! $p || ($p['scheme'] ?? '') !== 'https' || empty($p['host']) || isset($p['user']) || isset($p['pass'])
+            || isset($p['port']) || isset($p['query']) || isset($p['fragment']) || ! empty($p['path'])) {
             throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
         }
+
         return strtolower($p['host']);
     }
 
     public function preview(string $title, string $slug): array
     {
         $data = $this->request('preview', ['title' => $title, 'slug' => $slug]);
-        if (($data['write_performed'] ?? null) !== false || !is_array($data['matches'] ?? null)
-            || !is_string($data['review_hash'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $data['review_hash'])
-            || !is_bool($data['seo_ready'] ?? null) || count($data['matches']) > 100) {
+        if (($data['write_performed'] ?? null) !== false || ! is_array($data['matches'] ?? null)
+            || ! is_string($data['review_hash'] ?? null) || ! preg_match('/^[a-f0-9]{64}$/D', $data['review_hash'])
+            || ! is_bool($data['seo_ready'] ?? null) || count($data['matches']) > 100) {
             throw new RuntimeException('BLOG_INVALID_PREVIEW');
         }
         foreach ($data['matches'] as $row) {
-            if (!is_int($row['post_id'] ?? null) || !is_string($row['title'] ?? null) || !is_string($row['slug'] ?? null)
-                || !is_string($row['revision'] ?? null) || !is_string($row['status'] ?? null)
-                || !is_bool($row['slug_match'] ?? null) || !is_bool($row['title_match'] ?? null)
-                || !$this->safePostUrl($row['url'] ?? null)) {
+            if (! is_int($row['post_id'] ?? null) || ! is_string($row['title'] ?? null) || ! is_string($row['slug'] ?? null)
+                || ! is_string($row['revision'] ?? null) || ! is_string($row['status'] ?? null)
+                || ! is_bool($row['slug_match'] ?? null) || ! is_bool($row['title_match'] ?? null)
+                || ! $this->safePostUrl($row['url'] ?? null)) {
                 throw new RuntimeException('BLOG_INVALID_PREVIEW');
             }
         }
+
         return $data;
     }
 
@@ -47,11 +52,12 @@ final class AndyCoreBlogGateway
 
     public function safePostUrl(mixed $url): bool
     {
-        if (!is_string($url)) {
+        if (! is_string($url)) {
             return false;
         }
         $p = parse_url($url);
-        return ($p['scheme'] ?? null) === 'https' && strtolower($p['host'] ?? '') === $this->host() && !isset($p['user']) && !isset($p['pass']) && !isset($p['port']);
+
+        return ($p['scheme'] ?? null) === 'https' && strtolower($p['host'] ?? '') === $this->host() && ! isset($p['user']) && ! isset($p['pass']) && ! isset($p['port']);
     }
 
     private function request(string $action, array $input, string $idempotencyKey = ''): array
@@ -79,7 +85,7 @@ final class AndyCoreBlogGateway
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
         $raw = $response->json();
-        if (!$response->successful() || !is_array($raw) || ($raw['ok'] ?? null) !== true) {
+        if (! $response->successful() || ! is_array($raw) || ($raw['ok'] ?? null) !== true) {
             $code = $raw['error']['code'] ?? $raw['code'] ?? '';
             throw new RuntimeException(is_string($code) && preg_match('/^[A-Z][A-Z0-9_]{2,79}$/D', $code) ? $code : 'BLOG_PROVIDER_UNKNOWN');
         }
@@ -87,6 +93,7 @@ final class AndyCoreBlogGateway
             || empty($raw['request_id']) || ($raw['data']['resource_contract_version'] ?? null) !== 'erp-blog-v1') {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
+
         return $raw['data'];
     }
 }
