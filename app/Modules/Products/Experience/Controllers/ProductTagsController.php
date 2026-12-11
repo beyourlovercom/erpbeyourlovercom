@@ -64,13 +64,15 @@ final class ProductTagsController
             'product_ids' => ['required', 'array', 'min:1', 'max:100'],
             'product_ids.*' => ['required', 'integer', 'distinct', Rule::exists('products', 'id')],
             'action' => ['required', Rule::in(['lifecycle', 'supply', 'add_tag', 'remove_tag'])],
-            'value' => ['required', 'string', 'max:32'],
+            'value' => ['required_without:tag_ids', 'nullable', 'string', 'max:32'],
+            'tag_ids' => ['required_without:value', 'prohibited_unless:action,add_tag,remove_tag', 'array', 'min:1', 'max:100'],
+            'tag_ids.*' => ['integer', 'distinct', Rule::exists('product_tags', 'id')],
         ]);
-        $value = $data['value'];
+        $value = $data['value'] ?? null;
         $changes = match ($data['action']) {
             'lifecycle' => ['lifecycle_status' => validator(['value' => $value], ['value' => [Rule::in(array_keys(ProductTagPolicy::LIFECYCLES))]])->validate()['value']],
             'supply' => ['supply_type' => validator(['value' => $value], ['value' => [Rule::in(array_keys(ProductTagPolicy::SUPPLY_TYPES))]])->validate()['value']],
-            'add_tag', 'remove_tag' => [($data['action'] === 'add_tag' ? 'add_tag_ids' : 'remove_tag_ids') => [(int) validator(['value' => $value], ['value' => ['integer', Rule::exists('product_tags', 'id')]])->validate()['value']]],
+            'add_tag', 'remove_tag' => [($data['action'] === 'add_tag' ? 'add_tag_ids' : 'remove_tag_ids') => isset($data['tag_ids']) ? array_map('intval', $data['tag_ids']) : [(int) validator(['value' => $value], ['value' => ['integer', Rule::exists('product_tags', 'id')]])->validate()['value']]],
         };
         $this->tags->updateProducts(array_map('intval', $data['product_ids']), $changes, $request->user());
 
