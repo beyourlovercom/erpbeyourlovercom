@@ -50,6 +50,22 @@ final class HualeiGateway
         return ['customer_id' => (string) $r['customer_id'], 'customer_userid' => (string) $r['customer_userid']];
     }
 
+    /** Fixed-ID mode avoids retransmitting the customer's login password. */
+    private function orderIdentity(): array
+    {
+        $customer = trim((string) config('speeda_outbound.customer_id', ''));
+        $operator = trim((string) config('speeda_outbound.customer_userid', ''));
+        if ($customer === '' && $operator === '') {
+            return $this->authenticate();
+        }
+        if (! preg_match('/^[1-9][0-9]*$/D', $customer)
+            || ! preg_match('/^[1-9][0-9]*$/D', $operator)) {
+            throw new RuntimeException('SPEEDA_IDENTITY_CONFIG_INVALID');
+        }
+
+        return ['customer_id' => $customer, 'customer_userid' => $operator];
+    }
+
     private function referenceResponse(string $reference): array
     {
         if (! preg_match('/^[A-Za-z0-9-]{4,80}$/D', $reference)) {
@@ -100,7 +116,7 @@ final class HualeiGateway
         $url = $this->secureUrl('base_url', '/createOrderApi.htm');
         // Validate locally before any authentication or carrier request.
         $payload = $factory->prepare($orderId, $declarations, $dutyType, $pieces);
-        $auth = $this->authenticate();
+        $auth = $this->orderIdentity();
         $state = DB::transaction(function () use ($orderId, $declarations, $dutyType, $pieces, $factory, $payload, $expectedFingerprint): WarehouseDispatchState {
             $order = Order::query()->whereKey($orderId)->lockForUpdate()->firstOrFail();
             $shipment = Shipment::query()->where('order_id', $orderId)->lockForUpdate()->firstOrFail();

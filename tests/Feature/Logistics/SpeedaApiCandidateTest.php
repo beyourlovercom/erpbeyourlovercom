@@ -414,4 +414,36 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->actingAs($actor)->postJson('/logistics/china/orders/'.$a->id.'/carrier-service', ['carrier' => 'Weship', 'service' => $service])->assertConflict();
         $this->assertSame('4PX', $a->shipment()->firstOrFail()->carrier);
     }
+
+    public function test_configured_identity_avoids_password_authentication(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '202',
+            'speeda_outbound.username' => '', 'speeda_outbound.password' => '']);
+        $a = $this->order();
+        app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm'));
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $p = json_decode($request['param'], true);
+
+            return $p['customer_id'] === '101' && $p['customer_userid'] === '202';
+        });
+    }
+
+    public function test_incomplete_fixed_identity_does_not_fall_back_to_password_or_create(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '']);
+        $a = $this->order();
+        try {
+            app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+            $this->fail('Incomplete identity accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_IDENTITY_CONFIG_INVALID', $e->getMessage());
+        }
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm') || str_ends_with($request->url(), '/createOrderApi.htm'));
+    }
 }
