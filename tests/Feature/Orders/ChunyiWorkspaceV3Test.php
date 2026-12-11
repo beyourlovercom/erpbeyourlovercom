@@ -31,13 +31,13 @@ final class ChunyiWorkspaceV3Test extends TestCase
         return $u->fresh();
     }
 
-    private function quote(int $partner, Product $p, string $price = '28.00'): int
+    private function quote(int $partner, Product $p, User $actor, string $price = '28.00'): int
     {
         $now = now();
-        $company = Company::create(['name' => '春意', 'owner_id' => 1, 'status' => 'prospect']);
+        $company = Company::create(['name' => '春意', 'owner_id' => $actor->id, 'status' => 'prospect']);
         config(['chunyi_workspace.company_id' => $company->id]);
         $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'dealer', 'identity_key' => 'dealer:'.$company->id, 'company_id' => $company->id, 'created_at' => $now, 'updated_at' => $now]);
-        $r = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'state' => 'published', 'payload' => json_encode(['currency' => 'USD', 'rows' => [['product_id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'unit_price' => $price]]]), 'submitted_by' => 1, 'created_at' => $now, 'updated_at' => $now]);
+        $r = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'state' => 'published', 'payload' => json_encode(['currency' => 'USD', 'rows' => [['product_id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'unit_price' => $price]]]), 'submitted_by' => $actor->id, 'created_at' => $now, 'updated_at' => $now]);
         DB::table('b2b_price_books')->where('id', $id)->update(['published_revision_id' => $r]);
 
         return $r;
@@ -64,7 +64,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->get($base.'/price')->assertOk()->assertInertia(fn (Assert $a) => $a->where('quote.revision', null));
         $this->postJson($base.'/import/preview', ['rows' => [$this->row()]])->assertUnprocessable();
         $this->assertDatabaseCount('orders', 0);
-        $r = $this->quote($cy->id, $p);
+        $r = $this->quote($cy->id, $p, $u);
         $this->get($base.'/price?partner_id='.$j->id)->assertOk()->assertInertia(fn (Assert $a) => $a->where('quote.revision', $r)->where('quote.rows.0.unit_price', '28.00'));
         $payload = ['rows' => [$this->row()]];
         $preview = $this->postJson($base.'/import/preview', $payload)->assertOk()->assertJsonPath('preview.0.unit_price', '28.00')->assertJsonPath('valid_count', 1)->json();
@@ -101,7 +101,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
         $j = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
         $p = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
-        $r = $this->quote($cy->id, $p);
+        $r = $this->quote($cy->id, $p, $u);
         $other = Order::create(['internal_order_number' => 'JENNY-FIX', 'erp_order_id' => 'AJ12345-007', 'external_order_number' => 'JENNY-SECRET-0001', 'order_kind' => 'customer', 'source_type' => 'collaboration', 'collaboration_partner_id' => $j->id, 'order_date' => '2026-11-25', 'order_status' => 'shipped', 'currency' => 'USD']);
         // Defense in depth: accidental broad role does not broaden this external account.
         $role = Role::create(['key' => 'cy-test-broad', 'label' => 'Fixture broad']);
@@ -141,7 +141,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $p = Product::create(['sku' => 'CY-V3-LEGACY-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::firstOrCreate(['key' => 'super_admin'], ['label' => 'Super Admin']));
-        $revision = $this->quote($cy->id, $p);
+        $revision = $this->quote($cy->id, $p, $admin);
         $bookId = DB::table('b2b_price_revisions')->where('id', $revision)->value('book_id');
 
         $this->actingAs($admin)->get('/orders/collaboration/pricing?partner_id='.$cy->id)->assertRedirect('/b2b/dealers?book_id='.$bookId);
@@ -158,7 +158,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $u = $this->external();
         $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
         $product = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
-        $this->quote($cy->id, $product);
+        $this->quote($cy->id, $product, $u);
         $this->actingAs($u);
         $base = '/orders/collaboration/cy/import';
         $row = $this->row('10376936035852903');
@@ -195,7 +195,7 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->assertCount(2, $order->items);
         $this->assertSame(['00012345678901', '00012345678902'], $order->items->pluck('amazon_order_item_id')->all());
         $this->assertSame(['28.00', '28.00'], $order->items->pluck('unit_price')->all());
-        $this->assertDatabaseHas('order_external_references',['order_id' => $order->id, 'provider' => 'amazon_fbm']);
-        $this->assertDatabaseCount('orders',2);
+        $this->assertDatabaseHas('order_external_references', ['order_id' => $order->id, 'provider' => 'amazon_fbm']);
+        $this->assertDatabaseCount('orders', 2);
     }
 }
