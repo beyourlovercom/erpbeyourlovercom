@@ -13,6 +13,10 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 final class ChunyiWorkspaceV3Test extends TestCase
@@ -146,5 +150,52 @@ final class ChunyiWorkspaceV3Test extends TestCase
         $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $cy->id])->assertUnprocessable();
         $this->postJson('/b2b/data/books', ['kind' => 'partner', 'entity_id' => $j->id])->assertCreated();
         $this->assertDatabaseMissing('b2b_price_books', ['kind' => 'partner', 'partner_id' => $cy->id]);
+    }
+
+    public function test_xlsx_and_amazon_files_use_dealer_price_and_preserve_item_identity(): void
+    {
+        $this->withoutVite();
+        $u = $this->external();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $product = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        $this->quote($cy->id, $product);
+        $this->actingAs($u);
+        $base = '/orders/collaboration/cy/import';
+        $row = $this->row('10376936035852903');
+        $w = new Spreadsheet;
+        $s = $w->getActiveSheet();
+        $s->fromArray(array_keys($row), null, 'A1');
+        foreach (array_values($row) as $i => $value) {
+            $s->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'2', $value, DataType::TYPE_STRING);
+        }
+        $path = tempnam(sys_get_temp_dir(), 'cy-v3-xlsx');
+        try {
+            (new Xlsx($w))->save($path);
+            $file = fn () => new UploadedFile($path, 'cy-fixture.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+            $preview = $this->post($base.'/preview', ['file' => $file(), 'format' => 'standard'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('preview.0.unit_price', '28.00')->json();
+            $this->post($base.'/confirm', ['file' => $file(), 'format' => 'standard', 'token' => $preview['token'], 'confirmed' => '1'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('created', 1);
+        } finally {
+            $w->disconnectWorksheets();
+            unlink($path);
+        }
+        $header = ['order-id', 'order-item-id', 'purchase-date', 'sku', 'quantity-to-ship', 'recipient-name', 'ship-address-1', 'ship-city', 'ship-country', 'ship-state', 'ship-postal-code', 'ship-phone-number', 'item-price'];
+        $first = ['111-1234567-0123456', '00012345678901', '2026-12-01T12:00:00Z', 'CY-V3-FIX', '2', 'Fixture', '1 Test St', 'Boston', 'US', 'MA', '02108', '5550100', '99.00'];
+        $second = $first;
+        $second[1] = '00012345678902';
+        $second[4] = '1';
+        $txt = implode("\t", $header)."\n".implode("\t", $first)."\n".implode("\t", $second)."\n";
+        $file = fn () => UploadedFile::fake()->createWithContent('amazon-fixture.txt', $txt);
+        $preview = $this->post($base.'/preview', ['file' => $file(), 'format' => 'amazon_fbm'], ['Accept' => 'application/json'])->assertOk()->json();
+        $this->assertSame([], $preview['errors']);
+        $this->assertNotEmpty($preview['token']);
+        $this->post($base.'/confirm', ['file' => $file(), 'format' => 'amazon_fbm', 'token' => $preview['token'], 'confirmed' => '1'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('created', 1);
+        $order = Order::where('external_order_number', '111-1234567-0123456')->firstOrFail();
+        $this->assertSame('02108', $order->address->postal_code);
+        $this->assertSame((int) $cy->id, (int) $order->collaboration_partner_id);
+        $this->assertCount(2, $order->items);
+        $this->assertSame(['00012345678901', '00012345678902'], $order->items->pluck('amazon_order_item_id')->all());
+        $this->assertSame(['28.00', '28.00'], $order->items->pluck('unit_price')->all());
+        $this->assertDatabaseHas('order_external_references',['order_id' => $order->id, 'provider' => 'amazon_fbm']);
+        $this->assertDatabaseCount('orders',2);
     }
 }
