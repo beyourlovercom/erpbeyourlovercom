@@ -1,0 +1,275 @@
+<?php
+namespace App\Modules\Marketing\Application\Blog;
+
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Marketing\Infrastructure\AndyCore\AndyCoreBlogGateway;
+use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
+use App\Modules\Marketing\Infrastructure\Models\BlogPublication;
+use DateTimeImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+final class BlogPublicationService
+{
+    private const ReviewStates = ['needs_review', 'review_required'];
+    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID'];
+
+    public function __construct(private AndyCoreBlogGateway $gateway, private GoogleDocsBlogImporter $importer, private AuditRecorder $audit) {}
+
+    public function configured(): bool
+    {
+        if (!config('blog_publishing.enabled') || !is_readable((string) config('blog_publishing.google_service_account_file'))
+            || (int) config('blog_publishing.author_id') < 1
+            || trim((string) config('services.andy_core.key_id')) === ''
+            || trim((string) config('services.andy_core.shared_secret')) === '') {
+            return false;
+        }
+        try {
+            return $this->gateway->host() !== '';
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function path(BlogPublication $job): string
+    {
+        return 'blog-publications/'.$job->job_key.'/snapshot.json';
+    }
+
+    public function submit(int $actor, string $url, string $cover): BlogPublication
+    {
+        if (!$this->configured()) {
+            throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        }
+        $source = GoogleDocsArticleParser::source($url);
+        $job = DB::transaction(function () use ($actor, $source): BlogPublication {
+            $job = BlogPublication::create([
+                'job_key' => (string) Str::uuid(), 'submitted_by' => $actor, 'source_url' => $source['url'],
+                'target_host' => $this->gateway->host(), 'status' => 'importing',
+            ]);
+            $this->auditDecision($actor, 'submitted', $job, null);
+            return $job;
+        });
+        try {
+            $article = $this->importer->import($source, $cover);
+            $json = json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            if (!Storage::disk('local')->put($this->path($job), $json)) {
+                throw new RuntimeException('BLOG_SNAPSHOT_FAILED');
+            }
+            $job->update(['title' => $article['title'], 'slug' => $article['slug'], 'snapshot_hash' => hash('sha256', $json)]);
+        } catch (\Throwable) {
+            $job->update(['status' => 'import_failed', 'error_code' => 'BLOG_IMPORT_FAILED']);
+            return $job;
+        }
+        try {
+            $preview = $this->gateway->preview($job->title, $job->slug);
+            $this->savePreview($job, $preview, $job->slug);
+            if (!$preview['seo_ready']) {
+                $job->update(['status' => 'review_required', 'error_code' => 'BLOG_SEO_UNAVAILABLE']);
+            } elseif ($preview['matches'] === []) {
+                DB::transaction(function () use ($job, $actor): void {
+                    $job->update(['status' => 'ready', 'decision' => 'new', 'decided_by' => $actor, 'decided_at' => now(),
+                        'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now'))]);
+                    $this->auditDecision($actor, 'auto-new', $job, 'needs_review');
+                });
+            }
+        } catch (\Throwable $e) {
+            $job->update(['status' => 'review_required', 'error_code' => $this->safeCode($e)]);
+        }
+        return $job->refresh();
+    }
+
+    private function savePreview(BlogPublication $job, array $preview, string $slug): void
+    {
+        $job->update(['slug' => $slug, 'matches' => $preview['matches'], 'review_hash' => $preview['review_hash'],
+            'status' => 'needs_review', 'error_code' => $preview['seo_ready'] ? null : 'BLOG_SEO_UNAVAILABLE',
+            'decision' => null, 'attempt_key' => null, 'overwrite_post_id' => null, 'scheduled_at_utc' => null]);
+    }
+
+    private function auditDecision(int $actor, string $action, BlogPublication $job, ?string $before): void
+    {
+        $model = config('auth.providers.users.model');
+        $user = $model::query()->findOrFail($actor);
+        $this->audit->record(AuditActor::user($user, AuditSource::Web), 'marketing.blog.'.$action, 'marketing_blog_publication', $job->id,
+            $before === null ? null : ['status' => $before],
+            $job->only(['status', 'decision', 'target_host', 'slug', 'review_hash', 'overwrite_post_id', 'scheduled_at_utc']));
+    }
+
+    private function assertTarget(BlogPublication $job): void
+    {
+        if ($job->target_host !== $this->gateway->host()) {
+            throw new RuntimeException('BLOG_TARGET_CHANGED');
+        }
+    }
+
+    private function safeCode(\Throwable $e): string
+    {
+        return preg_match('/^[A-Z][A-Z0-9_]{2,79}$/D', $e->getMessage()) ? $e->getMessage() : 'BLOG_PROVIDER_UNKNOWN';
+    }
+
+    public function resolve(int $id, int $actor, string $action, ?string $review, ?string $slug, ?int $target): void
+    {
+        if (!in_array($action, ['new', 'overwrite', 'abandon', 'refresh'], true)) {
+            throw new RuntimeException('BLOG_DECISION_INVALID');
+        }
+        if ($action === 'abandon') {
+            DB::transaction(function () use ($id, $actor, $review): void {
+                $job = BlogPublication::query()->lockForUpdate()->findOrFail($id);
+                if (!in_array($job->status, [...self::ReviewStates, 'ready', 'queued_overwrite', 'import_failed'], true)
+                    || $job->review_hash !== $review) {
+                    throw new RuntimeException('BLOG_REVIEW_STALE');
+                }
+                $before = $job->status;
+                $job->update(['status' => 'abandoned', 'decision' => 'abandon', 'decided_by' => $actor, 'decided_at' => now(), 'error_code' => null]);
+                $this->auditDecision($actor, 'abandon', $job, $before);
+            });
+            return;
+        }
+        if (!$this->configured()) {
+            throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        }
+        $job = BlogPublication::query()->findOrFail($id);
+        $this->assertTarget($job);
+        if (!in_array($job->status, self::ReviewStates, true) || !$job->snapshot_hash || $job->review_hash !== $review) {
+            throw new RuntimeException('BLOG_REVIEW_STALE');
+        }
+        $candidateSlug = $action === 'new' ? ($slug ?: $job->slug) : $job->slug;
+        if (!is_string($candidateSlug) || strlen($candidateSlug) > 180 || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $candidateSlug)) {
+            throw new RuntimeException('BLOG_SLUG_INVALID');
+        }
+        $preview = $this->gateway->preview($job->title, $candidateSlug);
+        DB::transaction(function () use ($id, $actor, $action, $review, $candidateSlug, $target, $preview): void {
+            $current = BlogPublication::query()->lockForUpdate()->findOrFail($id);
+            if (!in_array($current->status, self::ReviewStates, true) || $current->review_hash !== $review) {
+                throw new RuntimeException('BLOG_REVIEW_STALE');
+            }
+            $known = collect($current->matches ?? [])->keyBy('post_id');
+            $changed = $candidateSlug === $current->slug
+                ? $preview['review_hash'] !== $current->review_hash
+                : collect($preview['matches'])->contains(fn ($row) => !$known->has($row['post_id']) || $known[$row['post_id']]['revision'] !== $row['revision']);
+            if ($action === 'refresh' || $changed || !$preview['seo_ready']) {
+                $this->savePreview($current, $preview, $candidateSlug);
+                if ($changed) {
+                    $current->update(['error_code' => 'BLOG_REVIEW_STALE']);
+                }
+                return;
+            }
+            $selected = null;
+            if ($action === 'overwrite') {
+                $selected = collect($preview['matches'])->firstWhere('post_id', $target);
+                if (!$selected || !in_array($selected['status'], ['publish', 'future', 'draft', 'pending'], true)) {
+                    throw new RuntimeException('BLOG_TARGET_INVALID');
+                }
+            } elseif (collect($preview['matches'])->contains('slug_match', true)) {
+                $this->savePreview($current, $preview, $candidateSlug);
+                $current->update(['error_code' => 'BLOG_SLUG_CONFLICT']);
+                return;
+            }
+            $before = $current->status;
+            $current->update(['status' => $selected && $selected['status'] === 'publish' ? 'queued_overwrite' : 'ready',
+                'slug' => $candidateSlug, 'matches' => $preview['matches'], 'review_hash' => $preview['review_hash'],
+                'decision' => $action, 'overwrite_post_id' => $selected['post_id'] ?? null, 'decided_by' => $actor, 'decided_at' => now(),
+                'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now')), 'error_code' => null]);
+            $this->auditDecision($actor, $action, $current, $before);
+        });
+    }
+
+    public function drain(): void
+    {
+        if (!$this->configured()) {
+            return;
+        }
+        BlogPublication::query()->where('status', 'importing')->where('updated_at', '<', now()->subMinutes(15))
+            ->update(['status' => 'import_failed', 'error_code' => 'BLOG_IMPORT_FAILED']);
+        BlogPublication::query()->where('status', 'submitting')->where('updated_at', '<', now()->subMinutes(10))
+            ->update(['status' => 'unknown', 'error_code' => 'BLOG_PROVIDER_UNKNOWN']);
+        $now = gmdate('Y-m-d\TH:i:s\Z');
+        $ids = BlogPublication::query()->where(fn ($q) => $q->where('status', 'ready')
+            ->orWhere(fn ($q) => $q->where('status', 'queued_overwrite')->where('scheduled_at_utc', '<=', $now)))
+            ->orderByRaw("case when status = 'queued_overwrite' then 0 else 1 end")->orderBy('id')->limit(3)->pluck('id');
+        foreach ($ids as $id) {
+            $this->process((int) $id);
+        }
+        BlogPublication::query()->where(fn ($q) => $q->where(fn ($q) => $q->where('status', 'unknown')->where('updated_at', '<', now()->subMinutes(5)))
+            ->orWhere(fn ($q) => $q->where('status', 'scheduled')->where('scheduled_at_utc', '<=', $now)))
+            ->orderBy('updated_at')->limit(20)->get()->each(fn ($job) => $this->reconcile($job));
+    }
+
+    private function process(int $id): void
+    {
+        $job = DB::transaction(function () use ($id) {
+            $job = BlogPublication::query()->lockForUpdate()->findOrFail($id);
+            if (!in_array($job->status, ['ready', 'queued_overwrite'], true)) {
+                return null;
+            }
+            $due = strtotime((string) $job->scheduled_at_utc);
+            $overwriteLive = $job->status === 'queued_overwrite';
+            if ($overwriteLive && $due > time()) {
+                return null;
+            }
+            if (!$due || ($overwriteLive ? $due < time() - 300 : $due < time() + 120)) {
+                $job->update(['status' => 'review_required', 'error_code' => 'BLOG_SCHEDULE_CHANGED']);
+                return null;
+            }
+            $job->update(['status' => 'submitting']);
+            return $job;
+        });
+        if (!$job) {
+            return;
+        }
+        try {
+            $this->assertTarget($job);
+            $json = Storage::disk('local')->get($this->path($job));
+            if (!is_string($json) || !hash_equals((string) $job->snapshot_hash, hash('sha256', $json))) {
+                throw new RuntimeException('BLOG_SNAPSHOT_INVALID');
+            }
+            $article = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+            $input = ['title' => $job->title, 'slug' => $job->slug, 'job_key' => $job->job_key, 'action' => $job->decision,
+                'review_hash' => $job->review_hash, 'overwrite_post_id' => $job->overwrite_post_id ?? 0,
+                'scheduled_at' => $job->scheduled_at_utc, 'html' => $article['html'], 'seo' => $article['seo'],
+                'category' => $article['category'], 'tags' => $article['tags'], 'author_id' => (int) config('blog_publishing.author_id'), 'media' => $article['media']];
+            if (!$job->attempt_key) {
+                throw new RuntimeException('BLOG_SNAPSHOT_INVALID');
+            }
+            $key = 'blog:'.$job->job_key.':'.$job->attempt_key;
+            $data = $this->gateway->publish($input, $key);
+            if (!is_int($data['post_id'] ?? null) || $data['post_id'] < 1) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $job->update(['wordpress_post_id' => $data['post_id']]);
+            $this->reconcile($job);
+        } catch (\Throwable $e) {
+            $code = $this->safeCode($e);
+            $job->update(['status' => in_array($code, [...self::SafeFailures, 'BLOG_SNAPSHOT_INVALID', 'BLOG_TARGET_CHANGED'], true) ? 'review_required' : 'unknown', 'error_code' => $code]);
+        }
+    }
+
+    private function reconcile(BlogPublication $job): void
+    {
+        try {
+            $this->assertTarget($job);
+            $data = $this->gateway->status($job->job_key, $job->wordpress_post_id ?? 0);
+            $id = $data['post_id'] ?? null;
+            $state = $data['status'] ?? null;
+            if (!is_int($id) || $id < 1 || ($job->wordpress_post_id && $job->wordpress_post_id !== $id)
+                || !in_array($state, ['future', 'publish'], true) || !$this->gateway->safePostUrl($data['url'] ?? null)) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $liveOverwrite = $job->decision === 'overwrite' && collect($job->matches ?? [])->contains(fn ($row) => $row['post_id'] === $job->overwrite_post_id && $row['status'] === 'publish');
+            $expectedDate = gmdate('Y-m-d H:i:s', strtotime((string) $job->scheduled_at_utc));
+            if ((!$liveOverwrite && ($data['date'] ?? null) !== $expectedDate)
+                || ($state === 'publish' && time() < strtotime((string) $job->scheduled_at_utc))
+                || ($liveOverwrite && $state !== 'publish')) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $job->update(['wordpress_post_id' => $id, 'wordpress_url' => $data['url'], 'provider_status' => $state,
+                'status' => $state === 'publish' ? 'published' : 'scheduled', 'error_code' => null]);
+        } catch (\Throwable $e) {
+            $job->update(['status' => 'unknown', 'error_code' => $this->safeCode($e)]);
+        }
+    }
+}

@@ -734,3 +734,11 @@ Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
 if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
+
+\Illuminate\Support\Facades\Artisan::command('marketing:drain-blog-publications', function (): void {
+    app(\App\Modules\Marketing\Application\Blog\BlogPublicationService::class)->drain();
+});
+if (config('blog_publishing.enabled')) {
+    \Illuminate\Support\Facades\Schedule::command('marketing:drain-blog-publications')
+        ->everyMinute()->name('marketing.blog-publications')->withoutOverlapping(15)->onOneServer()->runInBackground();
+}
