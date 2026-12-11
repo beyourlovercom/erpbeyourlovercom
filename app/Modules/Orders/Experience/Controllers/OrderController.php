@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Experience\Controllers;
 
 use App\Modules\Audit\Application\OrderAuditProjection;
+use App\Modules\Finance\Application\ActualShipmentCostSummary;
 use App\Modules\Finance\Application\OrderAnalysisService;
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Kol\Application\KolAffiliateIdentity;
@@ -27,6 +28,7 @@ use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
+use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Application\CollaborationShipmentTracking;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\KolOrderAccessScope;
@@ -182,7 +184,9 @@ final class OrderController
             ])->values()->all(),
             'savedViews' => $this->views->forUser('orders', (int) $request->user()->getAuthIdentifier(), false),
             'sourceTypes' => array_map(fn (OrderSourceType $source): array => ['value' => $source->value, 'label' => $this->sourceLabel($source)], OrderSourceType::cases()),
-            'canAmazonFbm' => $scope === 'collaboration' && \App\Modules\Orders\Application\Amazon\AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
+            'canAmazonFbm' => $scope === 'collaboration' && AmazonFbmAdapter::enabled() && ! KolOrderAccessScope::isKolOnly($request->user()),
+            'fixedCollaborationPartner' => $request->route('fixed_partner'),
+            'canCollaborationAccounting' => $request->user()->can('accounting.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
             'collaborationPartners' => $scope === 'collaboration' ? OrderCollaborationPartner::query()->orderBy('name')->get(['id', 'code', 'name']) : [],
             'collaborationUnnotifiedCount' => $scope === 'collaboration' ? $this->orders->collaborationUnnotifiedCount($request->user(), $this->partnerFilter($request)) : null,
             'canPartnerPricing' => $scope === 'collaboration' && $request->user()->can('b2b.partner.view') && ! KolOrderAccessScope::isKolOnly($request->user()),
@@ -497,7 +501,7 @@ final class OrderController
             'carrierOptions' => $this->carrierServices->options(),
             'canViewProfit' => ! $isDerived && ($request->user()?->can('analysis.view') ?? false),
             'actualShipmentCosts' => ($request->user()?->can('analysis.view') ?? false)
-                ? app(\App\Modules\Finance\Application\ActualShipmentCostSummary::class)->forOrder($order) : null,
+                ? app(ActualShipmentCostSummary::class)->forOrder($order) : null,
             'kolProfile' => $this->kolProfileForOrder($request, $order),
             'canMarkOperational' => ! $isDerived && ! $order->isOperationallyArchived() && ($request->user()?->can('orders.edit') ?? false),
             'isDomesticFactory' => strtoupper(trim((string) $order->shipment?->warehouse?->code)) === 'FACTORY',
@@ -989,6 +993,11 @@ final class OrderController
 
     private function partnerFilter(Request $request): ?string
     {
+        if ($request->route('fixed_partner') === 'CHUNYI') {
+            abort_if(KolOrderAccessScope::isKolOnly($request->user()), 403);
+
+            return (string) OrderCollaborationPartner::query()->where('code', 'CHUNYI')->where('is_active', true)->firstOrFail()->id;
+        }
         $filter = $request->query('partner_id');
         if (! is_string($filter) || $filter === '') {
             return null;
