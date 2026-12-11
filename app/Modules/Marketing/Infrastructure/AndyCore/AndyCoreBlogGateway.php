@@ -42,6 +42,12 @@ final class AndyCoreBlogGateway
 
     public function publish(array $input, string $idempotencyKey): array
     {
+        // Existing BYL editorial label maps to the verified WWW taxonomy, never create a new term.
+        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)
+            && strtolower(trim((string) ($input['category'] ?? ''))) === 'tips & advices') {
+            $input['category'] = 'SEX TIPS &amp; ADVICE';
+        }
+
         return $this->request('publish', $input, $idempotencyKey);
     }
 

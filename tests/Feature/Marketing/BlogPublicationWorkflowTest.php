@@ -7,6 +7,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Modules\Marketing\Application\Blog\BlogPublicationService;
 use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
+use App\Modules\Marketing\Infrastructure\AndyCore\AndyCoreBlogGateway;
 use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
 use App\Modules\Marketing\Infrastructure\Models\BlogPublication;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -192,6 +193,23 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertSame(90, $job->overwrite_post_id);
         $service->drain();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
+    public function test_verified_byl_editorial_category_alias_is_site_scoped(): void
+    {
+        $gateway = app(AndyCoreBlogGateway::class);
+        Http::fake(function (Request $r) {
+            $data = json_decode($r->body(), true, flags: JSON_THROW_ON_ERROR);
+            $expected = $data['target_site'] === 'www.beyourlover.com' ? 'SEX TIPS &amp; ADVICE' : 'tips & advices';
+            self::assertSame($expected, $data['category']);
+
+            return $this->response([]);
+        });
+        foreach (['www.beyourlover.com', self::Host] as $host) {
+            config(['services.andy_core.url' => 'https://'.$host]);
+            $gateway->publish(['category' => 'tips & advices'], 'synthetic-category-test');
+        }
+        Http::assertSentCount(2);
     }
 
     public function test_zip_fallback_is_bounded_and_preserves_image_order(): void
