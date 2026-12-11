@@ -20,7 +20,7 @@ type Detail={dropshipping_cost_basis?:{first_mile:string;warehouse_operation:str
 type Product={catalogue_brand?:string|null;id:number;sku:string;name:string;brand?:string;specifications?:string;features?:string;reference:null|{msrp?:string;wholesale_price?:string;distributor_price:string;dropshipping_price?:string;currency:string;revision_id:number}}
 type Entity={id:number;name:string;country_code?:string}
 type ImportRow=Partial<Row>&{product_id:number|null;sku:string;source_name:string;source_sheet:string;source_row:number}
-const props=defineProps<{mode:string;partnerId?:number|null;canB2bOperate:boolean;canPartnerOperate:boolean;canApprove:boolean;canProductOperate?:boolean}>()
+const props=defineProps<{mode:string;partnerId?:number|null;canB2bOperate:boolean;canPartnerOperate:boolean;canApprove:boolean;canProductOperate?:boolean;walletEnabled?:boolean}>()
 const title=computed(()=>({standard:'产品报价总表',dealer:'经销商管理',quotes:'专属报价单',approvals:'价格审核',partner:'合作资料'} as Record<string,string>)[props.mode]??'B2B')
 const kind=computed(()=>props.mode==='quotes'||props.mode==='dealer'?'dealer':props.mode)
 const mayCreate=computed(()=>kind.value==='partner'?props.canPartnerOperate:props.canB2bOperate)
@@ -179,7 +179,7 @@ watch(()=>props.mode,()=>{selected.value=null;detail.value=null;resetEditing();v
       <div v-if="mode!=='standard'" class="mvp-page-heading">
         <div class="pricing-heading"><h2>{{editing&&dynamic&&detail?detail.book.title+' · 编辑报价':title}}</h2><span v-if="detail">{{ detail.book.title }} · {{ detail.published ? '已发布 V'+detail.published.id : '尚未发布' }}</span><span v-if="pending" class="pending">待审核 V{{pending.id}}</span></div>
         <div class="mvp-actions page-header-actions"><button v-if="editing&&dynamic" class="mvp-button" @click="draftPreview=!draftPreview">预览当前报价</button>
-          <Link v-if="mode==='partner'" class="mvp-button" href="/orders/collaboration">返回合作订单</Link>
+          <Link v-if="mode==='dealer'&&walletEnabled&&!editing" class="mvp-button" :href="detail?'/b2b/wallets?book='+detail.book.id:'/b2b/wallets'">预存账户</Link><Link v-if="mode==='partner'" class="mvp-button" href="/orders/collaboration">返回合作订单</Link>
           <button v-if="isDealerPage&&!detail&&mayCreate" class="mvp-button mvp-button-primary" :disabled="busy" @click="showAddDealer">+ 新增经销商</button>
           <button v-if="(isDealerPage||mode==='approvals')&&detail" class="mvp-button" :disabled="busy" @click="backToBooks">{{mode==='approvals'?'返回审核队列':'全部客户'}}</button>
           <template v-if="detail?.can_edit&&!editing&&!pending"><button class="mvp-button mvp-button-primary" :disabled="busy" @click="edit">编辑 / 添加商品</button><button v-if="currentKind==='dealer'&&!detail.published?.payload.policy" class="mvp-button" :disabled="busy" @click="focusEditor('rules')">编辑订购规则</button></template>
