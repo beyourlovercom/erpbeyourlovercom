@@ -96,6 +96,11 @@ final class EloquentProductRepository implements ProductRepository
     public function list(array $filters = [], int $perPage = 50): LengthAwarePaginator
     {
         return Product::query()->businessCatalog()
+            ->when(($filters['lifecycle_status'] ?? '') === 'unclassified', fn ($q) => $q->whereNull('lifecycle_status'))
+            ->when(array_key_exists($filters['lifecycle_status'] ?? '', \App\Modules\Products\Application\ProductTagPolicy::LIFECYCLES), fn ($q) => $q->where('lifecycle_status', $filters['lifecycle_status']))
+            ->when(($filters['supply_type'] ?? '') === 'unclassified', fn ($q) => $q->whereNull('supply_type'))
+            ->when(array_key_exists($filters['supply_type'] ?? '', \App\Modules\Products\Application\ProductTagPolicy::SUPPLY_TYPES), fn ($q) => $q->where('supply_type', $filters['supply_type']))
+            ->when(!empty($filters['tag_id']), fn ($q) => $q->whereHas('tags', fn ($tags) => $tags->where('product_tags.id', (int) $filters['tag_id'])))
             ->when(in_array($filters['attention'] ?? '', ProductAttentionFilters::KINDS, true),
                 fn ($q) => ProductAttentionFilters::apply(
                     $q, (string) $filters['attention'],

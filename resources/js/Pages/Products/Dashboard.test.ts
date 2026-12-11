@@ -57,6 +57,14 @@ describe('Products/Dashboard R1–R4', () => {
     expect(wrapper.find('a[href="/products/360/edit"]').exists()).toBe(true)
   })
 
+  it('puts product tags immediately after barcode 69 in shortcuts', () => {
+    const wrapper = mount(Dashboard, { props })
+    const links = wrapper.findAll('.product-home-shortcuts a')
+    expect(links).toHaveLength(5)
+    expect(links[3].attributes('href')).toBe('/products/list?attention=missing_barcode_69')
+    expect(links[4].attributes('href')).toBe('/products/tags')
+  })
+
   it('searches SKU/name/barcode via existing product grid, not a new endpoint', async () => {
     const wrapper = mount(Dashboard, { props })
     await wrapper.get('input[type="search"]').setValue(' 6901234567890 ')

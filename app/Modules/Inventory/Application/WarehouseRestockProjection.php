@@ -5,6 +5,7 @@ namespace App\Modules\Inventory\Application;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Application\ProductTagPolicy;
 use App\Modules\Products\Infrastructure\Models\ProductPackagingProfile;
 use Illuminate\Support\Facades\DB;
 
@@ -33,7 +34,7 @@ final class WarehouseRestockProjection
         $products = Product::query()
             ->where(fn($q)=>$q->where('is_active',true)->orWhereIn('id',$pendingIds))
             ->orderBy('sku')
-            ->get(['id','sku','label_sku','label_description','name','weight_kg','shipping_weight_kg']);
+            ->get(['id','sku','label_sku','label_description','name','weight_kg','shipping_weight_kg','lifecycle_status']);
 
         $packagingProfiles = ProductPackagingProfile::query()
             ->where('is_active', true)
@@ -50,7 +51,8 @@ final class WarehouseRestockProjection
             $open = $supply[$product->id] ?? [];
             $preparing = (int)($open['preparing'] ?? 0);
             $transit = (int)($open['transit'] ?? 0);
-            $formula = max($shipped - $available - $preparing - $transit, 0);
+            $excluded = ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status);
+            $formula = $excluded ? 0 : max($shipped - $available - $preparing - $transit, 0);
             $manual = max(0, (int) ($stock?->expected_restock_qty ?? 0));
             $weight = $product->shipping_weight_kg ?? $product->weight_kg;
             $weightSource = $product->shipping_weight_kg !== null ? '物流重量' : ($product->weight_kg !== null ? '产品毛重' : '待补充');
@@ -69,7 +71,10 @@ final class WarehouseRestockProjection
                 'label_sku_is_override' => $configuredLabelSku !== '' && $configuredLabelSku !== $productSku,
                 'label_description' => $configuredDescription !== '' ? $configuredDescription : $product->name,
                 'name' => $product->name,
-                'final_restock_qty' => max($formula + $manual,(int)($pending['available']??0)),
+                'lifecycle_status' => $product->lifecycle_status,
+                'restock_suggestion_excluded' => $excluded,
+                'restock_warning' => $excluded ? '产品已停售或清仓，暂停自动备货建议；人工需求与历史待补记录保留。' : null,
+                'final_restock_qty' => $excluded ? 0 : max($formula + $manual,(int)($pending['available']??0)),
                 'carryover_pending_qty'=>(int)($pending['remaining']??0),
                 'carryover_reserved_qty'=>(int)($pending['reserved']??0),
                 'carryover_available_qty'=>(int)($pending['available']??0),

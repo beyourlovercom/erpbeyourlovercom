@@ -1,0 +1,68 @@
+name: ERP Product Tags V1 R6 CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Products/**'
+      - 'app/Modules/Inventory/Application/WarehouseRestockProjection.php'
+      - 'database/migrations/*product*tag*.php'
+      - 'database/migrations/*product*sale*.php'
+      - 'resources/js/Pages/Products/**'
+      - 'resources/js/Components/Products/**'
+      - 'tests/Feature/Products/**'
+      - 'tests/e2e/shell/product-tags.spec.ts'
+      - 'tests/e2e/support/run-e2e.mjs'
+      - '.github/workflows/erp-product-tags-v1.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  product-tags-exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      WOO_PRODUCT_SALE_SYNC_ENABLED: 'false'
+      WOO_PRODUCT_SYNC_ENABLED: 'false'
+      WOO_ORDER_SYNC_ENABLED: 'false'
+      WOO_BASE_URL: ''
+      WOO_CONSUMER_KEY: ''
+      WOO_CONSUMER_SECRET: ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3, zip
+          coverage: none
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Locked dependencies
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          npm ci --no-audit --no-fund
+      - name: Product Tags PHP and HTTP contract tests
+        run: php artisan test tests/Feature/Products/ProductTagsFoundationTest.php tests/Feature/Products/ProductTagsWorkflowTest.php tests/Feature/Products/WooCommerceProductSaleGatewayTest.php tests/Feature/Products/ProductSaleSyncServiceTest.php tests/Feature/Products/ProductDashboardWorkbenchTest.php
+      - name: Product Tags Vue regressions
+        run: npm test -- resources/js/Pages/Products/Dashboard.test.ts resources/js/Pages/Products/Show.test.ts resources/js/Pages/Products/Show.v2.test.ts
+      - name: Pinned isolated Chromium
+        run: |
+          browser_path="${RUNNER_TEMP}/byl-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+      - name: PC and mobile UAT in disposable loopback SQLite
+        env:
+          BYL_E2E_BROWSER: ''
+          BYL_E2E_SUITE: product-tags
+        run: npm run test:e2e
+      - name: No in-repository environment or test database
+        if: always()
+        run: |
+          test ! -e .env
+          test ! -e database/e2e.sqlite
