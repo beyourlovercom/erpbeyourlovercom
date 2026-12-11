@@ -41,7 +41,7 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck && npm run build
-      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
       - run: vendor/bin/phpunit tests/Feature/Orders/AmazonFbmBridgeTest.php tests/Unit/Orders/AmazonFbmCodecTest.php tests/Feature/Orders/OrderCollaborationPartnerImportTest.php tests/Feature/Orders/OrderOmsBatchImportTest.php tests/Feature/Orders/ShipmentNotificationTest.php
       - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
       - name: Pinned isolated Chromium
@@ -54,6 +54,10 @@ jobs:
         env:
           BYL_E2E_BROWSER: ''
         run: node tests/e2e/support/run-b2b-pricing-owner-uat.mjs
+      - name: Wallet staff and customer browser isolation
+        env:
+          BYL_E2E_BROWSER: ''
+        run: node tests/e2e/support/run-b2b-wallet-uat.mjs
       - name: Joint Amazon collaboration browser preflight
         env:
           ERP_AMAZON_FBM_DEV_ENABLED: 'true'
@@ -94,7 +98,7 @@ jobs:
           extensions: mbstring, pdo_mysql, gd, zip, dom, xml
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
@@ -105,3 +109,24 @@ jobs:
           DB_PASSWORD: root
           DB_URL: ''
           ERP_LOCAL_ADMIN_BYPASS: 'false'
+      - name: Wallet concurrent reservation, deposit and debit
+        env:
+          APP_ENV: testing
+          APP_KEY: 'base64:dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleXRlc3Q='
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_b2b_wallet_concurrency
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_SOCKET: ''
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
+          BYL_E2E_DISPOSABLE: 'true'
+          CACHE_STORE: array
+          MAIL_MAILER: array
+          QUEUE_CONNECTION: sync
+          SESSION_DRIVER: array
+        run: |
+          php -r '$pdo=new PDO("mysql:host=127.0.0.1;port=3306","root","root"); $pdo->exec("CREATE DATABASE erp_b2b_wallet_concurrency CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");'
+          php tests/e2e/support/run-b2b-wallet-mysql-concurrency.php

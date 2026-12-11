@@ -4,6 +4,7 @@ use App\Models\User;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\WarehouseBillingCenter;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
@@ -701,3 +702,35 @@ Artisan::command('warehouse-billing:archive-existing-moreplus {actor}', function
 
     return Command::SUCCESS;
 });
+
+// Wallet posts physical shipment facts independently of current customer balance.
+// Only the gated live feature may run this task; no production writes by default.
+Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
+    if (! app()->environment('production') || ! config('b2b_wallet.enabled') || ! config('b2b_wallet.dispatch_enabled')) {
+        return Command::FAILURE;
+    }
+    $wallet = app(DropshippingWallet::class);
+    $counts = ['processed' => 0, 'review' => 0];
+    DB::table('b2b_wallet_orders as w')->whereIn('w.state', ['reserved', 'partial', 'charged'])
+        ->whereExists(function ($q) {
+            $q->selectRaw('1')->from('orders as o')->join('shipments as s', 's.order_id', '=', 'o.id')
+                ->where(fn ($j) => $j->whereColumn('o.id', 'w.order_id')->orWhereColumn('o.fulfillment_parent_id', 'w.order_id'))
+                ->whereNotNull('s.shipped_at')->whereIn('s.shipment_status', ['shipped', 'completed', 'exception']);
+        })->select('w.id')->chunkById(100, function ($rows) use ($wallet, &$counts) {
+            foreach ($rows as $r) {
+                try {
+                    $wallet->settle((int) $r->id);
+                    $counts['processed']++;
+                } catch (Throwable $e) {
+                    $counts['review']++;
+                    Log::warning('B2B wallet settlement requires review', ['wallet_order_id' => $r->id, 'exception_class' => get_class($e)]);
+                }
+            }
+        }, 'w.id', 'id');
+    $this->line(json_encode($counts));
+
+    return $counts['review'] ? Command::FAILURE : Command::SUCCESS;
+});
+if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
+    Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
+}

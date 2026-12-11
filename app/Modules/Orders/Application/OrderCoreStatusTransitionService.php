@@ -5,6 +5,7 @@ namespace App\Modules\Orders\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewDecisionService;
 use App\Modules\Logistics\Application\LogisticsReviewAccess;
@@ -260,6 +261,7 @@ final class OrderCoreStatusTransitionService
                     $locked->workflow_status = null;
                     break;
                 case 'cancelled':
+                    abort_if(DropshippingWallet::linked($locked), 409, '请通过代发预存款专用取消流程操作。');
                     if ($locked->order_status === OrderStatus::Cancelled) {
                         return $locked;
                     }

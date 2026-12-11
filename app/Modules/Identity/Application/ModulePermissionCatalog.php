@@ -58,7 +58,7 @@ final class ModulePermissionCatalog
             'customers.import', 'customers.export',
             'kol.views.manage', 'kol.approvals.manage', 'kol.affiliates.manage', 'kol.payouts.approve', 'kol.payouts.manage',
             'system.permissions.manage', 'audit.view',
-            'b2b.approve', 'b2b.partner.view', 'b2b.partner.operate',
+            'b2b.approve', 'b2b.partner.view', 'b2b.partner.operate', 'b2b.wallet.finance',
             'backup.view', 'backup.create', 'backup.download', 'backup.publish_github',
             'backup.delete', 'backup.restore', 'backup.manage',
             'prototype.view', 'architecture.foundation.view',

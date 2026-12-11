@@ -69,15 +69,17 @@ test('R2 actual workbench defaults off; browser mock requires explicit retry con
 
 test('R6 manual release works with provider read and retry disabled',async({page,context})=>{
   test.skip(process.env.BYL_E2E_MANUAL_RELEASE!=='1','Requires disposable manual-release fixture')
-  const guard=await installBrowserGuards(context,page)
+  const guard=await installBrowserGuards(context,page,{expectedRiskChallengePath:/^\/logistics\/orders\/\d+\/manual-takeover$/})
   await page.setViewportSize({width:1586,height:928})
   await loginThroughUi(page,syntheticUsers().logisticsOperator)
   await page.goto('/logistics/oversea/us-moreplus?view=exceptions&global_grid=1&search=E2E-SHIPOUT-RETRY')
   await expect(page.getByText('E2E-SHIPOUT-RETRY',{exact:true}).first()).toBeVisible()
   await expect(page.getByRole('button',{name:'API 重推',exact:true})).toHaveCount(0)
-  page.once('dialog',async dialog=>{expect(dialog.message()).toContain('原订单和分仓保留');await dialog.accept()})
-  const takeover=page.waitForResponse(r=>r.url().endsWith('/manual-takeover')&&r.request().method()==='POST')
+  page.once('dialog',async dialog=>{expect(dialog.message()).toContain('人工接管将保留原订单和历史');expect(dialog.message()).toContain('接管不代表仓库已取消');await dialog.accept()})
+  const challenge=page.waitForResponse(r=>r.url().endsWith('/manual-takeover')&&r.request().method()==='POST'&&r.status()===409)
+  const takeover=page.waitForResponse(r=>r.url().endsWith('/manual-takeover')&&r.request().method()==='POST'&&!!r.request().postDataJSON().risk_confirmation)
   await page.getByRole('button',{name:'人工接管',exact:true}).first().click()
+  expect((await (await challenge).json()).error_code).toBe('MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED')
   const ack=await takeover
   expect(ack.status()).toBe(200)
   expect(await ack.json()).toMatchObject({status:'manual_takeover',provider_post:false})
@@ -96,6 +98,7 @@ test('R6 manual release works with provider read and retry disabled',async({page
   await dialog.getByRole('checkbox').check()
   await expect(confirm).toBeEnabled()
   await expect(confirm).toHaveCSS('background-color','rgb(15, 118, 110)')
+  if(process.env.BYL_E2E_VISUAL_EVIDENCE_DIR) await dialog.screenshot({path:process.env.BYL_E2E_VISUAL_EVIDENCE_DIR+'/moreplus-manual-confirm.png'})
   const shipping=page.waitForResponse(r=>r.url().endsWith('/manual-takeover-ship')&&r.request().method()==='POST')
   await dialog.getByRole('button',{name:'确认发货',exact:true}).click()
   const shipped=await shipping
