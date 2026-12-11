@@ -1,8 +1,10 @@
 <?php
 
+use App\Modules\Orders\Experience\Controllers\ChunyiAccountingController;
 use App\Modules\Orders\Experience\Controllers\KolLogisticsController;
 use App\Modules\Orders\Experience\Controllers\KolOrderLinkPreviewController;
 use App\Modules\Orders\Experience\Controllers\OrderAddressController;
+use App\Modules\Orders\Experience\Controllers\OrderAmazonShipmentController;
 use App\Modules\Orders\Experience\Controllers\OrderCollaborationPartnerController;
 use App\Modules\Orders\Experience\Controllers\OrderContactController;
 use App\Modules\Orders\Experience\Controllers\OrderController;
@@ -55,12 +57,20 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::patch('/orders/{order}/workflow-status', [OrderController::class, 'updateWorkflowStatus'])->middleware('can:orders.view')->whereNumber('order')->name('orders.workflow-status.update');
     Route::delete('/orders/{order}/auxiliary-status/{code}', [OrderController::class, 'removeAuxiliaryStatus'])
         ->middleware(['can:orders.view', 'can:orders.edit'])->whereNumber('order')->where('code', '[a-z_]+')->name('orders.auxiliary-status.remove');
+    Route::redirect('/orders/collaboration/cy', '/orders/collaboration/cy/order')->middleware('can:orders.view')->name('orders.collaboration.cy');
+    Route::get('/orders/collaboration/cy/order', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.cy.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
+    Route::get('/orders/collaboration/cy/order/export', [OrderController::class, 'export'])->middleware('can:orders.view')->name('orders.collaboration.cy.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
+    Route::get('/orders/collaboration/cy/accounting', [ChunyiAccountingController::class, 'index'])->middleware(['can:orders.view', 'can:accounting.view'])->name('orders.collaboration.cy.accounting');
+    Route::post('/orders/collaboration/cy/accounting/operation-fee/{order}', [ChunyiAccountingController::class, 'operationFee'])->whereNumber('order')->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1']);
+    Route::post('/orders/collaboration/cy/accounting/archives', [ChunyiAccountingController::class, 'archive'])->middleware(['can:orders.view', 'can:accounting.view', 'throttle:5,1']);
+    Route::get('/orders/collaboration/cy/accounting/archives/{archive}', [ChunyiAccountingController::class, 'original'])->whereNumber('archive')->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1']);
+    Route::get('/orders/collaboration/cy/accounting/export', [ChunyiAccountingController::class, 'export'])->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1'])->name('orders.collaboration.cy.accounting.export');
     Route::get('/orders/collaboration', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
     Route::patch('/orders/collaboration/shipment-notifications', [OrderController::class, 'setShipmentNotifications'])->middleware(['can:orders.view', 'can:orders.edit', 'throttle:100,1'])->name('orders.collaboration.shipment-notifications');
     Route::get('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.partners');
     Route::post('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'store'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.store');
     Route::patch('/orders/collaboration/partners/{partner}', [OrderCollaborationPartnerController::class, 'update'])->middleware('can:system.permissions.manage')->name('orders.collaboration.partners.update');
-    Route::get('/orders/collaboration/amazon-shipment-export', [\App\Modules\Orders\Experience\Controllers\OrderAmazonShipmentController::class, 'export'])->middleware('can:orders.view')->name('orders.collaboration.amazon-shipment-export');
+    Route::get('/orders/collaboration/amazon-shipment-export', [OrderAmazonShipmentController::class, 'export'])->middleware('can:orders.view')->name('orders.collaboration.amazon-shipment-export');
     Route::get('/orders/collaboration/export', [OrderController::class, 'export'])->middleware('can:orders.view')->name('orders.export.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
     Route::get('/orders/procurement', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.procurement')->defaults('order_kind', 'all')->defaults('order_scope', 'external_warehouse');
     Route::patch('/orders/{order}/address', [OrderAddressController::class, 'updateDerived'])

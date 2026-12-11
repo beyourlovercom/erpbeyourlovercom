@@ -76,4 +76,24 @@ final class ProductTagsWorkflowTest extends TestCase
         $this->assertSame(['爆款','利润款'], $p->tags()->pluck('name')->all());
         $this->assertNull($p->fresh()->sale_sync_outbox_id);
     }
+    public function test_multi_tag_batch_preserves_other_tags_and_untouched_products(): void
+    {
+        $p = Product::create(['sku'=>'TAG-MULTI','name'=>'Multi']);
+        $q = Product::create(['sku'=>'TAG-MULTI-2','name'=>'Second']);
+        $other = Product::create(['sku'=>'TAG-OTHER','name'=>'Other']);
+        $hot = ProductTag::where('name','爆款')->firstOrFail();
+        $profit = ProductTag::where('name','利润款')->firstOrFail();
+        $potential = ProductTag::where('name','潜力款')->firstOrFail();
+        $p->tags()->attach($hot->id);
+        $this->actingAs($this->userWith(['products.view','products.operate']))
+            ->post('/products/tags/bulk',['product_ids'=>[$p->id,$q->id],'action'=>'add_tag','tag_ids'=>[$profit->id,$potential->id]])->assertRedirect();
+        $this->assertCount(3,$p->fresh()->tags);
+        $this->assertCount(2,$q->fresh()->tags);
+        $this->assertCount(0,$other->fresh()->tags);
+        $this->post('/products/tags/bulk',['product_ids'=>[$p->id,$q->id],'action'=>'remove_tag','tag_ids'=>[$profit->id,$potential->id]])->assertRedirect();
+        $this->assertSame([$hot->id],$p->fresh()->tags->modelKeys());
+        $this->assertCount(0,$q->fresh()->tags);
+        $this->assertDatabaseCount('sync_outbox',0);
+    }
+
 }

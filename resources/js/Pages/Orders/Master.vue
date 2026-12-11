@@ -22,6 +22,7 @@ type MasterOrder = {
   workflow_status_projection?: { code: string; en: string; zh: string; color: string; source: string }
   workflow_revision?: number; can_edit_workflow_status?: boolean
   workflow_status_options?: { code: string; en: string; zh: string; color: string; mutable: boolean }[]
+  tracking_carrier?: string | null
   warehouse: string | null; recipient: string | null; email: string | null
   skus: string; sku_display?:string; material_full_name: string; date: string | null; owner: string | null; contact_user_name?: string | null; detail_url: string
 }
@@ -121,6 +122,7 @@ const rows = computed<GridListRow[]>(() => props.orders.data.map(order => ({
   workflow_status_options: order.workflow_status_options,
   archive_state: archiveZh[order.archive_state] ?? '—',
   warehouse: order.warehouse ?? '未分仓',
+  tracking_carrier: order.tracking_carrier,
   recipient: order.recipient ?? '—',
   email: order.email ?? '—',
   sku: order.skus || '—',
@@ -200,6 +202,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
         </GlobalGrid>
         <template #fallback><div class="master-loading" role="status">正在加载订单总表…</div></template>
       </Suspense>
+      <p class="master-help">点击物流单号复制，点击查询图标在新窗口查看物流。<a href="/guides/help/tracking-center-v1" target="_blank" rel="noopener noreferrer">物流查询操作指南 ↗</a></p>
       <p class="master-help">说明：真实订单状态始终只读；“工作状态”下拉统一使用订单权限和审计接口，不能凭显示名称生成发货或签收记录。运营归档保留历史；回收站仅管理员可查看。</p>
     </section>
   </PageLayout>

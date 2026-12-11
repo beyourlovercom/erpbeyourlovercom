@@ -64,6 +64,46 @@ final class DerivedOrderDetailsTest extends TestCase
         $this->actingAs($viewer)->get('/customers/orders/'.$root->id)->assertOk();
     }
 
+    public function test_pending_replacement_can_change_physical_product_without_changing_parent_or_revenue(): void
+    {
+        $editor = $this->userWith(['orders.view', 'orders.edit']);
+        $root = $this->order('customer', $editor, 'REPL-ROOT');
+        $root->forceFill(['order_status' => 'shipped', 'order_total' => '29.99'])->save();
+        $child = $this->order('fulfillment_derived', $editor, 'REPL-ROOT-R1', $root);
+        $child->forceFill(['fulfillment_role' => 'replacement', 'fulfillment_suffix' => 'R1'])->save();
+        $original = \App\Modules\Products\Infrastructure\Models\Product::create(['sku' => 'REPL-OLD', 'name' => 'Old', 'product_type' => 'simple']);
+        $new = \App\Modules\Products\Infrastructure\Models\Product::create(['sku' => 'REPL-NEW', 'name' => 'New', 'product_type' => 'simple']);
+        $root->items()->create(['product_id' => $original->id, 'sku' => $original->sku, 'product_summary' => 'Old',
+            'quantity' => 1, 'unit_price' => '29.99', 'line_revenue' => '29.99', 'woocommerce_line_item_id' => 123]);
+        $item = $child->items()->create(['product_id' => $original->id, 'sku' => $original->sku, 'product_summary' => 'Old',
+            'quantity' => 1, 'unit_price' => '0.00', 'line_revenue' => '0.00', 'woocommerce_line_item_id' => 123]);
+        $child->shipment()->create(['shipment_status' => 'pending']);
+        $path = '/customers/orders/'.$child->id;
+        $this->actingAs($editor)->get($path)->assertOk()->assertInertia(fn ($page) => $page->where('canEditReplacementItems', true));
+        $items = [['id' => $item->id, 'product_id' => $new->id, 'quantity' => 2, 'unit_price' => '0.00', 'product_summary' => 'Old']];
+        $preview = $this->actingAs($editor)->postJson($path.'/items/preview', ['items' => $items])->assertOk()
+            ->assertJsonPath('can_save_direct', true)->json();
+        $paidItems = $items;
+        $paidItems[0]['unit_price'] = '1.00';
+        $this->actingAs($editor)->patch($path, ['items' => $paidItems])->assertSessionHasErrors('items.0.unit_price');
+        $this->actingAs($editor)->patch($path, ['items' => $items, 'expected_revision' => $preview['expected_revision'], 'order_total' => '99.00'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('REPL-NEW', $item->fresh()->sku);
+        $this->assertSame('New', $item->fresh()->product_summary);
+        $this->assertSame(2, (int) $item->fresh()->quantity);
+        $this->assertSame('0.00', $item->fresh()->line_revenue);
+        $this->assertNull($item->fresh()->woocommerce_line_item_id);
+        $this->assertSame('REPL-ROOT-R1', $child->fresh()->erp_order_id);
+        $this->assertSame('REPL-OLD', $root->items()->sole()->sku);
+        $this->assertSame('29.99', $root->fresh()->order_total);
+        $this->assertSame('pending', $child->shipment()->sole()->shipment_status);
+        $this->actingAs($editor)->patch($path, ['items' => $items, 'expected_revision' => $preview['expected_revision']])->assertStatus(409);
+        $this->actingAs($this->userWith(['orders.view']))->patch($path, ['items' => $items])->assertForbidden();
+        $child->shipment()->update(['tracking_number' => 'SYNTHETIC-TRACKING']);
+        $this->actingAs($editor)->get($path)->assertOk()->assertInertia(fn ($page) => $page->where('canEditReplacementItems', false));
+        $this->actingAs($editor)->patch($path, ['items' => $items])->assertStatus(409);
+    }
+
     public function test_kol_derived_detail_inherits_parent_ownership_and_stays_out_of_customer_route(): void
     {
         $owner = $this->userWith(['orders.view', 'kol.view', 'kol.operate']);

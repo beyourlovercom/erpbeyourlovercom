@@ -245,6 +245,7 @@ final class OrderMasterController
                     'workflow_status_options' => $workflowPolicy['options'],
                     'archive_state' => $isTrash ? 'trash' : ($isOperational ? 'operational' : 'normal'),
                     'warehouse' => app(OrderWarehouseRouting::class)->project($order)['name'],
+                    'tracking_carrier' => $order->shipment?->carrier,
                     'recipient' => $order->address?->recipient_name,
                     'email' => $order->address?->email,
                     'skus' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->unique()->implode(' / '),

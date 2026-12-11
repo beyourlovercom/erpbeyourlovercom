@@ -22,6 +22,22 @@ describe('CA documents',()=>{
   expect(axios.post).toHaveBeenLastCalledWith(base+'/submit',expect.objectContaining({snapshot_hash:'a',payload_hash:'b',acknowledged:true}),expect.anything())
   expect(w.text()).toContain('下载完整备货 ZIP');w.unmount()
  })
+ it('requires explicit product data confirmation before independent SKU registration',async()=>{
+  vi.resetAllMocks()
+  vi.mocked(axios.get).mockResolvedValue({data:{inbound:{status:'not_created',label_ready:false,sku_registration_enabled:true}}})
+  const sku={sku:'ERP-102',product_id:102,status:'missing',defaults:{sku_name:'ERP 102',weight:673,length:25,width:18,height:10,include_battery:'N'}}
+  vi.mocked(axios.post).mockResolvedValueOnce({data:{snapshot_hash:'h',sku_catalog:[sku]}}).mockResolvedValueOnce({data:{snapshot_hash:'h',sku_catalog:[{...sku,status:'ready'}]}})
+  const w=mount(Documents,{props});await flushPromises()
+  await w.findAll('button').find(b=>b.text()==='单独核对 / 注册 ERP SKU')!.trigger('click');await flushPromises()
+  expect(w.text()).toContain('ERP-102 · 新商品注册资料')
+  const button=()=>w.findAll('button').find(b=>b.text().includes('确认核对 / 注册新 SKU'))!
+  expect(button().attributes('disabled')).toBeDefined()
+  await w.find('fieldset input[type="checkbox"]').setValue(true)
+  expect(button().attributes('disabled')).toBeUndefined()
+  await button().trigger('click');await flushPromises()
+  expect(axios.post).toHaveBeenLastCalledWith(base+'/sku-register',expect.objectContaining({snapshot_hash:'h',sku_profiles:{'ERP-102':expect.objectContaining({weight:673,acknowledged:true})}}),expect.anything())
+  expect(w.text()).toContain('ERP-102 · 已存在');w.unmount()
+ })
  it('polls pending full package and downloads ZIP without source selection',async()=>{
   vi.resetAllMocks();vi.useFakeTimers()
   const create=vi.fn(()=> 'blob:fixture'), revoke=vi.fn()

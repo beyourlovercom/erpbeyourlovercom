@@ -17,17 +17,17 @@
     "retention": "Keep business evidence and unresolved outcomes for the KOL lifetime; no automatic age-based deletion or replays.",
     "recovery": "Restore from verified database backup; reconcile any running or uncertain external write against the provider before retry. Temporary credentials are not recovered from SQL; use existing authorized credential recovery."
   },
-  "2026_12_08_103000_add_order_total_to_orders.php": {
-    "classification": "L1",
-    "growth_bound": "One nullable decimal column per existing business order; no new rows, no polling history.",
-    "retention": "Retain alongside canonical order and existing audit history; do not delete or reinterpret payment/refund evidence.",
-    "recovery": "Use verified pre-release database backup and preserve audited order total corrections; do not drop a populated column without preserving its business values."
-  },
   "2026_12_07_170000_create_independent_restock_orders.php": {
     "classification": "L1",
     "growth_bound": "One row per independent restock order and at most two immutable version rows per order; draft revisions update the order row.",
     "retention": "Retain business orders and version history; no age-based deletion.",
     "recovery": "Restore both tables from a verified database backup with warehouse and actor references; preserve immutable version payloads."
+  },
+  "2026_12_08_103000_add_order_total_to_orders.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable decimal column per existing business order; no new rows, no polling history.",
+    "retention": "Retain alongside canonical order and existing audit history; do not delete or reinterpret payment/refund evidence.",
+    "recovery": "Use verified pre-release database backup and preserve audited order total corrections; do not drop a populated column without preserving its business values."
   },
   "2026_12_08_170000_create_independent_restock_scm_links.php": {
     "classification": "L1",
@@ -52,6 +52,12 @@
     "growth_bound": "Each successful scan capped at 10,000 OMS orders; schedule at most 48 automatic scans per day plus throttled authorized manual scans. One observation per provider order per run; one original per warehouse and SHA256. Growth must be monitored before expanding scope.",
     "retention": "Retain all fee evidence versions and original invoice bytes pending explicit verified archive policy; no automatic deletion. Original financial records remain independent.",
     "recovery": "Verify database backup and private original file SHA256; preserve all successful scans and comparison archives before any schema rollback. Disable sync before recovery; do not reapply financial records."
+  },
+  "2026_12_10_180000_add_tracking_url_template_to_logistics_carriers.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable URL template per existing carrier, no tracking history or polling rows.",
+    "retention": "Retain carrier configuration and existing carrier history.",
+    "recovery": "Verified database backup; preserve configured templates before rollback."
   },
   "2026_12_10_180000_create_ca_restock_inbounds.php": {
     "classification": "L1",
@@ -88,6 +94,18 @@
     "growth_bound": "One bounded baseline map per canonical ERP parent product, one entry per affected Woo target; no polling rows. Last checked timestamp is overwritten.",
     "retention": "Keep current sale-control baseline while any linked target is protected; restore and clear an entry only after verified release. Existing outbox and audit history remain independent.",
     "recovery": "Disable outbound and reconcile jobs; restore from verified backup and compare exact Woo target states before releasing any protection."
+  },
+  "2026_12_11_130000_create_chunyi_bill_archives.php": {
+    "classification": "L2",
+    "growth_bound": "One private original per SHA256, max 8 MiB / 10002 detail rows; append-only operation-fee revision per authorized adjustment; all uploads and adjustments throttled.",
+    "retention": "Immutable original historical bill and exact order/tracking index; preserve audited operation fee revisions. No automatic deletion or accounting posting.",
+    "recovery": "Verify database and private file backup SHA256; refuse destructive rollback with archived data."
+  },
+  "2026_12_11_170000_create_ca_sku_registrations.php": {
+    "classification": "L1",
+    "growth_bound": "One durable claim per warehouse, customer and exact ERP SKU; refresh updates the same claim, no polling rows.",
+    "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
+    "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
   },
   "2026_12_11_040000_create_marketing_blog_publications.php": {
     "classification": "L2",

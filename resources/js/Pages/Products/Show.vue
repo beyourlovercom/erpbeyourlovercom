@@ -317,7 +317,6 @@ const selectRelative = async (tab: Tab, delta: number) => {
 
 
       <div v-if="activeTab === '概览'" id="product360-0" class="product360-overview" role="tabpanel" tabindex="0">
-        <ProductTagsEditor v-if="productTags" :detail="productTags" :can-operate="canOperate" />
         <div class="product360-overview-top">
           <article class="erp-form-card product360-summary-card product360-summary-sales"><div class="product360-summary-head"><span class="product360-summary-icon">售</span><h3>销售摘要</h3></div><div class="product360-kpis"><div><small>近 30 天</small><strong>{{ sales.units_30d }}<small class="product360-unit">件</small></strong><span>{{ sales.order_count_30d }} 笔订单</span></div><div><small>近 90 天</small><strong>{{ sales.units_90d }}<small class="product360-unit">件</small></strong><span>{{ sales.order_count_90d }} 笔订单</span></div><div><small>累计</small><strong>{{ sales.lifetime_units }}<small class="product360-unit">件</small></strong><span>{{ sales.lifetime_order_count }} 笔订单</span></div></div></article>
           <article class="erp-form-card product360-summary-card product360-summary-kol"><div class="product360-summary-head"><span class="product360-summary-icon">发</span><h3>网红发货摘要</h3><span class="product360-summary-help" title="仅统计已实际发货的 KOL 履约订单，按发货日期与当前产品数量聚合">ⓘ</span></div><div class="product360-kpis"><div><small>近 30 天</small><strong>{{ kolShipping.units_30d }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.shipment_count_30d }} 笔发货</span></div><div><small>近 90 天</small><strong>{{ kolShipping.units_90d }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.shipment_count_90d }} 笔发货</span></div><div><small>累计</small><strong>{{ kolShipping.lifetime_units }}<small class="product360-unit">件</small></strong><span>{{ kolShipping.lifetime_shipment_count }} 笔发货</span></div></div></article>
@@ -327,7 +326,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
           <article class="erp-form-card product360-summary-card"><div class="product360-summary-head"><span class="product360-summary-icon product360-summary-icon-logistics">物</span><h3>物流摘要</h3></div><p>净重：{{ weight(product.weight_kg) }} · 运重：{{ weight(product.shipping_weight_kg) }}</p><p>尺寸：{{ [product.length_cm, product.width_cm, product.height_cm].every(v => v !== null && v !== undefined) ? `${product.length_cm} × ${product.width_cm} × ${product.height_cm} cm` : '—' }}</p></article>
           <article class="erp-form-card product360-summary-card"><div class="product360-summary-head"><span class="product360-summary-icon product360-summary-icon-stock">库</span><h3>库存摘要</h3></div><div v-if="inventory.length" class="product360-stock-summary"><span v-for="row in inventory" :key="row.warehouse_id">{{ row.warehouse_name }}：{{ row.quantity_available === null ? '库存未知' : `${row.quantity_available} 可用` }}</span></div><p v-else class="mvp-empty">暂无活跃仓库库存数据</p></article>
         </div>
-        <article class="erp-form-card product360-woo-overview"><div class="product360-summary-head"><span class="product360-summary-icon">W</span><h3>WooCommerce 摘要</h3></div><template v-if="woo"><p>{{ display(woo.short_description || woo.description) }}</p><p>状态：{{ display(woo.provider_status) }} · 分类：{{ woo.categories.join('、') || '—' }} · 最近同步：{{ date(woo.last_synced_at) }}</p></template><p v-else class="mvp-empty">暂无 WooCommerce 产品数据</p></article>
+        <ProductTagsEditor v-if="productTags" :detail="productTags" :can-operate="canOperate" />
       </div>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数总览'" class="erp-form-card" role="tabpanel" tabindex="0">
         <div class="product360-inline-head">
@@ -583,7 +582,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
 .product360-image img { width: 100%; height: 100%; border-radius: 10px; object-fit: cover; }
 .product360-thumbnails { display: flex; gap: 4px; margin-top: 6px; max-width: 104px; overflow: auto; }
 .product360-thumbnails img { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 4px; object-fit: cover; }
-.product360-woo-overview { margin-bottom: 0 !important; }
+.product360-overview :deep(.product-tag-editor) { margin-bottom: 0; }
 .product360-woo-description { white-space: pre-wrap; line-height: 1.6; }
 .product360-sync-history { margin-top: 18px; border-top: 1px solid #e3e7ea; padding-top: 12px; }
 .product360-sync-history h4 { margin: 0 0 8px; }

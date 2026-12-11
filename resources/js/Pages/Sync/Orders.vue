@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingNumber from "../../Components/DataGrid/TrackingNumber.vue"
 import { Head, router } from '@inertiajs/vue3'
 import axios from 'axios'
 import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
@@ -505,7 +506,7 @@ const hasActiveFilters = computed(() => Boolean(
               <td>{{ sourceName(order.source_type) }}</td>
               <td>{{ order.recipient_name || '—' }}</td>
               <td>{{ order.carrier ? (carrierLabels?.[order.carrier] ?? order.carrier) : '—' }}</td>
-              <td class="tracking-number" :title="order.tracking_number || ''">{{ order.tracking_number || '—' }}</td>
+              <td class="tracking-number"><TrackingNumber :value="order.tracking_number" :carrier="order.carrier"/></td>
               <td class="operational-actions">
                 <a class="mvp-button" :href="`/customers/orders/${order.id}`">查看订单</a>
                 <button

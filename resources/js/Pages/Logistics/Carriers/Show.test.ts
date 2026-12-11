@@ -7,6 +7,7 @@ vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },
   Link: { props: ['href'], template: '<a :href="href"><slot /></a>' },
   router: { get, patch },
+  usePage: () => ({props:{trackingRules:[]}}),
 }))
 vi.mock('../../../Layouts/AuthenticatedLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
 vi.mock('../../../Components/Logistics/StatusBar.vue', () => ({ default: { template: '<div />' } }))
@@ -36,6 +37,7 @@ describe('Carrier detail ledger', () => {
     expect(wrapper.text()).toContain('暂无真实签收状态证据')
     expect(wrapper.text()).toContain('USD 33.75')
     expect(wrapper.text()).toContain('BILL-1')
+    expect(wrapper.get('a[aria-label="官网物流查询 DHL-1"]').attributes('target')).toBe('_blank')
     expect(wrapper.text()).not.toContain('ORDER-DHL-1')
     expect(wrapper.text()).not.toContain('ERP-DHL-1')
   })
@@ -63,9 +65,10 @@ describe('Carrier detail ledger', () => {
     const displayInput=wrapper.get('input[aria-label="前台显示名"]')
     expect(displayInput.attributes('disabled')).toBeUndefined()
     await displayInput.setValue('敦豪优先')
+    await wrapper.get('input[placeholder="https://物流官网/track?number={tracking_number}"]').setValue('https://www.dhl.de/track?piececode={tracking_number}')
     const save=wrapper.findAll('button').find(button=>button.text()==='保存物流商')!
     await save.trigger('click')
-    expect(patch).toHaveBeenCalledWith('/logistics/carriers/DHL', expect.objectContaining({display_name:'敦豪优先',name_zh:'敦豪',name_en:'DHL',aftership_slug:'dhl-api'}), expect.any(Object))
+    expect(patch).toHaveBeenCalledWith('/logistics/carriers/DHL', expect.objectContaining({display_name:'敦豪优先',name_zh:'敦豪',name_en:'DHL',aftership_slug:'dhl-api',tracking_url_template:'https://www.dhl.de/track?piececode={tracking_number}'}), expect.any(Object))
     expect((wrapper.get('input[placeholder="English"]').element as HTMLInputElement).value).toBe('DHL Paket Domestic')
   })
 
