@@ -15,6 +15,8 @@ vi.mock('../../lib/allocationCostConfirmation', async importOriginal => ({
   }),
 }))
 
+const orderFormSpies = vi.hoisted(() => ({ patch: vi.fn(), transform: vi.fn().mockReturnThis() }))
+
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },
   router: { post: vi.fn(), delete: vi.fn(), visit: vi.fn(), reload: vi.fn() },
@@ -24,8 +26,8 @@ vi.mock('@inertiajs/vue3', () => ({
       ...data,
       processing: false,
       errors: {},
-      patch: vi.fn(),
-      transform: vi.fn().mockReturnThis(),
+      patch: orderFormSpies.patch,
+      transform: orderFormSpies.transform,
       reset: vi.fn(),
       clearErrors: vi.fn(),
     }
@@ -199,6 +201,34 @@ describe('Orders/Show V2', () => {
     expect(wrapper.find('[data-testid="move-to-trash"]').exists()).toBe(false)
     expect(wrapper.get('#order-section-order-info').find('select').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('allows only eligible replacement items to use the order patch with zero prices and revision', async () => {
+    const child = { ...baseOrder, id: 11, order_kind: 'fulfillment_derived',
+      items: [{ ...baseOrder.items[0], unit_price: '0.00' }],
+      fulfillment_parent: { id: 1, erp_order_id: '007-0908-c1', order_kind: 'customer', url: '/customers/orders/1' } }
+    orderFormSpies.patch.mockClear()
+    orderFormSpies.transform.mockClear()
+    const wrapper = mount(Show, { props: { order: child, audit, canEditOrder: true,
+      canEditReplacementItems: true, replacementItemRevision: 'revision-test' } })
+    await wrapper.get('[data-testid="order-edit"]').trigger('click')
+    const row = wrapper.get('#order-section-items .ord-item-row')
+    expect(row.find('.sku-combobox-stub').exists()).toBe(true)
+    expect(row.get('input[step="0.01"]').attributes('disabled')).toBeDefined()
+    await row.get('input[type="number"][min="1"]').setValue('3')
+    await wrapper.findAll('button').find(b => b.text() === '保存订单')!.trigger('click')
+    expect(orderFormSpies.patch).toHaveBeenLastCalledWith('/customers/orders/11', expect.any(Object))
+    const transform = orderFormSpies.transform.mock.lastCall![0]
+    const payload = transform({ items: [{ id: 10, sku: 'NEW-SKU', product_id: 6, quantity: 3, unit_price: '99.00' }], amendment_reason: 'exchange', order_total: '29.99' })
+    expect(payload).toMatchObject({ expected_revision: 'revision-test', items: [{ sku: 'NEW-SKU', quantity: 3, unit_price: '0.00' }] })
+    expect(payload).not.toHaveProperty('order_total')
+    wrapper.unmount()
+    orderFormSpies.patch.mockClear()
+    const blocked = mount(Show, { props: { order: child, audit, canEditOrder: true, canEditReplacementItems: false } })
+    await blocked.get('[data-testid="order-edit"]').trigger('click')
+    expect(blocked.find('#order-section-items .sku-combobox-stub').exists()).toBe(false)
+    await blocked.findAll('button').find(b => b.text() === '保存订单')!.trigger('click')
+    expect(orderFormSpies.patch).toHaveBeenLastCalledWith('/orders/11/address', expect.any(Object))
   })
 
   it('shows saved recipient customs ID on KOL and customer orders, hiding empty IDs', () => {

@@ -176,6 +176,8 @@ const props = withDefaults(defineProps<{
   isDomesticFactory?: boolean
   canMarkDomesticStockout?: boolean
   canEditOrder?: boolean
+  canEditReplacementItems?: boolean
+  replacementItemRevision?: string | null
   canEditContact?: boolean
   contactOptions?: {value: number; label: string}[]
   canSyncChildAddresses?: boolean
@@ -387,7 +389,13 @@ const submitTrash = () => {
   })
 }
 
-const enterEditMode = () => { editMode.value = true }
+const enterEditMode = () => {
+  if (isDerivedOrder.value && props.canEditReplacementItems) {
+    Object.assign(form, makeFormData())
+    form.clearErrors()
+  }
+  editMode.value = true
+}
 const addOrderItem = () => {
   form.items.push({ id: null, product_id: null, sku: '', product_summary: '', quantity: 1, unit_price: '0.00' })
   form.clearErrors('items')
@@ -414,7 +422,7 @@ const cancelEdit = () => {
 }
 
 const submit = () => {
-  if (isDerivedOrder.value) {
+  if (isDerivedOrder.value && (!props.canEditReplacementItems || !hasItemChanges())) {
     form.transform(data => ({
       recipient_name: data.recipient_name, phone: data.phone, country: data.country,
       province_state: data.province_state, city: data.city,
@@ -429,6 +437,16 @@ const submit = () => {
   const itemsChanged = hasItemChanges()
   form.transform(data => {
     const { items, order_total, ...otherFields } = data
+    if (isDerivedOrder.value) {
+      return {
+        items: items.map(item => ({ ...item, unit_price: '0.00' })),
+        amendment_reason: data.amendment_reason,
+        expected_revision: props.replacementItemRevision,
+        recipient_name: data.recipient_name, phone: data.phone, country: data.country,
+        province_state: data.province_state, city: data.city,
+        address_line_1: data.address_line_1, address_line_2: data.address_line_2, postal_code: data.postal_code,
+      }
+    }
     const initialTotal = displayedOrderTotal()
     const totalChanged = String(order_total) !== (initialTotal ?? '') &&
       (initialTotal === null || String(order_total) === '' || Number(order_total) !== Number(initialTotal))
@@ -1223,7 +1241,7 @@ onBeforeUnmount(() => {
           <div>
             <p class="ord-kicker">{{ displayedOrderKind }}</p>
             <h1 class="erp-form-title">{{ order.erp_order_id ?? '—' }}</h1>
-            <p v-if="editMode" class="erp-form-subtitle">{{ isDerivedOrder ? '子订单仅编辑收件与地址；SKU、金额及履约信息保持不变。' : '人工确认后可直接保存商品变更。' }}</p>
+            <p v-if="editMode" class="erp-form-subtitle">{{ isDerivedOrder ? (canEditReplacementItems ? '可调整未提交仓库的补发商品及收件地址；不改变原订单及销售金额。' : '子订单仅编辑收件与地址；SKU、金额及履约信息保持不变。') : '人工确认后可直接保存商品变更。' }}</p>
           </div>
           <div class="erp-form-header-actions page-header-actions">
             <div class="ord-adjacent-navigation" role="group" aria-label="订单快速切换">
@@ -1736,7 +1754,7 @@ onBeforeUnmount(() => {
           </div>
           </div>
           <!-- View mode: condensed, non-editable SKU table. Financial totals are not inferred from fulfillment lines. -->
-          <div v-if="!editMode || isDerivedOrder" class="ord-summary-table-wrap">
+          <div v-if="!editMode || (isDerivedOrder && !canEditReplacementItems)" class="ord-summary-table-wrap">
             <table class="ord-summary-table" aria-label="订单商品摘要">
               <thead><tr><th scope="col">SKU</th><th scope="col">产品</th><th scope="col">数量</th><th scope="col">单价</th></tr></thead>
               <tbody>
@@ -1761,7 +1779,7 @@ onBeforeUnmount(() => {
                 <SkuCombobox
                   v-model="item.sku"
                   :product-id="item.product_id"
-                  @update:product-id="(id) => { item.product_id = id }"
+                  @update:product-id="(id) => { if (item.product_id !== id && isDerivedOrder) item.product_summary = ''; item.product_id = id }"
                 />
                 <p v-if="(form.errors as Record<string, string>)[`items.${index}.product_id`]" class="erp-field-error">
                   {{ (form.errors as Record<string, string>)[`items.${index}.product_id`] }}
@@ -1777,13 +1795,13 @@ onBeforeUnmount(() => {
               </div>
               <div class="erp-form-field">
                 <label class="erp-form-label">单价（{{ form.currency }}）</label>
-                <input v-model="item.unit_price" type="number" min="0" step="0.01" class="erp-input" required>
+                <input v-model="item.unit_price" type="number" min="0" step="0.01" class="erp-input" :disabled="isDerivedOrder" required>
               </div>
               <button type="button" class="erp-btn erp-btn-secondary" :disabled="form.items.length <= 1" @click="removeOrderItem(index)">删除商品</button>
             </div>
             <button type="button" class="erp-btn erp-btn-secondary ord-add-product" @click="addOrderItem">+ 增加商品 / 赠品</button>
             <p class="ord-item-gift-hint">赠品使用真实 SKU，数量需大于 0；纯赠品价格可填 0。</p>
-            <div class="ord-item-row">
+            <div v-if="!isDerivedOrder" class="ord-item-row">
               <div class="erp-form-field">
                 <label class="erp-form-label">商品金额合计（{{ form.currency }}）</label>
                 <div class="erp-readonly-input">{{ itemsTotal(form.items) }}</div>
@@ -1795,8 +1813,8 @@ onBeforeUnmount(() => {
               </div>
               <button type="button" class="erp-btn erp-btn-secondary" @click="form.order_total = itemsTotal(form.items)">按商品金额计算</button>
             </div>
-            <p class="ord-item-gift-hint">总价可独立调整，不要求等于商品合计；仅修改 ERP 订单金额，不执行扣款或退款。</p>
-            <label v-if="order.source_type === 'woocommerce'" class="erp-form-label">
+            <p v-if="!isDerivedOrder" class="ord-item-gift-hint">总价可独立调整，不要求等于商品合计；仅修改 ERP 订单金额，不执行扣款或退款。</p>
+            <label v-if="order.source_type === 'woocommerce' || canEditReplacementItems" class="erp-form-label">
               人工修改原因
               <textarea v-model="form.amendment_reason" class="erp-textarea" rows="2" placeholder="例如客户部分退款、协商调价或产品更换"/>
               <p v-if="form.errors.amendment_reason" class="erp-field-error">{{ form.errors.amendment_reason }}</p>

@@ -308,6 +308,12 @@ final class OrderService
                         $payload['source_product_summary'] = $resolved['product_summary'];
                         $payload['resolved_fulfillment_sku'] = null;
                         $payload['final_sku'] = null;
+                        if ($lockedOrder->fulfillment_role === 'replacement' && $existingItem
+                            && (int) $existingItem->product_id !== (int) $item['product_id']) {
+                            // A replacement SKU is not the original Woo purchased line.
+                            $payload['woocommerce_line_item_id'] = null;
+                            $payload['woocommerce_component_index'] = 0;
+                        }
                     }
                     if ($existingItem) {
                         $existingItem->update($payload);
