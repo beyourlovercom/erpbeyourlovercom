@@ -53,7 +53,23 @@ final class CanadaSkuRegistration
             $claim=DB::table('ca_sku_registrations')->where('warehouse_id',$c->warehouse_id)->where('customer',$customer)->where('sku',$sku)->first();
             if($claim&&((int)$claim->product_id!==(int)$p->id||($claim->remote_sku_id&&$remote&&$claim->remote_sku_id!==$remote['sku_id'])))throw new RuntimeException('CA_SKU_CATALOG_IDENTITY_CONFLICT');
             $out[]=['sku'=>$sku,'product_id'=>(int)$p->id,'status'=>$remote?(($remote['status']??null)==='C'?'ready':'pending_review'):($claim?'uncertain':'missing'),
-                'defaults'=>['sku_name'=>preg_replace('/[^A-Za-z0-9 ]/',' ',$sku),'weight'=>$p->shipping_weight_kg!==null?(int)round((float)$p->shipping_weight_kg*1000):null,'length'=>$p->length_cm,'width'=>$p->width_cm,'height'=>$p->height_cm,'include_battery'=>$p->has_battery===null?null:((bool)$p->has_battery?'Y':'N')]];
+                'defaults'=>self::erpDefaults($p)];
+        }
+        return $out;
+    }
+
+    /** Only map actual compatible ERP master fields; packaging method and battery specifications
+     * have no verified equivalent in the current master schema. Never infer them from an alias. */
+    private static function erpDefaults(object $p):array
+    {
+        $name=trim((string)$p->name);
+        $positive=static fn($v,$max)=>is_numeric($v)&&(float)$v>0&&(float)$v<=$max;
+        $g=$positive($p->shipping_weight_kg,99999.999)?(int)round((float)$p->shipping_weight_kg*1000):null;
+        $out=['sku_name'=>preg_match('/^[A-Za-z0-9 ]{1,120}$/D',$name)?$name:null,
+            'weight'=>$g>0?$g:null,'include_battery'=>$p->has_battery===null?null:((bool)$p->has_battery?'Y':'N')];
+        foreach(['length','width','height'] as $k){
+            $v=$p->{$k.'_cm'};
+            $out[$k]=$positive($v,99999.999)&&round((float)$v,3)>=0.001?(float)$v:null;
         }
         return $out;
     }
@@ -95,7 +111,12 @@ final class CanadaSkuRegistration
             if($row['status']==='ready')continue;
             if($row['status']!=='missing')throw new RuntimeException('CA_SKU_REGISTRATION_PENDING');
             $profile=$profiles[$row['sku']]??[];
-            if(!is_array($profile)||($row['defaults']['include_battery']!==null&&($profile['include_battery']??null)!==$row['defaults']['include_battery']))throw new RuntimeException('CA_SKU_PRODUCT_DATA_REQUIRED');
+            if(!is_array($profile))throw new RuntimeException('CA_SKU_PRODUCT_DATA_REQUIRED');
+            // ERP master values are authoritative even if a stale or tampered browser sends other values.
+            // A conflicting battery declaration is explicitly rejected; never downgrade a battery product.
+            $defaults=array_filter($row['defaults'],static fn($v)=>$v!==null);
+            if(isset($defaults['include_battery'],$profile['include_battery'])&&$profile['include_battery']!==$defaults['include_battery'])throw new RuntimeException('CA_SKU_PRODUCT_DATA_REQUIRED');
+            $profile=array_replace($profile,$defaults);
             if(!self::allowed($orderId))throw new RuntimeException('CA_SKU_CREATE_NOT_AUTHORIZED');
             $plans[]=[$row,self::payload($row['sku'],$customer,$profile)];
         }
