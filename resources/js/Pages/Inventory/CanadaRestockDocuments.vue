@@ -106,8 +106,8 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
         <legend>{{row.sku}} · 新商品注册资料</legend>
         <p>重量及尺寸为 ERP 参考值，请确认单品实际包装。不得复用相似 SKU 条码或猜测电池参数。</p>
         <template v-for="f in fields" :key="f.key"><label v-if="showField(profiles[row.sku],f.key)">{{f.label}}
-         <select v-if="f.options" v-model="profiles[row.sku][f.key]" :disabled="busy"><option :value="null">请选择</option><option v-for="opt in f.options" :key="opt[0]" :value="opt[0]">{{opt[1]}}</option></select>
-         <input v-else v-model="profiles[row.sku][f.key]" :type="f.type||'text'" :step="f.type==='number'?'any':undefined" :disabled="busy">
+         <select v-if="f.options" v-model="profiles[row.sku][f.key]" :aria-label="f.label" :disabled="busy" @change="profiles[row.sku].acknowledged=false"><option :value="null">请选择</option><option v-for="opt in f.options" :key="opt[0]" :value="opt[0]">{{opt[1]}}</option></select>
+         <input v-else v-model="profiles[row.sku][f.key]" :aria-label="f.label" :type="f.type||'text'" :step="f.type==='number'?'any':undefined" :disabled="busy" @input="profiles[row.sku].acknowledged=false">
         </label></template>
         <label><input v-model="profiles[row.sku].acknowledged" type="checkbox" :disabled="busy">已核实上述商品、包装及电池资料</label>
        </fieldset>
