@@ -42,6 +42,8 @@ const props = defineProps<{orderFields?:OrderFieldRegistryProjection|null; order
   collaborationUnnotifiedCount?: number | null
   canManageShipmentNotifications?: boolean
   canPartnerPricing?: boolean
+  fixedCollaborationPartner?: string|null
+  canCollaborationAccounting?: boolean
   savedViews: SavedView[]
   canAmazonFbm?: boolean
   canExport: boolean
@@ -89,12 +91,12 @@ const filters = reactive({
 const showNewView = ref(false)
 const newViewName = ref('')
 
-const basePath = computed(() => props.orderScope === 'collaboration' ? '/orders/collaboration' : (props.orderScope === 'external_warehouse' ? '/orders/procurement' : (props.orderKind === 'all' ? '/orders' : (props.orderKind === 'kol_fulfillment' ? '/kol/orders' : '/customers/orders'))))
+const basePath = computed(() => props.orderScope === 'collaboration' ? (props.fixedCollaborationPartner === 'CHUNYI' ? '/orders/collaboration/cy/order' : '/orders/collaboration') : (props.orderScope === 'external_warehouse' ? '/orders/procurement' : (props.orderKind === 'all' ? '/orders' : (props.orderKind === 'kol_fulfillment' ? '/kol/orders' : '/customers/orders'))))
 const activePartner = computed(() => props.collaborationPartners?.find(p => String(p.id) === String(props.filters.partner_id ?? '')))
 const pinnedCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => ['CHUNYI','AMAZON_JENNY'].includes(p.code)).sort((a,b) => ['CHUNYI','AMAZON_JENNY'].indexOf(a.code) - ['CHUNYI','AMAZON_JENNY'].indexOf(b.code)))
 const otherCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => !['CHUNYI','AMAZON_JENNY'].includes(p.code)))
-const partnerWorkspaceUrl = (id: string) => '/orders/collaboration' + (id ? '?partner_id=' + encodeURIComponent(id) : '')
-const heading = computed(() => props.orderScope === 'collaboration' ? '合作订单' : (props.orderScope === 'external_warehouse' ? '外采订单' : (props.orderKind === 'all' ? '全部订单' : (props.orderKind === 'kol_fulfillment' ? '网红履约订单' : '客户订单'))))
+const partnerWorkspaceUrl = (id: string) => props.collaborationPartners?.some(p=>String(p.id)===id&&p.code==='CHUNYI') ? '/orders/collaboration/cy/order' : '/orders/collaboration' + (id ? '?partner_id=' + encodeURIComponent(id) : '')
+const heading = computed(() => props.orderScope === 'collaboration' ? (props.fixedCollaborationPartner==='CHUNYI'?'春意 · 合作订单':'合作订单') : (props.orderScope === 'external_warehouse' ? '外采订单' : (props.orderKind === 'all' ? '全部订单' : (props.orderKind === 'kol_fulfillment' ? '网红履约订单' : '客户订单'))))
 const systemViews = computed(() => [
   { key: 'all', label: '全部订单' },
   { key: 'pending', label: '待发订单' },
@@ -165,7 +167,7 @@ const applySystemView = (view: string) => {
 const applySavedView = (saved: SavedView) => {
   filters.search = saved.filters_json.search ?? ''
   filters.source_type = saved.filters_json.source_type ?? ''
-  filters.partner_id = saved.filters_json.partner_id ?? ''
+  filters.partner_id = props.fixedCollaborationPartner ? (props.filters.partner_id ?? '') : (saved.filters_json.partner_id ?? '')
   filters.order_status = saved.filters_json.order_status ?? ''
   filters.workflow_status = saved.filters_json.workflow_status ?? ''
   filters.view = saved.filters_json.view ?? 'all'
@@ -376,6 +378,10 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
                 <select aria-label="更多合作商" :value="activePartner && otherCollaborationPartners.some(p=>p.id===activePartner?.id) ? filters.partner_id : filters.partner_id === 'unassigned' ? 'unassigned' : ''" @change="router.get(partnerWorkspaceUrl(($event.target as HTMLSelectElement).value))">
                   <option value="">更多合作商</option><option v-for="p in otherCollaborationPartners" :key="p.id" :value="String(p.id)">{{ p.name }}</option><option value="unassigned">待确认（历史）</option>
                 </select>
+              </nav>
+              <nav v-if="fixedCollaborationPartner==='CHUNYI'" aria-label="春意子页面" class="collaboration-partner-tabs">
+                <Link href="/orders/collaboration/cy/order" class="view-tab active">订单管理</Link>
+                <Link v-if="canCollaborationAccounting" href="/orders/collaboration/cy/accounting" class="view-tab">月度财务结算</Link>
               </nav>
             </div>
           </template>

@@ -88,5 +88,11 @@
     "growth_bound": "One bounded baseline map per canonical ERP parent product, one entry per affected Woo target; no polling rows. Last checked timestamp is overwritten.",
     "retention": "Keep current sale-control baseline while any linked target is protected; restore and clear an entry only after verified release. Existing outbox and audit history remain independent.",
     "recovery": "Disable outbound and reconcile jobs; restore from verified backup and compare exact Woo target states before releasing any protection."
+  },
+  "2026_12_11_130000_create_chunyi_bill_archives.php": {
+    "classification": "L2",
+    "growth_bound": "One private original per SHA256, max 8 MiB / 10002 detail rows; append-only operation-fee revision per authorized adjustment; all uploads and adjustments throttled.",
+    "retention": "Immutable original historical bill and exact order/tracking index; preserve audited operation fee revisions. No automatic deletion or accounting posting.",
+    "recovery": "Verify database and private file backup SHA256; refuse destructive rollback with archived data."
   }
 }
