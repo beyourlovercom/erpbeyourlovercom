@@ -77,7 +77,7 @@ class User extends Authenticatable
                 : $roles->flatMap(fn (Role $role) => $role->permissions->pluck('key'))->unique()->values()->all();
         }
 
-        if ($roles->contains('key', 'chunyi_external')) {
+        if ($roles->contains(fn ($r) => in_array($r->key, ['chunyi_external', 'dealer_external'], true))) {
             $superAdmin = false;
             $keys = [];
         }
