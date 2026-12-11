@@ -108,6 +108,18 @@ final class CanadaInboundRestockTest extends TestCase
         self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.sku.create')));
         self::assertNotContains('grl.wms.inbound.create',$this->calls);
     }
+    public function test_registration_uses_erp_master_and_requires_only_missing_fields():void
+    {
+        $this->enableRegistration();
+        DB::table('products')->where('id',102)->update(['name'=>'NAUGHTY CLOCK','shipping_weight_kg'=>0.673,'length_cm'=>25,'width_cm'=>18,'height_cm'=>10,'has_battery'=>false]);
+        $p=$this->postJson($this->base.'/sku-preview')->assertOk()->assertJsonPath('sku_catalog.1.defaults.sku_name','NAUGHTY CLOCK')->assertJsonPath('sku_catalog.1.defaults.weight',673)->json();
+        $missing=['wrapping'=>'H','appearance'=>'RS','logistics_package'=>'Y','package_material'=>'PA','acknowledged'=>true];
+        $this->postJson($this->base.'/sku-register',['snapshot_hash'=>$p['snapshot_hash'],'sku_profiles'=>['ERP-102'=>$missing],'acknowledged'=>true])->assertOk();
+        $claim=DB::table('ca_sku_registrations')->where('sku','ERP-102')->sole();
+        $body=json_decode($claim->request_payload,true);
+        self::assertSame('NAUGHTY CLOCK',$body['sku_name']);self::assertSame(673,$body['weight']);self::assertEquals(25,$body['length']);self::assertSame('N',$body['include_battery']);
+        self::assertArrayNotHasKey('product_code',$body);
+    }
     public function test_registration_timeout_never_resends_and_recovers_by_readback():void
     {
         $this->enableRegistration();$this->skuCreateMode='timeout';
