@@ -206,15 +206,23 @@ final class Supply
         return [$known,$uncertain];
     }
 
-    public function forWarehouse(object $warehouse): array
+    public function forWarehouse(object $warehouse, bool $includeForecastBatches = false): array
     {
         $out=[]; $records=collect($this->tracking->records())->keyBy('id');
         $links=DB::table('independent_restock_scm_links')->get()->groupBy('order_id');
         $linkedIds=$links->flatten(1)->pluck('batch_id')->all();
         $orders=DB::table('independent_restock_orders as o')->join('independent_restock_versions as v','v.order_id','=','o.id')
             ->where('o.warehouse_id',$warehouse->id)->where(function($q){$q->where(fn($q)=>$q->where('o.status','arranged')->where('v.version',1))->orWhere(fn($q)=>$q->where('o.status','final')->where('v.version',2));})
-            ->get(['o.id','o.status','v.payload']);
+            ->get(['o.id','o.reference','o.status','v.payload']);
         $add=function($id,$field,$n)use(&$out){$out[$id][$field]=($out[$id][$field]??0)+max(0,$n);};
+        $addBatch=function($p,$order,$id,$kind,$known,$uncertain,$completed=false)use(&$out,$includeForecastBatches){
+            if(!$includeForecastBatches)return;
+            $out[$p]['forecast_batches'][$id]=[
+                'id'=>$id,'order_id'=>(int)$order->id,'reference'=>$order->reference,'kind'=>$kind,
+                'quantity'=>max(0,$known)+max(0,$uncertain),'confirmed_quantity'=>max(0,$known),
+                'uncertain_quantity'=>max(0,$uncertain),'verified_completed'=>$completed,
+            ];
+        };
         foreach ($orders as $order) {
             $remaining=self::quantities(json_decode($order->payload,true,512,JSON_THROW_ON_ERROR));
             foreach ($links->get($order->id,[]) as $link) {
@@ -222,14 +230,18 @@ final class Supply
                 foreach ($qty as $p=>$n) $remaining[$p]=max(0,($remaining[$p]??0)-$n);
                 $batch=$records->get($link->batch_id);
                 if (!$batch || !self::matchesWarehouse($batch,$warehouse) || self::batchQuantities($batch)!==$qty) {
-                    foreach($qty as $p=>$n)$add($p,'uncertain',$n);
+                    foreach($qty as $p=>$n){$add($p,'uncertain',$n);$addBatch($p,$order,'scm:'.$link->batch_id,'transit',0,$n);}
                     continue;
                 }
                 [$known,$unknown]=self::outstanding($qty,$batch);
                 foreach($known as $p=>$n)$add($p,'transit',$n);
                 foreach($unknown as $p=>$n)$add($p,'uncertain',$n);
+                $proofs=array_values(array_filter($batch['warehouseEvidence']??[],fn($e)=>($e['kind']??null)==='provider_match'));
+                $proof=count($proofs)===1?$proofs[0]:null;
+                $complete=$proof && !empty($batch['inboundLink']) && $proof['reference']===$batch['inboundLink']['reference'] && ($proof['putaway']??null)===array_sum($qty) && ($proof['received']??null)===array_sum($qty) && ($proof['damaged']??null)===0;
+                foreach($qty as $p=>$n)$addBatch($p,$order,'scm:'.$link->batch_id,'transit',$known[$p]??0,$unknown[$p]??0,(bool)$complete);
             }
-            foreach($remaining as $p=>$n)$add($p,'preparing',$n);
+            foreach($remaining as $p=>$n){$add($p,'preparing',$n);if($n>0)$addBatch($p,$order,'order:'.$order->id,'preparing',$n,0);}
         }
         // Unlinked historical SCM quantities are advisory only: their overlap with
         // previously activated inventory or independent orders is not established.
