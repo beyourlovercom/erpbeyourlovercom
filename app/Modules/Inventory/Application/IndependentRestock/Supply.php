@@ -215,12 +215,12 @@ final class Supply
             ->where('o.warehouse_id',$warehouse->id)->where(function($q){$q->where(fn($q)=>$q->where('o.status','arranged')->where('v.version',1))->orWhere(fn($q)=>$q->where('o.status','final')->where('v.version',2));})
             ->get(['o.id','o.reference','o.status','v.payload']);
         $add=function($id,$field,$n)use(&$out){$out[$id][$field]=($out[$id][$field]??0)+max(0,$n);};
-        $addBatch=function($p,$order,$id,$kind,$known,$uncertain,$completed=false)use(&$out,$includeForecastBatches){
+        $addBatch=function($p,$order,$id,$kind,$known,$uncertain,$completed=false,$completedQty=0)use(&$out,$includeForecastBatches){
             if(!$includeForecastBatches)return;
             $out[$p]['forecast_batches'][$id]=[
                 'id'=>$id,'order_id'=>(int)$order->id,'reference'=>$order->reference,'kind'=>$kind,
                 'quantity'=>max(0,$known)+max(0,$uncertain),'confirmed_quantity'=>max(0,$known),
-                'uncertain_quantity'=>max(0,$uncertain),'verified_completed'=>$completed,
+                'uncertain_quantity'=>max(0,$uncertain),'verified_completed'=>$completed,'completed_quantity'=>$completed?max(0,$completedQty):0,
             ];
         };
         foreach ($orders as $order) {
@@ -239,7 +239,7 @@ final class Supply
                 $proofs=array_values(array_filter($batch['warehouseEvidence']??[],fn($e)=>($e['kind']??null)==='provider_match'));
                 $proof=count($proofs)===1?$proofs[0]:null;
                 $complete=$proof && !empty($batch['inboundLink']) && $proof['reference']===$batch['inboundLink']['reference'] && ($proof['putaway']??null)===array_sum($qty) && ($proof['received']??null)===array_sum($qty) && ($proof['damaged']??null)===0;
-                foreach($qty as $p=>$n)$addBatch($p,$order,'scm:'.$link->batch_id,'transit',$known[$p]??0,$unknown[$p]??0,(bool)$complete);
+                foreach($qty as $p=>$n)$addBatch($p,$order,'scm:'.$link->batch_id,'transit',$known[$p]??0,$unknown[$p]??0,(bool)$complete,$n);
             }
             foreach($remaining as $p=>$n){$add($p,'preparing',$n);if($n>0)$addBatch($p,$order,'order:'.$order->id,'preparing',$n,0);}
         }

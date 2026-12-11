@@ -28,7 +28,7 @@ final class InventoryController
 
     public function dashboard(): Response
     {
-        return Inertia::render('Inventory/Dashboard', ['summary' => $this->inventory->dashboard(), 'overdue' => $this->overdue->report()['summary'], 'canManage' => auth()->user()?->can(AuthorizationKeys::InventoryWarehousesManage->value) ?? false]);
+        return Inertia::render('Inventory/Dashboard', ['summary' => $this->inventory->dashboard(), 'overdue' => $this->overdue->report()['summary'], 'canManage' => auth()->user()?->can(AuthorizationKeys::InventoryWarehousesManage->value) ?? false, 'restockGapEnabled'=>(bool)config('restock_gap.enabled')]);
     }
 
     public function warehouses(): Response

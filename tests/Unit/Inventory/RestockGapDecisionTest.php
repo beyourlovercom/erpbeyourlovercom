@@ -75,6 +75,26 @@ final class RestockGapDecisionTest extends TestCase
         self::assertSame('following',$p->evaluate($this->snapshot(),$a,'2027-01-31')['state']);
     }
 
+    public function test_normal_preparation_to_split_transport_is_quiet(): void
+    {
+        $p=new RestockGapDecision();$a=$this->accepted();
+        $a['batches']=['order:7'=>['kind'=>'preparing','order_id'=>7,'quantity'=>300,'expected_sellable_on'=>'2027-01-30']];
+        $c=$this->snapshot();
+        $c['batches']=[
+            'scm:a'=>['kind'=>'transit','order_id'=>7,'quantity'=>120,'expected_sellable_on'=>'2027-01-30'],
+            'scm:b'=>['kind'=>'transit','order_id'=>7,'quantity'=>180,'expected_sellable_on'=>'2027-01-30'],
+        ];
+        self::assertSame('following',$p->evaluate($c,$a,'2026-12-20')['state']);
+        $c['batches']['scm:b']['quantity']=100;
+        self::assertSame('supply_missing',$p->evaluate($c,$a,'2026-12-20')['reason']);
+    }
+
+    public function test_unaccepted_early_stockout_reopens(): void
+    {
+        $c=$this->snapshot();$c['available']=0;
+        self::assertSame('unexpected_stockout',(new RestockGapDecision())->evaluate($c,$this->accepted(),'2026-12-30')['reason']);
+    }
+
     public function test_resolution_and_invalid_data(): void
     {
         $p=new RestockGapDecision();$c=$this->snapshot();$c['has_gap']=false;

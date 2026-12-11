@@ -741,3 +741,27 @@ Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
 if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
 }
+
+
+// Advisory stock-gap monitoring; explicitly enabled after isolated UAT.
+Artisan::command('inventory:refresh-restock-gaps', function (
+    \App\Modules\Inventory\Application\RestockGapSource $source,
+    \App\Modules\Inventory\Application\RestockGapCases $cases
+): int {
+    if (!config('restock_gap.enabled')) return 0;
+    $failed=false;
+    foreach($source->warehouses() as $warehouse){
+        try {
+            $cases->refresh($warehouse);
+        } catch (\Throwable $e) {
+            report($e);
+            $failed=true;
+            $this->error('Restock gap refresh failed: '.$warehouse->code);
+        }
+    }
+    return $failed?1:0;
+});
+if (config('restock_gap.enabled')) {
+    Schedule::command('inventory:refresh-restock-gaps --no-interaction')->dailyAt('08:00')
+        ->timezone('Asia/Shanghai')->name('inventory.restock-gaps.refresh')->withoutOverlapping(30);
+}

@@ -106,5 +106,11 @@
     "growth_bound": "One durable claim per warehouse, customer and exact ERP SKU; refresh updates the same claim, no polling rows.",
     "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
     "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
+  },
+  "2026_12_11_173000_create_inventory_restock_gap_cases.php": {
+    "classification": "L2",
+    "growth_bound": "One current risk case per warehouse and canonical product; one estimate per warehouse and linked source identity. No poll-event rows. Meaningful transitions and operator actions use existing audit records.",
+    "retention": "Retain accepted decisions, changed estimates and resolution evidence; no age-based deletion.",
+    "recovery": "Verify pre-release database backup; preserve case and estimate rows and audit records before rollback. Never restore forecast as physical inventory."
   }
 }

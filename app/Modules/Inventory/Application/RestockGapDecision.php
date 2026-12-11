@@ -19,7 +19,7 @@ final class RestockGapDecision
         if (!($current['data_valid'] ?? false)) {
             return ['state'=>'needs_action','reason'=>'data_unverified'];
         }
-        if (!($current['has_gap'] ?? false) && !($current['timing_uncertain'] ?? false)) {
+        if (!($current['has_gap'] ?? false)) {
             return ['state'=>'resolved','reason'=>null];
         }
         if (!$accepted) {
@@ -29,13 +29,35 @@ final class RestockGapDecision
         $new = $current['batches'] ?? [];
         foreach ($old as $id=>$baseline) {
             // Verified physical completion is distinct from a missing batch.
-            if (!isset($new[$id])) {
-                if (!in_array($id, $current['verified_completed_ids'] ?? [], true)) {
-                    return ['state'=>'needs_action','reason'=>'supply_missing'];
-                }
+            if (($baseline['verified_completed'] ?? false)) {
                 continue;
             }
+            if (!isset($new[$id]) || (($baseline['kind'] ?? '') === 'preparing' && ($new[$id]['quantity'] ?? 0) < ($baseline['quantity'] ?? 0))) {
+                if (in_array($id, $current['verified_completed_ids'] ?? [], true)) {
+                    continue;
+                }
+                // V2 preparation can become one or more linked SCM batches.
+                // Count only canonical sibling parts not already in the baseline.
+                $replacement = ($baseline['kind'] ?? '') === 'preparing' && isset($baseline['order_id'])
+                    ? array_filter($new, fn($part,$key)=>$key!==$id && !isset($old[$key]) && ($part['order_id']??null)===$baseline['order_id'], ARRAY_FILTER_USE_BOTH)
+                    : [];
+                $remaining = (int)($new[$id]['quantity']??0);
+                foreach($replacement as $part) {
+                    $remaining += (int)($part['quantity']??0)+(int)($part['completed_quantity']??0);
+                    $before=$baseline['expected_sellable_on']??null;
+                    $after=$part['expected_sellable_on']??null;
+                    if ($before && !$after && empty($part['verified_completed'])) return ['state'=>'needs_action','reason'=>'eta_lost'];
+                    if ($before && $after && (int)(new DateTimeImmutable($before))->diff(new DateTimeImmutable($after))->format('%r%a') >= self::DELAY_DAYS) return ['state'=>'needs_action','reason'=>'eta_delayed'];
+                }
+                if ($remaining < (int)($baseline['quantity']??0)) {
+                    return ['state'=>'needs_action','reason'=>'supply_missing'];
+                }
+                if (!isset($new[$id])) continue;
+                // The reduced preparation is accounted for by linked batches.
+                $baseline['quantity'] = $new[$id]['quantity'];
+            }
             $now = $new[$id];
+            if (($now['verified_completed'] ?? false)) continue;
             if (($now['cancelled'] ?? false) || ($now['quantity'] ?? 0) < ($baseline['quantity'] ?? 0) - ($now['verified_putaway_qty'] ?? 0)) {
                 return ['state'=>'needs_action','reason'=>'supply_reduced'];
             }
@@ -61,6 +83,9 @@ final class RestockGapDecision
         }
         $first = $current['first_gap_on'] ?? null;
         $oldFirst = $accepted['first_gap_on'] ?? null;
+        if (($current['available']??null)===0 && $oldFirst && $today<$oldFirst) {
+            return ['state'=>'needs_action','reason'=>'unexpected_stockout'];
+        }
         if ($first && $oldFirst && $first < $oldFirst && (int)(new DateTimeImmutable($first))->diff(new DateTimeImmutable($oldFirst))->format('%a') >= self::DELAY_DAYS) {
             return ['state'=>'needs_action','reason'=>'gap_earlier'];
         }
