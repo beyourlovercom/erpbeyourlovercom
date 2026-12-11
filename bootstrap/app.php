@@ -43,6 +43,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             ApplyLocalAdminBypass::class,
             EnsureActiveAuthenticatedUser::class,
+            \App\Modules\Identity\Experience\Middleware\RestrictChunyiExternalWorkspace::class,
             HandleInertiaRequests::class,
         ]);
         $middleware->prepend(ObserveErpRequest::class);

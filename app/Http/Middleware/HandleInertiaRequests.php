@@ -2,10 +2,13 @@
 
 namespace App\Http\Middleware;
 
+use App\Modules\Logistics\Application\TrackingLinkRules;
 use App\Modules\NotificationCenter\Application\NotificationCenterProjector;
+use App\Modules\Orders\Application\ChunyiWorkspaceAccess;
 use App\Modules\Shell\Application\ErpShellNavigation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Inertia\Inertia;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -15,6 +18,9 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
+        if (ChunyiWorkspaceAccess::external($user)) {
+            return [...parent::share($request), 'auth' => ['user' => $user->only(['id', 'name'])], 'shellNavigation' => [], 'notificationCenter' => ['unread_count' => 0, 'items' => []], 'workspaceKeepAlivePilot' => false, 'workspaceKeepAliveExpanded' => false];
+        }
         $flash = [
             'success' => $request->session()->get('success'),
             'error' => $request->session()->get('error'),
@@ -27,22 +33,21 @@ class HandleInertiaRequests extends Middleware
         $workspaceProduction = app()->environment('production') && config('workspace_keepalive.production_enabled') === true;
         $workspacePilot = $user !== null && ($workspaceProduction || (app()->environment(['local', 'testing', 'local-migration']) && config('workspace_keepalive.pilot') === true));
 
-
         return [
             ...parent::share($request),
             'auth' => ['user' => $user?->only(['id', 'name', 'email'])],
-            'workspaceKeepAlivePilot' => \Inertia\Inertia::always($workspacePilot),
-            'workspaceKeepAliveExpanded' => \Inertia\Inertia::always($workspacePilot && ($workspaceProduction || config('workspace_keepalive.expanded') === true)),
-            'workspaceKeepAliveLease' => \Inertia\Inertia::always(fn () => $workspacePilot ? [
+            'workspaceKeepAlivePilot' => Inertia::always($workspacePilot),
+            'workspaceKeepAliveExpanded' => Inertia::always($workspacePilot && ($workspaceProduction || config('workspace_keepalive.expanded') === true)),
+            'workspaceKeepAliveLease' => Inertia::always(fn () => $workspacePilot ? [
                 'scope' => hash_hmac('sha256', $request->session()->getId().'|'.$user->workspacePermissionFingerprint(), (string) config('app.key')),
                 'issuedAt' => (int) floor(microtime(true) * 1000),
                 'full' => ! $request->headers->has('X-Inertia-Partial-Data') && ! $request->headers->has('X-Inertia-Partial-Except'),
             ] : null),
             // Only execute shared shell queries when Inertia actually requests these props.
             // Partial reloads of a table/order must not re-query navigation and notifications.
-            'trackingRules' => fn () => $user ? \App\Modules\Logistics\Application\TrackingLinkRules::forBrowser() : [],
+            'trackingRules' => fn () => $user ? TrackingLinkRules::forBrowser() : [],
             'shellNavigation' => fn () => $user ? app(ErpShellNavigation::class)->for($user) : [],
-            'notificationCenter' => fn () => $user ? app(NotificationCenterProjector::class)->summary($user) : ['unread_count'=>0, 'items'=>[]],
+            'notificationCenter' => fn () => $user ? app(NotificationCenterProjector::class)->summary($user) : ['unread_count' => 0, 'items' => []],
             'flash' => [
                 'feedback_id' => $hasFeedback ? (string) Str::uuid() : null,
                 ...$flash,

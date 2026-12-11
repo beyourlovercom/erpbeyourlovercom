@@ -27,6 +27,7 @@ use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
+use App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Application\CollaborationShipmentTracking;
@@ -39,13 +40,13 @@ use App\Modules\Orders\Application\OrderContactProjection;
 use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderItemAmendmentPreflight;
 use App\Modules\Orders\Application\OrderKind;
-use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderPackagingReferenceProjection;
 use App\Modules\Orders\Application\OrderProgressTransitionService;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Application\OrderSourceType;
+use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Application\OrderWorkflowStatus;
 use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
@@ -100,6 +101,9 @@ final class OrderController
         if ($scope === 'collaboration') {
             $filters['collaboration_scope'] = true;
             $filters['collaboration_partner_filter'] = $this->partnerFilter($request);
+            if ($request->route('fixed_partner') === 'CHUNYI') {
+                $filters['chunyi_view_state'] = $request->query('view_state', 'all');
+            }
         }
         if ($scope === 'external_warehouse') {
             $filters['warehouse_ownership'] = 'external';
@@ -166,6 +170,7 @@ final class OrderController
             'orders' => $orders->through(fn (Order $order): array => $this->orderData($order, $trackingStatuses[(int) $order->shipment?->id] ?? null, $customerGlobalGridEnabled && $kind !== OrderKind::KolFulfillment && $scope !== 'external_warehouse', $fallbackProducts, $scope === 'collaboration'))->toArray(),
             'filters' => [
                 'grid_contact' => $filters['contact_filter'],
+                'view_state' => $filters['chunyi_view_state'] ?? null,
                 ...$request->only(['search', 'source_type', 'order_status', 'workflow_status', 'view', 'warehouse_route_code']),
                 ...($scope === 'collaboration' ? ['partner_id' => $this->partnerFilter($request) ?? ''] : []),
                 ...($serverGridEnabled ? ['sort' => $sort, 'direction' => $direction, 'per_page' => $allRowsAllowed ? 'all' : (string) $orders->perPage(), ...($omsGridEnabled ? ['oms_grid' => '1'] : []), ...$gridColumnFilters] : []),
@@ -804,7 +809,7 @@ final class OrderController
             && ! $order->isOperationallyArchived() && ! $authority->isOperationallyArchived()
             && $order->order_status === OrderStatus::PendingShipment
             && ($order->shipment === null || $order->shipment->shipment_status === 'pending')
-            && \App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence::hasNoExternalClaim($order);
+            && UnsubmittedFulfillmentEvidence::hasNoExternalClaim($order);
     }
 
     private function updateReplacementItems(Request $request, Order $order): RedirectResponse
@@ -982,6 +987,9 @@ final class OrderController
         if ($scope === 'collaboration') {
             $filters['collaboration_scope'] = true;
             $filters['collaboration_partner_filter'] = $this->partnerFilter($request);
+            if ($request->route('fixed_partner') === 'CHUNYI') {
+                $filters['chunyi_view_state'] = $request->query('view_state', 'all');
+            }
         }
         if ($scope === 'external_warehouse') {
             $filters['warehouse_ownership'] = 'external';

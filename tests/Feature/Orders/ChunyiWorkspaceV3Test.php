@@ -1,0 +1,128 @@
+<?php
+
+namespace Tests\Feature\Orders;
+
+use App\Models\Role;
+use App\Models\User;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
+use App\Modules\Products\Infrastructure\Models\Product;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+final class ChunyiWorkspaceV3Test extends TestCase
+{
+    use RefreshDatabase;
+
+    private function external(): User
+    {
+        $u = User::factory()->create(['is_active' => true]);
+        $u->roles()->attach(Role::where('key', 'chunyi_external')->firstOrFail());
+
+        return $u->fresh();
+    }
+
+    private function quote(int $partner, Product $p, string $price = '28.00'): int
+    {
+        $now = now();
+        $id = DB::table('b2b_price_books')->insertGetId(['kind' => 'partner', 'identity_key' => 'partner:'.$partner, 'partner_id' => $partner, 'created_at' => $now, 'updated_at' => $now]);
+        $r = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $id, 'state' => 'published', 'payload' => json_encode(['currency' => 'USD', 'rows' => [['product_id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'unit_price' => $price]]]), 'submitted_by' => 1, 'created_at' => $now, 'updated_at' => $now]);
+        DB::table('b2b_price_books')->where('id', $id)->update(['published_revision_id' => $r]);
+
+        return $r;
+    }
+
+    private function row(string $number = '10376936035852901'): array
+    {
+        return ['external_order_number' => $number, 'order_date' => '2026-11-25', 'sku' => 'CY-V3-FIX', 'quantity' => '1', 'recipient_name' => 'Fixture', 'phone' => '5550000000', 'country' => 'US', 'province_state' => 'CA', 'city' => 'Los Angeles', 'address_line_1' => 'Fixture 1', 'postal_code' => '90001', 'currency' => 'EUR', 'unit_price' => '0.01', 'owner' => 'untrusted'];
+    }
+
+    public function test_external_scope_and_canonical_quote_intake(): void
+    {
+        $this->withoutVite();
+        $u = $this->external();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $j = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
+        $p = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        $base = '/orders/collaboration/cy';
+        $this->actingAs($u)->get('/dashboard')->assertRedirect($base.'/order');
+        $this->get('/orders/collaboration')->assertForbidden();
+        $this->get('/orders/collaboration/pricing?partner_id='.$j->id)->assertForbidden();
+        $this->get('/accounting')->assertForbidden();
+        $this->get('/settings/users')->assertForbidden();
+        $this->get($base.'/price')->assertOk()->assertInertia(fn (Assert $a) => $a->where('quote.revision', null));
+        $this->postJson($base.'/import/preview', ['rows' => [$this->row()]])->assertUnprocessable();
+        $this->assertDatabaseCount('orders', 0);
+        $r = $this->quote($cy->id, $p);
+        $this->get($base.'/price?partner_id='.$j->id)->assertOk()->assertInertia(fn (Assert $a) => $a->where('quote.revision', $r)->where('quote.rows.0.unit_price', '28.00'));
+        $payload = ['rows' => [$this->row()]];
+        $preview = $this->postJson($base.'/import/preview', $payload)->assertOk()->assertJsonPath('preview.0.unit_price', '28.00')->assertJsonPath('valid_count', 1)->json();
+        $this->assertNotEmpty($preview['token']);
+        $this->assertDatabaseCount('orders', 0);
+        $this->postJson($base.'/import/confirm', $payload + ['token' => $preview['token'], 'confirmed' => true])->assertOk()->assertJsonPath('created', 1);
+        $o = Order::firstOrFail();
+        $this->assertSame((int) $cy->id, (int) $o->collaboration_partner_id);
+        $this->assertSame('USD', $o->currency);
+        $this->assertSame('28.00', (string) $o->items()->first()->unit_price);
+        $this->assertSame('CY52901-007', $o->erp_order_id);
+        $this->postJson($base.'/import/confirm', $payload + ['token' => $preview['token'], 'confirmed' => true])->assertUnprocessable();
+        $this->get($base.'/order?partner_id='.$j->id.'&view_state=pending')->assertOk()->assertInertia(fn (Assert $a) => $a->component('Orders/ChunyiWorkspace')->where('counts.pending', 1)->where('orders.total', 1)->where('orders.data.0.order_number', $o->erp_order_id)->missing('orders.data.0.owner_id'));
+        $this->get($base.'/order?view_state=shipped')->assertOk()->assertInertia(fn (Assert $a) => $a->where('orders.total', 0));
+        $this->get($base.'/accounting?month=2026-11&operation=999')->assertOk()->assertInertia(fn (Assert $a) => $a->where('report.operation_cents', 100));
+        $this->postJson($base.'/accounting/operation-fee/'.$o->id, ['amount' => '9.00', 'reason' => 'forbidden', 'confirmed' => true])->assertForbidden();
+        $this->get('/customers/orders/'.$o->id)->assertForbidden();
+        $this->get($base.'/order/'.$o->id.'/edit')->assertOk()->assertJsonPath('address.recipient_name', 'Fixture');
+        $this->patchJson($base.'/order/'.$o->id, [...$this->row(), 'recipient_name' => 'Corrected Fixture', 'reason' => 'Address correction', 'unit_price' => '1.00', 'collaboration_partner_id' => $j->id])->assertOk();
+        $this->assertSame('Corrected Fixture', $o->address()->first()->recipient_name);
+        $this->assertSame('28.00', (string) $o->items()->first()->unit_price);
+        $wh = Warehouse::where('code', 'US-LA')->firstOrFail();
+        $o->shipment()->create(['warehouse_id' => $wh->id, 'shipment_status' => 'pending']);
+        $this->patchJson($base.'/order/'.$o->id, [...$this->row(), 'recipient_name' => 'Forbidden', 'reason' => 'After allocation'])->assertStatus(409);
+        $this->assertSame('Corrected Fixture', $o->address()->first()->recipient_name);
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('b2b_wallet_entries', 0);
+    }
+
+    public function test_quote_change_and_csv_and_cross_partner_isolation(): void
+    {
+        $this->withoutVite();
+        $u = $this->external();
+        $cy = OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail();
+        $j = OrderCollaborationPartner::where('code', 'AMAZON_JENNY')->firstOrFail();
+        $p = Product::create(['sku' => 'CY-V3-FIX', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        $r = $this->quote($cy->id, $p);
+        $other = Order::create(['internal_order_number' => 'JENNY-FIX', 'erp_order_id' => 'AJ12345-007', 'external_order_number' => 'JENNY-SECRET-0001', 'order_kind' => 'customer', 'source_type' => 'collaboration', 'collaboration_partner_id' => $j->id, 'order_date' => '2026-11-25', 'order_status' => 'shipped', 'currency' => 'USD']);
+        // Defense in depth: accidental broad role does not broaden this external account.
+        $role = Role::create(['key' => 'cy-test-broad', 'label' => 'Fixture broad']);
+        foreach (['orders.view', 'accounting.view', 'analysis.view', 'b2b.partner.view', 'system.permissions.manage'] as $k) {
+            $role->permissions()->firstOrCreate(['key' => $k], ['label' => $k]);
+        }
+        $u->roles()->attach($role);
+        $this->actingAs($u->fresh());
+        $base = '/orders/collaboration/cy';
+        $this->get('/orders/collaboration')->assertForbidden();
+        $this->get('/settings/users')->assertForbidden();
+        $this->get($base.'/order/'.$other->id.'/edit')->assertNotFound();
+        $this->get($base.'/order?partner_id='.$j->id)->assertOk()->assertInertia(fn (Assert $a) => $a->where('orders.total', 0)->where('shellNavigation', []));
+        $row = $this->row('10376936035852902');
+        $csv = implode(',', array_keys($row))."\n".implode(',', array_values($row))."\n";
+        $file = fn () => UploadedFile::fake()->createWithContent('cy.csv', $csv);
+        $preview = $this->post($base.'/import/preview', ['file' => $file(), 'format' => 'standard'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('preview.0.unit_price', '28.00')->json();
+        $old = DB::table('b2b_price_revisions')->where('id', $r)->first();
+        $payload = json_decode($old->payload, true);
+        $payload['rows'][0]['unit_price'] = '29.00';
+        $new = DB::table('b2b_price_revisions')->insertGetId(['book_id' => $old->book_id, 'state' => 'published', 'payload' => json_encode($payload), 'submitted_by' => $u->id, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('b2b_price_books')->where('id', $old->book_id)->update(['published_revision_id' => $new]);
+        $this->post($base.'/import/confirm', ['file' => $file(), 'format' => 'standard', 'token' => $preview['token'], 'confirmed' => '1'], ['Accept' => 'application/json'])->assertUnprocessable();
+        $preview = $this->post($base.'/import/preview', ['file' => $file(), 'format' => 'standard'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('preview.0.unit_price', '29.00')->json();
+        $this->post($base.'/import/confirm', ['file' => $file(), 'format' => 'standard', 'token' => $preview['token'], 'confirmed' => '1'], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('created', 1);
+        $export = $this->get($base.'/order/export?partner_id='.$j->id)->assertOk()->assertDownload('CY-orders.csv')->streamedContent();
+        $this->assertStringNotContainsString('JENNY-SECRET',$export);
+        $this->assertStringContainsString('10376936035852902',$export);
+        $this->assertDatabaseCount('orders',2);
+    }
+}
