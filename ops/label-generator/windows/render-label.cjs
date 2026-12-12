@@ -14,6 +14,7 @@ function argument(name) {
 
 const sku = safeLabelSku(argument('--sku'))
 const description = String(argument('--description') || sku).trim()
+const barcodeValue = argument('--warehouse-barcode')
 const pngPath = argument('--png')
 const pdfPath = argument('--pdf')
 const chrome = argument('--chrome')
@@ -28,7 +29,7 @@ for (const output of [pngPath, pdfPath]) {
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'byl-blue-label-'))
 const htmlPath = path.join(tempDir, 'label.html')
-const html = buildArtworkHtml(sku, description)
+const html = buildArtworkHtml(sku, description, barcodeValue)
 
 try {
   fs.writeFileSync(htmlPath, html, 'utf8')
@@ -53,6 +54,7 @@ try {
   const pdf = writeExactPdfFromPng(pngPath, pdfPath, 50, 30)
   const result = {
     label_sku: sku,
+    barcode_value: barcodeValue ?? sku,
     description,
     image_px: pdf.image_px,
     ...coverage,

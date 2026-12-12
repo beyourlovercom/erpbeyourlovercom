@@ -51,6 +51,10 @@ final class WarehouseRestockPackageService
             if(($kind==='btw'&&!str_contains((string)$header,'Document: CompatibleVersion=9.4; ArchiveVersion=88411'))||($kind==='pdf'&&!str_starts_with((string)$header,'%PDF-')))
                 throw ValidationException::withMessages(['worker_artifact'=>'蓝标文件格式或9.4兼容版本错误。']);
         }
+        if($kind==='pdf'&&($job->payload['barcode_contract']??null)==='ca02-v1'){
+            $expected=$expectedItems->get($labelSku);
+            app(\App\Modules\Logistics\Application\Wlwy\CanadaPdfVerifier::class)->verify((string)file_get_contents($real),['kind'=>'warehouse_blue','barcode_value'=>$expected['barcode_value']]);
+        }
         $path = $this->artifactPath($job, $kind, $labelSku);
         $disk = Storage::disk('local');
 

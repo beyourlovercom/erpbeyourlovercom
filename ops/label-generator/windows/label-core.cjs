@@ -97,8 +97,10 @@ function barcodeRects(text, width = 500) {
   return result
 }
 
-function buildSvg(labelSku, description) {
+function buildSvg(labelSku, description, barcodeValue = null) {
   const sku = safeLabelSku(labelSku)
+  const code = barcodeValue === null ? sku : String(barcodeValue)
+  if (barcodeValue !== null && !/^[0-9]{6,20}$/.test(code)) throw new Error('unconfirmed warehouse barcode')
   const desc = String(description || sku).trim() || sku
   const totalUnits = Array.from(desc).reduce((n,ch)=>n+visualUnits(ch),0)
   // Fit a maximum of two complete lines, retaining every character.
@@ -108,26 +110,26 @@ function buildSvg(labelSku, description) {
   const widest = Math.max(...lines.map(line=>Array.from(line).reduce((n,ch)=>n+visualUnits(ch),0)),1)
   const descSize = Math.min(30, Math.floor(440/(widest*0.74)))
   const skuSize = Math.min(44, Math.floor(440/(sku.length*0.85)))
-  const smallSize = Math.min(26, Math.floor(440/(sku.length*0.85)))
+  const smallSize = Math.min(26, Math.floor(440/(code.length*0.85)))
   const descY = lines.length === 1 ? 260 : 242
   const descriptionTspans = lines
     .map((line, index) => '<tspan x="250" dy="'+(index===0?0:32)+'">'+escapeXml(line)+'</tspan>')
     .join('')
   return '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="30mm" viewBox="0 0 500 300">'+
 '<rect width="500" height="300" fill="white"/>'+
-'<g fill="black">'+barcodeRects(sku)+'</g>'+
-'<text x="250" y="156" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+smallSize+'" font-weight="700">'+escapeXml(sku)+'</text>'+
+'<g fill="black">'+barcodeRects(code)+'</g>'+
+'<text x="250" y="156" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+smallSize+'" font-weight="700">'+escapeXml(code)+'</text>'+
 '<text x="250" y="210" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+skuSize+'" font-weight="700">'+escapeXml(sku)+'</text>'+
 '<text x="250" y="'+descY+'" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+descSize+'">'+descriptionTspans+'</text></svg>'
 }
 // Screenshot CSS pixels must match the artwork viewport, not physical mm.
 const ARTWORK_WIDTH = 591
 const ARTWORK_HEIGHT = 354
-function buildArtworkHtml(sku, description) {
+function buildArtworkHtml(sku, description, barcodeValue = null) {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;padding:0;width:${ARTWORK_WIDTH}px;height:${ARTWORK_HEIGHT}px;overflow:hidden;background:#fff}
 svg{display:block;width:100%;height:100%}
-</style></head><body>${buildSvg(sku, description)}</body></html>`
+</style></head><body>${buildSvg(sku, description, barcodeValue)}</body></html>`
 }
 function verifyArtworkCoverage(pngPath) {
   const { width, height, rgb } = decodePngToRgb(fs.readFileSync(pngPath))
