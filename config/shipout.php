@@ -31,6 +31,8 @@ return [
 
     // R9 independent production credential namespace; never loaded from sandbox.
     // All production operations default OFF, including read, dispatch and apply.
+    'production_restock_preview_jobs_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RESTOCK_PREVIEW_JOBS_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'production_restock_workspace_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RESTOCK_WORKSPACE_ENABLED', false), FILTER_VALIDATE_BOOL),
     'production_carton_read_enabled' => filter_var(env('SHIPOUT_PRODUCTION_CARTON_READ_ENABLED', false), FILTER_VALIDATE_BOOL),
     'production_read_enabled' => filter_var(env('SHIPOUT_PRODUCTION_READ_ENABLED', false), FILTER_VALIDATE_BOOL),
     // R12 signed GET-only OMS readback, independently gated. Never POST.

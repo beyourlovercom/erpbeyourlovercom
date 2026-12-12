@@ -13,12 +13,12 @@ def zxing_decode(image):
             for x in zxingcpp.read_barcodes(image) if x.valid}
 
 
-def verify(pdf, proof, decode=zxing_decode):
+def verify(pdf, proof, decode=zxing_decode, discover=False):
     kind = proof["kind"]
     if kind == "moreplus_carton":
         short = proof["inbound_short"]
         boxes = proof["boxes"]
-        ids = [b["pack_id"] for b in boxes]
+        ids = [b["case_name" if discover else "pack_id"] for b in boxes]
         if not boxes or len(ids) != len(set(ids)) or short in ids:
             raise ValueError("invalid carton proof")
         sizes = (288, 432)
@@ -30,6 +30,7 @@ def verify(pdf, proof, decode=zxing_decode):
         boxes = [None]
     else:
         raise ValueError("unsupported kind")
+    observed = []
     doc = pdfium.PdfDocument(pdf)
     try:
         if len(doc) != len(boxes):
@@ -40,11 +41,29 @@ def verify(pdf, proof, decode=zxing_decode):
             if abs(w - sizes[0]) > .12 or abs(h - sizes[1]) > .12:
                 raise ValueError("label dimensions")
             if box:
-                expected = {("CODE128", box["pack_id"]), ("QRCODE", box["pack_id"]),
-                            ("CODE128", short)}
+                pack = box.get("pack_id")
+                if discover:
+                    bm = page.render(scale=300/72)
+                    try:
+                        codes = decode(bm.to_pil())
+                    finally:
+                        bm.close()
+                    qr = {v for f,v in codes if f == "QRCODE"}
+                    if len(qr) != 1:
+                        raise ValueError("ambiguous carton QR")
+                    pack = next(iter(qr))
+                    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", pack) or pack == short or pack in observed:
+                        raise ValueError("invalid carton identity")
+                expected = {("CODE128", pack), ("QRCODE", pack), ("CODE128", short)}
                 tp = page.get_textpage()
                 try:
-                    text = " ".join(tp.get_text_range().split())
+                    raw = tp.get_text_range()
+                    text = " ".join(raw.split())
+                    if discover:
+                        lines = {x.strip() for x in raw.splitlines()}
+                        if box["case_name"] not in lines or pack not in lines:
+                            raise ValueError("case name / printed mark mismatch")
+                        observed.append(pack)
                     head = tp.get_text_bounded(25, 370, 140, 383).strip()
                     ordinal = tp.get_text_bounded(165, 370, 260, 383).strip()
                     if head != proof["inbound_no"] or ordinal != f"Packages {i+1} of {len(boxes)}":
@@ -83,10 +102,13 @@ def verify(pdf, proof, decode=zxing_decode):
                 page.close()
     finally:
         doc.close()
-    return len(boxes)
+    return observed if discover else len(boxes)
 
 
 if __name__ == "__main__":
     with open(sys.argv[2], encoding="utf-8") as f:
         proof = json.load(f)
-    print("MOREPLUS_PDF_VERIFIED", verify(sys.argv[1], proof))
+    if proof.get("discover") is True and proof["kind"] == "moreplus_carton":
+        print(json.dumps(verify(sys.argv[1], proof, discover=True)))
+    else:
+        print("MOREPLUS_PDF_VERIFIED", verify(sys.argv[1], proof))
