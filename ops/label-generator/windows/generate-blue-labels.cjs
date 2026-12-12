@@ -61,6 +61,9 @@ if (job.schema_version !== 'byl.blue-label.job.v1') throw new Error(`Unsupported
 if (job.template_version !== 'blue-label-picture-master-v1') throw new Error(`Unsupported template_version: ${job.template_version}`)
 if (!job.job_id || !job.plan_reference || !Array.isArray(job.items) || job.items.length < 1) throw new Error('Invalid blue-label job contract')
 
+const caBarcode = job.barcode_contract === 'ca02-v1'
+if (job.barcode_contract !== undefined && !caBarcode) throw new Error('unsupported barcode contract')
+const codes = new Set()
 const seen = new Set()
 for (const item of job.items) {
   const labelSku = safeSku(item.label_sku)
@@ -68,6 +71,10 @@ for (const item of job.items) {
   if (!String(item.label_description || '').trim()) throw new Error(`label_description is required for ${labelSku}`)
   if (!Number.isInteger(Number(item.restock_qty)) || Number(item.restock_qty) <= 0) throw new Error(`restock_qty must be > 0 for ${labelSku}`)
   if (seen.has(labelSku)) throw new Error(`Duplicate label_sku in job: ${labelSku}`)
+  if (caBarcode) {
+    if (item.product_sku !== labelSku || !/^[0-9]{6,20}$/.test(String(item.barcode_value ?? '')) || item.barcode_value !== item.warehouse_sku_id || codes.has(item.barcode_value)) throw new Error('CA02 identity/warehouse barcode mismatch')
+    codes.add(item.barcode_value)
+  } else if (item.barcode_value !== undefined || item.warehouse_sku_id !== undefined) throw new Error('explicit warehouse barcode contract required')
   seen.add(labelSku)
 }
 
@@ -92,9 +99,11 @@ try {
 
     const renderRaw = execFileSync(process.execPath, [
       renderScript, '--sku', labelSku, '--description', description,
+      ...(caBarcode ? ['--warehouse-barcode',item.barcode_value] : []),
       '--png', png, '--pdf', pdf, '--chrome', chrome,
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     const render = JSON.parse(renderRaw.trim())
+    if(render.barcode_value !== (caBarcode ? item.barcode_value : labelSku))throw new Error("render barcode value mismatch")
 
     const shortBtw = path.join(temp, 'label-' + artifacts.length + '.btw')
     const saved = execFileSync(cscript, ['//nologo', embedScript, templatePath, png, shortBtw], {
@@ -128,6 +137,7 @@ try {
     artifacts.push({
       product_sku: String(item.product_sku).trim(),
       label_sku: labelSku,
+      ...(caBarcode ? {warehouse_sku_id:item.warehouse_sku_id,barcode_value:item.barcode_value} : {}),
       label_description: description,
       restock_qty: Number(item.restock_qty),
       btw: `labels/${labelSku}.btw`,

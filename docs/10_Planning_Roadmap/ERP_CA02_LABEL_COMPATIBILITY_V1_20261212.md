@@ -1,0 +1,14 @@
+# CA02 label compatibility V1 — implementation and evidence
+## B0: evidence and open questions
+- Two real approved IC orders both return com_err_044 on A0010007. Official original PDF preferred; no new API write.
+- Official screenshot first carton: [1/3] 1/IC, Pack ID IC99632261208000100001, SF036C qty 6, letter A. Full original PDF not supplied. Current 11-carton snapshot hash a9b360fa011fc7b6df44a768c14520ca7b9cf836424eab3eb90efeddbb52b344.
+- Remote cartons 1–3 identical SF036C x6; 9–11 identical MW820A x1. Identical sorted SKU/id/product_code/batch/qty group is a **hypothesis**; letter A proven by screenshot for carton 1 only. Unknown letters shown as ?. Page dimensions, mixed-box layout and other ordinal rules pending official PDF.
+## B1–B3
+- New CanadaCartonPdf compatibility preview branch requires test=true; it cannot be selected as a formal fallback. Official selection and current disabled fallback gate unchanged.
+- CA02 code contract keeps ERP SKU visible, warehouse barcode_value and warehouse_sku_id separate. For now require nonempty identical numeric sku_id and product_code; disagreement rejects. Formal per-box canonical ERP SKU quantities must equal bound provider proof. No alias substitution; reject old task/artifact contracts and mismatched code. New worker capability header ca02-v1 is required to claim new CA jobs; legacy jobs otherwise retain behavior. Server verifies uploaded 50x30 PDF code independently at 203/300/600 DPI; production verifier configuration is currently blank and must be configured before real job activation.
+## B4 evidence
+- Real CA API 11 cartons 204 pcs; catalog exact 16/17; VA617A missing. 15 SKU exact matches (182 pcs), TL278A catalog-only (6 pcs; original carton4 has TL278A-GREEN), VA617A absent (16 pcs; carton6 VX617A). No manufactured VA617A barcode.
+- 11 preview pages, independently decoded all at 203/300/600 DPI (33 matches). 16 real 007windows PDF/BTW pairs (15+1 separate), all 32 hashes and source manifest fields matched; BT10.1 reopen compatible=9.4. 16 actual PDFs decoded independently at 203/300/600 DPI (48 matches), SF036C 8000206334 all 3. Physical 9.4 SR3 opening/printing/scanning remains required.
+- Fixed private archives: CA02-CARTON-COMPAT-TEST-ONLY.zip 3510 bytes SHA256 f2964806287b487022792e59e89cfd66b65bb90ad7420d8a3b6b6d6f0c2d91dd; CA02-SKU-BARCODE-COMPAT-TEST-ONLY.zip 1093814 bytes SHA256 31adc899663ef5b318594d94ee9b22e3f36870c912211f6f5b07a16314c4e9cf. Reuse Dede/admin exact order and snapshot download guard. Not a complete formal shipment ZIP.
+## B5/B6
+- Latest CI, exact main, approved production release and real Dede login/download. Warehouse original 11-page official PDF and physical receipt still mandatory for enabling compatibility fallback. Do not mark B0/B2 official rule validation complete or activate label/registration/inbound flags; do not switch formal worker until evidence. Keep historical packages private.
