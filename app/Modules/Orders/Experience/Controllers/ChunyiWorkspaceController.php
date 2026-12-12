@@ -133,13 +133,32 @@ final class ChunyiWorkspaceController
     {
         $this->access($r, true);
 
-        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'canConfigureWoo' => $r->user()->can('system.permissions.manage'), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'canConfigureWoo' => DealerWooBridge::canConfigure($r->user()), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
+    }
+
+    public function settings(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
+
+        return Inertia::render('Orders/DealerWooSettings', ['wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
+            ->toResponse($r)->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooTest(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
+        abort_unless($r->expectsJson(), 406);
+        $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i']);
+
+        return response()->json(app(DealerWooBridge::class)->testConnection($d, $r->user()))->header('Cache-Control', 'private,no-store');
     }
 
     public function wooConfigure(Request $r)
     {
         $this->access($r, true);
-        abort_unless($r->user()->can('system.permissions.manage'), 403);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
         abort_unless($r->expectsJson(), 406);
         $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i', 'enabled' => 'required|boolean']);
 

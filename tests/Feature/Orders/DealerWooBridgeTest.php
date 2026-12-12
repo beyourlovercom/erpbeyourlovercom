@@ -64,7 +64,8 @@ final class DealerWooBridgeTest extends TestCase
             }
         });
         Http::preventStrayRequests();
-        $this->actingAs($mt)->postJson($base.'/configure', $cfg)->assertForbidden();
+        $this->actingAs($cy)->postJson($base.'/configure', $cfg)->assertForbidden();
+        $this->actingAs($mt);
         $this->getJson($base.'/list')->assertUnprocessable();
         $this->actingAs($admin)->postJson($base.'/configure', array_replace($cfg, ['url' => 'http://mtzn.example.test']))->assertUnprocessable();
         $this->postJson($base.'/configure', array_replace($cfg, ['url' => 'https://beyourlover.com']))->assertUnprocessable();
@@ -90,7 +91,7 @@ final class DealerWooBridgeTest extends TestCase
         });
         $this->actingAs($cy)->getJson($base.'/list')->assertForbidden();
         $this->actingAs($mt)->getJson($cyBase.'/list')->assertForbidden();
-        $this->get('/orders/collaboration/mtzn/import')->assertOk()->assertInertia(fn (Assert $a) => $a->where('wooConnection.configured', true)->where('canConfigureWoo', false)->missing('wooConnection.consumer_key_encrypted'));
+        $this->get('/orders/collaboration/mtzn/import')->assertOk()->assertInertia(fn (Assert $a) => $a->where('wooConnection.configured', true)->where('canConfigureWoo', true)->missing('wooConnection.consumer_key_encrypted'));
         $this->getJson($base.'/list')->assertOk()->assertJsonCount(1, 'orders')->assertJsonPath('orders.0.imported', false);
         $current['line_items'][0]['sku'] = 'UNKNOWN';
         $this->postJson($base.'/preview', ['ids' => [12345]])->assertUnprocessable();
@@ -156,5 +157,67 @@ final class DealerWooBridgeTest extends TestCase
         });
         Http::fake(['*' => Http::response('', 302, ['Location' => 'https://127.0.0.1/'])]);
         $this->getJson($base.'/list')->assertUnprocessable();
+    }
+
+    public function test_dealer_self_service_settings_and_minimal_connection_test(): void
+    {
+        $this->withoutVite();
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $p = Product::create(['sku' => 'SETTINGS-FIXTURE', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        [$cy,$cc] = $this->account('cy', $p, '28.00', [1, 2]);
+        [$mt,$mc] = $this->account('mtzn', $p, '38.00', [1, 2, 3]);
+        $base = '/orders/collaboration/mtzn';
+        $cyBase = '/orders/collaboration/cy';
+        $cfg = ['url' => 'https://mtzn.example.test', 'consumer_key' => 'ck_'.str_repeat('a', 40), 'consumer_secret' => 'cs_'.str_repeat('b', 40), 'enabled' => false];
+        $this->app->instance(DealerWooHttp::class, new class extends DealerWooHttp
+        {
+            protected function resolve(string $host): array
+            {
+                return ['93.184.216.34'];
+            }
+        });
+        Http::preventStrayRequests();
+        $this->actingAs($cy)->get($base.'/settings')->assertForbidden();
+        $this->postJson($base.'/settings/woo/test', $cfg)->assertForbidden();
+        $this->postJson($base.'/import/woo/configure', $cfg)->assertForbidden();
+        $this->actingAs($mt)->get($base.'/settings')->assertOk()->assertInertia(fn (Assert $a) => $a->component('Orders/DealerWooSettings')->where('workspace.key', 'mtzn')->where('wooConnection.configured', false));
+        $this->postJson($base.'/settings/woo/test', array_replace($cfg, ['url' => 'https://erp.beyourlover.com']))->assertUnprocessable();
+        $this->postJson($base.'/settings/woo/test', array_replace($cfg, ['consumer_secret' => null]))->assertUnprocessable();
+        Http::assertNothingSent();
+        $status=200;
+        Http::fake(function ($req) use (&$status) {
+            $this->assertSame('GET', $req->method());
+            $this->assertSame('mtzn.example.test', parse_url($req->url(), PHP_URL_HOST));
+            parse_str(parse_url($req->url(), PHP_URL_QUERY), $query);
+            $this->assertSame('id', $query['_fields']);
+            $this->assertSame('1', (string) $query['per_page']);
+
+            return $status===200?Http::response([['id' => 1, 'billing' => ['email' => 'not-returned@example.test']]]):Http::response(['message'=>'REMOTE_SECRET_SHOULD_NOT_APPEAR'],$status);
+        });
+        $r = $this->postJson($base.'/settings/woo/test', $cfg)->assertOk()->assertJsonPath('ok', true);
+        $this->assertStringNotContainsString('not-returned', $r->getContent());
+        $this->assertDatabaseCount('dealer_woo_connections', 0);
+        $this->assertDatabaseCount('orders', 0);
+        $this->postJson($base.'/import/woo/configure', $cfg)->assertOk()->assertJsonPath('enabled', false);
+        $c = DB::table('dealer_woo_connections')->where('company_id', $mc->id)->firstOrFail();
+        $this->assertNotSame($cfg['consumer_secret'], $c->consumer_secret_encrypted);
+        $this->get($base.'/settings')->assertOk()->assertInertia(fn (Assert $a) => $a->where('wooConnection.configured', true)->where('wooConnection.enabled', false)->missing('wooConnection.consumer_key_encrypted'));
+        $this->postJson($base.'/settings/woo/test', ['url' => $cfg['url']])->assertOk()->assertJsonPath('ok', true);
+        $this->postJson($base.'/settings/woo/test', ['url' => 'https://another.example.test'])->assertUnprocessable();
+        $this->postJson($base.'/import/woo/configure', array_replace($cfg, ['url' => 'https://another.example.test']))->assertUnprocessable();
+        $this->actingAs($cy)->postJson($cyBase.'/settings/woo/test', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertUnprocessable();
+        $this->actingAs($mt)->postJson($base.'/import/woo/configure', ['url' => $cfg['url'], 'enabled' => true])->assertOk()->assertJsonPath('enabled', true);
+        $this->assertSame($c->consumer_secret_encrypted, DB::table('dealer_woo_connections')->where('id', $c->id)->value('consumer_secret_encrypted'));
+        $this->postJson($base.'/import/woo/configure', array_replace($cfg, ['consumer_key' => 'ck_'.str_repeat('c', 40), 'consumer_secret' => 'cs_'.str_repeat('d', 40)]))->assertOk()->assertJsonPath('enabled', false);
+        $this->assertSame('cs_'.str_repeat('d', 40), Crypt::decryptString(DB::table('dealer_woo_connections')->where('id', $c->id)->value('consumer_secret_encrypted')));
+        $status=401;
+        $r = $this->postJson($base.'/settings/woo/test', ['url' => $cfg['url']])->assertUnprocessable();
+        $this->assertStringContainsString('API 认证', $r->json('errors.connection.0'));
+        $this->assertStringNotContainsString('REMOTE_SECRET', $r->getContent());
+        $this->assertDatabaseCount('dealer_woo_connections',1);
+        $this->assertDatabaseCount('orders',0);
+        $this->assertDatabaseCount('order_external_references',0);
+        $this->getJson($base.'/import/woo/list')->assertUnprocessable();
+        $this->get('/settings/users')->assertForbidden();
     }
 }

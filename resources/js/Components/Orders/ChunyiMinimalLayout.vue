@@ -9,7 +9,7 @@ const name=computed(()=>((page.props.auth as {user?:{name:string}}|undefined)?.u
 <template>
 <div class="cy-shell">
 <header class="cy-header"><div class="cy-identity"><span class="cy-mark">{{prefix}}</span><div><h1>{{dealerName}}合作工作台</h1><small>BYL ERP · 经销商</small></div></div><div class="cy-user">{{name}} <Link v-if="external" href="/logout" method="post" as="button" class="mvp-button">退出登录</Link><Link v-else href="/orders/collaboration" class="mvp-button">返回 ERP</Link></div></header>
-<ChunyiWorkspaceTabs :dealer-name="dealerName" :base="base" :active="props.active" :can-import="external||canImport" :can-price="external||canPrice" :can-accounting="external||canAccounting"/>
+<ChunyiWorkspaceTabs :dealer-name="dealerName" :base="base" :active="props.active" :can-import="external||canImport" :can-price="external||canPrice" :can-accounting="external||canAccounting" :can-settings="external||(canImport&&page.props.canManageDealerWoo===true)"/>
 <slot/>
 </div>
 </template>
