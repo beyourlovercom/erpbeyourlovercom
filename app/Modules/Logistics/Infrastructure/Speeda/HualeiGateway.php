@@ -403,7 +403,24 @@ final class HualeiGateway
         }
         $r = $this->post($this->secureUrl('print_url', '/order/FastRpt/PDF_NEW.aspx'), [
             'PrintType' => 'lab10_10', 'order_id' => $providerOrderId,
-        ]);
+        ], [200, 302]);
+        if ($r->status() === 302) {
+            // Observed FastRpt contract: exactly one same-origin relative temporary PDF.
+            // Never forward credentials, accept absolute URLs, or follow additional redirects.
+            $path = $r->header('Location');
+            if (! preg_match('~^/order/FastRpt/temp/[0-9]{1,2}/[0-9]{1,2}/[a-fA-F0-9]{32}\.pdf$~D', $path)) {
+                throw new RuntimeException('SPEEDA_LABEL_UNSAFE_REDIRECT');
+            }
+            try {
+                $r = Http::connectTimeout(4)->timeout(15)->withOptions(['allow_redirects' => false])
+                    ->get($this->secureUrl('print_url', $path));
+            } catch (\Throwable) {
+                throw new RuntimeException('SPEEDA_REMOTE_OUTCOME_UNKNOWN');
+            }
+            if ($r->status() !== 200) {
+                throw new RuntimeException('SPEEDA_REMOTE_HTTP_FAILED');
+            }
+        }
         $bytes = $r->body();
         if (! str_starts_with($bytes, '%PDF-') || ! str_ends_with(rtrim($bytes), '%%EOF')
             || strlen($bytes) > 8000000 || ! str_contains(strtolower($r->header('Content-Type')), 'application/pdf')) {
@@ -431,7 +448,7 @@ final class HualeiGateway
         return $base.$path;
     }
 
-    private function post(string $url, array $params): Response
+    private function post(string $url, array $params, array $allowedStatuses = [200]): Response
     {
         try {
             $r = Http::asForm()->connectTimeout(4)->timeout(15)
@@ -439,7 +456,7 @@ final class HualeiGateway
         } catch (\Throwable) {
             throw new RuntimeException('SPEEDA_REMOTE_OUTCOME_UNKNOWN');
         }
-        if ($r->status() !== 200) {
+        if (! in_array($r->status(), $allowedStatuses, true)) {
             throw new RuntimeException('SPEEDA_REMOTE_HTTP_FAILED');
         }
 
