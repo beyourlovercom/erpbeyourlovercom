@@ -13,6 +13,8 @@ use App\Modules\Products\Experience\Controllers\ProductSkuAliasController;
 use App\Modules\Products\Experience\Controllers\ProductSkuController;
 use App\Modules\Products\Experience\Controllers\ProductWarehouseSkuController;
 use App\Modules\Products\Experience\Controllers\ProductWeightEvidenceController;
+use App\Modules\Products\Experience\Controllers\ProductDesignDataController;
+use App\Modules\Identity\Experience\Middleware\RequireAnyPermission;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->get('/products/packaging/media/{media}', [ProductPackagingProfileController::class, 'media'])->whereNumber('media')->name('products.packaging.media');
@@ -20,6 +22,12 @@ Route::middleware(['web', 'auth'])->get('/products/packaging/media/{media}', [Pr
 // Order creators can select an SKU without full product-module access.
 // skuSearch() applies products.view OR orders.create to this endpoint only.
 Route::middleware(['web', 'auth'])->get('/products/sku-search', [ProductController::class, 'skuSearch'])->name('products.sku-search');
+
+Route::middleware(['web', 'auth', RequireAnyPermission::class.':products.view,products.design.operate'])->get('/products/weight-evidence', [ProductWeightEvidenceController::class, 'index'])->name('products.weight-evidence.index');
+Route::middleware(['web', 'auth', RequireAnyPermission::class.':products.design.operate,products.operate'])->group(function (): void {
+    Route::get('/products/weight-evidence/design-data', [ProductDesignDataController::class, 'index'])->name('products.design.index');
+    Route::post('/products/weight-evidence/design-data/{product}', [ProductDesignDataController::class, 'store'])->whereNumber('product')->name('products.design.store');
+});
 
 // Dedicated factory routes do not grant products.view or products.operate.
 Route::middleware(['web', 'auth'])->group(function (): void {
@@ -59,7 +67,6 @@ Route::middleware(['web', 'auth', 'can:products.view'])->group(function (): void
     Route::get('/products/skus/export', [ProductSkuController::class, 'export'])->name('products.skus.export');
     Route::get('/products/skus', [ProductSkuController::class, 'index'])->name('products.skus');
     Route::get('/products/sku-aliases', [ProductSkuAliasController::class, 'index'])->name('products.sku-aliases');
-    Route::get('/products/weight-evidence', [ProductWeightEvidenceController::class, 'index'])->name('products.weight-evidence.index');
     Route::get('/products/{id}', [ProductController::class, 'show'])->whereNumber('id')->name('products.show');
     Route::get('/products/media/{media}', [ProductController::class, 'media'])->whereNumber('media')->name('products.media.show');
     Route::post('/products/{id}/sync-woocommerce', [ProductController::class, 'syncWooCommerce'])->whereNumber('id')->middleware(['can:products.operate', 'can:sync.operate'])->name('products.sync-woocommerce');

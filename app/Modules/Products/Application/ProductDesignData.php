@@ -37,19 +37,21 @@ final class ProductDesignData
         $latest = ProductParameterSubmission::query()->whereIn('product_id', $ids)
             ->whereIn('status', [self::DRAFT, self::PUBLISHED])
             ->selectRaw('MAX(id) as id')->groupBy('product_id', 'status');
-        $rows = ProductParameterSubmission::query()->whereIn('id', $latest)->orderByDesc('id')->get()->groupBy('product_id');
+        $snapshots = ProductParameterSubmission::query()->whereIn('id', $latest)->orderByDesc('id')->get();
+        $names = DB::table('users')->whereIn('id',$snapshots->pluck('created_by')->unique())->pluck('name','id');
+        $rows = $snapshots->groupBy('product_id');
         $out = [];
         foreach ($ids as $id) {
             $records = $rows->get($id, collect());
             $out[$id] = [
-                'current'=>$this->serialize($records->first()),
-                'published'=>$this->serialize($records->firstWhere('status', self::PUBLISHED)),
+                'current'=>$this->serialize($records->first(), $names->get($records->first()?->created_by)),
+                'published'=>$this->serialize($records->firstWhere('status', self::PUBLISHED), $names->get($records->firstWhere('status', self::PUBLISHED)?->created_by)),
             ];
         }
         return $out;
     }
 
-    private function serialize(?ProductParameterSubmission $record): ?array
+    private function serialize(?ProductParameterSubmission $record, ?string $actorName = null): ?array
     {
         if (!$record) return null;
         $m = $record->measurements ?? [];
@@ -60,7 +62,7 @@ final class ProductDesignData
         }
         $derived = self::derived($m);
         return ['revision'=>(int)$record->id, 'status'=>$record->status, 'input'=>$input,
-            'derived'=>$derived, 'created_by'=>(int)$record->created_by,
+            'derived'=>$derived, 'created_by'=>(int)$record->created_by, 'created_by_name'=>$actorName,
             'updated_at'=>$record->created_at?->toIso8601String()];
     }
 
@@ -87,7 +89,7 @@ final class ProductDesignData
     {
         $allowed = array_merge(array_keys(self::MM_FIELDS), self::NUMERIC, self::INTEGERS, self::TEXT, ['not_applicable']);
         $rules = ['input'=>['array:'.implode(',', $allowed)]];
-        foreach (array_keys(self::MM_FIELDS) as $key) $rules['input.'.$key] = ['nullable','numeric','gt:0','max:100000'];
+        foreach (array_keys(self::MM_FIELDS) as $key) $rules['input.'.$key] = ['nullable','numeric','min:0.001','max:100000'];
         foreach (self::NUMERIC as $key) $rules['input.'.$key] = ['nullable','numeric',in_array($key,['estimated_contents_kg','carton_auxiliary_kg'],true)?'min:0':'gt:0','max:100000'];
         foreach (self::INTEGERS as $key) $rules['input.'.$key] = ['nullable','integer',str_starts_with($key,'layout_')?'min:1':'min:0','max:1000'];
         $rules['input.flat_card_material'] = ['nullable','string','max:255'];
@@ -132,7 +134,7 @@ final class ProductDesignData
             $latest = ProductParameterSubmission::query()->where('product_id', $productId)->whereIn('status',[self::DRAFT,self::PUBLISHED])->latest('id')->first();
             $prior = $latest?->measurements ?? [];
             ksort($prior);
-            if ($latest && $latest->status===$status && $prior==$measurements) return $this->serialize($latest);
+            if ($latest && $latest->status===$status && $prior==$measurements) return $this->serialize($latest,DB::table('users')->where('id',$latest->created_by)->value('name'));
             if (($latest ? (int)$latest->id : null)!==$expectedRevision) throw ValidationException::withMessages(['revision'=>'该 SKU 参数已被其他员工修改，请重新加载后核对。']);
             $record = ProductParameterSubmission::query()->create([
                 'product_id'=>$productId, 'task_id'=>null, 'created_by'=>$actor->getAuthIdentifier(),
@@ -142,7 +144,7 @@ final class ProductDesignData
             $this->audit->record(AuditActor::user($actor,AuditSource::Web), 'product.design_data.'.$status,
                 ProductParameterSubmission::class, $record->id, $latest?->measurements,
                 ['product_id'=>$productId,'status'=>$status,'measurements'=>$measurements]);
-            return $this->serialize($record);
+            return $this->serialize($record, DB::table('users')->where('id',$record->created_by)->value('name'));
         });
     }
 }

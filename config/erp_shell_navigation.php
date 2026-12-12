@@ -79,11 +79,11 @@ return [
         ['key' => 'procurement-files', 'label' => '采购文件', 'path' => '/purchase/files', 'route' => 'procurement.files', 'permission' => 'prototype.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
         ['key' => 'procurement-records', 'label' => '记录', 'path' => '/purchase/records', 'route' => 'procurement.records', 'permission' => 'prototype.view', 'status' => 'planned', 'progress' => 0, 'placeholder' => false],
     ]],
-    ['key' => 'products', 'label' => '产品', 'emoji' => '🏷️', 'path' => '/products', 'route' => 'products.dashboard', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false, 'children' => [
+    ['key' => 'products', 'label' => '产品', 'emoji' => '🏷️', 'path' => '/products', 'route' => 'products.dashboard', 'permission' => 'products.view', 'allow_child_entry' => true, 'status' => 'implemented', 'progress' => 100, 'placeholder' => false, 'children' => [
         ['key' => 'products-list', 'label' => '产品列表', 'path' => '/products/list', 'route' => 'products.list', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'products-skus', 'label' => 'SKU', 'path' => '/products/skus', 'route' => 'products.skus', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'products-sku-aliases', 'label' => 'SKU别名', 'path' => '/products/sku-aliases', 'route' => 'products.sku-aliases', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
-        ['key' => 'products-weight-evidence', 'label' => '重量证据', 'path' => '/products/weight-evidence', 'route' => 'products.weight-evidence.index', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
+        ['key' => 'products-weight-evidence', 'label' => '重量证据', 'path' => '/products/weight-evidence', 'route' => 'products.weight-evidence.index', 'permission' => 'products.view', 'permissions_any' => ['products.design.operate'], 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
         ['key' => 'products-tags', 'label' => '产品标签', 'path' => '/products/tags', 'route' => 'products.tags.index', 'permission' => 'products.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false],
     ]],
     ['key' => 'guides', 'label' => '指南', 'emoji' => '📖', 'path' => '/guides', 'route' => 'shell.guides', 'permission' => 'guides.view', 'status' => 'implemented', 'progress' => 100, 'placeholder' => false, 'children' => [

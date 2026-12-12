@@ -58,7 +58,7 @@ final class ProductParameterFactoryController
     {
         $task = $this->entryTask($request, $product);
         $submissions = ProductParameterSubmission::query()->where('created_by', $request->user()->id)
-            ->where('product_id',$product->id)->where('task_id', $task?->id)->latest('id')->get();
+            ->where('product_id',$product->id)->where('task_id', $task?->id)->whereNotIn('status',['design_draft','design_ref'])->latest('id')->get();
         $draft = $submissions->firstWhere('status', 'draft');
 
         return Inertia::render('Products/FactoryParameters', [

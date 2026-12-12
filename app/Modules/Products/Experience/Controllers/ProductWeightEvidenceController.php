@@ -21,6 +21,16 @@ final class ProductWeightEvidenceController
 
     public function index(Request $request): Response
     {
+        $canViewWeight = $request->user()->can('products.view');
+        $canDesign = $request->user()->can('products.design.operate') || $request->user()->can('products.operate');
+        if (!$canViewWeight) {
+            abort_unless($canDesign, 403);
+            return Inertia::render('Products/WeightEvidence', [
+                'summary' => ['total_products'=>0,'weight_kg_filled'=>0,'weight_kg_missing'=>0,'shipping_weight_kg_filled'=>0,'shipping_weight_kg_missing'=>0,'pending_evidence_count'=>0],
+                'sourceTypes'=>[], 'weightKinds'=>[], 'canOperate'=>false, 'canDesign'=>true, 'designOnly'=>true, 'designSelected'=>true,
+                'designSku'=>mb_substr((string)$request->query('sku',''),0,200),
+            ]);
+        }
         $evidences = $this->evidenceService->list(
             $request->only(['status', 'source_type', 'weight_kind', 'search']),
         );
@@ -29,6 +39,9 @@ final class ProductWeightEvidenceController
 
         return Inertia::render('Products/WeightEvidence', [
             'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'canDesign' => $canDesign,
+            'designSelected' => $canDesign && $request->query('tab')==='design',
+            'designSku' => mb_substr((string)$request->query('sku',''),0,200),
             'evidences' => $evidences->through(fn ($e): array => $this->serializeEvidence($e))->toArray(),
             'summary' => $summary,
             'filters' => $request->only(['status', 'source_type', 'weight_kind', 'search']),
