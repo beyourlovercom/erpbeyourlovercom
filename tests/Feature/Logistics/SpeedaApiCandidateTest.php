@@ -260,6 +260,54 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
     }
 
+    public function test_manual_label_follows_only_verified_same_origin_temporary_pdf(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->shipment()->update(['tracking_number' => 'TEST001']);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.print_url' => 'https://print.example.test',
+            'speeda_outbound.readback_label_enabled' => true, 'speeda_outbound.label_enabled' => true]);
+        Http::preventStrayRequests();
+        $path = '/order/FastRpt/temp/12/12/'.str_repeat('a', 32).'.pdf';
+        Http::fake([
+            'https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+                'success' => true, 'code' => 200, 'data' => [
+                    ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ],
+            ]),
+            'https://print.example.test/order/FastRpt/PDF_NEW.aspx' => Http::response('', 302, ['Location' => $path]),
+            'https://print.example.test'.$path => Http::response("%PDF-1.4\n%%EOF", 200, ['Content-Type' => 'application/pdf']),
+        ]);
+        $this->assertStringStartsWith('%PDF-', app(HualeiGateway::class)->labelForManualReadback($o->id));
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->url() === 'https://print.example.test'.$path);
+    }
+
+    public function test_manual_label_rejects_external_redirect_without_following(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->shipment()->update(['tracking_number' => 'TEST001']);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.print_url' => 'https://print.example.test',
+            'speeda_outbound.readback_label_enabled' => true, 'speeda_outbound.label_enabled' => true]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+                'success' => true, 'code' => 200, 'data' => [
+                    ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ],
+            ]),
+            'https://print.example.test/order/FastRpt/PDF_NEW.aspx' => Http::response('', 302, ['Location' => 'https://other.example.test/label.pdf']),
+        ]);
+        try {
+            app(HualeiGateway::class)->labelForManualReadback($o->id);
+            $this->fail('External redirect accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_LABEL_UNSAFE_REDIRECT', $e->getMessage());
+        }
+        Http::assertSentCount(2);
+    }
+
     private function declarations(Order $o): array
     {
         return [$o->items()->firstOrFail()->id => ['title' => 'Synthetic item', 'total_amount' => '12.00', 'currency' => 'USD']];
