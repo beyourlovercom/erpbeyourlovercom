@@ -87,6 +87,14 @@ final class PermissionMatrixTest extends TestCase
         foreach (RolePreset::cases() as $preset) {
             $user = $this->userWithPreset($preset);
 
+            if ($preset === RolePreset::Collaborator) {
+                $this->assertSame(['dashboard.view'], $preset->permissions());
+                $this->assertTrue($user->hasPermission('dashboard.view'));
+                foreach (array_diff(RolePreset::allPermissionKeys(), ['dashboard.view']) as $key) {
+                    $this->assertFalse($user->hasPermission($key), 'Collaborator default must not grant '.$key);
+                }
+                continue;
+            }
             if ($preset === RolePreset::Designer) {
                 $this->assertTrue($user->hasPermission('products.design.operate'));
                 $this->assertFalse($user->hasPermission('products.view'));
