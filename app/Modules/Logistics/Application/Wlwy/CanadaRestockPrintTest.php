@@ -12,16 +12,20 @@ use ZipArchive;
 final class CanadaRestockPrintTest
 {
     private const ORDER=4;
+    // Owner-approved temporary named logistics acceptance operator; no role grant.
+    private const ACCEPTANCE_USER=19;
     private const SNAPSHOT='a9b360fa011fc7b6df44a768c14520ca7b9cf836424eab3eb90efeddbb52b344';
     private const FILES=[
         'warehouse'=>['ERP-CA-R9-WAREHOUSE-PRINT-TEST-ONLY.zip','bcbe64f4801eb7ee6b4771d361138062552fcbbe2de1b3c1abc7ffef784c85db'],
-        'factory'=>['R9-FACTORY-PRINT-TEST-ONLY.zip','7288256268eeee2f0fa65bff4854c8ca0bdc64c9d4a61bf6bff1c95de69c3e61'],
+        'factory'=>['R9-FACTORY-PRINT-TEST-ONLY-CENTERED-V2.zip','ac7d042aafc54e2a968bcd0a8ca28612b80521258dfb4c79446167ce8ef54c4b'],
     ];
     public static function authorized(?User $user,int $id):bool
     {
         if($id!==self::ORDER||!$user?->is_active||!Gate::forUser($user)->allows('logistics.view')||!Gate::forUser($user)->allows('logistics.operate'))return false;
         $roles=$user->roles()->pluck('key');
-        return !$roles->contains('chunyi_external')&&$roles->intersect([RolePreset::Administrator->roleKey(),AuthorizationKeys::SuperAdmin->value])->isNotEmpty();
+        if($roles->contains('chunyi_external'))return false;
+        return $roles->intersect([RolePreset::Administrator->roleKey(),AuthorizationKeys::SuperAdmin->value])->isNotEmpty()
+            || ((int)$user->id===self::ACCEPTANCE_USER && $user->name==='dede' && $roles->contains(RolePreset::Logistics->roleKey()));
     }
     private static function matchesSnapshot(int $id):bool
     {
@@ -37,7 +41,7 @@ final class CanadaRestockPrintTest
         $out=[];
         foreach(self::FILES as $key=>[$name,$sha]){
             $path=$root.'/'.$name;
-            if(!is_file($path)||is_link($path)||!is_readable($path)||filesize($path)>1024*1024||!hash_equals($sha,(string)hash_file('sha256',$path)))return null;
+            if(!is_file($path)||is_link($path)||!is_readable($path)||filesize($path)>($key==='factory'?2:1)*1024*1024||!hash_equals($sha,(string)hash_file('sha256',$path)))return null;
             $out[$key]=$path;
         }
         return $out;
@@ -64,7 +68,7 @@ final class CanadaRestockPrintTest
             foreach($paths as $path)if(!$zip->addFile($path,basename($path)))throw new \RuntimeException('Cannot add test archive');
             $zip->addFromString('TEST-ONLY.txt',"TEST ONLY — NOT FOR SHIPMENT\nCartons 4 and 6 have unresolved SKU differences. No live receiving or inventory posting. Warehouse and factory packages contain print-only samples. Obtain physical scan receipts before activation. Official PI/PL is available separately in ERP.\n");
             if(!$zip->close())throw new \RuntimeException('Cannot close test archive');
-            return response()->download($tmp,'ERP-A3-PRINT-TEST-ONLY.zip',$headers)->deleteFileAfterSend(true);
+            return response()->download($tmp,'ERP-A3-PRINT-TEST-ONLY-V2.zip',$headers)->deleteFileAfterSend(true);
         }catch(\Throwable $e){@unlink($tmp);throw $e;}
     }
 }

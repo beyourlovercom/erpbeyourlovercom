@@ -5,7 +5,7 @@ const os = require('os')
 const path = require('path')
 const { execFileSync } = require('child_process')
 const { pathToFileURL } = require('url')
-const { buildSvg, safeLabelSku, writeExactPdfFromPng } = require('./label-core.cjs')
+const { buildArtworkHtml, verifyArtworkCoverage, ARTWORK_WIDTH, ARTWORK_HEIGHT, safeLabelSku, writeExactPdfFromPng } = require('./label-core.cjs')
 
 function argument(name) {
   const index = process.argv.indexOf(name)
@@ -28,19 +28,7 @@ for (const output of [pngPath, pdfPath]) {
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'byl-blue-label-'))
 const htmlPath = path.join(tempDir, 'label.html')
-const svg = buildSvg(sku, description)
-const html = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-@page { size: 50mm 30mm; margin: 0; }
-html, body { margin: 0; padding: 0; width: 50mm; height: 30mm; overflow: hidden; background: #fff; }
-svg { display: block; width: 50mm; height: 30mm; }
-</style>
-</head>
-<body>${svg}</body>
-</html>`
+const html = buildArtworkHtml(sku, description)
 
 try {
   fs.writeFileSync(htmlPath, html, 'utf8')
@@ -56,23 +44,25 @@ try {
     '--no-sandbox',
     '--hide-scrollbars',
     '--force-device-scale-factor=1',
-    '--window-size=591,354',
+    '--window-size=' + ARTWORK_WIDTH + ',' + ARTWORK_HEIGHT,
     `--screenshot=${pngPath}`,
     url,
   ], { stdio: 'pipe', timeout: 60000, windowsHide: true })
 
+  const coverage = verifyArtworkCoverage(pngPath)
   const pdf = writeExactPdfFromPng(pngPath, pdfPath, 50, 30)
   const result = {
     label_sku: sku,
     description,
     image_px: pdf.image_px,
+    ...coverage,
     page_mm: pdf.page_mm,
     page_pt: pdf.page_pt,
     png_bytes: fs.statSync(pngPath).size,
     pdf_bytes: fs.statSync(pdfPath).size,
   }
 
-  if (result.image_px[0] !== 591 || result.image_px[1] !== 354) {
+  if (result.image_px[0] !== ARTWORK_WIDTH || result.image_px[1] !== ARTWORK_HEIGHT) {
     throw new Error(`unexpected artwork size: ${result.image_px.join('x')}`)
   }
 

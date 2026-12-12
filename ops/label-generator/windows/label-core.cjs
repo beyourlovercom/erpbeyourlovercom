@@ -99,18 +99,53 @@ function barcodeRects(text, width = 500) {
 
 function buildSvg(labelSku, description) {
   const sku = safeLabelSku(labelSku)
-  const lines = wrapVisual(description || sku)
+  const desc = String(description || sku).trim() || sku
+  const totalUnits = Array.from(desc).reduce((n,ch)=>n+visualUnits(ch),0)
+  // Fit a maximum of two complete lines, retaining every character.
+  // Reserve at least 30 SVG units at either edge.
+  const lineUnits = Math.max(26, Math.ceil(totalUnits / 2)+1)
+  const lines = wrapVisual(desc, lineUnits, 2)
+  const widest = Math.max(...lines.map(line=>Array.from(line).reduce((n,ch)=>n+visualUnits(ch),0)),1)
+  const descSize = Math.min(30, Math.floor(440/(widest*0.74)))
+  const skuSize = Math.min(44, Math.floor(440/(sku.length*0.85)))
+  const smallSize = Math.min(26, Math.floor(440/(sku.length*0.85)))
+  const descY = lines.length === 1 ? 260 : 242
   const descriptionTspans = lines
-    .map((line, index) => `<tspan x="24" dy="${index === 0 ? 0 : 27}">${escapeXml(line)}</tspan>`)
+    .map((line, index) => '<tspan x="250" dy="'+(index===0?0:32)+'">'+escapeXml(line)+'</tspan>')
     .join('')
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="30mm" viewBox="0 0 500 300">
-<rect width="500" height="300" fill="white"/>
-<g fill="black">${barcodeRects(sku)}</g>
-<text x="250" y="151" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="22" font-weight="700">${escapeXml(sku)}</text>
-<text x="24" y="202" font-family="Arial,Segoe UI,sans-serif" font-size="31" font-weight="700">${escapeXml(sku)}</text>
-<text x="24" y="240" font-family="Arial,Segoe UI,sans-serif" font-size="23">${descriptionTspans}</text>
-</svg>`
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="30mm" viewBox="0 0 500 300">'+
+'<rect width="500" height="300" fill="white"/>'+
+'<g fill="black">'+barcodeRects(sku)+'</g>'+
+'<text x="250" y="156" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+smallSize+'" font-weight="700">'+escapeXml(sku)+'</text>'+
+'<text x="250" y="210" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+skuSize+'" font-weight="700">'+escapeXml(sku)+'</text>'+
+'<text x="250" y="'+descY+'" text-anchor="middle" font-family="Arial,Segoe UI,sans-serif" font-size="'+descSize+'">'+descriptionTspans+'</text></svg>'
+}
+// Screenshot CSS pixels must match the artwork viewport, not physical mm.
+const ARTWORK_WIDTH = 591
+const ARTWORK_HEIGHT = 354
+function buildArtworkHtml(sku, description) {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;width:${ARTWORK_WIDTH}px;height:${ARTWORK_HEIGHT}px;overflow:hidden;background:#fff}
+svg{display:block;width:100%;height:100%}
+</style></head><body>${buildSvg(sku, description)}</body></html>`
+}
+function verifyArtworkCoverage(pngPath) {
+  const { width, height, rgb } = decodePngToRgb(fs.readFileSync(pngPath))
+  if (width !== ARTWORK_WIDTH || height !== ARTWORK_HEIGHT) throw new Error('unexpected artwork size')
+  // Barcode row is inside the SVG's y=18..123 range. Detect regression to
+  // a small CSS-mm image in the top-left without counting description text.
+  const y = Math.round(height * 0.21)
+  let left = width, right = -1
+  for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 3
+    if (rgb[i] < 100 && rgb[i+1] < 100 && rgb[i+2] < 100) {
+      left = Math.min(left,x); right = Math.max(right,x)
+    }
+  }
+  const span = (right-left+1)/width
+  if (span < 0.50 || left < width*0.04 || right > width*0.96 || Math.abs((left+right)/2-width/2)>width*0.04)
+    throw new Error('barcode artwork not centered/full-size')
+  return { barcode_span: span, barcode_left: left, barcode_right: right }
 }
 function decodePngToRgb(buffer) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
@@ -259,6 +294,10 @@ function sha256File(path) {
 
 module.exports = {
   buildSvg,
+  buildArtworkHtml,
+  verifyArtworkCoverage,
+  ARTWORK_WIDTH,
+  ARTWORK_HEIGHT,
   encodeCode128B,
   mmToPt,
   safeLabelSku,
