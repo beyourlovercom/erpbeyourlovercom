@@ -154,5 +154,11 @@
     "growth_bound": "One review row per connection and eligible remote order, unique stable identity; only cooperation lines and minimal metadata, no unrelated order payload.",
     "retention": "Keep approved/rejected source identity and review audit; no destructive rollback after rows exist.",
     "recovery": "Verified backup and forward repair; refuse down with review records."
+  },
+  "2026_12_12_131000_add_speeda_customs_rules_to_carriers.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable bounded JSON field on carrier master; at most 50 rules, 200 product IDs per rule.",
+    "retention": "Keep current configuration and existing audit history.",
+    "recovery": "Verified backup and forward repair; no destructive rollback."
   }
 }
