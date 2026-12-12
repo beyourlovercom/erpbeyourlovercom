@@ -9,7 +9,7 @@ import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout=pilotPageLayout(AuthenticatedLayout)
 type Scope={revision:number;warehouse_ids:number[]|null;mode:'all'|'selected';product_ids:number[];exceptions:Record<string,number[]>}
-type Product={id:number;sku:string;name:string;eligible:boolean;tag_ids:number[]}
+type Product={id:number;sku:string;name:string;eligible:boolean;multi_sku:boolean;tag_ids:number[]}
 type Impact={revision:number;pause:number;pending:number;resume:number;token:string}
 const props=defineProps<{scope:Scope;products:Product[];warehouses:{id:number;name:string;code:string}[];tags:{id:number;name:string}[];paused:number}>()
 const clone=(s:Scope):Scope=>JSON.parse(JSON.stringify({...s,exceptions:Object.fromEntries(Object.entries(s.exceptions))}))
@@ -28,7 +28,7 @@ const dirty=computed(()=>JSON.stringify(draft.value)!==JSON.stringify(original.v
 const sorted=(xs:number[])=>[...new Set(xs)].sort((a,b)=>a-b)
 const toggleWarehouse=(id:number,on:boolean)=>{const a=enabledWh.value.map(w=>w.id);draft.value.warehouse_ids=sorted(on?[...a,id]:a.filter(x=>x!==id))}
 const toggleAll=(on:boolean)=>{draft.value.warehouse_ids=on?null:[]}
-const setMode=(mode:Scope['mode'])=>{if(mode===draft.value.mode)return;const current=props.products.filter(p=>included(p.id)).map(p=>p.id);draft.value.mode=mode;draft.value.product_ids=sorted(mode==='selected'?current:props.products.filter(p=>!current.includes(p.id)).map(p=>p.id))}
+const setMode=(mode:Scope['mode'])=>{if(mode===draft.value.mode)return;const current=props.products.filter(p=>p.eligible&&included(p.id)).map(p=>p.id);draft.value.mode=mode;draft.value.product_ids=sorted(mode==='selected'?current:props.products.filter(p=>p.eligible&&!current.includes(p.id)).map(p=>p.id))}
 const setIncluded=(ids:number[],on:boolean)=>{const s=new Set(draft.value.product_ids);for(const id of ids){const add=draft.value.mode==='selected'?on:!on;if(add)s.add(id);else s.delete(id)}draft.value.product_ids=sorted([...s])}
 const filtered=computed(()=>props.products.filter(p=>(!search.value||`${p.sku} ${p.name}`.toLowerCase().includes(search.value.toLowerCase()))&&(!tag.value||p.tag_ids.includes(tag.value))&&(status.value==='all'||(status.value==='on'&&included(p.id)&&p.eligible)||(status.value==='off'&&(!included(p.id)||!p.eligible))||(status.value==='partial'&&exclusions(p.id).length>0))))
 watch(()=>filtered.value.length,()=>{page.value=Math.min(page.value,Math.max(1,Math.ceil(filtered.value.length/perPage.value)))})
@@ -60,9 +60,9 @@ const save=async()=>{if(!impact.value||!confirmed.value)return;busy.value=true;e
 <div class="scope-filters"><input v-model.trim="search" aria-label="搜索产品" placeholder="搜索 SKU / 产品名称" @input="page=1"/><select v-model="tag" aria-label="产品标签" @change="page=1"><option :value="null">全部标签</option><option v-for="t in tags" :key="t.id" :value="t.id">{{t.name}}</option></select><select v-model="status" aria-label="纳入状态" @change="page=1"><option value="all">全部状态</option><option value="on">已纳入</option><option value="off">未纳入</option><option value="partial">单仓例外</option></select><button class="mvp-button" @click="resetFilters">重置筛选</button></div>
 <div class="scope-head"><small class="muted">筛选结果 {{filtered.length}} 个 · 批量操作针对全部筛选结果</small><div class="mvp-actions"><button class="mvp-button" @click="bulk(true)">纳入筛选结果</button><button class="mvp-button" @click="bulk(false)">排除筛选结果</button></div></div>
 <GlobalGridTemplates namespace="grid.inventory.restock-gap-settings.v1" title="产品预警范围" :rows="rows" :columns="columns" :required-column-ids="['scope_on','sku','actions']" row-identity-key="id" :page="pageInfo" :show-search="false" @page-change="page=$event" @page-size-change="perPage=typeof $event==='number'?$event:100;page=1">
-<template #cell-scope_on="{row}"><input type="checkbox" :aria-label="'纳入 '+row.sku" :checked="!!row.scope_on&&!!row.eligible" :disabled="!row.eligible" @change="setIncluded([Number(row.id)],($event.target as HTMLInputElement).checked)"/><small v-if="!row.eligible" class="muted">原规则排除</small></template>
+<template #cell-scope_on="{row}"><input type="checkbox" :aria-label="'纳入 '+row.sku" :checked="!!row.scope_on&&!!row.eligible" :disabled="!row.eligible" @change="setIncluded([Number(row.id)],($event.target as HTMLInputElement).checked)"/><small v-if="!row.eligible" class="muted">{{row.multi_sku?'组合 SKU，不参与备货':'原规则排除'}}</small></template>
 <template #cell-actions="{row}"><button class="scope-link" :disabled="!row.eligible||!row.scope_on" @click="openWarehouse(row as unknown as Product)">单仓设置 {{row.local_count?`(${row.local_count})`:''}} ›</button></template>
-</GlobalGridTemplates><p class="muted">标签仅用于筛选；停售、清仓、无有效库存证据等原有预测规则保持不变。组合数量是设置范围，不等于实际预警条数。</p></section>
+</GlobalGridTemplates><p class="muted">标签仅用于筛选；含 &amp; 的组合 SKU 不参与备货和预警；停售、清仓等原有预测规则保持不变。组合数量是设置范围，不等于实际预警条数。</p></section>
 </div>
 <div v-if="error" role="alert" class="scope-error">{{error}}</div><div v-if="message" role="status" class="scope-note">{{message}}</div>
 <footer class="mvp-card scope-footer"><span class="muted">{{dirty?'有未保存的修改':'当前设置已保存'}} · {{totalCombos}} 个监控组合</span><div class="mvp-actions"><button class="mvp-button" @click="open('reset')">恢复默认范围</button><button class="mvp-button" :disabled="!dirty||busy" @click="cancel">取消修改</button><button class="mvp-button mvp-button-primary" :disabled="!dirty||busy" @click="preview">{{busy?'处理中…':'预览并保存'}}</button></div></footer>
