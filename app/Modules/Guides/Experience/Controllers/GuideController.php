@@ -40,7 +40,7 @@ final class GuideController
     public function contextualManual(Request $request, string $slug): Response
     {
         $catalog = json_decode(file_get_contents(resource_path('content/manuals/help-center-catalog.json')), true, 512, JSON_THROW_ON_ERROR);
-        $entry = match ($slug) { 'tracking-center-v1' => ['permission' => 'orders.view'], 'restock-gap-v1' => ['permission' => 'inventory.view'], default => collect($catalog)->firstWhere('slug', $slug) };
+        $entry = match ($slug) { 'tracking-center-v1' => ['permission' => 'orders.view'], 'restock-gap-v1' => ['permission' => 'inventory.view'], 'restock-gap-settings-v11' => ['permission' => 'inventory.view'], default => collect($catalog)->firstWhere('slug', $slug) };
         abort_unless($entry, 404);
         $user = $request->user();
         abort_unless($user && ($user->can('guides.view') || collect(explode(' + ', $entry['permission']))->every(fn ($permission) => $user->can($permission))), 403);

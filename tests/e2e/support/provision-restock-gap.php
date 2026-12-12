@@ -31,11 +31,15 @@ if($mode==='report'){
     echo json_encode(['rows'=>$rows,'notifications'=>$notices->count(),'unread'=>$notices->whereNull('read_at')->count(),'stock'=>WarehouseInventory::query()->join('products','products.id','=','warehouse_inventory.product_id')->where('products.sku','like','UAT-GAP-%')->pluck('quantity_on_hand','sku')],JSON_THROW_ON_ERROR);
     exit;
 }
+$scopeManager=Role::create(['key'=>'uat_gap_scope_manager','label'=>'UAT Scope Manager']);
+$scopeManager->permissions()->attach(Permission::firstOrCreate(['key'=>'inventory.warehouses.manage'],['label'=>'Manage warehouse'])->id);
+$u->roles()->attach($scopeManager);
 $view=Role::create(['key'=>'uat_gap_reader','label'=>'UAT Gap Reader']);
 $view->permissions()->attach(Permission::where('key','inventory.view')->firstOrFail()->id);
 User::where('email','restricted@example.test')->firstOrFail()->roles()->attach($view);
 foreach(['RISK'=>60,'HEALTHY'=>600,'RESOLVED'=>60] as $suffix=>$qty){
     $p=Product::create(['sku'=>'UAT-GAP-'.$suffix,'name'=>'UAT Gap '.$suffix,'is_active'=>true]);
+    if($suffix==='RISK'){$tag=\App\Modules\Products\Infrastructure\Models\ProductTag::firstOrCreate(['name'=>'UAT 爆款'],['color'=>'#267976','sequence'=>1,'is_active'=>true]);$p->tags()->attach($tag->id);}
     WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>$qty,'quantity_reserved'=>0]);
     $o=DB::table('orders')->insertGetId(['internal_order_number'=>'UAT-GAP-ORDER-'.$suffix,'source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
     DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$p->id,'product_summary'=>'Fixture','sku'=>$p->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
@@ -49,3 +53,10 @@ foreach(['RISK'=>60,'HEALTHY'=>600,'RESOLVED'=>60] as $suffix=>$qty){
 }
 app(RestockGapCases::class)->refresh($w);
 
+
+if($mode==='seed-scope'){
+    $factory=Warehouse::where('code','FACTORY')->firstOrFail();$factory->update(['is_active'=>true]);
+    $fp=Product::create(['sku'=>'UAT-FACTORY-SCOPE','name'=>'Factory scope fixture','is_active'=>true]);
+    WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$fp->id,'quantity_on_hand'=>10,'two_month_demand_override'=>60]);
+    app(RestockGapCases::class)->refresh($factory);
+}
