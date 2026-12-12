@@ -35,6 +35,7 @@ Route::middleware(['web','auth'])->get('/products/parameter-center', [\App\Modul
 Route::middleware(['web','auth'])->group(function (): void {
     Route::get('/products/parameter-master', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'index'])->name('products.parameter-master.index');
     Route::post('/products/parameter-master/{product}', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'store'])->whereNumber('product')->name('products.parameter-master.store');
+    Route::put('/products/parameter-master/{product}/visibility', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'visibility'])->whereNumber('product')->name('products.parameter-master.visibility');
     Route::get('/products/parameter-master/{product}/history', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'history'])->whereNumber('product')->name('products.parameter-master.history');
 });
 

@@ -8,7 +8,7 @@ import type { TemplateRow } from '../DataGrid/GridTemplateCell'
 type Input = Record<string, string | number | null | string[]>
 type Source={source:string;actor_id?:number;actor_name?:string|null;updated_at?:string}
 type Snapshot={revision:string;values:Input;sources:Record<string,Source>;derived:{carton_cbm:number|null}}
-type Row = Snapshot & {id:number;sku:string;name:string;brand?:string|null}
+type Row = Snapshot & {id:number;sku:string;name:string;brand?:string|null;filled?:boolean;hidden?:boolean}
 type Pager = {current_page:number;last_page:number;per_page:number;total:number}
 type Field = {key:string;label:string;type?:'text'|'number';integer?:boolean}
 type Group = {id:string;label:string;fields:Field[];width:number}
@@ -34,6 +34,7 @@ const groups:Group[] = [
 const allFields=groups.flatMap(g=>g.fields)
 const q=ref(props.initialSku), rows=ref<Row[]>([]), page=ref<Pager>({current_page:1,last_page:1,per_page:50,total:0})
 const brand=ref(''), brands=ref<string[]>([])
+const status=ref(''), visibility=ref('visible'), hiddenCount=ref(0)
 const canAdoptWeight=ref(false)
 const changed=reactive<Record<number,Set<string>>>({})
 const history=ref<{id:number;actor:string|null;at:string;before:{fields?:Input};after:{fields?:Input}}[]>([])
@@ -56,9 +57,9 @@ const columns:ColDef<TemplateRow>[]=[
  {field:'cbm',sortable:false,headerName:'CBM',width:100},
  {field:'designer',headerName:'最近修改人',width:130},
  {field:'updated_at',headerName:'更新时间（北京时间）',width:185},
- {colId:'actions',headerName:'操作',width:112,pinned:'right'},
+ {colId:'actions',headerName:'操作',width:155,pinned:'right'},
 ]
-const statusLabel=(r:Row)=>Object.values(r.sources).some(s=>['shared_edit','restock_actual'].includes(s.source))?'已维护':'待补充'
+const statusLabel=(r:Row)=>r.filled?'已填写':'未填写'
 const source=(id:number)=>values[id]??{}
 function fieldValue(id:number,key:string):string|number {const v=source(id)[key];return typeof v==='number'||typeof v==='string'?v:''}
 function change(id:number,key:string,value:string|number|null|string[]){if(!editable(key))return;if(!values[id])values[id]={};values[id][key]=value;(changed[id]??=new Set()).add(key);dirty.add(id);delete errors[id]}
@@ -81,8 +82,8 @@ async function load(p=1,force=false){
  if(!force&&dirty.size){message.value='请先保存当前修改，或点击放弃修改。';return}
  busy.value=true;message.value=''
  try{
-   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
-   rows.value=data.page.data;page.value=data.page;brands.value=data.brands??[];canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
+   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),...(status.value?{status:status.value}:{}),...(visibility.value!=='visible'?{visibility:visibility.value}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
+   rows.value=data.page.data;page.value=data.page;brands.value=data.brands??[];hiddenCount.value=data.hidden_count??0;canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
    for(const key of Object.keys(changed))delete changed[Number(key)]
    for(const key of Object.keys(values))delete values[Number(key)]
    for(const key of Object.keys(errors))delete errors[Number(key)]
@@ -105,6 +106,16 @@ async function save(ids?:number[]){
  }
  message.value='已保存 '+success+' 个 SKU'+(failed?'；失败 '+failed+' 个，错误保留在对应行。':'。')
  busy.value=false
+ if(status.value&&!dirty.size&&success){const savedMessage=message.value;await load(1);if(!message.value)message.value=savedMessage}
+}
+async function toggleHidden(id:number){
+ if(busy.value||dirty.size||props.productId)return
+ const row=rows.value.find(r=>r.id===id);if(!row)return
+ busy.value=true
+ try{
+   await axios.put('/products/parameter-master/'+id+'/visibility',{hidden:!row.hidden})
+ }catch(e){message.value=errorText(e);return}finally{busy.value=false}
+ await load(1)
 }
 function changePageSize(size:number|'all'){if(size!=='all'&&!dirty.size){page.value.per_page=size;void load(1)}}
 const pasteHeader=['SKU',...groups.flatMap(g=>g.fields.map(f=>g.label+' · '+f.label))]
@@ -140,6 +151,12 @@ onMounted(()=>load())
         <option value="">全部品牌</option>
         <option v-for="item in brands" :key="item" :value="item">{{item}}</option>
       </select>
+      <select v-if="!productId" v-model="status" aria-label="填写状态筛选" :disabled="busy||!!dirty.size" @change="load(1)">
+        <option value="">全部状态</option><option value="filled">已填写</option><option value="unfilled">未填写</option>
+      </select>
+      <select v-if="!productId" v-model="visibility" aria-label="SKU 屏蔽筛选" :disabled="busy||!!dirty.size" @change="load(1)">
+        <option value="visible">未屏蔽</option><option value="hidden">已屏蔽 ({{hiddenCount}})</option><option value="all">全部 SKU</option>
+      </select>
       <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="load()">搜索</button>
       <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="pasteOpen=!pasteOpen">批量粘贴</button>
       <span class="design-spacer"/>
@@ -147,7 +164,7 @@ onMounted(()=>load())
       <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-primary" @click="save()">保存参数</button>
       <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-secondary" @click="load(page.current_page,true)">放弃修改</button>
     </div>
-    <p class="text-xs text-gray-500 mb-3">设计师、工厂、运营共同维护同一份参数。尺寸 mm、重量 kg；保存即更新当前值，历史出货记录不变。预估重量仅在未人工确认时自动计算。</p>
+    <p class="text-xs text-gray-500 mb-3">设计师、工厂、运营共同维护同一份参数。尺寸 mm、重量 kg；保存即更新当前值，历史出货记录不变。已填写指至少一项已维护参数，不代表全部填完；屏蔽仅影响本人清单。预估重量仅在未人工确认时自动计算。</p>
     <p v-if="message" role="status" class="design-message">{{message}}</p>
     <div v-if="pasteOpen" class="design-paste">
       <p>Excel 按以下列顺序复制（含 SKU），仅匹配当前页精确 SKU，空白不覆盖。请将条码列设为文本。</p>
@@ -164,7 +181,7 @@ onMounted(()=>load())
       </template>
       <template #cell-updated_at="{row}">{{row.updated_at==='—'?'—':new Date(String(row.updated_at)).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}}</template>
       <template #cell-cbm="{row}">{{derived(Number(row.id)).cbm??'—'}}</template>
-      <template #cell-actions="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)">详情</button></template>
+      <template #cell-actions="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)" >详情</button><button v-if="!productId" type="button" class="design-link ml-2" :disabled="busy||!!dirty.size" @click="toggleHidden(Number(row.id))">{{row.hidden?'恢复':'屏蔽'}}</button></template>
     </GlobalGridTemplates>
     <div v-if="detail" class="design-overlay" @click.self="detail=null">
       <aside class="design-drawer" role="dialog" aria-modal="true" :aria-label="detail.sku+' 产品参数'">
