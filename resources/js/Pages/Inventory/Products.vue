@@ -5,13 +5,14 @@ import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 const GlobalGrid = defineAsyncComponent(() => import('../../Components/DataGrid/GlobalGrid.vue'))
+import RestockGaps from './RestockGaps.vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 const InventoryMatrix = defineAsyncComponent(() => import('./InventoryMatrix.vue'))
 const InventoryLogisticsGrid = defineAsyncComponent(() => import('./InventoryLogisticsGrid.vue'))
-type InventoryView = 'product'|'warehouse'|'logistics'|'sources'
+type InventoryView = 'alerts'|'product'|'warehouse'|'logistics'|'sources'
 
 type Row = {
   id:number
@@ -50,6 +51,8 @@ const props = defineProps<{
   globalGridPilotEnabled?:boolean
   warehouseGridEnabled?:boolean
   inventoryView?:InventoryView|null
+  restockGapEnabled?:boolean
+  restockGap?:InstanceType<typeof RestockGaps>['$props']|null
   canViewLogistics?:boolean
   canPreviewRates?:boolean
   rateScopes?:{version_id:number;warehouse_code:string;carrier:string;service:string;destination_country:string;effective_from:string|null;effective_until:string|null}[]
@@ -83,12 +86,14 @@ const globalGridSearch = (value:string) => {
 const warehouse = ref(initialFilters.warehouse || '')
 const stockStatus = ref(initialFilters.stock_status || '')
 const remember = () => {
-  saved={view:view.value,warehouseFilters:{search:search.value,warehouse:warehouse.value,stock_status:stockStatus.value}}
+  saved={view:view.value==='alerts'?(saved.view==='alerts'? 'product':saved.view??'product'):view.value,warehouseFilters:{search:search.value,warehouse:warehouse.value,stock_status:stockStatus.value}}
   try { if(preferenceKey) localStorage.setItem(preferenceKey,JSON.stringify(saved)) } catch { /* optional cache */ }
 }
 const switchView = (target:InventoryView) => {
   if (target===view.value) return
+  if (target==='alerts'&&!props.restockGapEnabled) return
   if ((target==='logistics'||target==='sources')&&!props.canViewLogistics) return
+  // Keep the existing warehouse filters when leaving/entering the alert view.
   view.value=target
   remember()
   // Inertia visit retains the canonical path without a full-page reload.
@@ -205,6 +210,7 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/
     <section class="mvp-page">
       <div class="inventory-view-toolbar">
         <div class="inventory-view-switch" role="group" aria-label="库存视图">
+          <button v-if="restockGapEnabled" type="button" :aria-pressed="view==='alerts'" :class="{active:view==='alerts'}" @click="switchView('alerts')" data-testid="inventory-view-alerts">库存预警</button>
           <button type="button" :aria-pressed="view==='product'" :class="{active:view==='product'}" @click="switchView('product')" data-testid="inventory-view-product">按产品查看</button>
           <button type="button" :aria-pressed="view==='warehouse'" :class="{active:view==='warehouse'}" @click="switchView('warehouse')" data-testid="inventory-view-warehouse">按仓库查看</button>
           <button v-if="canViewLogistics" type="button" :aria-pressed="view==='logistics'" :class="{active:view==='logistics'}" @click="switchView('logistics')" data-testid="inventory-view-logistics">物流参数</button>
@@ -215,7 +221,11 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/
           <Link class="mvp-button" href="/inventory/list">仓库清单</Link>
         </div>
       </div>
-      <InventoryMatrix v-if="view==='product'" :rows="matrixRows??[]" />
+      <template v-if="view==='alerts'">
+        <RestockGaps v-if="restockGap" v-bind="restockGap" embedded />
+        <p v-else class="text-xs text-slate-500">正在读取预警…</p>
+      </template>
+      <InventoryMatrix v-else-if="view==='product'" :rows="matrixRows??[]" />
       <template v-else-if="view==='logistics'||view==='sources'">
         <InventoryLogisticsGrid v-if="(view==='logistics'?logisticsRows:sourceRows)!=null" :key="view" :view="view" :can-preview-rates="canPreviewRates" :rate-scopes="rateScopes??[]" :rows="(view==='logistics'?logisticsRows:sourceRows)??[]" />
         <p v-else class="text-xs text-slate-500">正在读取参数…</p>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {Link} from '@inertiajs/vue3'
-withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;dealerName?:string;base?:string}>(),{canImport:true,canPrice:true,canAccounting:true,dealerName:"春意",base:"/orders/collaboration/cy"})
+withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;canSettings?:boolean;dealerName?:string;base?:string}>(),{canImport:true,canPrice:true,canAccounting:true,canSettings:false,dealerName:"春意",base:"/orders/collaboration/cy"})
 
 </script>
 <template>
@@ -10,6 +10,7 @@ withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;can
 <Link v-if="canPrice" :href="base+'/price'" :class="{active:active==='price'}">合作报价</Link>
 <Link v-if="canPrice" :href="base+'/inventory'" :class="{active:active==='inventory'}">合作库存</Link>
 <Link v-if="canAccounting" :href="base+'/accounting'" :class="{active:active==='accounting'}">财务结算</Link>
+<Link v-if="canSettings" :href="base+'/settings'" :class="{active:active==='settings'}">设置</Link>
 </nav>
 </template>
 <style scoped>
