@@ -10,6 +10,7 @@
 */
 
 return [
+    'de_restock_documents_read_enabled' => filter_var(env('XLWMS_DE_RESTOCK_DOCUMENTS_READ_ENABLED', false), FILTER_VALIDATE_BOOL),
     'enabled' => filter_var(env('XLWMS_ENABLED', false), FILTER_VALIDATE_BOOL),
     'base_url' => env('XLWMS_BASE_URL', 'https://api.xlwms.com/openapi/v1'),
     'oms_web_base_url' => env('XLWMS_OMS_WEB_BASE_URL', 'https://oms.xlwms.com/gateway/woms'),
