@@ -40,6 +40,18 @@ final class InventoryController
     {
         $view = $request->query('view');
         $canViewLogistics = (bool) $request->user()?->can('products.view');
+        $restockGapEnabled = (bool) config('restock_gap.enabled');
+        if ($view === 'alerts') {
+            abort_unless($restockGapEnabled, 404);
+            return Inertia::render('Inventory/Products', [
+                'inventoryView' => 'alerts',
+                'restockGapEnabled' => true,
+                'restockGap' => app(RestockGapController::class)->pageProps($request),
+                'canViewLogistics' => $canViewLogistics,
+                'rows' => ['data' => [], 'links' => [], 'current_page' => 1, 'last_page' => 1, 'per_page' => 100, 'total' => 0],
+                'warehouses' => [], 'filters' => [], 'matrixRows' => [],
+            ]);
+        }
         if (in_array($view, ['logistics','sources'], true)) abort_unless($canViewLogistics, 403);
         $pageSize = in_array((string) $request->query('per_page', '100'), ['20', '50', '100'], true)
             ? (int) $request->query('per_page', 100) : 100;
@@ -70,6 +82,8 @@ final class InventoryController
             'warehouses' => $this->inventory->warehouses(), 'filters' => ['search' => $request->input('search'), 'warehouse' => $canonicalWarehouse, 'stock_status' => $request->input('stock_status')],
             'matrixRows' => fn () => $matrix->rows(),
             'canViewLogistics' => $canViewLogistics,
+            'restockGapEnabled' => $restockGapEnabled,
+            'restockGap' => null,
             'canPreviewRates' => $canViewLogistics && (bool)$request->user()?->can('logistics.view'),
             'rateScopes' => $view === 'logistics' && $canViewLogistics && $request->user()?->can('logistics.view') ? fn () => $rates->scopes() : [],
             'logisticsRows' => $view === 'logistics' ? fn () => $logistics->rows(array_column($matrix->rows(), 'id')) : null,
