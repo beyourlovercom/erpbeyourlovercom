@@ -77,6 +77,13 @@ describe('Carrier detail ledger', () => {
     await wrapper.findAll('button').find((button) => button.text() === '下一页')?.trigger('click')
     expect(get).toHaveBeenCalledWith('/logistics/carriers/DHL', { page: 2 }, { preserveState: true, replace: true })
   })
+  it('displays Speeda provider out-for-delivery without changing the canonical transit status', () => {
+    const speedaRow = { ...row, carrier: '4PX', delivery_status: 'in_transit', raw_evidence: { delivery_evidence: { source: 'speeda_hualei_api', tag: 'OutForDelivery' } } }
+    const wrapper = mount(Show, { props: { carrier: '4PX', carrierDisplayName: '速达', carrierMaster, canEditCarrier: false, summary: { ...summary, delivery_status_coverage: 1, in_transit_count: 1 }, shipments: { data: [speedaRow], current_page: 1, last_page: 1, total: 1 } } })
+    expect(wrapper.text()).toContain('派送中')
+    expect(speedaRow.delivery_status).toBe('in_transit')
+  })
+
   it('only exposes central customs settings for 4PX and saves explicit product classification without fixed values', async () => {
     const common = { carrierDisplayName: '速达', carrierMaster, canEditCarrier: true, summary, shipments: {data: [], current_page: 1, last_page: 1, total: 0} }
     const other = mount(Show, {props:{...common,carrier:'DHL'}})
