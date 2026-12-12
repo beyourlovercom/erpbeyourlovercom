@@ -21,7 +21,7 @@ final class RestockGapSettingsController
     {
         abort_unless(config('restock_gap.enabled'), 404);
         $products = Product::query()->with('tags:id,name')->orderBy('sku')->get(['id', 'sku', 'name', 'is_active', 'lifecycle_status'])->map(fn ($p) => [
-            'id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'eligible' => $p->is_active && ! ProductTagPolicy::excludesRestockSuggestions($p->lifecycle_status), 'tag_ids' => $p->tags->pluck('id')->all(),
+            'id' => $p->id, 'sku' => $p->sku, 'name' => $p->name, 'eligible' => $p->is_active && ! ProductTagPolicy::isMultiProductSku($p->sku) && ! ProductTagPolicy::excludesRestockSuggestions($p->lifecycle_status), 'multi_sku' => ProductTagPolicy::isMultiProductSku($p->sku), 'tag_ids' => $p->tags->pluck('id')->all(),
         ]);
 
         return Inertia::render('Inventory/RestockGapSettings', [

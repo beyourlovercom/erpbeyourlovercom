@@ -88,6 +88,13 @@ final class RestockService
             foreach ($data['lines'] as $line) {
                 $productId = (int) $line['product_id'];
                 $pack = isset($line['units_per_carton']) ? (int) $line['units_per_carton'] : ($known[$productId]['units_per_carton']??null);
+                if (\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($products[$productId])) {
+                    // Existing confirmed V1 remains valid for physical reconciliation, not new replenishment.
+                    $prior = $cartonFirst ? collect($original['lines']??[])->firstWhere('product_id',$productId) : ($priorV1 ? collect(json_decode($priorV1->payload,true,512,JSON_THROW_ON_ERROR)['lines']??[])->firstWhere('product_id',$productId) : null);
+                    if (!$prior || (!$cartonFirst && ((int)$line['requested_qty']>(int)$prior['requested_qty'] || Packing::actual((int)$line['requested_qty'],$pack,$line['rounding'])>(int)$prior['actual_qty']))) {
+                        throw ValidationException::withMessages(['lines'=>'组合 SKU '.$products[$productId].' 不参与备货，请选择独立 SKU。']);
+                    }
+                }
                 $lines[] = ['product_id' => $productId, 'sku' => $products[$productId], 'requested_qty' => (int) $line['requested_qty'], 'units_per_carton' => $pack, 'rounding' => $line['rounding'], 'actual_qty' => !$planning ? (int) $line['actual_qty'] : Packing::actual((int) $line['requested_qty'], $pack, $line['rounding']), 'code' => $line['code'] ?? null, 'reference_parameters'=>$line['reference_parameters']??[], 'suggested_qty'=>$line['suggested_qty']??null,'carryover_requested_qty'=>$line['carryover_requested_qty']??null,'carryover_warehouse_id'=>$line['carryover_warehouse_id']??null];
             }
             $cartons = $data['cartons'];

@@ -134,5 +134,23 @@ final class RestockGapWorkflowTest extends TestCase
         self::assertSame(60,(int)$stock->fresh()->quantity_on_hand);self::assertSame(0,(int)$stock->fresh()->quantity_reserved);
     }
 
+    public function test_multi_sku_cannot_restock_or_monitor_and_previous_case_is_paused(): void
+    {
+        config(['restock_gap.enabled'=>true,'inventory_sku_gate.enabled'=>false]);
+        $u=$this->employee(true);$u->roles()->first()->permissions()->attach(Permission::firstOrCreate(['key'=>'inventory.warehouses.manage'],['label'=>'manage']));$u->unsetRelation('roles');
+        $w=Warehouse::where('code','US-LA')->firstOrFail();$w->update(['is_active'=>true]);
+        $p=Product::create(['sku'=>'SINGLE-1','name'=>'Fixture','is_active'=>true]);
+        $b=Product::create(['sku'=>'SINGLE-1 & SINGLE-2','name'=>'Bundle','is_active'=>true]);
+        foreach([$p,$b] as $product){WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$product->id,'quantity_on_hand'=>0,'expected_restock_qty'=>20]);}
+        $o=DB::table('orders')->insertGetId(['internal_order_number'=>'MULTI-DEMAND-1','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
+        foreach([$p,$b] as $product)DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$product->id,'product_summary'=>'Fixture','sku'=>$product->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
+        DB::table('shipments')->insert(['order_id'=>$o,'warehouse_id'=>$w->id,'shipment_status'=>'shipped','carrier'=>'TEST','tracking_number'=>'MULTI-DEMAND-1','shipped_at'=>now()]);
+        $projection=app(\App\Modules\Inventory\Application\WarehouseRestockProjection::class);$rows=collect($projection->forWarehouse($w)['rows'])->keyBy('product_id');self::assertGreaterThan(0,$rows[$p->id]['final_restock_qty']);self::assertSame(0,$rows[$b->id]['final_restock_qty']);self::assertSame(0,$rows[$b->id]['formula_restock_qty']);self::assertSame(20,$rows[$b->id]['manual_restock_qty']);
+        $cases=app(RestockGapCases::class);$cases->refresh($w);$q=fn()=>DB::table('inventory_restock_gap_cases')->where('warehouse_id',$w->id)->where('product_id',$p->id)->first();self::assertSame('needs_action',$q()->state);$this->assertDatabaseMissing('inventory_restock_gap_cases',['product_id'=>$b->id]);
+        $old=$q();$p->update(['sku'=>'SINGLE-1&SINGLE-3']);$cases->refresh($w);self::assertSame('paused',$q()->state);self::assertSame('multi_sku_excluded',$q()->reason);self::assertSame($old->current_snapshot,$q()->current_snapshot);
+        $this->actingAs($u)->get('/inventory/restock-gaps/settings')->assertOk()->assertInertia(fn($page)=>$page->where('products',fn($items)=>collect($items)->whereIn('id',[$p->id,$b->id])->every(fn($r)=>!$r['eligible']&&$r['multi_sku'])));
+        $scope=['warehouse_ids'=>null,'mode'=>'selected','product_ids'=>[$p->id,$b->id],'exceptions'=>[]];$preview=$this->postJson('/inventory/restock-gaps/settings/preview',$scope)->assertOk()->assertJsonPath('resume',0)->json();$this->postJson('/inventory/restock-gaps/settings',[...$scope,'revision'=>$preview['revision'],'token'=>$preview['token'],'confirmed'=>true])->assertOk()->assertJsonPath('scope.product_ids',[]);self::assertSame('paused',$q()->state);
+    }
+
 }
 

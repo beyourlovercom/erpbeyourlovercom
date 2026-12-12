@@ -89,7 +89,7 @@ final class RestockGapSource
     {
         $rows=\App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::query()->where('warehouse_id',$warehouse->id)->get();
         $products=\App\Modules\Products\Infrastructure\Models\Product::whereIn('id',$rows->pluck('product_id'))->where('is_active',true)->get(['id','sku','name','lifecycle_status'])->keyBy('id');
-        $rows=$rows->filter(fn($r)=> (!$includes||$includes((int)$r->product_id)) && ($p=$products->get($r->product_id)) && !\App\Modules\Products\Application\ProductTagPolicy::excludesRestockSuggestions($p->lifecycle_status));
+        $rows=$rows->filter(fn($r)=> (!$includes||$includes((int)$r->product_id)) && ($p=$products->get($r->product_id)) && !\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($p->sku) && !\App\Modules\Products\Application\ProductTagPolicy::excludesRestockSuggestions($p->lifecycle_status));
         $metrics=$this->factoryDemand->forInventories($rows);$result=[];
         foreach($rows->chunk(200) as $chunk){
             $availability=$this->availability->forProductIds($chunk->pluck('product_id')->all());
