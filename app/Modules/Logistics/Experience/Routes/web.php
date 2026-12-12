@@ -66,6 +66,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.tracking-outbound.selected:'])->name('logistics.tracking-outbound.selected');
     Route::post('/logistics/china/speeda/pending', [SpeedaPendingController::class, 'submit'])
         ->middleware($execution)->name('logistics.china.speeda.pending');
+    Route::post('/logistics/china/speeda/readback', [SpeedaPendingController::class, 'readback'])
+        ->middleware([...$execution, 'throttle:10,1,erp-logistics:logistics.china.speeda.readback:'])->name('logistics.china.speeda.readback');
+    Route::post('/logistics/china/orders/{order}/speeda-readback-apply', [SpeedaPendingController::class, 'applyReadback'])
+        ->middleware([...$execution, 'throttle:10,1,erp-logistics:logistics.china.speeda.apply:'])->whereNumber('order')->name('logistics.china.speeda.readback.apply');
     Route::get('/logistics/china/orders/{order}/speeda-label', [SpeedaPendingController::class, 'label'])
         ->middleware($execution)->whereNumber('order')->name('logistics.china.speeda.label');
     Route::get('/logistics/china/today/export', [DomesticLogisticsController::class, 'exportTodayOrders'])->middleware('can:logistics.view')->name('logistics.china.today.export');

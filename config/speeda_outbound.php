@@ -16,5 +16,8 @@ return [
     'auto_min_shipment_id' => env('SPEEDA_AUTO_MIN_SHIPMENT_ID'),
     // Customs facts come from the canonical product profile; parcel policy is separate.
     'parcel_policies' => [],
+    'readback_apply_enabled' => env('SPEEDA_READBACK_APPLY_ENABLED', false),
+    'readback_poll_enabled' => env('SPEEDA_READBACK_POLL_ENABLED', false),
+    'readback_label_enabled' => env('SPEEDA_READBACK_LABEL_ENABLED', false),
     'label_enabled' => env('SPEEDA_LABEL_ENABLED', false),
 ];
