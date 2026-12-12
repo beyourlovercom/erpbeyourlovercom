@@ -88,7 +88,7 @@ final class ChunyiWorkspaceIntake
             foreach ($input as $i => $entry) {
                 $match = $lookup->get(mb_strtolower(trim((string) ($entry['sku'] ?? ''))));
                 if (! $match || $match->count() !== 1) {
-                    throw ValidationException::withMessages(['rows' => '第 '.($i + 1).' 行 SKU 未匹配唯一有效春意报价。']);
+                    throw ValidationException::withMessages(['rows' => '第 '.($i + 1).' 行 SKU 未匹配唯一有效合作报价。']);
                 }
                 $p = $match->first();
                 $entry = array_intersect_key($entry, array_flip([...OrderOmsBatchImport::FIELDS, 'amazon_order_item_id']));

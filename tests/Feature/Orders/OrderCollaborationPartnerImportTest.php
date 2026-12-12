@@ -5,6 +5,7 @@ namespace Tests\Feature\Orders;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Logistics\Application\OverseaFiles\ProviderXlsxWriter;
+use App\Modules\Orders\Application\OrderIdentityService;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
@@ -60,7 +61,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $employee = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         $admin = $this->userWith(['orders.view', 'system.permissions.manage']);
         $this->actingAs($employee)->getJson('/orders/collaboration/partners')->assertOk()
-            ->assertJsonPath('can_manage', false)->assertJsonCount(2, 'partners');
+            ->assertJsonPath('can_manage', false)->assertJsonCount(3, 'partners');
         $this->actingAs($employee)->postJson('/orders/collaboration/partners', ['name' => 'Partner C', 'identity_prefix' => 'pc'])
             ->assertForbidden();
         $response = $this->actingAs($admin)->postJson('/orders/collaboration/partners', ['name' => 'Partner C', 'identity_prefix' => 'pc'])
@@ -69,7 +70,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $this->assertStringStartsWith('CP_', $partner->code);
         $this->assertDatabaseHas('audit_records', ['action' => 'orders.collaboration_partner.created', 'entity_id' => (string) $partner->id]);
         $this->actingAs($admin)->getJson('/orders/collaboration/partners')
-            ->assertJsonCount(3, 'partners')->assertJsonPath('can_manage', true);
+            ->assertJsonCount(4, 'partners')->assertJsonPath('can_manage', true);
         $this->actingAs($admin)->postJson('/orders/collaboration/partners', ['name' => 'Partner C', 'identity_prefix' => 'pc'])
             ->assertUnprocessable();
         $this->actingAs($employee)->patchJson('/orders/collaboration/partners/'.$partner->id, ['name' => 'Renamed'])
@@ -77,7 +78,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $this->actingAs($admin)->patchJson('/orders/collaboration/partners/'.$partner->id, ['is_active' => false])
             ->assertOk()->assertJsonPath('partner.is_active', false);
         $this->actingAs($employee)->getJson('/orders/collaboration/partners')
-            ->assertOk()->assertJsonCount(2, 'partners');
+            ->assertOk()->assertJsonCount(3, 'partners');
     }
 
     public function test_prefix_management_preserves_history_and_invalidates_stale_import_preview(): void
@@ -155,7 +156,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
         $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
-        $identities = app(\App\Modules\Orders\Application\OrderIdentityService::class);
+        $identities = app(OrderIdentityService::class);
         $before = $identities->setting()->next_customer_number;
         $file = $this->xlsx('103769142557701265');
         $data = ['file' => $file, 'import_type' => 'collaboration', 'partner_id' => $partner->id];

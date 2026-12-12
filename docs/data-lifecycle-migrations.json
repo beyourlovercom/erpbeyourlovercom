@@ -124,5 +124,11 @@
     "growth_bound": "One binding per dealer user, bounded registry of approved landing keys.",
     "retention": "Keep identity and company binding while assigned; delete only on explicit role removal or account deletion.",
     "recovery": "Verify backup; preserve user and company identities; refuse destructive rollback while bindings or dealer users exist."
+  },
+  "2026_12_12_083500_register_mtzn_collaboration_partner.php": {
+    "classification": "L1",
+    "growth_bound": "One stable collaboration partner identity for existing B2B dealer.",
+    "retention": "Keep identity while referenced by order or dealer binding.",
+    "recovery": "Refuse rollback while partner orders or active workspace bindings exist; use backup and reviewed forward repair."
   }
 }
