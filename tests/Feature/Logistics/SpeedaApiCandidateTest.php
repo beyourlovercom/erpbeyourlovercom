@@ -11,6 +11,7 @@ use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackApply;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
@@ -21,6 +22,7 @@ use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -258,6 +260,110 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->getJson($url)->assertConflict();
         $this->assertCount(1, Http::recorded(fn ($request) => str_contains($request->url(), 'PDF_NEW.aspx')));
         $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+    }
+
+    private function autoReadbackFixture(Order $o, string $providerId = '1234'): void
+    {
+        config([
+            'speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.customer_id' => '123',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_enabled' => true,
+            'speeda_outbound.readback_auto_canary_order_id' => $o->id,
+            'speeda_outbound.readback_auto_canary_provider_id' => $providerId,
+        ]);
+        config(['speeda_outbound.readback_auto_canary_identity' => app(SpeedaReadbackApply::class)->identityFingerprint($o->fresh(), $providerId)]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+    }
+
+    public function test_auto_readback_default_off_no_network_or_write(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->autoReadbackFixture($o);
+        config(['speeda_outbound.readback_auto_enabled' => false]);
+        $apply = app(SpeedaReadbackApply::class);
+        $this->assertSame('auto_not_authorized', $apply->applyAutomatic($o->id)['status']);
+        Http::assertNothingSent();
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_auto_readback_only_scoped_verified_canary_and_never_resurrects_staff_cleared_number(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $other = $this->order('Weship', 90002);
+        $employee = $this->operator();
+        $o->shipment()->update(['handled_by' => $employee->id, 'logistics_note' => 'Keep staff notes']);
+        $shipmentBefore = collect($o->shipment()->firstOrFail()->getAttributes())->except(['tracking_number', 'updated_at'])->all();
+        $itemsBefore = $o->items()->orderBy('id')->get()->map(fn ($item) => $item->getAttributes())->all();
+        $packagingBefore = DB::table('shipment_item_packaging_snapshots')->where('shipment_id', $o->shipment()->firstOrFail()->id)->get()->toArray();
+        $this->autoReadbackFixture($o);
+        $apply = app(SpeedaReadbackApply::class);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('auto_not_authorized', $apply->applyAutomatic($other->id)['status']);
+        Http::assertNothingSent();
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('auto_saved', $poll->cached($o->id)['status']);
+        $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame($shipmentBefore, collect($o->shipment()->firstOrFail()->getAttributes())->except(['tracking_number', 'updated_at'])->all());
+        $this->assertSame($itemsBefore, $o->items()->orderBy('id')->get()->map(fn ($item) => $item->getAttributes())->all());
+        $this->assertEquals($packagingBefore, DB::table('shipment_item_packaging_snapshots')->where('shipment_id', $o->shipment()->firstOrFail()->id)->get()->toArray());
+        $this->assertNull($o->shipment()->firstOrFail()->shipped_at);
+        $this->assertSame('pending_shipment', $o->fresh()->order_status->value);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($other->shipment()->firstOrFail()->tracking_number);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'speeda_auto_readback_applied', 'marked_by' => null]);
+        $this->assertSame('auto_already_applied', $apply->applyAutomatic($o->id)['status']);
+        $o->shipment()->update(['tracking_number' => null]);
+        $this->assertSame('auto_already_applied', $apply->applyAutomatic($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007');
+    }
+
+    public function test_auto_readback_rejects_mismatched_independent_identity(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->autoReadbackFixture($o, '4321');
+        $apply = app(SpeedaReadbackApply::class);
+        $this->assertSame('auto_identity_unverified', $apply->applyAutomatic($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertDatabaseMissing('order_operational_markers', ['order_id' => $o->id, 'marker' => 'speeda_auto_readback_applied']);
+    }
+
+    public function test_auto_readback_is_blocked_if_local_facts_change_or_existing_number_conflicts(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->autoReadbackFixture($o);
+        $poll = app(SpeedaReadbackPoll::class);
+        $o->address()->update(['city' => 'Changed City']);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('auto_blocked', $poll->cached($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $o->shipment()->update(['tracking_number' => 'STAFF-TRACK']);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('tracking_conflict', $poll->cached($o->id)['status']);
+        $this->assertSame('STAFF-TRACK', $o->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_auto_readback_rejects_duplicate_number_and_non_speeda_after_scope_changes(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $other = $this->order('Weship', 90002);
+        $this->autoReadbackFixture($o);
+        $other->shipment()->update(['tracking_number' => 'TEST001']);
+        $apply = app(SpeedaReadbackApply::class);
+        $this->assertSame('auto_identity_unverified', $apply->applyAutomatic($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('TEST001', $other->shipment()->firstOrFail()->tracking_number);
+        $other->shipment()->update(['tracking_number' => null]);
+        $o->shipment()->update(['carrier' => 'Weship']);
+        $this->assertSame('auto_identity_unverified', $apply->applyAutomatic($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        Http::assertSentCount(1);
     }
 
     private function declarations(Order $o): array
