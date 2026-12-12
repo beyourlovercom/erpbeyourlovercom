@@ -28,6 +28,7 @@ final class ProductWeightEvidenceController
             return Inertia::render('Products/WeightEvidence', [
                 'summary' => ['total_products'=>0,'weight_kg_filled'=>0,'weight_kg_missing'=>0,'shipping_weight_kg_filled'=>0,'shipping_weight_kg_missing'=>0,'pending_evidence_count'=>0],
                 'sourceTypes'=>[], 'weightKinds'=>[], 'canOperate'=>false, 'canDesign'=>true, 'designOnly'=>true, 'designSelected'=>true,
+                'parameterCenterTabs'=>ProductParameterCenterController::tabs($request->user()),
                 'designSku'=>mb_substr((string)$request->query('sku',''),0,200),
             ]);
         }
@@ -39,6 +40,7 @@ final class ProductWeightEvidenceController
 
         return Inertia::render('Products/WeightEvidence', [
             'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'parameterCenterTabs'=>ProductParameterCenterController::tabs($request->user()),
             'canDesign' => $canDesign,
             'designSelected' => $canDesign && $request->query('tab')==='design',
             'designSku' => mb_substr((string)$request->query('sku',''),0,200),

@@ -51,7 +51,7 @@ final class ProductParameterFactoryController
                 'status' => $status, 'latest_status' => $latest?->status,
                 'required' => $task->is_required];
         })->all();
-        return Inertia::render('Products/FactoryParameterTasks', ['tasks' => $tasks, 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
+        return Inertia::render('Products/FactoryParameterTasks', ['parameterCenterTabs'=>ProductParameterCenterController::tabs($request->user()),'tasks' => $tasks, 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
     }
 
     public function factory(Request $request, Product $product): Response
@@ -62,6 +62,8 @@ final class ProductParameterFactoryController
         $draft = $submissions->firstWhere('status', 'draft');
 
         return Inertia::render('Products/FactoryParameters', [
+            'parameterCenterTabs'=>ProductParameterCenterController::tabs($request->user()),
+            'designReference'=>app(\App\Modules\Products\Application\ProductRestockParameters::class)->designReferenceForProductIds([$product->id])[$product->id],
             'product' => $product->only(['id', 'sku', 'name']),
             'task' => ['is_required' => $task?->is_required ?? false, 'required_fields' => $task?->required_fields ?? []],
             'draft' => $draft ? $this->serialize($draft->load('media')) : null,

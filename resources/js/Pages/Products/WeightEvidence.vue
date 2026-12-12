@@ -9,6 +9,7 @@ import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 import SkuCombobox from '../../Components/Products/SkuCombobox.vue'
+import ParameterCenterNav from '../../Components/Products/ParameterCenterNav.vue'
 import ProductDesignDataGrid from '../../Components/Products/ProductDesignDataGrid.vue'
 
 type Evidence = {
@@ -65,6 +66,7 @@ const props = defineProps<{
   summary: Summary
   filters?: Record<string, string>
   canOperate: boolean
+  parameterCenterTabs?: {key:string;label:string;href:string}[]
   canDesign?: boolean
   designOnly?: boolean
   designSelected?: boolean
@@ -83,12 +85,13 @@ const props = defineProps<{
 const breadcrumbs = [
   { label: 'BYL ERP', href: '/dashboard' },
   { label: '产品', href: '/products' },
-  '重量证据',
+  '产品参数中心',
 ]
 
 const activeTab = ref<'list' | 'add' | 'import' | 'design'>(props.designSelected || props.designOnly ? 'design' : props.importMode ? 'import' : 'list')
 const designVisited=ref(activeTab.value==='design')
 watch(activeTab,tab=>{if(tab==='design')designVisited.value=true})
+watch(()=>[props.designSelected,props.designOnly,props.importMode],()=>{activeTab.value=props.designSelected||props.designOnly?'design':props.importMode?'import':'list'})
 
 // Filters
 const filterStatus = ref(props.filters?.status ?? '')
@@ -219,12 +222,13 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
 </script>
 
 <template>
-  <Head v-if="!inPilotHost" title="重量证据" />
-  <PageLayout title="重量证据" :breadcrumbs="breadcrumbs">
+  <Head v-if="!inPilotHost" title="产品参数中心" />
+  <PageLayout title="产品参数中心" :breadcrumbs="breadcrumbs">
     <template #header>
-      <h1 class="text-xl font-semibold">重量证据工作区</h1>
+      <h1 class="text-xl font-semibold">产品参数中心</h1>
     </template>
 
+    <ParameterCenterNav :tabs="parameterCenterTabs" :active="activeTab==='design'?'design':'evidence'" />
     <!-- Coverage summary -->
     <div v-if="activeTab !== 'design'" class="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6">
       <div class="bg-white rounded border p-4">
@@ -248,7 +252,7 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
     </div>
 
     <!-- Tabs -->
-    <div class="flex gap-2 mb-4 border-b">
+    <div v-if="activeTab!=='design' || !parameterCenterTabs?.length" class="flex gap-2 mb-4 border-b">
       <button
         class="px-4 py-2 text-sm font-medium"
         v-if="!designOnly"
@@ -267,7 +271,7 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
         :class="activeTab === 'import' ? 'border-b-2 border-indigo-600 text-indigo-700' : 'text-gray-600'"
         @click="activeTab = 'import'"
       >CSV 导入</button>
-      <button v-if="canDesign" class="px-4 py-2 text-sm font-medium" :class="activeTab==='design'?'border-b-2 border-indigo-600 text-indigo-700':'text-gray-600'" @click="activeTab='design'">设计师数据</button>
+      <button v-if="canDesign && !parameterCenterTabs?.length" class="px-4 py-2 text-sm font-medium" :class="activeTab==='design'?'border-b-2 border-indigo-600 text-indigo-700':'text-gray-600'" @click="activeTab='design'">设计师数据</button>
     </div>
     <ProductDesignDataGrid v-if="canDesign && designVisited" v-show="activeTab==='design'" :initial-sku="designSku" />
 

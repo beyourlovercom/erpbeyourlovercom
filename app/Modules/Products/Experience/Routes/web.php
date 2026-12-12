@@ -29,6 +29,8 @@ Route::middleware(['web', 'auth', RequireAnyPermission::class.':products.design.
     Route::post('/products/weight-evidence/design-data/{product}', [ProductDesignDataController::class, 'store'])->whereNumber('product')->name('products.design.store');
 });
 
+Route::middleware(['web','auth'])->get('/products/parameter-center', [\App\Modules\Products\Experience\Controllers\ProductParameterCenterController::class,'index'])->name('products.parameter-center');
+
 // Dedicated factory routes do not grant products.view or products.operate.
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/products/factory-parameters', [ProductParameterFactoryController::class, 'inbox'])->name('products.parameter.inbox');
