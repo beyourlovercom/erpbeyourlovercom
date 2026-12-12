@@ -79,6 +79,7 @@ final class ProductInlineParameterController
             'has_liquid' => ['sometimes', 'required', 'boolean'],
             'material_full_name' => ['sometimes', 'nullable', 'string', 'max:10000'],
             'measurements' => ['sometimes', 'array:'.implode(',', self::REVIEW_FIELDS)],
+            ...\App\Modules\Products\Application\ProductCustomsProfile::rules(),
         ];
         foreach (self::MASTER_FIELDS as $field) {
             $rules[$field] = ['present', 'nullable', 'numeric', 'gt:0', 'max:1000000'];
@@ -106,6 +107,11 @@ final class ProductInlineParameterController
         }
         if (array_key_exists('material_full_name', $data) && $data['material_full_name'] !== $product->material_full_name) {
             $masterChanges['material_full_name'] = $data['material_full_name'];
+        }
+        foreach (\App\Modules\Products\Application\ProductCustomsProfile::fields() as $field) {
+            if (array_key_exists($field, $data) && (string) $data[$field] !== (string) $product->getAttribute($field)) {
+                $masterChanges[$field] = $data[$field];
+            }
         }
         $barcode = $data['barcode_69'] ?: null;
         $barcodeChanged = $barcode !== $product->barcode_69;

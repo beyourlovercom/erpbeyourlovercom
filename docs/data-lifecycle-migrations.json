@@ -143,6 +143,12 @@
     "retention": "Keep identity and encrypted configuration while referenced; disable rather than delete.",
     "recovery": "Refuse rollback while connections or dealer Woo references exist."
   },
+  "2026_12_12_093000_add_product_customs_profiles.php": {
+    "classification": "L1",
+    "growth_bound": "Eight nullable attributes per canonical product; no historical rows or default backfill.",
+    "retention": "Keep product declaration data and audit evidence; no automated deletion.",
+    "recovery": "Verify pre-release backup; preserve product profiles and audit before forward repair. No destructive rollback."
+  },
   "2026_12_12_120000_create_dealer_woo_review_orders.php": {
     "classification": "L1",
     "growth_bound": "One review row per connection and eligible remote order, unique stable identity; only cooperation lines and minimal metadata, no unrelated order payload.",
