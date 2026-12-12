@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProductCustomsFields from "../../Components/Products/ProductCustomsFields.vue"
+import { customsInitial, customsRegions } from "../../Components/Products/customsProfile"
 import { Head, Link, router, useForm } from '@inertiajs/vue3'
 import { computed, nextTick, reactive, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
@@ -108,6 +110,7 @@ const parametersForm = useForm({
   length_cm: String(props.product.length_cm ?? ''),
   width_cm: String(props.product.width_cm ?? ''),
   height_cm: String(props.product.height_cm ?? ''),
+  ...customsInitial(props.product),
   review_measurements: reviewInitial(),
 })
 const parameterErrors = computed(() => parametersForm.errors as Record<string, string>)
@@ -119,6 +122,7 @@ function beginParametersEdit() {
   for (const field of masterParameterFields) {
     parametersForm[field.key] = String(props.product[field.key] ?? '')
   }
+  Object.assign(parametersForm, customsInitial(props.product))
   parametersForm.review_measurements = reviewInitial()
   parametersForm.clearErrors()
   parametersEditing.value = true
@@ -385,6 +389,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
               <small v-if="parameterErrors.barcode_69" class="product360-inline-error">{{ parameterErrors.barcode_69 }}</small>
             </label>
           </div>
+          <ProductCustomsFields :values="parametersForm" :errors="parameterErrors" prefix="inline-customs" />
           <h4>工厂测量 · 保存后待审核</h4>
           <div class="product360-inline-fields">
             <label class="product360-inline-field" v-for="field in reviewParameterFields" :key="field.key">
@@ -409,6 +414,11 @@ const selectRelative = async (tab: Tab, delta: number) => {
           <p>产品尺寸：{{ [product.length_cm, product.width_cm, product.height_cm].every(v => v !== null && v !== undefined) ? [product.length_cm, product.width_cm, product.height_cm].join(' × ') + ' cm' : '待填写' }}</p>
           <p>单件包装尺寸：{{ measured('package_length_cm') && measured('package_width_cm') && measured('package_height_cm') ? [measured('package_length_cm'),measured('package_width_cm'),measured('package_height_cm')].join(' × ') + ' cm' : '待填写' }}</p><p>外箱尺寸：{{ measured('carton_length_cm') && measured('carton_width_cm') && measured('carton_height_cm') ? [measured('carton_length_cm'),measured('carton_width_cm'),measured('carton_height_cm')].join(' × ') + ' cm' : '待填写' }} · 装箱：{{ approvedMeasure('units_per_carton',' pcs') }} · 整箱毛重：{{ approvedMeasure('carton_gross_weight_kg',' kg') }}</p>
           <p>69条码/制造商产品识别码：{{ display(product.barcode_69) }}</p>
+          <p v-for="region in customsRegions" :key="region.key" style="overflow-wrap:anywhere">
+            {{ region.label }}申报品名：{{ display(product['customs_'+region.key+'_title']) }}
+            <template v-if="product['customs_'+region.key+'_chinese_title']"> · {{ product['customs_'+region.key+'_chinese_title'] }}</template>
+            <br>单件申报参考金额：{{ product['customs_'+region.key+'_unit_usd'] == null ? '待填写' : 'USD '+product['customs_'+region.key+'_unit_usd'] }}
+          </p>
         </div>
         <div v-if="designReference" class="product360-meta-note" style="border-top:1px solid #e6eaed;padding-top:12px">
           <strong>设计参考（非实测）</strong> · 包装 {{[designReference.input.package_length_mm,designReference.input.package_width_mm,designReference.input.package_height_mm].map(v=>v??'—').join(' × ')}} mm · 外箱 {{[designReference.input.carton_length_mm,designReference.input.carton_width_mm,designReference.input.carton_height_mm].map(v=>v??'—').join(' × ')}} mm · 每箱 {{designReference.derived.units_per_carton??'—'}} PCS · 预估 {{designReference.derived.carton_gross_weight_kg??'—'}} kg
