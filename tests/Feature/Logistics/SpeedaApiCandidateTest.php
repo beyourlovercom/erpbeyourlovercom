@@ -482,4 +482,28 @@ final class SpeedaApiCandidateTest extends TestCase
             $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
         }
     }
+
+    public function test_payload_preserves_existing_email_and_verified_product_declaration_fields(): void
+    {
+        $this->setupGateway();
+        $o = $this->order();
+        $o->address()->update(['email' => 'synthetic@example.test']);
+        $o->items()->firstOrFail()->product->update(['weight_kg' => '0.496', 'hs_code' => '901910']);
+        $facts = $this->declarations($o);
+        $facts[array_key_first($facts)]['chinese_title'] = '测试商品';
+        app(HualeiGateway::class)->createCandidate($o->id, $facts, 'DDU', 1);
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $p = json_decode($request['param'], true);
+            $invoice = $p['orderInvoiceParam'][0];
+
+            return $p['consignee_email'] === 'synthetic@example.test'
+                && ! isset($p['shipper_taxno'])
+                && (float) $invoice['invoice_weight'] === 0.496
+                && $invoice['hs_code'] === '901910' && $invoice['sku'] === '测试商品'
+                && $invoice['invoice_amount'] === '12.00';
+        });
+    }
 }

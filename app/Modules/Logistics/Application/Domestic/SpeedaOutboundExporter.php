@@ -170,7 +170,7 @@ final class SpeedaOutboundExporter
             $countryCode = CountryStandard::forWrite($address?->country, 'country') ?? '';
             $country = $countryMap[$countryCode] ?? $countryCode;
             $quantity = max(1, (int) $order->items->sum('quantity'));
-            $taxId = $this->taxId($order);
+            $taxId = self::verifiedShipperTaxId($order);
 
             // Preserve existing A:X mappings; 4PX-specific Y:AA fields are applied below.
             $sheet->setCellValueExplicit("A{$row}", $this->references->warehouse($order), DataType::TYPE_STRING);
@@ -326,7 +326,7 @@ final class SpeedaOutboundExporter
         return $map;
     }
 
-    private function taxId(Order $order): ?string
+    public static function verifiedShipperTaxId(Order $order): ?string
     {
         // No tax-id evidence is currently persisted by the Woo inbound contract.
         // Support an explicit future evidence reference without guessing from country/order text.

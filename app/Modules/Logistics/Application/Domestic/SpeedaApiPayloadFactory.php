@@ -46,7 +46,7 @@ final class SpeedaApiPayloadFactory
     /** Preview only: declaration facts must come from an approved business source, not sale price guesses. */
     public function prepare(int $orderId, array $declarations, string $dutyType, int $pieces): array
     {
-        $order = Order::query()->with(['shipment.warehouse', 'address', 'items.product'])->findOrFail($orderId);
+        $order = Order::query()->with(['shipment.warehouse', 'address', 'items.product', 'externalReferences'])->findOrFail($orderId);
         $service = $this->verifiedService($order);
         $shipment = $order->shipment;
         if (filled($shipment->tracking_number)
@@ -70,11 +70,18 @@ final class SpeedaApiPayloadFactory
             'country' => $country, 'consignee_city' => trim((string) $a?->city),
             'consignee_state' => trim((string) $a?->province_state),
             'consignee_postcode' => trim((string) $a?->postal_code),
+            'consignee_email' => trim((string) $a?->email),
         ];
         foreach (['consignee_name', 'consignee_address', 'consignee_telephone', 'country', 'consignee_city'] as $required) {
             if (blank($payload[$required])) {
                 throw new RuntimeException('SPEEDA_RECIPIENT_REQUIRED');
             }
+        }
+        // Reuse the exact current Excel tax-evidence contract, never infer IOSS.
+        $taxId = SpeedaOutboundExporter::verifiedShipperTaxId($order);
+        if ($taxId !== null) {
+            $payload['shipper_taxnotype'] = 'IOSS';
+            $payload['shipper_taxno'] = $taxId;
         }
         if ($order->items->isEmpty() || count($declarations) !== $order->items->count()) {
             throw new RuntimeException('SPEEDA_DECLARATIONS_REQUIRED');
@@ -91,11 +98,25 @@ final class SpeedaApiPayloadFactory
                 throw new RuntimeException('SPEEDA_DECLARATION_INVALID');
             }
             $sku = $this->skus->forShipment($shipment, $item);
-            $payload['orderInvoiceParam'][] = [
+            $invoice = [
                 'invoice_title' => $title, 'invoice_amount' => $amount,
                 'invoice_currency' => $currency, 'invoice_pcs' => (string) $item->quantity,
                 'sku_code' => $sku,
             ];
+            // Optional declaration facts must be explicit or come from this product's ERP record.
+            $weight = $d['unit_weight_kg'] ?? $item->product?->weight_kg;
+            if (is_numeric($weight) && (float) $weight > 0) {
+                $invoice['invoice_weight'] = (string) $weight;
+            }
+            $hs = trim((string) ($item->product?->hs_code ?? ''));
+            if ($hs !== '') {
+                $invoice['hs_code'] = $hs;
+            }
+            $chineseTitle = trim((string) ($d['chinese_title'] ?? ''));
+            if ($chineseTitle !== '') {
+                $invoice['sku'] = $chineseTitle;
+            }
+            $payload['orderInvoiceParam'][] = $invoice;
         }
         // Query only after local validation. No importing or enabling remote channels.
         $payload['product_id'] = $this->gateway->productId($service);
