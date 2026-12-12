@@ -10,11 +10,25 @@ use Illuminate\Support\Facades\DB;
 
 final class SpeedaReadbackPreview
 {
+    public function reviewToken(Order $order, string $ref, array $evidence): string
+    {
+        $s = $order->shipment;
+
+        return hash_hmac('sha256', json_encode([
+            $order->id, $ref, $order->workflow_revision, $order->routing_revision,
+            $s?->id, $s?->warehouse_id, $s?->carrier, $s?->service, $s?->carrier_service_id,
+            $s?->tracking_number, $s?->shipment_status, $evidence['provider_order_id'] ?? null,
+            $evidence['tracking_number'] ?? null, $evidence['transfer_number'] ?? null,
+        ], JSON_THROW_ON_ERROR), (string) config('app.key'));
+    }
+
     /** No database writes, provider mutations, customs checks, or shipment completion. */
     public function preview(array $ids = [], int $afterId = 0): array
     {
         $orders = app(OrderProgressQuery::class)->domesticReady(Order::query()->eligibleForOperations())
             ->whereHas('shipment', fn ($q) => $q->where('carrier', '4PX'))
+            ->whereDoesntHave('activeFulfillmentChildren')
+            ->whereDoesntHave('externalReferences', fn ($q) => $q->where('provider', 'historical_logistics'))
             ->where('id', '>', $afterId)
             ->when($ids !== [], fn ($q) => $q->whereIn('id', $ids))
             ->with(['shipment.warehouse', 'operationalMarkers', 'procurementOrder'])
@@ -60,8 +74,9 @@ final class SpeedaReadbackPreview
                     ->where('id', '!=', $order->shipment->id)->exists())) {
                 $evidence['status'] = 'tracking_conflict';
             }
-            // Only status and internal ID are returned; no customer details.
-            $rows[$order->id] = ['order_id' => $order->id, 'reference' => $ref, ...$evidence];
+            // The public query is not account-scoped. No automatic apply from it.
+            $rows[$order->id] = ['order_id' => $order->id, 'reference' => $ref, ...$evidence,
+                'review_token' => $evidence['status'] === 'matched' ? $this->reviewToken($order, $ref, $evidence) : null];
         }
 
         ksort($rows);

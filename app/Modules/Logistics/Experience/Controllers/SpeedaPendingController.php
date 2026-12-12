@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackApply;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -37,13 +38,27 @@ final class SpeedaPendingController
         }
     }
 
+    public function applyReadback(Request $request, Order $order, SpeedaReadbackApply $apply): JsonResponse
+    {
+        $data = $request->validate([
+            'review_token' => ['required', 'string', 'size:64'],
+            'verified_tracking' => ['required', 'string', 'max:128', 'regex:/^[A-Za-z0-9][A-Za-z0-9._:\/+\-]*$/D'],
+            'account_reviewed' => ['required', 'accepted'],
+        ]);
+        try {
+            return response()->json($apply->apply((int) $order->id, $data['review_token'], $data['verified_tracking'], $request->user()));
+        } catch (\RuntimeException) {
+            abort(409, '速达回填未完成，请重新查询核对。');
+        }
+    }
+
     public function label(Order $order, HualeiGateway $gateway): Response
     {
-        // No production PDF download until TLS and real-order/RBAC acceptance.
-        abort_unless(app()->environment('testing') && config('speeda_outbound.label_enabled'), 409, '速达面单接口尚未启用');
+        $manual = (bool) config('speeda_outbound.readback_label_enabled');
+        abort_unless(config('speeda_outbound.label_enabled') && ($manual || app()->environment('testing')), 409, '速达面单接口尚未启用');
         abort_unless($order->shipment?->carrier === '4PX', 409, '非4PX订单不能下载速达面单');
         try {
-            $pdf = $gateway->labelForOrder((int) $order->id);
+            $pdf = $manual ? $gateway->labelForManualReadback((int) $order->id) : $gateway->labelForOrder((int) $order->id);
         } catch (\RuntimeException) {
             abort(409, '面单尚未取得或与当前订单不一致，请核对原单。');
         }

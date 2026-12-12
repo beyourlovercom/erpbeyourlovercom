@@ -918,6 +918,25 @@ describe('Speeda pending integration',()=>{
     wrapper.unmount()
     post.mockRestore()
   })
+  it('confirms account evidence before saving a tracking draft',async()=>{
+    const post=vi.spyOn(axios,'post').mockResolvedValueOnce({data:{preview:true,rows:[{order_id:1,status:'matched',tracking_number:'SYNTHETIC-123',review_token:'a'.repeat(64)}]}})
+      .mockResolvedValueOnce({data:{status:'saved',tracking_number:'SYNTHETIC-123'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const rows={...baseProps.rows,data:[{...baseProps.rows.data[0],carrier:'4PX'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,speedaDispatch:{enabled:false,label_enabled:false,readback_apply_enabled:true,readback_poll_enabled:true},globalGridPilotEnabled:false}})
+    try{
+      expect(wrapper.text()).toContain('每10分钟自动查询')
+      await wrapper.get('[data-testid="speeda-readback-query"]').trigger('click')
+      await flushPromises()
+      const button=wrapper.findAll('button').find(b=>b.text()==='核对后回填')!
+      await button.trigger('click')
+      expect(post).toHaveBeenCalledTimes(1)
+      await button.trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenLastCalledWith('/logistics/china/orders/1/speeda-readback-apply',{review_token:'a'.repeat(64),verified_tracking:'SYNTHETIC-123',account_reviewed:true},expect.anything())
+      expect(wrapper.get('[data-testid="speeda-readback-results"]').text()).toContain('已回填 · 待发货')
+    }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
+  })
   it('does not expose the pending action to readonly staff or other views',()=>{
     for(const props of [{...baseProps,canOperate:false},{...baseProps,view:'today'}]){
       const wrapper=mount(Index,{props:{...props,speedaDispatch:{enabled:true,label_enabled:true},globalGridPilotEnabled:false}})

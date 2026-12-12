@@ -11,6 +11,7 @@ use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
@@ -160,6 +161,102 @@ final class SpeedaApiCandidateTest extends TestCase
             ->assertJsonPath('rows.0.order_id', $o->id)->assertJsonPath('rows.0.tracking_number', 'TEST001');
         Http::assertSentCount(1);
         $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+    }
+
+    public function test_readback_apply_requires_confirmation_rechecks_and_saves_only_pending_tracking(): void
+    {
+        $o = $this->order('4PX', 90001);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test', 'speeda_outbound.readback_apply_enabled' => true]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $actor = $this->operator();
+        $row = app(SpeedaReadbackPreview::class)->preview([$o->id])['rows'][0];
+        $url = '/logistics/china/orders/'.$o->id.'/speeda-readback-apply';
+        $body = ['review_token' => $row['review_token'], 'verified_tracking' => 'TEST001', 'account_reviewed' => true];
+        $this->actingAs($this->operator(false))->postJson($url, $body)->assertForbidden();
+        $this->actingAs($actor)->postJson($url, $body + [])->assertOk()->assertJsonPath('status', 'saved');
+        $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($o->shipment()->firstOrFail()->shipped_at);
+        $this->assertSame('pending_shipment', $o->fresh()->order_status->value);
+        $this->postJson($url, $body)->assertConflict();
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/getOrderTrackingNumberBatch.htm'));
+        $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'tracking_number' => 'TEST001', 'carrier' => '4PX']);
+    }
+
+    public function test_readback_apply_rejects_stale_carrier_and_existing_conflicting_tracking(): void
+    {
+        $o = $this->order('4PX', 90001);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test', 'speeda_outbound.readback_apply_enabled' => true]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $row = app(SpeedaReadbackPreview::class)->preview([$o->id])['rows'][0];
+        $url = '/logistics/china/orders/'.$o->id.'/speeda-readback-apply';
+        $body = ['review_token' => $row['review_token'], 'verified_tracking' => 'TEST001', 'account_reviewed' => true];
+        $this->actingAs($this->operator())->postJson($url, array_replace($body, ['account_reviewed' => false]))->assertUnprocessable();
+        $o->shipment()->update(['tracking_number' => 'ORIGINAL']);
+        $this->postJson($url, $body)->assertConflict();
+        $this->assertSame('ORIGINAL', $o->shipment()->firstOrFail()->tracking_number);
+        $o->shipment()->update(['carrier' => 'Weship', 'tracking_number' => null]);
+        $this->postJson($url, $body)->assertConflict();
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_readback_poll_is_gated_and_only_caches_preview(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $other = $this->order('Weship', 90002);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('disabled', $poll->run()['status']);
+        Http::assertNothingSent();
+        config(['speeda_outbound.readback_poll_enabled' => true]);
+        $this->assertSame(['status' => 'ok', 'count' => 1], $poll->run());
+        $this->assertSame('matched', $poll->cached($o->id)['status']);
+        $this->assertNull($poll->cached($other->id));
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        Http::assertSentCount(1);
+    }
+
+    public function test_manual_readback_label_requires_matching_saved_tracking_and_permission(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->shipment()->update(['tracking_number' => 'TEST001']);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.print_url' => 'https://print.example.test',
+            'speeda_outbound.readback_label_enabled' => true, 'speeda_outbound.label_enabled' => true]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+                'success' => true, 'code' => 200, 'data' => [
+                    ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ],
+            ]),
+            'https://print.example.test/order/FastRpt/PDF_NEW.aspx' => Http::response("%PDF-1.4\n%%EOF", 200, ['Content-Type' => 'application/pdf']),
+        ]);
+        $url = '/logistics/china/orders/'.$o->id.'/speeda-label';
+        $this->actingAs($this->operator(false))->getJson($url)->assertForbidden();
+        Http::assertNothingSent();
+        $this->actingAs($this->operator())->get($url)->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'PDF_NEW.aspx') && $request['order_id'] === '1234');
+        $o->shipment()->update(['tracking_number' => 'DIFFERENT']);
+        $this->getJson($url)->assertConflict();
+        $this->assertCount(1, Http::recorded(fn ($request) => str_contains($request->url(), 'PDF_NEW.aspx')));
         $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
     }
 

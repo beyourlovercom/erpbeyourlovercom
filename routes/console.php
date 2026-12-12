@@ -14,6 +14,8 @@ use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAccountOnboardingV2;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -786,9 +788,20 @@ if (config('restock_gap.enabled')) {
 
 // Speeda V2 read-only evidence. No scheduling or write permission in this phase.
 Artisan::command('logistics:speeda-readback-preview {--after=0}', function (): int {
-    $result = app(\App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview::class)
+    $result = app(SpeedaReadbackPreview::class)
         ->preview([], max(0, (int) $this->option('after')));
     $this->line(json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
 
     return 0;
 })->purpose('Preview 4PX manual order readback; never write shipment data');
+
+Artisan::command('logistics:speeda-readback-poll', function (): int {
+    $result = app(SpeedaReadbackPoll::class)->run();
+    $this->line(json_encode($result, JSON_THROW_ON_ERROR));
+
+    return $result['status'] === 'unverified' ? 1 : 0;
+})->purpose('Poll 4PX manual order readback into expiring evidence cache');
+
+if (app()->environment('production') && config('speeda_outbound.readback_poll_enabled')) {
+    Schedule::command('logistics:speeda-readback-poll')->everyTenMinutes()->name('speeda.readback.poll')->withoutOverlapping(3)->onOneServer();
+}

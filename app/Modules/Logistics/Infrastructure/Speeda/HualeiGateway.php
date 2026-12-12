@@ -359,6 +359,43 @@ final class HualeiGateway
         return $this->label($remote['order_id']);
     }
 
+    /** Manual-order label bound to an existing independently recorded ERP tracking number. */
+    public function labelForManualReadback(int $orderId): string
+    {
+        if (! config('speeda_outbound.readback_label_enabled') || ! config('speeda_outbound.label_enabled')) {
+            throw new RuntimeException('SPEEDA_LABEL_DISABLED');
+        }
+        $order = Order::query()->eligibleForOperations()->with('shipment.warehouse')->findOrFail($orderId);
+        $shipment = $order->shipment;
+        if ($shipment?->carrier !== '4PX' || strtoupper((string) $shipment?->warehouse?->code) !== 'FACTORY'
+            || ! $shipment->warehouse?->is_active || blank($shipment->tracking_number)
+            || $order->trashed() || $order->isOperationallyArchived()
+            || $order->activeFulfillmentChildren()->exists()
+            || $order->externalReferences()->where('provider', 'historical_logistics')->exists()) {
+            throw new RuntimeException('SPEEDA_LABEL_SCOPE_MISMATCH');
+        }
+        $reference = app(WarehouseOrderReference::class)->warehouse($order);
+        $r = $this->batchLookup([$reference])[$reference];
+        if ($r['status'] !== 'matched' || $r['tracking_number'] !== $shipment->tracking_number) {
+            throw new RuntimeException('SPEEDA_LABEL_TRACKING_MISMATCH');
+        }
+        $state = WarehouseDispatchState::query()->where('shipment_id', $shipment->id)->first();
+        if ($state && ($state->provider !== 'speeda' || (string) $state->provider_order_no !== $r['provider_order_id'])) {
+            throw new RuntimeException('SPEEDA_PROVIDER_ID_MISMATCH');
+        }
+        $current = $order->fresh('shipment.warehouse');
+        if ($current?->shipment?->id !== $shipment->id
+            || $current->shipment->carrier !== '4PX'
+            || $current->shipment->tracking_number !== $shipment->tracking_number
+            || $current->shipment->warehouse_id !== $shipment->warehouse_id
+            || $current->isOperationallyArchived()
+            || $current->erp_order_id !== $order->erp_order_id) {
+            throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+        }
+
+        return $this->label($r['provider_order_id']);
+    }
+
     private function label(string $providerOrderId): string
     {
         if (! config('speeda_outbound.label_enabled', false) || ! ctype_digit($providerOrderId)) {
