@@ -3,8 +3,12 @@
 namespace Tests\Feature\Logistics;
 
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Inventory\Application\IndependentRestock\Supply;
 use App\Modules\Inventory\Application\WarehouseRestockDocumentJobService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\ShipOut\MorePlusRestockContract;
+use App\Modules\Logistics\Application\ShipOut\MorePlusRestockWriteClaim;
+use App\Modules\Logistics\Infrastructure\ShipOut\MorePlusRestockWriteTransport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -86,7 +90,122 @@ final class MorePlusRestockLocalGateTest extends TestCase
         $job = $svc->claimNext('bt94-worker', true);
         self::assertSame('TEST-A', $job->payload['items'][0]['label_sku']);
         self::assertArrayNotHasKey('barcode_contract', $job->payload);
-        $this->assertDatabaseCount('warehouse_restock_document_jobs',1);
+        $this->assertDatabaseCount('warehouse_restock_document_jobs', 1);
+        try {
+            app(Supply::class)->cancel($this->id, 2, $this->operator);
+            self::fail('bound order must not cancel');
+        } catch (HttpException $e) {
+            self::assertSame(409, $e->getStatusCode());
+        }
+        $this->assertDatabaseHas('independent_restock_orders', ['id' => $this->id, 'status' => 'final']);
         Http::assertNothingSent();
+    }
+
+    private function enableWriteFixture(): void
+    {
+        $this->app->instance('env', 'production');
+        config(['shipout.production_restock_workspace_enabled' => true, 'shipout.production_restock_write_enabled' => true,
+            'shipout.production_restock_canary_order_id' => $this->id, 'shipout.production_warehouse_id' => '1265864414750314497',
+            'shipout.production_client_org_id' => 'SYNTHETIC-ORG']);
+    }
+
+    public function test_write_claim_default_off(): void
+    {
+        $this->expectExceptionMessage('MP_RESTOCK_WRITE_DISABLED');
+        try {
+            app(MorePlusRestockWriteClaim::class)->claim($this->id, hash('sha256', $this->snapshot), 'sku', 'TEST-A', [], $this->operator->id);
+        } finally {
+            $this->assertDatabaseCount('moreplus_restock_write_claims', 0);
+            Http::assertNothingSent();
+        }
+    }
+
+    public function test_claim_can_be_consumed_once_and_blocks_cancel(): void
+    {
+        $this->enableWriteFixture();
+        $svc = app(MorePlusRestockWriteClaim::class);
+        $c = $svc->claim($this->id, hash('sha256', $this->snapshot), 'inbound', 'TEST-ONLY-RESTOCK', ['sid' => 1], $this->operator->id);
+        $svc->consume($c['id'], $c['token']);
+        $this->assertDatabaseHas('moreplus_restock_write_claims', ['id' => $c['id'], 'status' => 'sent_once']);
+        $svc->record($c['id'], 'uncertain');
+        try {
+            $svc->consume($c['id'], $c['token']);
+            self::fail('must never consume twice');
+        } catch (\RuntimeException $e) {
+            self::assertSame('MP_RESTOCK_WRITE_ALREADY_CLAIMED', $e->getMessage());
+        }
+        try {
+            app(Supply::class)->cancel($this->id, 2, $this->operator);
+            self::fail('must preserve claim');
+        } catch (HttpException $e) {
+            self::assertSame(409, $e->getStatusCode());
+        }
+        $this->assertDatabaseHas('independent_restock_orders', ['id' => $this->id, 'status' => 'final']);
+        $this->expectExceptionMessage('MP_RESTOCK_WRITE_ALREADY_CLAIMED');
+        try {
+            $svc->claim($this->id, hash('sha256', $this->snapshot), 'inbound', 'TEST-ONLY-RESTOCK', ['sid' => 1], $this->operator->id);
+        } finally {
+            $this->assertDatabaseCount('moreplus_restock_write_claims', 1);
+            Http::assertNothingSent();
+        }
+    }
+
+    public function test_transport_configuration_failure_is_uncertain_and_never_egresses(): void
+    {
+        $this->enableWriteFixture();
+        config(['shipout.production_app_key' => '', 'shipout.production_app_secret' => '', 'shipout.production_bearer' => '']);
+        $claims = app(MorePlusRestockWriteClaim::class);
+        $c = $claims->claim($this->id, hash('sha256', $this->snapshot), 'sku', 'TEST-A',
+            ['omsSku' => 'TEST-A', 'warehouseIds' => ['1265864414750314497']], $this->operator->id);
+        $this->expectExceptionMessage('MP_RESTOCK_WRITE_UNCERTAIN');
+        try {
+            app(MorePlusRestockWriteTransport::class)->send($c['id'], $c['token']);
+        } finally {
+            $this->assertDatabaseHas('moreplus_restock_write_claims', ['id' => $c['id'], 'status' => 'uncertain']);
+            Http::assertNothingSent();
+        }
+    }
+
+    public function test_mocked_sku_acknowledgement_is_not_review_or_retry(): void
+    {
+        $this->enableWriteFixture();
+        // Entire HTTP layer is faked, test database only. Never uses a live credential.
+        config(['shipout.production_app_key' => 'fixture', 'shipout.production_app_secret' => 'fixture', 'shipout.production_bearer' => 'fixture']);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/product/batchCreate' => Http::response([['result' => 'OK', 'data' => ['omsSku' => 'TEST-A', 'skuId' => '90001']]])]);
+        $claims = app(MorePlusRestockWriteClaim::class);
+        $payload = ['omsSku' => 'TEST-A', 'warehouseIds' => ['1265864414750314497']];
+        $c = $claims->claim($this->id, hash('sha256', $this->snapshot), 'sku', 'TEST-A', $payload, $this->operator->id);
+        $t = app(MorePlusRestockWriteTransport::class);
+        $r = $t->send($c['id'], $c['token']);
+        self::assertSame(['omsSku' => 'TEST-A', 'skuId' => '90001'], $r['receipt']);
+        $this->assertDatabaseHas('moreplus_restock_write_claims', ['id' => $c['id'], 'status' => 'acknowledged']);
+        $this->assertDatabaseCount('moreplus_restock_inbounds', 0);
+        Http::assertSent(fn ($r) => $r->method() === 'POST' && $r->data() === [$payload]);
+        $this->expectExceptionMessage('MP_RESTOCK_WRITE_ALREADY_CLAIMED');
+        try {
+            $t->send($c['id'], $c['token']);
+        } finally {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_mocked_inbound_acknowledgement_never_creates_verified_binding(): void
+    {
+        $this->enableWriteFixture();
+        config(['shipout.production_app_key' => 'fixture', 'shipout.production_app_secret' => 'fixture', 'shipout.production_bearer' => 'fixture']);
+        $body = MorePlusRestockContract::payload(json_decode($this->snapshot, true, 512, JSON_THROW_ON_ERROR), '1265864414750314497', ['TEST-A' => '90001']);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/inbound/saveOmsInboundOrder' => Http::response([['result' => 'OK', 'data' => [
+            'status' => 1, 'sid' => 1, 'inboundBizUniqueNO' => 'TEST-ONLY-RESTOCK', 'inboundingId' => '90002', 'inboundOrderNO' => 'IB-TEST-1', 'caseCount' => 1, 'skuCount' => 7,
+            'packageDetail' => [['packageCode' => 'BOX-1', 'caseName' => 'TEST-CASE-1', 'quantity' => 1, 'cartonMark' => [['cartonLabelNO' => 'TEST-PACK-1']]]],
+        ]]])]);
+        $claims = app(MorePlusRestockWriteClaim::class);
+        $c = $claims->claim($this->id, hash('sha256', $this->snapshot), 'inbound', 'TEST-ONLY-RESTOCK', $body, $this->operator->id);
+        $r = app(MorePlusRestockWriteTransport::class)->send($c['id'], $c['token']);
+        self::assertSame('IB-TEST-1', $r['receipt']['inboundOrderNO']);
+        self::assertSame('TEST-PACK-1', $r['receipt']['packageDetail'][0]['cartonMark'][0]['cartonLabelNO']);
+        $this->assertDatabaseCount('moreplus_restock_inbounds', 0);
+        $this->assertDatabaseCount('warehouse_inventory', 0);
+        Http::assertSent(fn ($r) => $r->method() === 'POST' && $r->data() === json_decode(json_encode([$body], JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR));
+        Http::assertSentCount(1);
     }
 }

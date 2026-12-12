@@ -31,6 +31,8 @@ return [
 
     // R9 independent production credential namespace; never loaded from sandbox.
     // All production operations default OFF, including read, dispatch and apply.
+    'production_restock_write_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RESTOCK_WRITE_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'production_restock_canary_order_id' => (int) env('SHIPOUT_PRODUCTION_RESTOCK_CANARY_ORDER_ID', 0),
     'production_restock_preview_jobs_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RESTOCK_PREVIEW_JOBS_ENABLED', false), FILTER_VALIDATE_BOOL),
     'production_restock_workspace_enabled' => filter_var(env('SHIPOUT_PRODUCTION_RESTOCK_WORKSPACE_ENABLED', false), FILTER_VALIDATE_BOOL),
     'production_carton_read_enabled' => filter_var(env('SHIPOUT_PRODUCTION_CARTON_READ_ENABLED', false), FILTER_VALIDATE_BOOL),

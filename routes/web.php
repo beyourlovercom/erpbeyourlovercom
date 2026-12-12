@@ -31,6 +31,8 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/{id}/moreplus-inbound', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'status'])->whereNumber('id');
     Route::middleware('can:logistics.operate')->group(function (): void {
         Route::post('/{id}/moreplus-inbound/preview', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'preview'])->whereNumber('id');
+        Route::post('/{id}/moreplus-inbound/sku-register', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'registerSku'])->whereNumber('id');
+        Route::post('/{id}/moreplus-inbound/submit', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'submit'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/bind', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'bind'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/blue', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'blue'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/carton', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'carton'])->whereNumber('id');

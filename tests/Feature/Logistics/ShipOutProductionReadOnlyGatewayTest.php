@@ -423,4 +423,17 @@ final class ShipOutProductionReadOnlyGatewayTest extends TestCase
         $this->expectExceptionMessage('SHIPOUT_INBOUND_IDENTITY_MISMATCH');
         $this->gateway()->inboundByBusinessReference('TEST-REF');
     }
+
+    public function test_moreplus_catalog_audit_evidence_does_not_change_default_projection(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/product/queryList*' => Http::response(['result' => 'OK', 'data' => ['total' => 2, 'records' => [
+            ['omsSku' => 'TEST-A', 'skuId' => '10001', 'status' => 1, 'warehouseIds' => [], 'orgId' => 'PROD-ORG-1', 'wmsSkus' => [['omsSku' => 'TEST-A', 'warehouseId' => 'PROD-W-1', 'auditStatus' => 2]]],
+            ['omsSku' => 'TEST-B', 'skuId' => '10002', 'status' => 1, 'warehouseIds' => ['PROD-W-1'], 'orgId' => 'PROD-ORG-1', 'wmsSkus' => [['omsSku' => 'TEST-B', 'warehouseId' => 'PROD-W-1', 'auditStatus' => 1]]],
+        ]]])]);
+        self::assertArrayNotHasKey('warehouse_approved', $this->gateway()->products()['records'][0]);
+        $rows = $this->gateway()->products(1, 100, true)['records'];
+        self::assertTrue($rows[0]['warehouse_approved']);
+        self::assertFalse($rows[1]['warehouse_approved']);
+    }
 }

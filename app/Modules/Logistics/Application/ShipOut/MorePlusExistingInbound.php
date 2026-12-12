@@ -102,6 +102,21 @@ final class MorePlusExistingInbound
             throw new RuntimeException('MP_RESTOCK_PDF_SIZE');
         }
         $marks = $this->verifier->discoverCartons($pdf, $proof);
+        $claim = DB::table('moreplus_restock_write_claims')->where('kind', 'inbound')->where('identity', $body['inboundBizUniqueNO'])->first();
+        if ($claim) {
+            if ((int) $claim->order_id !== $id || ! hash_equals($claim->snapshot_hash, $snapshotHash) || ! hash_equals($claim->payload_hash, $payloadHash)) {
+                throw new RuntimeException('MP_RESTOCK_CLAIM_CONFLICT');
+            }
+            if ($claim->acknowledgement) {
+                $ack = json_decode($claim->acknowledgement, true, 512, JSON_THROW_ON_ERROR);
+                $created = MorePlusRestockContract::cartonProof($body, $ack, $rows[0]);
+                foreach ($body['packages'] as $i => $p) {
+                    if (($created['carton_marks'][$p['packageCode']] ?? null) !== $marks[$i]) {
+                        throw new RuntimeException('MP_RESTOCK_CARTON_MARK_CONFLICT');
+                    }
+                }
+            }
+        }
         foreach ($proof['boxes'] as $i => &$box) {
             $box['pack_id'] = $marks[$i];
         }
@@ -127,7 +142,7 @@ final class MorePlusExistingInbound
             throw new RuntimeException('MP_RESTOCK_PREVIEW_STALE');
         }
 
-        return ['bound' => $r !== null, 'inbound_no' => $r?->inbound_no, 'label_ready' => $r !== null, 'create_enabled' => false, 'carton_read_enabled' => (bool) config('shipout.production_carton_read_enabled', false)];
+        return ['bound' => $r !== null, 'inbound_no' => $r?->inbound_no, 'label_ready' => $r !== null, 'create_enabled' => MorePlusRestockWriteClaim::allowed($id), 'carton_read_enabled' => (bool) config('shipout.production_carton_read_enabled', false)];
     }
 
     public function bound(int $id): array
@@ -155,7 +170,7 @@ final class MorePlusExistingInbound
             throw new RuntimeException('MP_RESTOCK_BOUND_CHANGED');
         }
         $pdf = base64_decode($r->label_pdf_base64, true);
-        if (! is_string($pdf) || ! hash_equals($r->label_sha256,hash('sha256',$pdf))) {
+        if (! is_string($pdf) || ! hash_equals($r->label_sha256, hash('sha256', $pdf))) {
             throw new RuntimeException('MP_RESTOCK_BOUND_CORRUPT');
         }
 

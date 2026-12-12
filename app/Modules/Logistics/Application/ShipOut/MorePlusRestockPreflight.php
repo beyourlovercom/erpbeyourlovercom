@@ -38,7 +38,7 @@ final class MorePlusRestockPreflight
         $catalog = [];
         $total = null;
         for ($page = 1; $page <= 20; $page++) {
-            $r = $this->gateway->products($page, 100);
+            $r = $this->gateway->products($page, 100, true);
             $total ??= $r['total'];
             if ($r['total'] !== $total || $total > 2000) {
                 throw new RuntimeException('MP_RESTOCK_CATALOG_INCOMPLETE');
@@ -59,14 +59,14 @@ final class MorePlusRestockPreflight
         if (count($catalog) !== $total) {
             throw new RuntimeException('MP_RESTOCK_CATALOG_INCOMPLETE');
         }
-        $products = DB::table('products')->whereIn('id', array_column($s['lines'], 'product_id'))->pluck('sku', 'id');
+        $products = DB::table('products')->whereIn('id', array_column($s['lines'], 'product_id'))->get(['id', 'sku', 'name', 'shipping_weight_kg', 'length_cm', 'width_cm', 'height_cm', 'has_battery'])->keyBy('id');
         $rows = [];
         $ids = [];
         $seen = [];
         foreach ($s['lines'] as &$line) {
             $sku = $line['sku'] ?? null;
             $pid = $line['product_id'] ?? null;
-            if (! is_string($sku) || ! preg_match('/^[A-Za-z0-9._-]{1,40}$/D', $sku) || ! $pid || ($products[$pid] ?? null) !== $sku || isset($seen[strtoupper($sku)])) {
+            if (! is_string($sku) || ! preg_match('/^[A-Za-z0-9._-]{1,40}$/D', $sku) || ! $pid || ($products[$pid]->sku ?? null) !== $sku || isset($seen[strtoupper($sku)])) {
                 throw new RuntimeException('MP_RESTOCK_MASTER_MISMATCH');
             }
             $seen[strtoupper($sku)] = true;
@@ -75,11 +75,24 @@ final class MorePlusRestockPreflight
             if ($state === 'catalog_active' && in_array($warehouse, $x['warehouseIds'] ?? [], true)) {
                 $state = 'warehouse_listed';
             }
+            if ($x && $state !== 'inactive' && ($x['warehouse_approved'] ?? false) === true) {
+                $state = 'warehouse_approved';
+            }
+            if (! $x && count(array_filter(array_keys($catalog), fn ($remote) => strcasecmp($remote, $sku) === 0))) {
+                $state = 'case_conflict';
+            }
             if (($line['warehouse_sku_verified'] ?? false) === true && ($line['warehouse_sku'] ?? null) !== $sku) {
                 $state = 'alias_conflict';
             }
-            $rows[] = ['sku' => $sku, 'qty' => $line['actual_qty'], 'status' => $state, 'sku_id' => $x['skuId'] ?? null];
-            if (in_array($state, ['catalog_active', 'warehouse_listed'], true) && is_string($x['skuId']) && preg_match('/^[0-9]{1,30}$/D', $x['skuId'])) {
+            $row = ['sku' => $sku, 'qty' => $line['actual_qty'], 'status' => $state, 'sku_id' => $x['skuId'] ?? null];
+            if ($state === 'missing') {
+                $row['registration_defaults'] = MorePlusSkuRegistrationPlan::defaults($products[$pid], $warehouse);
+                $row['registration_missing'] = MorePlusSkuRegistrationPlan::missing($row['registration_defaults']);
+                $row['registration_defaults_hash'] = hash('sha256', json_encode($row['registration_defaults'], JSON_THROW_ON_ERROR));
+                $row['registration_claim'] = DB::table('moreplus_restock_write_claims')->where('kind', 'sku')->where('identity', $sku)->value('status');
+            }
+            $rows[] = $row;
+            if (in_array($state, ['catalog_active', 'warehouse_listed', 'warehouse_approved'], true) && is_string($x['skuId']) && preg_match('/^[0-9]{1,30}$/D', $x['skuId'])) {
                 $ids[$sku] = $x['skuId'];
                 // Transient preflight only. Catalog existence is not warehouse approval.
                 $line['warehouse_sku'] = $sku;
@@ -93,6 +106,6 @@ final class MorePlusRestockPreflight
         return ['snapshot_hash' => hash('sha256', $v->payload), 'sku_rows' => $rows, 'payload' => $body,
             'payload_hash' => $body ? hash('sha256', json_encode($body, JSON_THROW_ON_ERROR)) : null,
             'existing' => array_map(fn ($r) => ['inbound_no' => $r['inboundOrderNO'] ?? null, 'inbound_id' => $r['inboundingId'] ?? null, 'status' => $r['status'] ?? null], $existing),
-            'create_enabled' => false, 'carton_read_enabled' => (bool) config('shipout.production_carton_read_enabled',false)];
+            'create_enabled' => MorePlusRestockWriteClaim::allowed($id), 'inbound_claim' => DB::table('moreplus_restock_write_claims')->where('kind', 'inbound')->where('identity', $order->reference)->value('status'), 'reference' => $order->reference, 'carton_read_enabled' => (bool) config('shipout.production_carton_read_enabled', false)];
     }
 }

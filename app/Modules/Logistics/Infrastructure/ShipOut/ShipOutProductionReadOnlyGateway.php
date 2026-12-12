@@ -114,7 +114,7 @@ final class ShipOutProductionReadOnlyGateway
     }
 
     /** @return array{records:list<array<string,mixed>>,total:int} */
-    public function products(int $page = 1, int $size = 100): array
+    public function products(int $page = 1, int $size = 100, bool $restockEvidence = false): array
     {
         $data = $this->page(self::PRODUCTS, ['curPageNo' => $page, 'pageSize' => $size], $page, $size);
         $seen = [];
@@ -131,6 +131,14 @@ final class ShipOutProductionReadOnlyGateway
                 'status' => $row['status'] ?? null,
                 'warehouseIds' => $row['warehouseIds'] ?? [],
             ];
+            if ($restockEvidence) {
+                $org = (string) config('shipout.production_client_org_id');
+                $warehouse = (string) config('shipout.production_warehouse_id');
+                $audits = collect(is_array($row['wmsSkus'] ?? null) ? $row['wmsSkus'] : [])
+                    ->filter(fn ($a) => is_array($a) && ($a['warehouseId'] ?? null) === $warehouse && ($a['omsSku'] ?? null) === $sku)->values();
+                $rows[array_key_last($rows)]['warehouse_approved'] = $org !== '' && ($row['orgId'] ?? null) === $org
+                    && count($audits) === 1 && (string) ($audits[0]['auditStatus'] ?? '') === '2';
+            }
         }
 
         return ['records' => $rows, 'total' => $data['total']];
