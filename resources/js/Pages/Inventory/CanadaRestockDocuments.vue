@@ -100,7 +100,7 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
     <button class="mvp-button mvp-button-primary full-download" :disabled="busy||state?.inbound.status!=='verified'" @click="download('all')">下载完整备货 ZIP</button>
    </template>
   </div>
-  <div v-if="testAvailable&&canOperate" class="test-download"><strong>管理员验收 · 仅供打印扫码测试</strong><p>测试文件不是正式发货资料，不创建入库单或修改库存。第4、6箱 SKU 存在差异。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载测试箱唛及 SKU 标签</a><a class="mvp-button" :href="base+'/test-download/factory'">下载测试蓝标</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
+  <div v-if="testAvailable&&canOperate" class="test-download"><strong>指定人员验收 · 仅供打印扫码测试</strong><p>测试文件不是正式发货资料，不创建入库单或修改库存。第4、6箱 SKU 存在差异。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载测试箱唛及 SKU 标签</a><a class="mvp-button" :href="base+'/test-download/factory'">下载测试蓝标 V2</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
   <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
   <p v-if="!state">正在读取入库状态…</p>
   <template v-else>
