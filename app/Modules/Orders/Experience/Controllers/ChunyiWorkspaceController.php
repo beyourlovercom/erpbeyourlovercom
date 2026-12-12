@@ -168,25 +168,25 @@ final class ChunyiWorkspaceController
     public function wooList(Request $r)
     {
         $this->access($r, true);
+        $d = $r->validate(['page' => 'nullable|integer|min:1|max:10000', 'status' => 'nullable|in:all,pending,approved,rejected']);
+
+        return response()->json(app(DealerWooBridge::class)->listing((int) ($d['page'] ?? 1), $d['status'] ?? 'all'))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooSync(Request $r)
+    {
+        $this->access($r, true);
         $d = $r->validate(['page' => 'nullable|integer|min:1|max:100']);
 
-        return response()->json(app(DealerWooBridge::class)->listing((int) ($d['page'] ?? 1)))->header('Cache-Control', 'private,no-store');
+        return response()->json(app(DealerWooBridge::class)->synchronize((int) ($d['page'] ?? 1), $r->user()))->header('Cache-Control', 'private,no-store');
     }
 
-    public function wooPreview(Request $r)
+    public function wooDecision(Request $r)
     {
         $this->access($r, true);
-        $d = $r->validate(['ids' => 'required|array|min:1|max:10', 'ids.*' => 'required|integer|min:1|distinct']);
+        $d = $r->validate(['id' => 'required|integer|min:1', 'decision' => 'required|in:approve,reject']);
 
-        return response()->json(app(DealerWooBridge::class)->run($d['ids'], $r->user()))->header('Cache-Control', 'private,no-store');
-    }
-
-    public function wooConfirm(Request $r)
-    {
-        $this->access($r, true);
-        $d = $r->validate(['ids' => 'required|array|min:1|max:10', 'ids.*' => 'required|integer|min:1|distinct', 'token' => 'required|string|max:8000', 'confirmed' => 'accepted']);
-
-        return response()->json(app(DealerWooBridge::class)->run($d['ids'], $r->user(), $d['token']))->header('Cache-Control', 'private,no-store');
+        return response()->json(app(DealerWooBridge::class)->decision((int) $d['id'], $d['decision'], $r->user()))->header('Cache-Control', 'private,no-store');
     }
 
     public function template(Request $r)
