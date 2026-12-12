@@ -13,7 +13,7 @@ try{
   await runManagedChild('php',['artisan','migrate','--force','--quiet'],{env,timeout:30000});
   await runManagedChild('php',['artisan','db:seed','--class=LocalUatSeeder','--force'],{env,timeout:30000,stdio:'ignore'});
   const fixture=mode=>runManagedChild('php',['tests/e2e/support/provision-restock-gap.php',mode],{env,timeout:30000});
-  await fixture('seed');
+  await fixture('seed-scope');
   server=spawn('php',['artisan','serve','--host=127.0.0.1','--port='+run.port],{env,stdio:'ignore'});
   const base=env.BYL_E2E_BASE_URL;
   let ready=false;
@@ -31,9 +31,12 @@ try{
   const close=()=>page.locator('dialog').getByRole('button',{name:'关闭',exact:true}).click();
   const tab=async(state,label)=>{await page.locator('.gap-tabs').getByRole('button',{name:new RegExp(label)}).click();await page.waitForURL(u=>u.searchParams.get('state')===state)};
   await login('admin@local.test');
+  await page.goto('/inventory/restock-gaps?state=needs_action&q=UAT-FACTORY-SCOPE');
+  await open('UAT-FACTORY-SCOPE');assert.match(await page.locator('dialog[open]').innerText(),/中国工厂 · 两个月需求 60 件/);assert.match(await page.locator('dialog[open]').innerText(),/人工设定需求/);await close();
   await go();
   await page.getByRole('link',{name:'预警设置',exact:true}).click();
   await page.waitForURL(u=>u.pathname.endsWith('/restock-gaps/settings'));
+  const factoryBox=page.locator('.scope-warehouses label').filter({hasText:'FACTORY'}).getByRole('checkbox');assert(await factoryBox.isChecked());await factoryBox.uncheck();assert(!(await factoryBox.isChecked()));await factoryBox.check();
   const search=page.getByLabel('搜索产品');await search.fill('UAT-GAP-RISK');
   const captureDir=process.env.BYL_GAP_SETTINGS_CAPTURE_DIR;
   if(captureDir){assert(path.isAbsolute(captureDir));await mkdir(captureDir,{recursive:true});}

@@ -53,3 +53,10 @@ foreach(['RISK'=>60,'HEALTHY'=>600,'RESOLVED'=>60] as $suffix=>$qty){
 }
 app(RestockGapCases::class)->refresh($w);
 
+
+if($mode==='seed-scope'){
+    $factory=Warehouse::where('code','FACTORY')->firstOrFail();$factory->update(['is_active'=>true]);
+    $fp=Product::create(['sku'=>'UAT-FACTORY-SCOPE','name'=>'Factory scope fixture','is_active'=>true]);
+    WarehouseInventory::create(['warehouse_id'=>$factory->id,'product_id'=>$fp->id,'quantity_on_hand'=>10,'two_month_demand_override'=>60]);
+    app(RestockGapCases::class)->refresh($factory);
+}
