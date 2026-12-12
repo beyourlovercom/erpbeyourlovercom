@@ -149,7 +149,7 @@ final class RestockService
                     if($edits)$this->parameters->rememberActual($line['product_id'],$edits,$data['reference'],$actor);
                 }
             }
-            $payload = $this->documents->enrich($payload);
+            $payload = $this->documents->enrich($payload,$action==='finalize');
             if($action==='arrange') $payload['v1_revision']=1;
             if($priorV1){
                 $previous=json_decode($priorV1->payload,true,512,JSON_THROW_ON_ERROR);

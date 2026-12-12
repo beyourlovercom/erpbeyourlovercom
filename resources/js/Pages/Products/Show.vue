@@ -54,7 +54,8 @@ const props = defineProps<{
   parameterSubmissions?: {id:number;status:string;created_by:number;review_note:string|null;submitted_at:string|null;measurements:Record<string,string>;accessories:{name:string;quantity:number;unit:string}[];notes?:string|null;media?:{id:number;name:string;url:string}[]}[]
   b2bStandard?: {revision_id:number|null;published:Record<string,any>|null;pending:Record<string,any>|null;pending_revision_id:number|null;can_edit:boolean;reviewed_at:string|null}|null
   approvedParameterMeasurements?: Record<string,string>
-  sharedPackagingMeasurements?: Record<string,number|null>
+  sharedPackagingMeasurements?: Record<string,string|number|null>
+  sharedRevision?:string|null
   designReference?: {revision:number;input:Record<string,string|number|null>;derived:Record<string,number|boolean|null>;updated_at:string|null}|null
   canDesign?:boolean
   restockDocumentCode?: string|null
@@ -75,6 +76,7 @@ const props = defineProps<{
 // measurements enter the existing review queue instead of overriding approved truth.
 const parametersEditing = ref(false)
 const parametersSaved = ref(false)
+const editRevision = ref<string|null>(null)
 const masterParameterFields = [
   { key: 'weight_kg', label: 'ERP 产品重量（现行标准）', suffix: 'kg' },
   { key: 'shipping_weight_kg', label: '运输参考重量', suffix: 'kg' },
@@ -85,7 +87,7 @@ const masterParameterFields = [
 const reviewParameterFields = [
   { key: 'material', label: '产品材质', suffix: '' },
   { key: 'weight_composition', label: '重量组成说明', suffix: '' },
-  { key: 'net_weight_kg', label: '已审核工厂净重', suffix: 'kg' },
+  { key: 'net_weight_kg', label: '产品净重', suffix: 'kg' },
   { key: 'color_box_gross_kg', label: '彩盒毛重', suffix: 'kg' },
   { key: 'courier_gross_kg', label: '快递毛重', suffix: 'kg' },
   { key: 'package_length_cm', label: '单件包装长度', suffix: 'cm' },
@@ -98,7 +100,7 @@ const reviewParameterFields = [
   { key: 'carton_gross_weight_kg', label: '整箱毛重', suffix: 'kg' },
 ] as const
 const reviewInitial = () => Object.fromEntries(reviewParameterFields.map(
-  field => [field.key, String(props.sharedPackagingMeasurements?.[field.key] ?? props.approvedParameterMeasurements?.[field.key] ?? '')]
+  field => [field.key, String((props.sharedPackagingMeasurements && field.key in props.sharedPackagingMeasurements ? props.sharedPackagingMeasurements[field.key] : props.approvedParameterMeasurements?.[field.key]) ?? '')]
 )) as Record<string, string>
 const parametersForm = useForm({
   barcode_69: String(props.product.barcode_69 ?? ''),
@@ -115,6 +117,7 @@ const parametersForm = useForm({
 })
 const parameterErrors = computed(() => parametersForm.errors as Record<string, string>)
 function beginParametersEdit() {
+  editRevision.value=props.sharedRevision??null
   parametersForm.barcode_69 = String(props.product.barcode_69 ?? '')
   parametersForm.has_battery = Boolean(props.product.has_battery ?? true)
   parametersForm.has_liquid = Boolean(props.product.has_liquid ?? false)
@@ -156,7 +159,7 @@ function saveInlineParameters() {
     const measurements = Object.fromEntries(Object.entries(review_measurements).filter(
       ([key, value]) => String(value).trim() !== String(initial[key] ?? '').trim()
     ))
-    return { ...main, measurements }
+    return { ...main, measurements, ...(editRevision.value?{shared_revision:editRevision.value}: {}) }
   }).put('/products/' + props.product.id + '/inline-parameters', {
     preserveScroll: true, preserveState: true,
     onSuccess: () => { parametersEditing.value = false; parametersSaved.value = true },
@@ -256,7 +259,7 @@ const factoryTask = reactive({
   assigned_user_id: props.parameterTask?.assigned_user_id ?? null as number|null,
   required_fields: [...(props.parameterTask?.required_fields ?? [])] as string[],
 })
-const measured = (key: string) => props.sharedPackagingMeasurements?.[key] ?? props.approvedParameterMeasurements?.[key] ?? null
+const measured = (key: string) => props.sharedPackagingMeasurements && key in props.sharedPackagingMeasurements ? props.sharedPackagingMeasurements[key] : props.approvedParameterMeasurements?.[key] ?? null
 const approvedMeasure = (key: string, suffix = '') => measured(key) ? String(measured(key)) + suffix : '待填写'
 const parameterLabels: Record<string,string> = {
   material:'产品材质',weight_composition:'重量组成说明',
@@ -346,9 +349,9 @@ const selectRelative = async (tab: Tab, delta: number) => {
             <button v-else type="button" class="mvp-button mvp-button-primary" @click="beginParametersEdit">编辑参数</button>
           </div>
         </div>
-        <p v-if="parametersSaved && !parametersEditing" class="product360-inline-success" role="status">已完成保存。需审核的工厂参数将在审核通过后更新显示。</p>
+        <p v-if="parametersSaved && !parametersEditing" class="product360-inline-success" role="status">已保存共享产品参数。</p>
         <div v-if="parametersEditing" class="product360-inline-editor">
-          <p class="product360-meta-note">直接编辑 ERP 主档；带“审核”的参数保存后进入待审核队列，不会覆盖现有已确认数据。</p>
+          <p class="product360-meta-note">直接维护共享产品参数；旧版本及证据保留在历史中。</p>
           <h4>ERP 主档 · 保存后生效</h4>
           <div class="product360-inline-fields">
             <div class="product360-inline-field"><span>产品标题（网站同步）</span><strong>{{ display(product.name) }}</strong></div>
@@ -390,7 +393,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
             </label>
           </div>
           <ProductCustomsFields :values="parametersForm" :errors="parameterErrors" prefix="inline-customs" />
-          <h4>工厂测量 · 保存后待审核</h4>
+          <h4>共享产品参数 · 保存后生效</h4>
           <div class="product360-inline-fields">
             <label class="product360-inline-field" v-for="field in reviewParameterFields" :key="field.key">
               <span>{{ field.label }} <small>{{ field.suffix }}</small></span>
@@ -398,7 +401,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
               <small v-if="parameterErrors['measurements.'+field.key]" class="product360-inline-error">{{ parameterErrors['measurements.'+field.key] }}</small>
             </label>
           </div>
-          <p class="product360-meta-note">SKU、名称和产品类型在这里保持只读。已审核工厂参数不能直接清空；如需更改，请填写新值并提交审核。</p>
+          <p class="product360-meta-note">SKU、名称和产品类型在这里保持只读。修改当前值不会覆盖历史证据或出货记录。</p>
           <p v-if="Object.keys(parameterErrors).length" role="alert" class="product360-inline-error">请按提示修正输入后重新保存。</p>
         </div>
         <div v-else class="product360-detail-grid product360-parameters-grid">
@@ -407,7 +410,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
           <p>是否带电：{{ product.has_battery ? '带电' : '不带电' }}</p><p>是否带液体：{{ product.has_liquid ? '带液体' : '不带液体' }}</p>
           <p>产品类型：{{ display(product.product_type) }}</p><p>产品材质：{{ approvedMeasure('material') }}</p>
           <p>重量组成说明：{{ approvedMeasure('weight_composition') }}</p>
-          <p>已审核工厂净重：{{ approvedMeasure('net_weight_kg',' kg') }}</p>
+          <p>产品净重：{{ approvedMeasure('net_weight_kg',' kg') }}</p>
           <p>ERP 产品重量（现行标准）：{{ weight(product.weight_kg) }}</p>
           <p>彩盒毛重：{{ approvedMeasure('color_box_gross_kg',' kg') }}</p><p>快递毛重：{{ approvedMeasure('courier_gross_kg',' kg') }}</p>
           <p>运输参考重量：{{ weight(product.shipping_weight_kg) }}</p>
@@ -420,12 +423,8 @@ const selectRelative = async (tab: Tab, delta: number) => {
             <br>单件申报参考金额：{{ product['customs_'+region.key+'_unit_usd'] == null ? '待填写' : 'USD '+product['customs_'+region.key+'_unit_usd'] }}
           </p>
         </div>
-        <div v-if="designReference" class="product360-meta-note" style="border-top:1px solid #e6eaed;padding-top:12px">
-          <strong>设计参考（非实测）</strong> · 包装 {{[designReference.input.package_length_mm,designReference.input.package_width_mm,designReference.input.package_height_mm].map(v=>v??'—').join(' × ')}} mm · 外箱 {{[designReference.input.carton_length_mm,designReference.input.carton_width_mm,designReference.input.carton_height_mm].map(v=>v??'—').join(' × ')}} mm · 每箱 {{designReference.derived.units_per_carton??'—'}} PCS · 预估 {{designReference.derived.carton_gross_weight_kg??'—'}} kg
-          <span v-if="designReference.input.proposed_barcode_69"> · 建议69码 {{designReference.input.proposed_barcode_69}}（未修改主档）</span>
-        </div>
-        <p class="product360-meta-note">包装及装箱参数与备货页面实时共用；未审核的备货参考不代表工厂实测审核通过。产品净重、运输参考重量、彩盒毛重和快递毛重不能互相替代。</p>
-        <div class="product360-v2-actions"><Link v-if="canDesign" :href="'/products/weight-evidence?tab=design&sku='+encodeURIComponent(product.sku??'')" class="mvp-button mvp-button-secondary">编辑设计参考</Link><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='参数填报与审核'">工厂填报</button><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='包装与配件'">包装与配件</button></div>
+        <p class="product360-meta-note">当前参数由设计师、工厂和运营共同维护；历史证据仍保留原来源。产品净重、运输参考重量、彩盒毛重和快递毛重不能互相替代。</p>
+        <div class="product360-v2-actions"><Link v-if="canDesign" :href="'/products/weight-evidence?tab=design&sku='+encodeURIComponent(product.sku??'')" class="mvp-button mvp-button-secondary">编辑共享产品参数</Link><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='参数填报与审核'">工厂填报</button><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='包装与配件'">包装与配件</button></div>
       </article>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数填报与审核'" class="erp-form-card" role="tabpanel" tabindex="0">
         <h3>参数填报与审核</h3>
@@ -476,7 +475,12 @@ const selectRelative = async (tab: Tab, delta: number) => {
       </article>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '包装与配件'" class="erp-form-card" role="tabpanel" tabindex="0">
         <h3>包装与配件</h3><p>包装方案、包装预设、方案版本、装箱数量、主示意图和案例图片都可以在当前 Tab 直接管理。</p>
-        <p v-if="designReference" class="product360-meta-note">设计参考（非实测）：平卡 {{designReference.input.flat_card_length_mm??'—'}} × {{designReference.input.flat_card_width_mm??'—'}} mm · 材质 {{designReference.input.flat_card_material??'—'}} · 上/下层 {{designReference.input.flat_card_top??'—'}} / {{designReference.input.flat_card_bottom??'—'}} · 每箱 {{designReference.derived.units_per_carton??'—'}} PCS · 预估整箱 {{designReference.derived.carton_gross_weight_kg??'—'}} kg。 <Link v-if="canDesign" :href="'/products/weight-evidence?tab=design&sku='+encodeURIComponent(product.sku??'')">查看设计参数</Link></p>
+
+        <div class="product360-detail-grid">
+          <p>当前平卡尺寸：{{ display(measured('flat_card_length_mm')) }} × {{ display(measured('flat_card_width_mm')) }} mm</p>
+          <p>平卡材质：{{ display(measured('flat_card_material')) }}</p>
+          <p>平卡层数（上 / 下）：{{ display(measured('flat_card_top')) }} / {{ display(measured('flat_card_bottom')) }}</p>
+        </div>
         <p class="product360-meta-note">已审核采纳的包装内含物 / 配件清单：</p>
         <table v-if="approvedAccessories?.length" class="mvp-table"><thead><tr><th>配件名称</th><th>数量</th><th>单位</th><th>说明</th></tr></thead>
           <tbody><tr v-for="(part,i) in approvedAccessories" :key="i"><td>{{part.name}}</td><td>{{part.quantity}}</td><td>{{part.unit}}</td><td>{{part.notes||'—'}}</td></tr></tbody></table>
