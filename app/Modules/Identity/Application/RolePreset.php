@@ -14,6 +14,7 @@ enum RolePreset: string
     case Operations = 'operations';
     case Writer = 'writer';
     case Designer = 'designer';
+    case Collaborator = 'collaborator';
     case Administrator = 'administrator';
     case DealerExternal = 'dealer';
 
@@ -35,6 +36,7 @@ enum RolePreset: string
             self::Operations => '运营',
             self::Writer => '写手',
             self::Designer => '设计师',
+            self::Collaborator => '协作者',
             self::Administrator => '管理员',
             self::DealerExternal => '经销商',
         };
@@ -54,6 +56,7 @@ enum RolePreset: string
             self::Operations => ['b2b.partner.view', 'b2b.partner.operate', ...ModulePermissionCatalog::operationsGrants(), 'dashboard.view', 'customers.view', 'customers.operate', 'orders.view', 'orders.create', 'orders.import', 'orders.edit', 'orders.archive', 'logistics.view', 'domestic.review', 'sync.view', 'analysis.view', 'inventory.view', 'inventory.overdue.manage', 'procurement.view', 'products.view', 'kol.view', 'kol.operate', 'kol.views.manage', 'marketing.view', 'marketing.operate'],
             self::Writer => ['dashboard.view', 'guides.view', 'guides.manage', 'products.view', 'inventory.view'],
             self::Designer => ['dashboard.view', 'products.design.operate'],
+            self::Collaborator => ['dashboard.view'],
             self::Administrator => self::allPermissionKeys(),
             self::DealerExternal => [],
         };
