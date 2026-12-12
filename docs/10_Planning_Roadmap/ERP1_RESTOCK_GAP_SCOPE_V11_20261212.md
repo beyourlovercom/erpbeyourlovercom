@@ -1,0 +1,8 @@
+# ERP 库存预警设置 V1.1 — approved scope
+
+Owner approved HTML prototype and R0–R5 execution. R0 visual proposal accepted. ERP1 only. Current V1 risk logic remains canonical; no external warehouse, inventory, order or email mutation. Preserve default dynamic all eligible overseas fulfillment warehouses and all products within original forecast qualification. Products selected by existing canonical IDs, tags only filter; global mode and per-warehouse exclusions intersect. No other inventory/supply settings change.
+
+- R1 singleton versioned scope, additive paused_from_state, existing inventory.warehouses.manage + inventory.view gates, no new menu or role. Default migration no scope changes or actual notification.
+- R2 preview impact and confirmation token; same warehouse locks with refresh/ack; save atomic with recalculation; pause existing records, preserve current snapshot, accepted baseline, plan and notes; only affected unread notifications clear. Resume using current evidence and prior accepted baseline; absent projection is not recovery. No repeat notifications on unchanged following cases. Old history remains audited.
+- R3 actual Settings screen using GlobalGrid, product tags, search, bulk, warehouse/exception selection, draft, preview, confirm, reset, paused tab in existing workbench. Monitoring-combination count is a configuration bound, not a forecast count. Preview reports existing records to pause/re-evaluate; newly computed risks may be discovered on save.
+- R4 isolated browser, backend tests, typecheck/build, Owner live acceptance. R5 exact CI, Owner production approval, verified backup, scoped candidate/migration, readback unchanged default and employee guide, formal release log. No production config changes prior to approval.

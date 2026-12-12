@@ -25,11 +25,11 @@ final class RestockGapSource
     }
 
     /** Forecast data is advisory, never an inventory write. */
-    public function forWarehouse(Warehouse $warehouse, array $acceptedByProduct = []): array
+    public function forWarehouse(Warehouse $warehouse, array $acceptedByProduct = [], ?callable $includes = null): array
     {
         $today = new DateTimeImmutable(now('Asia/Shanghai')->toDateString(),new DateTimeZone('Asia/Shanghai'));
         $rows = collect($this->projection->forWarehouse($warehouse,true)['rows'])
-            ->filter(fn($r)=>!$r['restock_suggestion_excluded'] && ($r['shipped_120d_qty']>0 || !empty($r['forecast_batches']) || array_key_exists($r['product_id'],$acceptedByProduct)));
+            ->filter(fn($r)=>(!$includes || $includes((int)$r['product_id'])) && !$r['restock_suggestion_excluded'] && ($r['shipped_120d_qty']>0 || !empty($r['forecast_batches']) || array_key_exists($r['product_id'],$acceptedByProduct)));
         $estimates = DB::table('inventory_restock_gap_etas')->where('warehouse_id',$warehouse->id)->pluck('expected_sellable_on','source_key');
         $result=[];
         foreach ($rows->chunk(200) as $chunk) {
