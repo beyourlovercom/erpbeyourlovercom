@@ -88,13 +88,10 @@ final class OrderFieldRegistry
         ];
     }
 
-    private function allowed(Authenticatable $actor, bool $completeSync = false, string $namespace = ''): array
+    private function allowed(Authenticatable $actor, bool $completeSync = false): array
     {
         if (! $actor->can('orders.view')) return [];
         $definitions = $this->definitions();
-        if (!in_array($namespace, ['grid.orders.master.v1','grid.orders.customer.global.v1','grid.orders.collaboration.global.v1','grid.orders.kol.global.v1','grid.orders.procurement.global.v1'],true)) {
-            $definitions=array_values(array_filter($definitions,fn ($f)=>($f['resolver'] ?? null)!=='tracking_progress'));
-        }
         // Sync uses the complete order master catalogue, including the few
         // master native columns not otherwise represented in the registry.
         if ($completeSync) {
@@ -117,7 +114,7 @@ final class OrderFieldRegistry
         $actor = $request->user();
         if (! $actor) return null;
         $completeSync = in_array($namespace, ['grid.sync.orders.global.v2', 'grid.sync.orders.global.mobile.v2'], true);
-        $fields = $this->allowed($actor, $completeSync, $namespace);
+        $fields = $this->allowed($actor, $completeSync);
         if ($surfaceFields !== null) $fields = array_values(array_filter($fields,fn ($f) => in_array($f['id'],$surfaceFields,true)));
         if ($fields === []) return null;
         $catalog = array_map(fn (array $f): array => [
@@ -167,7 +164,7 @@ final class OrderFieldRegistry
         $collaborationTracking = $namespace === 'grid.orders.collaboration.global.v1'
             && array_intersect($selected, ['of__shipments__carrier', 'of__shipments__tracking_number']) !== [];
         if ($collaborationTracking) $relations[] = 'collaborationTrackingChildren.shipment';
-        if (in_array('tracking_progress',array_column($fields,'resolver'),true)) $relations[]='collaborationTrackingChildren.shipment.billingEvidence';
+        if (in_array('tracking_progress',array_column($fields,'resolver'),true) && in_array($namespace, ['grid.orders.master.v1','grid.orders.customer.global.v1','grid.orders.collaboration.global.v1','grid.orders.kol.global.v1','grid.orders.procurement.global.v1'], true)) $relations[]='collaborationTrackingChildren.shipment.billingEvidence';
         if (in_array('finance_summary', array_column($fields,'resolver'), true)) $relations[] = 'costEntries';
         $needsBusinessDate = in_array('business_date',array_column($fields,'resolver'),true);
         if ($needsBusinessDate) $relations=array_merge($relations,['financials','kolCollaboration','fulfillmentParent.financials','fulfillmentParent.kolCollaboration']);

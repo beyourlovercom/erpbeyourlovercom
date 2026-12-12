@@ -172,6 +172,8 @@ final class Supply
             abort_unless((int)$order->current_revision===$revision && in_array($order->status,['draft','arranged','final'],true),409);
             app(Shortfalls::class)->lock((int)$order->warehouse_id);
             abort_if(DB::table('ca_restock_inbounds')->where('order_id',$id)->exists(),409,'已关联或提交海外仓入库请求，必须先完成仓库侧处理。');
+            abort_if(DB::table('moreplus_restock_inbounds')->where('order_id',$id)->exists(),409,'已关联 MorePlus 海外仓入库，必须先完成仓库侧处理。');
+            abort_if(DB::table('moreplus_restock_write_claims')->where('order_id',$id)->where('kind','inbound')->exists(),409,'MorePlus 入库提交记录须先核对，不可直接取消。');
             abort_if(DB::table('independent_restock_scm_links')->where('order_id',$id)->exists(),409,'已关联运输批次，不可直接取消。');
             DB::table('independent_restock_orders')->where('id',$id)->update(['status'=>'cancelled','current_revision'=>$revision+1,'updated_by'=>$actor->getAuthIdentifier(),'updated_at'=>now()]);
             $this->audit->record(AuditActor::user($actor,AuditSource::Web),'inventory.independent_restock.cancel','independent_restock_order',$id,['status'=>$order->status],['status'=>'cancelled']);

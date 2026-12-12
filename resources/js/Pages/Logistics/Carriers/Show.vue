@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SpeedaCustomsRules from "../../../Components/Logistics/SpeedaCustomsRules.vue"
 import TrackingNumber from "../../../Components/DataGrid/TrackingNumber.vue"
 import { orderSkuLabel } from '../../../lib/orderSkuLabel'
 import { orderCountryLabel } from '../../../lib/countryStandard'
@@ -70,7 +71,7 @@ const definitions: GridColumnDefinition<ColumnKey>[] = [
 ]
 const grid = reactive(useAccountGridPreferences<ColumnKey>({ namespace: 'grid.logistics.carriers.show.v1', definitions, requiredKeys: ['order_number'] }))
 
-const props = defineProps<{ orderFields?:OrderFieldRegistryProjection|null; orderRegistryPilotEnabled?:boolean; ledgerGridNamespace?:string; carrier: string; carrierDisplayName: string; carrierMaster: CarrierMaster; canEditCarrier: boolean; summary: Summary; shipments: Paginated<LedgerRow>; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
+const props = defineProps<{ orderFields?:OrderFieldRegistryProjection|null; orderRegistryPilotEnabled?:boolean; ledgerGridNamespace?:string; carrier: string; carrierDisplayName: string; carrierMaster: CarrierMaster; canEditCarrier: boolean; customsRules?: {region:'us'|'other'; product_ids:number[];title:string;chinese_title:string;evidence:string}[]|null; summary: Summary; shipments: Paginated<LedgerRow>; statusBar?: {key:string;label:string;url:string;count:number}[] }>()
 const dateTime = (value: string | null) => value ? new Date(value).toLocaleString() : '—'
 const money = (costs: CurrencyCost[], field: 'total' | 'average') => costs.length === 0 ? '—' : costs.map((row) => {
   const value = row[field]
@@ -163,6 +164,7 @@ const saveCarrier = () => {
         <div class="carrier-heading-actions"><button v-if="canEditCarrier" type="button" class="mvp-button carrier-edit-button" @click="openEditor">编辑物流商</button><Link class="mvp-button" href="/logistics/carriers">返回物流商</Link></div>
       </div>
 
+      <SpeedaCustomsRules v-if="carrier === '4PX'" :rules="customsRules ?? []" :can-edit="canEditCarrier" />
       <div class="carrier-kpis">
         <div><span>总发货票数</span><strong>{{ summary.shipment_count }}</strong></div>
         <div><span>总计费重量</span><strong>{{ summary.chargeable_weight_kg === null ? '—' : `${summary.chargeable_weight_kg.toFixed(3)} kg` }}</strong></div>

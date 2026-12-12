@@ -161,6 +161,7 @@ final class SpeedaV2EuropeanBarcodeTest extends TestCase
     public function test_excel_uses_region_profile_only_for_verified_order_value(): void
     {
         $us = $this->order('CUSTOMS-US-TEST', 'US', '0697729139053', 913);
+        $us->shipment()->update(['carrier' => '4PX']);
         $p = $us->items()->firstOrFail()->product;
         $p->update(['customs_us_title' => 'Synthetic item', 'customs_us_chinese_title' => '测试商品',
             'customs_us_unit_usd' => '1.00', 'customs_us_evidence' => 'TEST-US']);

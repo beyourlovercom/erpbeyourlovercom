@@ -132,3 +132,11 @@ test('V2 long descriptions wrap centrally and do not truncate',()=>{
   assert.equal(lines.join('').replace(/\s/g,''),desc.replace(/\s/g,''))
   assert.match(svg,/y="242" text-anchor="middle"/)
 })
+
+test('CA warehouse barcode is distinct from the visible ERP SKU',()=>{
+  const svg=buildSvg('SF036C','Label','8000206334')
+  assert.match(svg,/y="156"[^>]*>8000206334<\/text>/)
+  assert.match(svg,/y="210"[^>]*>SF036C<\/text>/)
+  assert.notEqual(svg.match(/<g fill="black">(.*?)<\/g>/)[1],buildSvg('SF036C','Label').match(/<g fill="black">(.*?)<\/g>/)[1])
+  assert.throws(()=>buildSvg('SF036C','Label','SF036C'),/unconfirmed/)
+})

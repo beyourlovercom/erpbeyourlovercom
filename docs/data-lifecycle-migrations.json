@@ -148,5 +148,29 @@
     "growth_bound": "Eight nullable attributes per canonical product; no historical rows or default backfill.",
     "retention": "Keep product declaration data and audit evidence; no automated deletion.",
     "recovery": "Verify pre-release backup; preserve product profiles and audit before forward repair. No destructive rollback."
+  },
+  "2026_12_12_120000_create_dealer_woo_review_orders.php": {
+    "classification": "L1",
+    "growth_bound": "One review row per connection and eligible remote order, unique stable identity; only cooperation lines and minimal metadata, no unrelated order payload.",
+    "retention": "Keep approved/rejected source identity and review audit; no destructive rollback after rows exist.",
+    "recovery": "Verified backup and forward repair; refuse down with review records."
+  },
+  "2026_12_12_131000_add_speeda_customs_rules_to_carriers.php": {
+    "classification": "L1",
+    "growth_bound": "One nullable bounded JSON field on carrier master; at most 50 rules, 200 product IDs per rule.",
+    "retention": "Keep current configuration and existing audit history.",
+    "recovery": "Verified backup and forward repair; no destructive rollback."
+  },
+  "2026_12_12_160000_create_moreplus_restock_inbounds.php": {
+    "classification": "L1",
+    "growth_bound": "One verified binding per final V2 order, unique provider inbound identity, one original PDF at most 8 MiB, no polling rows.",
+    "retention": "Keep immutable request, provider proof and original PDF with restock record; no automatic deletion or overwrite.",
+    "recovery": "Disable MorePlus restock workspace and preview queue before recovery; restore verified database and private artifacts; reconcile provider identities; refuse destructive rollback if bindings exist."
+  },
+  "2026_12_12_170000_create_moreplus_restock_write_claims.php": {
+    "classification": "L1",
+    "growth_bound": "One durable claim per exact SKU or inbound business identity; max 2 MiB request, bounded acknowledgement; no polling rows.",
+    "retention": "Keep immutable request, authorization, sent-once and uncertain/acknowledged evidence; never erase or retry automatically.",
+    "recovery": "Disable MorePlus write gate, restore verified backup, reconcile provider identity; refuse rollback while claims exist."
   }
 }

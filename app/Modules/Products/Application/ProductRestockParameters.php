@@ -32,10 +32,19 @@ final class ProductRestockParameters
     {
         $master=DB::table('products')->where('id',$id)->first(['length_cm','width_cm','height_cm','weight_kg','shipping_weight_kg']);
         abort_unless($master,404);
-        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master];
+        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master, 'design_reference'=>$this->designReferenceForProductIds([$id])[$id]];
     }
 
     public function __construct(private readonly ProductPackagingStandardReader $standards, private readonly AuditRecorder $audit) {}
+
+    /** Separate published engineering references; never merged into actual document defaults. */
+    public function designReferenceForProductIds(array $ids): array
+    {
+        $records=app(ProductDesignData::class)->forProductIds($ids);
+        $out=[];
+        foreach($records as $id=>$row)$out[$id]=$row['published'];
+        return $out;
+    }
 
     public function forProductIds(array $ids): array
     {

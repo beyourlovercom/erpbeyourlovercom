@@ -5,6 +5,7 @@ namespace Tests\Feature\Orders;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Customers\Infrastructure\Models\Company;
+use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Orders\Application\DealerWoo\DealerWooHttp;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
@@ -66,7 +67,7 @@ final class DealerWooBridgeTest extends TestCase
         Http::preventStrayRequests();
         $this->actingAs($cy)->postJson($base.'/configure', $cfg)->assertForbidden();
         $this->actingAs($mt);
-        $this->getJson($base.'/list')->assertUnprocessable();
+        $this->postJson($base.'/sync')->assertUnprocessable();
         $this->actingAs($admin)->postJson($base.'/configure', array_replace($cfg, ['url' => 'http://mtzn.example.test']))->assertUnprocessable();
         $this->postJson($base.'/configure', array_replace($cfg, ['url' => 'https://beyourlover.com']))->assertUnprocessable();
         $res = $this->postJson($base.'/configure', $cfg)->assertOk()->assertExactJson(['configured' => true, 'enabled' => true, 'url' => $cfg['url']]);
@@ -77,6 +78,7 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertUnprocessable();
         $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://cy.example.test']))->assertOk();
         $order = $this->payload(12345, $p->sku);
+        $order['line_items'][] = ['id' => 124, 'sku' => 'UNRELATED-PRIVATE', 'quantity' => 5, 'price' => '12345.99', 'name' => 'Private other product'];
         $current = $order;
         Http::fake(function ($req) use (&$current, $order) {
             $this->assertSame('GET', $req->method());
@@ -87,41 +89,67 @@ final class DealerWooBridgeTest extends TestCase
                 return Http::response([$current]);
             }
 
-            return Http::response([$order, array_replace($order, ['id' => 12346, 'status' => 'cancelled']), array_replace($order, ['id' => 12347, 'date_paid_gmt' => null]), array_replace($order, ['id' => 12348, 'refunds' => [['id' => 1]]])]);
+            return Http::response([$current, array_replace($order, ['id' => 12346, 'status' => 'cancelled']), array_replace($order, ['id' => 12347, 'date_paid_gmt' => null]), array_replace($order, ['id' => 12348, 'refunds' => [['id' => 1]]]), array_replace($order, ['id' => 12349, 'number' => 'PRIVATE-ORDER', 'line_items' => [['id' => 125, 'sku' => 'OTHER-PRIVATE', 'quantity' => 1]]])]);
         });
         $this->actingAs($cy)->getJson($base.'/list')->assertForbidden();
         $this->actingAs($mt)->getJson($cyBase.'/list')->assertForbidden();
         $this->get('/orders/collaboration/mtzn/import')->assertOk()->assertInertia(fn (Assert $a) => $a->where('wooConnection.configured', true)->where('canConfigureWoo', true)->missing('wooConnection.consumer_key_encrypted'));
-        $this->getJson($base.'/list')->assertOk()->assertJsonCount(1, 'orders')->assertJsonPath('orders.0.imported', false);
+        $this->getJson($base.'/list')->assertOk()->assertJsonCount(0, 'orders');
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertNotFound();
+        $this->postJson($base.'/sync')->assertOk()->assertJsonPath('matched', 1)->assertJsonPath('added', 1);
+        $r = $this->getJson($base.'/list')->assertOk()->assertJsonCount(1, 'orders')->assertJsonPath('orders.0.status', 'pending')->assertJsonPath('orders.0.mixed', true)->assertJsonPath('orders.0.lines.0.sku', $p->sku)->assertJsonCount(1, 'orders.0.lines');
+        $this->assertStringNotContainsString('PRIVATE', $r->getContent());
+        $this->assertStringNotContainsString('UNRELATED', DB::table('dealer_woo_review_orders')->value('cooperation_lines'));
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('order_external_references', 0);
+        $this->actingAs($cy)->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertForbidden();
+        $this->actingAs($admin)->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertForbidden();
+        $this->actingAs($mt)->postJson($base.'/decision', ['id' => 12345, 'decision' => 'reject'])->assertOk()->assertJsonPath('status', 'rejected');
+        $this->postJson($base.'/sync')->assertOk()->assertJsonPath('added', 0);
+        $this->getJson($base.'/list?status=rejected')->assertOk()->assertJsonPath('orders.0.status', 'rejected');
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseHas('dealer_woo_review_orders', ['connection_id' => $connection->id, 'remote_order_id' => 12345, 'status' => 'rejected', 'reviewed_by' => $mt->id]);
+        $this->postJson('/orders/collaboration/mtzn/import/preview', ['rows' => [['external_order_number' => 'WC-MTZN-12345', 'sku' => $p->sku, 'quantity' => '1']]])->assertUnprocessable();
+        $this->postJson($base.'/confirm', ['ids' => [12345], 'token' => 'old', 'confirmed' => true])->assertNotFound();
+        $current['status'] = 'cancelled';
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertUnprocessable();
+        $current = $order;
         $current['line_items'][0]['sku'] = 'UNKNOWN';
-        $this->postJson($base.'/preview', ['ids' => [12345]])->assertUnprocessable();
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertUnprocessable();
         $current = $order;
         $current['shipping']['country'] = 'BR';
-        $this->postJson($base.'/preview', ['ids' => [12345]])->assertUnprocessable();
-        $current = $order;
-        $t = $this->postJson($base.'/preview', ['ids' => [12345]])->assertOk()->assertJsonPath('preview.0.unit_price', '38.00')->json('token');
-        $this->assertNotEmpty($t);
-        $this->assertDatabaseCount('orders', 0);
-        $current['status'] = 'cancelled';
-        $this->postJson($base.'/confirm', ['ids' => [12345], 'token' => $t, 'confirmed' => true])->assertUnprocessable();
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertUnprocessable();
         $current = $order;
         $current['line_items'][0]['quantity'] = 3;
-        $this->postJson($base.'/confirm', ['ids' => [12345], 'token' => $t, 'confirmed' => true])->assertUnprocessable();
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertUnprocessable();
         $current = $order;
-        $this->postJson($base.'/confirm', ['ids' => [12345], 'token' => $t, 'confirmed' => true])->assertOk()->assertJsonPath('created', 1);
+        $book = DB::table('b2b_price_books')->where('company_id', $mc->id)->first();
+        $revision = DB::table('b2b_price_revisions')->where('id', $book->published_revision_id)->first();
+        $payload = json_decode($revision->payload, true, 512, JSON_THROW_ON_ERROR);
+        $changed = $payload;
+        $changed['rows'] = [];
+        DB::table('b2b_price_revisions')->where('id', $revision->id)->update(['payload' => json_encode($changed)]);
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertUnprocessable();
+        $this->assertDatabaseCount('orders', 0);
+        DB::table('b2b_price_revisions')->where('id', $revision->id)->update(['payload' => json_encode($payload)]);
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertOk()->assertJsonPath('status', 'approved');
         $o = Order::where('erp_order_id', 'MTZN12345-007')->firstOrFail();
         $this->assertSame('WC-MTZN-12345', $o->external_order_number);
         $this->assertSame('38.00', (string) $o->items()->first()->unit_price);
         $this->assertSame(2, (int) $o->items()->first()->quantity);
         $this->assertDatabaseHas('order_external_references', ['order_id' => $o->id, 'provider' => 'dealer_woocommerce', 'connection_key' => 'dealer:'.$mc->id.':'.$connection->id, 'reference' => '12345']);
         $this->assertDatabaseMissing('order_external_references', ['order_id' => $o->id, 'provider' => 'woocommerce']);
-        $this->getJson($base.'/list')->assertOk()->assertJsonPath('orders.0.imported', true);
-        $this->postJson($base.'/confirm', ['ids' => [12345], 'token' => $t, 'confirmed' => true])->assertUnprocessable();
+        $this->assertSame(1, $o->items()->count());
+        $this->assertSame('pending_allocation', $o->workflow_status);
+        $this->assertTrue(app(PendingAllocationEntryPolicy::class)->allows($o));
+        $this->getJson($base.'/list')->assertOk()->assertJsonPath('orders.0.status', 'approved');
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertOk()->assertJsonPath('order_id', $o->id);
+        $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'reject'])->assertConflict();
+        $this->postJson($base.'/sync')->assertOk()->assertJsonPath('added', 0);
         $this->assertDatabaseCount('orders', 1);
-        $this->actingAs($cy)->getJson($cyBase.'/list')->assertOk()->assertJsonPath('orders.0.imported', false);
-        $cyToken = $this->postJson($cyBase.'/preview', ['ids' => [12345]])->assertOk()->assertJsonPath('preview.0.unit_price', '28.00')->json('token');
-        $this->postJson($cyBase.'/confirm', ['ids' => [12345], 'token' => $t, 'confirmed' => true])->assertUnprocessable();
-        $this->postJson($cyBase.'/confirm', ['ids' => [12345], 'token' => $cyToken, 'confirmed' => true])->assertOk()->assertJsonPath('created', 1);
+        $this->actingAs($cy)->getJson($cyBase.'/list')->assertOk()->assertJsonCount(0, 'orders');
+        $this->postJson($cyBase.'/sync')->assertOk()->assertJsonPath('added', 1);
+        $this->postJson($cyBase.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertOk()->assertJsonPath('status', 'approved');
         $cyOrder = Order::where('erp_order_id', 'CY12345-007')->firstOrFail();
         $this->assertSame('WC-CY-12345', $cyOrder->external_order_number);
         $this->assertSame('28.00', (string) $cyOrder->items()->first()->unit_price);
@@ -146,7 +174,7 @@ final class DealerWooBridgeTest extends TestCase
                 return ['93.184.216.34', '127.0.0.1'];
             }
         });
-        $this->actingAs($mt)->getJson($base.'/list')->assertUnprocessable();
+        $this->actingAs($mt)->postJson($base.'/sync')->assertUnprocessable();
         Http::assertNothingSent();
         $this->app->instance(DealerWooHttp::class, new class extends DealerWooHttp
         {
@@ -156,7 +184,7 @@ final class DealerWooBridgeTest extends TestCase
             }
         });
         Http::fake(['*' => Http::response('', 302, ['Location' => 'https://127.0.0.1/'])]);
-        $this->getJson($base.'/list')->assertUnprocessable();
+        $this->postJson($base.'/sync')->assertUnprocessable();
     }
 
     public function test_dealer_self_service_settings_and_minimal_connection_test(): void
@@ -184,7 +212,7 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($base.'/settings/woo/test', array_replace($cfg, ['url' => 'https://erp.beyourlover.com']))->assertUnprocessable();
         $this->postJson($base.'/settings/woo/test', array_replace($cfg, ['consumer_secret' => null]))->assertUnprocessable();
         Http::assertNothingSent();
-        $status=200;
+        $status = 200;
         Http::fake(function ($req) use (&$status) {
             $this->assertSame('GET', $req->method());
             $this->assertSame('mtzn.example.test', parse_url($req->url(), PHP_URL_HOST));
@@ -192,7 +220,7 @@ final class DealerWooBridgeTest extends TestCase
             $this->assertSame('id', $query['_fields']);
             $this->assertSame('1', (string) $query['per_page']);
 
-            return $status===200?Http::response([['id' => 1, 'billing' => ['email' => 'not-returned@example.test']]]):Http::response(['message'=>'REMOTE_SECRET_SHOULD_NOT_APPEAR'],$status);
+            return $status === 200 ? Http::response([['id' => 1, 'billing' => ['email' => 'not-returned@example.test']]]) : Http::response(['message' => 'REMOTE_SECRET_SHOULD_NOT_APPEAR'], $status);
         });
         $r = $this->postJson($base.'/settings/woo/test', $cfg)->assertOk()->assertJsonPath('ok', true);
         $this->assertStringNotContainsString('not-returned', $r->getContent());
@@ -210,14 +238,14 @@ final class DealerWooBridgeTest extends TestCase
         $this->assertSame($c->consumer_secret_encrypted, DB::table('dealer_woo_connections')->where('id', $c->id)->value('consumer_secret_encrypted'));
         $this->postJson($base.'/import/woo/configure', array_replace($cfg, ['consumer_key' => 'ck_'.str_repeat('c', 40), 'consumer_secret' => 'cs_'.str_repeat('d', 40)]))->assertOk()->assertJsonPath('enabled', false);
         $this->assertSame('cs_'.str_repeat('d', 40), Crypt::decryptString(DB::table('dealer_woo_connections')->where('id', $c->id)->value('consumer_secret_encrypted')));
-        $status=401;
+        $status = 401;
         $r = $this->postJson($base.'/settings/woo/test', ['url' => $cfg['url']])->assertUnprocessable();
         $this->assertStringContainsString('API 认证', $r->json('errors.connection.0'));
         $this->assertStringNotContainsString('REMOTE_SECRET', $r->getContent());
-        $this->assertDatabaseCount('dealer_woo_connections',1);
-        $this->assertDatabaseCount('orders',0);
-        $this->assertDatabaseCount('order_external_references',0);
-        $this->getJson($base.'/import/woo/list')->assertUnprocessable();
+        $this->assertDatabaseCount('dealer_woo_connections', 1);
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('order_external_references', 0);
+        $this->postJson($base.'/import/woo/sync')->assertUnprocessable();
         $this->get('/settings/users')->assertForbidden();
     }
 }

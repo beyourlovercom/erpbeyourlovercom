@@ -11,7 +11,7 @@ final class CanadaSkuLabels
     {
         $items=[];$barcodes=[];
         foreach($proof['boxes']??[] as $box)foreach($box['lines']??[] as $r){
-            $sku=$r['sku']??'';$id=$r['sku_id']??'';
+            $sku=$r['sku']??'';$id=CanadaLabelCompatibility::barcode($r);
             if(!is_string($sku)||!preg_match('/^[A-Za-z0-9._-]{1,40}$/D',$sku)||in_array($sku,['.','..'],true)||str_ends_with($sku,'.')||preg_match('/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i',$sku)||!is_string($id)||!preg_match('/^[0-9]{6,20}$/D',$id)||(int)($r['qty']??0)<1)
                 throw new RuntimeException('CA_SKU_LABEL_IDENTITY_INVALID');
             $key=strtoupper($sku);

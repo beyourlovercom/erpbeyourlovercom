@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import ParameterCenterNav from '../../Components/Products/ParameterCenterNav.vue'
 import { Head, router, useForm } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type Part={name:string;quantity:number|string;unit:string;notes?:string}
 type Draft={id:number;measurements:Record<string,string>;accessories:Part[];notes:string|null;media:{id:number;name:string;url:string}[]}
-const props=defineProps<{product:{id:number;sku:string;name:string};task:{is_required:boolean;required_fields:string[]};draft:Draft|null;history:{id:number;status:string;review_note:string|null}[]}>()
+const props=defineProps<{parameterCenterTabs?:{key:string;label:string;href:string}[];designReference?:{input:Record<string,string|number|null>;derived:Record<string,number|boolean|null>}|null;product:{id:number;sku:string;name:string};task:{is_required:boolean;required_fields:string[]};draft:Draft|null;history:{id:number;status:string;review_note:string|null}[]}>()
 const groups=[
  {title:'产品材质与净重',fields:[['material','产品材质','text'],['weight_composition','重量组成说明','text'],['product_length_cm','裸品长 cm','number'],['product_width_cm','裸品宽 cm','number'],['product_height_cm','裸品高 cm','number'],['net_weight_kg','产品净重 kg','number']]},
  {title:'单件包装与运输重量',fields:[['package_length_cm','包装长 cm','number'],['package_width_cm','包装宽 cm','number'],['package_height_cm','包装高 cm','number'],['color_box_gross_kg','彩盒毛重 kg','number'],['courier_gross_kg','快递毛重 kg','number'],['shipping_weight_kg','运输参考重量 kg','number']]},
@@ -16,6 +17,17 @@ const form=useForm({
  accessories:props.draft?.accessories?.map(a=>({...a}))??[] as Part[],
  notes:props.draft?.notes??''
 })
+const referenceValues=computed<Record<string,string>>(()=>{
+ const ref=props.designReference;if(!ref)return {}
+ const out:Record<string,string>={}
+ for(const group of ['product','package','carton'])for(const axis of ['length','width','height']){
+  const value=ref.input[group+'_'+axis+'_mm'];if(value!=null)out[group+'_'+axis+'_cm']=String(Number(value)/10)
+ }
+ for(const key of ['net_weight_kg','color_box_gross_kg'])if(ref.input[key]!=null)out[key]=String(ref.input[key])
+ for(const key of ['units_per_carton','carton_gross_weight_kg'])if(ref.derived[key]!=null)out[key]=String(ref.derived[key])
+ return out
+})
+function confirmReference(key:string){if(referenceValues.value[key]!=null&&!String(form.measurements[key]??'').trim())form.measurements[key]=referenceValues.value[key]}
 const photo=ref<File|null>(null)
 const uploading=ref(false)
 const missing=computed(()=>props.task.is_required?props.task.required_fields.filter(k=>!String(form.measurements[k]??'').trim()):[])
@@ -38,11 +50,14 @@ function upload(){
 <template>
 <Head title="工厂产品参数填报"/>
 <AuthenticatedLayout title="产品参数 · 工厂填报" :breadcrumbs="['BYL ERP','产品参数',product.sku]">
+<ParameterCenterNav :tabs="parameterCenterTabs" active="factory"/>
 <main class="factory-page">
  <header class="factory-card"><small>PRODUCT 360 · 指定产品填报</small><h1>{{ product.name }}</h1>
  <p>SKU {{ product.sku }} · 产品 ID {{ product.id }}</p>
  <span class="factory-badge">{{ task.is_required?'必填任务':'待填任务' }} · 图片选填</span>
  </header>
+ <p v-if="designReference" class="factory-card factory-muted">已读取设计参考。请实际测量后逐项确认或修正；设计预估不会自动进入实测记录。</p>
+ <p v-if="designReference?.input.flat_card_material" class="factory-card factory-muted">平卡设计参考：{{designReference.input.flat_card_length_mm??'—'}} × {{designReference.input.flat_card_width_mm??'—'}} mm · 材质 {{designReference.input.flat_card_material}} · 上/下层 {{designReference.input.flat_card_top??'—'}} / {{designReference.input.flat_card_bottom??'—'}}</p>
  <form @submit.prevent="save">
   <section v-for="group in groups" :key="group.title" class="factory-card">
    <h2>{{ group.title }}</h2>
@@ -51,6 +66,7 @@ function upload(){
     <input v-model="form.measurements[field[0]]" :type="field[2]" :inputmode="field[2]==='text'?'text':'decimal'"
      :step="field[2]==='text'?undefined:'any'" :min="field[2]==='text'?undefined:'0.000001'"
      :placeholder="field[0]==='weight_composition'?'例：主枕 1589g / 小枕 100g':'待填写'"/>
+    <small v-if="referenceValues[field[0]]!=null">设计参考 {{referenceValues[field[0]]}} <button v-if="!String(form.measurements[field[0]]??'').trim()" type="button" class="mvp-link" @click="confirmReference(field[0])">实测一致，采用</button></small>
    </label></div>
    <p v-if="group.title==='单件包装与运输重量'" class="factory-muted">由包装长宽高计算体积：{{ volume }} {{volume==='待填写'?'':'L'}}</p>
   </section>

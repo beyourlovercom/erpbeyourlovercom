@@ -96,6 +96,7 @@ final class PermissionCatalog
                     ['key' => 'products.view', 'label' => '查看产品'],
                     ['key' => 'products.operate', 'label' => '编辑产品'],
                     ['key' => 'products.parameters.submit', 'label' => '填写获指派产品参数'],
+                    ['key' => 'products.design.operate', 'label' => '设计师数据填报'],
                 ],
             ],
             '指南' => [

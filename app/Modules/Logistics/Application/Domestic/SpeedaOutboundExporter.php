@@ -6,7 +6,6 @@ use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Infrastructure\Models\Order;
-use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Support\Countries\CountryStandard;
 use DomainException;
@@ -205,7 +204,7 @@ final class SpeedaOutboundExporter
 
             if ($speeda && $order->items->count() <= 2) {
                 try {
-                    $facts = ProductCustomsProfile::orderDeclarations($order);
+                    $facts = SpeedaCustomsRules::declarations($order);
                 } catch (RuntimeException) {
                     // Preserve existing manual Excel flow where order-level valuation needs review.
                     $facts = [];

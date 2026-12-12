@@ -9,7 +9,9 @@ use App\Modules\Identity\Application\DealerWorkspaceRegistry;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Orders\Application\ChunyiWorkspaceAccess;
 use App\Modules\Orders\Application\ChunyiWorkspaceIntake;
+use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\Inbound\WooCommerceOrderNormalizer;
+use App\Modules\Orders\Application\OrderWorkflowStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +21,7 @@ final class DealerWooBridge
 {
     public const PROVIDER = 'dealer_woocommerce';
 
-    public function __construct(private readonly DealerWooHttp $http, private readonly WooCommerceOrderNormalizer $normalizer, private readonly ChunyiWorkspaceIntake $intake, private readonly AuditRecorder $audit) {}
+    public function __construct(private readonly DealerWooHttp $http, private readonly WooCommerceOrderNormalizer $normalizer, private readonly ChunyiWorkspaceIntake $intake, private readonly AuditRecorder $audit, private readonly ChunyiWorkspaceQuote $quotes, private readonly OrderWorkflowStatusService $workflow) {}
 
     private function workspace(): array
     {
@@ -160,52 +162,199 @@ final class DealerWooBridge
             && isset($o['refunds']) && is_array($o['refunds']) && $o['refunds'] === [];
     }
 
-    private function imported(object $c, array $ids): array
+    private function reference(object $c, int $id): ?object
     {
-        return DB::table('order_external_references')->where('provider', self::PROVIDER)->where('connection_key', $this->key($c))->whereIn('reference', array_map('strval', $ids))->pluck('reference')->map(fn ($v) => (int) $v)->all();
+        return DB::table('order_external_references')->where('provider', self::PROVIDER)->where('connection_key', $this->key($c))->where('reference', (string) $id)->first();
     }
 
-    public function listing(int $page): array
+    private function reviewQuery(object $c)
     {
-        $c = $this->enabledConnection();
-        $items = $this->http->fetch($c, ['status' => 'processing', 'per_page' => 30, 'page' => $page, 'orderby' => 'date', 'order' => 'desc']);
-        $items = array_values(array_filter($items, fn ($o) => is_array($o) && $this->eligible($o)));
-        $done = $this->imported($c, array_column($items, 'id'));
-
-        return ['orders' => array_map(fn ($o) => ['id' => (int) $o['id'], 'number' => mb_substr((string) ($o['number'] ?? $o['id']), 0, 128), 'date' => substr((string) ($o['date_created_gmt'] ?? ''), 0, 10), 'items' => count($o['line_items'] ?? []), 'imported' => in_array((int) $o['id'], $done, true)], $items), 'page' => $page];
+        return DB::table('dealer_woo_review_orders')->where('connection_id', $c->id);
     }
 
-    public function run(array $ids, $actor, ?string $token = null): array
+    private function quoteLookup(array $quote)
+    {
+        return collect($quote['rows'])->groupBy(fn ($r) => mb_strtolower(trim($r['sku'])));
+    }
+
+    /** Only matched, unique, currently published SKU lines; never persist unrelated merchandise. */
+    private function snapshot(array $o, array $quote): ?array
+    {
+        if (! $this->eligible($o) || ! $quote['revision']) {
+            return null;
+        }
+        $lookup = $this->quoteLookup($quote);
+        $lines = [];
+        $selected = [];
+        $seen = [];
+        foreach ($o['line_items'] as $line) {
+            if (! is_array($line) || ! is_string($line['sku'] ?? null)) {
+                continue;
+            }
+            $match = $lookup->get(mb_strtolower(trim($line['sku'])));
+            if (! $match || $match->count() !== 1) {
+                continue;
+            }
+            $id = filter_var($line['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $qty = filter_var($line['quantity'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if (! $id || ! $qty || isset($seen[$id]) || str_contains($line['sku'], '&')) {
+                return null;
+            }
+            $seen[$id] = true;
+            $p = $match->first();
+            $lines[] = ['id' => $id, 'sku' => $p['sku'], 'quantity' => $qty, 'unit_price' => (string) $p['unit_price']];
+            $selected[] = array_replace($line, ['sku' => $p['sku'], 'quantity' => $qty]);
+        }
+        if (! $lines) {
+            return null;
+        }
+        usort($lines, fn ($a, $b) => $a['id'] <=> $b['id']);
+        $number = mb_substr(trim((string) ($o['number'] ?? $o['id'])), 0, 128);
+        $date = substr((string) ($o['date_created_gmt'] ?? $o['date_created'] ?? ''), 0, 10);
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) || $number === '') {
+            return null;
+        }
+        $mixed = count($lines) !== count($o['line_items']);
+        $hash = hash('sha256', json_encode([$number, $date, $o['date_modified_gmt'] ?? $o['date_modified'] ?? null, $quote['revision'], $lines, $mixed], JSON_THROW_ON_ERROR));
+
+        return ['number' => $number, 'date' => $date, 'lines' => $lines, 'selected' => $selected, 'mixed' => $mixed, 'hash' => $hash];
+    }
+
+    private function assertSameConnection(object $c): object
+    {
+        $current = $this->connection(true);
+        if (! $current || ! $current->enabled || $current->id !== $c->id || $current->updated_at !== $c->updated_at || $current->consumer_key_encrypted !== $c->consumer_key_encrypted || $current->consumer_secret_encrypted !== $c->consumer_secret_encrypted) {
+            throw ValidationException::withMessages(['connection' => '连接已变化，请重新同步。']);
+        }
+
+        return $current;
+    }
+
+    public function listing(int $page, string $status = 'all'): array
+    {
+        $c = $this->connection();
+        if (! $c) {
+            return ['orders' => [], 'page' => 1, 'last_page' => 1, 'counts' => ['pending' => 0, 'approved' => 0, 'rejected' => 0]];
+        }
+        $query = $this->reviewQuery($c);
+        $counts = ['pending' => 0, 'approved' => 0, 'rejected' => 0];
+        foreach ((clone $query)->selectRaw('status,count(*) as n')->groupBy('status')->get() as $row) {
+            $counts[$row->status] = (int) $row->n;
+        }
+        $list = $query->when($status !== 'all', fn ($q) => $q->where('status', $status))->orderByDesc('id')->paginate(30, ['*'], 'page', $page);
+
+        return ['orders' => collect($list->items())->map(fn ($r) => ['id' => (int) $r->remote_order_id, 'number' => $r->remote_number, 'date' => $r->order_date, 'lines' => json_decode($r->cooperation_lines, true, 512, JSON_THROW_ON_ERROR), 'mixed' => (bool) $r->mixed, 'status' => $r->status, 'order_id' => $r->order_id ? (int) $r->order_id : null])->all(), 'page' => $list->currentPage(), 'last_page' => $list->lastPage(), 'counts' => $counts];
+    }
+
+    public function synchronize(int $page, $actor): array
     {
         ChunyiWorkspaceAccess::authorize($actor);
         $c = $this->enabledConnection();
-        $ids = array_values(array_unique(array_map('intval', $ids)));
-        sort($ids);
-        if (! $ids || count($ids) > 10) {
-            throw ValidationException::withMessages(['orders' => '每次请选择 1–10 笔订单。']);
+        $q = $this->quotes->current();
+        if (! $q['revision'] || ! $q['rows']) {
+            throw ValidationException::withMessages(['quote' => '没有有效合作报价，无法同步。']);
         }
-        if ($this->imported($c, $ids)) {
-            throw ValidationException::withMessages(['orders' => '选中订单已经导入，请刷新列表。']);
+        // WooCommerce native API cannot filter an arbitrary list of SKU values.
+        // Fetch one bounded page of minimal fields, filter before any persistence.
+        $remote = $this->http->fetch($c, ['status' => 'processing', 'per_page' => 30, 'page' => $page, 'orderby' => 'date', 'order' => 'desc', '_fields' => 'id,number,status,date_paid_gmt,date_paid,date_created_gmt,date_created,date_modified_gmt,date_modified,refunds,line_items.id,line_items.sku,line_items.quantity']);
+
+        return DB::transaction(function () use ($c, $remote, $page) {
+            $this->assertSameConnection($c);
+            $quote = $this->quotes->current(true);
+            $matched = 0;
+            $added = 0;
+            foreach ($remote as $o) {
+                if (! is_array($o)) {
+                    continue;
+                }
+                $s = $this->snapshot($o, $quote);
+                if (! $s) {
+                    continue;
+                }
+                $id = (int) $o['id'];
+                $matched++;
+                $existing = $this->reviewQuery($c)->where('remote_order_id', $id)->lockForUpdate()->first();
+                if ($existing && $existing->status === 'approved') {
+                    continue;
+                }
+                $ref = $this->reference($c, $id);
+                $data = ['remote_number' => $s['number'], 'order_date' => $s['date'], 'cooperation_lines' => json_encode($s['lines'], JSON_THROW_ON_ERROR), 'mixed' => $s['mixed'], 'snapshot_hash' => $s['hash'], 'updated_at' => now()];
+                if ($ref) {
+                    $data['status'] = 'approved';
+                    $data['order_id'] = $ref->order_id;
+                }
+                if ($existing) {
+                    $this->reviewQuery($c)->where('id', $existing->id)->update($data);
+                } else {
+                    DB::table('dealer_woo_review_orders')->insert(['connection_id' => $c->id, 'remote_order_id' => $id, 'created_at' => now(), ...$data]);
+                    $added++;
+                }
+            }
+
+            return ['matched' => $matched, 'added' => $added, 'source_page' => $page, 'has_more' => count($remote) === 30];
+        }, 3);
+    }
+
+    public function decision(int $id, string $decision, $actor): array
+    {
+        ChunyiWorkspaceAccess::authorize($actor);
+        abort_unless(ChunyiWorkspaceAccess::external($actor), 403, '仅经销商本人可以审核发货。');
+        $c = $this->connection();
+        abort_unless($c, 404);
+        $staged = $this->reviewQuery($c)->where('remote_order_id', $id)->first();
+        abort_unless($staged, 404);
+        if ($staged->status === 'approved') {
+            if ($decision === 'approve') {
+                return ['status' => 'approved', 'order_id' => (int) $staged->order_id];
+            }
+            abort(409, '已通过审核，请联系 ERP 处理后续发货变更。');
         }
-        $remote = $this->http->fetch($c, ['include' => implode(',', $ids), 'status' => 'processing', 'per_page' => 10]);
-        $rows = [];
-        $manifest = [];
-        foreach ($remote as $o) {
-            if (! is_array($o) || ! $this->eligible($o) || ! in_array((int) $o['id'], $ids, true) || isset($manifest[(int) $o['id']])) {
-                throw ValidationException::withMessages(['orders' => '订单状态或来源不一致，请刷新后重试。']);
+        if ($decision === 'reject') {
+            return DB::transaction(function () use ($c, $id, $actor) {
+                $row = $this->reviewQuery($c)->where('remote_order_id', $id)->lockForUpdate()->first();
+                abort_unless($row, 404);
+                abort_if($row->status === 'approved', 409, '已通过审核，不能拒绝发货。');
+                if ($row->status !== 'rejected') {
+                    $this->reviewQuery($c)->where('id', $row->id)->update(['status' => 'rejected', 'reviewed_by' => $actor->id, 'reviewed_at' => now(), 'updated_at' => now()]);
+                    $this->audit->record(AuditActor::user($actor, AuditSource::InternalSystem), 'dealer.woo.review.rejected', 'dealer_woo_review_order', $row->id, before: ['status' => $row->status], after: ['status' => 'rejected']);
+                }
+
+                return ['status' => 'rejected', 'order_id' => null];
+            }, 3);
+        }
+        $c = $this->enabledConnection();
+        $remote = $this->http->fetch($c, ['include' => (string) $id, 'status' => 'processing', 'per_page' => 1]);
+        if (count($remote) !== 1 || ! is_array($remote[0]) || (int) ($remote[0]['id'] ?? 0) !== $id) {
+            throw ValidationException::withMessages(['orders' => '网站订单已变化、取消或无法读取；请重新同步。']);
+        }
+        $o = $remote[0];
+
+        return DB::transaction(function () use ($c, $id, $actor, $o, $staged) {
+            $this->assertSameConnection($c);
+            $row = $this->reviewQuery($c)->where('remote_order_id', $id)->lockForUpdate()->first();
+            abort_unless($row, 404);
+            if ($row->status === 'approved') {
+                return ['status' => 'approved', 'order_id' => (int) $row->order_id];
+            }
+            if ($row->status !== $staged->status || $row->snapshot_hash !== $staged->snapshot_hash) {
+                abort(409, '审核状态已变化，请刷新后重试。');
+            }
+            $quote = $this->quotes->current(true);
+            $s = $this->snapshot($o, $quote);
+            if (! $s || ! hash_equals($row->snapshot_hash, $s['hash'])) {
+                throw ValidationException::withMessages(['orders' => '网站订单或合作报价已变化，请重新同步后审核。']);
+            }
+            if ($this->reference($c, $id)) {
+                abort(409, '来源订单已创建，请重新同步核对。');
             }
             $shipping = $o['shipping'] ?? [];
             if (empty($shipping['address_1']) || empty($shipping['country']) || empty($shipping['city'])) {
                 throw ValidationException::withMessages(['orders' => '订单缺少有效收货地址。']);
             }
             if (RecipientCustomsPolicy::showsRecipientId((string) $shipping['country'])) {
-                throw ValidationException::withMessages(['orders' => '该国家需要独立清关资料核对，暂不支持 WooCommerce 自动导入。']);
+                throw ValidationException::withMessages(['orders' => '该国家需要独立清关资料核对，暂不支持 WooCommerce 导入。']);
             }
-            foreach ($o['line_items'] ?? [] as $line) {
-                if (! is_array($line) || ! filter_var($line['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) || ! filter_var($line['quantity'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) || empty($line['sku']) || str_contains((string) $line['sku'], '&')) {
-                    throw ValidationException::withMessages(['orders' => '商品行编号、数量或 SKU 待核对；组合商品暂不自动拆分。']);
-                }
-            }
+            $o['line_items'] = $s['selected'];
             try {
                 $n = $this->normalizer->normalize($o, $this->key($c));
             } catch (\Throwable) {
@@ -213,40 +362,29 @@ final class DealerWooBridge
             }
             $source = $this->source($o);
             $partner = ChunyiWorkspaceAccess::partner();
-            if (Order::withTrashed()->where('collaboration_partner_id', $partner->id)->whereIn('external_order_number', [$n->externalOrderNumber, $n->reference])->exists()) {
+            if (Order::withTrashed()->where('collaboration_partner_id', $partner->id)->whereIn('external_order_number', [$n->externalOrderNumber, $n->reference, $source])->exists()) {
                 throw ValidationException::withMessages(['orders' => '同一经销商已有相同原始订单号，请人工核对。']);
             }
+            $rows = [];
             foreach ($n->items as $item) {
                 $rows[] = ['external_order_number' => $source, 'order_date' => $n->orderDate, ...$n->address, 'order_note' => $n->orderNote ?? '', 'sku' => $item['sku'], 'quantity' => (string) $item['quantity']];
             }
-            $manifest[(int) $o['id']] = ['source' => $source, 'number' => $n->externalOrderNumber, 'modified' => $n->providerModifiedAt, 'lines' => array_map(fn ($i) => ['id' => $i['woocommerce_line_item_id'], 'sku' => $i['sku'], 'quantity' => $i['quantity']], $n->items)];
-        }
-        ksort($manifest);
-        if (array_keys($manifest) !== $ids) {
-            throw ValidationException::withMessages(['orders' => '部分订单已取消、未付款或不再待发货。']);
-        }
-        usort($rows, fn ($a, $b) => strcmp($a['external_order_number'], $b['external_order_number']) ?: strcmp($a['sku'], $b['sku']) ?: strcmp($a['quantity'], $b['quantity']));
+            $context = ['provider' => self::PROVIDER, 'connection' => $this->key($c), 'review_id' => (int) $row->id, 'snapshot' => $s['hash']];
+            $preview = $this->intake->run($rows, $actor, null, $context);
+            if (empty($preview['token']) || ! empty($preview['errors'])) {
+                throw ValidationException::withMessages(['orders' => '订单校验未通过，请核对地址、SKU 及重复订单。']);
+            }
+            $r = $this->intake->run($rows, $actor, $preview['token'], $context);
+            if ($r['created'] !== 1) {
+                throw new \RuntimeException('Expected exactly one dealer order');
+            }
+            $order = Order::findOrFail($r['orders'][0]['id']);
+            $order->externalReferences()->create(['provider' => self::PROVIDER, 'connection_key' => $this->key($c), 'reference' => (string) $id]);
+            $this->workflow->set($order, 'pending_allocation', (int) $order->workflow_revision, $actor, 'dealer_woo_review_approved');
+            $this->reviewQuery($c)->where('id', $row->id)->update(['status' => 'approved', 'order_id' => $order->id, 'reviewed_by' => $actor->id, 'reviewed_at' => now(), 'updated_at' => now()]);
+            $this->audit->record(AuditActor::user($actor, AuditSource::InternalSystem), 'dealer.woo.review.approved', 'dealer_woo_review_order', $row->id, before: ['status' => $row->status], after: ['status' => 'approved', 'order_id' => $order->id, 'reference' => (string) $id, 'source_order_number' => $n->externalOrderNumber, 'line_items' => $s['lines'], 'mixed' => $s['mixed']]);
 
-        return DB::transaction(function () use ($actor, $token, $rows, $manifest, $c, $ids) {
-            $current = $this->connection(true);
-            if (! $current || ! $current->enabled || $current->id !== $c->id || $current->updated_at !== $c->updated_at || $current->consumer_key_encrypted !== $c->consumer_key_encrypted || $current->consumer_secret_encrypted !== $c->consumer_secret_encrypted || $this->imported($c, $ids)) {
-                throw ValidationException::withMessages(['connection' => '连接或订单已变化，请重新预检。']);
-            }
-            $r = $this->intake->run($rows, $actor, $token, ['provider' => self::PROVIDER, 'connection' => $this->key($c), 'configuration_revision' => hash('sha256', $c->consumer_key_encrypted.$c->consumer_secret_encrypted.$c->updated_at), 'orders' => $manifest]);
-            if ($token === null) {
-                return $r;
-            }
-            foreach ($r['orders'] as $entry) {
-                $order = Order::findOrFail($entry['id']);
-                $id = collect($manifest)->search(fn ($m) => $m['source'] === $order->external_order_number);
-                if ($id === false) {
-                    throw new \RuntimeException('Missing dealer source');
-                }
-                $order->externalReferences()->create(['provider' => self::PROVIDER, 'connection_key' => $this->key($c), 'reference' => (string) $id]);
-                $this->audit->record(AuditActor::user($actor, AuditSource::InternalSystem), 'dealer.woo.order.imported', Order::class, $order->id, after: ['connection' => $this->key($c), 'reference' => (string) $id, 'source_order_number' => $manifest[$id]['number'], 'line_items' => $manifest[$id]['lines'], 'source_modified_at' => $manifest[$id]['modified']]);
-            }
-
-            return $r;
+            return ['status' => 'approved', 'order_id' => (int) $order->id];
         }, 3);
     }
 }

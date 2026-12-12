@@ -160,6 +160,7 @@ final class SpeedaPendingDispatch
             $s?->carrier, $s?->service, $s?->carrier_service_id, $s?->carrier_selection_source,
             $order->address?->getAttributes(), $order->items->sortBy('id')->map(fn ($i) => $i->getAttributes())->values()->all(),
             $order->items->sortBy('id')->map(fn ($i) => $i->product?->only(ProductCustomsProfile::fields()))->values()->all(),
+            SpeedaCustomsRules::current(),
             config('speeda_outbound.parcel_policies'),
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
@@ -173,7 +174,7 @@ final class SpeedaPendingDispatch
             || ! is_int($policy['pieces'] ?? null) || $policy['pieces'] < 1 || $policy['pieces'] > 100) {
             throw new RuntimeException('缺少已批准的税费及包裹件数规则');
         }
-        $declarations = ProductCustomsProfile::orderDeclarations($order);
+        $declarations = SpeedaCustomsRules::declarations($order);
 
         return ['declarations' => $declarations, 'duty_type' => $policy['duty_type'], 'pieces' => $policy['pieces']];
     }

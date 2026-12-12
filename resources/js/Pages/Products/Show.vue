@@ -55,6 +55,8 @@ const props = defineProps<{
   b2bStandard?: {revision_id:number|null;published:Record<string,any>|null;pending:Record<string,any>|null;pending_revision_id:number|null;can_edit:boolean;reviewed_at:string|null}|null
   approvedParameterMeasurements?: Record<string,string>
   sharedPackagingMeasurements?: Record<string,number|null>
+  designReference?: {revision:number;input:Record<string,string|number|null>;derived:Record<string,number|boolean|null>;updated_at:string|null}|null
+  canDesign?:boolean
   restockDocumentCode?: string|null
   approvedAccessories?: {name:string;quantity:number|string;unit:string;notes:string|null}[]
   factoryUserOptions?: {id:number;name:string}[]
@@ -418,8 +420,12 @@ const selectRelative = async (tab: Tab, delta: number) => {
             <br>单件申报参考金额：{{ product['customs_'+region.key+'_unit_usd'] == null ? '待填写' : 'USD '+product['customs_'+region.key+'_unit_usd'] }}
           </p>
         </div>
+        <div v-if="designReference" class="product360-meta-note" style="border-top:1px solid #e6eaed;padding-top:12px">
+          <strong>设计参考（非实测）</strong> · 包装 {{[designReference.input.package_length_mm,designReference.input.package_width_mm,designReference.input.package_height_mm].map(v=>v??'—').join(' × ')}} mm · 外箱 {{[designReference.input.carton_length_mm,designReference.input.carton_width_mm,designReference.input.carton_height_mm].map(v=>v??'—').join(' × ')}} mm · 每箱 {{designReference.derived.units_per_carton??'—'}} PCS · 预估 {{designReference.derived.carton_gross_weight_kg??'—'}} kg
+          <span v-if="designReference.input.proposed_barcode_69"> · 建议69码 {{designReference.input.proposed_barcode_69}}（未修改主档）</span>
+        </div>
         <p class="product360-meta-note">包装及装箱参数与备货页面实时共用；未审核的备货参考不代表工厂实测审核通过。产品净重、运输参考重量、彩盒毛重和快递毛重不能互相替代。</p>
-        <div class="product360-v2-actions"><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='参数填报与审核'">工厂填报</button><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='包装与配件'">包装与配件</button></div>
+        <div class="product360-v2-actions"><Link v-if="canDesign" :href="'/products/weight-evidence?tab=design&sku='+encodeURIComponent(product.sku??'')" class="mvp-button mvp-button-secondary">编辑设计参考</Link><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='参数填报与审核'">工厂填报</button><button type="button" class="mvp-button mvp-button-secondary" @click="activeSubTab='包装与配件'">包装与配件</button></div>
       </article>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '参数填报与审核'" class="erp-form-card" role="tabpanel" tabindex="0">
         <h3>参数填报与审核</h3>
@@ -470,6 +476,7 @@ const selectRelative = async (tab: Tab, delta: number) => {
       </article>
       <article v-else-if="activeTab === '产品参数' && activeSubTab === '包装与配件'" class="erp-form-card" role="tabpanel" tabindex="0">
         <h3>包装与配件</h3><p>包装方案、包装预设、方案版本、装箱数量、主示意图和案例图片都可以在当前 Tab 直接管理。</p>
+        <p v-if="designReference" class="product360-meta-note">设计参考（非实测）：平卡 {{designReference.input.flat_card_length_mm??'—'}} × {{designReference.input.flat_card_width_mm??'—'}} mm · 材质 {{designReference.input.flat_card_material??'—'}} · 上/下层 {{designReference.input.flat_card_top??'—'}} / {{designReference.input.flat_card_bottom??'—'}} · 每箱 {{designReference.derived.units_per_carton??'—'}} PCS · 预估整箱 {{designReference.derived.carton_gross_weight_kg??'—'}} kg。 <Link v-if="canDesign" :href="'/products/weight-evidence?tab=design&sku='+encodeURIComponent(product.sku??'')">查看设计参数</Link></p>
         <p class="product360-meta-note">已审核采纳的包装内含物 / 配件清单：</p>
         <table v-if="approvedAccessories?.length" class="mvp-table"><thead><tr><th>配件名称</th><th>数量</th><th>单位</th><th>说明</th></tr></thead>
           <tbody><tr v-for="(part,i) in approvedAccessories" :key="i"><td>{{part.name}}</td><td>{{part.quantity}}</td><td>{{part.unit}}</td><td>{{part.notes||'—'}}</td></tr></tbody></table>

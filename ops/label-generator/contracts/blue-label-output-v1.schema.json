@@ -71,6 +71,14 @@
           "product_sku": {
             "type": "string"
           },
+          "warehouse_sku_id": {
+            "type": "string",
+            "pattern": "^[0-9]{6,20}$"
+          },
+          "barcode_value": {
+            "type": "string",
+            "pattern": "^[0-9]{6,20}$"
+          },
           "label_sku": {
             "type": "string"
           },
