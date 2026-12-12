@@ -23,8 +23,8 @@ final class MorePlusRestockContractTest extends TestCase
             ['packageCode'=>'BOX-2','quantity'=>1,'cartonMark'=>[['cartonLabelNO'=>'TEST-PACK-2']]],
             ['packageCode'=>'BOX-1','quantity'=>1,'cartonMark'=>[['cartonLabelNO'=>'TEST-PACK-1']]],
         ]];
-        $r=['warehouseId'=>'90001','inboundBizUniqueNO'=>$b['inboundBizUniqueNO'],'inboundingId'=>'90002','inboundOrderNO'=>'IB-TEST-1','status'=>'2',
-            'inboundItemCount'=>[['omsSku'=>'TEST-A','skuId'=>'10001','quantity'=>7],['omsSku'=>'TEST-B','skuId'=>'10002','quantity'=>3]],
+        $r=['warehouseId'=>'90001','inboundBizUniqueNO'=>$b['inboundBizUniqueNO'],'inboundingId'=>'90002','inboundOrderNO'=>'IB-TEST-1','status'=>'2','inboundingShortBizNO'=>'TEST-SHORT',
+            'inboundItemCount'=>[['omsSku'=>'TEST-A','skuId'=>'10001','shortCode'=>'TEST-SHORT-A','quantity'=>7],['omsSku'=>'TEST-B','skuId'=>'10002','shortCode'=>'TEST-SHORT-B','quantity'=>3]],
             'receiveCount'=>[['caseName'=>'T1','totalCount'=>1],['caseName'=>'T2','totalCount'=>1]]];
         return [$s,$ids,$b,$created,$r];
     }
@@ -101,7 +101,7 @@ final class MorePlusRestockContractTest extends TestCase
         [$s,$ids,,$created,$r]=$this->fixture();
         $s['warehouse']=['country_code'=>'US'];$s['document_date']='2026-12-12';
         $pdf="%PDF-1.4\n% synthetic test envelope, not actual warehouse PDF\n%%EOF\n";
-        $v=$this->createMock(\App\Modules\Logistics\Application\Wlwy\CanadaPdfVerifier::class);
+        $v=$this->createMock(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class);
         $v->expects($this->exactly(5))->method('verify');
         $p=new \App\Modules\Logistics\Application\ShipOut\MorePlusRestockPreviewPackage(new \App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook,$v);
         $bytes=$p->build($s,$ids,'90001',$created,$r,['result'=>'OK','data'=>['cartonMarkBase64'=>base64_encode($pdf)]],$this->sampleFiles($ids));
@@ -117,7 +117,35 @@ final class MorePlusRestockContractTest extends TestCase
     public function test_preview_refuses_incomplete_sku_artifacts():void
     {
         [$s,$ids,,$created,$r]=$this->fixture();$samples=$this->sampleFiles($ids);unset($samples['TEST-B']);
-        $v=$this->createMock(\App\Modules\Logistics\Application\Wlwy\CanadaPdfVerifier::class);$v->expects($this->never())->method('verify');
+        $v=$this->createMock(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class);$v->expects($this->never())->method('verify');
+        $p=new \App\Modules\Logistics\Application\ShipOut\MorePlusRestockPreviewPackage(new \App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook,$v);
+        $this->expectExceptionMessage('MP_RESTOCK_SKU_LABEL_EVIDENCE');
+        $p->build($s,$ids,'90001',$created,$r,['result'=>'OK','data'=>['cartonMarkBase64'=>base64_encode("%PDF-1.4\n%%EOF")]],$samples);
+    }
+
+    public function test_moreplus_sku_original_bytes_are_preferred_and_short_code_checked():void
+    {
+        $pdf="%PDF-1.4\n% synthetic original fixture\n%%EOF\n";
+        $v=$this->createMock(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class);
+        $v->expects($this->once())->method('verify')->with($pdf,['kind'=>'moreplus_sku','barcode_value'=>'TEST-A','short_code'=>'TEST-SHORT-A']);
+        $s=new \App\Modules\Logistics\Application\ShipOut\MorePlusSkuLabels($v);
+        $r=$s->selectPreview('TEST-A','TEST-SHORT-A',$pdf);
+        self::assertSame($pdf,$r['pdf']);self::assertSame('original',$r['source']);self::assertTrue($r['test_only']);
+    }
+
+    public function test_moreplus_sku_compatibility_preview_never_claims_original():void
+    {
+        $v=$this->createMock(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class);
+        $v->expects($this->once())->method('verify')->with($this->callback(fn($pdf)=>str_contains($pdf,'/MediaBox [0 0 189 70]')),['kind'=>'moreplus_sku','barcode_value'=>'TEST-A','short_code'=>'TEST-SHORT-A']);
+        $s=new \App\Modules\Logistics\Application\ShipOut\MorePlusSkuLabels($v);
+        $r=$s->selectPreview('TEST-A','TEST-SHORT-A',null);
+        self::assertSame('compatibility-preview',$r['source']);self::assertTrue($r['test_only']);
+    }
+
+    public function test_moreplus_sku_must_not_use_internal_id_or_short_code_as_barcode():void
+    {
+        [$s,$ids,,$created,$r]=$this->fixture();$samples=$this->sampleFiles($ids);$samples['TEST-A']['barcode_value']='10001';
+        $v=$this->createMock(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class);$v->expects($this->never())->method('verify');
         $p=new \App\Modules\Logistics\Application\ShipOut\MorePlusRestockPreviewPackage(new \App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook,$v);
         $this->expectExceptionMessage('MP_RESTOCK_SKU_LABEL_EVIDENCE');
         $p->build($s,$ids,'90001',$created,$r,['result'=>'OK','data'=>['cartonMarkBase64'=>base64_encode("%PDF-1.4\n%%EOF")]],$samples);

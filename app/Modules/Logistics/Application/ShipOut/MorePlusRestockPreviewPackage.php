@@ -3,19 +3,17 @@
 namespace App\Modules\Logistics\Application\ShipOut;
 
 use App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook;
-use App\Modules\Logistics\Application\Wlwy\CanadaPdfVerifier;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use RuntimeException;
 use ZipArchive;
 
 /** M4 isolated assembly candidate. No route, queue, production download or provider write.
  * Requires confirmed barcode values from warehouse samples; never infer these from skuId.
- * The current proof accepts one label per page and 50x30 mm sample SKU/blue PDFs.
- * Those dimensions are a test constraint, not a claim about MorePlus's official labels.
+ * Original 4x6 cartons and 189x70pt SKU labels are verified separately from 50x30mm factory blue labels.
  */
 final class MorePlusRestockPreviewPackage
 {
-    public function __construct(private RestockWorkbook $workbook, private CanadaPdfVerifier $verifier){}
+    public function __construct(private RestockWorkbook $workbook, private MorePlusPdfVerifier $verifier){}
 
     public function build(array $snapshot,array $skuIds,string $warehouseId,array $created,array $readback,array $cartonResponse,array $samples):string
     {
@@ -29,14 +27,14 @@ final class MorePlusRestockPreviewPackage
                 $sku=$r['omsSku'];$expected[$sku]=($expected[$sku]??0)+$r['quantity'];
                 // A carton label may only contain its actual pack ID or verified item barcodes.
                 $code=$samples[$sku]['barcode_value']??null;
-                if(!is_string($code)||!preg_match('/^[A-Za-z0-9._-]{1,80}$/D',$code))throw new RuntimeException('MP_RESTOCK_SKU_LABEL_EVIDENCE');
-                $rows[]=['sku_id'=>$code];
+                if($code!==$sku)throw new RuntimeException('MP_RESTOCK_SKU_LABEL_EVIDENCE');
+                $rows[$sku]=$r['quantity'];
             }
-            $boxes[]=['pack_id'=>$proof['carton_marks'][$p['packageCode']],'lines'=>$rows];
+            $boxes[]=['pack_id'=>$proof['carton_marks'][$p['packageCode']],'sku_quantities'=>$rows];
         }
         $keys=array_keys($samples);$want=array_keys($expected);sort($keys,SORT_STRING);sort($want,SORT_STRING);
         if($keys!==$want)throw new RuntimeException('MP_RESTOCK_INCOMPLETE_PACKAGE');
-        $this->verifier->verify($carton,['boxes'=>$boxes]);
+        $this->verifier->verify($carton,['kind'=>'moreplus_carton','inbound_no'=>$proof['inbound_no'],'inbound_short'=>$proof['inbound_short'],'boxes'=>$boxes]);
         $files=['箱唛.pdf'=>$carton];$labels=[];$used=[];
         $csv="\xEF\xBB\xBFERP SKU,Warehouse barcode,Print quantity\r\n";
         foreach($expected as $sku=>$qty){
@@ -50,7 +48,7 @@ final class MorePlusRestockPreviewPackage
                 if($key==='btw'){
                     if(!str_contains(substr($bytes,0,512),'Document: CompatibleVersion=9.4; ArchiveVersion=88411'))throw new RuntimeException('MP_RESTOCK_BTW_COMPATIBILITY');
                 }else{
-                    $this->verifier->verify($bytes,['kind'=>'warehouse_blue','barcode_value'=>$code]);
+                    $this->verifier->verify($bytes,['kind'=>$key==='sku_pdf'?'moreplus_sku':'moreplus_blue','barcode_value'=>$code,'short_code'=>$proof['sku_short_codes'][$sku]]);
                 }
                 $name=match($key){'sku_pdf'=>'SKU标签/'.$sku.'.pdf','blue_pdf'=>'蓝标/'.$sku.'.pdf','btw'=>'蓝标/'.$sku.'.btw'};
                 $files[$name]=$bytes;

@@ -60,7 +60,9 @@ final class MorePlusRestockContract
             ||($readback['inboundingId']??null)!==$id||($readback['inboundOrderNO']??null)!==$ref
             ||($readback['warehouseId']??null)!==$body['warehouseId']||($readback['inboundBizUniqueNO']??null)!==$body['inboundBizUniqueNO']
             ||!in_array((string)($readback['status']??''),['2','4','6'],true))throw new RuntimeException('MP_RESTOCK_IDENTITY');
-        $expected=array_column($body['packages'],null,'packageCode');$marks=[];$used=[];$totals=[];$actual=[];
+        $short=$readback['inboundingShortBizNO']??null;
+        if(!is_string($short)||!preg_match('/^[A-Za-z0-9._-]{1,80}$/D',$short))throw new RuntimeException('MP_RESTOCK_IDENTITY');
+        $expected=array_column($body['packages'],null,'packageCode');$marks=[];$used=[];$totals=[];$actual=[];$shortCodes=[];
         foreach($expected as $p)foreach($p['items'] as $r){
             $k=$r['omsSku'].'|'.$r['skuId'];$totals[$k]=($totals[$k]??0)+$r['quantity'];
         }
@@ -68,6 +70,9 @@ final class MorePlusRestockContract
             $k=($r['omsSku']??'').'|'.($r['skuId']??'');$q=$r['quantity']??null;
             if(!isset($totals[$k])||!is_int($q)||$q<1)throw new RuntimeException('MP_RESTOCK_READBACK');
             $actual[$k]=($actual[$k]??0)+$q;
+            $sku=$r['omsSku'];$code=$r['shortCode']??null;
+            if(!is_string($code)||!preg_match('/^[A-Za-z0-9._-]{1,80}$/D',$code)||(isset($shortCodes[$sku])&&$shortCodes[$sku]!==$code))throw new RuntimeException('MP_RESTOCK_READBACK');
+            $shortCodes[$sku]=$code;
         }
         ksort($totals);ksort($actual);
         if($actual!==$totals||($created['caseCount']??null)!==count($expected)||($created['skuCount']??null)!==array_sum($totals))throw new RuntimeException('MP_RESTOCK_READBACK');
@@ -84,7 +89,7 @@ final class MorePlusRestockContract
             $marks[$key]=$mark;$used[$mark]=true;
         }
         if(count($marks)!==count($expected))throw new RuntimeException('MP_RESTOCK_CARTON_MARK');
-        return ['warehouse_id'=>$body['warehouseId'],'reference'=>$body['inboundBizUniqueNO'],'inbound_id'=>$id,'inbound_no'=>$ref,'carton_marks'=>$marks,'sku_totals'=>$totals];
+        return ['warehouse_id'=>$body['warehouseId'],'reference'=>$body['inboundBizUniqueNO'],'inbound_id'=>$id,'inbound_no'=>$ref,'inbound_short'=>$short,'carton_marks'=>$marks,'sku_totals'=>$totals,'sku_short_codes'=>$shortCodes];
     }
 
     /** Official binary is preserved, never recreated. PDF identity still requires an independent decoder. */
