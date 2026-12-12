@@ -6,15 +6,19 @@ import GlobalGridTemplates from '../DataGrid/GlobalGridTemplates.vue'
 import type { TemplateRow } from '../DataGrid/GridTemplateCell'
 
 type Input = Record<string, string | number | null | string[]>
-type Snapshot = {revision:number;status:string;input:Input;derived:Record<string,number|boolean|null>;created_by:number;created_by_name?:string|null;updated_at:string|null}
-type Row = {id:number;sku:string;name:string;barcode_69:string|null;master_dimensions_cm:(string|null)[];master_weight_kg:string|null;current:Snapshot|null;published:Snapshot|null}
+type Source={source:string;actor_id?:number;actor_name?:string|null;updated_at?:string}
+type Snapshot={revision:string;values:Input;sources:Record<string,Source>;derived:{carton_cbm:number|null}}
+type Row = Snapshot & {id:number;sku:string;name:string;brand?:string|null}
 type Pager = {current_page:number;last_page:number;per_page:number;total:number}
 type Field = {key:string;label:string;type?:'text'|'number';integer?:boolean}
 type Group = {id:string;label:string;fields:Field[];width:number}
-const props = withDefaults(defineProps<{initialSku?:string}>(),{initialSku:''})
+const props = withDefaults(defineProps<{initialSku?:string;productId?:number}>(),{initialSku:''})
 const groups:Group[] = [
   {id:'product_size',label:'产品尺寸 (mm)',width:230,fields:['length','width','height'].map((a,i)=>({key:'product_'+a+'_mm',label:['长','宽','高'][i]}))},
   {id:'net_weight',label:'净重 (kg)',width:110,fields:[{key:'net_weight_kg',label:'净重'}]},
+  {id:'formal_weight',label:'ERP 产品 / 运输参考重量 (kg)',width:210,fields:[{key:'weight_kg',label:'产品重量'},{key:'shipping_weight_kg',label:'运输参考重量'}]},
+  {id:'product_material',label:'产品材质 / 重量组成',width:240,fields:[{key:'material',label:'材质',type:'text'},{key:'weight_composition',label:'重量组成',type:'text'}]},
+  {id:'courier',label:'快递毛重 (kg)',width:120,fields:[{key:'courier_gross_kg',label:'快递毛重'}]},
   {id:'package_size',label:'包装尺寸 (mm)',width:230,fields:['length','width','height'].map((a,i)=>({key:'package_'+a+'_mm',label:['长','宽','高'][i]}))},
   {id:'color_box',label:'彩盒毛重 (kg)',width:130,fields:[{key:'color_box_gross_kg',label:'彩盒毛重'}]},
   {id:'layout',label:'装箱排列 (长×宽×高)',width:210,fields:['length','width','height'].map((a,i)=>({key:'layout_'+a,label:['长向','宽向','高向'][i],integer:true}))},
@@ -23,74 +27,80 @@ const groups:Group[] = [
   {id:'material',label:'平卡材质',width:120,fields:[{key:'flat_card_material',label:'材质',type:'text'}]},
   {id:'layers',label:'平卡层数 (上/下)',width:150,fields:[{key:'flat_card_top',label:'上',integer:true},{key:'flat_card_bottom',label:'下',integer:true}]},
   {id:'weights',label:'预估重量 (内装 / 箱 kg)',width:190,fields:[{key:'estimated_contents_kg',label:'内装'},{key:'carton_auxiliary_kg',label:'箱及辅材'}]},
-  {id:'barcode',label:'建议69码（如缺失）',width:190,fields:[{key:'proposed_barcode_69',label:'建议69码',type:'text'}]},
+  {id:'count',label:'每箱 PCS',width:105,fields:[{key:'units_per_carton',label:'每箱数量',integer:true}]},
+  {id:'gross',label:'整箱毛重 kg',width:125,fields:[{key:'carton_gross_weight_kg',label:'整箱毛重'}]},
+  {id:'barcode',label:'69码',width:190,fields:[{key:'barcode_69',label:'69码',type:'text'}]},
 ]
 const allFields=groups.flatMap(g=>g.fields)
-const q=ref(props.initialSku), status=ref(''), rows=ref<Row[]>([]), page=ref<Pager>({current_page:1,last_page:1,per_page:50,total:0})
-const summary=ref({empty:0,draft:0,published:0})
+const q=ref(props.initialSku), rows=ref<Row[]>([]), page=ref<Pager>({current_page:1,last_page:1,per_page:50,total:0})
+const brand=ref(''), brands=ref<string[]>([])
+const canAdoptWeight=ref(false)
+const changed=reactive<Record<number,Set<string>>>({})
+const history=ref<{id:number;actor:string|null;at:string;before:{fields?:Input};after:{fields?:Input}}[]>([])
+const historyPage=ref(1),historyLast=ref(1),historyError=ref('')
+const nativeKey=(k:string)=>/^(product|package|carton)_(length|width|height)_mm$/.test(k)?k.replace(/_mm$/,'_cm'):k
+const displayValues=(r:Snapshot):Input=>Object.fromEntries(Object.entries(r.values).map(([k,v])=>[/^(product|package|carton)_(length|width|height)_cm$/.test(k)?k.replace(/_cm$/,'_mm'):k,/^(product|package|carton)_(length|width|height)_cm$/.test(k)&&v!=null?Number((Number(v)*10).toFixed(5)):v]))
+const editable=(k:string)=>!['weight_kg','shipping_weight_kg'].includes(k)||canAdoptWeight.value
 const values=reactive<Record<number,Input>>({})
 const dirty=reactive(new Set<number>())
 const errors=reactive<Record<number,string>>({})
 const busy=ref(false), message=ref(''), detail=ref<Row|null>(null), pasteOpen=ref(false), pasted=ref('')
-const gridRows=computed<TemplateRow[]>(()=>rows.value.map(r=>({...r,status_label:statusLabel(r),designer:r.current?.created_by_name??(r.current?'#'+r.current.created_by:'—'),updated_at:r.current?.updated_at??'—'})))
+const latestSource=(r:Row)=>Object.values(r.sources).filter(v=>v.updated_at).sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)))[0]
+const gridRows=computed<TemplateRow[]>(()=>rows.value.map(r=>({...r,status_label:statusLabel(r),designer:latestSource(r)?.actor_name??'—',updated_at:latestSource(r)?.updated_at??'—'})))
 const columns:ColDef<TemplateRow>[]=[
  {field:'sku',headerName:'SKU',width:120,pinned:'left'},
  {field:'name',headerName:'产品名称',width:230},
+ {field:'brand',headerName:'品牌',width:125,sortable:false},
  {field:'status_label',headerName:'填写状态',width:120},
  ...groups.map(g=>({colId:g.id,headerName:g.label,width:g.width,sortable:false})),
- {field:'count',sortable:false,headerName:'每箱 PCS',width:105},
- {field:'gross',sortable:false,headerName:'预估整箱 kg',width:125},
  {field:'cbm',sortable:false,headerName:'CBM',width:100},
- {field:'barcode_69',headerName:'现有69码',width:170},
- {field:'designer',headerName:'设计人员',width:130},
+ {field:'designer',headerName:'最近修改人',width:130},
  {field:'updated_at',headerName:'更新时间（北京时间）',width:185},
  {colId:'actions',headerName:'操作',width:112,pinned:'right'},
 ]
-const statusLabel=(r:Row)=>r.current?.status==='design_ref'?'已提交':r.current?.status==='design_draft'?'填写中':'未填写'
+const statusLabel=(r:Row)=>Object.values(r.sources).some(s=>['shared_edit','restock_actual'].includes(s.source))?'已维护':'待补充'
 const source=(id:number)=>values[id]??{}
 function fieldValue(id:number,key:string):string|number {const v=source(id)[key];return typeof v==='number'||typeof v==='string'?v:''}
-function change(id:number,key:string,value:string|number|null|string[]){if(!values[id])values[id]={};values[id][key]=value;dirty.add(id);delete errors[id]}
+function change(id:number,key:string,value:string|number|null|string[]){if(!editable(key))return;if(!values[id])values[id]={};values[id][key]=value;(changed[id]??=new Set()).add(key);dirty.add(id);delete errors[id]}
 function fieldChanged(id:number,field:Field,e:Event){const v=(e.target as HTMLInputElement).value;change(id,field.key,v===''?null:field.type==='text'?v:Number(v))}
 function derived(id:number){
  const a=source(id);const n=(key:string)=>a[key]===null||a[key]===undefined||a[key]===''?null:Number(a[key])
  const product=(keys:string[])=>{const nums=keys.map(n);return nums.some(v=>v===null||!Number.isFinite(v))?null:nums.reduce<number>((s,v)=>s*Number(v),1)}
- const count=product(['layout_length','layout_width','layout_height'])
  const dims=product(['carton_length_mm','carton_width_mm','carton_height_mm'])
- const inner=n('estimated_contents_kg'),tare=n('carton_auxiliary_kg')
- const warning=['length','width','height'].some(axis=>{const p=n('package_'+axis+'_mm'),l=n('layout_'+axis),c=n('carton_'+axis+'_mm');return p!==null&&l!==null&&c!==null&&p*l>c})
- return {count,gross:inner!==null&&tare!==null?Number((inner+tare).toFixed(4)):null,cbm:dims===null?null:Number((dims/1e9).toFixed(5)),warning}
+ return {count:n('units_per_carton'),gross:n('carton_gross_weight_kg'),cbm:dims===null?null:Number((dims/1e9).toFixed(5)),warning:false}
 }
-function setNA(id:number,key:string,checked:boolean){
- const selected=Array.isArray(source(id).not_applicable)?[...source(id).not_applicable as string[]]:[]
- change(id,'not_applicable',checked?[...new Set([...selected,key])]:selected.filter(v=>v!==key))
-}
-function hasNA(id:number,key:string){return Array.isArray(source(id).not_applicable)&&(source(id).not_applicable as string[]).includes(key)}
+function fieldSource(r:Row,k:string){return r.sources[nativeKey(k)]}
+function sourceLabel(r:Row,k:string){const s=fieldSource(r,k);if(!s)return '尚未填写';const label:Record<string,string>={shared_edit:'人工维护',calculated_layout:'排列计算',calculated_estimate:'预估计算',legacy_design_estimate:'历史预估',product_master:'产品主档',approved:'已审核',restock_actual:'备货实测',restock_reference:'备货参考',profile:'包装档案'};return [label[s.source]??s.source,s.actor_name,s.updated_at?new Date(s.updated_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):null].filter(Boolean).join(' · ')}
+async function openDetail(r:Row|null){detail.value=r;history.value=[];historyPage.value=1;historyLast.value=1;historyError.value='';if(r)await loadHistory(1)}
+async function loadHistory(p:number){if(!detail.value)return;const id=detail.value.id;try{const {data}=await axios.get('/products/parameter-master/'+id+'/history',{params:{page:p}});if(detail.value?.id===id){history.value=data.data;historyPage.value=data.current_page;historyLast.value=data.last_page}}catch(e){historyError.value=errorText(e)}}
+const labelFor=(key:string)=>allFields.find(f=>nativeKey(f.key)===key)?.label??key
+const historyValue=(key:string,v:unknown)=>v==null?'空':/^(product|package|carton)_(length|width|height)_cm$/.test(key)?Number((Number(v)*10).toFixed(5))+' mm':String(v)
 function errorText(e:unknown){if(axios.isAxiosError(e)){const x=e.response?.data;return x?.errors?Object.values(x.errors).flat().join('；'):x?.message??'保存失败，请重试。'}return '操作失败，请重试。'}
 async function load(p=1,force=false){
  if(busy.value)return
  if(!force&&dirty.size){message.value='请先保存当前修改，或点击放弃修改。';return}
  busy.value=true;message.value=''
  try{
-   const {data}=await axios.get('/products/weight-evidence/design-data',{params:{q:q.value,status:status.value||undefined,page:p,per_page:page.value.per_page}})
-   rows.value=data.page.data;page.value=data.page;summary.value=data.summary;dirty.clear()
+   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
+   rows.value=data.page.data;page.value=data.page;brands.value=data.brands??[];canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
+   for(const key of Object.keys(changed))delete changed[Number(key)]
    for(const key of Object.keys(values))delete values[Number(key)]
    for(const key of Object.keys(errors))delete errors[Number(key)]
-   for(const r of rows.value)values[r.id]={...(r.current?.input??{})}
+   for(const r of rows.value)values[r.id]=displayValues(r)
    if(detail.value)detail.value=rows.value.find(r=>r.id===detail.value?.id)??null
  }catch(e){message.value=errorText(e)}finally{busy.value=false}
 }
-async function save(publish:boolean,ids?:number[]){
- const selected=ids??[...dirty];if(!selected.length){message.value='请先填写或选择需要保存的参数。';return}
+async function save(ids?:number[]){
+ const selected=(ids??[...dirty]).filter(id=>dirty.has(id));if(!selected.length){message.value='请先填写或选择需要保存的参数。';return}
  busy.value=true;message.value='';let success=0,failed=0
  for(const id of selected){
    const r=rows.value.find(x=>x.id===id);if(!r)continue
    try{
-     const {data}=await axios.post('/products/weight-evidence/design-data/'+id,{revision:r.current?.revision??null,input:source(id),publish})
-     const old=r.current?.status??'empty';const next=data.status
-     const key=(s:string)=>s==='design_ref'?'published':s==='design_draft'?'draft':'empty'
-     if(old!==next){summary.value[key(old)]--;summary.value[key(next)]++}
-     r.current=data;if(publish)r.published=data
-     values[id]={...data.input};dirty.delete(id);delete errors[id];success++
+     const patch=Object.fromEntries([...(changed[id]??[])].map(k=>[nativeKey(k),nativeKey(k)!==k&&source(id)[k]!=null?Number(source(id)[k])/10:source(id)[k]]))
+     const {data}=await axios.post('/products/parameter-master/'+id,{revision:r.revision,patch})
+     Object.assign(r,data)
+     values[id]=displayValues(r);dirty.delete(id);delete changed[id];delete errors[id];success++
+     if(detail.value?.id===id)await loadHistory(1)
    }catch(e){errors[id]=errorText(e);failed++}
  }
  message.value='已保存 '+success+' 个 SKU'+(failed?'；失败 '+failed+' 个，错误保留在对应行。':'。')
@@ -110,70 +120,69 @@ function applyPaste(){
      const field=allFields[i],raw=cells[i].trim();if(raw==='')continue
      const v=field.type==='text'?raw:Number(raw)
      if(typeof v==='number'&&(!Number.isFinite(v)||v<0||(field.integer&&!Number.isInteger(v)))){message.value='粘贴未应用：'+sku+' '+field.label+' 数值不正确。';return}
-     if(field.key==='proposed_barcode_69'&&!/^\d{8,14}$/.test(raw)){message.value='粘贴未应用：'+sku+' 条码应为8–14位数字文本。';return}
+     if(field.key==='barcode_69'&&!/^\d{8,14}$/.test(raw)){message.value='粘贴未应用：'+sku+' 条码应为8–14位数字文本。';return}
+     if(!editable(field.key)){message.value='粘贴未应用：当前账号无权修改 '+sku+' '+field.label+'。';return}
      staged.push({id:r.id,field,value:v})
    }
  }
  for(const item of staged)change(item.id,item.field.key,item.value)
- pasteOpen.value=false;message.value='已暂存 '+seen.size+' 个 SKU，请保存或提交；空白单元格不覆盖原值。'
+ pasteOpen.value=false;message.value='已暂存 '+seen.size+' 个 SKU，请保存；空白单元格不覆盖原值。'
 }
 onMounted(()=>load())
 </script>
 
 <template>
   <section class="design-data">
-    <div class="grid grid-cols-3 gap-3 mb-4">
-      <div v-for="s in [{key:'empty',label:'未填写'},{key:'draft',label:'填写中'},{key:'published',label:'已提交'}] as const" :key="s.key" class="bg-white border rounded p-3">
-        <div class="text-sm text-gray-500">{{s.label}}</div><div class="text-2xl font-semibold">{{summary[s.key]}}</div>
-      </div>
-    </div>
     <div class="design-tools">
-      <input v-model="q" placeholder="搜索 SKU / 产品名" aria-label="搜索 SKU / 产品名" @keyup.enter="load()"/>
-      <select v-model="status" :disabled="busy" aria-label="填写状态" @change="load()"><option value="">全部状态</option><option value="empty">未填写</option><option value="design_draft">填写中</option><option value="design_ref">已提交</option></select>
-      <button :disabled="busy" class="mvp-button mvp-button-secondary" @click="load()">搜索</button>
-      <button :disabled="busy" class="mvp-button mvp-button-secondary" @click="pasteOpen=!pasteOpen">批量粘贴</button>
+      <input v-if="!productId" v-model="q" placeholder="搜索 SKU / 产品名" aria-label="搜索 SKU / 产品名" @keydown.enter.prevent="load()"/>
+
+      <select v-if="!productId" v-model="brand" aria-label="品牌筛选" :disabled="busy||!!dirty.size" @change="load(1)">
+        <option value="">全部品牌</option>
+        <option v-for="item in brands" :key="item" :value="item">{{item}}</option>
+      </select>
+      <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="load()">搜索</button>
+      <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="pasteOpen=!pasteOpen">批量粘贴</button>
       <span class="design-spacer"/>
       <span class="text-sm">待保存 {{dirty.size}} 行</span>
-      <button :disabled="busy||!dirty.size" class="mvp-button mvp-button-secondary" @click="save(false)">保存草稿</button>
-      <button :disabled="busy||!dirty.size" class="mvp-button mvp-button-primary" @click="save(true)">提交设计参考</button>
-      <button :disabled="busy||!dirty.size" class="mvp-button mvp-button-secondary" @click="load(page.current_page,true)">放弃修改</button>
+      <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-primary" @click="save()">保存参数</button>
+      <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-secondary" @click="load(page.current_page,true)">放弃修改</button>
     </div>
-    <p class="text-xs text-gray-500 mb-3">设计参考不等于工厂实测。现有产品重量、69码及历史实际出货数据不会被覆盖。尺寸使用 mm、重量使用 kg，系统自动计算。</p>
+    <p class="text-xs text-gray-500 mb-3">设计师、工厂、运营共同维护同一份参数。尺寸 mm、重量 kg；保存即更新当前值，历史出货记录不变。预估重量仅在未人工确认时自动计算。</p>
     <p v-if="message" role="status" class="design-message">{{message}}</p>
     <div v-if="pasteOpen" class="design-paste">
       <p>Excel 按以下列顺序复制（含 SKU），仅匹配当前页精确 SKU，空白不覆盖。请将条码列设为文本。</p>
       <textarea class="design-header" readonly :value="pasteHeader.join('\t')" rows="2" aria-label="Excel 模板表头（可复制）"></textarea>
       <textarea v-model="pasted" rows="5" aria-label="Excel 粘贴区" placeholder="在此粘贴 Excel 单元格"></textarea>
-      <button class="mvp-button mvp-button-primary" @click="applyPaste">应用到清单</button>
+      <button type="button" class="mvp-button mvp-button-primary" @click="applyPaste">应用到清单</button>
     </div>
-    <GlobalGridTemplates namespace="grid.products.design-data.v1" title="设计参数" :columns="columns" :rows="gridRows" :required-column-ids="['sku','actions']" :page="page" :show-search="false" :default-pinned-right="1" row-identity-key="id" @page-change="load" @page-size-change="changePageSize">
-      <template #cell-sku="{row}"><button type="button" class="design-link" @click="detail=rows.find(r=>r.id===Number(row.id))??null">{{row.sku}}</button></template>
+    <GlobalGridTemplates namespace="grid.products.parameter-master.v12" title="产品参数" :columns="columns" :rows="gridRows" :required-column-ids="['sku','actions']" :page="page" :show-search="false" :default-pinned-right="1" row-identity-key="id" @page-change="load" @page-size-change="changePageSize">
+      <template #cell-sku="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)">{{row.sku}}</button></template>
+      <template #cell-brand="{row}">{{row.brand||'—'}}</template>
       <template #cell-status_label="{row}"><span :title="errors[Number(row.id)]||''" :class="errors[Number(row.id)]?'text-red-700':''">{{errors[Number(row.id)]?'保存失败':dirty.has(Number(row.id))?'待保存':row.status_label}}<span v-if="derived(Number(row.id)).warning" title="排列超过外箱尺寸"> ⚠</span></span></template>
       <template v-for="group in groups" :key="group.id" v-slot:[`cell-${group.id}`]="{row}">
-        <div class="design-cell"><input v-for="field in group.fields" :key="field.key" :aria-label="String(row.sku)+' '+field.label" :title="field.label" :placeholder="field.label" :type="field.type??'number'" :step="field.integer?'1':'any'" :min="field.type==='text'?undefined:0" :value="fieldValue(Number(row.id),field.key)" :disabled="busy" @input="fieldChanged(Number(row.id),field,$event)"/></div>
+        <div class="design-cell"><input v-for="field in group.fields" :key="field.key" :aria-label="String(row.sku)+' '+field.label" :title="sourceLabel(rows.find(r=>r.id===Number(row.id))!,field.key)" :placeholder="field.label" :type="field.type??'number'" :step="field.integer?'1':'any'" :min="field.type==='text'?undefined:0" :value="fieldValue(Number(row.id),field.key)" :disabled="busy||!editable(field.key)" @input="fieldChanged(Number(row.id),field,$event)"/></div>
       </template>
       <template #cell-updated_at="{row}">{{row.updated_at==='—'?'—':new Date(String(row.updated_at)).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}}</template>
-      <template #cell-count="{row}">{{derived(Number(row.id)).count??'—'}}</template>
-      <template #cell-gross="{row}">{{derived(Number(row.id)).gross??'—'}}</template>
       <template #cell-cbm="{row}">{{derived(Number(row.id)).cbm??'—'}}</template>
-      <template #cell-actions="{row}"><button class="design-link" @click="detail=rows.find(r=>r.id===Number(row.id))??null">详情</button></template>
+      <template #cell-actions="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)">详情</button></template>
     </GlobalGridTemplates>
     <div v-if="detail" class="design-overlay" @click.self="detail=null">
-      <aside class="design-drawer" role="dialog" aria-modal="true" :aria-label="detail.sku+' 设计参数'">
-        <div class="design-tools"><strong>{{detail.sku}} · {{detail.name}}</strong><span class="design-spacer"/><button class="mvp-button mvp-button-secondary" @click="detail=null">关闭</button></div>
-        <p class="text-sm text-gray-600">现有69码：{{detail.barcode_69||'待补充'}}；现有 ERP 产品重量：{{detail.master_weight_kg??'待补充'}} kg；主档尺寸：{{detail.master_dimensions_cm.map(v=>v??'—').join(' × ')}} cm（只读）</p>
-        <p v-if="errors[detail.id]" role="alert" class="text-red-700">{{errors[detail.id]}}</p>
+      <aside class="design-drawer" role="dialog" aria-modal="true" :aria-label="detail.sku+' 产品参数'">
+        <div class="design-tools"><strong>{{detail.sku}} · {{detail.name}}</strong><span class="design-spacer"/><button type="button" class="mvp-button mvp-button-secondary" @click="detail=null">关闭</button></div>
+        <p v-if="errors[detail.id]" role="alert" class="text-red-700">{{errors[detail.id]}} <button type="button" class="mvp-link" @click="load(page.current_page,true)">重新加载（放弃未保存修改）</button></p>
         <div v-for="group in groups" :key="group.id" class="design-section"><strong>{{group.label}}</strong>
-          <div class="design-cell"><label v-for="f in group.fields" :key="f.key"><span>{{f.label}}</span><input :type="f.type??'number'" :step="f.integer?'1':'any'" :value="fieldValue(detail.id,f.key)" @input="fieldChanged(detail.id,f,$event)"/></label></div>
+          <div class="design-cell"><label v-for="f in group.fields" :key="f.key"><span>{{f.label}}</span><input :disabled="busy||!editable(f.key)" :type="f.type??'number'" :step="f.integer?'1':'any'" :value="fieldValue(detail.id,f.key)" @input="fieldChanged(detail.id,f,$event)"/><small class="text-gray-500">{{sourceLabel(detail,f.key)}}</small></label></div>
         </div>
-        <div class="design-section"><strong>不适用（先清除对应已填写参数）</strong>
-          <label v-for="n in [{id:'flat_card',label:'平卡'},{id:'color_box',label:'彩盒'},{id:'product_dimensions',label:'产品尺寸'}]" :key="n.id" class="block text-sm"><input type="checkbox" :checked="hasNA(detail.id,n.id)" @change="setNA(detail.id,n.id,($event.target as HTMLInputElement).checked)"/> {{n.label}}</label>
-        </div>
-        <label class="design-section block">设计备注<textarea :value="fieldValue(detail.id,'design_note')" @input="change(detail.id,'design_note',($event.target as HTMLTextAreaElement).value)"/></label>
-        <p class="text-sm">每箱 {{derived(detail.id).count??'—'}} PCS · 预估 {{derived(detail.id).gross??'—'}} kg · {{derived(detail.id).cbm??'—'}} CBM</p>
-        <p v-if="derived(detail.id).warning" class="text-amber-700">理论排列尺寸超过外箱尺寸，请核对；设计估算不代表实际装箱。</p>
-        <p v-if="detail.published" class="text-xs text-gray-500">已提交版本 #{{detail.published.revision}} · {{detail.published.updated_at}}</p>
-        <div class="design-tools"><button :disabled="busy" class="mvp-button mvp-button-secondary" @click="save(false,[detail.id])">保存草稿</button><button :disabled="busy" class="mvp-button mvp-button-primary" @click="save(true,[detail.id])">提交设计参考</button></div>
+        <label class="design-section block">参数备注<textarea :value="fieldValue(detail.id,'design_note')" @input="change(detail.id,'design_note',($event.target as HTMLTextAreaElement).value)"/></label>
+        <p class="text-sm">每箱 {{derived(detail.id).count??'—'}} PCS · 整箱 {{derived(detail.id).gross??'—'}} kg · {{derived(detail.id).cbm??'—'}} CBM</p>
+        <div class="design-tools"><button type="button" :disabled="busy||!dirty.has(detail.id)" class="mvp-button mvp-button-primary" @click="save([detail.id])">保存参数</button></div>
+        <section class="design-section"><strong>字段修改历史</strong>
+          <p v-if="historyError" role="alert">{{historyError}}</p><p v-else-if="!history.length">暂无共享修改记录</p>
+          <div v-for="h in history" :key="h.id" class="border-b py-2"><p>{{h.actor??'—'}} · {{h.at}}</p>
+            <p v-for="(v,k) in h.after?.fields??{}" :key="k">{{labelFor(String(k))}}：{{historyValue(String(k),h.before?.fields?.[k])}} → {{historyValue(String(k),v)}}</p>
+          </div>
+          <button type="button" :disabled="historyPage<=1" @click="loadHistory(historyPage-1)">上一页</button> {{historyPage}} / {{historyLast}} <button type="button" :disabled="historyPage>=historyLast" @click="loadHistory(historyPage+1)">下一页</button>
+        </section>
       </aside>
     </div>
   </section>

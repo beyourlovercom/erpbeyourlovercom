@@ -178,11 +178,12 @@ final class RestockController
     public function saveSharedParameters(Request $request,int $product, \App\Modules\Products\Application\ProductRestockParameters $parameters)
     {
         $fields=\App\Modules\Products\Application\ProductRestockParameters::FIELDS;
-        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000']];
+        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000'],'expected_revision'=>['sometimes','nullable','string','size:64']];
         foreach($fields as $field)$rules['parameters.'.$field]=['sometimes','nullable',$field==='units_per_carton'?'integer':'numeric','gt:0','max:1000000'];
         $validated=$request->validate($rules);
         $parameters->shared($product);
         $expected=array_key_exists('expected_units_per_carton',$validated)?['units_per_carton'=>$validated['expected_units_per_carton']]:null;
+        if(!empty($validated['expected_revision'])) $expected=array_merge($expected??[],['revision'=>$validated['expected_revision']]);
         $parameters->rememberActual($product,$validated['parameters'],'产品参数弹窗',$request->user(),$expected);
         return response()->json($parameters->shared($product));
     }

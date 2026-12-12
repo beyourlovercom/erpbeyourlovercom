@@ -9,7 +9,7 @@ import axios from 'axios'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import ProductSectionRail from '../../Components/Products/ProductSectionRail.vue'
-import ProductParametersEditor from '../../Components/Products/ProductParametersEditor.vue'
+import ProductDesignDataGrid from '../../Components/Products/ProductDesignDataGrid.vue'
 import PackagingEditor from '../../Components/Products/PackagingEditor.vue'
 
 type ExternalReference = {
@@ -72,7 +72,7 @@ type PackagingProfile = {
 const props = withDefaults(defineProps<{
   product: Product
   approvedMeasurements?: Record<string, string | number | null>
-  sharedPackagingMeasurements?: Record<string, number | null>
+  sharedPackagingMeasurements?: Record<string, string | number | null>
   pendingParameterReviewCount?: number
   packagingProfile?: PackagingProfile | null
   packagingPresets?: { key: string; label: string }[]
@@ -225,7 +225,9 @@ const submit = () => {
   if(materialSaving.value || materialDraft.value) return
   submitting.value = true
   errors.value = {}
-  router.patch(`/products/${props.product.id}`, form.value, {
+  // The shared grid owns these fields; do not send stale native values with unrelated product edits.
+  const {barcode_69,weight_kg,shipping_weight_kg,length_cm,width_cm,height_cm,...productFields}=form.value
+  router.patch(`/products/${props.product.id}`, productFields, {
     onError: (e) => { errors.value = e },
     onSuccess: (page) => {
       const saved=page.props.product as Product|undefined
@@ -386,7 +388,7 @@ const doDelete = () => {
 
               <div class="erp-form-field">
                 <label class="erp-form-label" for="edit-barcode-69">69条码/制造商产品识别码</label>
-                <input id="edit-barcode-69" v-model="form.barcode_69" class="erp-input" inputmode="numeric" maxlength="14">
+                <input id="edit-barcode-69" :value="product.barcode_69" readonly class="erp-input" inputmode="numeric" maxlength="14">
                 <p v-if="errors.barcode_69" class="erp-field-error">{{ errors.barcode_69 }}</p>
               </div>
 
@@ -492,7 +494,7 @@ const doDelete = () => {
           <section class="erp-form-card" id="section-parameters">
             <h2 class="erp-form-card-title">工厂产品参数</h2>
             <p class="erp-form-card-helper">已确认值只读展示；修改进入审核队列，不会直接覆盖旧值。</p>
-            <ProductParametersEditor :product-id="product.id" :approved="approvedMeasurements" :current="sharedPackagingMeasurements" :pending-count="pendingParameterReviewCount" />
+            <ProductDesignDataGrid :product-id="product.id" :initial-sku="product.sku??''" />
           </section>
 
           <section class="erp-form-card" id="section-packaging">
@@ -539,14 +541,14 @@ const doDelete = () => {
 
           <!-- Card 3: 物流属性 -->
           <div class="erp-form-card" id="section-logistics">
-            <h2 class="erp-form-card-title">物流属性</h2>
+            <h2 class="erp-form-card-title">物流属性</h2><p class="text-xs text-gray-500">以下为只读当前值，请在本页共享产品参数表中维护。</p>
             <div class="erp-form-grid">
 
               <div class="erp-form-field">
                 <label class="erp-form-label" for="edit-weight">净重 (kg)</label>
                 <input
                   id="edit-weight"
-                  v-model="form.weight_kg"
+                  :value="product.weight_kg" readonly
                   type="number"
                   step="0.0001"
                   min="0"
@@ -566,7 +568,7 @@ const doDelete = () => {
                 <label class="erp-form-label" for="edit-shipping-weight">发货重量 (kg)</label>
                 <input
                   id="edit-shipping-weight"
-                  v-model="form.shipping_weight_kg"
+                  :value="product.shipping_weight_kg" readonly
                   type="number"
                   step="0.0001"
                   min="0"
@@ -586,7 +588,7 @@ const doDelete = () => {
                 <label class="erp-form-label" for="edit-length">长 (cm)</label>
                 <input
                   id="edit-length"
-                  v-model="form.length_cm"
+                  :value="product.length_cm" readonly
                   type="number"
                   step="0.01"
                   min="0"
@@ -600,7 +602,7 @@ const doDelete = () => {
                 <label class="erp-form-label" for="edit-width">宽 (cm)</label>
                 <input
                   id="edit-width"
-                  v-model="form.width_cm"
+                  :value="product.width_cm" readonly
                   type="number"
                   step="0.01"
                   min="0"
@@ -614,7 +616,7 @@ const doDelete = () => {
                 <label class="erp-form-label" for="edit-height">高 (cm)</label>
                 <input
                   id="edit-height"
-                  v-model="form.height_cm"
+                  :value="product.height_cm" readonly
                   type="number"
                   step="0.01"
                   min="0"

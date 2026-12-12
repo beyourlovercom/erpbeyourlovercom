@@ -79,6 +79,7 @@ final class ProductInlineParameterController
             'has_liquid' => ['sometimes', 'required', 'boolean'],
             'material_full_name' => ['sometimes', 'nullable', 'string', 'max:10000'],
             'measurements' => ['sometimes', 'array:'.implode(',', self::REVIEW_FIELDS)],
+            'shared_revision'=>['sometimes','required','string','size:64'],
             ...\App\Modules\Products\Application\ProductCustomsProfile::rules(),
         ];
         foreach (self::MASTER_FIELDS as $field) {
@@ -86,8 +87,8 @@ final class ProductInlineParameterController
         }
         foreach (self::REVIEW_FIELDS as $field) {
             $rules['measurements.'.$field] = in_array($field, ['material', 'weight_composition'], true)
-                ? ['sometimes', 'required', 'string', 'max:1000']
-                : ['sometimes', 'required', 'numeric', 'gt:0', 'max:1000000'];
+                ? ['sometimes', $request->has('shared_revision')?'nullable':'required', 'string', 'max:1000']
+                : ['sometimes', $request->has('shared_revision')?'nullable':'required', 'numeric', 'gt:0', 'max:1000000'];
         }
         $data = $request->validate($rules);
         $measurements = $data['measurements'] ?? [];
@@ -115,6 +116,33 @@ final class ProductInlineParameterController
         }
         $barcode = $data['barcode_69'] ?: null;
         $barcodeChanged = $barcode !== $product->barcode_69;
+        if (isset($data['shared_revision'])) {
+            return DB::transaction(function () use ($request,$product,$data,$masterChanges,$barcode,$barcodeChanged,$measurements): RedirectResponse {
+                $product=Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+                $shared=app(\App\Modules\Products\Application\SharedProductParameters::class);
+                $row=$shared->forProductIds([$product->id])[$product->id]??null;
+                abort_unless($row,404);
+                if (!hash_equals($row['revision'],$data['shared_revision'])) throw \Illuminate\Validation\ValidationException::withMessages(['shared_revision'=>'参数已被其他员工修改，请重新加载。']);
+                $patch=$measurements;
+                $other=$masterChanges;
+                foreach (\App\Modules\Products\Application\SharedProductParameters::NATIVE_FIELDS as $key=>$column) {
+                    if ($column==='barcode_69') {
+                        if ($barcodeChanged) $patch[$key]=$barcode;
+                    } elseif (array_key_exists($column,$masterChanges)) {
+                        $patch[$key]=$masterChanges[$column]; unset($other[$column]);
+                    }
+                }
+                if ($patch) $shared->save($product->id,$data['shared_revision'],$patch,$request->user());
+                if ($other) {
+                    $product->refresh();
+                    $before=$product->only(array_keys($other));
+                    $this->products->updateProduct($product,$other);
+                    $this->audit->record(AuditActor::user($request->user(),AuditSource::Web),'product.inline_parameters.updated',Product::class,$product->id,
+                        before:$before,after:$product->fresh()->only(array_keys($other)),reason:'product360_inline_shared_edit');
+                }
+                return back()->with('success','共享产品参数已保存');
+            });
+        }
         if (! $masterChanges && ! $barcodeChanged && ! $measurements) {
             return back()->with('success', '参数没有变化');
         }
