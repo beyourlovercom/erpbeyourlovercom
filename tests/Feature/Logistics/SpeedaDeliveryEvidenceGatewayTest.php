@@ -70,6 +70,51 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_history_is_deduplicated_validated_and_redacts_signer(): void
+    {
+        $this->enable();
+        $e=['track_content'=>'Out for delivery','track_date'=>'2026-12-10 09:00:00','track_location'=>'Synthetic hub'];
+        Http::fake(['http://1.116.252.239:8082/selectTrack.htm'=>Http::response([['ack'=>true,'data'=>[[
+            'trackingNumber'=>'TEST00001','trackContent'=>'Delivered signed by PRIVATE PERSON','trackDate'=>'2026-12-10 12:00:00',
+            'trackSignperson'=>'PRIVATE PERSON','trackLocation'=>'Synthetic city',
+            'trackDetails'=>[$e,$e,['track_content'=>'Delivered signed by PRIVATE PERSON','track_date'=>'2026-12-10 12:00:00','track_signperson'=>'PRIVATE PERSON'],
+                ['track_content'=>'Invalid','track_date'=>'2026-02-31 00:00:00']]
+        ]]]])]);
+        $result=app(SpeedaDeliveryEvidenceGateway::class)->inspect('4px','TEST00001');
+        $this->assertSame('Delivered',$result['tag']);
+        $this->assertCount(2,$result['checkpoint']['events']);
+        $this->assertSame('OutForDelivery',$result['checkpoint']['events'][1]['stage']);
+        $this->assertStringNotContainsString('PRIVATE PERSON',json_encode($result));
+        $this->assertSame('Synthetic city',$result['checkpoint']['location']);
+    }
+
+    public function test_transport_gate_requires_explicit_fixed_http_or_verified_https_configuration(): void
+    {
+        config(['speeda.tracking_enabled'=>true,'speeda.allow_cleartext_tracking'=>false]);
+        $this->assertFalse(SpeedaDeliveryEvidenceGateway::transportAllowed());
+        config(['speeda.tracking_endpoint'=>'https://carrier.example.invalid/selectTrack.htm']);
+        $this->assertTrue(SpeedaDeliveryEvidenceGateway::transportAllowed());
+        config(['speeda.allow_cleartext_tracking'=>true,'speeda.tracking_endpoint'=>'http://other.example.invalid/selectTrack.htm']);
+        $this->assertFalse(SpeedaDeliveryEvidenceGateway::transportAllowed());
+    }
+
+    public function test_scheduled_due_cache_is_identity_bound_and_does_not_repeat_recent_queries(): void
+    {
+        $this->enable();
+        config(['speeda.schedule_enabled'=>true]);
+        Http::fake(fn ($request) => Http::response([['ack'=>true,'data'=>[['trackingNumber'=>$request['documentCode'],'trackContent'=>'Out for delivery','trackDate'=>'2026-12-10 12:00:00','trackDetails'=>[]]]]]));
+        $shipment=$this->shipment();
+        $shipment->update(['shipped_at'=>now()->subDay()]);
+        $args=['--scheduled'=>true,'--apply'=>true];
+        $this->artisan('logistics:sync-speeda-delivery',$args)->assertExitCode(0);
+        Http::assertSentCount(2);
+        $this->artisan('logistics:sync-speeda-delivery',$args)->assertExitCode(0);
+        Http::assertSentCount(2);
+        $shipment->update(['tracking_number'=>'TEST00002']);
+        $this->artisan('logistics:sync-speeda-delivery',$args)->assertExitCode(0);
+        $this->assertSame('TEST00002',$shipment->billingEvidence()->firstOrFail()->raw_evidence['delivery_evidence']['tracking_number']);
+    }
+
     private function shipment(): Shipment
     {
         $order = Order::create([

@@ -54,17 +54,21 @@ final class SyncSpeedaDeliveryCommand extends Command
             } else {
                 $q->whereIn('s.id', $ids);
             }
-            $selected = $q->orderBy('s.id')->limit(25)->pluck('s.id')->all();
-            $counts = ['selected' => count($selected), 'change' => 0, 'noop' => 0, 'blocked' => 0, 'applied' => 0, 'failed' => 0];
+            $selected = $q->orderBy('s.id')->limit(25)->get(['s.id','s.tracking_number']);
+            $counts = ['selected' => count($selected), 'change' => 0, 'noop' => 0, 'blocked' => 0, 'applied' => 0, 'failed' => 0, 'not_due' => 0];
             if (! $scheduled && count($selected) !== count($ids)) {
                 $counts['blocked'] += count($ids) - count($selected);
             }
-            foreach ($selected as $id) {
+            foreach ($selected as $candidate) {
+                $id = (int) $candidate->id;
+                $dueKey = 'speeda:delivery-due:'.$id.':'.hash('sha256', trim((string)$candidate->tracking_number));
+                if ($scheduled && Cache::has($dueKey)) { $counts['not_due']++; continue; }
                 try {
                     $preview = $service->preview((int) $id, true);
                     $decision = $preview['decision'] ?? 'blocked';
                     if (! in_array($decision, ['change', 'noop'], true) || ($preview['source']['source'] ?? '') !== 'speeda_hualei_api') {
                         $counts['blocked']++;
+                        if ($scheduled && $this->option('apply')) Cache::put($dueKey, true, now()->addHour());
                         $this->warn('shipment_id='.$id.' reason='.($preview['reason'] ?? 'SPEEDA_SOURCE_MISMATCH'));
 
                         continue;
@@ -74,13 +78,21 @@ final class SyncSpeedaDeliveryCommand extends Command
                         $service->apply((int) $id, $preview['fingerprint'], false, true);
                         $counts['applied']++;
                     }
+                    if ($scheduled && $this->option('apply')) {
+                        $hours = match ($preview['remote']['subtag'] ?? null) {
+                            'OutForDelivery' => 4, 'InfoReceived', 'Customs', 'Exception' => 6,
+                            'Delivered', 'Returned' => 24 * 90, default => 12,
+                        };
+                        Cache::put($dueKey, true, now()->addHours($hours));
+                    }
                 } catch (Throwable $e) {
                     $counts['failed']++;
+                    if ($scheduled && $this->option('apply')) Cache::put($dueKey, true, now()->addHour());
                     $this->warn('shipment_id='.$id.' SPEEDA_SYNC_FAILED '.get_class($e));
                 }
             }
             if ($scheduled) {
-                Cache::put($cursorKey, count($selected) < 25 ? 0 : max($selected), now()->addDays(7));
+                Cache::put($cursorKey, count($selected) < 25 ? 0 : $selected->max('id'), now()->addDays(7));
             }
             $this->line(json_encode($counts, JSON_THROW_ON_ERROR));
 

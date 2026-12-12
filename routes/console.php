@@ -746,7 +746,7 @@ if (app()->environment('production') && config('b2b_wallet.enabled') && config('
 
 // Independent carrier evidence only; never auto-dispatch or write Woo status.
 if (app()->environment('production') && config('speeda.tracking_enabled')
-    && config('speeda.allow_cleartext_tracking') && config('speeda.apply_enabled')
+    && \App\Modules\Logistics\Infrastructure\SpeedaDeliveryEvidenceGateway::transportAllowed() && config('speeda.apply_enabled')
     && config('speeda.schedule_enabled')) {
     Schedule::command('logistics:sync-speeda-delivery --scheduled --apply')->everyThirtyMinutes()
         ->name('speeda.delivery-evidence')->withoutOverlapping(15)->onOneServer();

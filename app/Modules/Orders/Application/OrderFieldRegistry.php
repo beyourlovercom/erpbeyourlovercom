@@ -50,6 +50,10 @@ final class OrderFieldRegistry
             ['id'=>'of__shipments__service','label'=>'运输服务类型','group'=>'发货信息','relation'=>'shipment','attribute'=>'service','permission'=>'orders.view'],
             ['id'=>'of__shipments__tracking_number','label'=>'物流单号','group'=>'发货信息','relation'=>'shipment','attribute'=>'tracking_number','permission'=>'orders.view'],
             ['id'=>'of__shipments__shipped_at','label'=>'发货时间','group'=>'发货信息','relation'=>'shipment','attribute'=>'shipped_at','permission'=>'orders.view'],
+            ['id'=>'of__tracking__status','label'=>'物流进度','group'=>'物流追踪','relation'=>'shipment.billingEvidence','attribute'=>'status','permission'=>'orders.view','resolver'=>'tracking_progress'],
+            ['id'=>'of__tracking__updated_at','label'=>'最近物流更新时间','group'=>'物流追踪','relation'=>'shipment.billingEvidence','attribute'=>'updated_at','permission'=>'orders.view','resolver'=>'tracking_progress'],
+            ['id'=>'of__tracking__description','label'=>'物流最新轨迹描述','group'=>'物流追踪','relation'=>'shipment.billingEvidence','attribute'=>'description','permission'=>'orders.view','resolver'=>'tracking_progress'],
+            ['id'=>'of__tracking__days','label'=>'运输天数','group'=>'物流追踪','relation'=>'shipment.billingEvidence','attribute'=>'days','permission'=>'orders.view','resolver'=>'tracking_progress'],
             ['id'=>'of__shipments__logistics_note','label'=>'物流备注','group'=>'发货信息','relation'=>'shipment','attribute'=>'logistics_note','permission'=>'orders.view'],
             ['id'=>'of__order_financials__discount_amount','label'=>'折扣金额','group'=>'财务信息','relation'=>'financials','attribute'=>'discount_amount','permission'=>'analysis.view'],
             ['id'=>'of__order_financials__shipping_revenue','label'=>'运费收入','group'=>'财务信息','relation'=>'financials','attribute'=>'shipping_revenue','permission'=>'analysis.view'],
@@ -84,10 +88,13 @@ final class OrderFieldRegistry
         ];
     }
 
-    private function allowed(Authenticatable $actor, bool $completeSync = false): array
+    private function allowed(Authenticatable $actor, bool $completeSync = false, string $namespace = ''): array
     {
         if (! $actor->can('orders.view')) return [];
         $definitions = $this->definitions();
+        if (!in_array($namespace, ['grid.orders.master.v1','grid.orders.customer.global.v1','grid.orders.collaboration.global.v1','grid.orders.kol.global.v1','grid.orders.procurement.global.v1'],true)) {
+            $definitions=array_values(array_filter($definitions,fn ($f)=>($f['resolver'] ?? null)!=='tracking_progress'));
+        }
         // Sync uses the complete order master catalogue, including the few
         // master native columns not otherwise represented in the registry.
         if ($completeSync) {
@@ -110,7 +117,7 @@ final class OrderFieldRegistry
         $actor = $request->user();
         if (! $actor) return null;
         $completeSync = in_array($namespace, ['grid.sync.orders.global.v2', 'grid.sync.orders.global.mobile.v2'], true);
-        $fields = $this->allowed($actor, $completeSync);
+        $fields = $this->allowed($actor, $completeSync, $namespace);
         if ($surfaceFields !== null) $fields = array_values(array_filter($fields,fn ($f) => in_array($f['id'],$surfaceFields,true)));
         if ($fields === []) return null;
         $catalog = array_map(fn (array $f): array => [
@@ -160,6 +167,7 @@ final class OrderFieldRegistry
         $collaborationTracking = $namespace === 'grid.orders.collaboration.global.v1'
             && array_intersect($selected, ['of__shipments__carrier', 'of__shipments__tracking_number']) !== [];
         if ($collaborationTracking) $relations[] = 'collaborationTrackingChildren.shipment';
+        if (in_array('tracking_progress',array_column($fields,'resolver'),true)) $relations[]='collaborationTrackingChildren.shipment.billingEvidence';
         if (in_array('finance_summary', array_column($fields,'resolver'), true)) $relations[] = 'costEntries';
         $needsBusinessDate = in_array('business_date',array_column($fields,'resolver'),true);
         if ($needsBusinessDate) $relations=array_merge($relations,['financials','kolCollaboration','fulfillmentParent.financials','fulfillmentParent.kolCollaboration']);
@@ -211,6 +219,10 @@ final class OrderFieldRegistry
                     continue;
                 }
                 $resolver = $f['resolver'] ?? null;
+                if ($resolver === 'tracking_progress') {
+                    $row[$f['id']]=\App\Modules\Logistics\Application\TrackingProgress::listField($order,$f['attribute']);
+                    continue;
+                }
                 if ($resolver === 'finance_summary') {
                     if ($order->order_kind !== OrderKind::Customer) {
                         $row[$f['id']] = null;

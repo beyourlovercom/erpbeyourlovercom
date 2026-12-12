@@ -112,7 +112,7 @@ jobs:
         run: php artisan test tests/Feature/WooCommerceInboundTest.php tests/Feature/WooCommerceAutomaticOrderSyncTest.php tests/Feature/WooCommerceTrackingOutboundTest.php
       - name: Tracking order-identity and shared carrier mapping regression
         run: |
-          php artisan test tests/Feature/HttpWooCommerceTrackingGatewayTest.php tests/Feature/Logistics/CarrierMasterV2Test.php tests/Feature/LogisticsTrackingPushControllerTest.php tests/Feature/Logistics/LogisticsTrackingListStatusTest.php tests/Feature/Logistics/DeliveryEvidenceIngestTest.php
-          npx vitest run resources/js/Pages/Logistics/Carriers/Index.test.ts resources/js/Pages/Logistics/Carriers/Show.test.ts
+          php artisan test tests/Feature/HttpWooCommerceTrackingGatewayTest.php tests/Feature/Logistics/CarrierMasterV2Test.php tests/Feature/LogisticsTrackingPushControllerTest.php tests/Feature/Logistics/LogisticsTrackingListStatusTest.php tests/Feature/Logistics/DeliveryEvidenceIngestTest.php tests/Feature/Logistics/SpeedaDeliveryEvidenceGatewayTest.php
+          npx vitest run resources/js/Pages/Logistics/Carriers/Index.test.ts resources/js/Pages/Logistics/Carriers/Show.test.ts resources/js/Components/Orders/TrackingTimeline.test.ts resources/js/Components/DataGrid/TrackingNumber.test.ts resources/js/lib/trackingLinks.test.ts
       - name: Diff check
         run: git diff --check origin/main...HEAD

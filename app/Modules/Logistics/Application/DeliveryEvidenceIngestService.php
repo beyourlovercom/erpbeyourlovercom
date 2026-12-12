@@ -111,6 +111,9 @@ final class DeliveryEvidenceIngestService
     /** @return array<string,mixed> */
     public function apply(int $shipmentId, string $expectedFingerprint, bool $reconcileOrder = true, bool $useSpeeda = false): array
     {
+        if ($useSpeeda && ($reconcileOrder || ! config('speeda.apply_enabled', false))) {
+            throw new RuntimeException('SPEEDA_EVIDENCE_ONLY_APPLY_DISABLED');
+        }
         $preview = $this->preview($shipmentId, $useSpeeda);
         if (($preview['decision'] ?? null) !== 'change') {
             throw new RuntimeException('Delivery evidence preview is not change.');
