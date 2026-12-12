@@ -15,6 +15,7 @@ return new class extends Migration
             $table->unsignedBigInteger('submitted_by')->index();
             $table->string('source_url', 512);
             $table->string('target_host', 191);
+            $table->string('provider', 24)->default('andy_core');
             $table->string('title', 255)->nullable();
             $table->string('slug', 180)->nullable();
             $table->string('status', 40)->index();

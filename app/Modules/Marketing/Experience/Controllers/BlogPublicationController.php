@@ -22,7 +22,7 @@ final class BlogPublicationController
         return Inertia::render('Marketing/BlogPublishing', [
             'configured' => $service->configured(),
             'canOperate' => $request->user()->can('marketing.operate'),
-            'jobs' => $query->latest('id')->paginate(20, ['id', 'source_url', 'target_host', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'error_code', 'created_at', 'decided_by', 'decided_at']),
+            'jobs' => $query->latest('id')->paginate(20, ['id', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'error_code', 'created_at', 'decided_by', 'decided_at']),
         ]);
     }
 

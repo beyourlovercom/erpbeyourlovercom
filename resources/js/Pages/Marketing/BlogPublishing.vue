@@ -6,7 +6,7 @@ import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 type Match = { post_id: number; title: string; slug: string; url: string; status: string; title_match: boolean; slug_match: boolean; revision: string }
-type Job = { id: number; source_url: string; target_host: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null }
+type Job = { id: number; source_url: string; target_host: string; provider: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null }
 const props = defineProps<{ configured:boolean; canOperate:boolean; jobs:{data:Job[]; current_page:number; last_page:number; prev_page_url:string|null; next_page_url:string|null; total:number} }>()
 const form = useForm<{source_url:string;cover:File|null}>({source_url:'',cover:null})
 const input = ref<HTMLInputElement|null>(null)
@@ -24,7 +24,7 @@ function decide(job:Job, action?:'refresh'|'abandon') {
   router.post('/marketing/blog-publishing/'+job.id+'/decision',{action:selected,review_hash:job.review_hash,slug:selected==='new'?c.slug:null,target_post_id:selected==='overwrite'?c.target:null},{preserveScroll:true,onFinish:()=>{busy.value=null;delete choices[job.id]}})
 }
 const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',abandoned:'已放弃',unknown:'结果待核验'}
-const errors:Record<string,string>={BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'文档中的标签不存在，请先核对 WordPress 标签。',BLOG_CATEGORY_UNKNOWN:'文档中的分类不存在，请先核对 WordPress 分类。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
+const errors:Record<string,string>={BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'文档中的标签不存在，请先核对 WordPress 标签。',BLOG_CATEGORY_UNKNOWN:'文档中的分类不存在，请先核对 WordPress 分类。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
 function date(value:string|null,zone:string) {
   if(!value) return '—'
   return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value))
@@ -63,7 +63,7 @@ function date(value:string|null,zone:string) {
             <template v-if="canOperate">
               <fieldset><legend>请选择处理方式</legend>
                 <label><input v-model="choice(job).action" type="radio" value="new"/>发布新文章（必须使用不同的 URL）</label>
-                <label><input v-model="choice(job).action" type="radio" value="overwrite"/>覆盖现有文章（保留文章 ID 和 URL）</label>
+                <label><input v-model="choice(job).action" type="radio" value="overwrite" :disabled="job.provider==='native'"/>覆盖现有文章（保留文章 ID 和 URL）<span v-if="job.provider==='native'" class="muted">（原生接口暂未开放）</span></label>
                 <label><input v-model="choice(job).action" type="radio" value="abandon"/>放弃本次发布</label>
               </fieldset>
               <label v-if="choice(job).action==='new'">新文章 Slug<input v-model="choice(job).slug" type="text"/></label>

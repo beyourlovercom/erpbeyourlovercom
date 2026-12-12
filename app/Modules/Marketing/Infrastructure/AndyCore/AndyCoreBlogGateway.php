@@ -2,14 +2,37 @@
 
 namespace App\Modules\Marketing\Infrastructure\AndyCore;
 
+use App\Modules\Marketing\Infrastructure\WordPress\NativeBlogGateway;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use RuntimeException;
 
 final class AndyCoreBlogGateway
 {
+    public function __construct(private NativeBlogGateway $native) {}
+
+    public function driver(): string
+    {
+        $driver = config('blog_publishing.driver', 'andy_core');
+        if (! in_array($driver, ['andy_core', 'native'], true)) {
+            throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        }
+
+        return $driver;
+    }
+
+    public function configured(): bool
+    {
+        return $this->driver() === 'native' ? $this->native->configured()
+            : trim((string) config('services.andy_core.key_id')) !== '' && trim((string) config('services.andy_core.shared_secret')) !== '' && $this->host() !== '';
+    }
+
     public function host(): string
     {
+        if ($this->driver() === 'native') {
+            return $this->native->host();
+        }
+
         $url = rtrim((string) config('services.andy_core.url'), '/');
         $p = parse_url($url);
         if (! $p || ($p['scheme'] ?? '') !== 'https' || empty($p['host']) || isset($p['user']) || isset($p['pass'])
@@ -22,6 +45,10 @@ final class AndyCoreBlogGateway
 
     public function preview(string $title, string $slug): array
     {
+        if ($this->driver() === 'native') {
+            return $this->native->preview($title, $slug);
+        }
+
         $data = $this->request('preview', ['title' => $title, 'slug' => $slug]);
         if (($data['write_performed'] ?? null) !== false || ! is_array($data['matches'] ?? null)
             || ! is_string($data['review_hash'] ?? null) || ! preg_match('/^[a-f0-9]{64}$/D', $data['review_hash'])
@@ -42,6 +69,10 @@ final class AndyCoreBlogGateway
 
     public function publish(array $input, string $idempotencyKey): array
     {
+        if ($this->driver() === 'native') {
+            return $this->native->publish($input, $idempotencyKey);
+        }
+
         // Existing BYL editorial label maps to the verified WWW taxonomy, never create a new term.
         if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)
             && strtolower(trim((string) ($input['category'] ?? ''))) === 'tips & advices') {
@@ -53,11 +84,19 @@ final class AndyCoreBlogGateway
 
     public function status(string $jobKey, int $postId): array
     {
+        if ($this->driver() === 'native') {
+            return $this->native->status($jobKey, $postId);
+        }
+
         return $this->request('status', ['job_key' => $jobKey, 'post_id' => $postId]);
     }
 
     public function safePostUrl(mixed $url): bool
     {
+        if ($this->driver() === 'native') {
+            return $this->native->safePostUrl($url);
+        }
+
         if (! is_string($url)) {
             return false;
         }

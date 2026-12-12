@@ -18,7 +18,7 @@ final class BlogPublicationService
 {
     private const ReviewStates = ['needs_review', 'review_required'];
 
-    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID'];
+    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID', 'BLOG_NATIVE_OVERWRITE_REVIEW'];
 
     public function __construct(private AndyCoreBlogGateway $gateway, private GoogleDocsBlogImporter $importer, private AuditRecorder $audit) {}
 
@@ -28,13 +28,11 @@ final class BlogPublicationService
             || trim((string) config('blog_publishing.google_client_id')) === ''
             || trim((string) config('blog_publishing.google_client_secret')) === ''
             || trim((string) config('blog_publishing.google_refresh_token')) === ''
-            || (int) config('blog_publishing.author_id') < 1
-            || trim((string) config('services.andy_core.key_id')) === ''
-            || trim((string) config('services.andy_core.shared_secret')) === '') {
+            || (int) config('blog_publishing.author_id') < 1) {
             return false;
         }
         try {
-            return $this->gateway->host() !== '';
+            return $this->gateway->configured();
         } catch (\Throwable) {
             return false;
         }
@@ -54,7 +52,7 @@ final class BlogPublicationService
         $job = DB::transaction(function () use ($actor, $source): BlogPublication {
             $job = BlogPublication::create([
                 'job_key' => (string) Str::uuid(), 'submitted_by' => $actor, 'source_url' => $source['url'],
-                'target_host' => $this->gateway->host(), 'status' => 'importing',
+                'target_host' => $this->gateway->host(), 'provider' => $this->gateway->driver(), 'status' => 'importing',
             ]);
             $this->auditDecision($actor, 'submitted', $job, null);
 
@@ -109,7 +107,7 @@ final class BlogPublicationService
 
     private function assertTarget(BlogPublication $job): void
     {
-        if ($job->target_host !== $this->gateway->host()) {
+        if ($job->target_host !== $this->gateway->host() || $job->provider !== $this->gateway->driver()) {
             throw new RuntimeException('BLOG_TARGET_CHANGED');
         }
     }
@@ -143,6 +141,9 @@ final class BlogPublicationService
         }
         $job = BlogPublication::query()->findOrFail($id);
         $this->assertTarget($job);
+        if ($action === 'overwrite' && $job->provider === 'native') {
+            throw new RuntimeException('BLOG_NATIVE_OVERWRITE_REVIEW');
+        }
         if (! in_array($job->status, self::ReviewStates, true) || ! $job->snapshot_hash || $job->review_hash !== $review) {
             throw new RuntimeException('BLOG_REVIEW_STALE');
         }
