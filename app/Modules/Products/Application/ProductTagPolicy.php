@@ -27,6 +27,12 @@ final class ProductTagPolicy
         'bundle' => '组合款',
     ];
 
+    /** A composite commerce SKU is not a physical replenishment unit. */
+    public static function isMultiProductSku(?string $sku): bool
+    {
+        return str_contains((string) $sku, '&');
+    }
+
     public static function excludesRestockSuggestions(?string $lifecycle): bool
     {
         return $lifecycle === 'clearance' || self::requiresSoldOut($lifecycle);

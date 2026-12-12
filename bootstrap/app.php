@@ -54,7 +54,7 @@ return Application::configure(basePath: dirname(__DIR__))
         );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->dontFlash(['unlock_password', 'unlock_password_confirmation', 'app_key', 'app_secret', 'shared_secret', 'values']);
+        $exceptions->dontFlash(['unlock_password', 'unlock_password_confirmation', 'app_key', 'app_secret', 'shared_secret', 'consumer_key', 'consumer_secret', 'values']);
         $exceptions->shouldRenderJsonWhen(
             // File-upload actions opt in to JSON so the UI can show inline/Island
             // Chinese feedback instead of receiving a full HTML error page.

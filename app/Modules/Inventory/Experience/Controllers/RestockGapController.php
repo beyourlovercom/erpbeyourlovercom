@@ -15,10 +15,15 @@ final class RestockGapController
 
     public function index(Request $request): Response
     {
+        return Inertia::render('Inventory/RestockGaps',$this->pageProps($request));
+    }
+
+    public function pageProps(Request $request): array
+    {
         abort_unless(config('restock_gap.enabled'),404);
         $data=$request->validate([
             'warehouse_id'=>['nullable','integer'],
-            'state'=>['nullable','in:needs_action,following,healthy_transit,resolved,all'],
+            'state'=>['nullable','in:needs_action,following,healthy_transit,resolved,paused,all'],
             'q'=>['nullable','string','max:100'],
             'per_page'=>['nullable','integer','in:20,50,100'],
         ]);
@@ -28,12 +33,13 @@ final class RestockGapController
         $perPage=(int)($data['per_page']??20);
         $warehouses=$this->source->warehouses();
         abort_if($warehouseId && !collect($warehouses)->contains(fn($w)=>(int)$w->id===$warehouseId),404);
-        return Inertia::render('Inventory/RestockGaps',[
+        return [
             ...$this->cases->page($warehouseId,$state,$search,$perPage),
             'warehouses'=>collect($warehouses)->map(fn($w)=>['id'=>$w->id,'name'=>$w->name])->all(),
             'filters'=>['warehouse_id'=>$warehouseId,'state'=>$state,'q'=>$search,'per_page'=>$perPage],
             'canOperate'=>$request->user()->can('inventory.operate'),
-        ]);
+            'canConfigure'=>$request->user()->can('inventory.warehouses.manage'),
+        ];
     }
 
     public function refresh(Request $request): RedirectResponse

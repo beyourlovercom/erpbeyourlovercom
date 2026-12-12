@@ -36,6 +36,7 @@ class HandleInertiaRequests extends Middleware
         return [
             ...parent::share($request),
             'auth' => ['user' => $user?->only(['id', 'name', 'email'])],
+            'canManageDealerWoo' => fn () => $user && $user->can('system.permissions.manage'),
             'workspaceKeepAlivePilot' => Inertia::always($workspacePilot),
             'workspaceKeepAliveExpanded' => Inertia::always($workspacePilot && ($workspaceProduction || config('workspace_keepalive.expanded') === true)),
             'workspaceKeepAliveLease' => Inertia::always(fn () => $workspacePilot ? [

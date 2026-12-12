@@ -9,6 +9,7 @@ use App\Modules\Orders\Application\ChunyiWorkspaceAccess as Access;
 use App\Modules\Orders\Application\ChunyiWorkspaceIntake;
 use App\Modules\Orders\Application\ChunyiWorkspaceInventory;
 use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
+use App\Modules\Orders\Application\DealerWoo\DealerWooBridge;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
 use App\Modules\Orders\Application\OrderService;
@@ -132,7 +133,60 @@ final class ChunyiWorkspaceController
     {
         $this->access($r, true);
 
-        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'canConfigureWoo' => DealerWooBridge::canConfigure($r->user()), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
+    }
+
+    public function settings(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
+
+        return Inertia::render('Orders/DealerWooSettings', ['wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
+            ->toResponse($r)->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooTest(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
+        abort_unless($r->expectsJson(), 406);
+        $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i']);
+
+        return response()->json(app(DealerWooBridge::class)->testConnection($d, $r->user()))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooConfigure(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
+        abort_unless($r->expectsJson(), 406);
+        $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i', 'enabled' => 'required|boolean']);
+
+        return response()->json(app(DealerWooBridge::class)->configure($d, $r->user()))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooList(Request $r)
+    {
+        $this->access($r, true);
+        $d = $r->validate(['page' => 'nullable|integer|min:1|max:100']);
+
+        return response()->json(app(DealerWooBridge::class)->listing((int) ($d['page'] ?? 1)))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooPreview(Request $r)
+    {
+        $this->access($r, true);
+        $d = $r->validate(['ids' => 'required|array|min:1|max:10', 'ids.*' => 'required|integer|min:1|distinct']);
+
+        return response()->json(app(DealerWooBridge::class)->run($d['ids'], $r->user()))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function wooConfirm(Request $r)
+    {
+        $this->access($r, true);
+        $d = $r->validate(['ids' => 'required|array|min:1|max:10', 'ids.*' => 'required|integer|min:1|distinct', 'token' => 'required|string|max:8000', 'confirmed' => 'accepted']);
+
+        return response()->json(app(DealerWooBridge::class)->run($d['ids'], $r->user(), $d['token']))->header('Cache-Control', 'private,no-store');
     }
 
     public function template(Request $r)

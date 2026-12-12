@@ -51,7 +51,8 @@ final class WarehouseRestockProjection
             $open = $supply[$product->id] ?? [];
             $preparing = (int)($open['preparing'] ?? 0);
             $transit = (int)($open['transit'] ?? 0);
-            $excluded = ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status);
+            $multiSku = ProductTagPolicy::isMultiProductSku($product->sku);
+            $excluded = $multiSku || ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status);
             $formula = $excluded ? 0 : max($shipped - $available - $preparing - $transit, 0);
             $manual = max(0, (int) ($stock?->expected_restock_qty ?? 0));
             $weight = $product->shipping_weight_kg ?? $product->weight_kg;
@@ -73,7 +74,7 @@ final class WarehouseRestockProjection
                 'name' => $product->name,
                 'lifecycle_status' => $product->lifecycle_status,
                 'restock_suggestion_excluded' => $excluded,
-                'restock_warning' => $excluded ? '产品已停售或清仓，暂停自动备货建议；人工需求与历史待补记录保留。' : null,
+                'restock_warning' => $multiSku ? '组合 SKU（含 &），不参与备货；历史记录保留。' : ($excluded ? '产品已停售或清仓，暂停自动备货建议；人工需求与历史待补记录保留。' : null),
                 'final_restock_qty' => $excluded ? 0 : max($formula + $manual,(int)($pending['available']??0)),
                 'carryover_pending_qty'=>(int)($pending['remaining']??0),
                 'carryover_reserved_qty'=>(int)($pending['reserved']??0),
