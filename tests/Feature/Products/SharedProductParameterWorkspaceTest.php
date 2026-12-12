@@ -86,6 +86,37 @@ final class SharedProductParameterWorkspaceTest extends TestCase
         $this->getJson($base.'?brand=Brand%20A')->assertOk()->assertJsonPath('page.total',1);
     }
 
+    public function test_filled_filter_and_personal_reversible_sku_visibility(): void
+    {
+        $p=Product::create(['sku'=>'FILTER-A','name'=>'Fixture','brand'=>'Filter Brand','weight_kg'=>1.2]);
+        $other=Product::create(['sku'=>'FILTER-B','name'=>'Fixture','brand'=>'Filter Brand']);
+        $designer=$this->actor(['products.design.operate']);
+        $ops=$this->actor(['products.view','products.operate']);
+        $factory=$this->actor(['products.parameters.submit']);
+        ProductParameterTask::create(['product_id'=>$p->id,'assigned_user_id'=>$factory->id,'enabled'=>true,'is_required'=>false,'required_fields'=>[]]);
+        $base='/products/parameter-master';
+        $row=$this->actingAs($designer)->getJson($base.'?status=unfilled&brand=Filter%20Brand')
+            ->assertOk()->assertJsonPath('page.total',2)->assertJsonPath('page.data.0.filled',false)->json('page.data.0');
+        $saved=$this->postJson($base.'/'.$p->id,['revision'=>$row['revision'],'patch'=>['net_weight_kg'=>1.1]])
+            ->assertOk()->assertJsonPath('filled',true)->json();
+        $this->getJson($base.'?status=filled&brand=Filter%20Brand')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.id',$p->id);
+        $this->getJson($base.'?status=unfilled')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.id',$other->id);
+        $this->putJson($base.'/'.$p->id.'/visibility',['hidden'=>true])->assertOk()->assertJsonPath('hidden',true);
+        $this->getJson($base.'?status=filled')->assertOk()->assertJsonPath('page.total',0)->assertJsonPath('hidden_count',1);
+        $this->getJson($base.'?visibility=hidden&status=filled')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.hidden',true);
+        $this->getJson($base.'?visibility=all')->assertOk()->assertJsonPath('page.total',2);
+        $this->getJson($base.'?product_id='.$p->id)->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.values.net_weight_kg',1.1);
+        $this->actingAs($ops)->getJson($base.'?status=filled')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('hidden_count',0);
+        $this->actingAs($factory)->putJson($base.'/'.$other->id.'/visibility',['hidden'=>true])->assertForbidden();
+        $this->actingAs($designer)->putJson($base.'/'.$p->id.'/visibility',['hidden'=>false])->assertOk();
+        $this->getJson($base.'?status=filled')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('hidden_count',0);
+        $this->postJson($base.'/'.$p->id,['revision'=>$saved['revision'],'patch'=>['net_weight_kg'=>null]])
+            ->assertOk()->assertJsonPath('filled',false);
+        $this->getJson($base.'?status=unfilled')->assertOk()->assertJsonPath('page.total',2);
+        $this->assertDatabaseCount('products',2);
+        $this->assertDatabaseCount('product_parameter_submissions',2);
+    }
+
     public function test_unverified_estimate_is_visible_but_not_invented_for_actual_shipment_box(): void
     {
         $p=Product::create(['sku'=>'ESTIMATE-ONLY','name'=>'Fixture']);

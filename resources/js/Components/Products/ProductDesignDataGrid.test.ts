@@ -3,7 +3,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import axios from 'axios'
 import ProductDesignDataGrid from './ProductDesignDataGrid.vue'
 
-vi.mock('axios',()=>({default:{get:vi.fn(),post:vi.fn(),isAxiosError:vi.fn(()=>false)}}))
+vi.mock('axios',()=>({default:{get:vi.fn(),post:vi.fn(),put:vi.fn(),isAxiosError:vi.fn(()=>false)}}))
 vi.mock('../DataGrid/GlobalGridTemplates.vue',()=>({default:{
  name:'GlobalGridTemplates',props:['rows','columns','page'],
  template:'<div><div v-for="row in rows" :key="row.id"><slot name="cell-sku" :row="row"/><slot name="cell-package_size" :row="row"/><slot name="cell-formal_weight" :row="row"/><slot name="cell-layout" :row="row"/><slot name="cell-weights" :row="row"/><slot name="cell-count" :row="row"/><slot name="cell-gross" :row="row"/><slot name="cell-actions" :row="row"/></div></div>'
@@ -43,6 +43,20 @@ describe('shared parameter workspace',()=>{
    expect(axios.get).toHaveBeenLastCalledWith('/products/parameter-master',{params:{q:undefined,brand:'Brand A',product_id:undefined,page:1,per_page:50}})
    await w.get('input[aria-label="SF036C 整箱毛重"]').setValue('12')
    expect(w.get('select[aria-label="品牌筛选"]').attributes('disabled')).toBeDefined()
+ })
+ it('supports filled filtering and hides or restores a SKU without saving parameters',async()=>{
+   const w=mount(ProductDesignDataGrid);await flushPromises()
+   await w.get('select[aria-label="填写状态筛选"]').setValue('filled');await flushPromises()
+   expect(axios.get).toHaveBeenLastCalledWith('/products/parameter-master',{params:{q:undefined,status:'filled',product_id:undefined,page:1,per_page:50}})
+   vi.mocked(axios.put).mockResolvedValue({data:{hidden:true}})
+   await w.findAll('button').find(b=>b.text()==='屏蔽')!.trigger('click');await flushPromises()
+   expect(axios.put).toHaveBeenCalledWith('/products/parameter-master/1/visibility',{hidden:true})
+   vi.mocked(axios.get).mockResolvedValue({data:{...fixture,hidden_count:1,page:{...fixture.page,data:[{...row,hidden:true,filled:true}]}}})
+   await w.get('select[aria-label="SKU 屏蔽筛选"]').setValue('hidden');await flushPromises()
+   expect(axios.get).toHaveBeenLastCalledWith('/products/parameter-master',{params:{q:undefined,status:'filled',visibility:'hidden',product_id:undefined,page:1,per_page:50}})
+   await w.findAll('button').find(b=>b.text()==='恢复')!.trigger('click');await flushPromises()
+   expect(axios.put).toHaveBeenLastCalledWith('/products/parameter-master/1/visibility',{hidden:false})
+   expect(axios.post).not.toHaveBeenCalled()
  })
  it('rejects unknown SKU in batch paste without writing',async()=>{
    const w=mount(ProductDesignDataGrid);await flushPromises()

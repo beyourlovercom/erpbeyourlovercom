@@ -45,6 +45,28 @@ try {
   const filtered=await context.request.get('/products/parameter-master?brand=UAT%20Brand%20A',{headers:{Accept:'application/json'}});
   assert.equal((await filtered.json()).page.total,1);
   console.log('SHARED_BRAND_FILTER_AND_COLUMN_PASS');
+  const selectFilter=async(label,value,key)=>{
+    const response=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/products/parameter-master')&&new URL(r.url()).searchParams.get(key)===(value||null));
+    await page.getByLabel(label).selectOption(value);const res=await response;assert.equal(res.status(),200);return await res.json();
+  };
+  assert.equal((await selectFilter('填写状态筛选','unfilled','status')).page.total,1);
+  assert.equal((await selectFilter('填写状态筛选','filled','status')).page.total,0);
+  await selectFilter('填写状态筛选','','status');
+  const hideResponse=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/visibility'));
+  await grid.getByRole('button',{name:'屏蔽',exact:true}).click();
+  assert.equal((await hideResponse).status(),200);
+  await grid.getByRole('button',{name:sku,exact:true}).waitFor({state:'hidden'});
+  assert.equal((await selectFilter('SKU 屏蔽筛选','hidden','visibility')).page.total,1);
+  const restoreResponse=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/visibility'));
+  await grid.getByRole('button',{name:'恢复',exact:true}).click();
+  assert.equal((await restoreResponse).status(),200);
+  await grid.getByRole('button',{name:sku,exact:true}).waitFor({state:'hidden'});
+  // Default visible selection omits the visibility query parameter.
+  const visibleResponse=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/products/parameter-master')&&!new URL(r.url()).searchParams.has('visibility'));
+  await page.getByLabel('SKU 屏蔽筛选').selectOption('visible');await visibleResponse;
+  await grid.getByRole('button',{name:sku,exact:true}).waitFor();
+  console.log('SHARED_STATUS_HIDE_RESTORE_PASS');
+
 
   await grid.getByText(sku,{exact:true}).waitFor();
   const list=async()=>await (await context.request.get('/products/parameter-master?q='+sku,{headers:{Accept:'application/json'}})).json();
@@ -74,6 +96,9 @@ try {
   row=(await list()).page.data[0];assert.equal(row.values.product_length_cm,29.2);assert.equal(row.values.units_per_carton,6);assert.equal(row.values.carton_gross_weight_kg,14);
   assert(Math.abs(row.derived.carton_cbm-0.056296188)<1e-9);
   console.log('SHARED_GRID_TSV_SAVE_PASS');
+  assert.equal((await selectFilter('填写状态筛选','filled','status')).page.total,1);
+  await selectFilter('填写状态筛选','','status');
+
   await grid.getByRole('button',{name:sku,exact:true}).click();
   const dialog=page.getByRole('dialog',{name:sku+' 产品参数'});
   await dialog.getByText(/每箱 6 PCS · 整箱 14 kg/).waitFor();
