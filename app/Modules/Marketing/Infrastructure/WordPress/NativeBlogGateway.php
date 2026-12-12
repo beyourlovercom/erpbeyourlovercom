@@ -13,6 +13,8 @@ use RuntimeException;
 /** Native REST publishing: fail closed and never replay an uncertain write. */
 final class NativeBlogGateway
 {
+    private const UserAgent = 'Mozilla/5.0 BYL-ERP-Blog/1.0';
+
     private const SeoAbility = '/wp-abilities/v1/abilities/rank-math/get-post-seo-meta';
 
     public function host(): string
@@ -48,7 +50,8 @@ final class NativeBlogGateway
     {
         try {
             $http = Http::withBasicAuth((string) config('blog_publishing.native_username'), str_replace(' ', '', (string) config('blog_publishing.native_application_password')))
-                ->acceptJson()->withoutRedirecting()->connectTimeout(8)->timeout(45)->withHeaders($headers);
+                ->acceptJson()->withoutRedirecting()->connectTimeout(8)->timeout(45)->withHeaders($headers)
+                ->withUserAgent(self::UserAgent);
             $url = 'https://'.$this->host().'/wp-json'.$path;
             $response = match ($method) {
                 'GET' => $http->get($url, $data),

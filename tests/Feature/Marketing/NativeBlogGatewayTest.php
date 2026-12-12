@@ -46,6 +46,7 @@ final class NativeBlogGatewayTest extends TestCase
     private function respond(Request $r)
     {
         self::assertSame('wp.test', parse_url($r->url(), PHP_URL_HOST));
+        self::assertSame('Mozilla/5.0 BYL-ERP-Blog/1.0', $r->header('User-Agent')[0]);
         self::assertSame('Basic '.base64_encode('synthetic-editor:synthetic-only'), $r->header('Authorization')[0]);
         $path = str_replace('/wp-json', '', parse_url($r->url(), PHP_URL_PATH));
         parse_str(parse_url($r->url(), PHP_URL_QUERY) ?? '', $query);
