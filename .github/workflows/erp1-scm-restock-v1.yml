@@ -6,6 +6,15 @@ on:
       - 'app/Modules/Logistics/Application/Restock/**'
       - 'app/Modules/Logistics/Application/Wlwy/Canada*'
       - 'app/Modules/Logistics/Application/ShipOut/MorePlus*'
+      - 'app/Modules/Logistics/Application/Xlwms/DeRestock*'
+      - 'app/Modules/Logistics/Infrastructure/Xlwms/DeRestockWriteTransport.php'
+      - 'database/migrations/*de_restock*'
+      - 'resources/js/Pages/Inventory/DeRestockDocuments*'
+      - 'app/Modules/Logistics/Infrastructure/Xlwms/XlwmsInventoryReadOnlyGateway.php'
+      - 'tests/Feature/Logistics/DeRestock*'
+      - 'tests/Unit/Logistics/DeRestock*'
+      - 'ops/label-generator/verify-de-restock-pdf.py'
+      - 'config/xlwms.php'
       - 'app/Modules/Logistics/Infrastructure/ShipOut/MorePlusRestockWriteTransport.php'
       - 'tests/Feature/Logistics/MorePlusRestock*'
       - 'tests/Unit/Logistics/MorePlusRestock*'
@@ -75,7 +84,8 @@ jobs:
       - run: php artisan test tests/Feature/Inventory/FactoryDemandThresholdTest.php tests/Feature/Inventory/RestockGapWorkflowTest.php tests/Unit/Inventory/RestockGapForecastTest.php tests/Unit/Inventory/RestockGapDecisionTest.php tests/Feature/Guides/GuidesKnowledgeBaseTest.php
       - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/CanadaRestockDocuments.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts resources/js/Components/DataGrid
       - run: php artisan test tests/Unit/Logistics/MorePlusRestockContractTest.php tests/Unit/Logistics/MorePlusSkuRegistrationPlanTest.php tests/Feature/Logistics/MorePlusRestockLocalGateTest.php
-      - run: npm exec -- vitest run resources/js/Pages/Inventory/MorePlusRestockDocuments.test.ts
+      - run: php artisan test tests/Unit/Logistics/DeRestockContractTest.php tests/Unit/Logistics/DeRestockProofPackageTest.php tests/Feature/Logistics/DeRestockLocalGateTest.php tests/Feature/Logistics/DeRestockDocumentGatewayTest.php tests/Feature/Logistics/XlwmsInventoryReadOnlyGatewayTest.php
+      - run: npm exec -- vitest run resources/js/Pages/Inventory/MorePlusRestockDocuments.test.ts resources/js/Pages/Inventory/DeRestockDocuments.test.ts
       - run: npm run typecheck
       - name: Production route scope
         run: |
