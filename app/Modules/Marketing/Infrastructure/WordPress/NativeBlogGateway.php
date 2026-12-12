@@ -1,0 +1,411 @@
+<?php
+
+namespace App\Modules\Marketing\Infrastructure\WordPress;
+
+use DOMDocument;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+/** Native REST publishing: fail closed and never replay an uncertain write. */
+final class NativeBlogGateway
+{
+    private const UserAgent = 'Mozilla/5.0 BYL-ERP-Blog/1.0';
+
+    private const SeoAbility = '/wp-abilities/v1/abilities/rank-math/get-post-seo-meta';
+
+    public function host(): string
+    {
+        $p = parse_url(rtrim((string) config('blog_publishing.native_url'), '/'));
+        if (! $p || ($p['scheme'] ?? '') !== 'https' || empty($p['host']) || isset($p['user']) || isset($p['pass'])
+            || isset($p['port']) || isset($p['query']) || isset($p['fragment']) || ! empty($p['path'])) {
+            throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        }
+
+        return strtolower($p['host']);
+    }
+
+    public function configured(): bool
+    {
+        return trim((string) config('blog_publishing.native_username')) !== ''
+            && trim((string) config('blog_publishing.native_application_password')) !== ''
+            && $this->host() !== '';
+    }
+
+    public function safePostUrl(mixed $url): bool
+    {
+        if (! is_string($url)) {
+            return false;
+        }
+        $p = parse_url($url);
+
+        return ($p['scheme'] ?? '') === 'https' && strtolower($p['host'] ?? '') === $this->host()
+            && ! isset($p['user']) && ! isset($p['pass']) && ! isset($p['port']);
+    }
+
+    private function request(string $method, string $path, array $data = [], ?string $bytes = null, array $headers = []): Response
+    {
+        try {
+            $http = Http::withBasicAuth((string) config('blog_publishing.native_username'), str_replace(' ', '', (string) config('blog_publishing.native_application_password')))
+                ->acceptJson()->withoutRedirecting()->connectTimeout(8)->timeout(45)->withHeaders($headers)
+                ->withUserAgent(self::UserAgent);
+            $url = 'https://'.$this->host().'/wp-json'.$path;
+            $response = match ($method) {
+                'GET' => $http->get($url, $data),
+                'OPTIONS' => $http->send('OPTIONS', $url),
+                'POST' => $bytes === null ? $http->post($url, $data) : $http->withBody($bytes, $headers['Content-Type'])->post($url),
+                default => throw new RuntimeException('BLOG_INVALID'),
+            };
+        } catch (\Throwable) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+        if (! $response->successful() || ! is_array($response->json())) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+
+        return $response;
+    }
+
+    private function get(string $path, array $query = []): array
+    {
+        return $this->request('GET', $path, $query)->json();
+    }
+
+    private function post(string $path, array $body): array
+    {
+        return $this->request('POST', $path, $body)->json();
+    }
+
+    private function assertIdentity(): void
+    {
+        $me = $this->get('/wp/v2/users/me', ['context' => 'edit']);
+        $caps = $me['capabilities'] ?? [];
+        // Authenticate the API actor independently of the configured editorial byline.
+        // Cross-author publishing/review still requires edit_others_posts and private-post access.
+        if (! is_int($me['id'] ?? null) || $me['id'] < 1 || (int) config('blog_publishing.author_id') < 1
+            || empty($caps['edit_posts']) || empty($caps['edit_others_posts']) || empty($caps['read_private_posts'])
+            || empty($caps['publish_posts']) || empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']) || ! empty($caps['manage_options'])) {
+            throw new RuntimeException('BLOG_AUTHOR_INVALID');
+        }
+    }
+
+    private function seoAvailable(): bool
+    {
+        try {
+            $write = $this->request('OPTIONS', '/rankmath/v1/updateMeta')->json();
+            $read = $this->get(self::SeoAbility);
+
+            return in_array('POST', $write['methods'] ?? [], true)
+                && ($read['name'] ?? '') === 'rank-math/get-post-seo-meta';
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function collection(string $path, array $query): array
+    {
+        $rows = [];
+        for ($page = 1; $page <= 10; $page++) {
+            $response = $this->request('GET', $path, [...$query, 'page' => $page, 'per_page' => 100]);
+            $data = $response->json();
+            $pages = filter_var($response->header('X-WP-TotalPages'), FILTER_VALIDATE_INT);
+            if (! array_is_list($data) || $pages === false || $pages > 10 || $pages < 0) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $rows = [...$rows, ...$data];
+            if ($page >= $pages) {
+                return $rows;
+            }
+        }
+
+        throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+    }
+
+    private function titleKey(string $title): string
+    {
+        return mb_strtolower(trim(html_entity_decode($title, ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+    }
+
+    private function revision(array $row): string
+    {
+        $fields = array_intersect_key($row, array_flip(['id', 'slug', 'status', 'modified_gmt', 'title', 'content', 'date_gmt', 'featured_media', 'categories', 'tags', 'author']));
+        ksort($fields);
+
+        return hash('sha256', json_encode($fields, JSON_THROW_ON_ERROR));
+    }
+
+    public function preview(string $title, string $slug): array
+    {
+        $this->assertIdentity();
+
+        return $this->inspect($title, $slug);
+    }
+
+    private function inspect(string $title, string $slug, int $exclude = 0): array
+    {
+        $base = ['context' => 'edit', 'status' => 'any', '_fields' => 'id,slug,status,link,modified_gmt,title,content,date_gmt,featured_media,categories,tags,author'];
+        $rows = [...$this->collection('/wp/v2/posts', [...$base, 'slug' => $slug]),
+            ...$this->collection('/wp/v2/posts', [...$base, 'search' => $title, 'search_columns' => ['post_title']])];
+        $matches = [];
+        foreach ($rows as $row) {
+            $id = $row['id'] ?? 0;
+            $name = $row['title']['raw'] ?? null;
+            if (! is_int($id) || $id < 1 || ! is_string($name) || ! is_string($row['slug'] ?? null) || ! is_string($row['status'] ?? null)) {
+                throw new RuntimeException('BLOG_INVALID_PREVIEW');
+            }
+            if ($id === $exclude) {
+                continue;
+            }
+            $tm = $this->titleKey($name) === $this->titleKey($title);
+            $sm = $row['slug'] === $slug;
+            if (! $tm && ! $sm) {
+                continue;
+            }
+            if (! $this->safePostUrl($row['link'] ?? null)) {
+                throw new RuntimeException('BLOG_INVALID_PREVIEW');
+            }
+            $matches[$id] = ['post_id' => $id, 'title' => $name, 'slug' => $row['slug'], 'url' => $row['link'],
+                'status' => $row['status'], 'title_match' => $tm, 'slug_match' => $sm, 'revision' => $this->revision($row)];
+        }
+        ksort($matches);
+        $matches = array_values($matches);
+        if (count($matches) > 100) {
+            throw new RuntimeException('BLOG_INVALID_PREVIEW');
+        }
+
+        return ['write_performed' => false, 'matches' => $matches,
+            'review_hash' => hash('sha256', json_encode([$this->host(), $title, $slug, $matches], JSON_THROW_ON_ERROR)),
+            'seo_ready' => $this->seoAvailable()];
+    }
+
+    private function term(string $taxonomy, string $name): int
+    {
+        $rows = $this->collection('/wp/v2/'.$taxonomy, ['search' => html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'), 'hide_empty' => false]);
+        $exact = array_values(array_filter($rows, fn ($r) => $this->titleKey((string) ($r['name'] ?? '')) === $this->titleKey($name)));
+        if (count($exact) !== 1 || ! is_int($exact[0]['id'] ?? null)) {
+            throw new RuntimeException($taxonomy === 'categories' ? 'BLOG_CATEGORY_UNKNOWN' : 'BLOG_TAG_UNKNOWN');
+        }
+
+        return $exact[0]['id'];
+    }
+
+    private function receiptPath(string $job): string
+    {
+        if (! Str::isUuid($job)) {
+            throw new RuntimeException('BLOG_INVALID');
+        }
+
+        return 'blog-publications/'.$job.'/native-receipt.json';
+    }
+
+    private function saveReceipt(string $path, array $receipt): void
+    {
+        if (! Storage::disk('local')->put($path, json_encode($receipt, JSON_THROW_ON_ERROR))) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+    }
+
+    private function prepareMedia(array $input): array
+    {
+        $dom = new DOMDocument;
+        if (! @$dom->loadHTML('<?xml encoding="UTF-8">'.$input['html'], LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+            throw new RuntimeException('BLOG_MEDIA_INVALID');
+        }
+        $alts = ['cover' => $input['title']];
+        foreach ($dom->getElementsByTagName('img') as $img) {
+            if (! preg_match('/^BLOG_MEDIA_(image-[1-9][0-9]?)_END$/D', $img->getAttribute('src'), $m)
+                || isset($alts[$m[1]]) || ! isset($input['media'][$m[1]])) {
+                throw new RuntimeException('BLOG_MEDIA_INVALID');
+            }
+            $alts[$m[1]] = mb_substr(trim($img->getAttribute('alt')) ?: 'Illustration for '.$input['title'], 0, 180);
+        }
+        if (array_diff_key($input['media'], $alts) || array_diff_key($alts, $input['media']) || count($alts) > 13) {
+            throw new RuntimeException('BLOG_MEDIA_INVALID');
+        }
+        $images = [];
+        $total = 0;
+        foreach ($alts as $key => $alt) {
+            $bytes = base64_decode($input['media'][$key], true);
+            $info = is_string($bytes) ? @getimagesizefromstring($bytes) : false;
+            $ext = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/webp' => 'webp'][$info['mime'] ?? ''] ?? null;
+            if (! $ext || strlen($bytes) > 3145728 || $info[0] > 6000 || $info[1] > 6000 || ($total += strlen($bytes)) > 12582912) {
+                throw new RuntimeException('BLOG_MEDIA_INVALID');
+            }
+            $images[$key] = ['bytes' => $bytes, 'mime' => $info['mime'], 'alt' => $alt,
+                'filename' => (substr(Str::slug($alt), 0, 110) ?: $input['slug'].'-'.$key).'.'.$ext];
+        }
+
+        return $images;
+    }
+
+    private function upload(array $image): array
+    {
+        $row = $this->request('POST', '/wp/v2/media', [], $image['bytes'], ['Content-Type' => $image['mime'],
+            'Content-Disposition' => 'attachment; filename="'.$image['filename'].'"'])->json();
+        $id = $row['id'] ?? null;
+        if (! is_int($id) || $id < 1) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+        $this->post('/wp/v2/media/'.$id, ['alt_text' => $image['alt'], 'title' => $image['alt']]);
+        $read = $this->get('/wp/v2/media/'.$id, ['context' => 'edit']);
+        if (($read['alt_text'] ?? null) !== $image['alt'] || ($read['title']['raw'] ?? null) !== $image['alt']
+            || ! $this->safePostUrl($read['source_url'] ?? null)) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+
+        return ['id' => $id, 'url' => $read['source_url']];
+    }
+
+    private function verifySeo(int $id, array $expected): void
+    {
+        $read = $this->get(self::SeoAbility.'/run', ['input' => ['post_id' => $id]]);
+        if (($read['post_id'] ?? null) !== $id || isset($read['error'])) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+        foreach (['seo_title' => 'title', 'meta_description' => 'description', 'focus_keyword' => 'focus_keyword'] as $key => $field) {
+            if (isset($expected[$key]) && ($read[$field] ?? null) !== $expected[$key]) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+        }
+    }
+
+    private function verifyPost(array $row, array $payload, int $id, string $status): void
+    {
+        if (($row['id'] ?? null) !== $id || ($row['status'] ?? null) !== $status
+            || ($row['slug'] ?? null) !== $payload['slug'] || ($row['title']['raw'] ?? null) !== $payload['title']
+            || ($row['content']['raw'] ?? null) !== $payload['content'] || ($row['featured_media'] ?? null) !== $payload['featured_media']
+            || ($row['author'] ?? null) !== $payload['author']
+            || array_diff($row['categories'] ?? [], $payload['categories']) || array_diff($payload['categories'], $row['categories'] ?? [])
+            || array_diff($row['tags'] ?? [], $payload['tags']) || array_diff($payload['tags'], $row['tags'] ?? [])) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+    }
+
+    public function publish(array $input, string $idempotencyKey): array
+    {
+        // A series of native calls cannot guarantee atomic overwrite of a live post.
+        if (($input['action'] ?? '') !== 'new') {
+            throw new RuntimeException('BLOG_NATIVE_OVERWRITE_REVIEW');
+        }
+        $path = $this->receiptPath($input['job_key']);
+        $lock = Cache::lock('erp-blog-native:'.$this->host(), 3600);
+        if (! $lock->get()) {
+            throw new RuntimeException('BLOG_BUSY');
+        }
+        try {
+            if (Storage::disk('local')->exists($path)) {
+                $receipt = json_decode((string) Storage::disk('local')->get($path), true, flags: JSON_THROW_ON_ERROR);
+                if (($receipt['stage'] ?? null) !== 'verified' || ($receipt['host'] ?? null) !== $this->host()
+                    || ($receipt['attempt'] ?? null) !== hash('sha256', $idempotencyKey)
+                    || ($receipt['author_id'] ?? null) !== (int) config('blog_publishing.author_id')) {
+                    throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+
+                return ['post_id' => $receipt['post_id']];
+            }
+            $this->assertIdentity();
+            $preview = $this->inspect($input['title'], $input['slug']);
+            if ($preview['review_hash'] !== $input['review_hash']) {
+                throw new RuntimeException('BLOG_REVIEW_STALE');
+            }
+            if (! $preview['seo_ready']) {
+                throw new RuntimeException('BLOG_SEO_UNAVAILABLE');
+            }
+            if (collect($preview['matches'])->contains('slug_match', true)) {
+                throw new RuntimeException('BLOG_SLUG_CONFLICT');
+            }
+            $due = strtotime($input['scheduled_at']);
+            if (! $due || $due < time() + 120) {
+                throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
+            }
+            $category = $input['category'];
+            if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true) && $this->titleKey($category) === 'tips & advices') {
+                $category = 'SEX TIPS &amp; ADVICE';
+            }
+            $categories = [$this->term('categories', $category)];
+            $tags = array_values(array_unique(array_map(fn ($tag) => $this->term('tags', $tag), $input['tags'])));
+            $images = $this->prepareMedia($input);
+            $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));
+            if (! isset($seo['seo_title']) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
+                throw new RuntimeException('BLOG_INVALID');
+            }
+            // Persist irreversible-attempt marker before any remote write. No automatic replay.
+            $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'author_id' => (int) $input['author_id'], 'media_ids' => []];
+            $this->saveReceipt($path, $receipt);
+            try {
+                $html = $input['html'];
+                foreach ($images as $key => $image) {
+                    $media = $this->upload($image);
+                    $receipt['media_ids'][$key] = $media['id'];
+                    $this->saveReceipt($path, $receipt);
+                    if ($key !== 'cover') {
+                        $html = str_replace('BLOG_MEDIA_'.$key.'_END', htmlspecialchars($media['url'], ENT_QUOTES, 'UTF-8'), $html);
+                    }
+                }
+                $payload = ['title' => $input['title'], 'slug' => $input['slug'], 'content' => $html,
+                    'featured_media' => $receipt['media_ids']['cover'], 'categories' => $categories, 'tags' => $tags, 'author' => (int) $input['author_id']];
+                $draft = $this->post('/wp/v2/posts', [...$payload, 'status' => 'draft']);
+                $id = $draft['id'] ?? null;
+                if (! is_int($id) || $id < 1) {
+                    throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+                $receipt['post_id'] = $id;
+                $receipt['stage'] = 'draft';
+                $this->saveReceipt($path, $receipt);
+                $this->verifyPost($this->get('/wp/v2/posts/'.$id, ['context' => 'edit']), $payload, $id, 'draft');
+                $meta = [];
+                foreach (['seo_title' => 'rank_math_title', 'meta_description' => 'rank_math_description', 'focus_keyword' => 'rank_math_focus_keyword'] as $key => $field) {
+                    if (isset($seo[$key])) {
+                        $meta[$field] = $seo[$key];
+                    }
+                }
+                $this->post('/rankmath/v1/updateMeta', ['objectType' => 'post', 'objectID' => $id, 'meta' => $meta]);
+                $this->verifySeo($id, $seo);
+                $recheck = $this->inspect($input['title'], $input['slug'], $id);
+                if ($recheck['review_hash'] !== $input['review_hash'] || ! $recheck['seo_ready'] || $due < time() + 120) {
+                    throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+                $this->post('/wp/v2/posts/'.$id, ['status' => 'future', 'date_gmt' => gmdate('Y-m-d\TH:i:s', $due)]);
+                $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
+                $this->verifyPost($row, $payload, $id, 'future');
+                $this->verifySeo($id, $seo);
+                if (($row['date_gmt'] ?? null) !== gmdate('Y-m-d\TH:i:s', $due) || ! $this->safePostUrl($row['link'] ?? null)) {
+                    throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+                $receipt['stage'] = 'verified';
+                $receipt['date'] = gmdate('Y-m-d H:i:s', $due);
+                $receipt['slug'] = $payload['slug'];
+                $this->saveReceipt($path, $receipt);
+
+                return ['post_id' => $id];
+            } catch (\Throwable) {
+                // A failed receipt is intentionally not reset or retried.
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function status(string $jobKey, int $postId): array
+    {
+        $path = $this->receiptPath($jobKey);
+        $receipt = json_decode((string) Storage::disk('local')->get($path), true);
+        $id = $receipt['post_id'] ?? 0;
+        if (($receipt['stage'] ?? null) !== 'verified' || ($receipt['host'] ?? null) !== $this->host()
+            || ! is_int($id) || $id < 1 || ($postId && $postId !== $id)) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+        $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
+        if (($row['id'] ?? null) !== $id || ($row['slug'] ?? null) !== $receipt['slug']
+            || ($row['author'] ?? null) !== ($receipt['author_id'] ?? null) || ! $this->safePostUrl($row['link'] ?? null)
+            || str_replace('T', ' ', (string) ($row['date_gmt'] ?? '')) !== $receipt['date']) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+
+        return ['post_id' => $id, 'status' => $row['status'], 'url' => $row['link'], 'date' => $receipt['date']];
+    }
+}

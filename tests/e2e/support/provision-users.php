@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 use App\Models\Permission;
 use App\Models\Role;
-use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Models\User;
+use App\Modules\Identity\Application\RolePreset;
+use App\Modules\Kol\Infrastructure\Models\Kol;
+use App\Modules\Marketing\Infrastructure\Models\BlogPublication;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 function failClosed(string $message): never
 {
@@ -162,7 +166,7 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     ]);
 
     if (getenv('BYL_E2E_SUITE') === 'product-tags') {
-        Product::query()->create(['sku'=>'E2E-SKU-0002','name'=>'E2E Synthetic Second Product','source_type'=>'manual','is_active'=>true]);
+        Product::query()->create(['sku' => 'E2E-SKU-0002', 'name' => 'E2E Synthetic Second Product', 'source_type' => 'manual', 'is_active' => true]);
     }
 
     $role = Role::query()->create(['key' => 'super_admin', 'label' => 'E2E Super Admin']);
@@ -173,10 +177,33 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         'is_active' => true,
     ]);
     $authorized->roles()->attach($role);
+    if (getenv('BYL_E2E_SUITE') === 'blog-publishing') {
+        BlogPublication::create([
+            'job_key' => (string) Str::uuid(),
+            'submitted_by' => $authorized->id,
+            'source_url' => 'https://docs.google.com/document/d/syntheticBlogDoc123/edit?tab=t.0',
+            'target_host' => 'wp.test',
+            'title' => 'Synthetic Blog Review',
+            'slug' => 'synthetic-blog-review',
+            'status' => 'needs_review',
+            'snapshot_hash' => str_repeat('a', 64),
+            'review_hash' => str_repeat('b', 64),
+            'matches' => [[
+                'post_id' => 90,
+                'title' => 'Synthetic Blog Review',
+                'slug' => 'synthetic-blog-review',
+                'url' => 'https://wp.test/blog/synthetic-blog-review/',
+                'status' => 'publish',
+                'title_match' => true,
+                'slug_match' => true,
+                'revision' => str_repeat('c', 64),
+            ]],
+        ]);
+    }
 
     // Only the module-RBAC suite provisions a migrated operations actor.
     if (getenv('BYL_E2E_SUITE') === 'module-rbac') {
-        $operationsRole = Role::query()->create(['key' => \App\Modules\Identity\Application\RolePreset::Operations->roleKey(), 'label' => 'E2E Operations']);
+        $operationsRole = Role::query()->create(['key' => RolePreset::Operations->roleKey(), 'label' => 'E2E Operations']);
         foreach (['dashboard.view', 'orders.view', 'orders.create', 'customers.view', 'products.view', 'logistics.view', 'inventory.view', 'marketing.view'] as $key) {
             $operationsRole->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
         }
@@ -194,16 +221,16 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
 
     // A non-elevated synthetic logistics operator; super_admin remains
     // deliberately read-only in the existing logistics security policy.
-    $operatorRole = Role::query()->create(['key'=>'e2e_logistics_operator','label'=>'E2E Logistics Operator']);
-    foreach (['dashboard.view','logistics.view','logistics.operate', ...(getenv('BYL_E2E_PARENT_REALLOCATION') === '1' ? ['orders.view'] : [])] as $permissionKey) {
-        $permission = Permission::query()->firstOrCreate(['key'=>$permissionKey],['label'=>$permissionKey]);
+    $operatorRole = Role::query()->create(['key' => 'e2e_logistics_operator', 'label' => 'E2E Logistics Operator']);
+    foreach (['dashboard.view', 'logistics.view', 'logistics.operate', ...(getenv('BYL_E2E_PARENT_REALLOCATION') === '1' ? ['orders.view'] : [])] as $permissionKey) {
+        $permission = Permission::query()->firstOrCreate(['key' => $permissionKey], ['label' => $permissionKey]);
         $operatorRole->permissions()->attach($permission);
     }
     $operator = User::query()->create([
-        'name'=>'E2E Logistics Operator',
-        'email'=>'logistics-operator-'.$runId.'@byl-e2e.invalid',
-        'password'=>Hash::make($activePassword),
-        'is_active'=>true,
+        'name' => 'E2E Logistics Operator',
+        'email' => 'logistics-operator-'.$runId.'@byl-e2e.invalid',
+        'password' => Hash::make($activePassword),
+        'is_active' => true,
     ]);
     $operator->roles()->attach($operatorRole);
 
@@ -215,15 +242,15 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     ]);
     // All records below are constrained by the fail-closed disposable SQLite
     // checks at the top of this file; they never touch a real ERP database.
-    $specialistRole = Role::query()->create(['key' => \App\Modules\Identity\Application\RolePreset::KolSpecialist->roleKey(), 'label' => 'E2E KOL Specialist']);
-    $managerRole = Role::query()->create(['key' => \App\Modules\Identity\Application\RolePreset::KolManager->roleKey(), 'label' => 'E2E KOL Manager']);
+    $specialistRole = Role::query()->create(['key' => RolePreset::KolSpecialist->roleKey(), 'label' => 'E2E KOL Specialist']);
+    $managerRole = Role::query()->create(['key' => RolePreset::KolManager->roleKey(), 'label' => 'E2E KOL Manager']);
     foreach (['dashboard.view', 'kol.view', 'orders.view', 'orders.create', 'products.view'] as $key) {
         $permission = Permission::query()->firstOrCreate(['key' => $key], ['label' => $key]);
         $specialistRole->permissions()->attach($permission);
         $managerRole->permissions()->attach($permission);
     }
     if (getenv('BYL_E2E_SUITE') === 'kol-smart-local') {
-        $specialistRole->permissions()->attach(Permission::query()->firstOrCreate(['key'=>'kol.operate'],['label'=>'kol.operate']));
+        $specialistRole->permissions()->attach(Permission::query()->firstOrCreate(['key' => 'kol.operate'], ['label' => 'kol.operate']));
     }
     $managerRole->permissions()->attach(
         Permission::query()->firstOrCreate(['key' => 'kol.views.manage'], ['label' => 'kol.views.manage']),
@@ -244,8 +271,8 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         $roleUsers[$label] = $user;
     }
     if (getenv('BYL_E2E_SUITE') === 'order-contact') {
-        $specialistRole->permissions()->attach(Permission::firstOrCreate(['key'=>'orders.edit'],['label'=>'orders.edit']));
-        \App\Modules\Kol\Infrastructure\Models\Kol::create([
+        $specialistRole->permissions()->attach(Permission::firstOrCreate(['key' => 'orders.edit'], ['label' => 'orders.edit']));
+        Kol::create([
             'display_name' => 'Synthetic Contact Creator', 'owner_id' => $roleUsers['emma']->id,
             'status' => 'active', 'relationship_stage' => 'cooperating', 'shipping_country' => 'US',
             'shipping_recipient_name' => 'Synthetic Recipient', 'shipping_address_line_1' => '10 Test Street',

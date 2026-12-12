@@ -142,5 +142,11 @@
     "growth_bound": "One encrypted connection per dealer company; source identities use existing order references and import claims.",
     "retention": "Keep identity and encrypted configuration while referenced; disable rather than delete.",
     "recovery": "Refuse rollback while connections or dealer Woo references exist."
+  },
+  "2026_12_11_040000_create_marketing_blog_publications.php": {
+    "classification": "L2",
+    "growth_bound": "One row per submitted blog job and one private immutable snapshot, max 12 MiB binary images plus 512 KiB HTML before encoding, plus one bounded native attempt receipt (post and media IDs, stage, attempt hash); no polling rows.",
+    "retention": "Keep publication and duplicate-decision evidence; retain private snapshots until an explicit verified archive policy is approved. No automatic deletion or replay.",
+    "recovery": "Disable publishing before restoring verified database and private storage backups; verify snapshot hash and reconcile uncertain external writes with WordPress before resuming."
   }
 }
