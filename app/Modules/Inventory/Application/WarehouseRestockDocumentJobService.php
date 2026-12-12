@@ -191,40 +191,43 @@ final class WarehouseRestockDocumentJobService
     }
 
     /** Reuse the existing worker queue, but never let an old worker claim a 9.4-required job. */
-    public function requestIndependentBlueLabels(int $id,?Authenticatable $actor,array $barcodes):array
+    public function requestIndependentBlueLabels(int $id,?Authenticatable $actor,array $barcodes,bool $moreplus=false):array
     {
-        return DB::transaction(function()use($id,$actor,$barcodes){
+        return DB::transaction(function()use($id,$actor,$barcodes,$moreplus){
             $order=DB::table('independent_restock_orders')->where('id',$id)->lockForUpdate()->first();
             abort_unless($order&&$order->status==='final',409,'必须先确认 V2 PL');
             $v=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
             abort_unless($v,409);
             $hash=hash('sha256',$v->payload);
+            $w=Warehouse::findOrFail($order->warehouse_id);
+            if($moreplus)abort_unless($w->code==='US-LA'&&config('shipout.production_restock_preview_jobs_enabled',false),409,'MorePlus 测试蓝标尚未启用');
+            else abort_if($w->code==='US-LA',409,'MorePlus 必须使用独立编码规则');
+            if($moreplus)abort_unless(DB::table('moreplus_restock_inbounds')->where('order_id',$id)->where('snapshot_hash',$hash)->exists(),409,'缺少 MorePlus 官方箱唛关联');
             $existing=WarehouseRestockDocumentJob::query()->where('independent_restock_order_id',$id)->where('document_kind',self::DOCUMENT_BLUE_LABELS)->first();
             if($existing){
                 abort_unless(hash_equals($existing->plan_snapshot_checksum,$hash),409,'V2 快照不一致');
-                abort_unless(($existing->payload['barcode_contract']??null)==='ca02-v1',409,'旧蓝标任务需人工核对，不得作为仓库条码使用');
-                foreach($existing->payload['items'] as $item)abort_unless(($barcodes[$item['product_sku']]??null)===($item['barcode_value']??null),409,'仓库条码已变化');
+                abort_unless($moreplus?(($existing->payload['barcode_contract']??null)===null&&($existing->payload['warehouse_code']??null)==='US-LA'):(($existing->payload['barcode_contract']??null)==='ca02-v1'),409,'旧蓝标任务需人工核对，不得作为仓库条码使用');
+                foreach($existing->payload['items'] as $item)abort_unless(($barcodes[$item['product_sku']]??null)===($moreplus?$item['label_sku']:($item['barcode_value']??null)),409,'仓库条码已变化');
                 return ['job'=>$existing,'created'=>false];
             }
             $snapshot=json_decode($v->payload,true,512,JSON_THROW_ON_ERROR);
-            $w=Warehouse::findOrFail($order->warehouse_id);
             $products=DB::table('products')->whereIn('id',array_column($snapshot['lines'],'product_id'))->get(['id','sku','label_sku','label_description','name'])->keyBy('id');
             $items=[];$seen=[];
             foreach($snapshot['lines'] as $line){
                 $p=$products->get($line['product_id']);$qty=(int)$line['actual_qty'];
                 $sku=trim((string)($p->sku??''));
                 $barcode=$barcodes[$sku]??null;
-                if(!is_string($barcode)||!preg_match('/^[0-9]{6,20}$/D',$barcode))throw new \RuntimeException('CA_LABEL_WAREHOUSE_BARCODE_UNCONFIRMED');
+                if(!is_string($barcode)||($moreplus?$barcode!==$sku:!preg_match('/^[0-9]{6,20}$/D',$barcode)))throw new \RuntimeException('CA_LABEL_WAREHOUSE_BARCODE_UNCONFIRMED');
                 $desc=trim((string)($p->label_description??''))?:trim((string)($p->name??''));
                 if(!$p||$p->sku!==$line['sku']||$qty<1||$desc===''||!preg_match('/^[A-Za-z0-9._-]{1,128}$/D',$sku)||in_array(strtoupper($sku),$seen,true)||preg_match('/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i',$sku)||str_ends_with($sku,'.')||in_array($sku,['.','..'],true))
                     throw ValidationException::withMessages(['blue_label_job'=>'产品蓝标资料不完整或重复，请先维护产品主档。']);
                 $seen[]=strtoupper($sku);
-                $items[]=['product_sku'=>$p->sku,'label_sku'=>$sku,'warehouse_sku_id'=>$barcode,'barcode_value'=>$barcode,'label_description'=>$desc,'product_name'=>$p->name,'restock_qty'=>$qty,'units_per_carton'=>null,'carton_count'=>null,'packaging_length_cm'=>null,'packaging_width_cm'=>null,'packaging_height_cm'=>null,'packaged_weight_kg'=>null,'quantity_available'=>0];
+                $items[]=['product_sku'=>$p->sku,'label_sku'=>$sku,...($moreplus?[]:['warehouse_sku_id'=>$barcode,'barcode_value'=>$barcode]),'label_description'=>$desc,'product_name'=>$p->name,'restock_qty'=>$qty,'units_per_carton'=>null,'carton_count'=>null,'packaging_length_cm'=>null,'packaging_width_cm'=>null,'packaging_height_cm'=>null,'packaged_weight_kg'=>null,'quantity_available'=>0];
             }
             if(!$items||count($items)>500)throw ValidationException::withMessages(['blue_label_job'=>'无实际商品或超过500 SKU。']);
             if(count($items)!==count($barcodes))throw new \RuntimeException('CA_LABEL_WAREHOUSE_BARCODE_CONFLICT');
             $reference='BLJ-IR-'.$id.'-'.substr((string)Str::ulid(),-10);
-            $payload=['barcode_contract'=>'ca02-v1','schema_version'=>self::SCHEMA_VERSION,'job_id'=>$reference,'plan_reference'=>$order->reference,'plan_snapshot_checksum'=>$hash,'template_version'=>self::TEMPLATE_VERSION,'pi_template_version'=>'007-pi-sea-canonical-v1','warehouse_code'=>$w->code,'warehouse_name'=>$w->name,'confirmed_date'=>substr((string)$v->created_at,0,10),'items'=>$items];
+            $payload=[...($moreplus?[]:['barcode_contract'=>'ca02-v1']),'schema_version'=>self::SCHEMA_VERSION,'job_id'=>$reference,'plan_reference'=>$order->reference,'plan_snapshot_checksum'=>$hash,'template_version'=>self::TEMPLATE_VERSION,'pi_template_version'=>'007-pi-sea-canonical-v1','warehouse_code'=>$w->code,'warehouse_name'=>$w->name,'confirmed_date'=>substr((string)$v->created_at,0,10),'items'=>$items];
             $job=WarehouseRestockDocumentJob::create(['warehouse_id'=>$w->id,'restock_plan_id'=>null,'independent_restock_order_id'=>$id,'reference'=>$reference,'document_kind'=>self::DOCUMENT_BLUE_LABELS,'status'=>self::STATUS_QUEUED,'schema_version'=>self::SCHEMA_VERSION,'template_version'=>self::TEMPLATE_VERSION,'generator_version'=>self::GENERATOR_VERSION,'dispatch_mode'=>self::DISPATCH_MODE,'plan_snapshot_checksum'=>$hash,'payload_checksum'=>$this->checksum($payload),'payload'=>$payload,'attempt_count'=>0,'requested_by'=>$actor?->getAuthIdentifier(),'requested_at'=>now()]);
             $this->audit->record($actor?AuditActor::user($actor,AuditSource::Web):AuditActor::system(AuditSource::InternalSystem),'inventory.restock_document_job.created',$job::class,$job->id,after:['reference'=>$reference,'independent_restock_order_id'=>$id,'items'=>count($items)]);
             return ['job'=>$job,'created'=>true];
