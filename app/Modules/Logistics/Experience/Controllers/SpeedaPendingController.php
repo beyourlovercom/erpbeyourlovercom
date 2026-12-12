@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +22,19 @@ final class SpeedaPendingController
         $preview = ($data['preview'] ?? true) || ! $dispatch->enabled();
 
         return response()->json(['preview' => $preview, 'rows' => $dispatch->submit($data['order_ids'], (int) $request->user()->id, $preview)]);
+    }
+
+    public function readback(Request $request, SpeedaReadbackPreview $readback): JsonResponse
+    {
+        $data = $request->validate([
+            'order_ids' => ['required', 'array', 'min:1', 'max:25'],
+            'order_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+        ]);
+        try {
+            return response()->json($readback->preview($data['order_ids']));
+        } catch (\RuntimeException) {
+            abort(409, '速达查询结果未能核实，请稍后重新查询。ERP 未修改。');
+        }
     }
 
     public function label(Order $order, HualeiGateway $gateway): Response

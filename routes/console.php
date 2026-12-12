@@ -783,3 +783,12 @@ if (config('restock_gap.enabled')) {
     Schedule::command('inventory:refresh-restock-gaps --no-interaction')->dailyAt('08:00')
         ->timezone('Asia/Shanghai')->name('inventory.restock-gaps.refresh')->withoutOverlapping(30);
 }
+
+// Speeda V2 read-only evidence. No scheduling or write permission in this phase.
+Artisan::command('logistics:speeda-readback-preview {--after=0}', function (): int {
+    $result = app(\App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview::class)
+        ->preview([], max(0, (int) $this->option('after')));
+    $this->line(json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+
+    return 0;
+})->purpose('Preview 4PX manual order readback; never write shipment data');

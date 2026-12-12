@@ -114,7 +114,8 @@ async function resolveWarehouseException(row:Row) {
 type BulkChoice = {value:string; label:string; reasonRequired?:boolean}
 const selectedBulkOrderIds = ref<number[]>([])
 const speedaBusy=ref(false)
-const speedaResults=ref<{order_id:number;status:string;reason:string}[]>([])
+type SpeedaReadbackRow = {order_id:number;status:string;tracking_number?:string;transfer_number?:string;provider_order_id?:string}
+const speedaResults=ref<SpeedaReadbackRow[]>([])
 const speedaLabel=(row:Row)=>{
   if(row.carrier!=='4PX')return '不适用'
   const state=row.speeda_dispatch?.status
@@ -123,19 +124,26 @@ const speedaLabel=(row:Row)=>{
   if(state==='oms_unverified')return '已获建单回执 · 待核实'
   if(state==='exception')return '异常 · 核对原单'
   if(row.tracking_number)return '已有单号'
-  return props.speedaDispatch?.enabled?'待自动识别':'待启用'
+  return '等待查询'
 }
-const speedaScope=computed(()=>selectedBulkOrderIds.value.length?selectedBulkOrderIds.value:props.rows.data.map(row=>row.order_id))
-const submitSpeeda=async()=>{
+const speedaScope=computed(()=>props.rows.data.filter(row=>row.carrier==='4PX'&&(!selectedBulkOrderIds.value.length||selectedBulkOrderIds.value.includes(row.order_id))).map(row=>row.order_id))
+const speedaStatusText=(status:string)=>({
+  matched:'已查询到单号 · 待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
+  tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
+  reference_conflict:'订单号冲突',reference_invalid:'订单号无效',
+} as Record<string,string>)[status]??'结果待核对'
+const querySpeeda=async()=>{
   if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return
   speedaBusy.value=true
   speedaResults.value=[]
+  const ids=[...speedaScope.value]
   try{
-    const response=await axios.post('/logistics/china/speeda/pending',{order_ids:speedaScope.value,preview:!props.speedaDispatch?.enabled},{headers:{Accept:'application/json'}})
-    speedaResults.value=response.data.rows??[]
-    router.reload({only:['rows']})
+    for(let i=0;i<ids.length;i+=25){
+      const response=await axios.post('/logistics/china/speeda/readback',{order_ids:ids.slice(i,i+25)},{headers:{...currentCsrfHeaders(),Accept:'application/json'}})
+      speedaResults.value.push(...(response.data.rows??[]))
+    }
   }catch(error){
-    publishGlobalFeedback({state:'BLOCKED',title:'4PX 推单检查未完成',message:axios.isAxiosError(error)?String(error.response?.data?.message??'请刷新后核对。'):'请刷新后核对。'})
+    publishGlobalFeedback({state:'BLOCKED',title:'速达查询未全部完成',message:'已取得的结果保留；未修改 ERP，请稍后重试。'})
   }finally{speedaBusy.value=false}
 }
 const speedaOrderLabel=(id:number)=>props.rows.data.find(row=>row.order_id===id)?.erp_order_id??String(id)
@@ -939,10 +947,10 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       <section v-if="view==='pending'" class="pending-batch-card">
         <div>
           <strong>待发货 · 批量登记</strong>
-          <small v-if="canOperate && speedaDispatch">4PX 自动推单：{{ speedaDispatch.enabled?'候选队列已启用':'尚未启用（仅检查）' }}；其他物流商保持原流程。</small>
+          <small v-if="canOperate && speedaDispatch">速达人工下单 · API 单号查询预览；暂不自动回填或确认发货。</small>
         </div>
         <div class="actions">
-          <button v-if="canOperate && speedaDispatch" type="button" class="secondary" data-testid="speeda-pending-submit" :disabled="speedaBusy||!speedaScope.length" @click="submitSpeeda">{{ speedaDispatch.enabled?'提交4PX推单':'检查4PX推单' }}（{{ selectedBulkOrderIds.length?'已选':'本页' }} {{ speedaScope.length }} 单）</button>
+          <button v-if="canOperate && speedaDispatch" type="button" class="secondary" data-testid="speeda-readback-query" :disabled="speedaBusy||!speedaScope.length" @click="querySpeeda">{{ speedaBusy?'查询中…':'查询速达单号' }}（{{ selectedBulkOrderIds.length?'已选':'本页' }} {{ speedaScope.length }} 单）</button>
           <a @click.prevent="downloadLogisticsExport" class="secondary" href="/logistics/china/pending-batch/export-sku-merged" data-testid="download-domestic-sku-merged">下载SKU合并版表</a>
           <a @click.prevent="downloadLogisticsExport" v-if="selectedBulkOrderIds.length" class="secondary" :href="'/logistics/china/pending-batch/export?'+selectedExportQuery" data-testid="download-domestic-selected">下载已选 {{ selectedBulkOrderIds.length }} 单</a>
           <a @click.prevent="downloadLogisticsExport" class="primary" href="/logistics/china/pending-batch/export">下载待发货批量表</a>
@@ -950,9 +958,9 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </div>
       </section>
 
-      <section v-if="view==='pending' && speedaResults.length" class="pending-batch-card" data-testid="speeda-pending-results">
-        <div><strong>4PX 推单结果</strong>
-          <small v-for="result in speedaResults" :key="result.order_id">{{ speedaOrderLabel(result.order_id) }}：{{ result.reason }}</small>
+      <section v-if="view==='pending' && speedaResults.length" class="pending-batch-card" data-testid="speeda-readback-results">
+        <div><strong>速达查询结果 · 仅预览</strong>
+          <small v-for="result in speedaResults" :key="result.order_id">{{ speedaOrderLabel(result.order_id) }}：{{ speedaStatusText(result.status) }}<template v-if="result.tracking_number"> · {{ result.tracking_number }}</template><template v-if="result.transfer_number"> · 转单号 {{ result.transfer_number }}</template></small>
         </div><button type="button" class="secondary" @click="speedaResults=[]">关闭</button>
       </section>
       <section v-if="view==='stockout' && canOperate && selectedBulkOrderIds.length" class="pending-batch-card">

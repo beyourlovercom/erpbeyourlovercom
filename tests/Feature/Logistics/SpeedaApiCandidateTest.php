@@ -11,6 +11,7 @@ use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
@@ -69,6 +70,97 @@ final class SpeedaApiCandidateTest extends TestCase
         $o->operationalMarkers()->create(['marker' => 'domestic_reviewed', 'marked_at' => now()]);
 
         return $o;
+    }
+
+    public function test_batch_readback_matches_by_reference_not_response_position(): void
+    {
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90003-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST003'],
+                ['status' => 'false', 'msg' => '单号不存在', 'order_customerinvoicecode' => 'C90001-007,C90002-007,C90003-007'],
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1235', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $rows = app(HualeiGateway::class)->batchLookup(['C90001-007', 'C90002-007', 'C90003-007']);
+        $this->assertSame('TEST001', $rows['C90001-007']['tracking_number']);
+        $this->assertSame('not_confirmed', $rows['C90002-007']['status']);
+        $this->assertSame('TEST003', $rows['C90003-007']['tracking_number']);
+        $this->assertFalse($rows['C90003-007']['account_verified']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_batch_readback_rejects_unrequested_reference(): void
+    {
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'OTHER-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST003'],
+            ],
+        ])]);
+        $this->expectExceptionMessage('SPEEDA_BATCH_SCOPE_MISMATCH');
+        app(HualeiGateway::class)->batchLookup(['C90001-007']);
+    }
+
+    public function test_batch_readback_rejects_duplicate_tracking(): void
+    {
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ['status' => '200', 'order_customerinvoicecode' => 'C90002-007', 'order_id' => '1235', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $this->expectExceptionMessage('SPEEDA_BATCH_DUPLICATE_TRACKING');
+        app(HualeiGateway::class)->batchLookup(['C90001-007', 'C90002-007']);
+    }
+
+    public function test_readback_preview_is_only_for_4px_and_never_writes_tracking(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $other = $this->order('Weship', 90002);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $r = app(SpeedaReadbackPreview::class)->preview([$o->id, $other->id]);
+        $this->assertTrue($r['preview']);
+        $this->assertCount(1, $r['rows']);
+        $this->assertSame('matched', $r['rows'][0]['status']);
+        $this->assertSame($o->id, $r['rows'][0]['order_id']);
+        $this->assertSame('1234', $r['rows'][0]['provider_order_id']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertNull($other->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007');
+    }
+
+    public function test_readback_route_requires_logistics_execution_and_preserves_pending(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $other = $this->order('Weship', 90002);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+            ],
+        ])]);
+        $this->actingAs($this->operator(false))->postJson('/logistics/china/speeda/readback', ['order_ids' => [$o->id]])->assertForbidden();
+        Http::assertNothingSent();
+        $this->actingAs($this->operator())->postJson('/logistics/china/speeda/readback', ['order_ids' => [$o->id, $other->id]])
+            ->assertOk()->assertJsonPath('preview', true)->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.order_id', $o->id)->assertJsonPath('rows.0.tracking_number', 'TEST001');
+        Http::assertSentCount(1);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
     }
 
     private function declarations(Order $o): array
