@@ -37,7 +37,7 @@ try{
   await page.getByRole('link',{name:'预警设置',exact:true}).click();
   await page.waitForURL(u=>u.pathname.endsWith('/restock-gaps/settings'));
   const factoryBox=page.locator('.scope-warehouses label').filter({hasText:'FACTORY'}).getByRole('checkbox');assert(await factoryBox.isChecked());await factoryBox.uncheck();assert(!(await factoryBox.isChecked()));await factoryBox.check();
-  const search=page.getByLabel('搜索产品');await search.fill('UAT-GAP-RISK');
+  const search=page.getByLabel('搜索产品');await search.fill('UAT-MULTI&SKU');const multi=page.getByLabel('纳入 UAT-MULTI&SKU',{exact:true});await multi.waitFor();assert(await multi.isDisabled());assert(!(await multi.isChecked()));await page.getByRole('button',{name:'纳入筛选结果'}).click();assert(!(await multi.isChecked()));await search.fill('UAT-GAP-RISK');
   const captureDir=process.env.BYL_GAP_SETTINGS_CAPTURE_DIR;
   if(captureDir){assert(path.isAbsolute(captureDir));await mkdir(captureDir,{recursive:true});}
   const capture=async(name,locator)=>{if(captureDir)await locator.screenshot({path:path.join(captureDir,name+'.png'),animations:'disabled'})};

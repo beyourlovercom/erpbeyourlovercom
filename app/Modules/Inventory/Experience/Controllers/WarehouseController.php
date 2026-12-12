@@ -509,7 +509,7 @@ final class WarehouseController
         }
 
         $available = $this->availability->forRows($w->inventories);
-        $factoryMetrics = $code === 'FACTORY' ? $this->factoryDemand->forInventories($w->inventories) : [];
+        $factoryMetrics = $code === 'FACTORY' ? $this->factoryDemand->forInventories($w->inventories->filter(fn($i)=>!\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($i->product->sku))) : [];
         $lastReadByProduct = $code === 'US-LA' ? $this->lastReadStock->forWarehouse($w) : [];
 
         $lastConfirmedSync = InventorySyncBatch::query()

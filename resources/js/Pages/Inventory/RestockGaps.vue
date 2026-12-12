@@ -19,7 +19,7 @@ const tabs:{id:State;label:string;summary:string}[]=[
 {id:'resolved',label:'已解除',summary:'已无当前断档风险'},
 ]
 const plans:Record<string,string>={wait:'接受断货，等待上架',factory_direct:'中国工厂临时直发',transfer:'其他海外仓调拨',air:'加急空运补货'}
-const reasons:Record<string,string>={scope_paused:'已暂停监控，保留最后风险快照',scope_resumed:'恢复监控后仍需处理',new_risk:'首次发现断档风险',eta_delayed:'上架日期累计延误',eta_lost:'预计上架日期丢失',supply_missing:'补货批次缺失或取消',supply_reduced:'补货数量减少',shortfall_increased:'缺货量显著扩大',gap_earlier:'预计断货提前',scheduled_review:'计划复核到期',putaway_overdue:'预计上架逾期',data_unverified:'库存数据待核对',unexpected_stockout:'提前实际缺货'}
+const reasons:Record<string,string>={multi_sku_excluded:'组合 SKU 不参与备货，已暂停监控',scope_paused:'已暂停监控，保留最后风险快照',scope_resumed:'恢复监控后仍需处理',new_risk:'首次发现断档风险',eta_delayed:'上架日期累计延误',eta_lost:'预计上架日期丢失',supply_missing:'补货批次缺失或取消',supply_reduced:'补货数量减少',shortfall_increased:'缺货量显著扩大',gap_earlier:'预计断货提前',scheduled_review:'计划复核到期',putaway_overdue:'预计上架逾期',data_unverified:'库存数据待核对',unexpected_stockout:'提前实际缺货'}
 const selected=ref<Row|null>(null), dialog=ref<HTMLDialogElement|null>(null), rules=ref(false)
 const search=ref(props.filters.q), warehouse=ref(props.filters.warehouse_id)
 const refreshForm=useForm({warehouse_id:props.filters.warehouse_id})

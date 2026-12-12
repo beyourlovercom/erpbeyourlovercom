@@ -43,11 +43,14 @@ final class RestockGapCases
             $existing=DB::table(self::TABLE)->where('warehouse_id',$warehouse->id)->get()->keyBy('product_id');
             $scope=$this->scope->current();
             $changed=0;
+            $skuByProduct=DB::table('products')->whereIn('id',$existing->keys()->all())->pluck('sku','id');
             foreach($existing as $id=>$row){
-                if(!$this->scope->allows($scope,(int)$warehouse->id,(int)$id) && $row->state!=='paused'){
-                    DB::table(self::TABLE)->where('id',$row->id)->update(['state'=>'paused','paused_from_state'=>$row->state,'reason'=>'scope_paused','revision'=>$row->revision+1,'updated_at'=>now()]);
+                if(($multi=\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($skuByProduct[$id]??null)) || !$this->scope->allows($scope,(int)$warehouse->id,(int)$id)){
+                    if($row->state==='paused')continue;
+                    $pauseReason=$multi?'multi_sku_excluded':'scope_paused';
+                    DB::table(self::TABLE)->where('id',$row->id)->update(['state'=>'paused','paused_from_state'=>$row->state,'reason'=>$pauseReason,'revision'=>$row->revision+1,'updated_at'=>now()]);
                     $this->clearUnread($row->id);
-                    $this->audit->record(AuditActor::system(AuditSource::InternalSystem),'inventory.restock_gap.transition','inventory_restock_gap_case',$row->id,['state'=>$row->state,'reason'=>$row->reason],['state'=>'paused','reason'=>'scope_paused']);
+                    $this->audit->record(AuditActor::system(AuditSource::InternalSystem),'inventory.restock_gap.transition','inventory_restock_gap_case',$row->id,['state'=>$row->state,'reason'=>$row->reason],['state'=>'paused','reason'=>$pauseReason]);
                     $changed++;
                 }
             }
@@ -121,6 +124,7 @@ final class RestockGapCases
             $row=DB::table(self::TABLE)->where('id',$id)->lockForUpdate()->first();
             abort_unless($row && collect($this->source->warehouses())->contains(fn($w)=>(int)$w->id===(int)$row->warehouse_id),404);
             abort_unless((int)$row->revision===$revision && in_array($row->state,['needs_action','following'],true),409,'风险状态已更新，请刷新后确认。');
+            abort_if(\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku(DB::table('products')->where('id',$row->product_id)->value('sku')),409,'组合 SKU 不参与备货预警。');
             $current=$this->decode($row->current_snapshot);
             abort_unless($current['data_valid'],409,'库存数据未确认，不能将未知库存视为已处理的缺货。');
             $today=now('Asia/Shanghai')->toDateString();
