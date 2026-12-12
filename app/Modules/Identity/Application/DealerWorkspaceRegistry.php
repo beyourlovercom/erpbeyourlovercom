@@ -4,7 +4,7 @@ namespace App\Modules\Identity\Application;
 
 final class DealerWorkspaceRegistry
 {
-    public const PAGES = ['import' => '导入 / 复制订单', 'order' => '订单列表', 'price' => '合作报价', 'inventory' => '合作库存', 'accounting' => '财务结算'];
+    public const PAGES = ['import' => '导入 / 复制订单', 'order' => '订单列表', 'price' => '合作报价', 'inventory' => '合作库存', 'accounting' => '财务结算', 'settings' => '设置'];
 
     public static function get(string $key): array
     {

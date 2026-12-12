@@ -41,15 +41,67 @@ final class DealerWooBridge
         return ['configured' => $c !== null, 'enabled' => (bool) ($c->enabled ?? false), 'url' => $c ? 'https://'.$c->host : null];
     }
 
-    public function configure(array $data, $actor): array
+    public static function canConfigure($actor): bool
     {
-        abort_unless($actor->can('system.permissions.manage'), 403);
-        $host = DealerWooHttp::host($data['url']);
+        return $actor && $actor->is_active && (ChunyiWorkspaceAccess::external($actor) || $actor->can('system.permissions.manage'));
+    }
+
+    private function validatedHost(string $url): string
+    {
+        $host = DealerWooHttp::host($url);
         $identity = preg_replace('/^www\./', '', $host);
         $primary = preg_replace('/^www\./', '', strtolower((string) parse_url((string) config('services.woocommerce.url'), PHP_URL_HOST)));
-        if ($identity === $primary || $identity === 'beyourlover.com') {
-            throw ValidationException::withMessages(['url' => '禁止将 BYL 主站绑定为经销商网站。']);
+        foreach (array_filter([$primary, 'beyourlover.com']) as $reserved) {
+            if ($host === $reserved || str_ends_with($host, '.'.$reserved)) {
+                throw ValidationException::withMessages(['url' => '禁止将 BYL 主站或内部站点绑定为经销商网站。']);
+            }
         }
+        $c = $this->connection();
+        if ($c && $c->host !== $host) {
+            throw ValidationException::withMessages(['url' => '已绑定的网站不可直接更换；请联系管理员审核来源身份迁移。']);
+        }
+        if (DB::table('dealer_woo_connections')->where('host_identity', $identity)->where('company_id', '!=', $this->workspace()['company_id'])->exists()) {
+            throw ValidationException::withMessages(['url' => '该网站已绑定，禁止跨经销商共用。']);
+        }
+
+        return $host;
+    }
+
+    public function testConnection(array $data, $actor): array
+    {
+        ChunyiWorkspaceAccess::authorize($actor);
+        abort_unless(self::canConfigure($actor), 403);
+        $host = $this->validatedHost($data['url']);
+        $c = $this->connection();
+        if ($c && $c->host !== $host) {
+            throw ValidationException::withMessages(['url' => '已绑定的网站不可直接更换。']);
+        }
+        if (isset($data['consumer_key'], $data['consumer_secret'])) {
+            $candidate = (object) [
+                'host' => $host,
+                'consumer_key_encrypted' => Crypt::encryptString($data['consumer_key']),
+                'consumer_secret_encrypted' => Crypt::encryptString($data['consumer_secret']),
+            ];
+        } elseif ($c) {
+            $candidate = $c;
+        } else {
+            throw ValidationException::withMessages(['connection' => '首次测试必须提供完整 API 密钥。']);
+        }
+        // Test even when disabled; do not persist configuration or return remote order data.
+        $rows = $this->http->fetch($candidate, ['per_page' => 1, 'page' => 1, '_fields' => 'id']);
+        if (count($rows) > 1 || ($rows && (! is_array($rows[0]) || ! filter_var($rows[0]['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])))) {
+            throw ValidationException::withMessages(['connection' => '站点返回的 WooCommerce 订单格式不正确。']);
+        }
+
+        return ['ok' => true, 'message' => '连接成功，WooCommerce 订单读取权限可用。测试未保存设置、未导入订单。'];
+    }
+
+    public function configure(array $data, $actor): array
+    {
+        ChunyiWorkspaceAccess::authorize($actor);
+        abort_unless(self::canConfigure($actor), 403);
+        $host = $this->validatedHost($data['url']);
+        $identity = preg_replace('/^www\./', '', $host);
         $w = $this->workspace();
 
         return DB::transaction(function () use ($data, $actor, $host, $w, $identity) {

@@ -35,13 +35,22 @@ class DealerWooHttp
         }
         try {
             $response = Http::acceptJson()->withBasicAuth(Crypt::decryptString($connection->consumer_key_encrypted), Crypt::decryptString($connection->consumer_secret_encrypted))
-                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [CURLOPT_RESOLVE => [$host.':443:'.$ips[0]]],
+                ->withOptions(['allow_redirects' => false, 'proxy' => '', 'curl' => [CURLOPT_RESOLVE => [$host.':443:'.$ips[0]], CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4],
                     'progress' => function ($total, $downloaded) {
                         if ($total > 4 * 1024 * 1024 || $downloaded > 4 * 1024 * 1024) {
                             throw new \RuntimeException('Response too large');
                         }
                     }])
                 ->connectTimeout(5)->timeout(20)->get('https://'.$host.'/wp-json/wc/v3/orders', $query);
+            if (in_array($response->status(), [401, 403], true)) {
+                throw ValidationException::withMessages(['connection' => 'API 认证或读取权限失败，请检查密钥、Read 权限及站点防护。']);
+            }
+            if ($response->status() === 404) {
+                throw ValidationException::withMessages(['connection' => '未找到 WooCommerce REST API，请检查网站根域名、WooCommerce 和固定链接设置。']);
+            }
+            if ($response->status() === 429) {
+                throw ValidationException::withMessages(['connection' => '网站限制请求频率，请稍后重试。']);
+            }
             if (! $response->successful() || strlen($response->body()) > 4 * 1024 * 1024) {
                 throw new \RuntimeException('Remote response rejected');
             }
@@ -51,8 +60,10 @@ class DealerWooHttp
             }
 
             return $rows;
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (\Throwable) {
-            throw ValidationException::withMessages(['connection' => 'WooCommerce 读取失败，请管理员检查 HTTPS、API Read 权限和站点防护。']);
+            throw ValidationException::withMessages(['connection' => 'WooCommerce 读取失败，请检查 HTTPS、API Read 权限和站点防护。']);
         }
     }
 }

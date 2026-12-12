@@ -24,7 +24,7 @@ final class RestrictChunyiExternalWorkspace
         $w = DealerAccountAccess::workspace($request->user());
         abort_unless($w, 403);
         $prefix = 'orders.collaboration.'.$w['key'];
-        $allowed = ['', 'order', 'import', 'preview', 'confirm', 'template', 'price', 'inventory', 'accounting', 'accounting.export', 'export', 'edit', 'update', 'woo.list', 'woo.preview', 'woo.confirm'];
+        $allowed = ['', 'order', 'import', 'preview', 'confirm', 'template', 'price', 'inventory', 'accounting', 'accounting.export', 'export', 'edit', 'update', 'woo.list', 'woo.preview', 'woo.confirm', 'settings', 'woo.configure', 'woo.test'];
         if (in_array($name, array_map(fn ($suffix) => $prefix.($suffix === '' ? '' : '.'.$suffix), $allowed), true)) {
             return $next($request);
         }
