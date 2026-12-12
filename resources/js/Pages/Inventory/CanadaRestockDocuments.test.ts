@@ -63,6 +63,17 @@ describe('CA documents',()=>{
   expect(click).toHaveBeenCalledOnce();expect(w.text()).toContain('资料已准备并下载')
   w.unmount();await vi.runAllTimersAsync();click.mockRestore();vi.unstubAllGlobals();vi.useRealTimers()
  })
+ it('shows all final download rows while unbound and exposes a separate admin test link',async()=>{
+  vi.resetAllMocks();vi.mocked(axios.get).mockResolvedValue({data:{inbound:{status:'not_created',label_ready:false}}})
+  const w=mount(Documents,{props:{...props,testAvailable:true}});await flushPromises()
+  expect(w.find('.download-row').attributes('href')).toBe('/logistics/independent-restock/5/versions/2/download')
+  expect(w.findAll('button.download-row')).toHaveLength(3)
+  expect(w.findAll('button.download-row').every(b=>b.attributes('disabled')!==undefined)).toBe(true)
+  expect(w.find('.full-download').attributes('disabled')).toBeDefined()
+  expect(w.find('.ca-review').attributes('open')).toBeUndefined()
+  expect(w.find('.test-download a[href$="/test-download/all"]').exists()).toBe(true)
+  expect(axios.post).not.toHaveBeenCalled();w.unmount()
+ })
  it('read-only employee cannot submit or generate',async()=>{
   vi.resetAllMocks();vi.mocked(axios.get).mockResolvedValue({data:state})
   const w=mount(Documents,{props:{...props,canOperate:false}});await flushPromises()

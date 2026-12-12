@@ -2,11 +2,13 @@
 
 namespace App\Modules\Identity\Experience\Controllers;
 
+use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\Exceptions\IdentityGuardException;
 use App\Modules\Identity\Application\PermissionCatalog;
 use App\Modules\Identity\Application\RolePreset;
 use App\Modules\Identity\Application\UserService;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -23,9 +25,9 @@ final class UserController
         $users = $this->users->list();
 
         return Inertia::render('Identity/Users/Index', [
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'users' => $users->map(fn (User $user): array => $this->userData($user))->values()->all(),
-            'rolePresets' => RolePreset::options(),
+            'rolePresets' => RolePreset::options(), 'dealerOptions' => DealerAccountAccess::options(),
             'selfId' => $request->user()?->getAuthIdentifier(),
         ]);
     }
@@ -33,7 +35,7 @@ final class UserController
     public function create(): Response
     {
         return Inertia::render('Identity/Users/Create', [
-            'rolePresets' => RolePreset::options(),
+            'rolePresets' => RolePreset::options(), 'dealerOptions' => DealerAccountAccess::options(),
         ]);
     }
 
@@ -52,7 +54,7 @@ final class UserController
 
         return Inertia::render('Identity/Users/Edit', [
             'user' => $this->userData($user),
-            'rolePresets' => RolePreset::options(),
+            'rolePresets' => RolePreset::options(), 'dealerOptions' => DealerAccountAccess::options(),
             'isSelf' => $request->user()?->is($user) ?? false,
             'permissionCatalog' => PermissionCatalog::groups(),
             'rolePermissions' => $this->effectiveRolePermissions($user),
@@ -79,7 +81,7 @@ final class UserController
     {
         $data = $request->validate($this->roleRules(), $this->messages());
         try {
-            $this->users->setRolePreset($user, RolePreset::from($data['role']), $request->user());
+            $this->users->setRolePreset($user, RolePreset::from($data['role']), $request->user(), $data);
         } catch (IdentityGuardException $exception) {
             throw ValidationException::withMessages(['user' => $exception->getMessage()]);
         }
@@ -145,6 +147,7 @@ final class UserController
     private function userData(User $user): array
     {
         $role = $user->roles->first();
+        $binding = DealerAccountAccess::binding($user);
         $preset = $role ? RolePreset::fromRoleKey($role->key) : null;
 
         return [
@@ -157,7 +160,7 @@ final class UserController
                 ? $user->customPermissions->pluck('key')->values()->all()
                 : [],
             'role' => $role ? ['key' => $role->key, 'label' => $role->label, 'preset' => $preset?->value] : null,
-            'created_at' => $user->created_at?->toIso8601String(),
+            'created_at' => $user->created_at?->toIso8601String(), 'dealer_company_id' => $binding ? (int) $binding->company_id : null, 'dealer_landing_key' => $binding?->landing_key,
         ];
     }
 
@@ -178,6 +181,8 @@ final class UserController
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
             'password' => ['required', 'string', 'min:6', 'confirmed'],
             'role' => ['required', Rule::in(array_column(RolePreset::options(), 'value'))],
+            'dealer_company_id' => ['required_if:role,dealer', 'nullable', 'integer'],
+            'dealer_landing_key' => ['required_if:role,dealer', 'nullable', 'string', 'max:40'],
         ];
     }
 
@@ -200,6 +205,8 @@ final class UserController
     {
         return [
             'role' => ['required', Rule::in(array_column(RolePreset::options(), 'value'))],
+            'dealer_company_id' => ['required_if:role,dealer', 'nullable', 'integer'],
+            'dealer_landing_key' => ['required_if:role,dealer', 'nullable', 'string', 'max:40'],
         ];
     }
 

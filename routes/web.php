@@ -29,6 +29,7 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/{id}/ca-inbound/documents', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'documents'])->whereNumber('id');
     Route::get('/{id}/ca-inbound', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'status'])->whereNumber('id');
     Route::middleware('can:logistics.operate')->group(function (): void {
+        Route::get('/{id}/ca-inbound/test-download/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'testDownload'])->whereNumber('id')->whereIn('kind',['warehouse','factory','all']);
         Route::post('/{id}/ca-inbound/preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'preview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/sku-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'skuPreview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/sku-register', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'skuRegister'])->whereNumber('id');

@@ -86,6 +86,38 @@ final class CanadaInboundRestockTest extends TestCase
             throw new RuntimeException('Unexpected network request: '.$method);
         });
     }
+    public function test_print_test_download_is_admin_and_fixed_order_only():void
+    {
+        $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
+        $u=auth()->user();
+        self::assertFalse($svc::authorized($u,4));
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertForbidden();
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Administrator->roleKey()],['label'=>'Administrator']);
+        $u->roles()->attach($role);
+        self::assertTrue($svc::authorized($u,4));
+        self::assertFalse($svc::authorized($u,5));
+        $this->get('/logistics/independent-restock/5/ca-inbound/test-download/all')->assertForbidden();
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertStatus(409);
+        self::assertFalse($svc::available($u,4));
+        $this->assertDatabaseCount('ca_restock_inbounds',0);$this->assertDatabaseCount('ca_sku_registrations',0);
+        self::assertSame([],$this->calls);
+    }
+    public function test_named_dede_can_access_only_the_fixed_acceptance_order():void
+    {
+        $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Logistics->roleKey()],['label'=>'Logistics']);
+        $dede=User::factory()->create(['id'=>19,'name'=>'dede','is_active'=>true]);
+        $dede->roles()->attach($role);
+        $other=auth()->user();$other->roles()->attach($role);
+        self::assertTrue($svc::authorized($dede,4));
+        self::assertFalse($svc::authorized($dede,5));
+        self::assertFalse($svc::authorized($other,4));
+        $this->actingAs($other)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertForbidden();
+        $this->actingAs($dede)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertStatus(409);
+        $dede->is_active=false;self::assertFalse($svc::authorized($dede,4));
+        $dede->is_active=true;$dede->name='other';self::assertFalse($svc::authorized($dede,4));
+        self::assertSame([],$this->calls);
+    }
     private function enableRegistration():void{
         $this->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class]);
         $this->withSession(['_token'=>'ca-sku-test-token'])->withHeader('X-CSRF-TOKEN','ca-sku-test-token');

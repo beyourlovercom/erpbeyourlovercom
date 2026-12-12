@@ -2,10 +2,12 @@
 
 namespace App\Modules\Orders\Experience\Controllers;
 
+use App\Modules\Identity\Application\DealerWorkspaceRegistry;
 use App\Modules\Orders\Application\ChunyiMonthlySettlement;
 use App\Modules\Orders\Application\ChunyiSettlementWorkbook;
 use App\Modules\Orders\Application\ChunyiWorkspaceAccess as Access;
 use App\Modules\Orders\Application\ChunyiWorkspaceIntake;
+use App\Modules\Orders\Application\ChunyiWorkspaceInventory;
 use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
@@ -21,9 +23,24 @@ final class ChunyiWorkspaceController
 {
     public function __construct(private readonly ChunyiWorkspaceQuote $quotes, private readonly ChunyiWorkspaceIntake $intake, private readonly OrderService $orders) {}
 
+    private function workspace(): array
+    {
+        $w = DealerWorkspaceRegistry::get(DealerWorkspaceRegistry::requestKey());
+
+        return ['key' => $w['key'], 'name' => $w['name'], 'prefix' => $w['prefix'], 'base' => '/orders/collaboration/'.$w['key']];
+    }
+
+    private function mtzn(): bool
+    {
+        return DealerWorkspaceRegistry::requestKey() === 'mtzn';
+    }
+
     private function access(Request $r, bool $write = false): void
     {
         Access::authorize($r->user());
+        if ($this->mtzn() && ! Access::external($r->user())) {
+            abort_unless($this->quotes->canViewInternal($r->user()), 403);
+        }
         if (! Access::external($r->user()) && $write) {
             abort_unless(OrderOmsAvailability::import($r->user()), 403);
         }
@@ -36,13 +53,13 @@ final class ChunyiWorkspaceController
     {
         $external = Access::external($r->user());
 
-        return ['canImport' => $external || OrderOmsAvailability::import($r->user()), 'canPrice' => $external || $this->quotes->canViewInternal($r->user()), 'canAccounting' => $external || $r->user()->can('accounting.view')];
+        return ['workspace' => $this->workspace(), 'canImport' => $external || OrderOmsAvailability::import($r->user()), 'canPrice' => $external || $this->quotes->canViewInternal($r->user()), 'canAccounting' => $external || $r->user()->can('accounting.view')];
     }
 
     public function order(Request $r)
     {
         $this->access($r);
-        if (! Access::external($r->user())) {
+        if (! $this->mtzn() && ! Access::external($r->user())) {
             return app(OrderController::class)->index($r);
         }
         $d = $r->validate(['view_state' => 'nullable|in:all,pending,shipped', 'search' => 'nullable|string|max:80', 'per_page' => 'nullable|in:20,50,100', 'sort' => 'nullable|in:date,order_number,status', 'direction' => 'nullable|in:asc,desc']);
@@ -52,7 +69,7 @@ final class ChunyiWorkspaceController
         $base = Order::query()->eligibleForOperations()->where('collaboration_partner_id', $p->id)->whereNull('fulfillment_parent_id')->where('order_kind', '!=', 'fulfillment_derived');
         $counts = ['all' => (clone $base)->count(), 'pending' => (clone $base)->where('order_status', 'pending_shipment')->count(), 'shipped' => (clone $base)->whereIn('order_status', ['shipped', 'completed', 'completed_delivered'])->count()];
 
-        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'order', 'orders' => $list->through(fn ($o) => $this->row($o))->toArray(), 'counts' => $counts, 'filters' => $d, 'external' => true]);
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'order', 'orders' => $list->through(fn ($o) => $this->row($o))->toArray(), 'counts' => $counts, 'filters' => $d, 'external' => Access::external($r->user()), ...$this->nav($r)]);
     }
 
     private function row($o): array
@@ -70,7 +87,7 @@ final class ChunyiWorkspaceController
     public function export(Request $r)
     {
         $this->access($r);
-        if (! Access::external($r->user())) {
+        if (! $this->mtzn() && ! Access::external($r->user())) {
             return app(OrderController::class)->export($r);
         }
         $d = $r->validate(['view_state' => 'nullable|in:all,pending,shipped', 'search' => 'nullable|string|max:80']);
@@ -86,7 +103,19 @@ final class ChunyiWorkspaceController
                 fputcsv($out, array_map(fn ($v) => preg_match('/^\s*[=+@-]/u', (string) $v) ? "'".$v : (string) $v, $row));
             }
             fclose($out);
-        }, 'CY-orders.csv', ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'private,no-store']);
+        }, $this->workspace()['prefix'].'-orders.csv', ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'private,no-store']);
+    }
+
+    public function inventory(Request $r)
+    {
+        $this->access($r);
+        if (! Access::external($r->user())) {
+            abort_unless($this->quotes->canViewInternal($r->user()), 403);
+        }
+        $report = app(ChunyiWorkspaceInventory::class)->current();
+
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'inventory', 'stockReport' => $report, 'external' => Access::external($r->user()), ...$this->nav($r)])
+            ->toResponse($r)->header('Cache-Control', 'private, no-store');
     }
 
     public function price(Request $r)
@@ -110,7 +139,7 @@ final class ChunyiWorkspaceController
     {
         $this->access($r, true);
 
-        return response(app(OrderOmsBatchImport::class)->template(), 200, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition' => 'attachment; filename="CY-Order-Template.xlsx"', 'Cache-Control' => 'private,no-store']);
+        return response(app(OrderOmsBatchImport::class)->template(), 200, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition' => 'attachment; filename="'.$this->workspace()['prefix'].'-Order-Template.xlsx"', 'Cache-Control' => 'private,no-store']);
     }
 
     private function input(Request $r): array
@@ -189,7 +218,7 @@ final class ChunyiWorkspaceController
     {
         $this->access($r);
         $d = $r->validate(['month' => 'nullable|date_format:Y-m', 'timezone' => 'nullable|in:UTC,Asia/Shanghai']);
-        $report = app(ChunyiMonthlySettlement::class)->report($d['month'] ?? now('UTC')->subMonthNoOverflow()->format('Y-m'), $d['timezone'] ?? 'UTC', 1200, 100, $export);
+        $report = app(ChunyiMonthlySettlement::class)->report($d['month'] ?? now('UTC')->subMonthNoOverflow()->format('Y-m'), $d['timezone'] ?? 'UTC', 1200, 100, $export, $this->mtzn() ? 'MTZN' : 'CHUNYI');
         // Customer projection: never expose internal handling, provider invoice IDs or financial audit notes.
         foreach ($report['rows'] as &$row) {
             $row['bill_evidence'] = null;
@@ -210,11 +239,12 @@ final class ChunyiWorkspaceController
         $this->access($r);
         if (! Access::external($r->user())) {
             abort_unless($r->user()->can('accounting.view'), 403);
-
-            return app(ChunyiAccountingController::class)->index($r);
+            if (! $this->mtzn()) {
+                return app(ChunyiAccountingController::class)->index($r);
+            }
         }
 
-        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'accounting', 'report' => $this->finance($r), 'external' => true]);
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'accounting', 'report' => $this->finance($r), 'external' => Access::external($r->user()), ...$this->nav($r)]);
     }
 
     public function accountingExport(Request $r)
@@ -223,9 +253,13 @@ final class ChunyiWorkspaceController
         if (! Access::external($r->user())) {
             abort_unless($r->user()->can('accounting.view'), 403);
 
-            return app(ChunyiAccountingController::class)->export($r);
+            if (! $this->mtzn()) {
+                return app(ChunyiAccountingController::class)->export($r);
+            }
         }
 
-        return app(ChunyiSettlementWorkbook::class)->download($this->finance($r, true));
+        $report = $this->finance($r, true);
+
+        return $this->mtzn() ? app(ChunyiSettlementWorkbook::class)->downloadGoodsReview($report, $this->workspace()['prefix']) : app(ChunyiSettlementWorkbook::class)->download($report);
     }
 }

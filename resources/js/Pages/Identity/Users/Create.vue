@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { computed,watch } from 'vue'
 import { Head, useForm } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 
-defineProps<{ rolePresets: { value: string; label: string }[] }>()
-const form = useForm({ name: '', email: '', password: '', password_confirmation: '', role: '' })
+const props=defineProps<{ rolePresets: { value: string; label: string }[]; dealerOptions?:{id:number;name:string;entries:{value:string;label:string}[]}[] }>()
+const form = useForm({ name: '', email: '', password: '', password_confirmation: '', role: '',dealer_company_id:null as number|null,dealer_landing_key:'' })
+const entries=computed(()=>(props.dealerOptions??[]).find(d=>d.id===form.dealer_company_id)?.entries??[])
+watch(()=>form.dealer_company_id,()=>{form.dealer_landing_key=entries.value[0]?.value??''})
 const submit = () => form.post('/settings/users')
 </script>
 <template>
@@ -27,6 +30,12 @@ const submit = () => form.post('/settings/users')
             </select>
           </label>
           <span v-if="form.errors.role" class="mvp-field-error">{{ form.errors.role }}</span>
+          <template v-if="form.role==='dealer'">
+            <label>关联经销商<select v-model="form.dealer_company_id" required><option :value="null" disabled>请选择 B2B 经销商</option><option v-for="d in dealerOptions" :key="d.id" :value="d.id">{{d.name}}</option></select></label>
+            <span v-if="form.errors.dealer_company_id" class="mvp-field-error">{{form.errors.dealer_company_id}}</span>
+            <label>默认登录入口<select v-model="form.dealer_landing_key" required><option value="" disabled>请选择入口</option><option v-for="e in entries" :key="e.value" :value="e.value">{{e.label}}</option></select></label>
+            <span v-if="form.errors.dealer_landing_key" class="mvp-field-error">{{form.errors.dealer_landing_key}}</span>
+          </template>
         </div>
       </form>
     </section>

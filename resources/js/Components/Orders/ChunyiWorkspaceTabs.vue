@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import {Link} from '@inertiajs/vue3'
-withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean}>(),{canImport:true,canPrice:true,canAccounting:true})
-const base='/orders/collaboration/cy'
+withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;dealerName?:string;base?:string}>(),{canImport:true,canPrice:true,canAccounting:true,dealerName:"春意",base:"/orders/collaboration/cy"})
+
 </script>
 <template>
-<nav class="cy-workspace-tabs" aria-label="春意工作台">
+<nav class="cy-workspace-tabs" :aria-label="dealerName+'工作台'">
 <Link v-if="canImport" :href="base+'/import'" :class="{active:active==='import'}">导入 / 复制订单</Link>
-<Link :href="base+'/order'" :class="{active:active==='order'}">春意订单列表</Link>
+<Link :href="base+'/order'" :class="{active:active==='order'}">{{dealerName}}订单列表</Link>
 <Link v-if="canPrice" :href="base+'/price'" :class="{active:active==='price'}">合作报价</Link>
+<Link v-if="canPrice" :href="base+'/inventory'" :class="{active:active==='inventory'}">合作库存</Link>
 <Link v-if="canAccounting" :href="base+'/accounting'" :class="{active:active==='accounting'}">财务结算</Link>
 </nav>
 </template>
