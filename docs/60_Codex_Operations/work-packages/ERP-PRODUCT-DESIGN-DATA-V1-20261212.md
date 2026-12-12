@@ -27,3 +27,8 @@ Baseline main: 78d30961022b5b0d2f12322f1d28b15abe437f8d. Separate release approv
 5. R6: isolated ERP testing on 007Windows, full affected CI, PR; separate release approval, applicable backup, deployment/readback and canonical changelog. Do not mark released until observed.
 ## Status
 R0 source audit completed against baseline; physical production schema, implementation, CI, UAT and release not yet verified. No production writes. This is a work package, not feature completion.
+
+## Owner-approved R1–R5 execution binding (2026-12-12)
+EXECUTION_PROVIDER: US_CODEX_CLI
+ONE_ACTIVE_IMPLEMENTATION_PROVIDER_PER_WORKTREE: true
+Implement R1–R5 within this worktree only, using the contract above; tests with isolated SQLite memory and frontend unit tests only; no shared runtime, production DB, actual orders, deployment, merge or other worktrees. Routine branch commit/push and one draft delivery PR authorized after verification; report exact tests, failures, and unmet requirements. R6 browser/007Windows UAT and production release remain separate. No migration unless explicitly approved; use the existing indexed register. If an ambiguity blocks an individual item, record it and complete independently safe items. Preserve draft vs published, product lock/revision, permission boundary and actual-carton snapshots. Do not copy production configuration or credentials. GPT direct R0 completed and handed over clean branch; no concurrent provider writes.
