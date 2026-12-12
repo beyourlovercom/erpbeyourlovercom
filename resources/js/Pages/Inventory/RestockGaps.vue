@@ -11,7 +11,7 @@ type State='needs_action'|'following'|'healthy_transit'|'resolved'|'paused'|'all
 type Batch={id:string;reference:string;kind:string;quantity:number;uncertain_quantity:number;expected_sellable_on:string|null}
 type Forecast={data_valid:boolean;available:number|null;daily_demand:number;days_of_cover:number|null;has_gap:boolean;gap_days:number;shortfall_qty:number;first_gap_on:string|null;forecast_through:string;as_of:string;unknown_eta_qty:number;batches:Record<string,Batch>;review_on?:string|null;demand_basis?:string;factory_demand?:number;factory_sales_90d?:number;factory_demand_manual?:boolean}
 type Row={id:number;warehouse_id:number;warehouse_name:string;sku:string;name:string;state:State;reason:string|null;revision:number;current:Forecast;accepted:Forecast|null;plan:string|null;note:string|null;accepted_at:string|null}
-const props=defineProps<{recent:{id:number;sku:string;warehouse_name:string;action:string;state:State|null;reason:string|null;created_at:string}[];counts:Record<string,number>;page:{data:Row[];current_page:number;last_page:number;per_page:number;total:number};warehouses:{id:number;name:string}[];filters:{warehouse_id:number|null;state:State;q:string;per_page:number};canOperate:boolean;canConfigure:boolean}>()
+const props=defineProps<{recent:{id:number;sku:string;warehouse_name:string;action:string;state:State|null;reason:string|null;created_at:string}[];counts:Record<string,number>;page:{data:Row[];current_page:number;last_page:number;per_page:number;total:number};warehouses:{id:number;name:string}[];filters:{warehouse_id:number|null;state:State;q:string;per_page:number};canOperate:boolean;canConfigure:boolean;embedded?:boolean}>()
 const tabs:{id:State;label:string;summary:string}[]=[
 {id:'needs_action',label:'需要我处理',summary:'新风险或关键变化'},
 {id:'following',label:'已处理 / 跟进中',summary:'保留风险，不重复催办'},
@@ -25,7 +25,7 @@ const search=ref(props.filters.q), warehouse=ref(props.filters.warehouse_id)
 const refreshForm=useForm({warehouse_id:props.filters.warehouse_id})
 const decision=useForm({revision:0,plan:'wait',note:'',review_on:'',acknowledged:false})
 const eta=useForm({warehouse_id:0,source_key:'',expected_sellable_on:''})
-const selectState=(state:State,page=1,perPage=props.filters.per_page)=>router.get('/inventory/restock-gaps',{state,warehouse_id:warehouse.value||undefined,q:search.value||undefined,page,per_page:perPage},{preserveState:true,preserveScroll:true,replace:true})
+const selectState=(state:State,page=1,perPage=props.filters.per_page)=>router.get(props.embedded?'/inventory/products':'/inventory/restock-gaps',{...(props.embedded?{view:'alerts'}:{}),state,warehouse_id:warehouse.value||undefined,q:search.value||undefined,page,per_page:perPage},{preserveState:true,preserveScroll:true,replace:true})
 const refresh=()=>{refreshForm.warehouse_id=warehouse.value;refreshForm.post('/inventory/restock-gaps/refresh',{preserveScroll:true})}
 const count=(state:State)=>Number(props.counts[state]||0)
 const risk=(r:Row)=>!r.current.data_valid?'库存待核对':r.current.has_gap?(r.current.available===0?'已缺货':'预计断货'):'库存可衔接'
@@ -56,9 +56,9 @@ const saveEta=()=>eta.post('/inventory/restock-gaps/eta',{preserveScroll:true,on
 </script>
 
 <template>
-<Head v-if="PageLayout===AuthenticatedLayout" title="库存预警与补货跟进 · BYL ERP"/>
-<PageLayout title="库存预警与补货跟进" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/inventory'},'补货断档预警']">
-<section class="mvp-page gap-workspace">
+<Head v-if="!embedded && PageLayout===AuthenticatedLayout" title="库存预警与补货跟进 · BYL ERP"/>
+<component :is="embedded?'div':PageLayout" v-bind="embedded?{}:{title:'库存预警与补货跟进',breadcrumbs:[{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/inventory'},'补货断档预警']}">
+<section class="gap-workspace" :class="{'mvp-page':!embedded}">
   <header class="mvp-page-heading"><div><h2>库存预警与补货跟进</h2></div><div class="mvp-actions"><Link v-if="canConfigure" href="/inventory/restock-gaps/settings" class="mvp-button">预警设置</Link><Link href="/inventory" class="mvp-button">库存概览</Link><button class="mvp-button" type="button" @click="openRules">提醒规则</button><button v-if="canOperate" class="mvp-button mvp-button-primary" type="button" :disabled="refreshForm.processing" @click="refresh">{{refreshForm.processing?'计算中…':'刷新风险'}}</button></div></header>
   <div class="gap-stats">
     <button v-for="tab in tabs" :key="tab.id" type="button" class="mvp-card gap-stat" :class="{active:filters.state===tab.id}" @click="selectState(tab.id)"><small>{{tab.label}}</small><strong :class="{'gap-danger':tab.id==='needs_action'}">{{count(tab.id)}}</strong><span>{{tab.summary}}</span></button>
@@ -100,7 +100,7 @@ const saveEta=()=>eta.post('/inventory/restock-gaps/eta',{preserveScroll:true,on
     <div v-else-if="selected.plan"><p>已确认方案：{{plans[selected.plan]||selected.plan}}</p><p v-if="selected.note">{{selected.note}}</p><p>复核日期：{{selected.accepted?.review_on||'—'}}</p><p v-if="selected.accepted_at">确认时间：{{selected.accepted_at}}</p></div>
   </div>
 </dialog>
-</PageLayout>
+</component>
 </template>
 
 <style scoped>
