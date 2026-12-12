@@ -14,6 +14,7 @@ use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
@@ -58,6 +59,8 @@ final class SpeedaApiCandidateTest extends TestCase
         $o->address()->create(['country' => 'US', 'recipient_name' => 'Synthetic', 'phone' => '000',
             'city' => 'Test City', 'postal_code' => '99999', 'address_line_1' => 'Test Road']);
         $p = Product::firstOrCreate(['sku' => 'SYNTHETIC'], ['name' => 'Synthetic', 'source_type' => 'manual', 'product_type' => 'simple']);
+        $p->update(['customs_us_title' => 'Synthetic item', 'customs_us_chinese_title' => '测试商品',
+            'customs_us_unit_usd' => '10.00', 'customs_us_evidence' => 'Synthetic valuation record']);
         $o->items()->create(['sku' => 'SYNTHETIC', 'product_id' => $p->id, 'product_summary' => 'Synthetic', 'quantity' => 2, 'unit_price' => 10, 'line_revenue' => 20]);
         $o->shipment()->create(['warehouse_id' => Warehouse::query()->where('code', 'FACTORY')->firstOrFail()->id,
             'shipment_status' => 'pending', 'carrier_selection_source' => 'manual', 'carrier' => $carrier, 'service' => $s->service_value, 'carrier_service_id' => $s->id]);
@@ -192,7 +195,6 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->setupGateway();
         config([
             'speeda_outbound.pending_enabled' => true,
-            'speeda_outbound.declarations' => ['SYNTHETIC' => ['title' => 'Synthetic item', 'unit_cents' => 600, 'currency' => 'USD']],
             'speeda_outbound.parcel_policies' => ['SD标准挂号-带电' => ['duty_type' => 'DDU', 'pieces' => 1]],
         ]);
     }
@@ -296,7 +298,7 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->pendingPolicy();
         Queue::fake();
         $a = $this->order();
-        config(['speeda_outbound.declarations' => []]);
+        $a->items()->firstOrFail()->product->update(['customs_us_evidence' => null]);
         $r = app(SpeedaPendingDispatch::class)->submit([$a->id], $this->operator()->id, false);
         $this->assertSame('blocked', $r[0]['status']);
         Queue::assertNothingPushed();
@@ -505,5 +507,22 @@ final class SpeedaApiCandidateTest extends TestCase
                 && $invoice['hs_code'] === '901910' && $invoice['sku'] === '测试商品'
                 && $invoice['invoice_amount'] === '12.00';
         });
+    }
+
+    public function test_profile_country_selection_and_mismatch_blocking(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $p = $a->items()->firstOrFail()->product;
+        $p->update(['customs_other_title' => 'Other synthetic item', 'customs_other_chinese_title' => '测试商品',
+            'customs_other_unit_usd' => '10.00', 'customs_other_evidence' => 'TEST-OTHER']);
+        $a->address()->update(['country' => 'CA']);
+        $d = ProductCustomsProfile::orderDeclarations($a->fresh(['items.product', 'address']));
+        $this->assertSame('Other synthetic item', array_values($d)[0]['title']);
+        $this->assertSame('20.00', array_values($d)[0]['total_amount']);
+        $p->update(['customs_other_unit_usd' => '1.00']);
+        $r = app(SpeedaPendingDispatch::class)->plan($a->id);
+        $this->assertSame('blocked', $r['status']);
+        Http::assertNothingSent();
     }
 }

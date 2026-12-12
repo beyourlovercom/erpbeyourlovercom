@@ -10,6 +10,7 @@ use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductCustomsProfile;
 use Illuminate\Database\Eloquent\Builder;
 use RuntimeException;
 
@@ -158,7 +159,8 @@ final class SpeedaPendingDispatch
             $order->id, $order->workflow_revision, $order->routing_revision, $s?->id, $s?->warehouse_id,
             $s?->carrier, $s?->service, $s?->carrier_service_id, $s?->carrier_selection_source,
             $order->address?->getAttributes(), $order->items->sortBy('id')->map(fn ($i) => $i->getAttributes())->values()->all(),
-            config('speeda_outbound.declarations'), config('speeda_outbound.parcel_policies'),
+            $order->items->sortBy('id')->map(fn ($i) => $i->product?->only(ProductCustomsProfile::fields()))->values()->all(),
+            config('speeda_outbound.parcel_policies'),
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 
@@ -171,21 +173,7 @@ final class SpeedaPendingDispatch
             || ! is_int($policy['pieces'] ?? null) || $policy['pieces'] < 1 || $policy['pieces'] > 100) {
             throw new RuntimeException('缺少已批准的税费及包裹件数规则');
         }
-        $catalog = config('speeda_outbound.declarations', []);
-        $declarations = [];
-        foreach ($order->items as $item) {
-            $d = $catalog[$item->product?->sku ?? ''] ?? null;
-            if (! is_array($d) || blank($d['title'] ?? null) || ! is_int($d['unit_cents'] ?? null)
-                || $d['unit_cents'] <= 0 || ! preg_match('/^[A-Z]{3}$/D', (string) ($d['currency'] ?? ''))
-                || $item->quantity < 1) {
-                throw new RuntimeException('缺少已批准的商品申报规则');
-            }
-            $declarations[$item->id] = ['title' => $d['title'], 'currency' => $d['currency'],
-                'total_amount' => number_format($d['unit_cents'] * $item->quantity / 100, 2, '.', '')];
-        }
-        if ($declarations === []) {
-            throw new RuntimeException('缺少已批准的商品申报规则');
-        }
+        $declarations = ProductCustomsProfile::orderDeclarations($order);
 
         return ['declarations' => $declarations, 'duty_type' => $policy['duty_type'], 'pieces' => $policy['pieces']];
     }

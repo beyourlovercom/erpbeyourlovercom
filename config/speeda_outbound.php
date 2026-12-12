@@ -14,8 +14,7 @@ return [
     'pending_enabled' => env('SPEEDA_PENDING_ENABLED', false),
     'auto_enabled' => env('SPEEDA_AUTO_ENABLED', false),
     'auto_min_shipment_id' => env('SPEEDA_AUTO_MIN_SHIPMENT_ID'),
-    // Empty until the approved declaration and parcel rules are supplied.
-    'declarations' => [],
+    // Customs facts come from the canonical product profile; parcel policy is separate.
     'parcel_policies' => [],
     'label_enabled' => env('SPEEDA_LABEL_ENABLED', false),
 ];

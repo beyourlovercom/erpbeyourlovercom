@@ -158,4 +158,20 @@ final class SpeedaV2EuropeanBarcodeTest extends TestCase
         $rows = $this->rows([$order], '纬狮');
         $this->assertSame('X', $rows['highest']);
     }
+    public function test_excel_uses_region_profile_only_for_verified_order_value(): void
+    {
+        $us = $this->order('CUSTOMS-US-TEST', 'US', '0697729139053', 913);
+        $p = $us->items()->firstOrFail()->product;
+        $p->update(['customs_us_title' => 'Synthetic item', 'customs_us_chinese_title' => '测试商品',
+            'customs_us_unit_usd' => '1.00', 'customs_us_evidence' => 'TEST-US']);
+        $row = $this->rows([$us->fresh()])[2];
+        $this->assertSame('Synthetic item', $row[12]);
+        $this->assertSame('测试商品', $row[13]);
+        $this->assertEquals(1, $row[15]);
+        $p->update(['customs_us_unit_usd' => '0.50']);
+        $row = $this->rows([$us->fresh()])[2];
+        $this->assertEmpty($row[12]);
+        $this->assertEmpty($row[15]);
+    }
+
 }

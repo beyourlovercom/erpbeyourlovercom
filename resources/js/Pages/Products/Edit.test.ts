@@ -340,4 +340,15 @@ describe('Products/Edit — 外部引用 compact identity', () => {
     const strip = wrapper.find('.erp-identity-strip')
     expect(strip.text()).not.toContain('Woo ID')
   })
+  it('keeps destination customs profile inputs inside the existing customs section', async () => {
+    const wrapper = mount(Edit, { props: { product: { ...manualProduct, customs_us_title: 'Synthetic item', customs_us_unit_usd: '20.00' } } })
+    const section = wrapper.get('#section-customs')
+    expect((section.get('#edit-customs-customs_us_title').element as HTMLInputElement).value).toBe('Synthetic item')
+    expect((section.get('#edit-customs-customs_us_unit_usd').element as HTMLInputElement).value).toBe('20.00')
+    expect((section.get('#edit-customs-customs_other_title').element as HTMLInputElement).value).toBe('')
+    await section.get('#edit-customs-customs_other_title').setValue('Other synthetic item')
+    expect((section.get('#edit-customs-customs_us_title').element as HTMLInputElement).value).toBe('Synthetic item')
+    wrapper.unmount()
+  })
+
 })

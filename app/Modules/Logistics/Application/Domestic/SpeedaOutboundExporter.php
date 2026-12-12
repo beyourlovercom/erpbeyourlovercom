@@ -6,6 +6,7 @@ use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Support\Countries\CountryStandard;
 use DomainException;
@@ -200,6 +201,26 @@ final class SpeedaOutboundExporter
             } else {
                 $sheet->setCellValue("W{$row}", '');
                 $sheet->setCellValue("X{$row}", '');
+            }
+
+            if ($speeda && $order->items->count() <= 2) {
+                try {
+                    $facts = ProductCustomsProfile::orderDeclarations($order);
+                } catch (RuntimeException) {
+                    // Preserve existing manual Excel flow where order-level valuation needs review.
+                    $facts = [];
+                }
+                if ($facts !== []) {
+                    foreach ($order->items->values() as $i => $item) {
+                        $fact = $facts[$item->id];
+                        [$en, $zh, $pick, $amount, $qty] = $i === 0 ? ['M', 'N', 'O', 'P', 'Q'] : ['R', 'S', 'T', 'U', 'V'];
+                        $sheet->setCellValueExplicit($en.$row, $fact['title'], DataType::TYPE_STRING);
+                        $sheet->setCellValueExplicit($zh.$row, $fact['chinese_title'], DataType::TYPE_STRING);
+                        $sheet->setCellValueExplicit($pick.$row, $this->finalSkus->forShipment($order->shipment, $item), DataType::TYPE_STRING);
+                        $sheet->setCellValue($amount.$row, (float) $fact['total_amount']);
+                        $sheet->setCellValue($qty.$row, (int) $item->quantity);
+                    }
+                }
             }
 
             if ($speeda) {

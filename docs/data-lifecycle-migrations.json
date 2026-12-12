@@ -130,5 +130,11 @@
     "growth_bound": "One stable collaboration partner identity for existing B2B dealer.",
     "retention": "Keep identity while referenced by order or dealer binding.",
     "recovery": "Refuse rollback while partner orders or active workspace bindings exist; use backup and reviewed forward repair."
+  },
+  "2026_12_12_093000_add_product_customs_profiles.php": {
+    "classification": "L1",
+    "growth_bound": "Eight nullable attributes per canonical product; no historical rows or default backfill.",
+    "retention": "Keep product declaration data and audit evidence; no automated deletion.",
+    "recovery": "Verify pre-release backup; preserve product profiles and audit before forward repair. No destructive rollback."
   }
 }
