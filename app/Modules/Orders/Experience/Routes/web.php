@@ -68,6 +68,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/orders/collaboration/cy/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.cy.import');
     Route::get('/orders/collaboration/cy/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.cy.edit');
     Route::patch('/orders/collaboration/cy/order/{order}', [ChunyiWorkspaceController::class, 'update'])->whereNumber('order')->middleware('throttle:10,1')->name('orders.collaboration.cy.update');
+    Route::get('/orders/collaboration/cy/settings', [ChunyiWorkspaceController::class, 'settings'])->name('orders.collaboration.cy.settings');
+    Route::post('/orders/collaboration/cy/settings/woo/test', [ChunyiWorkspaceController::class, 'wooTest'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.test');
+    Route::post('/orders/collaboration/cy/import/woo/configure', [ChunyiWorkspaceController::class, 'wooConfigure'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.configure');
+    Route::get('/orders/collaboration/cy/import/woo/list', [ChunyiWorkspaceController::class, 'wooList'])->middleware('throttle:10,1')->name('orders.collaboration.cy.woo.list');
+    Route::post('/orders/collaboration/cy/import/woo/preview', [ChunyiWorkspaceController::class, 'wooPreview'])->middleware('throttle:10,1')->name('orders.collaboration.cy.woo.preview');
+    Route::post('/orders/collaboration/cy/import/woo/confirm', [ChunyiWorkspaceController::class, 'wooConfirm'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.confirm');
     Route::get('/orders/collaboration/cy/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.cy.template');
     Route::post('/orders/collaboration/cy/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.cy.preview');
     Route::post('/orders/collaboration/cy/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.cy.confirm');
@@ -88,6 +94,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/orders/collaboration/mtzn/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.mtzn.import');
     Route::get('/orders/collaboration/mtzn/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.mtzn.edit');
     Route::patch('/orders/collaboration/mtzn/order/{order}', [ChunyiWorkspaceController::class, 'update'])->whereNumber('order')->middleware('throttle:10,1')->name('orders.collaboration.mtzn.update');
+    Route::get('/orders/collaboration/mtzn/settings', [ChunyiWorkspaceController::class, 'settings'])->name('orders.collaboration.mtzn.settings');
+    Route::post('/orders/collaboration/mtzn/settings/woo/test', [ChunyiWorkspaceController::class, 'wooTest'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.test');
+    Route::post('/orders/collaboration/mtzn/import/woo/configure', [ChunyiWorkspaceController::class, 'wooConfigure'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.configure');
+    Route::get('/orders/collaboration/mtzn/import/woo/list', [ChunyiWorkspaceController::class, 'wooList'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.woo.list');
+    Route::post('/orders/collaboration/mtzn/import/woo/preview', [ChunyiWorkspaceController::class, 'wooPreview'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.woo.preview');
+    Route::post('/orders/collaboration/mtzn/import/woo/confirm', [ChunyiWorkspaceController::class, 'wooConfirm'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.confirm');
     Route::get('/orders/collaboration/mtzn/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.mtzn.template');
     Route::post('/orders/collaboration/mtzn/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.preview');
     Route::post('/orders/collaboration/mtzn/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.confirm');

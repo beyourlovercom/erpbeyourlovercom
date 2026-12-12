@@ -127,3 +127,9 @@ Route::prefix('/api/internal/blue-label-worker')
         Route::post('/jobs/{job}/fail', [BlueLabelWorkerController::class, 'fail'])
             ->name('inventory.blue-label-worker.fail');
     });
+
+Route::middleware(['web', 'auth', 'can:inventory.view', 'can:inventory.warehouses.manage'])->group(function (): void {
+    Route::get('/inventory/restock-gaps/settings', [\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'index'])->name('inventory.restock-gaps.settings');
+    Route::post('/inventory/restock-gaps/settings/preview', [\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'preview'])->name('inventory.restock-gaps.settings.preview');
+    Route::post('/inventory/restock-gaps/settings',[\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'save'])->name('inventory.restock-gaps.settings.save');
+});

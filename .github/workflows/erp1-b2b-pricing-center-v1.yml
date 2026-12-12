@@ -41,7 +41,7 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck && npm run build
-      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php tests/Feature/Orders/ChunyiWorkspaceV3Test.php tests/Feature/Orders/MtznDealerWorkspaceTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Feature/Identity/DealerAccountMigrationTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php tests/Feature/Orders/ChunyiWorkspaceV3Test.php tests/Feature/Orders/MtznDealerWorkspaceTest.php tests/Feature/Orders/DealerWooBridgeTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Feature/Identity/DealerAccountMigrationTest.php tests/Architecture/ModuleProviderTest.php tests/Feature/AppShellNavigationTest.php
       - run: vendor/bin/phpunit tests/Feature/Orders/AmazonFbmBridgeTest.php tests/Unit/Orders/AmazonFbmCodecTest.php tests/Feature/Orders/OrderCollaborationPartnerImportTest.php tests/Feature/Orders/OrderOmsBatchImportTest.php tests/Feature/Orders/ShipmentNotificationTest.php
       - run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter='fourteen|b2b_menu'
       - name: Pinned isolated Chromium
@@ -104,7 +104,7 @@ jobs:
           extensions: mbstring, pdo_mysql, gd, zip, dom, xml
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php tests/Feature/Orders/ChunyiWorkspaceV3Test.php tests/Feature/Orders/MtznDealerWorkspaceTest.php
+      - run: vendor/bin/phpunit tests/Feature/B2b/PricingCenterTest.php tests/Feature/B2b/DropshippingWalletTest.php tests/Feature/Orders/ChunyiWorkspaceV3Test.php tests/Feature/Orders/MtznDealerWorkspaceTest.php tests/Feature/Orders/DealerWooBridgeTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
