@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParameterCenterNav from '../../Components/Products/ParameterCenterNav.vue'
 import { computed,ref } from 'vue'
 import { Head } from '@inertiajs/vue3'
 import GlobalGridTemplates from '../../Components/DataGrid/GlobalGridTemplates.vue'
@@ -10,7 +11,7 @@ const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 
 type Task = {product_id:number;sku:string|null;name:string|null;status:'已填'|'必填'|'待填';latest_status:string|null;required:boolean}
-const props=defineProps<{tasks:Task[];orderRegistryPilotEnabled?:boolean}>()
+const props=defineProps<{tasks:Task[];parameterCenterTabs?:{key:string;label:string;href:string}[];orderRegistryPilotEnabled?:boolean}>()
 const filter=ref('全部')
 const search=ref('')
 const categories=['全部','已填','待填','必填','其他']
@@ -28,6 +29,7 @@ const columns=[
 <template>
  <Head v-if="!inPilotHost" title="我的产品参数填报任务"/>
  <PageLayout title="我的产品参数任务" :breadcrumbs="['BYL ERP','Product OS','我的填报任务']">
+ <ParameterCenterNav :tabs="parameterCenterTabs" active="factory"/>
  <main class="factory-inbox">
   <header><h1>我的产品参数任务</h1><p>仅展示已指派给我的产品 · 直接填写参数与配件，无需另行发送表格</p></header>
   <div class="toolbar">
