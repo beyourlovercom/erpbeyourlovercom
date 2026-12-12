@@ -23,9 +23,9 @@ final class ProductDesignData
         'package_length_mm'=>'package_length_cm', 'package_width_mm'=>'package_width_cm', 'package_height_mm'=>'package_height_cm',
         'carton_length_mm'=>'carton_length_cm', 'carton_width_mm'=>'carton_width_cm', 'carton_height_mm'=>'carton_height_cm',
     ];
-    public const NUMERIC = ['net_weight_kg', 'color_box_gross_kg', 'flat_card_length_mm', 'flat_card_width_mm', 'estimated_contents_kg', 'carton_auxiliary_kg'];
+    public const DESIGN_NUMERIC_FIELDS = ['net_weight_kg', 'color_box_gross_kg', 'flat_card_length_mm', 'flat_card_width_mm', 'estimated_contents_kg', 'carton_auxiliary_kg'];
     public const INTEGERS = ['layout_length', 'layout_width', 'layout_height', 'flat_card_top', 'flat_card_bottom'];
-    public const TEXT = ['flat_card_material', 'proposed_barcode_69', 'design_note'];
+    public const DESIGN_TEXT_FIELDS = ['flat_card_material', 'proposed_barcode_69', 'design_note'];
 
     public function __construct(private readonly AuditRecorder $audit) {}
 
@@ -87,10 +87,10 @@ final class ProductDesignData
 
     public function normalize(array $input, bool $publish): array
     {
-        $allowed = array_merge(array_keys(self::MM_FIELDS), self::NUMERIC, self::INTEGERS, self::TEXT, ['not_applicable']);
+        $allowed = array_merge(array_keys(self::MM_FIELDS), self::DESIGN_NUMERIC_FIELDS, self::INTEGERS, self::DESIGN_TEXT_FIELDS, ['not_applicable']);
         $rules = ['input'=>['array:'.implode(',', $allowed)]];
         foreach (array_keys(self::MM_FIELDS) as $key) $rules['input.'.$key] = ['nullable','numeric','min:0.001','max:100000'];
-        foreach (self::NUMERIC as $key) $rules['input.'.$key] = ['nullable','numeric',in_array($key,['estimated_contents_kg','carton_auxiliary_kg'],true)?'min:0':'gt:0','max:100000'];
+        foreach (self::DESIGN_NUMERIC_FIELDS as $key) $rules['input.'.$key] = ['nullable','numeric',in_array($key,['estimated_contents_kg','carton_auxiliary_kg'],true)?'min:0':'gt:0','max:100000'];
         foreach (self::INTEGERS as $key) $rules['input.'.$key] = ['nullable','integer',str_starts_with($key,'layout_')?'min:1':'min:0','max:1000'];
         $rules['input.flat_card_material'] = ['nullable','string','max:255'];
         $rules['input.design_note'] = ['nullable','string','max:2000'];
@@ -100,9 +100,9 @@ final class ProductDesignData
         $valid = Validator::make(['input'=>$input], $rules)->validate()['input'] ?? [];
         $out = [];
         foreach (self::MM_FIELDS as $key=>$target) if (isset($valid[$key]) && $valid[$key]!=='') $out[$target] = round(ProductDesignCalculations::millimetresToCentimetres((float)$valid[$key]), 5);
-        foreach (self::NUMERIC as $key) if (isset($valid[$key]) && $valid[$key]!=='') $out[$key] = (float)$valid[$key];
+        foreach (self::DESIGN_NUMERIC_FIELDS as $key) if (isset($valid[$key]) && $valid[$key]!=='') $out[$key] = (float)$valid[$key];
         foreach (self::INTEGERS as $key) if (isset($valid[$key]) && $valid[$key]!=='') $out[$key] = (int)$valid[$key];
-        foreach (self::TEXT as $key) if (isset($valid[$key]) && trim($valid[$key])!=='') $out[$key] = trim($valid[$key]);
+        foreach (self::DESIGN_TEXT_FIELDS as $key) if (isset($valid[$key]) && trim($valid[$key])!=='') $out[$key] = trim($valid[$key]);
         $na = $valid['not_applicable'] ?? [];
         if ($na) { sort($na); $out['not_applicable'] = $na; }
         foreach (['flat_card'=>['flat_card_length_mm','flat_card_width_mm','flat_card_material','flat_card_top','flat_card_bottom'], 'color_box'=>['color_box_gross_kg'], 'product_dimensions'=>['design_product_length_cm','design_product_width_cm','design_product_height_cm']] as $group=>$fields) {

@@ -87,6 +87,16 @@ final class PermissionMatrixTest extends TestCase
         foreach (RolePreset::cases() as $preset) {
             $user = $this->userWithPreset($preset);
 
+            if ($preset === RolePreset::Designer) {
+                $this->assertTrue($user->hasPermission('products.design.operate'));
+                $this->assertFalse($user->hasPermission('products.view'));
+                $this->assertFalse($user->hasPermission('products.operate'));
+                $this->assertFalse($user->hasPermission('inventory.view'));
+                $this->assertFalse($user->hasPermission('inventory.operate'));
+                $this->assertFalse($user->hasPermission('orders.view'));
+                $this->assertFalse($user->hasPermission('customers.view'));
+                continue;
+            }
             if ($preset === RolePreset::DealerExternal) {
                 $this->assertFalse($user->hasPermission('products.view'));
                 $this->assertFalse($user->hasPermission('inventory.view'));
