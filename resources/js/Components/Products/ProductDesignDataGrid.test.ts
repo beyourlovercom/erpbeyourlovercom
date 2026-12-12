@@ -5,12 +5,12 @@ import ProductDesignDataGrid from './ProductDesignDataGrid.vue'
 
 vi.mock('axios',()=>({default:{get:vi.fn(),post:vi.fn(),isAxiosError:vi.fn(()=>false)}}))
 vi.mock('../DataGrid/GlobalGridTemplates.vue',()=>({default:{
- props:['rows','columns','page'],
+ name:'GlobalGridTemplates',props:['rows','columns','page'],
  template:'<div><div v-for="row in rows" :key="row.id"><slot name="cell-sku" :row="row"/><slot name="cell-package_size" :row="row"/><slot name="cell-formal_weight" :row="row"/><slot name="cell-layout" :row="row"/><slot name="cell-weights" :row="row"/><slot name="cell-count" :row="row"/><slot name="cell-gross" :row="row"/><slot name="cell-actions" :row="row"/></div></div>'
 }}))
 const revision='a'.repeat(64)
-const row={id:1,sku:'SF036C',name:'Fixture',revision,values:{package_length_cm:33.8,carton_gross_weight_kg:14,units_per_carton:6,weight_kg:1.2,barcode_69:'6977291391350'},sources:{carton_gross_weight_kg:{source:'calculated_estimate',actor_name:'Mark'}},derived:{carton_cbm:null}}
-const fixture={page:{data:[row],current_page:1,last_page:1,per_page:50,total:1},can_adopt_weight:false}
+const row={id:1,sku:'SF036C',name:'Fixture',brand:'Brand A',revision,values:{package_length_cm:33.8,carton_gross_weight_kg:14,units_per_carton:6,weight_kg:1.2,barcode_69:'6977291391350'},sources:{carton_gross_weight_kg:{source:'calculated_estimate',actor_name:'Mark'}},derived:{carton_cbm:null}}
+const fixture={page:{data:[row],current_page:1,last_page:1,per_page:50,total:1},brands:['Brand A','Brand B'],can_adopt_weight:false}
 describe('shared parameter workspace',()=>{
  beforeEach(()=>{
    vi.clearAllMocks()
@@ -33,6 +33,16 @@ describe('shared parameter workspace',()=>{
    expect(w.get('[role="dialog"]').text()).toContain('整箱 11.7 kg')
    expect(w.get('[role="dialog"]').text()).toContain('14 → 11.7')
    expect(w.get('[role="dialog"]').text()).toContain('factory')
+ })
+ it('offers the brand column and filters the full list by brand without discarding edits',async()=>{
+   const w=mount(ProductDesignDataGrid);await flushPromises()
+   const grid=w.findComponent({name:'GlobalGridTemplates'})
+   const props=grid.props()
+   expect(props?.columns).toEqual(expect.arrayContaining([expect.objectContaining({field:'brand',headerName:'品牌'})]))
+   await w.get('select[aria-label="品牌筛选"]').setValue('Brand A');await flushPromises()
+   expect(axios.get).toHaveBeenLastCalledWith('/products/parameter-master',{params:{q:undefined,brand:'Brand A',product_id:undefined,page:1,per_page:50}})
+   await w.get('input[aria-label="SF036C 整箱毛重"]').setValue('12')
+   expect(w.get('select[aria-label="品牌筛选"]').attributes('disabled')).toBeDefined()
  })
  it('rejects unknown SKU in batch paste without writing',async()=>{
    const w=mount(ProductDesignDataGrid);await flushPromises()

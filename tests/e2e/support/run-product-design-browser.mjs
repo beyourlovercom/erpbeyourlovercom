@@ -13,7 +13,7 @@ try {
   await runManagedChild('php',['artisan','migrate','--force','--quiet'],{env,timeout:30000});
   assertRuntimeEnvironment(env,run.runRoot,{allowPopulatedDatabase:true});
   await runManagedChild('php',['artisan','db:seed','--class=LocalUatSeeder','--force'],{env,timeout:30000,stdio:'ignore'});
-  const fixture = 'if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); $u=App\\Modules\\Identity\\Infrastructure\\Models\\User::create(["name"=>"Synthetic Designer","email"=>"designer@example.test","password"=>Illuminate\\Support\\Facades\\Hash::make(getenv("BYL_E2E_ACTIVE_PASSWORD")),"is_active"=>true]); $r=App\\Modules\\Identity\\Infrastructure\\Models\\Role::create(["key"=>"uat_design_only","label"=>"Designer UAT"]); foreach (App\\Modules\\Identity\\Application\\RolePreset::Designer->permissions() as $key) $r->permissions()->attach(App\\Modules\\Identity\\Infrastructure\\Models\\Permission::firstOrCreate(["key"=>$key],["label"=>$key])->id); $u->roles()->attach($r); App\\Modules\\Products\\Infrastructure\\Models\\Product::create(["sku"=>"UAT-DESIGN-SF036C","name"=>"Synthetic Design Product","barcode_69"=>"6977291391350","weight_kg"=>1.2,"standard_purchase_cost"=>321,"is_active"=>true]);';
+  const fixture = 'if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); $u=App\\Modules\\Identity\\Infrastructure\\Models\\User::create(["name"=>"Synthetic Designer","email"=>"designer@example.test","password"=>Illuminate\\Support\\Facades\\Hash::make(getenv("BYL_E2E_ACTIVE_PASSWORD")),"is_active"=>true]); $r=App\\Modules\\Identity\\Infrastructure\\Models\\Role::create(["key"=>"uat_design_only","label"=>"Designer UAT"]); foreach (App\\Modules\\Identity\\Application\\RolePreset::Designer->permissions() as $key) $r->permissions()->attach(App\\Modules\\Identity\\Infrastructure\\Models\\Permission::firstOrCreate(["key"=>$key],["label"=>$key])->id); $u->roles()->attach($r); App\\Modules\\Products\\Infrastructure\\Models\\Product::create(["sku"=>"UAT-DESIGN-SF036C","name"=>"Synthetic Design Product","brand"=>"UAT Brand A","barcode_69"=>"6977291391350","weight_kg"=>1.2,"standard_purchase_cost"=>321,"is_active"=>true]);';
   await runManagedChild('php',['artisan','tinker','--execute='+fixture],{env,timeout:30000});
   const factoryFixture = 'if (!app()->environment("testing") || DB::getDriverName()!=="sqlite" || realpath(DB::connection()->getDatabaseName())!==realpath(getenv("DB_DATABASE"))) throw new RuntimeException("unsafe fixture"); $u=App\\Modules\\Identity\\Infrastructure\\Models\\User::create(["name"=>"Synthetic Factory","email"=>"factory-design@example.test","password"=>Illuminate\\Support\\Facades\\Hash::make(getenv("BYL_E2E_ACTIVE_PASSWORD")),"is_active"=>true]); $r=App\\Modules\\Identity\\Infrastructure\\Models\\Role::create(["key"=>"uat_factory_design","label"=>"Factory UAT"]); foreach (["dashboard.view","products.parameters.submit"] as $key) $r->permissions()->attach(App\\Modules\\Identity\\Infrastructure\\Models\\Permission::firstOrCreate(["key"=>$key],["label"=>$key])->id); $u->roles()->attach($r); $p=App\\Modules\\Products\\Infrastructure\\Models\\Product::where("sku","UAT-DESIGN-SF036C")->firstOrFail(); App\\Modules\\Products\\Infrastructure\\Models\\ProductParameterTask::create(["product_id"=>$p->id,"assigned_user_id"=>$u->id,"enabled"=>true,"is_required"=>true,"required_fields"=>["package_length_cm"]]);';
   await runManagedChild('php',['artisan','tinker','--execute='+factoryFixture],{env,timeout:30000});
@@ -39,6 +39,13 @@ try {
   const searched=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/products/parameter-master')&&new URL(r.url()).searchParams.get('q')===sku);
   await page.getByRole('button',{name:'搜索',exact:true}).click();await searched;
   const grid=page.locator('[data-testid="erp-global-grid-v1"]');
+  const brandResponse=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/products/parameter-master')&&new URL(r.url()).searchParams.get('brand')==='UAT Brand A');
+  await page.getByLabel('品牌筛选').selectOption('UAT Brand A');await brandResponse;
+  await grid.getByText('UAT Brand A',{exact:true}).waitFor();
+  const filtered=await context.request.get('/products/parameter-master?brand=UAT%20Brand%20A',{headers:{Accept:'application/json'}});
+  assert.equal((await filtered.json()).page.total,1);
+  console.log('SHARED_BRAND_FILTER_AND_COLUMN_PASS');
+
   await grid.getByText(sku,{exact:true}).waitFor();
   const list=async()=>await (await context.request.get('/products/parameter-master?q='+sku,{headers:{Accept:'application/json'}})).json();
   let row=(await list()).page.data[0];assert.equal(row.sku,sku);assert(!('standard_purchase_cost' in row));
@@ -47,7 +54,7 @@ try {
   const factoryForbidden=await context.request.get('/products/factory-parameters',{maxRedirects:0,headers:{Accept:'application/json'}});assert.equal(factoryForbidden.status(),403);
   console.log('DESIGNER_LOGIN_SCOPE_PASS');
   await grid.getByRole('button',{name:'最大化列表'}).click();await page.getByRole('button',{name:'退出最大化'}).waitFor();await page.getByRole('button',{name:'退出最大化'}).click();
-  await grid.getByRole('button',{name:/列设置/}).click();const settings=page.getByRole('dialog',{name:'分类字段设置'});await settings.waitFor();await settings.getByRole('button',{name:'关闭',exact:true}).click();await settings.waitFor({state:'hidden'});
+  await grid.getByRole('button',{name:/列设置/}).click();const settings=page.getByRole('dialog',{name:'分类字段设置'});await settings.waitFor();await settings.locator('.grid-v2-field-name').filter({hasText:/^品牌$/}).waitFor();await settings.getByRole('button',{name:'关闭',exact:true}).click();await settings.waitFor({state:'hidden'});
   console.log('GRID_MAXIMIZE_COLUMNS_PASS');
   const productLength=grid.locator('.ag-row [col-id="product_size"] input[aria-label="'+sku+' 长"]');
   await productLength.waitFor();await productLength.fill('292');await productLength.press('Tab');assert.equal(await productLength.inputValue(),'292');

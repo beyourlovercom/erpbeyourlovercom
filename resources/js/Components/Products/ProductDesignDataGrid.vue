@@ -8,7 +8,7 @@ import type { TemplateRow } from '../DataGrid/GridTemplateCell'
 type Input = Record<string, string | number | null | string[]>
 type Source={source:string;actor_id?:number;actor_name?:string|null;updated_at?:string}
 type Snapshot={revision:string;values:Input;sources:Record<string,Source>;derived:{carton_cbm:number|null}}
-type Row = Snapshot & {id:number;sku:string;name:string}
+type Row = Snapshot & {id:number;sku:string;name:string;brand?:string|null}
 type Pager = {current_page:number;last_page:number;per_page:number;total:number}
 type Field = {key:string;label:string;type?:'text'|'number';integer?:boolean}
 type Group = {id:string;label:string;fields:Field[];width:number}
@@ -33,6 +33,7 @@ const groups:Group[] = [
 ]
 const allFields=groups.flatMap(g=>g.fields)
 const q=ref(props.initialSku), rows=ref<Row[]>([]), page=ref<Pager>({current_page:1,last_page:1,per_page:50,total:0})
+const brand=ref(''), brands=ref<string[]>([])
 const canAdoptWeight=ref(false)
 const changed=reactive<Record<number,Set<string>>>({})
 const history=ref<{id:number;actor:string|null;at:string;before:{fields?:Input};after:{fields?:Input}}[]>([])
@@ -49,6 +50,7 @@ const gridRows=computed<TemplateRow[]>(()=>rows.value.map(r=>({...r,status_label
 const columns:ColDef<TemplateRow>[]=[
  {field:'sku',headerName:'SKU',width:120,pinned:'left'},
  {field:'name',headerName:'产品名称',width:230},
+ {field:'brand',headerName:'品牌',width:125,sortable:false},
  {field:'status_label',headerName:'填写状态',width:120},
  ...groups.map(g=>({colId:g.id,headerName:g.label,width:g.width,sortable:false})),
  {field:'cbm',sortable:false,headerName:'CBM',width:100},
@@ -79,8 +81,8 @@ async function load(p=1,force=false){
  if(!force&&dirty.size){message.value='请先保存当前修改，或点击放弃修改。';return}
  busy.value=true;message.value=''
  try{
-   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,product_id:props.productId,page:p,per_page:page.value.per_page}})
-   rows.value=data.page.data;page.value=data.page;canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
+   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
+   rows.value=data.page.data;page.value=data.page;brands.value=data.brands??[];canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
    for(const key of Object.keys(changed))delete changed[Number(key)]
    for(const key of Object.keys(values))delete values[Number(key)]
    for(const key of Object.keys(errors))delete errors[Number(key)]
@@ -134,6 +136,10 @@ onMounted(()=>load())
     <div class="design-tools">
       <input v-if="!productId" v-model="q" placeholder="搜索 SKU / 产品名" aria-label="搜索 SKU / 产品名" @keydown.enter.prevent="load()"/>
 
+      <select v-if="!productId" v-model="brand" aria-label="品牌筛选" :disabled="busy||!!dirty.size" @change="load(1)">
+        <option value="">全部品牌</option>
+        <option v-for="item in brands" :key="item" :value="item">{{item}}</option>
+      </select>
       <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="load()">搜索</button>
       <button type="button" :disabled="busy" class="mvp-button mvp-button-secondary" @click="pasteOpen=!pasteOpen">批量粘贴</button>
       <span class="design-spacer"/>
@@ -151,6 +157,7 @@ onMounted(()=>load())
     </div>
     <GlobalGridTemplates namespace="grid.products.parameter-master.v12" title="产品参数" :columns="columns" :rows="gridRows" :required-column-ids="['sku','actions']" :page="page" :show-search="false" :default-pinned-right="1" row-identity-key="id" @page-change="load" @page-size-change="changePageSize">
       <template #cell-sku="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)">{{row.sku}}</button></template>
+      <template #cell-brand="{row}">{{row.brand||'—'}}</template>
       <template #cell-status_label="{row}"><span :title="errors[Number(row.id)]||''" :class="errors[Number(row.id)]?'text-red-700':''">{{errors[Number(row.id)]?'保存失败':dirty.has(Number(row.id))?'待保存':row.status_label}}<span v-if="derived(Number(row.id)).warning" title="排列超过外箱尺寸"> ⚠</span></span></template>
       <template v-for="group in groups" :key="group.id" v-slot:[`cell-${group.id}`]="{row}">
         <div class="design-cell"><input v-for="field in group.fields" :key="field.key" :aria-label="String(row.sku)+' '+field.label" :title="sourceLabel(rows.find(r=>r.id===Number(row.id))!,field.key)" :placeholder="field.label" :type="field.type??'number'" :step="field.integer?'1':'any'" :min="field.type==='text'?undefined:0" :value="fieldValue(Number(row.id),field.key)" :disabled="busy||!editable(field.key)" @input="fieldChanged(Number(row.id),field,$event)"/></div>

@@ -27,15 +27,17 @@ final class SharedProductParameterController
 
     public function index(Request $request, SharedProductParameters $master): JsonResponse
     {
-        $data=$request->validate(['q'=>'nullable|string|max:200','product_id'=>'nullable|integer|min:1','page'=>'nullable|integer|min:1','per_page'=>'nullable|integer|in:20,50,100']);
+        $data=$request->validate(['q'=>'nullable|string|max:200','brand'=>'nullable|string|max:255','product_id'=>'nullable|integer|min:1','page'=>'nullable|integer|min:1','per_page'=>'nullable|integer|in:20,50,100']);
         $base=$this->scope($request);
         if (!empty($data['product_id'])) {
             abort_unless((clone $base)->whereKey($data['product_id'])->exists(),403);
             $base->whereKey($data['product_id']);
         }
+        $brands=(clone $base)->whereNotNull('brand')->where('brand','!=','')->distinct()->orderBy('brand')->pluck('brand')->values();
+        if (isset($data['brand']) && $data['brand']!=='') $base->where('brand',$data['brand']);
         $q=trim($data['q']??'');
         if($q!=='') $base->where(fn($sub)=>$sub->where('sku','like','%'.$q.'%')->orWhere('name','like','%'.$q.'%'));
-        $page=$base->orderBy('sku')->orderBy('id')->paginate((int)($data['per_page']??50),['id','sku','name']);
+        $page=$base->orderBy('sku')->orderBy('id')->paginate((int)($data['per_page']??50),['id','sku','name','brand']);
         $rows=$master->forProductIds($page->getCollection()->modelKeys());
         $actors=collect($rows)->flatMap(fn($r)=>collect($r['sources'])->pluck('actor_id'))->filter()->unique()->values();
         $names=DB::table('users')->whereIn('id',$actors)->pluck('name','id');
@@ -43,8 +45,8 @@ final class SharedProductParameterController
             $row=$rows[$p->id];
             foreach($row['sources'] as &$source) if(isset($source['actor_id'])) $source['actor_name']=$names->get($source['actor_id']);
             unset($source);
-            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,...$row];
-        }),'can_adopt_weight'=>$request->user()->can('products.operate')]);
+            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'brand'=>$p->brand,...$row];
+        }),'brands'=>$brands,'can_adopt_weight'=>$request->user()->can('products.operate')]);
     }
 
     public function store(Request $request,int $product,SharedProductParameters $master): JsonResponse

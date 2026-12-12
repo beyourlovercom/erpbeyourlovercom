@@ -67,6 +67,25 @@ final class SharedProductParameterWorkspaceTest extends TestCase
         $this->assertDatabaseMissing('product_parameter_submissions',['product_id'=>$id,'status'=>'design_ref']);
     }
 
+    public function test_brand_filter_is_server_side_and_options_respect_product_scope(): void
+    {
+        $p=Product::create(['sku'=>'BRAND-A-001','name'=>'Fixture','brand'=>'Brand A']);
+        Product::create(['sku'=>'BRAND-B-001','name'=>'Fixture','brand'=>'Brand B']);
+        Product::create(['sku'=>'BRAND-A-002','name'=>'Fixture','brand'=>'Brand A']);
+        $designer=$this->actor(['products.design.operate']);
+        $factory=$this->actor(['products.parameters.submit']);
+        ProductParameterTask::create(['product_id'=>$p->id,'assigned_user_id'=>$factory->id,'enabled'=>true,'is_required'=>false,'required_fields'=>[]]);
+        $base='/products/parameter-master';
+        $this->actingAs($designer)->getJson($base.'?brand=Brand%20A')
+            ->assertOk()->assertJsonPath('page.total',2)->assertJsonPath('page.data.0.brand','Brand A')
+            ->assertJsonPath('brands',['Brand A','Brand B']);
+        $this->getJson($base.'?brand=Brand%20A&q=002')
+            ->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.sku','BRAND-A-002');
+        $this->actingAs($factory)->getJson($base.'?brand=Brand%20B')->assertOk()
+            ->assertJsonPath('page.total',0)->assertJsonPath('brands',['Brand A']);
+        $this->getJson($base.'?brand=Brand%20A')->assertOk()->assertJsonPath('page.total',1);
+    }
+
     public function test_unverified_estimate_is_visible_but_not_invented_for_actual_shipment_box(): void
     {
         $p=Product::create(['sku'=>'ESTIMATE-ONLY','name'=>'Fixture']);
