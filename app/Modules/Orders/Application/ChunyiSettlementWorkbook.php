@@ -29,6 +29,41 @@ final class ChunyiSettlementWorkbook
         $s->getStyle($range)->applyFromArray(['font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']], 'fill' => ['fillType' => 'solid', 'startColor' => ['rgb' => '34465D']], 'alignment' => ['vertical' => 'center', 'wrapText' => true]]);
     }
 
+    public function downloadGoodsReview(array $d, string $prefix)
+    {
+        $w = new Spreadsheet;
+        $s = $w->getActiveSheet()->setTitle('商品金额复核');
+        $this->row($s, 1, [$d['partner'].' · '.$d['month'].' · '.$d['timezone']]);
+        $this->row($s, 2, ['尾程、操作费和应付总额尚未确认；仅供商品金额复核，非付款通知。']);
+        $this->row($s, 4, ['ERP订单', '来源订单', 'SKU', '数量', '出库时间 UTC', '商品金额 USD', '尾程', '操作费', '应付总额']);
+        $this->header($s, 'A4:I4');
+        $n = 5;
+        foreach ($d['rows'] as $r) {
+            $this->row($s, $n++, [$r['erp_order_id'], $r['external_order_number'], $r['sku'], $r['quantity'], $r['shipped_at'], $r['goods_cents'] / 100, '待确认', '待确认', '待确认']);
+        }
+        $this->row($s, $n, ['商品金额小计', null, null, null, null, $d['totals']['goods_cents'] / 100]);
+        $s->getStyle('F5:F'.$n)->getNumberFormat()->setFormatCode('0.00');
+        foreach (range(1, 9) as $i) {
+            $s->getColumnDimensionByColumn($i)->setWidth($i === 3 ? 35 : 25);
+        }
+        $s->freezePane('C5');
+        $review = $w->createSheet()->setTitle('待复核');
+        $this->row($review, 1, ['ERP订单', '出库时间 UTC', '原因']);
+        $this->header($review, 'A1:C1');
+        foreach ($d['review'] as $i => $r) {
+            $this->row($review, $i + 2, [$r['erp_order_id'], $r['shipped_at'], $r['reason']]);
+        }
+        $w->setActiveSheetIndex(0);
+
+        return response()->streamDownload(function () use ($w) {
+            try {
+                (new Xlsx($w))->save('php://output');
+            } finally {
+                $w->disconnectWorksheets();
+            }
+        }, $prefix.'-'.$d['month'].'-settlement-review.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private,no-store']);
+    }
+
     public function download(array $d)
     {
         $w = new Spreadsheet;
@@ -146,6 +181,6 @@ final class ChunyiSettlementWorkbook
             } finally {
                 $w->disconnectWorksheets();
             }
-        },'CY-'.$d['month'].'-settlement-review.xlsx',['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private, no-store']);
+        }, 'CY-'.$d['month'].'-settlement-review.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private, no-store']);
     }
 }

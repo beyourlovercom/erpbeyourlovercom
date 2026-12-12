@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Application;
 
 use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Identity\Application\DealerWorkspaceRegistry;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 
 final class ChunyiWorkspaceAccess
@@ -12,7 +13,7 @@ final class ChunyiWorkspaceAccess
 
     public static function external($user): bool
     {
-        return DealerAccountAccess::cy($user);
+        return (DealerAccountAccess::workspace($user)['key'] ?? null) === DealerWorkspaceRegistry::requestKey();
     }
 
     public static function authorize($user): void
@@ -27,6 +28,6 @@ final class ChunyiWorkspaceAccess
 
     public static function partner(): OrderCollaborationPartner
     {
-        return OrderCollaborationPartner::where('code', 'CHUNYI')->where('is_active', true)->firstOrFail();
+        return OrderCollaborationPartner::where('code', DealerWorkspaceRegistry::get(DealerWorkspaceRegistry::requestKey())['partner'])->where('is_active', true)->firstOrFail();
     }
 }

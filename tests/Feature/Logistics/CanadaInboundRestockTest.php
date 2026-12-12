@@ -102,6 +102,22 @@ final class CanadaInboundRestockTest extends TestCase
         $this->assertDatabaseCount('ca_restock_inbounds',0);$this->assertDatabaseCount('ca_sku_registrations',0);
         self::assertSame([],$this->calls);
     }
+    public function test_named_dede_can_access_only_the_fixed_acceptance_order():void
+    {
+        $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Logistics->roleKey()],['label'=>'Logistics']);
+        $dede=User::factory()->create(['id'=>19,'name'=>'dede','is_active'=>true]);
+        $dede->roles()->attach($role);
+        $other=auth()->user();$other->roles()->attach($role);
+        self::assertTrue($svc::authorized($dede,4));
+        self::assertFalse($svc::authorized($dede,5));
+        self::assertFalse($svc::authorized($other,4));
+        $this->actingAs($other)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertForbidden();
+        $this->actingAs($dede)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertStatus(409);
+        $dede->is_active=false;self::assertFalse($svc::authorized($dede,4));
+        $dede->is_active=true;$dede->name='other';self::assertFalse($svc::authorized($dede,4));
+        self::assertSame([],$this->calls);
+    }
     private function enableRegistration():void{
         $this->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class]);
         $this->withSession(['_token'=>'ca-sku-test-token'])->withHeader('X-CSRF-TOKEN','ca-sku-test-token');
