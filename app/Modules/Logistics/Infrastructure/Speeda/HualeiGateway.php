@@ -107,6 +107,105 @@ final class HualeiGateway
         ];
     }
 
+    /**
+     * Read-only evidence. The provider may echo the entire request for missing
+     * references. Never associate responses by array position or infer absence.
+     *
+     * @param  list<string>  $references
+     * @return array<string,array<string,mixed>>
+     */
+    public function batchLookup(array $references): array
+    {
+        if ($references === [] || count($references) > 25
+            || count(array_unique($references)) !== count($references)) {
+            throw new RuntimeException('SPEEDA_BATCH_SCOPE_INVALID');
+        }
+        foreach ($references as $reference) {
+            if (! is_string($reference) || ! preg_match('/^[A-Za-z0-9-]{4,80}$/D', $reference)) {
+                throw new RuntimeException('SPEEDA_REFERENCE_INVALID');
+            }
+        }
+        $r = $this->json($this->secureUrl('base_url', '/getOrderTrackingNumberBatch.htm'), [
+            'documentCode' => implode(',', $references),
+        ]);
+        if (($r['success'] ?? null) !== true || (string) ($r['code'] ?? '') !== '200'
+            || ! is_array($r['data'] ?? null) || ! array_is_list($r['data'])
+            || count($r['data']) > count($references)) {
+            throw new RuntimeException('SPEEDA_BATCH_RESPONSE_INVALID');
+        }
+        $result = array_fill_keys($references, ['status' => 'not_confirmed']);
+        $seen = [];
+        $numbers = [];
+        $providerIds = [];
+        foreach ($r['data'] as $row) {
+            if (! is_array($row)) {
+                throw new RuntimeException('SPEEDA_BATCH_RESPONSE_INVALID');
+            }
+            $ref = $row['order_customerinvoicecode'] ?? '';
+            if (in_array($row['status'] ?? null, [false, 'false'], true)
+                && ($row['msg'] ?? '') === '单号不存在'
+                && blank($row['order_id'] ?? null)
+                && blank($row['order_serveinvoicecode'] ?? null)
+                && blank($row['order_transfercode'] ?? null)) {
+                if ($ref !== implode(',', $references) && ! in_array($ref, $references, true)) {
+                    throw new RuntimeException('SPEEDA_BATCH_SCOPE_MISMATCH');
+                }
+                if (in_array($ref, $references, true)) {
+                    if (isset($seen[$ref])) {
+                        throw new RuntimeException('SPEEDA_BATCH_DUPLICATE');
+                    }
+                    $seen[$ref] = true;
+                }
+
+                continue;
+            }
+            if (! is_string($ref) || ! array_key_exists($ref, $result)
+                || (string) ($row['status'] ?? '') !== '200'
+                || ! is_scalar($row['order_id'] ?? null)
+                || ! preg_match('/^[1-9][0-9]*$/D', (string) $row['order_id'])) {
+                throw new RuntimeException('SPEEDA_BATCH_SCOPE_MISMATCH');
+            }
+            $id = (string) $row['order_id'];
+            if (isset($seen[$ref]) || isset($providerIds[$id])) {
+                throw new RuntimeException('SPEEDA_BATCH_DUPLICATE');
+            }
+            $seen[$ref] = true;
+            $providerIds[$id] = true;
+            foreach (['order_serveinvoicecode', 'order_transfercode'] as $field) {
+                if (isset($row[$field]) && ! is_string($row[$field])) {
+                    throw new RuntimeException('SPEEDA_BATCH_TRACKING_INVALID');
+                }
+                $number = trim($row[$field] ?? '');
+                if ($number !== '' && ! preg_match('/^[A-Za-z0-9][A-Za-z0-9._:\/+\-]{0,127}$/D', $number)) {
+                    throw new RuntimeException('SPEEDA_BATCH_TRACKING_INVALID');
+                }
+                if ($number !== '' && isset($numbers[$number]) && $numbers[$number] !== $ref) {
+                    throw new RuntimeException('SPEEDA_BATCH_DUPLICATE_TRACKING');
+                }
+                if ($number !== '') {
+                    $numbers[$number] = $ref;
+                }
+            }
+            $tracking = trim($row['order_serveinvoicecode'] ?? '');
+            $transfer = trim($row['order_transfercode'] ?? '');
+            $children = $row['childno'] ?? [];
+            if (! is_array($children) || ! array_is_list($children)) {
+                throw new RuntimeException('SPEEDA_BATCH_RESPONSE_INVALID');
+            }
+            $result[$ref] = [
+                'status' => count($children) > 1 || ($tracking !== '' && $transfer !== '' && $tracking !== $transfer)
+                    ? 'manual_review' : ($tracking === '' ? 'waiting_tracking' : 'matched'),
+                'provider_order_id' => $id,
+                'tracking_number' => $tracking,
+                'transfer_number' => $transfer,
+                // The public response does not attest customer/account ownership.
+                'account_verified' => false,
+            ];
+        }
+
+        return $result;
+    }
+
     /** Internal transport; no HTTP route or scheduled live create in R3/R4 candidate. */
     public function createCandidate(int $orderId, array $declarations, string $dutyType, int $pieces, ?string $expectedFingerprint = null): array
     {
@@ -258,6 +357,43 @@ final class HualeiGateway
         }
 
         return $this->label($remote['order_id']);
+    }
+
+    /** Manual-order label bound to an existing independently recorded ERP tracking number. */
+    public function labelForManualReadback(int $orderId): string
+    {
+        if (! config('speeda_outbound.readback_label_enabled') || ! config('speeda_outbound.label_enabled')) {
+            throw new RuntimeException('SPEEDA_LABEL_DISABLED');
+        }
+        $order = Order::query()->eligibleForOperations()->with('shipment.warehouse')->findOrFail($orderId);
+        $shipment = $order->shipment;
+        if ($shipment?->carrier !== '4PX' || strtoupper((string) $shipment?->warehouse?->code) !== 'FACTORY'
+            || ! $shipment->warehouse?->is_active || blank($shipment->tracking_number)
+            || $order->trashed() || $order->isOperationallyArchived()
+            || $order->activeFulfillmentChildren()->exists()
+            || $order->externalReferences()->where('provider', 'historical_logistics')->exists()) {
+            throw new RuntimeException('SPEEDA_LABEL_SCOPE_MISMATCH');
+        }
+        $reference = app(WarehouseOrderReference::class)->warehouse($order);
+        $r = $this->batchLookup([$reference])[$reference];
+        if ($r['status'] !== 'matched' || $r['tracking_number'] !== $shipment->tracking_number) {
+            throw new RuntimeException('SPEEDA_LABEL_TRACKING_MISMATCH');
+        }
+        $state = WarehouseDispatchState::query()->where('shipment_id', $shipment->id)->first();
+        if ($state && ($state->provider !== 'speeda' || (string) $state->provider_order_no !== $r['provider_order_id'])) {
+            throw new RuntimeException('SPEEDA_PROVIDER_ID_MISMATCH');
+        }
+        $current = $order->fresh('shipment.warehouse');
+        if ($current?->shipment?->id !== $shipment->id
+            || $current->shipment->carrier !== '4PX'
+            || $current->shipment->tracking_number !== $shipment->tracking_number
+            || $current->shipment->warehouse_id !== $shipment->warehouse_id
+            || $current->isOperationallyArchived()
+            || $current->erp_order_id !== $order->erp_order_id) {
+            throw new RuntimeException('SPEEDA_ORDER_CHANGED');
+        }
+
+        return $this->label($r['provider_order_id']);
     }
 
     private function label(string $providerOrderId): string
