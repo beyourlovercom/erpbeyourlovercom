@@ -1157,7 +1157,7 @@ final class LogisticsController
 
     private function orderUrl(?Order $order): ?string
     {
-        if (! $order || $order->order_kind?->value === 'fulfillment_derived') {
+        if (! $order || ($order->order_kind?->value === 'fulfillment_derived' && $order->fulfillment_role !== 'replacement')) {
             return null;
         }
 
@@ -1234,6 +1234,7 @@ final class LogisticsController
             'routing_warehouse' => app(OrderWarehouseRouting::class)->project($order),
             'workflow_revision' => (int) $order->workflow_revision,
             'read_only_parent' => $readOnlyParent,
+            'replacement_manual_route' => $order->fulfillment_role === 'replacement',
             'allocation_frozen' => (bool) $order->allocation_frozen,
             'reallocation_generation' => $order->fulfillment_parent_id === null ? $this->reallocationGenerationForPreview($order) : null,
             'reallocation_token' => $this->allocationAccess->allows(auth()->user())

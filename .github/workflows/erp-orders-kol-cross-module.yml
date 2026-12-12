@@ -82,6 +82,8 @@ jobs:
         run: npx vitest run resources/js/Pages/Logistics/Domestic/Index.test.ts resources/js/Components/DataGrid/OmsGrid.preference-stability.test.ts
       - name: Parent reallocation confirmation and rejection UI contract (same PR head)
         run: npx vitest run resources/js/Pages/Logistics/FulfillmentAllocation.test.ts -t "parent reallocation confirmation"
+      - name: Replacement routing UI contract
+        run: npx vitest run resources/js/Pages/Logistics/FulfillmentAllocation.test.ts -t "independent replacement detail"
       - name: Build frontend for Inertia HTTP assertions
         run: npm run build
       - name: Prepare isolated SQLite test environment
@@ -90,6 +92,8 @@ jobs:
           php artisan key:generate
           touch database/database.sqlite
           php artisan migrate:fresh --force
+      - name: Replacement allocation and progress regression
+        run: php artisan test tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Feature/Orders/OrderProgressV3AggregateTest.php tests/Feature/Orders/OrderWarehouseRoutingV1Test.php
       - name: Order item preview route, authorization and actual save/readback contract
         run: php artisan test tests/Feature/Orders/OrderItemAmendmentPreflightTest.php
       - name: Overseas review HTTP, permissions, batch and audit readback contract (same PR head)

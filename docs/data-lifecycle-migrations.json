@@ -106,5 +106,41 @@
     "growth_bound": "One durable claim per warehouse, customer and exact ERP SKU; refresh updates the same claim, no polling rows.",
     "retention": "Retain verified and uncertain external create evidence for the lifetime of the SKU; no automatic deletion, overwrite or replay.",
     "recovery": "Disable SKU and inbound writes, restore verified database backup with restock/product identities, reconcile every uncertain claim by exact provider query before resuming; refuse destructive rollback if claims exist."
+  },
+  "2026_12_11_160000_create_chunyi_external_role.php": {
+    "classification": "L1",
+    "growth_bound": "One dedicated role, no automatic account assignments.",
+    "retention": "Keep identity role while assigned.",
+    "recovery": "Existing role backup; refuse rollback while assigned."
+  },
+  "2026_12_11_173000_create_inventory_restock_gap_cases.php": {
+    "classification": "L2",
+    "growth_bound": "One current risk case per warehouse and canonical product; one estimate per warehouse and linked source identity. No poll-event rows. Meaningful transitions and operator actions use existing audit records.",
+    "retention": "Retain accepted decisions, changed estimates and resolution evidence; no age-based deletion.",
+    "recovery": "Verify pre-release database backup; preserve case and estimate rows and audit records before rollback. Never restore forecast as physical inventory."
+  },
+  "2026_12_11_230000_create_dealer_account_bindings.php": {
+    "classification": "L1",
+    "growth_bound": "One binding per dealer user, bounded registry of approved landing keys.",
+    "retention": "Keep identity and company binding while assigned; delete only on explicit role removal or account deletion.",
+    "recovery": "Verify backup; preserve user and company identities; refuse destructive rollback while bindings or dealer users exist."
+  },
+  "2026_12_12_083500_register_mtzn_collaboration_partner.php": {
+    "classification": "L1",
+    "growth_bound": "One stable collaboration partner identity for existing B2B dealer.",
+    "retention": "Keep identity while referenced by order or dealer binding.",
+    "recovery": "Refuse rollback while partner orders or active workspace bindings exist; use backup and reviewed forward repair."
+  },
+  "2026_12_12_101000_create_inventory_restock_gap_scope.php": {
+    "classification": "L1",
+    "growth_bound": "Singleton revisioned monitoring scope; bounded by existing product and warehouse identities.",
+    "retention": "Keep scope and paused case evidence; audit material changes.",
+    "recovery": "Verified backup and forward repair; refuse destructive rollback after configuration changes."
+  },
+  "2026_12_12_090000_create_dealer_woo_connections.php": {
+    "classification": "L1",
+    "growth_bound": "One encrypted connection per dealer company; source identities use existing order references and import claims.",
+    "retention": "Keep identity and encrypted configuration while referenced; disable rather than delete.",
+    "recovery": "Refuse rollback while connections or dealer Woo references exist."
   }
 }

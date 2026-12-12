@@ -13,7 +13,7 @@ final class WarehouseRestockProjection
 {
     public function __construct(private readonly \App\Modules\Inventory\Application\IndependentRestock\Supply $supply, private readonly \App\Modules\Products\Application\ProductRestockParameters $parameters) {}
 
-    public function forWarehouse(Warehouse $warehouse): array
+    public function forWarehouse(Warehouse $warehouse, bool $includeForecastBatches = false): array
     {
         $inventory = WarehouseInventory::query()
             ->where('warehouse_id', $warehouse->id)
@@ -42,16 +42,17 @@ final class WarehouseRestockProjection
             ->get(['id','product_id','units_per_carton'])
             ->keyBy('product_id');
 
-        $supply = $this->supply->forWarehouse($warehouse);
+        $supply = $this->supply->forWarehouse($warehouse,$includeForecastBatches);
         $parameters=$this->parameters->forProductIds($products->pluck('id')->all());
-        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters, $carryover): array {
+        $rows = $products->map(function (Product $product) use ($inventory, $shipped120, $packagingProfiles, $supply, $parameters, $carryover, $includeForecastBatches): array {
             $stock = $inventory->get($product->id);
             $available = $stock ? max(0, (int) $stock->quantity_available) : 0;
             $shipped = max(0, (int) ($shipped120[$product->id] ?? 0));
             $open = $supply[$product->id] ?? [];
             $preparing = (int)($open['preparing'] ?? 0);
             $transit = (int)($open['transit'] ?? 0);
-            $excluded = ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status);
+            $multiSku = ProductTagPolicy::isMultiProductSku($product->sku);
+            $excluded = $multiSku || ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status);
             $formula = $excluded ? 0 : max($shipped - $available - $preparing - $transit, 0);
             $manual = max(0, (int) ($stock?->expected_restock_qty ?? 0));
             $weight = $product->shipping_weight_kg ?? $product->weight_kg;
@@ -73,12 +74,13 @@ final class WarehouseRestockProjection
                 'name' => $product->name,
                 'lifecycle_status' => $product->lifecycle_status,
                 'restock_suggestion_excluded' => $excluded,
-                'restock_warning' => $excluded ? '产品已停售或清仓，暂停自动备货建议；人工需求与历史待补记录保留。' : null,
+                'restock_warning' => $multiSku ? '组合 SKU（含 &），不参与备货；历史记录保留。' : ($excluded ? '产品已停售或清仓，暂停自动备货建议；人工需求与历史待补记录保留。' : null),
                 'final_restock_qty' => $excluded ? 0 : max($formula + $manual,(int)($pending['available']??0)),
                 'carryover_pending_qty'=>(int)($pending['remaining']??0),
                 'carryover_reserved_qty'=>(int)($pending['reserved']??0),
                 'carryover_available_qty'=>(int)($pending['available']??0),
                 'formula_restock_qty' => $formula,
+                ...($includeForecastBatches ? ['forecast_batches'=>$open['forecast_batches']??[]] : []),
                 'confirmed_preparing_qty' => $preparing,
                 'confirmed_transit_qty' => $transit,
                 'supply_uncertain_qty' => (int)($open['uncertain'] ?? 0),

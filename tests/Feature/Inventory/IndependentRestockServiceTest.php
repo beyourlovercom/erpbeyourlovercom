@@ -59,7 +59,7 @@ final class IndependentRestockServiceTest extends TestCase
         $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
         $url = '/logistics/independent-restock';
         $this->getJson($url)->assertUnauthorized();
-        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return false; } })->forceFill(['id' => 1, 'is_active' => true]);
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return false; } })->forceFill(['id' => 1, 'is_active' => true])->setRelation('roles', new \Illuminate\Database\Eloquent\Collection());
         \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
         \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => false);
         $this->actingAs($user)->getJson($url)->assertOk();
@@ -74,7 +74,7 @@ final class IndependentRestockServiceTest extends TestCase
     public function test_browser_workspace_and_product_search(): void
     {
         $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
-        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return true; } })->forceFill(['id' => 1, 'is_active' => true]);
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return true; } })->forceFill(['id' => 1, 'is_active' => true])->setRelation('roles', new \Illuminate\Database\Eloquent\Collection());
         \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
         \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => true);
         $this->actingAs($user)->withHeaders(['X-Inertia' => 'true'])->get('/logistics/independent-restock')
@@ -82,6 +82,37 @@ final class IndependentRestockServiceTest extends TestCase
         $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.units_per_carton', 12)->assertJsonPath('0.restock_warning', null);
         DB::table('products')->where('id', 1)->update(['lifecycle_status' => 'discontinued']);
         $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonPath('0.sku', 'REAL-SKU')->assertJsonPath('0.restock_warning', '产品已停售或清仓，请确认人工备货需求。');
+    }
+
+    public function test_multi_sku_is_excluded_from_search_and_new_restock_even_with_forged_sku(): void
+    {
+        $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
+        $u=(new class extends \App\Models\User {public function hasPermission(string $permission):bool{return true;}})->forceFill(['id'=>1,'is_active'=>true])->setRelation('roles',new \Illuminate\Database\Eloquent\Collection());
+        \Illuminate\Support\Facades\Gate::define('logistics.view',fn()=>true);\Illuminate\Support\Facades\Gate::define('logistics.operate',fn()=>true);$this->actingAs($u);
+        DB::table('products')->insert(['id'=>2,'sku'=>'REAL&OTHER','name'=>'Bundle']);
+        $this->getJson('/logistics/independent-restock/products?q=REAL')->assertOk()->assertJsonCount(1)->assertJsonPath('0.sku','REAL-SKU');
+        $input=$this->input();$input['lines'][0]['product_id']=2;
+        $this->postJson('/logistics/independent-restock',$input)->assertUnprocessable()->assertJsonValidationErrors('lines');
+        self::assertSame(0,DB::table('independent_restock_orders')->count());
+        $normal=$this->input();$id=$this->postJson('/logistics/independent-restock',$normal)->assertCreated()->json('id');
+        DB::table('products')->where('id',1)->update(['sku'=>'REAL&OTHER-2']);
+        $this->putJson('/logistics/independent-restock/'.$id,$normal+['revision'=>0,'action'=>'arrange'])->assertUnprocessable()->assertJsonValidationErrors('lines');
+        self::assertSame('draft',DB::table('independent_restock_orders')->where('id',$id)->value('status'));
+    }
+
+    public function test_preexisting_confirmed_sku_can_reconcile_but_cannot_add_multi_sku(): void
+    {
+        $service=app(RestockService::class);$actor=$this->actor();$input=$this->input();
+        $id=$service->save($input,$actor);$service->save($input+['revision'=>0],$actor,$id,'arrange');
+        $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload');
+        DB::table('products')->where('id',1)->update(['sku'=>'REAL&OTHER']);DB::table('products')->insert(['id'=>2,'sku'=>'NEW&COMBO']);
+        $extra=$input;$extra['lines'][0]['requested_qty']=36;
+        try{$service->save($extra+['revision'=>1],$actor,$id,'revise_v1');self::fail('increased legacy bundle');}catch(ValidationException $e){self::assertArrayHasKey('lines',$e->errors());}
+        $extra=$input+['revision'=>1];$extra['cartons']=[['carton_no'=>1,'lines'=>[['product_id'=>2,'qty'=>1]]]];
+        try{$service->save($extra,$actor,$id);self::fail('new bundle accepted');}catch(ValidationException $e){self::assertArrayHasKey('lines',$e->errors());}
+        $input['revision']=1;$input['cartons']=[['carton_no'=>1,'lines'=>[['product_id'=>1,'qty'=>13]]]];
+        $input['reconciliation_token']=app(\App\Modules\Inventory\Application\IndependentRestock\Reconciliation::class)->review($id,$input,$actor)['token'];$input['differences_confirmed']=true;
+        $service->save($input,$actor,$id,'finalize');self::assertSame($v1,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));self::assertSame('final',DB::table('independent_restock_orders')->where('id',$id)->value('status'));
     }
 
     public function test_snapshots_are_immutable_and_final_quantities_are_independent(): void

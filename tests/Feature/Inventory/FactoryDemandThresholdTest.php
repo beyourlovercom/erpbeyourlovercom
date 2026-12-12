@@ -76,6 +76,35 @@ final class FactoryDemandThresholdTest extends TestCase
             ->where('warehouse.inventories.0.stock_status','low_stock'));
     }
 
+    public function test_factory_participates_in_restock_gap_scope_with_existing_demand_policy(): void
+    {
+        config(['restock_gap.enabled'=>true]);
+        $w=Warehouse::where('code','FACTORY')->firstOrFail();$w->update(['is_active'=>true]);
+        $p=Product::create(['sku'=>'FACT-GAP','name'=>'Fixture','is_active'=>true]);
+        $stock=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>12,'quantity_reserved'=>2]);
+        $this->order($p,300,true,'customer','pending_shipment','completed');
+        $this->order($p,999,false,'customer','pending_shipment','pending');
+        $held=Product::create(['sku'=>'FACT-GAP-HELD','name'=>'Held','is_active'=>true]);
+        WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$held->id,'quantity_on_hand'=>100,'two_month_demand_override'=>200])->forceFill(['factory_native_status'=>'held'])->save();
+        $source=app(\App\Modules\Inventory\Application\RestockGapSource::class);
+        $cases=app(\App\Modules\Inventory\Application\RestockGapCases::class);
+        $u=$this->userWith(['inventory.view','inventory.operate','inventory.warehouses.manage']);
+        $codes=collect($source->warehouses())->pluck('code');self::assertTrue($codes->contains('FACTORY'));self::assertFalse($codes->contains('007'));self::assertFalse($codes->contains('US-AMZ'));
+        $bundle=Product::create(['sku'=>'FACT&A','name'=>'Bundle','is_active'=>true]);WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$bundle->id,'quantity_on_hand'=>0,'two_month_demand_override'=>200]);
+        $f=$source->forWarehouse($w);self::assertArrayNotHasKey($bundle->id,$f);self::assertSame(200,$f[$p->id]['factory_demand']);self::assertSame(300,$f[$p->id]['factory_sales_90d']);self::assertSame(190,$f[$p->id]['shortfall_qty']);self::assertSame(10,$f[$p->id]['available']);self::assertSame([], $f[$p->id]['batches']);self::assertFalse($f[$held->id]['data_valid']);self::assertNull($f[$held->id]['available']);
+        $cases->refresh($w);$q=fn()=>\Illuminate\Support\Facades\DB::table('inventory_restock_gap_cases')->where('warehouse_id',$w->id)->where('product_id',$p->id)->first();
+        self::assertSame('needs_action',$q()->state);$this->assertDatabaseMissing('inventory_restock_gap_cases',['warehouse_id'=>$w->id,'product_id'=>$held->id]);
+        $this->actingAs($u)->get('/inventory/restock-gaps/settings')->assertOk()->assertInertia(fn($page)=>$page->where('warehouses',fn($warehouses)=>collect($warehouses)->contains(fn($item)=>$item['code']==='FACTORY')));
+        $this->get('/inventory/factory')->assertOk()->assertInertia(fn($page)=>$page->where('restockGapEnabled',true));
+        $r=$q();$cases->acknowledge($r->id,$r->revision,'wait','factory replenishment',null,$u);$cases->refresh($w);self::assertSame('following',$q()->state);
+        $scope=['warehouse_ids'=>null,'mode'=>'all','product_ids'=>[],'exceptions'=>[(string)$p->id=>[$w->id]]];$url='/inventory/restock-gaps/settings';
+        $preview=$this->postJson($url.'/preview',$scope)->assertOk()->assertJsonPath('pause',1)->json();
+        $this->postJson($url,[...$scope,'revision'=>$preview['revision'],'token'=>$preview['token'],'confirmed'=>true])->assertOk();self::assertSame('paused',$q()->state);
+        $scope['exceptions']=[];$preview=$this->postJson($url.'/preview',$scope)->assertOk()->assertJsonPath('resume',1)->json();
+        $this->postJson($url,[...$scope,'revision'=>$preview['revision'],'token'=>$preview['token'],'confirmed'=>true])->assertOk();self::assertSame('following',$q()->state);
+        $stock->update(['two_month_demand_override'=>9]);$cases->refresh($w);self::assertSame('resolved',$q()->state);self::assertSame(12,$stock->fresh()->quantity_on_hand);
+    }
+
     private function order(Product $product,int $qty,bool $paid,string $kind,string $status,string $provider): void
     {
         static $seq=0;

@@ -14,10 +14,11 @@ enum RolePreset: string
     case Operations = 'operations';
     case Writer = 'writer';
     case Administrator = 'administrator';
+    case DealerExternal = 'dealer';
 
     public function roleKey(): string
     {
-        return 'role_preset_'.$this->value;
+        return $this === self::DealerExternal ? 'dealer_external' : 'role_preset_'.$this->value;
     }
 
     public function label(): string
@@ -33,6 +34,7 @@ enum RolePreset: string
             self::Operations => '运营',
             self::Writer => '写手',
             self::Administrator => '管理员',
+            self::DealerExternal => '经销商',
         };
     }
 
@@ -50,6 +52,7 @@ enum RolePreset: string
             self::Operations => ['b2b.partner.view', 'b2b.partner.operate', ...ModulePermissionCatalog::operationsGrants(), 'dashboard.view', 'customers.view', 'customers.operate', 'orders.view', 'orders.create', 'orders.import', 'orders.edit', 'orders.archive', 'logistics.view', 'domestic.review', 'sync.view', 'analysis.view', 'inventory.view', 'inventory.overdue.manage', 'procurement.view', 'products.view', 'kol.view', 'kol.operate', 'kol.views.manage', 'marketing.view', 'marketing.operate'],
             self::Writer => ['dashboard.view', 'guides.view', 'guides.manage', 'products.view', 'inventory.view'],
             self::Administrator => self::allPermissionKeys(),
+            self::DealerExternal => [],
         };
     }
 

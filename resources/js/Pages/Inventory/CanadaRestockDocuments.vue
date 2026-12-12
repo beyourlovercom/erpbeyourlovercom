@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,onMounted,onBeforeUnmount} from 'vue'
 import axios from 'axios'
-const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null}>()
+const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null;testAvailable?:boolean}>()
 const base='/logistics/independent-restock/'+props.orderId+'/ca-inbound'
 type State={inbound:{status:string;consignment_no?:string;remote_status?:string;label_ready:boolean;sku_registration_enabled?:boolean};blue?:{status:string;status_label?:string;progress_percent?:number;status_detail?:string}|null}
 type SkuProfile=Record<string,string|number|boolean|null>
@@ -11,10 +11,14 @@ const state=ref<State|null>(null),preview=ref<Preview|null>(null),ack=ref(false)
 const profiles=ref<Record<string,SkuProfile>>({})
 const skuOnly=ref<{snapshot_hash:string;sku_catalog:SkuRow[]}|null>(null)
 const reviewRows=computed(()=>skuOnly.value?.sku_catalog??preview.value?.sku_catalog??[])
-const missingReady=computed(()=>reviewRows.value.every(r=>r.status==='ready'||(r.status==='missing'&&!!profiles.value[r.sku]?.acknowledged)))
-function setProfiles(rows:SkuRow[]){for(const row of rows){if(row.status==='missing'&&!profiles.value[row.sku])profiles.value[row.sku]={...row.defaults,acknowledged:false}}}
+const missingReady=computed(()=>reviewRows.value.every(r=>r.status==='ready'||(r.status==='missing'&&profileReady(r))))
+function hasErp(row:SkuRow,key:string){return row.defaults[key]!==null&&row.defaults[key]!==undefined&&row.defaults[key]!==''}
+function setProfiles(rows:SkuRow[]){for(const row of rows){if(row.status==='missing'){const previous=profiles.value[row.sku]??{};profiles.value[row.sku]={...previous,...Object.fromEntries(Object.entries(row.defaults).filter(([key])=>hasErp(row,key))),acknowledged:false}}}}
+function manualProfiles(){return Object.fromEntries(reviewRows.value.filter(r=>r.status==='missing').map(r=>[r.sku,Object.fromEntries(Object.entries(profiles.value[r.sku]??{}).filter(([key])=>!hasErp(r,key)))]))}
+function profileReady(row:SkuRow){const p=profiles.value[row.sku];return !!p?.acknowledged&&fields.every(f=>!showField(p,f.key)||hasErp(row,f.key)||(p[f.key]!==null&&p[f.key]!==undefined&&String(p[f.key]).trim()!==''))}
+
 function inspectSku(){return run(async()=>{clearReview();const r=await axios.post<{snapshot_hash:string;sku_catalog:SkuRow[]}>(base+'/sku-preview',{}, {signal:aborter.signal});skuOnly.value=r.data;setProfiles(r.data.sku_catalog)})}
-function registerSku(){return run(async()=>{if(!skuOnly.value||!missingReady.value)return;try{const r=await axios.post<{snapshot_hash:string;sku_catalog:SkuRow[]}>(base+'/sku-register',{snapshot_hash:skuOnly.value.snapshot_hash,sku_profiles:profiles.value,acknowledged:true},{signal:aborter.signal});skuOnly.value=r.data;notice.value='仓库 SKU 已核对；入库单需另行核对。'}catch(e){skuOnly.value=null;throw e}})}
+function registerSku(){return run(async()=>{if(!skuOnly.value||!missingReady.value)return;try{const r=await axios.post<{snapshot_hash:string;sku_catalog:SkuRow[]}>(base+'/sku-register',{snapshot_hash:skuOnly.value.snapshot_hash,sku_profiles:manualProfiles(),acknowledged:true},{signal:aborter.signal});skuOnly.value=r.data;notice.value='仓库 SKU 已核对；入库单需另行核对。'}catch(e){skuOnly.value=null;throw e}})}
 const skuStates:Record<string,string>={ready:'已存在',missing:'新建 SKU',pending_review:'待仓库审核',uncertain:'创建结果待核实'}
 const fields:{key:string;label:string;options?:[string,string][];type?:string}[]=[
  {key:'sku_name',label:'商品英文名（字母和数字）'},
@@ -26,8 +30,7 @@ const fields:{key:string;label:string;options?:[string,string][];type?:string}[]
  {key:'include_battery',label:'含电池',options:[['Y','是'],['N','否']]},
  {key:'battery_config',label:'电池配置',options:[['EB','配套'],['PB','纯电'],['IB','内置'],['NB','其他']]},
  {key:'battery_type',label:'电池类型',options:[['LI','锂'],['NI','镍氢'],['DR','干电池'],['BU','纽扣'],['OT','其他']]},
- {key:'battery_power',label:'电池功率（真实规格）'},{key:'battery_number',label:'电池数量',type:'number'},{key:'battery_resource',label:'电池资料 HTTPS ZIP/RAR 链接'},
- {key:'declare_product_code',label:'已创建的申报商品编码（如有）'}
+ {key:'battery_power',label:'电池功率（真实规格）'},{key:'battery_number',label:'电池数量',type:'number'},{key:'battery_resource',label:'电池资料 HTTPS ZIP/RAR 链接'}
 ]
 function showField(p:SkuProfile,key:string){return key==='appearance'?p.wrapping==='H':key.startsWith('battery_')?p.include_battery==='Y':true}
 let stopped=false,timer:ReturnType<typeof setTimeout>|null=null,wake:(()=>void)|null=null
@@ -62,7 +65,7 @@ async function run(fn:()=>Promise<void>){if(busy.value||stopped)return;busy.valu
 function clearReview(){preview.value=null;skuOnly.value=null;ack.value=false}
 function requestFields(){return {transport:transport.value||null,existing_consignment_no:existing.value.trim()||null}}
 function inspect(){return run(async()=>{clearReview();const r=await axios.post<Preview>(base+'/preview',requestFields(),{signal:aborter.signal});preview.value=r.data;setProfiles(r.data.sku_catalog??[])})}
-function submit(){return run(async()=>{if(!preview.value||!ack.value)return;try{await axios.post(base+'/submit',{...requestFields(),snapshot_hash:preview.value.snapshot_hash,payload_hash:preview.value.payload_hash,acknowledged:true,sku_profiles:profiles.value},{signal:aborter.signal})}finally{clearReview();await refresh()}})}
+function submit(){return run(async()=>{if(!preview.value||!ack.value)return;try{await axios.post(base+'/submit',{...requestFields(),snapshot_hash:preview.value.snapshot_hash,payload_hash:preview.value.payload_hash,acknowledged:true,sku_profiles:manualProfiles()},{signal:aborter.signal})}finally{clearReview();await refresh()}})}
 function readback(){return run(async()=>{await axios.post(base+'/refresh',{}, {signal:aborter.signal});await refresh()})}
 function requestBlue(){return run(async()=>{await axios.post(base+'/blue',{}, {signal:aborter.signal});await refresh();notice.value='蓝标任务已提交。';for(let i=0;i<30&&!stopped&&state.value?.blue&&['queued','claimed','running'].includes(state.value.blue.status);i++){await sleep(10000);if(stopped)return;await refresh()}if(state.value?.blue?.status==='succeeded')notice.value='蓝标已生成，可下载。';else if(state.value?.blue?.status==='failed')error.value='蓝标任务失败，请技术人员核查。'})}
 async function download(kind:'carton'|'sku'|'blue'|'all'){
@@ -90,11 +93,19 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
 <template>
  <section class="mvp-card ca-docs">
   <h2>加拿大仓 · 入库及备货资料</h2>
+  <div class="download-list">
+   <a class="download-row" :href="'/logistics/independent-restock/'+orderId+'/versions/2/download'"><span><strong>下载最终 PI / PL</strong><small>Excel</small></span><span class="download-status">可下载 ↓</span></a>
+   <template v-if="canOperate">
+    <button v-for="item in [{kind:'carton',title:'下载箱唛 PDF',format:'PDF'},{kind:'sku',title:'下载仓库 SKU 标签',format:'PDF ZIP'},{kind:'blue',title:'下载蓝标（9.4）',format:'BarTender / PDF ZIP'}] as const" :key="item.kind" class="download-row" :disabled="busy||state?.inbound.status!=='verified'" @click="download(item.kind)"><span><strong>{{item.title}}</strong><small>{{item.format}}</small></span><span class="download-status">{{state?.inbound.status==='verified'?'下载 ↓':'待入库核对'}}</span></button>
+    <button class="mvp-button mvp-button-primary full-download" :disabled="busy||state?.inbound.status!=='verified'" @click="download('all')">下载完整备货 ZIP</button>
+   </template>
+  </div>
+  <div v-if="testAvailable&&canOperate" class="test-download"><strong>指定人员验收 · 仅供打印扫码测试</strong><p>测试文件不是正式发货资料，不创建入库单或修改库存。第4、6箱 SKU 存在差异。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载测试箱唛及 SKU 标签</a><a class="mvp-button" :href="base+'/test-download/factory'">下载测试蓝标 V2</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
   <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
   <p v-if="!state">正在读取入库状态…</p>
   <template v-else>
    <p>入库状态：{{state.inbound.status==='verified'?'已核对':state.inbound.status==='not_created'?'尚未关联':state.inbound.status}} <strong>{{state.inbound.consignment_no}}</strong></p>
-   <template v-if="canOperate&&state.inbound.status==='not_created'">
+   <details v-if="canOperate&&state.inbound.status==='not_created'" class="ca-review"><summary>查看并处理仓库入库资料</summary>
     <p>使用已确认 V2 PL 创建入库单；已有仓库入库单时填写正式 IC 号，可核对关联而不重复创建。</p>
     <div class="ca-actions"><label>已有入库号（可选） <input v-model="existing" :disabled="busy" maxlength="32" @input="clearReview"></label><label v-if="!['sea','air'].includes(transportMode??'')">运输方式 <select v-model="transport" :disabled="busy" @change="clearReview"><option value="">请选择</option><option value="S">海运</option><option value="A">空运</option><option value="E">快递</option></select></label><button :disabled="busy" @click="inspect">核对入库资料</button></div>
     <div v-if="state.inbound.sku_registration_enabled" class="ca-actions"><button :disabled="busy" @click="inspectSku">单独核对 / 注册 ERP SKU</button><span>可先注册商品，不创建或修改入库单。</span></div>
@@ -104,8 +115,11 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
       <template v-for="row in reviewRows" :key="'profile-'+row.sku">
        <fieldset v-if="row.status==='missing'&&profiles[row.sku]" class="ca-profile">
         <legend>{{row.sku}} · 新商品注册资料</legend>
-        <p>重量及尺寸为 ERP 参考值，请确认单品实际包装。不得复用相似 SKU 条码或猜测电池参数。</p>
-        <template v-for="f in fields" :key="f.key"><label v-if="showField(profiles[row.sku],f.key)">{{f.label}}
+        <p>已有 ERP 资料自动读取，无需重复填写。重量及尺寸为 ERP 参考值，请核实单品实际包装；缺失或不符请先维护商品主档。仅补充仓库必填的缺失资料。</p>
+        <div class="ca-erp-source"><strong>ERP 已有资料（自动使用）</strong>
+         <template v-for="f in fields" :key="'erp-'+f.key"><p v-if="hasErp(row,f.key)&&showField(profiles[row.sku],f.key)">{{f.label}}：{{f.options?.find(o=>o[0]===row.defaults[f.key])?.[1]??row.defaults[f.key]}}</p></template>
+        </div>
+        <template v-for="f in fields" :key="f.key"><label v-if="!hasErp(row,f.key)&&showField(profiles[row.sku],f.key)">{{f.label}}
          <select v-if="f.options" v-model="profiles[row.sku][f.key]" :aria-label="f.label" :disabled="busy" @change="profiles[row.sku].acknowledged=false"><option :value="null">请选择</option><option v-for="opt in f.options" :key="opt[0]" :value="opt[0]">{{opt[1]}}</option></select>
          <input v-else v-model="profiles[row.sku][f.key]" :aria-label="f.label" :type="f.type||'text'" :step="f.type==='number'?'any':undefined" :disabled="busy" @input="profiles[row.sku].acknowledged=false">
         </label></template>
@@ -114,19 +128,12 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
       </template>
       </template>
     <button v-if="skuOnly&&reviewRows.length" :disabled="busy||!missingReady" @click="registerSku">确认核对 / 注册新 SKU（不创建入库单）</button>
-    <div v-if="preview" class="ca-preview"><p>参考号 {{preview.payload.ref_no}} · {{new Set(preview.payload.iconsignment_sku.map(x=>x.box_no)).size}} 箱 · {{preview.payload.iconsignment_sku.reduce((n,x)=>n+x.plan_qty,0)}} 件 · {{preview.payload.total_weight}} kg · {{preview.payload.total_volume}} m³</p><p v-if="preview.existing_consignment_no">将关联既有入库单 {{preview.existing_consignment_no}}。</p><label><input v-model="ack" type="checkbox" :disabled="busy"> 已确认本次实际装箱及入库资料</label><button :disabled="busy||!ack||!!preview.sku_catalog?.some(r=>r.status!=='ready'&&(r.status!=='missing'||!profiles[r.sku]?.acknowledged))" @click="submit">确认提交 / 关联入库</button></div>
-   </template>
+    <div v-if="preview" class="ca-preview"><p>参考号 {{preview.payload.ref_no}} · {{new Set(preview.payload.iconsignment_sku.map(x=>x.box_no)).size}} 箱 · {{preview.payload.iconsignment_sku.reduce((n,x)=>n+x.plan_qty,0)}} 件 · {{preview.payload.total_weight}} kg · {{preview.payload.total_volume}} m³</p><p v-if="preview.existing_consignment_no">将关联既有入库单 {{preview.existing_consignment_no}}。</p><label><input v-model="ack" type="checkbox" :disabled="busy"> 已确认本次实际装箱及入库资料</label><button :disabled="busy||!ack||!missingReady" @click="submit">确认提交 / 关联入库</button></div>
+   </details>
    <button v-if="canOperate&&state.inbound.status!=='not_created'" :disabled="busy" @click="readback">刷新仓库状态</button>
    <template v-if="state.inbound.status==='verified'">
     <p>蓝标：{{state.blue?.status_detail||state.blue?.status_label||'尚未生成'}} <span v-if="state.blue?.progress_percent!=null">{{state.blue.progress_percent}}%</span></p>
-    <div v-if="canOperate" class="ca-actions">
-     <a :href="'/logistics/independent-restock/'+orderId+'/versions/2/download'">下载最终 PI / PL</a>
-     <button :disabled="busy" @click="download('carton')">下载箱唛 PDF</button>
-     <button :disabled="busy" @click="download('sku')">下载仓库 SKU 标签</button>
-     <button v-if="!state.blue" :disabled="busy" @click="requestBlue">生成蓝标</button>
-     <button :disabled="busy" @click="download('blue')">下载蓝标（9.4）</button>
-     <button class="mvp-button mvp-button-primary" :disabled="busy" @click="download('all')">下载完整备货 ZIP</button>
-    </div>
+    <div v-if="canOperate&&!state.blue" class="ca-actions"><button :disabled="busy" @click="requestBlue">生成蓝标</button></div>
     <p>箱唛自动选择官方文件或 ERP 生成版；商品标签每 SKU 一份，打印数量见 ZIP 清单。</p>
    </template>
   </template>
@@ -134,5 +141,6 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
 </template>
 <style scoped>
 .ca-docs{padding:16px;margin:12px 0}.ca-docs h2{margin-bottom:10px;font-weight:600}.ca-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:10px 0}.ca-actions button,.ca-preview button{border:1px solid #b7c1c6;border-radius:6px;padding:7px 12px}.ca-preview{padding:12px;border:1px solid #d5dadf;border-radius:8px}.ca-preview button{margin-left:12px}.error{color:#b91c1c}.ca-actions input,.ca-actions select{border:1px solid #aeb8bf;border-radius:5px;padding:6px}
-.ca-profile{display:flex;flex-wrap:wrap;gap:12px;padding:12px;border:1px solid #d5dadf;margin:10px 0}.ca-profile p{width:100%}.ca-profile label{display:flex;flex-direction:column;gap:4px}.ca-profile input,.ca-profile select{max-width:100%;border:1px solid #aeb8bf;border-radius:4px;padding:5px}
+.ca-profile{display:flex;flex-wrap:wrap;gap:12px;padding:12px;border:1px solid #d5dadf;margin:10px 0}.ca-profile p{width:100%}.ca-erp-source{width:100%;padding:8px;background:#f5f7fa;border-radius:4px;display:flex;flex-wrap:wrap;gap:6px 18px}.ca-erp-source strong{width:100%}.ca-erp-source p{width:auto;margin:0}.ca-profile label{display:flex;flex-direction:column;gap:4px}.ca-profile input,.ca-profile select{max-width:100%;border:1px solid #aeb8bf;border-radius:4px;padding:5px}
+.download-list{display:grid;gap:8px;margin:12px 0}.download-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #d5dadf;border-radius:7px;padding:12px;text-align:left;width:100%;background:#fff;color:inherit;text-decoration:none}.download-row small{display:block;color:#69767c;margin-top:3px}.download-row:disabled{opacity:.65;cursor:not-allowed}.download-status{font-size:12px;color:#52666e;white-space:nowrap}.full-download{width:100%;padding:10px}.test-download{background:#f6f8f9;border:1px solid #d5dadf;border-radius:7px;padding:12px;margin:12px 0}.test-download p{margin:6px 0}.test-download a{display:inline-block;margin:4px 8px 0 0}.ca-review summary{cursor:pointer;font-weight:600;padding:8px 0}
 </style>

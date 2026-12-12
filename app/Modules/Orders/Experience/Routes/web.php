@@ -1,6 +1,9 @@
 <?php
 
+use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Orders\Application\ChunyiWorkspaceAccess;
 use App\Modules\Orders\Experience\Controllers\ChunyiAccountingController;
+use App\Modules\Orders\Experience\Controllers\ChunyiWorkspaceController;
 use App\Modules\Orders\Experience\Controllers\KolLogisticsController;
 use App\Modules\Orders\Experience\Controllers\KolOrderLinkPreviewController;
 use App\Modules\Orders\Experience\Controllers\OrderAddressController;
@@ -57,14 +60,55 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::patch('/orders/{order}/workflow-status', [OrderController::class, 'updateWorkflowStatus'])->middleware('can:orders.view')->whereNumber('order')->name('orders.workflow-status.update');
     Route::delete('/orders/{order}/auxiliary-status/{code}', [OrderController::class, 'removeAuxiliaryStatus'])
         ->middleware(['can:orders.view', 'can:orders.edit'])->whereNumber('order')->where('code', '[a-z_]+')->name('orders.auxiliary-status.remove');
-    Route::redirect('/orders/collaboration/cy', '/orders/collaboration/cy/order')->middleware('can:orders.view')->name('orders.collaboration.cy');
-    Route::get('/orders/collaboration/cy/order', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.cy.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
-    Route::get('/orders/collaboration/cy/order/export', [OrderController::class, 'export'])->middleware('can:orders.view')->name('orders.collaboration.cy.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
-    Route::get('/orders/collaboration/cy/accounting', [ChunyiAccountingController::class, 'index'])->middleware(['can:orders.view', 'can:accounting.view'])->name('orders.collaboration.cy.accounting');
+    Route::get('/orders/collaboration/cy', function (Request $r) {
+        ChunyiWorkspaceAccess::authorize($r->user());
+
+        return redirect(ChunyiWorkspaceAccess::external($r->user()) ? DealerAccountAccess::landing($r->user()) : '/orders/collaboration/cy/order');
+    })->name('orders.collaboration.cy');
+    Route::get('/orders/collaboration/cy/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.cy.import');
+    Route::get('/orders/collaboration/cy/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.cy.edit');
+    Route::patch('/orders/collaboration/cy/order/{order}', [ChunyiWorkspaceController::class, 'update'])->whereNumber('order')->middleware('throttle:10,1')->name('orders.collaboration.cy.update');
+    Route::get('/orders/collaboration/cy/settings', [ChunyiWorkspaceController::class, 'settings'])->name('orders.collaboration.cy.settings');
+    Route::post('/orders/collaboration/cy/settings/woo/test', [ChunyiWorkspaceController::class, 'wooTest'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.test');
+    Route::post('/orders/collaboration/cy/import/woo/configure', [ChunyiWorkspaceController::class, 'wooConfigure'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.configure');
+    Route::get('/orders/collaboration/cy/import/woo/list', [ChunyiWorkspaceController::class, 'wooList'])->middleware('throttle:10,1')->name('orders.collaboration.cy.woo.list');
+    Route::post('/orders/collaboration/cy/import/woo/preview', [ChunyiWorkspaceController::class, 'wooPreview'])->middleware('throttle:10,1')->name('orders.collaboration.cy.woo.preview');
+    Route::post('/orders/collaboration/cy/import/woo/confirm', [ChunyiWorkspaceController::class, 'wooConfirm'])->middleware('throttle:5,1')->name('orders.collaboration.cy.woo.confirm');
+    Route::get('/orders/collaboration/cy/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.cy.template');
+    Route::post('/orders/collaboration/cy/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.cy.preview');
+    Route::post('/orders/collaboration/cy/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.cy.confirm');
+    Route::get('/orders/collaboration/cy/inventory', [ChunyiWorkspaceController::class, 'inventory'])->name('orders.collaboration.cy.inventory');
+    Route::get('/orders/collaboration/cy/price', [ChunyiWorkspaceController::class, 'price'])->name('orders.collaboration.cy.price');
+    Route::get('/orders/collaboration/cy/order', [ChunyiWorkspaceController::class, 'order'])->name('orders.collaboration.cy.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
+    Route::get('/orders/collaboration/cy/order/export', [ChunyiWorkspaceController::class, 'export'])->name('orders.collaboration.cy.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'CHUNYI');
+    Route::get('/orders/collaboration/cy/accounting', [ChunyiWorkspaceController::class, 'accounting'])->name('orders.collaboration.cy.accounting');
     Route::post('/orders/collaboration/cy/accounting/operation-fee/{order}', [ChunyiAccountingController::class, 'operationFee'])->whereNumber('order')->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1']);
     Route::post('/orders/collaboration/cy/accounting/archives', [ChunyiAccountingController::class, 'archive'])->middleware(['can:orders.view', 'can:accounting.view', 'throttle:5,1']);
     Route::get('/orders/collaboration/cy/accounting/archives/{archive}', [ChunyiAccountingController::class, 'original'])->whereNumber('archive')->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1']);
-    Route::get('/orders/collaboration/cy/accounting/export', [ChunyiAccountingController::class, 'export'])->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1'])->name('orders.collaboration.cy.accounting.export');
+    Route::get('/orders/collaboration/cy/accounting/export', [ChunyiWorkspaceController::class, 'accountingExport'])->middleware('throttle:10,1')->name('orders.collaboration.cy.accounting.export');
+    Route::get('/orders/collaboration/mtzn', function (Request $r) {
+        ChunyiWorkspaceAccess::authorize($r->user());
+
+        return redirect(ChunyiWorkspaceAccess::external($r->user()) ? DealerAccountAccess::landing($r->user()) : '/orders/collaboration/mtzn/order');
+    })->name('orders.collaboration.mtzn');
+    Route::get('/orders/collaboration/mtzn/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.mtzn.import');
+    Route::get('/orders/collaboration/mtzn/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.mtzn.edit');
+    Route::patch('/orders/collaboration/mtzn/order/{order}', [ChunyiWorkspaceController::class, 'update'])->whereNumber('order')->middleware('throttle:10,1')->name('orders.collaboration.mtzn.update');
+    Route::get('/orders/collaboration/mtzn/settings', [ChunyiWorkspaceController::class, 'settings'])->name('orders.collaboration.mtzn.settings');
+    Route::post('/orders/collaboration/mtzn/settings/woo/test', [ChunyiWorkspaceController::class, 'wooTest'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.test');
+    Route::post('/orders/collaboration/mtzn/import/woo/configure', [ChunyiWorkspaceController::class, 'wooConfigure'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.configure');
+    Route::get('/orders/collaboration/mtzn/import/woo/list', [ChunyiWorkspaceController::class, 'wooList'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.woo.list');
+    Route::post('/orders/collaboration/mtzn/import/woo/preview', [ChunyiWorkspaceController::class, 'wooPreview'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.woo.preview');
+    Route::post('/orders/collaboration/mtzn/import/woo/confirm', [ChunyiWorkspaceController::class, 'wooConfirm'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.woo.confirm');
+    Route::get('/orders/collaboration/mtzn/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.mtzn.template');
+    Route::post('/orders/collaboration/mtzn/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.preview');
+    Route::post('/orders/collaboration/mtzn/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.confirm');
+    Route::get('/orders/collaboration/mtzn/inventory', [ChunyiWorkspaceController::class, 'inventory'])->name('orders.collaboration.mtzn.inventory');
+    Route::get('/orders/collaboration/mtzn/price', [ChunyiWorkspaceController::class, 'price'])->name('orders.collaboration.mtzn.price');
+    Route::get('/orders/collaboration/mtzn/order', [ChunyiWorkspaceController::class, 'order'])->name('orders.collaboration.mtzn.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'MTZN');
+    Route::get('/orders/collaboration/mtzn/order/export', [ChunyiWorkspaceController::class, 'export'])->name('orders.collaboration.mtzn.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'MTZN');
+    Route::get('/orders/collaboration/mtzn/accounting', [ChunyiWorkspaceController::class, 'accounting'])->name('orders.collaboration.mtzn.accounting');
+    Route::get('/orders/collaboration/mtzn/accounting/export', [ChunyiWorkspaceController::class, 'accountingExport'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.accounting.export');
     Route::get('/orders/collaboration', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
     Route::patch('/orders/collaboration/shipment-notifications', [OrderController::class, 'setShipmentNotifications'])->middleware(['can:orders.view', 'can:orders.edit', 'throttle:100,1'])->name('orders.collaboration.shipment-notifications');
     Route::get('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.partners');

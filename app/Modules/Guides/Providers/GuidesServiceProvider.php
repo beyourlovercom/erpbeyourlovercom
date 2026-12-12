@@ -10,7 +10,7 @@ final class GuidesServiceProvider extends ServiceProvider
     {
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
         if ($this->app->runningInConsole()) {
-            $this->commands([\App\Modules\Guides\Experience\Console\Commands\ImportRestockManualCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportHelpCenterCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportTrackingManualCommand::class]);
+            $this->commands([\App\Modules\Guides\Experience\Console\Commands\ImportRestockManualCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportHelpCenterCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportTrackingManualCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportRestockGapManualCommand::class, \App\Modules\Guides\Experience\Console\Commands\ImportRestockGapSettingsManualCommand::class]);
         }
     }
 }

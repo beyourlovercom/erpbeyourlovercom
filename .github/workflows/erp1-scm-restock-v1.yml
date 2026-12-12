@@ -21,6 +21,12 @@ on:
       - 'resources/js/Pages/Inventory/RestockPackingGrid.vue'
       - 'resources/js/Components/DataGrid/OmsGrid.vue'
       - 'app/Modules/Inventory/Application/WarehouseRestockProjection.php'
+      - 'app/Modules/Inventory/Application/RestockGap*'
+      - 'app/Modules/Inventory/Experience/Controllers/RestockGap*'
+      - 'resources/js/Pages/Inventory/RestockGap*'
+      - 'database/migrations/*inventory_restock_gap*'
+      - 'tests/Feature/Inventory/RestockGap*'
+      - 'tests/Unit/Inventory/RestockGap*'
       - 'resources/js/Pages/Inventory/IndependentRestock*'
       - 'resources/js/Pages/Inventory/WarehouseShow.vue'
       - 'tests/Feature/Inventory/IndependentRestock*'
@@ -59,6 +65,7 @@ jobs:
       - run: ln -s Pages resources/js/pages
       - run: npm run build
       - run: php artisan test tests/Feature/ScmP1PreviewTest.php tests/Feature/ScmTrackingImportTest.php tests/Feature/ScmSkuMatchingTest.php tests/Feature/ScmWarehouseReceiptEvidenceTest.php tests/Feature/ScmInboundLiveSyncTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Inventory/IndependentRestockServiceTest.php tests/Feature/Inventory/IndependentRestockIntegrationTest.php tests/Feature/Inventory/IndependentRestockSupplyTest.php tests/Feature/Inventory/IndependentRestockParametersTest.php tests/Feature/Inventory/IndependentRestockReconciliationTest.php tests/Feature/Logistics/CanadaInboundRestockTest.php tests/Feature/Inventory/BlueLabelPackageV1Test.php tests/Feature/Inventory/BlueLabelWorkerProtocolTest.php tests/Feature/Inventory/BlueLabelWorkerReliabilityV1Test.php tests/Feature/Inventory/ProductInventoryLogisticsTest.php tests/Feature/Inventory/WarehouseRestockPlanTest.php tests/Feature/Inventory/WarehouseRestockUnitsPerCartonTest.php tests/Unit/Inventory/IndependentRestockPackingTest.php tests/Unit/Inventory/IndependentRestockWorkbookTest.php
+      - run: php artisan test tests/Feature/Inventory/FactoryDemandThresholdTest.php tests/Feature/Inventory/RestockGapWorkflowTest.php tests/Unit/Inventory/RestockGapForecastTest.php tests/Unit/Inventory/RestockGapDecisionTest.php tests/Feature/Guides/GuidesKnowledgeBaseTest.php
       - run: npm exec -- vitest run resources/js/Pages/SCM resources/js/Components/SCM resources/js/Pages/Inventory/IndependentRestock.test.ts resources/js/Pages/Inventory/CanadaRestockDocuments.test.ts resources/js/Pages/Inventory/WarehouseRestockPlan.test.ts resources/js/Components/DataGrid
       - run: npm run typecheck
       - name: Production route scope

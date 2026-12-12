@@ -28,6 +28,7 @@ final class OrderProgressResolver
             }
         }
         if ($order->fulfillment_parent_id !== null
+            && $order->fulfillment_role !== 'replacement'
             && $order->order_status === OrderStatus::PendingShipment
             && $order->workflow_status === 'pending_allocation'
             && in_array($order->routing_warehouse_code, [null, 'UNASSIGNED'], true)) {
@@ -36,6 +37,18 @@ final class OrderProgressResolver
             if ($shipment === null || ($shipment->shipment_status === 'pending'
                 && $shipment->shipped_at === null)) {
                 return 'exception';
+            }
+        }
+        // A legacy manual Sending label cannot make an unassigned replacement
+        // shippable. Explicit holds remain authoritative.
+        if ($order->fulfillment_role === 'replacement'
+            && $order->order_status === OrderStatus::PendingShipment
+            && $order->workflow_status === 'sending') {
+            $order->loadMissing('shipment');
+            if ($order->shipment === null || ($order->shipment->shipment_status === 'pending'
+                && ! $order->shipment->warehouse_id && blank($order->shipment->tracking_number)
+                && $order->shipment->shipped_at === null)) {
+                return 'pending_allocation';
             }
         }
         // Staff explicitly returning an order to allocation/review wins over

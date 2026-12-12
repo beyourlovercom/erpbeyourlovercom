@@ -92,6 +92,7 @@ final class WarehouseController
             'billReconciliationPreview'=>session($this->billReconciliationPreviewKey((int)$w->id)),
             'inboundProjection'=>$this->inbounds->forWarehouse($w),
             'restockProjection'=>fn () => $this->restock->forWarehouse($w),
+            'restockGapEnabled'=>(bool)config('restock_gap.enabled') && ($publicSlug==='factory'||app(\App\Modules\Inventory\Application\WarehouseMasterRegistry::class)->isOverseasFulfillmentSlug($publicSlug)),
             'canViewIndependentRestock'=>$request->user()?->can('logistics.view') ?? false,
             'latestRestockPlan'=>$latestRestockPlan,
             'latestRestockLabelJob'=>$this->restockDocumentJobs->forPlanId($latestRestockPlan['id']??null),
@@ -508,7 +509,7 @@ final class WarehouseController
         }
 
         $available = $this->availability->forRows($w->inventories);
-        $factoryMetrics = $code === 'FACTORY' ? $this->factoryDemand->forInventories($w->inventories) : [];
+        $factoryMetrics = $code === 'FACTORY' ? $this->factoryDemand->forInventories($w->inventories->filter(fn($i)=>!\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($i->product->sku))) : [];
         $lastReadByProduct = $code === 'US-LA' ? $this->lastReadStock->forWarehouse($w) : [];
 
         $lastConfirmedSync = InventorySyncBatch::query()

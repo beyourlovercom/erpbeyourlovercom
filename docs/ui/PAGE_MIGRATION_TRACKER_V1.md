@@ -93,6 +93,8 @@ R4-7B「纬狮订单」累计视图继续旧表默认 OFF；
 | P3 | 客户 | 客户订单 | /customers/orders | 0% / 待盘点 | G0 页面基线 |
 | P3 | 客户 | 客户导入 | /customers/import | 0% / 待盘点 | G0 页面基线 |
 | P3 | 库存 | 库存总览 | /inventory | 0% / 待盘点 | G0 页面基线 |
+| P3 | 库存 | 补货断档预警 | /inventory/restock-gaps | DESIGN_PASS / G3 自动回归及隔离浏览器 PASS | G4 Owner 现场确认 / R6 正式发布待完成 |
+| P3 | 库存 | 预警设置 V1.1 | /inventory/restock-gaps/settings | DESIGN_PASS / G3 隔离浏览器与回归 PASS | G4 Owner 现场验收及 R5 正式发布待完成 |
 | P3 | 库存 | 仓库清单 | /inventory/list | 0% / 待盘点 | G0 页面基线 |
 | P3 | 库存 | 产品库存 | /inventory/products | 0% / 待盘点 | G0 页面基线 |
 | P3 | 库存 | 批量同步 | /inventory/sync | 0% / 待盘点 | G0 页面基线 |

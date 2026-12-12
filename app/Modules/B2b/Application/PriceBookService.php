@@ -174,7 +174,7 @@ final class PriceBookService
             'standard' => true,
             'brand_share' => in_array($book->identity_key, ['brand-share:BYL', 'brand-share:MOMONII'], true),
             'dealer' => Company::query()->whereKey($book->company_id)->whereNull('archived_at')->exists(),
-            'partner' => OrderCollaborationPartner::query()->whereKey($book->partner_id)->where('is_active', true)->exists(),
+            'partner' => OrderCollaborationPartner::query()->whereKey($book->partner_id)->where('is_active', true)->whereNotIn('code', ['CHUNYI', 'MTZN'])->exists(),
             default => false,
         };
     }
@@ -307,6 +307,7 @@ final class PriceBookService
             } else {
                 abort_unless($actor->can('b2b.partner.view') && $actor->can('b2b.partner.operate'), 403);
                 $entity = OrderCollaborationPartner::query()->where('is_active', true)->lockForUpdate()->findOrFail($entityId);
+                abort_if(in_array($entity->code, ['CHUNYI', 'MTZN'], true), 422, '经销商报价统一在 B2B 经销商管理维护。');
                 $owner = $actor->id;
             }
             $key = $kind.':'.$entityId;

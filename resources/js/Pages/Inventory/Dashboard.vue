@@ -46,7 +46,7 @@ type Summary = {
 }
 
 type OverdueSummary = {overdue_units:number;overdue_products:number;overdue_lot_rows:number;unknown_age_units:number;lot_mismatch_skus:number}
-withDefaults(defineProps<{ summary: Summary; overdue?: OverdueSummary; canManage: boolean }>(), {overdue:()=>({overdue_units:0,overdue_products:0,overdue_lot_rows:0,unknown_age_units:0,lot_mismatch_skus:0})})
+withDefaults(defineProps<{ summary: Summary; overdue?: OverdueSummary; canManage: boolean; restockGapEnabled?: boolean }>(), {overdue:()=>({overdue_units:0,overdue_products:0,overdue_lot_rows:0,unknown_age_units:0,lot_mismatch_skus:0})})
 const breadcrumbs=[{label:'BYL ERP',href:'/dashboard'},'库存']
 const formatDate=(value:string|null)=>value?new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium'}).format(new Date(value)):'—'
 const statScroller=ref<HTMLElement|null>(null)
@@ -66,7 +66,7 @@ const handleMetricKey=(event:KeyboardEvent)=>{
 <section class="mvp-page">
   <div class="mvp-page-heading">
     <div><p class="mvp-kicker">Warehouse Master / Inventory Truth</p><h2>库存概览</h2><p>7 个 Warehouse Master；其中 6 个参与待分仓，007 仅用于库存统计。</p></div>
-    <div class="mvp-actions"><Link class="mvp-button" href="/inventory/list">仓库清单</Link><Link class="mvp-button" href="/inventory/products">产品库存</Link><Link v-if="canManage" class="mvp-button mvp-button-primary" href="/inventory/add">增加仓库</Link></div>
+    <div class="mvp-actions"><Link class="mvp-button" href="/inventory/list">仓库清单</Link><Link class="mvp-button" href="/inventory/products">产品库存</Link><Link v-if="restockGapEnabled" class="mvp-button" href="/inventory/restock-gaps">补货断档预警</Link><Link v-if="canManage" class="mvp-button mvp-button-primary" href="/inventory/add">增加仓库</Link></div>
   </div>
 
   <div class="inventory-stat-ticker" aria-label="库存统计概况">

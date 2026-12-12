@@ -8,6 +8,8 @@ const zlib = require('zlib')
 const test = require('node:test')
 const {
   buildSvg,
+  buildArtworkHtml,
+  verifyArtworkCoverage,
   encodeCode128B,
   safeLabelSku,
   writeExactPdfFromPng,
@@ -86,4 +88,47 @@ test('exact PDF writes mathematical 50x30 mm MediaBox', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('artwork uses the full pixel viewport rather than CSS millimeters', () => {
+  const html = buildArtworkHtml('VX723A', 'LIPPY')
+  assert.match(html, /width:591px;height:354px/)
+  assert.match(html, /svg\{display:block;width:100%;height:100%\}/)
+  assert.match(html, /viewBox="0 0 500 300"/)
+})
+function barcodeFixture(full) {
+  const w=591,h=354, stride=w*3
+  const ihdr=Buffer.alloc(13)
+  ihdr.writeUInt32BE(w,0);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=2
+  const raw=Buffer.alloc((stride+1)*h,255)
+  for(let y=0;y<h;y++)raw[y*(stride+1)]=0
+  const left=full?95:20,right=full?495:170
+  for(let y=30;y<100;y++)for(let x=left;x<right;x++)if(x%5<3)raw.fill(0,y*(stride+1)+1+x*3,y*(stride+1)+1+x*3+3)
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),pngChunk('IHDR',ihdr),pngChunk('IDAT',zlib.deflateSync(raw)),pngChunk('IEND',Buffer.alloc(0))])
+}
+test('pixel coverage guard rejects shrunken artwork',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'byl-coverage-'))
+  try{
+    const p=path.join(dir,'label.png')
+    fs.writeFileSync(p,barcodeFixture(false))
+    assert.throws(()=>verifyArtworkCoverage(p),/not centered/)
+    fs.writeFileSync(p,barcodeFixture(true))
+    assert.ok(verifyArtworkCoverage(p).barcode_span>0.6)
+  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})
+
+test('V2 blue label uses centered, enlarged text in all three lines',()=>{
+  const svg=buildSvg('VX723A','LIPPY')
+  assert.match(svg,/x="250" y="156" text-anchor="middle"[^>]*font-size="26"/)
+  assert.match(svg,/x="250" y="210" text-anchor="middle"[^>]*font-size="44"/)
+  assert.match(svg,/x="250" y="260" text-anchor="middle"[^>]*font-size="30"/)
+  assert.match(svg,/<tspan x="250" dy="0">LIPPY/)
+})
+test('V2 long descriptions wrap centrally and do not truncate',()=>{
+  const desc='NAUGHTY CLOCK GREEN DIGITAL VERSION WITH EXTRA LONG DESCRIPTION'
+  const svg=buildSvg('VA617A-GREEN',desc)
+  const lines=Array.from(svg.matchAll(/<tspan x="250" dy="(?:0|32)">(.*?)<\/tspan>/g),m=>m[1])
+  assert.equal(lines.length,2)
+  assert.equal(lines.join('').replace(/\s/g,''),desc.replace(/\s/g,''))
+  assert.match(svg,/y="242" text-anchor="middle"/)
 })

@@ -82,7 +82,11 @@ final class OrderProgressQuery
     /** Vita queue; never count a submitted split-allocation root. */
     public function pendingAllocation(Builder $orders): Builder
     {
-        return $orders->whereNull('fulfillment_parent_id')
+        return $orders->where(fn (Builder $q) => $q->whereNull('fulfillment_parent_id')
+                ->orWhere(fn (Builder $replacement) => $replacement->where('fulfillment_role', 'replacement')
+                    ->where('order_status', 'pending_shipment')
+                    ->whereDoesntHave('shipment', fn ($s) => $s->whereNotNull('warehouse_id')->orWhere('shipment_status', '!=', 'pending')
+                        ->orWhere(fn ($t) => $t->whereNotNull('tracking_number')->where('tracking_number', '!=', '')))))
             ->whereDoesntHave('originalFulfillmentChildren')
             ->whereNotIn('order_status', ['shipped', 'completed', 'completed_delivered'])
             ->whereDoesntHave('shipment', fn ($s) => $s->whereIn('shipment_status', ['shipped', 'completed'])->orWhereNotNull('shipped_at'))
@@ -90,6 +94,7 @@ final class OrderProgressQuery
                 // A deliberate staff choice does not wait for someone to
                 // silently clean old warehouse/approval records first.
                 $q->where('workflow_status', 'pending_allocation')
+                    ->orWhere(fn (Builder $replacement) => $replacement->where('fulfillment_role', 'replacement')->where('workflow_status', 'sending'))
                     ->orWhere(function (Builder $auto): void {
                         $this->withoutManualPrimary($auto)
                             ->where('order_status', 'pending_shipment')
@@ -123,7 +128,11 @@ final class OrderProgressQuery
             ->where(function (Builder $q): void {
             // Manual classification is not a shipping authorization:
             // actual dispatch endpoints still check warehouse and stockout.
-            $q->where('workflow_status', 'sending')
+            $q->where(function (Builder $sending): void {
+                $sending->where('workflow_status', 'sending')
+                    ->where(fn (Builder $ordinary) => $ordinary->whereNull('fulfillment_role')->orWhere('fulfillment_role', '!=', 'replacement')
+                        ->orWhereHas('shipment', fn ($s) => $s->whereNotNull('warehouse_id')));
+            })
                 ->orWhere(function (Builder $auto): void {
                     $this->withoutManualPrimary($auto)->where('order_status', 'pending_shipment')
                         ->whereDoesntHave('operationalMarkers', fn ($m) => $m->where('marker', 'domestic_stockout'))
@@ -301,6 +310,7 @@ final class OrderProgressQuery
     public function unassignedSplitLeg(Builder $orders): Builder
     {
         return $orders->whereNotNull('fulfillment_parent_id')
+            ->where(fn ($q) => $q->whereNull('fulfillment_role')->orWhere('fulfillment_role', '!=', 'replacement'))
             ->eligibleForOperations()
             ->where('order_status', 'pending_shipment')
             ->where('workflow_status', 'pending_allocation')

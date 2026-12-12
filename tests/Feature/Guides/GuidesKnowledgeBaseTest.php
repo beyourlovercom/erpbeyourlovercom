@@ -78,6 +78,54 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->assertSame('Protected edit',$guide->fresh()->markdown_body);
     }
 
+    public function test_restock_gap_manual_is_audited_preview_first_idempotent_and_contextual(): void
+    {
+        $manager = $this->userWith(['guides.manage','guides.view']);
+        $viewer = $this->userWith(['inventory.view']);
+        $args = ['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-restock-gap-manual', ['--actor-id'=>$viewer->id,'--apply'=>true])->assertFailed();
+        $this->artisan('guides:import-restock-gap-manual', $args)->assertSuccessful();
+        $this->assertDatabaseMissing('guide_articles', ['slug'=>'restock-gap-v1']);
+        $this->artisan('guides:import-restock-gap-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseHas('audit_records', ['action'=>'guide.published']);
+        $this->artisan('guides:import-restock-gap-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles', 1);
+        $this->actingAs($viewer)->get('/guides/help/restock-gap-v1')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->component('Guides/Show')->where('guide.status', 'published')
+            ->where('html', fn (string $html): bool => str_contains($html, '跟进中')
+                && str_contains($html, '/assets/guides/restock-gap-v1/04-reopened.png')));
+        $this->get('/guides/manuals')->assertForbidden();
+        $this->actingAs($this->userWith(['orders.view']))->get('/guides/help/restock-gap-v1')->assertForbidden();
+        $guide = GuideArticle::where('slug','restock-gap-v1')->sole();
+        $guide->update(['markdown_body'=>'Protected edit']);
+        $this->artisan('guides:import-restock-gap-manual', $args+['--apply'=>true])->assertFailed();
+        $this->assertSame('Protected edit',$guide->fresh()->markdown_body);
+    }
+
+    public function test_restock_gap_settings_manual_is_audited_preview_first_idempotent_and_contextual(): void
+    {
+        $manager = $this->userWith(['guides.manage','guides.view']);
+        $viewer = $this->userWith(['inventory.view']);
+        $args = ['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-restock-gap-settings-manual', ['--actor-id'=>$viewer->id,'--apply'=>true])->assertFailed();
+        $this->artisan('guides:import-restock-gap-settings-manual', $args)->assertSuccessful();
+        $this->assertDatabaseMissing('guide_articles', ['slug'=>'restock-gap-settings-v11']);
+        $this->artisan('guides:import-restock-gap-settings-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseHas('audit_records', ['action'=>'guide.published']);
+        $this->artisan('guides:import-restock-gap-settings-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertDatabaseCount('guide_articles', 1);
+        $this->actingAs($viewer)->get('/guides/help/restock-gap-settings-v11')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->component('Guides/Show')->where('guide.status', 'published')
+            ->where('html', fn (string $html): bool => str_contains($html, '暂停监控')
+                && str_contains($html, '/assets/guides/restock-gap-settings-v11/02-preview.png')));
+        $this->get('/guides/manuals')->assertForbidden();
+        $this->actingAs($this->userWith(['orders.view']))->get('/guides/help/restock-gap-settings-v11')->assertForbidden();
+        $guide = GuideArticle::where('slug','restock-gap-settings-v11')->sole();
+        $guide->update(['markdown_body'=>'Protected edit']);
+        $this->artisan('guides:import-restock-gap-settings-manual', $args+['--apply'=>true])->assertFailed();
+        $this->assertSame('Protected edit',$guide->fresh()->markdown_body);
+    }
+
     public function test_manager_creates_updates_and_publishes_markdown_without_a_second_content_truth(): void
     {
         $manager = $this->userWith(['guides.view','guides.manage']);

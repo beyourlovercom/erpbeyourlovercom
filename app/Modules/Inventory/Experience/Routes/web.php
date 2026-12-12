@@ -47,6 +47,7 @@ Route::middleware(['web','auth','can:inventory.view'])->group(function (): void 
     Route::get('/inventory/overdue',[WarehouseOverdueInventoryController::class,'index'])->name('inventory.overdue');
     Route::get('/inventory/overdue/export',[WarehouseOverdueInventoryController::class,'export'])->name('inventory.overdue.export');
     Route::get('/inventory/warehouses',fn()=>redirect()->route('inventory.list'))->name('inventory.warehouses');
+    Route::get('/inventory/restock-gaps',[\App\Modules\Inventory\Experience\Controllers\RestockGapController::class,'index'])->name('inventory.restock-gaps');
     Route::get('/inventory/{warehouse}',[WarehouseController::class,'show'])->where('warehouse','^(?!add$|list$|overdue$|products$|product-search$|warehouses$|sync$)[^/]+$')->name('inventory.warehouse.show');
 });
 
@@ -76,6 +77,9 @@ Route::middleware(['web','auth','can:inventory.overdue.manage'])->group(function
 });
 
 Route::middleware(['web','auth','can:inventory.operate'])->group(function (): void {
+    Route::post('/inventory/restock-gaps/refresh',[\App\Modules\Inventory\Experience\Controllers\RestockGapController::class,'refresh'])->middleware('can:inventory.view')->name('inventory.restock-gaps.refresh');
+    Route::post('/inventory/restock-gaps/eta',[\App\Modules\Inventory\Experience\Controllers\RestockGapController::class,'eta'])->middleware('can:inventory.view')->name('inventory.restock-gaps.eta');
+    Route::post('/inventory/restock-gaps/{case}/acknowledge',[\App\Modules\Inventory\Experience\Controllers\RestockGapController::class,'acknowledge'])->whereNumber('case')->middleware('can:inventory.view')->name('inventory.restock-gaps.acknowledge');
     Route::post('/inventory/{warehouse}/provider-stock/sync',[MorePlusInventorySyncController::class,'sync'])->name('inventory.moreplus-stock.sync');
     Route::post('/inventory/{warehouse}/provider-stock/preview',[MorePlusInventorySyncController::class,'preview'])->name('inventory.moreplus-stock.preview');
     Route::post('/inventory/{warehouse}/provider-stock/apply',[MorePlusInventorySyncController::class,'apply'])->name('inventory.moreplus-stock.apply');
@@ -123,3 +127,9 @@ Route::prefix('/api/internal/blue-label-worker')
         Route::post('/jobs/{job}/fail', [BlueLabelWorkerController::class, 'fail'])
             ->name('inventory.blue-label-worker.fail');
     });
+
+Route::middleware(['web', 'auth', 'can:inventory.view', 'can:inventory.warehouses.manage'])->group(function (): void {
+    Route::get('/inventory/restock-gaps/settings', [\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'index'])->name('inventory.restock-gaps.settings');
+    Route::post('/inventory/restock-gaps/settings/preview', [\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'preview'])->name('inventory.restock-gaps.settings.preview');
+    Route::post('/inventory/restock-gaps/settings',[\App\Modules\Inventory\Experience\Controllers\RestockGapSettingsController::class, 'save'])->name('inventory.restock-gaps.settings.save');
+});
