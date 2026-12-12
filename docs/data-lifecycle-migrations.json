@@ -172,5 +172,17 @@
     "growth_bound": "One durable claim per exact SKU or inbound business identity; max 2 MiB request, bounded acknowledgement; no polling rows.",
     "retention": "Keep immutable request, authorization, sent-once and uncertain/acknowledged evidence; never erase or retry automatically.",
     "recovery": "Disable MorePlus write gate, restore verified backup, reconcile provider identity; refuse rollback while claims exist."
+  },
+  "2026_12_12_180000_create_de_restock_inbounds.php": {
+    "classification": "L1",
+    "growth_bound": "One verified binding per final DE V2 order, unique reference and provider inbound; original PDFs bounded to 16 MiB combined.",
+    "retention": "Keep immutable request, proof and original PDF hashes and bytes; no automatic deletion.",
+    "recovery": "Disable workspace and preview queue, preserve originals, reconcile provider identity; nonempty rollback refused."
+  },
+  "2026_12_12_180100_create_de_restock_write_claims.php": {
+    "classification": "L1",
+    "growth_bound": "One permanent write claim per exact DE SKU or unique inbound business reference; 2 MiB maximum request.",
+    "retention": "Keep immutable request and acknowledged/uncertain evidence; never erase or retry automatically.",
+    "recovery": "Disable write gate, reconcile exact provider identity; refuse destructive rollback if any claims exist."
   }
 }

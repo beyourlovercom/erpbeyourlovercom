@@ -28,8 +28,17 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/{id}/actual-draft/download', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'downloadActualDraft'])->whereNumber('id');
     Route::get('/{id}/ca-inbound/documents', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'documents'])->whereNumber('id');
     Route::get('/{id}/ca-inbound', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'status'])->whereNumber('id');
+    Route::get('/{id}/de-inbound', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'status'])->whereNumber('id');
     Route::get('/{id}/moreplus-inbound', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'status'])->whereNumber('id');
     Route::middleware('can:logistics.operate')->group(function (): void {
+        Route::post('/{id}/de-inbound/preview', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'preview'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/sku-register', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'registerSku'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/submit', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'submit'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/bind', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'bind'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/blue', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'blue'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/carton', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'carton'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/sku', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'sku'])->whereNumber('id');
+        Route::post('/{id}/de-inbound/download', [\App\Modules\Logistics\Application\Xlwms\DeRestockController::class, 'download'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/preview', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'preview'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/sku-register', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'registerSku'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/submit', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'submit'])->whereNumber('id');

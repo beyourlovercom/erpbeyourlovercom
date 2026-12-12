@@ -10,6 +10,10 @@
 */
 
 return [
+    'de_restock_preview_jobs_enabled' => filter_var(env('XLWMS_DE_RESTOCK_PREVIEW_JOBS_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'de_restock_write_enabled' => filter_var(env('XLWMS_DE_RESTOCK_WRITE_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'de_restock_canary_order_id' => (int) env('XLWMS_DE_RESTOCK_CANARY_ORDER_ID', 0),
+    'de_restock_workspace_enabled' => filter_var(env('XLWMS_DE_RESTOCK_WORKSPACE_ENABLED', false), FILTER_VALIDATE_BOOL),
     'de_restock_documents_read_enabled' => filter_var(env('XLWMS_DE_RESTOCK_DOCUMENTS_READ_ENABLED', false), FILTER_VALIDATE_BOOL),
     'enabled' => filter_var(env('XLWMS_ENABLED', false), FILTER_VALIDATE_BOOL),
     'base_url' => env('XLWMS_BASE_URL', 'https://api.xlwms.com/openapi/v1'),

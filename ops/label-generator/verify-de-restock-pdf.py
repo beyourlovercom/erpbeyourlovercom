@@ -23,11 +23,11 @@ def verify(source, proof, decode=decode_zxing):
             if not boxes or len(doc) != len(boxes):
                 raise ValueError('carton page count')
             dims = (283.46, 283.46)
-        elif kind == 'de_sku':
+        elif kind in ('de_sku','de_blue'):
             want = proof['sku_quantities']
             if not want or any(type(q) is not int or q < 1 for q in want.values()) or len(doc) != sum(want.values()):
                 raise ValueError('SKU label count')
-            dims = (198.43, 85.04)
+            dims = (198.43, 85.04) if kind == 'de_sku' else (50/25.4*72,30/25.4*72)
         else:
             raise ValueError('unsupported label')
         for i in range(len(doc)):
@@ -59,20 +59,31 @@ def verify(source, proof, decode=decode_zxing):
                     for j, r in enumerate(rows):
                         # Display-only text is supplied by independently verified evidence;
                         # never remove 'New' or change case in a warehouse identity.
-                        sku, display, qty = r['sku'], r['display_sku'], r['quantity']
+                        sku, qty = r['sku'], r['quantity']
+                        display = r.get('display_sku', sku)
                         if not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', sku) or display not in (sku, sku+' New') or type(qty) is not int or qty<1:
                             raise ValueError('invalid SKU proof')
                         y = 100.3+17*j
                         printed = ' '.join(tp.get_text_bounded(12,h-(y+12),125,h-(y-3)).split())
                         m = re.search(r'(\d+)$', raw[4+j])
-                        if printed != display or not raw[4+j].startswith(display+' ') or not m or int(m.group(1)) != qty:
+                        if (printed != display and not (r.get('display_sku') is None and printed == sku+' New')) or not raw[4+j].startswith(printed+' ') or not m or int(m.group(1)) != qty:
                             raise ValueError('printed carton content')
                         observed[sku] += qty
                     expected = {('CODE128',mark),('QRCODE',mark)}
                 else:
-                    if len(raw)!=2 or raw[0]!=raw[1] or raw[0] not in want:
-                        raise ValueError('printed SKU identity')
-                    sku=raw[0]
+                    if kind == 'de_blue':
+                        if len(want)!=1 or sum(want.values())!=1:
+                            raise ValueError('blue label must be one exact SKU')
+                        sku=next(iter(want))
+                    else:
+                        if len(raw)<2 or raw[0]!=raw[1] or raw[0] not in want:
+                            raise ValueError('printed SKU identity')
+                        sku=raw[0]
+                        # Live endpoint includes wrapped product name; original individual
+                        # sample may contain only the two SKU lines.
+                        names=proof.get('product_names')
+                        if names is not None and (sku not in names or ''.join(''.join(raw[2:]).split()) != ''.join(names[sku].split())):
+                            raise ValueError('printed product name')
                     observed[sku]+=1
                     expected={('CODE128',sku)}
             finally:
