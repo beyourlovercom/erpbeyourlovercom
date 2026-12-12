@@ -271,6 +271,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/logistics/carriers', [CarrierController::class, 'index'])->middleware('can:logistics.view')->name('logistics.carriers');
     Route::post('/logistics/carriers', [CarrierController::class, 'store'])->middleware('can:logistics.operate')->name('logistics.carriers.store');
     Route::get('/logistics/carriers/{carrier}', [CarrierController::class, 'show'])->middleware('can:logistics.view')->name('logistics.carriers.show');
+    Route::patch('/logistics/carriers/{carrier}/customs-rules', [CarrierController::class, 'updateCustomsRules'])->middleware('can:logistics.operate')->name('logistics.carriers.customs-rules');
     Route::patch('/logistics/carriers/{carrier}', [CarrierController::class, 'update'])->middleware('can:logistics.operate')->name('logistics.carriers.update');
     Route::get('/logistics/historical-import', [HistoricalImportController::class, 'index'])->middleware('can:logistics.view')->name('logistics.historical-import');
     Route::post('/logistics/historical-import/preview', [HistoricalImportController::class, 'preview'])->middleware('can:logistics.operate')->name('logistics.historical-import.preview');

@@ -77,4 +77,22 @@ describe('Carrier detail ledger', () => {
     await wrapper.findAll('button').find((button) => button.text() === '下一页')?.trigger('click')
     expect(get).toHaveBeenCalledWith('/logistics/carriers/DHL', { page: 2 }, { preserveState: true, replace: true })
   })
+  it('only exposes central customs settings for 4PX and saves explicit product classification without fixed values', async () => {
+    const common = { carrierDisplayName: '速达', carrierMaster, canEditCarrier: true, summary, shipments: {data: [], current_page: 1, last_page: 1, total: 0} }
+    const other = mount(Show, {props:{...common,carrier:'DHL'}})
+    expect(other.text()).not.toContain('维护申报规则')
+    other.unmount()
+    const wrapper = mount(Show, {props:{...common,carrier:'4PX',customsRules:[]}})
+    await wrapper.findAll('button').find(b=>b.text()==='维护申报规则')!.trigger('click')
+    await wrapper.findAll('button').find(b=>b.text()==='增加规则')!.trigger('click')
+    const dialog = wrapper.get('[aria-label="维护申报规则"]')
+    const inputs = dialog.findAll('input')
+    await inputs[0].setValue('12, 14')
+    await inputs[1].setValue('Synthetic item')
+    await inputs[2].setValue('测试商品')
+    await dialog.get('textarea').setValue('Synthetic verified classification')
+    await dialog.findAll('button').find(b=>b.text()==='保存申报规则')!.trigger('click')
+    expect(patch).toHaveBeenCalledWith('/logistics/carriers/4PX/customs-rules',{rules:[{region:'us',product_ids:[12,14],title:'Synthetic item',chinese_title:'测试商品',evidence:'Synthetic verified classification'}]},expect.any(Object))
+  })
+
 })

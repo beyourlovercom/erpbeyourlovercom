@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
+use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
@@ -523,6 +524,66 @@ final class SpeedaApiCandidateTest extends TestCase
         $p->update(['customs_other_unit_usd' => '1.00']);
         $r = app(SpeedaPendingDispatch::class)->plan($a->id);
         $this->assertSame('blocked', $r['status']);
+        Http::assertNothingSent();
+    }
+
+    public function test_central_verified_classification_uses_actual_order_value_and_completes_fake_api(): void
+    {
+        $this->pendingPolicy();
+        $o = $this->order();
+        $p = $o->items()->firstOrFail()->product;
+        $p->update(['customs_us_title' => null, 'customs_us_chinese_title' => null, 'customs_us_unit_usd' => null, 'customs_us_evidence' => null]);
+        $rule = ['region' => 'us', 'product_ids' => [$p->id], 'title' => 'Synthetic classified item',
+            'chinese_title' => '测试分类商品', 'evidence' => 'Synthetic verified classification'];
+        $this->actingAs($this->operator())->patch('/logistics/carriers/4PX/customs-rules', ['rules' => [$rule]])->assertSessionHasNoErrors()->assertRedirect();
+        $plan = app(SpeedaPendingDispatch::class)->plan($o->id);
+        $this->assertSame('ready', $plan['status']);
+        $result = app(SpeedaPendingDispatch::class)->process($o->id, $plan['fingerprint'], auth()->id());
+        $this->assertSame('tracking_verified', $result['readback']);
+        $this->assertStringStartsWith('%PDF-', app(HualeiGateway::class)->labelForOrder($o->id));
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $i = json_decode($request['param'], true)['orderInvoiceParam'][0];
+
+            return $i['invoice_title'] === 'Synthetic classified item' && $i['invoice_amount'] === '20.00';
+        });
+        $this->assertNull($p->fresh()->customs_us_unit_usd);
+    }
+
+    public function test_central_rules_reject_fixed_amount_and_other_carriers_and_readonly_users(): void
+    {
+        $this->pendingPolicy();
+        $o = $this->order();
+        $p = $o->items()->firstOrFail()->product;
+        $rule = ['region' => 'us', 'product_ids' => [$p->id], 'title' => 'Synthetic item',
+            'chinese_title' => '测试商品', 'evidence' => 'Synthetic classification'];
+        $this->actingAs($this->operator())->patch('/logistics/carriers/4PX/customs-rules', ['rules' => [$rule + ['unit_usd' => 1]]])->assertSessionHasErrors();
+        $this->patch('/logistics/carriers/Weship/customs-rules', ['rules' => [$rule]])->assertNotFound();
+        $this->actingAs($this->operator(false))->patch('/logistics/carriers/4PX/customs-rules', ['rules' => [$rule]])->assertForbidden();
+        $this->assertSame([], SpeedaCustomsRules::current());
+        Http::assertNothingSent();
+    }
+
+    public function test_central_rules_do_not_override_explicit_profile_or_gift_currency_constraints(): void
+    {
+        $this->pendingPolicy();
+        $o = $this->order();
+        $p = $o->items()->firstOrFail()->product;
+        $rule = ['region' => 'us', 'product_ids' => [$p->id], 'title' => 'Synthetic alternative',
+            'chinese_title' => '测试分类', 'evidence' => 'Synthetic classification'];
+        $this->actingAs($this->operator())->patch('/logistics/carriers/4PX/customs-rules', ['rules' => [$rule]])->assertRedirect();
+        $facts = SpeedaCustomsRules::declarations($o->fresh(['items.product', 'address', 'shipment']));
+        $this->assertSame('Synthetic item', array_values($facts)[0]['title']);
+        $p->update(['customs_us_unit_usd' => '1.00']);
+        $this->assertSame('blocked', app(SpeedaPendingDispatch::class)->plan($o->id)['status']);
+        $p->update(['customs_us_title' => null, 'customs_us_chinese_title' => null, 'customs_us_unit_usd' => null]);
+        $o->items()->update(['line_revenue' => 0]);
+        $this->assertSame('blocked', app(SpeedaPendingDispatch::class)->plan($o->id)['status']);
+        $o->items()->update(['line_revenue' => 20]);
+        $o->update(['currency' => 'EUR']);
+        $this->assertSame('blocked', app(SpeedaPendingDispatch::class)->plan($o->id)['status']);
         Http::assertNothingSent();
     }
 }
