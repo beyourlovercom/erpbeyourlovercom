@@ -130,5 +130,11 @@
     "growth_bound": "One stable collaboration partner identity for existing B2B dealer.",
     "retention": "Keep identity while referenced by order or dealer binding.",
     "recovery": "Refuse rollback while partner orders or active workspace bindings exist; use backup and reviewed forward repair."
+  },
+  "2026_12_12_090000_create_dealer_woo_connections.php": {
+    "classification": "L1",
+    "growth_bound": "One encrypted connection per dealer company; source identities use existing order references and import claims.",
+    "retention": "Keep identity and encrypted configuration while referenced; disable rather than delete.",
+    "recovery": "Refuse rollback while connections or dealer Woo references exist."
   }
 }
