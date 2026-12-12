@@ -1,0 +1,528 @@
+<?php
+
+namespace Tests\Feature\Logistics;
+
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
+use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
+use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Experience\Jobs\ProcessSpeedaPendingOrder;
+use App\Modules\Logistics\Infrastructure\Models\Carrier;
+use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductCustomsProfile;
+use App\Modules\Products\Infrastructure\Models\Product;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
+
+final class SpeedaApiCandidateTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function setupGateway(bool $existing = false): void
+    {
+        config([
+            'speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.print_url' => 'https://print.example.test',
+            'speeda_outbound.username' => 'synthetic',
+            'speeda_outbound.password' => 'synthetic-secret',
+            'speeda_outbound.create_enabled' => true,
+            'speeda_outbound.label_enabled' => true,
+            'warehouse_final_sku.require_verified_mapping' => false,
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://speeda.example.test/getProductList.htm' => Http::response([['product_id' => '2902', 'product_shortname' => 'SD标准挂号-带电']]),
+            'https://speeda.example.test/selectAuth.htm' => Http::response(['ack' => 'true', 'customer_id' => '1', 'customer_userid' => '2']),
+            'https://speeda.example.test/createOrderApi.htm' => Http::response(['ack' => 'true', 'order_id' => '12345', 'reference_number' => 'C99999-007', 'tracking_number' => 'TEST123456']),
+            'https://speeda.example.test/getOrderTrackingNumber.htm' => fn () => ($existing || Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm'))->isNotEmpty())
+                ? Http::response(['status' => '200', 'order_id' => '12345', 'order_customerinvoicecode' => 'C99999-007', 'order_serveinvoicecode' => 'TEST123456'])
+                : Http::response(['status' => false, 'msg' => '单号不存在', 'order_id' => '', 'order_customerinvoicecode' => '']),
+            'https://print.example.test/order/FastRpt/PDF_NEW.aspx' => Http::response("%PDF-1.4\n%%EOF", 200, ['Content-Type' => 'application/pdf']),
+        ]);
+    }
+
+    private function order(string $carrier = '4PX', int $number = 99999): Order
+    {
+        $c = Carrier::query()->where('name', '4PX')->firstOrFail();
+        $s = $c->services()->where('service_value', 'SD标准挂号-带电')->firstOrFail();
+        $o = Order::create(['internal_order_number' => 'SPEEDA-SYNTHETIC-'.$number, 'erp_order_id' => 'C'.$number.'-007',
+            'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => now()->toDateString(),
+            'order_status' => 'pending_shipment', 'currency' => 'USD']);
+        $o->address()->create(['country' => 'US', 'recipient_name' => 'Synthetic', 'phone' => '000',
+            'city' => 'Test City', 'postal_code' => '99999', 'address_line_1' => 'Test Road']);
+        $p = Product::firstOrCreate(['sku' => 'SYNTHETIC'], ['name' => 'Synthetic', 'source_type' => 'manual', 'product_type' => 'simple']);
+        $p->update(['customs_us_title' => 'Synthetic item', 'customs_us_chinese_title' => '测试商品',
+            'customs_us_unit_usd' => '10.00', 'customs_us_evidence' => 'Synthetic valuation record']);
+        $o->items()->create(['sku' => 'SYNTHETIC', 'product_id' => $p->id, 'product_summary' => 'Synthetic', 'quantity' => 2, 'unit_price' => 10, 'line_revenue' => 20]);
+        $o->shipment()->create(['warehouse_id' => Warehouse::query()->where('code', 'FACTORY')->firstOrFail()->id,
+            'shipment_status' => 'pending', 'carrier_selection_source' => 'manual', 'carrier' => $carrier, 'service' => $s->service_value, 'carrier_service_id' => $s->id]);
+
+        $o->operationalMarkers()->create(['marker' => 'domestic_reviewed', 'marked_at' => now()]);
+
+        return $o;
+    }
+
+    private function declarations(Order $o): array
+    {
+        return [$o->items()->firstOrFail()->id => ['title' => 'Synthetic item', 'total_amount' => '12.00', 'currency' => 'USD']];
+    }
+
+    public function test_create_contract_uses_exact_existing_channel_and_reference(): void
+    {
+        $this->setupGateway();
+        $o = $this->order();
+        $r = app(HualeiGateway::class)->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+        $this->assertSame('12345', $r['order_id']);
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $p = json_decode($request['param'], true);
+
+            return $p['product_id'] === '2902' && $p['order_customerinvoicecode'] === 'C99999-007'
+                && $p['customer_id'] === '1' && $p['orderInvoiceParam'][0]['invoice_pcs'] === '2';
+        });
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_non_speeda_cannot_call_any_remote_endpoint(): void
+    {
+        $this->setupGateway();
+        $o = $this->order('Weship');
+        try {
+            app(HualeiGateway::class)->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+            $this->fail('Non-Speeda accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_CARRIER_OR_WAREHOUSE_MISMATCH', $e->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_existing_tracking_blocks_create_before_network(): void
+    {
+        $this->setupGateway();
+        $o = $this->order();
+        $o->shipment()->update(['tracking_number' => 'TEST123456']);
+        try {
+            app(HualeiGateway::class)->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+            $this->fail('Duplicate accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_EXISTING_DISPATCH_RECONCILE_FIRST', $e->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_label_is_bound_to_matching_current_shipment(): void
+    {
+        $this->setupGateway(true);
+        $o = $this->order();
+        $o->shipment()->update(['tracking_number' => 'TEST123456']);
+        $pdf = app(HualeiGateway::class)->labelForOrder($o->id);
+        $this->assertStringStartsWith('%PDF-', $pdf);
+        Http::assertSent(fn ($r) => str_contains($r->url(), 'PDF_NEW.aspx') && $r['order_id'] === '12345' && $r['PrintType'] === 'lab10_10');
+    }
+
+    public function test_credentials_never_sent_over_http(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.base_url' => 'http://1.116.252.239:8082']);
+        try {
+            app(HualeiGateway::class)->authenticate();
+            $this->fail('HTTP accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_same_order_cannot_create_twice_after_ack(): void
+    {
+        $this->setupGateway();
+        $o = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $o->shipment()->firstOrFail()->id, 'provider_order_no' => '12345', 'provider' => 'speeda']);
+        try {
+            $g->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+            $this->fail('Second create accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_EXISTING_DISPATCH_RECONCILE_FIRST', $e->getMessage());
+        }
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+    }
+
+    public function test_unknown_outcome_persists_fence(): void
+    {
+        $this->setupGateway();
+        Http::fake(['https://speeda.example.test/createOrderApi.htm' => Http::response([], 503)]);
+        // Override the fake sequence by resetting the factory, with all endpoints explicit.
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://speeda.example.test/getProductList.htm' => Http::response([['product_id' => '2902', 'product_shortname' => 'SD标准挂号-带电']]),
+            'https://speeda.example.test/selectAuth.htm' => Http::response(['ack' => 'true', 'customer_id' => '1', 'customer_userid' => '2']),
+            'https://speeda.example.test/createOrderApi.htm' => Http::response([], 503),
+            'https://speeda.example.test/getOrderTrackingNumber.htm' => Http::response(['status' => false, 'msg' => '单号不存在', 'order_id' => '', 'order_customerinvoicecode' => '']),
+        ]);
+        $o = $this->order();
+        try {
+            app(HualeiGateway::class)->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+            $this->fail('Unexpected success');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_CREATE_RECONCILE_REQUIRED', $e->getMessage());
+        }
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $o->shipment()->firstOrFail()->id, 'status' => 'exception', 'failure_code' => 'speeda_create_outcome_unknown']);
+        try {
+            app(HualeiGateway::class)->createCandidate($o->id, $this->declarations($o), 'DDU', 1);
+            $this->fail('Blind retry accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_EXISTING_DISPATCH_RECONCILE_FIRST', $e->getMessage());
+        }
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+    }
+
+    private function pendingPolicy(): void
+    {
+        $this->setupGateway();
+        config([
+            'speeda_outbound.pending_enabled' => true,
+            'speeda_outbound.parcel_policies' => ['SD标准挂号-带电' => ['duty_type' => 'DDU', 'pieces' => 1]],
+        ]);
+    }
+
+    private function operator(bool $operate = true): User
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        $role = Role::create(['key' => 'speeda-test-'.uniqid(), 'label' => 'Synthetic logistics']);
+        foreach ($operate ? ['logistics.view', 'logistics.operate'] : ['logistics.view'] as $key) {
+            $role->permissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $user->roles()->attach($role);
+
+        return $user;
+    }
+
+    public function test_pending_page_mixed_batch_only_enqueues_exact_speeda(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        $b = $this->order('Weship', 99998);
+        $c = $this->order('DHL', 99997);
+        $d = $this->order('中通', 99996);
+        $e = $this->order('USPS', 99995);
+        $f = $this->order('', 99994);
+        $actor = $this->operator();
+        $this->actingAs($actor)->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id, $b->id, $c->id, $d->id, $e->id, $f->id], 'preview' => false])
+            ->assertOk()->assertJsonPath('rows.0.status', 'queued')->assertJsonPath('rows.1.status', 'skipped')
+            ->assertJsonPath('rows.2.status', 'skipped')->assertJsonPath('rows.3.status', 'skipped')
+            ->assertJsonPath('rows.4.status', 'skipped')->assertJsonPath('rows.5.status', 'skipped');
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, 1);
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, fn ($j) => $j->orderId === $a->id && $j->actorId === $actor->id);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('warehouse_dispatch_states', 0);
+    }
+
+    public function test_disabled_and_readonly_user_cannot_queue_or_print(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        $this->actingAs($this->operator(false))->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id], 'preview' => false])->assertForbidden();
+        $this->getJson('/logistics/china/orders/'.$a->id.'/speeda-label')->assertForbidden();
+        config(['speeda_outbound.pending_enabled' => false]);
+        $this->actingAs($this->operator())->postJson('/logistics/china/speeda/pending', ['order_ids' => [$a->id], 'preview' => false])
+            ->assertOk()->assertJsonPath('preview', true)->assertJsonPath('rows.0.status', 'ready');
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
+    public function test_worker_rechecks_carrier_after_queue_and_does_not_call_speeda(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $plan = $dispatch->plan($a->id);
+        $this->assertSame('ready', $plan['status']);
+        $a->shipment()->update(['carrier' => 'Weship']);
+        $r = $dispatch->process($a->id, $plan['fingerprint'], $this->operator()->id);
+        $this->assertSame('blocked', $r['status']);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('warehouse_dispatch_states', 0);
+    }
+
+    public function test_worker_creates_only_selected_order_without_marking_shipped(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $plan = $dispatch->plan($a->id);
+        $this->assertSame('ready', $plan['status']);
+        $r = $dispatch->process($a->id, $plan['fingerprint'], $this->operator()->id);
+        $this->assertSame('accepted', $r['status']);
+        $this->assertSame('tracking_verified', $r['readback']);
+        $this->assertSame('TEST123456', $a->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $a->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($a->shipment()->firstOrFail()->shipped_at);
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $a->shipment()->firstOrFail()->id, 'provider' => 'speeda', 'status' => 'tracking_verified']);
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+    }
+
+    public function test_auto_scan_has_explicit_cutover_and_skips_other_carriers(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $this->order('4PX', 99998);
+        $a = $this->order();
+        $this->order('Weship', 99997);
+        $dispatch = app(SpeedaPendingDispatch::class);
+        $this->assertSame([], $dispatch->scan());
+        config(['speeda_outbound.auto_enabled' => true, 'speeda_outbound.auto_min_shipment_id' => $a->shipment()->firstOrFail()->id]);
+        $result = $dispatch->scan();
+        $this->assertSame([$a->id], array_column($result, 'order_id'));
+        Queue::assertPushed(ProcessSpeedaPendingOrder::class, 1);
+        Http::assertNothingSent();
+    }
+
+    public function test_missing_declaration_policy_does_not_guess_values_or_enqueue(): void
+    {
+        $this->pendingPolicy();
+        Queue::fake();
+        $a = $this->order();
+        $a->items()->firstOrFail()->product->update(['customs_us_evidence' => null]);
+        $r = app(SpeedaPendingDispatch::class)->submit([$a->id], $this->operator()->id, false);
+        $this->assertSame('blocked', $r[0]['status']);
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
+    public function test_pending_page_uses_same_view_and_exposes_safe_status(): void
+    {
+        $this->pendingPolicy();
+        $this->withoutVite();
+        config(['inertia.testing.ensure_pages_exist' => false]);
+        $this->order();
+        $this->actingAs($this->operator())->get('/logistics/china?view=pending')->assertOk()->assertInertia(
+            fn ($page) => $page->component('Logistics/Domestic/Index')->where('view', 'pending')->where('speedaDispatch.enabled', true)
+                ->where('rows.data.0.speeda_dispatch', null)
+        );
+        Http::assertNothingSent();
+    }
+
+    public function test_remote_reference_already_exists_blocks_create(): void
+    {
+        $this->setupGateway(true);
+        $a = $this->order();
+        try {
+            app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+            $this->fail('Existing remote reference accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_CREATE_RECONCILE_REQUIRED', $e->getMessage());
+        }
+        $this->assertCount(0, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $a->shipment()->firstOrFail()->id, 'failure_code' => 'speeda_reference_exists_or_unknown']);
+    }
+
+    public function test_verified_readback_only_saves_tracking_draft(): void
+    {
+        $this->setupGateway();
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $this->assertSame('tracking_verified', $g->reconcileCandidate($a->id));
+        $this->assertSame('TEST123456', $a->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $a->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($a->shipment()->firstOrFail()->shipped_at);
+        $this->assertNull($a->manualSync()->first());
+        $this->assertSame('tracking_verified', $g->reconcileCandidate($a->id));
+        $this->assertDatabaseHas('warehouse_dispatch_states', ['shipment_id' => $a->shipment()->firstOrFail()->id, 'status' => 'tracking_verified']);
+        $this->assertDatabaseCount('warehouse_dispatch_events', 3);
+    }
+
+    public function test_readback_refuses_to_overwrite_an_existing_different_tracking(): void
+    {
+        $this->setupGateway();
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $a->shipment()->update(['tracking_number' => 'MANUAL-OTHER']);
+        try {
+            $g->reconcileCandidate($a->id);
+            $this->fail('Existing tracking overwritten');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_TRACKING_CONFLICT', $e->getMessage());
+        }
+        $this->assertSame('MANUAL-OTHER', $a->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_delayed_readback_reconciles_existing_ack_without_creating_again(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $rows = app(SpeedaPendingDispatch::class)->refreshAccepted();
+        $this->assertSame('tracking_verified', $rows[0]['status']);
+        $this->assertSame('TEST123456', $a->shipment()->firstOrFail()->tracking_number);
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm')));
+        $this->assertSame([], app(SpeedaPendingDispatch::class)->refreshAccepted());
+    }
+
+    public function test_readback_refuses_changed_carrier_before_request(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $a->shipment()->update(['carrier' => 'Weship']);
+        $count = Http::recorded()->count();
+        $rows = app(SpeedaPendingDispatch::class)->refreshAccepted();
+        $this->assertSame('waiting_readback', $rows[0]['status']);
+        $this->assertCount($count, Http::recorded());
+        $this->assertNull($a->shipment()->firstOrFail()->tracking_number);
+    }
+
+    public function test_excel_fallback_cannot_duplicate_claimed_speeda_order(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $eligibility = app(DomesticDispatchEligibility::class);
+        $this->assertSame([], $eligibility->blockers($a->fresh()));
+        $this->assertNotEmpty($eligibility->exportBlockers($a->fresh()));
+        $this->assertNotEmpty(app(SpeedaOutboundExporter::class)->blockers($a->fresh()));
+        $partition = app(DomesticPendingBatchExporter::class)->partition(collect([$a->fresh()]));
+        $this->assertCount(0, $partition['ready']);
+        $this->assertCount(1, $partition['blocked']);
+    }
+
+    public function test_claimed_speeda_order_cannot_change_carrier_via_pending_editor(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $actor = $this->operator();
+        $weship = Carrier::query()->where('name', 'Weship')->firstOrFail();
+        $service = $weship->services()->where('is_active', true)->firstOrFail()->service_value;
+        $this->actingAs($actor)->postJson('/logistics/china/orders/'.$a->id.'/carrier-service', ['carrier' => 'Weship', 'service' => $service])->assertConflict();
+        $this->assertSame('4PX', $a->shipment()->firstOrFail()->carrier);
+    }
+
+    public function test_configured_identity_avoids_password_authentication(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '202',
+            'speeda_outbound.username' => '', 'speeda_outbound.password' => '']);
+        $a = $this->order();
+        app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm'));
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $p = json_decode($request['param'], true);
+
+            return $p['customer_id'] === '101' && $p['customer_userid'] === '202';
+        });
+    }
+
+    public function test_incomplete_fixed_identity_does_not_fall_back_to_password_or_create(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '']);
+        $a = $this->order();
+        try {
+            app(HualeiGateway::class)->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+            $this->fail('Incomplete identity accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_IDENTITY_CONFIG_INVALID', $e->getMessage());
+        }
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm') || str_ends_with($request->url(), '/createOrderApi.htm'));
+    }
+
+    public function test_owner_approved_legacy_http_uses_only_exact_carrier_endpoint_and_fixed_ids(): void
+    {
+        $this->setupGateway();
+        config(['speeda_outbound.base_url' => 'http://1.116.252.239:8082',
+            'speeda_outbound.print_url' => 'http://1.116.252.239:8089',
+            'speeda_outbound.allow_legacy_http' => true,
+            'speeda_outbound.customer_id' => '101', 'speeda_outbound.customer_userid' => '202']);
+        Http::fake([
+            'http://1.116.252.239:8082/getProductList.htm' => Http::response([['product_id' => '2902', 'product_shortname' => 'SD标准挂号-带电']]),
+            'http://1.116.252.239:8082/getOrderTrackingNumber.htm' => fn () => Http::recorded(fn ($request) => str_ends_with($request->url(), '/createOrderApi.htm'))->isNotEmpty()
+                ? Http::response(['status' => '200', 'order_id' => '12345', 'order_customerinvoicecode' => 'C99999-007', 'order_serveinvoicecode' => 'TEST123456'])
+                : Http::response(['status' => false, 'msg' => '单号不存在']),
+            'http://1.116.252.239:8082/createOrderApi.htm' => Http::response(['ack' => 'true', 'order_id' => '12345', 'reference_number' => 'C99999-007', 'tracking_number' => 'TEST123456']),
+            'http://1.116.252.239:8089/order/FastRpt/PDF_NEW.aspx' => Http::response("%PDF-1.4\n%%EOF", 200, ['Content-Type' => 'application/pdf']),
+        ]);
+        $a = $this->order();
+        $g = app(HualeiGateway::class);
+        $g->createCandidate($a->id, $this->declarations($a), 'DDU', 1);
+        $this->assertSame('tracking_verified', $g->reconcileCandidate($a->id));
+        $this->assertStringStartsWith('%PDF-', $g->labelForOrder($a->id));
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/selectAuth.htm'));
+        try {
+            $g->authenticate();
+            $this->fail('Password authentication permitted over HTTP');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
+        }
+        config(['speeda_outbound.base_url' => 'http://1.116.252.239:8089']);
+        try {
+            $g->productId('SD标准挂号-带电');
+            $this->fail('Wrong port accepted');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('SPEEDA_SECURE_ENDPOINT_REQUIRED', $e->getMessage());
+        }
+    }
+
+    public function test_payload_preserves_existing_email_and_verified_product_declaration_fields(): void
+    {
+        $this->setupGateway();
+        $o = $this->order();
+        $o->address()->update(['email' => 'synthetic@example.test']);
+        $o->items()->firstOrFail()->product->update(['weight_kg' => '0.496', 'hs_code' => '901910']);
+        $facts = $this->declarations($o);
+        $facts[array_key_first($facts)]['chinese_title'] = '测试商品';
+        app(HualeiGateway::class)->createCandidate($o->id, $facts, 'DDU', 1);
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/createOrderApi.htm')) {
+                return false;
+            }
+            $p = json_decode($request['param'], true);
+            $invoice = $p['orderInvoiceParam'][0];
+
+            return $p['consignee_email'] === 'synthetic@example.test'
+                && ! isset($p['shipper_taxno'])
+                && (float) $invoice['invoice_weight'] === 0.496
+                && $invoice['hs_code'] === '901910' && $invoice['sku'] === '测试商品'
+                && $invoice['invoice_amount'] === '12.00';
+        });
+    }
+
+    public function test_profile_country_selection_and_mismatch_blocking(): void
+    {
+        $this->pendingPolicy();
+        $a = $this->order();
+        $p = $a->items()->firstOrFail()->product;
+        $p->update(['customs_other_title' => 'Other synthetic item', 'customs_other_chinese_title' => '测试商品',
+            'customs_other_unit_usd' => '10.00', 'customs_other_evidence' => 'TEST-OTHER']);
+        $a->address()->update(['country' => 'CA']);
+        $d = ProductCustomsProfile::orderDeclarations($a->fresh(['items.product', 'address']));
+        $this->assertSame('Other synthetic item', array_values($d)[0]['title']);
+        $this->assertSame('20.00', array_values($d)[0]['total_amount']);
+        $p->update(['customs_other_unit_usd' => '1.00']);
+        $r = app(SpeedaPendingDispatch::class)->plan($a->id);
+        $this->assertSame('blocked', $r['status']);
+        Http::assertNothingSent();
+    }
+}

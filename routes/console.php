@@ -13,6 +13,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAccountOnboardingV2;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -750,6 +751,19 @@ if (app()->environment('production') && config('speeda.tracking_enabled')
     && config('speeda.schedule_enabled')) {
     Schedule::command('logistics:sync-speeda-delivery --scheduled --apply')->everyThirtyMinutes()
         ->name('speeda.delivery-evidence')->withoutOverlapping(15)->onOneServer();
+}
+
+// R5 candidate. Real production activation remains hard-disabled pending R5.4.
+Artisan::command('logistics:speeda-pending-scan', function (): int {
+    $service = app(SpeedaPendingDispatch::class);
+    $rows = $service->scan();
+    $readback = $service->refreshAccepted();
+    $this->line(json_encode(['considered' => count($rows), 'readback' => count($readback)], JSON_THROW_ON_ERROR));
+
+    return Command::SUCCESS;
+});
+if (app()->environment('testing') && config('speeda_outbound.auto_enabled') && config('speeda_outbound.pending_enabled')) {
+    Schedule::command('logistics:speeda-pending-scan')->everyFiveMinutes()->name('speeda.pending.scan')->withoutOverlapping(10)->onOneServer();
 }
 
 // Advisory stock-gap monitoring; explicitly enabled after isolated UAT.

@@ -3,9 +3,11 @@
 namespace App\Modules\Logistics\Application\Domestic;
 
 use App\Modules\Logistics\Application\AllocationCostReviewHold;
+use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Orders\Application\DomesticShippingHold;
 use App\Modules\Orders\Application\OrderManualHoldStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Export-side invariant independent of list filters.
@@ -16,7 +18,7 @@ final class DomesticDispatchEligibility
     /** @return list<string> */
     public function blockers(Order $order, bool $confirmedStockout = false): array
     {
-        $payment = app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->evaluateDispatch($order);
+        $payment = app(FulfillmentPaymentGate::class)->evaluateDispatch($order);
         if (! $payment['allowed']) {
             return [$payment['reason_label']];
         }
@@ -53,6 +55,21 @@ final class DomesticDispatchEligibility
         if (in_array($order->workflow_status, OrderManualHoldStatus::CODES, true)
             || $order->operationalMarkers->contains(fn ($m) => in_array($m->marker, OrderManualHoldStatus::HOLD_MARKERS, true))) {
             return ['订单处于异常或人工跟进状态，禁止导出'];
+        }
+
+        return [];
+    }
+
+    /** Do not export a second provider submission through the Excel fallback. */
+    public function exportBlockers(Order $order, bool $confirmedStockout = false): array
+    {
+        $reasons = $this->blockers($order, $confirmedStockout);
+        if ($reasons !== []) {
+            return $reasons;
+        }
+        if ($order->shipment && DB::table('warehouse_dispatch_states')
+            ->where('shipment_id', $order->shipment->id)->where('provider', 'speeda')->exists()) {
+            return ['速达已有API提交或待核实记录，禁止重复导出下单，请核对原单'];
         }
 
         return [];
