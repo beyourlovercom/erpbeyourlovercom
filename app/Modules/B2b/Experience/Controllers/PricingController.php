@@ -34,8 +34,9 @@ final class PricingController
         $mode = (string) $r->route('mode', 'standard');
         $user = $r->user();
         $partner = $mode === 'partner';
-        if ($partner && OrderCollaborationPartner::query()->whereKey((int) $r->query('partner_id'))->where('code', 'CHUNYI')->exists()) {
-            $book = app(ChunyiWorkspaceQuote::class)->dealerBook();
+        $dealerPartner = $partner ? OrderCollaborationPartner::query()->whereKey((int) $r->query('partner_id'))->whereIn('code', ['CHUNYI', 'MTZN'])->value('code') : null;
+        if ($dealerPartner) {
+            $book = app(ChunyiWorkspaceQuote::class)->dealerBook(false, $dealerPartner === 'MTZN' ? 'mtzn' : 'cy');
             abort_unless($book && $this->service->canView($user, $book), 403);
 
             return redirect('/b2b/dealers?book_id='.$book->id);
@@ -80,7 +81,7 @@ final class PricingController
             $rows = $q->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))->orderBy('name')->limit(100)->get(['id', 'name', 'country_code', 'owner_id']);
         } else {
             abort_unless($user->can('b2b.partner.view') || $user->can('b2b.approve'), 403);
-            $rows = OrderCollaborationPartner::query()->where('is_active', true)->where('code', '!=', 'CHUNYI')->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))->orderBy('name')->limit(100)->get(['id', 'name', 'code']);
+            $rows = OrderCollaborationPartner::query()->where('is_active', true)->whereNotIn('code', ['CHUNYI', 'MTZN'])->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))->orderBy('name')->limit(100)->get(['id', 'name', 'code']);
         }
 
         return response()->json(['entities' => $rows]);

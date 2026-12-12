@@ -10,14 +10,6 @@ final class DealerAccountAccess
 {
     public const ROLE = 'dealer_external';
 
-    private const CY_ROUTES = [
-        'cy.import' => ['label' => '春意 · 导入 / 复制订单', 'route' => 'orders.collaboration.cy.import'],
-        'cy.order' => ['label' => '春意 · 订单列表', 'route' => 'orders.collaboration.cy.order'],
-        'cy.price' => ['label' => '春意 · 合作报价', 'route' => 'orders.collaboration.cy.price'],
-        'cy.inventory' => ['label' => '春意 · 合作库存', 'route' => 'orders.collaboration.cy.inventory'],
-        'cy.accounting' => ['label' => '春意 · 财务结算', 'route' => 'orders.collaboration.cy.accounting'],
-    ];
-
     public static function external($user): bool
     {
         return $user && $user->loadMissing('roles')->roles->contains(fn ($r) => in_array($r->key, [self::ROLE, 'chunyi_external'], true));
@@ -39,16 +31,23 @@ final class DealerAccountAccess
             ->first(['id', 'name']);
     }
 
-    private static function cyCompany($company): bool
+    public static function workspace($user): ?array
     {
-        return $company && (int) $company->id === (int) config('chunyi_workspace.company_id', 1) && $company->name === '春意';
+        $b = self::binding($user);
+        if (! $b) {
+            return null;
+        }
+        $w = DealerWorkspaceRegistry::forCompany(self::dealerCompany((int) $b->company_id));
+        if (! $w || ! in_array($b->landing_key, array_map(fn ($p) => $w['key'].'.'.$p, array_keys(DealerWorkspaceRegistry::PAGES)), true)) {
+            return null;
+        }
+
+        return $w;
     }
 
     public static function cy($user): bool
     {
-        $b = self::binding($user);
-
-        return $b && self::cyCompany(self::dealerCompany((int) $b->company_id)) && isset(self::CY_ROUTES[$b->landing_key]);
+        return (self::workspace($user)['key'] ?? null) === 'cy';
     }
 
     public static function options(): array
@@ -60,9 +59,12 @@ final class DealerAccountAccess
 
     private static function entries($company): array
     {
-        return self::cyCompany($company)
-            ? collect(self::CY_ROUTES)->map(fn ($v, $k) => ['value' => $k, 'label' => $v['label']])->values()->all()
-            : [['value' => 'pending', 'label' => '尚未开通专属工作台']];
+        $w = DealerWorkspaceRegistry::forCompany($company);
+        if (! $w) {
+            return [['value' => 'pending', 'label' => '尚未开通专属工作台']];
+        }
+
+        return collect(DealerWorkspaceRegistry::PAGES)->map(fn ($label, $page) => ['value' => $w['key'].'.'.$page, 'label' => $w['name'].' · '.$label])->values()->all();
     }
 
     public static function validateBinding(array $data): array
@@ -82,8 +84,9 @@ final class DealerAccountAccess
     public static function landing($user): string
     {
         $b = self::binding($user);
-        if ($b && self::cy($user)) {
-            return route(self::CY_ROUTES[$b->landing_key]['route']);
+        $w = self::workspace($user);
+        if ($b && $w) {
+            return route('orders.collaboration.'.$b->landing_key);
         }
 
         return route('dealer.workspace.pending');

@@ -96,8 +96,8 @@ const newViewName = ref('')
 
 const basePath = computed(() => props.orderScope === 'collaboration' ? (props.fixedCollaborationPartner === 'CHUNYI' ? '/orders/collaboration/cy/order' : '/orders/collaboration') : (props.orderScope === 'external_warehouse' ? '/orders/procurement' : (props.orderKind === 'all' ? '/orders' : (props.orderKind === 'kol_fulfillment' ? '/kol/orders' : '/customers/orders'))))
 const activePartner = computed(() => props.collaborationPartners?.find(p => String(p.id) === String(props.filters.partner_id ?? '')))
-const pinnedCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => ['CHUNYI','AMAZON_JENNY'].includes(p.code)).sort((a,b) => ['CHUNYI','AMAZON_JENNY'].indexOf(a.code) - ['CHUNYI','AMAZON_JENNY'].indexOf(b.code)))
-const otherCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => !['CHUNYI','AMAZON_JENNY'].includes(p.code)))
+const pinnedCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => ['CHUNYI','MTZN','AMAZON_JENNY'].includes(p.code)).sort((a,b) => ['CHUNYI','MTZN','AMAZON_JENNY'].indexOf(a.code) - ['CHUNYI','MTZN','AMAZON_JENNY'].indexOf(b.code)))
+const otherCollaborationPartners = computed(() => (props.collaborationPartners ?? []).filter(p => !['CHUNYI','MTZN','AMAZON_JENNY'].includes(p.code)))
 const partnerWorkspaceUrl = (id: string) => props.collaborationPartners?.some(p=>String(p.id)===id&&p.code==='CHUNYI') ? '/orders/collaboration/cy/order' : '/orders/collaboration' + (id ? '?partner_id=' + encodeURIComponent(id) : '')
 const heading = computed(() => props.orderScope === 'collaboration' ? (props.fixedCollaborationPartner==='CHUNYI'?'春意 · 合作订单':'合作订单') : (props.orderScope === 'external_warehouse' ? '外采订单' : (props.orderKind === 'all' ? '全部订单' : (props.orderKind === 'kol_fulfillment' ? '网红履约订单' : '客户订单'))))
 const systemViews = computed(() => [
@@ -392,7 +392,7 @@ const { columns, visibleColumns, toggle, startDrag, drop, reset, syncState } = u
           <Link v-if="modernNativeKind" class="mvp-button" :href="gridToggleUrl(!modernCustomerGrid)">{{ modernCustomerGrid ? '返回原表' : '切换新版表' }}</Link>
           <Link v-else-if="omsGridAvailable" class="mvp-button" :href="gridToggleUrl(!omsGridEnabled)">{{ omsGridEnabled ? '返回原列表' : '体验 OMS Grid' }}</Link>
           <OrderOmsTransfer v-if="orderScope === 'collaboration' && fixedCollaborationPartner !== 'CHUNYI'" :can-amazon="canAmazonFbm" :default-partner-id="activePartner ? String(activePartner.id) : undefined" :default-partner-code="activePartner?.code" export-url="" :can-import="canImportOmsOrders ?? false" :can-confirm-import="canConfirmOmsOrders ?? false" :can-export="false" :total="orders.total" :selected-order-ids="[]" />
-          <Link v-if="canPartnerPricing && orderScope === 'collaboration' && fixedCollaborationPartner !== 'CHUNYI' && activePartner?.code !== 'CHUNYI'" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
+          <Link v-if="canPartnerPricing && orderScope === 'collaboration' && fixedCollaborationPartner !== 'CHUNYI' && !['CHUNYI','MTZN'].includes(activePartner?.code??'')" class="mvp-button" :href="'/orders/collaboration/pricing' + (filters.partner_id && filters.partner_id !== 'unassigned' ? '?partner_id=' + encodeURIComponent(filters.partner_id) : '')">合作资料</Link>
           <Link v-if="canManageTrash && fixedCollaborationPartner!=='CHUNYI'" class="mvp-button" href="/orders/trash">回收站（管理员）</Link>
           <Link v-if="fixedCollaborationPartner!=='CHUNYI'" class="mvp-button" href="/orders/archive">归档清单</Link>
           <a v-if="canExport && !omsGridEnabled" class="mvp-button" :href="exportUrl()">导出 CSV</a>

@@ -2,14 +2,14 @@
 import {Link,usePage} from '@inertiajs/vue3'
 import {computed} from 'vue'
 import ChunyiWorkspaceTabs from './ChunyiWorkspaceTabs.vue'
-const props=withDefaults(defineProps<{active:string;external?:boolean;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean}>(),{external:false,canImport:false,canPrice:false,canAccounting:false})
+const props=withDefaults(defineProps<{active:string;external?:boolean;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;dealerName?:string;prefix?:string;base?:string}>(),{external:false,canImport:false,canPrice:false,canAccounting:false,dealerName:"春意",prefix:"CY",base:"/orders/collaboration/cy"})
 const page=usePage()
 const name=computed(()=>((page.props.auth as {user?:{name:string}}|undefined)?.user?.name??''))
 </script>
 <template>
 <div class="cy-shell">
-<header class="cy-header"><div class="cy-identity"><span class="cy-mark">CY</span><div><h1>春意合作工作台</h1><small>BYL ERP · 月结合作商</small></div></div><div class="cy-user">{{name}} <Link v-if="external" href="/logout" method="post" as="button" class="mvp-button">退出登录</Link><Link v-else href="/orders/collaboration" class="mvp-button">返回 ERP</Link></div></header>
-<ChunyiWorkspaceTabs :active="props.active" :can-import="external||canImport" :can-price="external||canPrice" :can-accounting="external||canAccounting"/>
+<header class="cy-header"><div class="cy-identity"><span class="cy-mark">{{prefix}}</span><div><h1>{{dealerName}}合作工作台</h1><small>BYL ERP · 经销商</small></div></div><div class="cy-user">{{name}} <Link v-if="external" href="/logout" method="post" as="button" class="mvp-button">退出登录</Link><Link v-else href="/orders/collaboration" class="mvp-button">返回 ERP</Link></div></header>
+<ChunyiWorkspaceTabs :dealer-name="dealerName" :base="base" :active="props.active" :can-import="external||canImport" :can-price="external||canPrice" :can-accounting="external||canAccounting"/>
 <slot/>
 </div>
 </template>

@@ -80,6 +80,23 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/orders/collaboration/cy/accounting/archives', [ChunyiAccountingController::class, 'archive'])->middleware(['can:orders.view', 'can:accounting.view', 'throttle:5,1']);
     Route::get('/orders/collaboration/cy/accounting/archives/{archive}', [ChunyiAccountingController::class, 'original'])->whereNumber('archive')->middleware(['can:orders.view', 'can:accounting.view', 'throttle:10,1']);
     Route::get('/orders/collaboration/cy/accounting/export', [ChunyiWorkspaceController::class, 'accountingExport'])->middleware('throttle:10,1')->name('orders.collaboration.cy.accounting.export');
+    Route::get('/orders/collaboration/mtzn', function (Request $r) {
+        ChunyiWorkspaceAccess::authorize($r->user());
+
+        return redirect(ChunyiWorkspaceAccess::external($r->user()) ? DealerAccountAccess::landing($r->user()) : '/orders/collaboration/mtzn/order');
+    })->name('orders.collaboration.mtzn');
+    Route::get('/orders/collaboration/mtzn/import', [ChunyiWorkspaceController::class, 'import'])->name('orders.collaboration.mtzn.import');
+    Route::get('/orders/collaboration/mtzn/order/{order}/edit', [ChunyiWorkspaceController::class, 'edit'])->whereNumber('order')->name('orders.collaboration.mtzn.edit');
+    Route::patch('/orders/collaboration/mtzn/order/{order}', [ChunyiWorkspaceController::class, 'update'])->whereNumber('order')->middleware('throttle:10,1')->name('orders.collaboration.mtzn.update');
+    Route::get('/orders/collaboration/mtzn/import/template', [ChunyiWorkspaceController::class, 'template'])->name('orders.collaboration.mtzn.template');
+    Route::post('/orders/collaboration/mtzn/import/preview', [ChunyiWorkspaceController::class, 'preview'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.preview');
+    Route::post('/orders/collaboration/mtzn/import/confirm', [ChunyiWorkspaceController::class, 'confirm'])->middleware('throttle:5,1')->name('orders.collaboration.mtzn.confirm');
+    Route::get('/orders/collaboration/mtzn/inventory', [ChunyiWorkspaceController::class, 'inventory'])->name('orders.collaboration.mtzn.inventory');
+    Route::get('/orders/collaboration/mtzn/price', [ChunyiWorkspaceController::class, 'price'])->name('orders.collaboration.mtzn.price');
+    Route::get('/orders/collaboration/mtzn/order', [ChunyiWorkspaceController::class, 'order'])->name('orders.collaboration.mtzn.order')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'MTZN');
+    Route::get('/orders/collaboration/mtzn/order/export', [ChunyiWorkspaceController::class, 'export'])->name('orders.collaboration.mtzn.export')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration')->defaults('fixed_partner', 'MTZN');
+    Route::get('/orders/collaboration/mtzn/accounting', [ChunyiWorkspaceController::class, 'accounting'])->name('orders.collaboration.mtzn.accounting');
+    Route::get('/orders/collaboration/mtzn/accounting/export', [ChunyiWorkspaceController::class, 'accountingExport'])->middleware('throttle:10,1')->name('orders.collaboration.mtzn.accounting.export');
     Route::get('/orders/collaboration', [OrderController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration')->defaults('order_kind', 'all')->defaults('order_scope', 'collaboration');
     Route::patch('/orders/collaboration/shipment-notifications', [OrderController::class, 'setShipmentNotifications'])->middleware(['can:orders.view', 'can:orders.edit', 'throttle:100,1'])->name('orders.collaboration.shipment-notifications');
     Route::get('/orders/collaboration/partners', [OrderCollaborationPartnerController::class, 'index'])->middleware('can:orders.view')->name('orders.collaboration.partners');
