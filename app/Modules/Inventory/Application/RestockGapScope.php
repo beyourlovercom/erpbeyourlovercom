@@ -62,6 +62,10 @@ final class RestockGapScope
             throw ValidationException::withMessages(['product_ids' => '商品不存在或配置数量超过上限。']);
         }
 
+        // Multi-SKU cannot be made eligible through a crafted scope request.
+        $multiIds=Product::whereIn('id',$all)->where('sku','like','%&%')->pluck('id')->map(fn($id)=>(int)$id)->all();
+        $products=array_values(array_diff($products,$multiIds));
+        foreach($multiIds as $id)unset($exceptions[(string)$id]);
         return ['warehouse_ids' => $warehouse, 'mode' => $data['mode'], 'product_ids' => $products, 'exceptions' => $exceptions];
     }
 
@@ -72,8 +76,8 @@ final class RestockGapScope
         $resume = 0;
         $pending = 0;
         $affected = [];
-        foreach (DB::table('inventory_restock_gap_cases')->orderBy('id')->get(['id', 'warehouse_id', 'product_id', 'state', 'revision']) as $row) {
-            $included = $this->allows($next, (int) $row->warehouse_id, (int) $row->product_id);
+        foreach (DB::table('inventory_restock_gap_cases as c')->join('products as p','p.id','=','c.product_id')->orderBy('c.id')->get(['c.id', 'c.warehouse_id', 'c.product_id', 'c.state', 'c.revision','p.sku']) as $row) {
+            $included = ! \App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($row->sku) && $this->allows($next, (int) $row->warehouse_id, (int) $row->product_id);
             if (! $included && $row->state !== 'paused') {
                 $paused++;
                 if ($row->state === 'needs_action') {

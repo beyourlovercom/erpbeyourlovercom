@@ -34,6 +34,12 @@ try{
  const route='/orders/collaboration/'+dealerKey
  await p.goto('/login');await p.getByLabel('邮箱').fill(dealerKey+'-fixture@local.test');await p.locator('input[name=password]').fill('password');await p.getByRole('button',{name:'登录系统'}).click();await p.waitForURL(u=>u.pathname===route+'/import')
  await p.getByRole('heading',{name:dealerName+'合作工作台'}).waitFor()
+ await p.getByRole('button',{name:'WooCommerce 导入',exact:true}).click()
+ await p.getByRole('heading',{name:'WooCommerce 网站连接'}).waitFor()
+ await p.getByText('尚未配置 · 未启用',{exact:true}).waitFor()
+ assert.equal(await p.getByRole('button',{name:'连接设置',exact:true}).count(),0)
+ assert.equal(await p.getByRole('button',{name:'读取待处理订单',exact:true}).isEnabled(),false)
+ await p.getByRole('button',{name:'Amazon 订单导入',exact:true}).click()
  await p.getByRole('heading',{name:'上传 Amazon FBM 原始报表'}).waitFor()
  const amazonHeader=['order-id','order-item-id','purchase-date','sku','quantity-to-ship','recipient-name','ship-address-1','ship-city','ship-country','ship-state','ship-postal-code','ship-phone-number','item-price']
  const amazonLine=['111-1234567-0123456','00012345678901','2026-12-01T12:00:00Z',dealerPrefix+'-FIXTURE-UAT','1','Fixture','1 Test St','Boston','US','MA','02108','5550100','99.00']

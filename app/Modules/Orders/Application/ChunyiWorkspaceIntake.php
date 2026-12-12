@@ -69,14 +69,14 @@ final class ChunyiWorkspaceIntake
         return $out;
     }
 
-    public function run(array $input, $actor, ?string $token = null): array
+    public function run(array $input, $actor, ?string $token = null, array $sourceContext = []): array
     {
         ChunyiWorkspaceAccess::authorize($actor);
         if (count($input) < 1 || count($input) > OrderOmsBatchImport::MAX_ROWS) {
             throw ValidationException::withMessages(['rows' => '请提供 1–2000 个商品行。']);
         }
 
-        return DB::transaction(function () use ($input, $actor, $token) {
+        return DB::transaction(function () use ($input, $actor, $token, $sourceContext) {
             $partner = ChunyiWorkspaceAccess::partner();
             $q = $this->quotes->current($token !== null);
             if (! $q['revision']) {
@@ -104,7 +104,7 @@ final class ChunyiWorkspaceIntake
             $path = tempnam(sys_get_temp_dir(), 'cy-intake-');
             try {
                 chmod($path, 0600);
-                file_put_contents($path, json_encode(['headers' => OrderOmsBatchImport::FIELDS, 'rows' => $rows, 'provenance' => $provenance, 'quote_revision' => $q['revision']], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+                file_put_contents($path, json_encode(['headers' => OrderOmsBatchImport::FIELDS, 'rows' => $rows, 'provenance' => $provenance, 'quote_revision' => $q['revision'], ...($sourceContext ? ['source_context' => $sourceContext] : [])], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
                 $file = new UploadedFile($path, 'cy-canonical.json', 'application/json', null, true);
                 if ($token !== null) {
                     return $this->imports->commit($file, $token, $actor, 'collaboration', (int) $partner->id, 'chunyi_canonical');
