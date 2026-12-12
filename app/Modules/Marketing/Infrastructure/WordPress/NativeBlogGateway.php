@@ -83,8 +83,9 @@ final class NativeBlogGateway
     {
         $me = $this->get('/wp/v2/users/me', ['context' => 'edit']);
         $caps = $me['capabilities'] ?? [];
-        // Cross-author duplicate review must see drafts, private and public posts.
-        if (($me['id'] ?? null) !== (int) config('blog_publishing.author_id')
+        // Authenticate the API actor independently of the configured editorial byline.
+        // Cross-author publishing/review still requires edit_others_posts and private-post access.
+        if (! is_int($me['id'] ?? null) || $me['id'] < 1 || (int) config('blog_publishing.author_id') < 1
             || empty($caps['edit_posts']) || empty($caps['edit_others_posts']) || empty($caps['read_private_posts'])
             || empty($caps['publish_posts']) || empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']) || ! empty($caps['manage_options'])) {
             throw new RuntimeException('BLOG_AUTHOR_INVALID');
@@ -298,7 +299,8 @@ final class NativeBlogGateway
             if (Storage::disk('local')->exists($path)) {
                 $receipt = json_decode((string) Storage::disk('local')->get($path), true, flags: JSON_THROW_ON_ERROR);
                 if (($receipt['stage'] ?? null) !== 'verified' || ($receipt['host'] ?? null) !== $this->host()
-                    || ($receipt['attempt'] ?? null) !== hash('sha256', $idempotencyKey)) {
+                    || ($receipt['attempt'] ?? null) !== hash('sha256', $idempotencyKey)
+                    || ($receipt['author_id'] ?? null) !== (int) config('blog_publishing.author_id')) {
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
 
@@ -331,7 +333,7 @@ final class NativeBlogGateway
                 throw new RuntimeException('BLOG_INVALID');
             }
             // Persist irreversible-attempt marker before any remote write. No automatic replay.
-            $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'media_ids' => []];
+            $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'author_id' => (int) $input['author_id'], 'media_ids' => []];
             $this->saveReceipt($path, $receipt);
             try {
                 $html = $input['html'];
@@ -398,7 +400,8 @@ final class NativeBlogGateway
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
         $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
-        if (($row['id'] ?? null) !== $id || ($row['slug'] ?? null) !== $receipt['slug'] || ! $this->safePostUrl($row['link'] ?? null)
+        if (($row['id'] ?? null) !== $id || ($row['slug'] ?? null) !== $receipt['slug']
+            || ($row['author'] ?? null) !== ($receipt['author_id'] ?? null) || ! $this->safePostUrl($row['link'] ?? null)
             || str_replace('T', ' ', (string) ($row['date_gmt'] ?? '')) !== $receipt['date']) {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }

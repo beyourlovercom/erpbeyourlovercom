@@ -27,6 +27,12 @@ final class NativeBlogGatewayTest extends TestCase
 
     private bool $failUpload = false;
 
+    private int $apiActor = 17;
+
+    private array $deniedCaps = [];
+
+    private bool $isAdmin = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,7 +41,7 @@ final class NativeBlogGatewayTest extends TestCase
             'blog_publishing.native_url' => 'https://wp.test',
             'blog_publishing.native_username' => 'synthetic-editor',
             'blog_publishing.native_application_password' => 'synthetic-only',
-            'blog_publishing.author_id' => 17,
+            'blog_publishing.author_id' => 7,
             'cache.default' => 'array',
         ]);
         Storage::fake('local');
@@ -52,7 +58,13 @@ final class NativeBlogGatewayTest extends TestCase
         parse_str(parse_url($r->url(), PHP_URL_QUERY) ?? '', $query);
         $data = $r->data();
         if ($path === '/wp/v2/users/me') {
-            return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            $caps = array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true);
+            foreach ($this->deniedCaps as $cap) {
+                unset($caps[$cap]);
+            }
+            $caps['manage_options'] = $this->isAdmin;
+
+            return Http::response(['id' => $this->apiActor, 'capabilities' => $caps]);
         }
         if ($path === '/rankmath/v1/updateMeta' && $r->method() === 'OPTIONS') {
             return Http::response(['methods' => ['POST']]);
@@ -126,7 +138,7 @@ final class NativeBlogGatewayTest extends TestCase
             'html' => '<p>Body</p><img src="BLOG_MEDIA_image-1_END" alt="Synthetic inline">',
             'media' => ['cover' => self::Png, 'image-1' => self::Png],
             'seo' => ['seo_title' => 'Search title', 'meta_description' => 'Search description', 'focus_keyword' => 'Search keyword'],
-            'category' => 'Tips', 'tags' => ['tag'], 'author_id' => 17, 'overwrite_post_id' => 0];
+            'category' => 'Tips', 'tags' => ['tag'], 'author_id' => (int) config('blog_publishing.author_id'), 'overwrite_post_id' => 0];
     }
 
     public function test_native_draft_media_seo_readback_schedule_and_idempotent_receipt(): void
@@ -137,6 +149,8 @@ final class NativeBlogGatewayTest extends TestCase
         $result = $gateway->publish($input, 'synthetic-attempt');
         self::assertSame(91, $result['post_id']);
         self::assertSame('future', $this->posts[91]['status']);
+        self::assertSame(7, $this->posts[91]['author']);
+        self::assertNotSame($this->apiActor, $this->posts[91]['author']);
         self::assertStringContainsString('https://wp.test/uploads/401.png', $this->posts[91]['content']['raw']);
         self::assertSame('Synthetic inline', $this->media[401]['alt_text']);
         self::assertSame('Search keyword', $this->seo[91]['rank_math_focus_keyword']);
@@ -170,6 +184,67 @@ final class NativeBlogGatewayTest extends TestCase
             self::assertSame('BLOG_PROVIDER_UNKNOWN', $e->getMessage());
         }
         self::assertCount($count, Http::recorded());
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        $gateway->status($input['job_key'], 91);
+    }
+
+    public function test_same_account_can_still_publish_when_author_matches(): void
+    {
+        config(['blog_publishing.author_id' => 17]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        self::assertSame(91, $gateway->publish($input, 'same-author')['post_id']);
+        self::assertSame(17, $this->posts[91]['author']);
+    }
+
+    public function test_cross_author_requires_existing_edit_others_permission(): void
+    {
+        $this->deniedCaps = ['edit_others_posts'];
+        $this->expectExceptionMessage('BLOG_AUTHOR_INVALID');
+        try {
+            app(NativeBlogGateway::class)->preview('Title', 'title');
+        } finally {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_administrator_credentials_remain_disallowed(): void
+    {
+        $this->isAdmin = true;
+        $this->expectExceptionMessage('BLOG_AUTHOR_INVALID');
+        try {
+            app(NativeBlogGateway::class)->preview('Title', 'title');
+        } finally {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_unconfigured_or_invalid_actor_cannot_preview(): void
+    {
+        $this->apiActor = 0;
+        $this->expectExceptionMessage('BLOG_AUTHOR_INVALID');
+        app(NativeBlogGateway::class)->preview('Title', 'title');
+    }
+
+    public function test_payload_cannot_override_configured_author(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['author_id'] = 999;
+        $this->expectExceptionMessage('BLOG_INVALID');
+        try {
+            $gateway->publish($input, 'wrong-author');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_author_change_is_not_reported_as_verified_publication(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $gateway->publish($input, 'author-change');
+        $this->posts[91]['author'] = 999;
         $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
         $gateway->status($input['job_key'], 91);
     }
