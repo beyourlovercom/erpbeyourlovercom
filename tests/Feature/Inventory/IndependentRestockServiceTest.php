@@ -59,7 +59,7 @@ final class IndependentRestockServiceTest extends TestCase
         $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
         $url = '/logistics/independent-restock';
         $this->getJson($url)->assertUnauthorized();
-        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return false; } })->forceFill(['id' => 1, 'is_active' => true]);
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return false; } })->forceFill(['id' => 1, 'is_active' => true])->setRelation('roles', new \Illuminate\Database\Eloquent\Collection());
         \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
         \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => false);
         $this->actingAs($user)->getJson($url)->assertOk();
@@ -74,7 +74,7 @@ final class IndependentRestockServiceTest extends TestCase
     public function test_browser_workspace_and_product_search(): void
     {
         $this->withoutMiddleware(\App\Http\Middleware\HandleInertiaRequests::class);
-        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return true; } })->forceFill(['id' => 1, 'is_active' => true]);
+        $user = (new class extends \App\Models\User { public function hasPermission(string $permission): bool { return true; } })->forceFill(['id' => 1, 'is_active' => true])->setRelation('roles', new \Illuminate\Database\Eloquent\Collection());
         \Illuminate\Support\Facades\Gate::define('logistics.view', fn () => true);
         \Illuminate\Support\Facades\Gate::define('logistics.operate', fn () => true);
         $this->actingAs($user)->withHeaders(['X-Inertia' => 'true'])->get('/logistics/independent-restock')

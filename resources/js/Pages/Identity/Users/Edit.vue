@@ -15,12 +15,15 @@ type UserDetail = {
   is_active: boolean
   permission_mode: string
   custom_permissions: string[]
+  dealer_company_id?:number|null
+  dealer_landing_key?:string|null
   role: { key: string; label: string; preset: string | null } | null
 }
 
 const props = defineProps<{
   user: UserDetail
   rolePresets: { value: string; label: string }[]
+  dealerOptions?:{id:number;name:string;entries:{value:string;label:string}[]}[]
   isSelf: boolean
   permissionCatalog: Record<string, PermissionGroup>
   rolePermissions: string[]
@@ -34,7 +37,10 @@ const submitPassword = () => passwordForm.post(`/settings/users/${props.user.id}
   onSuccess: () => passwordForm.reset(),
 })
 
-const roleForm = useForm({ role: props.user.role?.preset ?? '' })
+const roleForm = useForm({ role: props.user.role?.preset ?? '',dealer_company_id:props.user.dealer_company_id??null,dealer_landing_key:props.user.dealer_landing_key??'' })
+const entries=computed(()=>(props.dealerOptions??[]).find(d=>d.id===roleForm.dealer_company_id)?.entries??[])
+watch(()=>roleForm.dealer_company_id,()=>{roleForm.dealer_landing_key=entries.value[0]?.value??''})
+
 const submitRole = () => roleForm.post(`/settings/users/${props.user.id}/role`)
 
 const permMode = ref<'role' | 'custom'>(props.user.permission_mode === 'custom' ? 'custom' : 'role')
@@ -140,11 +146,17 @@ const effectivePermissions = computed(() =>
             </select>
           </label>
           <span v-if="roleForm.errors.role" class="mvp-field-error">{{ roleForm.errors.role }}</span>
+          <template v-if="roleForm.role==='dealer'">
+            <label>关联经销商<select v-model="roleForm.dealer_company_id" required><option :value="null" disabled>请选择 B2B 经销商</option><option v-for="d in dealerOptions" :key="d.id" :value="d.id">{{d.name}}</option></select></label>
+            <span v-if="roleForm.errors.dealer_company_id" class="mvp-field-error">{{roleForm.errors.dealer_company_id}}</span>
+            <label>默认登录入口<select v-model="roleForm.dealer_landing_key" required><option value="" disabled>请选择入口</option><option v-for="e in entries" :key="e.value" :value="e.value">{{e.label}}</option></select></label>
+            <span v-if="roleForm.errors.dealer_landing_key" class="mvp-field-error">{{roleForm.errors.dealer_landing_key}}</span>
+          </template>
         </div>
         <div class="mvp-form-actions"><button class="mvp-button mvp-button-primary" :disabled="roleForm.processing">更新角色</button></div>
       </form>
 
-      <div class="mvp-form">
+      <div v-if="user.role?.preset!=='dealer'" class="mvp-form">
         <h3>权限设置</h3>
         <div class="permission-mode-selector">
           <label class="permission-mode-option">

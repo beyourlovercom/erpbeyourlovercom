@@ -112,5 +112,17 @@
     "growth_bound": "One dedicated role, no automatic account assignments.",
     "retention": "Keep identity role while assigned.",
     "recovery": "Existing role backup; refuse rollback while assigned."
+  },
+  "2026_12_11_173000_create_inventory_restock_gap_cases.php": {
+    "classification": "L2",
+    "growth_bound": "One current risk case per warehouse and canonical product; one estimate per warehouse and linked source identity. No poll-event rows. Meaningful transitions and operator actions use existing audit records.",
+    "retention": "Retain accepted decisions, changed estimates and resolution evidence; no age-based deletion.",
+    "recovery": "Verify pre-release database backup; preserve case and estimate rows and audit records before rollback. Never restore forecast as physical inventory."
+  },
+  "2026_12_11_230000_create_dealer_account_bindings.php": {
+    "classification": "L1",
+    "growth_bound": "One binding per dealer user, bounded registry of approved landing keys.",
+    "retention": "Keep identity and company binding while assigned; delete only on explicit role removal or account deletion.",
+    "recovery": "Verify backup; preserve user and company identities; refuse destructive rollback while bindings or dealer users exist."
   }
 }

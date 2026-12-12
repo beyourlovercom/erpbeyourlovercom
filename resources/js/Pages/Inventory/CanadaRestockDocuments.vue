@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,onMounted,onBeforeUnmount} from 'vue'
 import axios from 'axios'
-const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null}>()
+const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null;testAvailable?:boolean}>()
 const base='/logistics/independent-restock/'+props.orderId+'/ca-inbound'
 type State={inbound:{status:string;consignment_no?:string;remote_status?:string;label_ready:boolean;sku_registration_enabled?:boolean};blue?:{status:string;status_label?:string;progress_percent?:number;status_detail?:string}|null}
 type SkuProfile=Record<string,string|number|boolean|null>
@@ -93,11 +93,19 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
 <template>
  <section class="mvp-card ca-docs">
   <h2>加拿大仓 · 入库及备货资料</h2>
+  <div class="download-list">
+   <a class="download-row" :href="'/logistics/independent-restock/'+orderId+'/versions/2/download'"><span><strong>下载最终 PI / PL</strong><small>Excel</small></span><span class="download-status">可下载 ↓</span></a>
+   <template v-if="canOperate">
+    <button v-for="item in [{kind:'carton',title:'下载箱唛 PDF',format:'PDF'},{kind:'sku',title:'下载仓库 SKU 标签',format:'PDF ZIP'},{kind:'blue',title:'下载蓝标（9.4）',format:'BarTender / PDF ZIP'}] as const" :key="item.kind" class="download-row" :disabled="busy||state?.inbound.status!=='verified'" @click="download(item.kind)"><span><strong>{{item.title}}</strong><small>{{item.format}}</small></span><span class="download-status">{{state?.inbound.status==='verified'?'下载 ↓':'待入库核对'}}</span></button>
+    <button class="mvp-button mvp-button-primary full-download" :disabled="busy||state?.inbound.status!=='verified'" @click="download('all')">下载完整备货 ZIP</button>
+   </template>
+  </div>
+  <div v-if="testAvailable&&canOperate" class="test-download"><strong>管理员验收 · 仅供打印扫码测试</strong><p>测试文件不是正式发货资料，不创建入库单或修改库存。第4、6箱 SKU 存在差异。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载测试箱唛及 SKU 标签</a><a class="mvp-button" :href="base+'/test-download/factory'">下载测试蓝标</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
   <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
   <p v-if="!state">正在读取入库状态…</p>
   <template v-else>
    <p>入库状态：{{state.inbound.status==='verified'?'已核对':state.inbound.status==='not_created'?'尚未关联':state.inbound.status}} <strong>{{state.inbound.consignment_no}}</strong></p>
-   <template v-if="canOperate&&state.inbound.status==='not_created'">
+   <details v-if="canOperate&&state.inbound.status==='not_created'" class="ca-review"><summary>查看并处理仓库入库资料</summary>
     <p>使用已确认 V2 PL 创建入库单；已有仓库入库单时填写正式 IC 号，可核对关联而不重复创建。</p>
     <div class="ca-actions"><label>已有入库号（可选） <input v-model="existing" :disabled="busy" maxlength="32" @input="clearReview"></label><label v-if="!['sea','air'].includes(transportMode??'')">运输方式 <select v-model="transport" :disabled="busy" @change="clearReview"><option value="">请选择</option><option value="S">海运</option><option value="A">空运</option><option value="E">快递</option></select></label><button :disabled="busy" @click="inspect">核对入库资料</button></div>
     <div v-if="state.inbound.sku_registration_enabled" class="ca-actions"><button :disabled="busy" @click="inspectSku">单独核对 / 注册 ERP SKU</button><span>可先注册商品，不创建或修改入库单。</span></div>
@@ -121,18 +129,11 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
       </template>
     <button v-if="skuOnly&&reviewRows.length" :disabled="busy||!missingReady" @click="registerSku">确认核对 / 注册新 SKU（不创建入库单）</button>
     <div v-if="preview" class="ca-preview"><p>参考号 {{preview.payload.ref_no}} · {{new Set(preview.payload.iconsignment_sku.map(x=>x.box_no)).size}} 箱 · {{preview.payload.iconsignment_sku.reduce((n,x)=>n+x.plan_qty,0)}} 件 · {{preview.payload.total_weight}} kg · {{preview.payload.total_volume}} m³</p><p v-if="preview.existing_consignment_no">将关联既有入库单 {{preview.existing_consignment_no}}。</p><label><input v-model="ack" type="checkbox" :disabled="busy"> 已确认本次实际装箱及入库资料</label><button :disabled="busy||!ack||!missingReady" @click="submit">确认提交 / 关联入库</button></div>
-   </template>
+   </details>
    <button v-if="canOperate&&state.inbound.status!=='not_created'" :disabled="busy" @click="readback">刷新仓库状态</button>
    <template v-if="state.inbound.status==='verified'">
     <p>蓝标：{{state.blue?.status_detail||state.blue?.status_label||'尚未生成'}} <span v-if="state.blue?.progress_percent!=null">{{state.blue.progress_percent}}%</span></p>
-    <div v-if="canOperate" class="ca-actions">
-     <a :href="'/logistics/independent-restock/'+orderId+'/versions/2/download'">下载最终 PI / PL</a>
-     <button :disabled="busy" @click="download('carton')">下载箱唛 PDF</button>
-     <button :disabled="busy" @click="download('sku')">下载仓库 SKU 标签</button>
-     <button v-if="!state.blue" :disabled="busy" @click="requestBlue">生成蓝标</button>
-     <button :disabled="busy" @click="download('blue')">下载蓝标（9.4）</button>
-     <button class="mvp-button mvp-button-primary" :disabled="busy" @click="download('all')">下载完整备货 ZIP</button>
-    </div>
+    <div v-if="canOperate&&!state.blue" class="ca-actions"><button :disabled="busy" @click="requestBlue">生成蓝标</button></div>
     <p>箱唛自动选择官方文件或 ERP 生成版；商品标签每 SKU 一份，打印数量见 ZIP 清单。</p>
    </template>
   </template>
@@ -141,4 +142,5 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
 <style scoped>
 .ca-docs{padding:16px;margin:12px 0}.ca-docs h2{margin-bottom:10px;font-weight:600}.ca-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:10px 0}.ca-actions button,.ca-preview button{border:1px solid #b7c1c6;border-radius:6px;padding:7px 12px}.ca-preview{padding:12px;border:1px solid #d5dadf;border-radius:8px}.ca-preview button{margin-left:12px}.error{color:#b91c1c}.ca-actions input,.ca-actions select{border:1px solid #aeb8bf;border-radius:5px;padding:6px}
 .ca-profile{display:flex;flex-wrap:wrap;gap:12px;padding:12px;border:1px solid #d5dadf;margin:10px 0}.ca-profile p{width:100%}.ca-erp-source{width:100%;padding:8px;background:#f5f7fa;border-radius:4px;display:flex;flex-wrap:wrap;gap:6px 18px}.ca-erp-source strong{width:100%}.ca-erp-source p{width:auto;margin:0}.ca-profile label{display:flex;flex-direction:column;gap:4px}.ca-profile input,.ca-profile select{max-width:100%;border:1px solid #aeb8bf;border-radius:4px;padding:5px}
+.download-list{display:grid;gap:8px;margin:12px 0}.download-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #d5dadf;border-radius:7px;padding:12px;text-align:left;width:100%;background:#fff;color:inherit;text-decoration:none}.download-row small{display:block;color:#69767c;margin-top:3px}.download-row:disabled{opacity:.65;cursor:not-allowed}.download-status{font-size:12px;color:#52666e;white-space:nowrap}.full-download{width:100%;padding:10px}.test-download{background:#f6f8f9;border:1px solid #d5dadf;border-radius:7px;padding:12px;margin:12px 0}.test-download p{margin:6px 0}.test-download a{display:inline-block;margin:4px 8px 0 0}.ca-review summary{cursor:pointer;font-weight:600;padding:8px 0}
 </style>

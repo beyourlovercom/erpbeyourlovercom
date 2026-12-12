@@ -7,6 +7,8 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\WarehouseBillingCenter;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
+use App\Modules\Inventory\Application\RestockGapCases;
+use App\Modules\Inventory\Application\RestockGapSource;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
@@ -754,4 +756,30 @@ Artisan::command('logistics:speeda-pending-scan', function (): int {
 });
 if (app()->environment('testing') && config('speeda_outbound.auto_enabled') && config('speeda_outbound.pending_enabled')) {
     Schedule::command('logistics:speeda-pending-scan')->everyFiveMinutes()->name('speeda.pending.scan')->withoutOverlapping(10)->onOneServer();
+}
+
+// Advisory stock-gap monitoring; explicitly enabled after isolated UAT.
+Artisan::command('inventory:refresh-restock-gaps', function (
+    RestockGapSource $source,
+    RestockGapCases $cases
+): int {
+    if (! config('restock_gap.enabled')) {
+        return 0;
+    }
+    $failed = false;
+    foreach ($source->warehouses() as $warehouse) {
+        try {
+            $cases->refresh($warehouse);
+        } catch (Throwable $e) {
+            report($e);
+            $failed = true;
+            $this->error('Restock gap refresh failed: '.$warehouse->code);
+        }
+    }
+
+    return $failed ? 1 : 0;
+});
+if (config('restock_gap.enabled')) {
+    Schedule::command('inventory:refresh-restock-gaps --no-interaction')->dailyAt('08:00')
+        ->timezone('Asia/Shanghai')->name('inventory.restock-gaps.refresh')->withoutOverlapping(30);
 }

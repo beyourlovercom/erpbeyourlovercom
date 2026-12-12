@@ -40,6 +40,7 @@ final class CanadaInboundController
             return response($r['pdf'],200,['Content-Type'=>'application/pdf','Content-Disposition'=>'attachment; filename="restock-'.$id.'-carton-labels.pdf"','Cache-Control'=>'private, no-store']);
         });
     }
+    public function testDownload(Request $request,int $id,string $kind,CanadaRestockPrintTest $svc){return $svc->download($request->user(),$id,$kind);}
     public function documents(int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->status($id)));}
     public function requestBlue(Request $request,int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->requestBlue($id,$request->user()),202));}
     public function downloadDocuments(Request $request,int $id,string $kind,CanadaRestockDocuments $svc){

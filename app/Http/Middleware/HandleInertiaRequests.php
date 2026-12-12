@@ -2,9 +2,9 @@
 
 namespace App\Http\Middleware;
 
+use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Logistics\Application\TrackingLinkRules;
 use App\Modules\NotificationCenter\Application\NotificationCenterProjector;
-use App\Modules\Orders\Application\ChunyiWorkspaceAccess;
 use App\Modules\Shell\Application\ErpShellNavigation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -18,7 +18,7 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
-        if (ChunyiWorkspaceAccess::external($user)) {
+        if (DealerAccountAccess::external($user)) {
             return [...parent::share($request), 'auth' => ['user' => $user->only(['id', 'name'])], 'shellNavigation' => [], 'notificationCenter' => ['unread_count' => 0, 'items' => []], 'workspaceKeepAlivePilot' => false, 'workspaceKeepAliveExpanded' => false];
         }
         $flash = [
