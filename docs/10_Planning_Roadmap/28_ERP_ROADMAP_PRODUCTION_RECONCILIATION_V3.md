@@ -159,6 +159,7 @@ Do not reopen completed KOL V1, Logistics V1, Accounting P8, or Accounting P9 fo
     - Production Connector contract is email-os-published-v1, read_only=true; current Published Native count is 0.
     - ERP shows metadata only and exposes no Email OS edit/publish/rollback/send action. WordPress Email OS remains source of truth.
     - Prior isolated Owner UAT remains valid; Production technical UAT PASS on the current empty Published set.
+    - 2026-12-12 Owner decision: the separate ERP × BYL Email OS Integration V1.0 marketing expansion is **PARKED**; existing P8C remains active. Resume only on explicit Owner authorization. See [pause / handoff record](ERP1_EMAIL_OS_INTEGRATION_V1_PARKED_20261212.md).
 
 ### P2 — active / parked
 
