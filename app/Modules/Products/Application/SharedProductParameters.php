@@ -55,7 +55,7 @@ final class SharedProductParameters
         $revisions=ProductParameterSubmission::query()->whereIn('id',$latest)->get()->keyBy('product_id');
         $approved=ProductParameterSubmission::query()->whereIn('product_id',$ids)->where('status','approved')
             ->orderByDesc('reviewed_at')->orderByDesc('id')->get()->groupBy('product_id');
-        $legacy=$this->legacy->forProductIds($ids);
+        $legacy=$this->legacy->legacyForProductIds($ids,false);
         $design=$this->design->forProductIds($ids);
         $out=[];
         foreach ($products as $product) {
@@ -153,6 +153,20 @@ final class SharedProductParameters
     /** Explicit field patch; missing keys are unchanged, null explicitly clears. */
     public function save(int $id,string $expectedRevision,array $patch,User $actor): array
     {
+        return $this->saveInternal($id,$expectedRevision,$patch,$actor,false);
+    }
+
+    /** Preserve existing logistics authorization and restrict this adapter to packaging fields. */
+    public function saveRestockPatch(int $id,string $expectedRevision,array $patch,\Illuminate\Contracts\Auth\Authenticatable $actor): array
+    {
+        abort_unless($actor instanceof User && $actor->is_active && $actor->can('logistics.operate'),403);
+        $allowed=array_map(fn($k)=>ProductRestockParameters::MEASUREMENT_KEYS[$k]??$k,ProductRestockParameters::FIELDS);
+        abort_if(array_diff(array_keys($patch),$allowed),403);
+        return $this->saveInternal($id,$expectedRevision,$patch,$actor,true);
+    }
+
+    private function saveInternal(int $id,string $expectedRevision,array $patch,User $actor,bool $restock): array
+    {
         $fields=[...array_keys(self::NATIVE_FIELDS),...self::SUPPLEMENTAL_FIELDS];
         $rules=['patch'=>['required','array:'.implode(',',$fields),'min:1']];
         foreach ($fields as $key) {
@@ -165,12 +179,12 @@ final class SharedProductParameters
         }
         $patch=Validator::make(['patch'=>$patch],$rules)->validate()['patch'];
         foreach ($patch as $key=>$value) $patch[$key]=$this->cast($key,$value);
-        return DB::transaction(function () use ($id,$expectedRevision,$patch,$actor) {
+        return DB::transaction(function () use ($id,$expectedRevision,$patch,$actor,$restock) {
             $product=Product::query()->businessCatalog()->whereKey($id)->lockForUpdate()->firstOrFail();
             $global=$actor->can('products.design.operate')||($actor->can('products.view')&&$actor->can('products.operate'));
             $assigned=$actor->can('products.parameters.submit')&&ProductParameterTask::query()->where('product_id',$id)
                 ->where('assigned_user_id',$actor->id)->where('enabled',true)->lockForUpdate()->first(['id'])!==null;
-            abort_unless($actor->is_active&&($global||$assigned),403);
+            abort_unless($actor->is_active&&($global||$assigned||($restock&&$actor->can('logistics.operate'))),403);
             // Formal logistics weight adoption remains under existing product-edit authorization.
             if (array_intersect(['weight_kg','shipping_weight_kg'],array_keys($patch))) {
                 abort_unless($actor->can('products.operate')&&(int)\Illuminate\Support\Facades\Auth::id()===(int)$actor->id,403);
@@ -218,7 +232,7 @@ final class SharedProductParameters
             $prior=ProductParameterSubmission::query()->where('product_id',$id)->where('status',self::STATUS)->latest('id')->first();
             $snapshot=$prior?->measurements??[];
             $snapshot['values']??=[]; $snapshot['sources']??=[]; $snapshot['native_sources']??=[];
-            $source=['source'=>'shared_edit','actor_id'=>$actor->id,'updated_at'=>now()->toIso8601String()];
+            $source=['source'=>$restock?'restock_actual':'shared_edit','actor_id'=>$actor->id,'updated_at'=>now()->toIso8601String()];
             foreach ($changes as $key=>$value) {
                 if (isset(self::NATIVE_FIELDS[$key])) {
                     $column=self::NATIVE_FIELDS[$key];
@@ -231,14 +245,14 @@ final class SharedProductParameters
                     }
                     $snapshot['native_sources'][$key]=$source+['value'=>$value];
                 } else {
-                    $snapshot['values'][$key]=$value; $snapshot['sources'][$key]=array_replace($source,['source'=>$generated[$key]??'shared_edit']);
+                    $snapshot['values'][$key]=$value; $snapshot['sources'][$key]=array_replace($source,['source'=>$generated[$key]??($restock?'restock_actual':'shared_edit')]);
                 }
             }
             // Reconfirmed unchanged carton fields must be bound to the new count.
             if (array_key_exists('units_per_carton',$changes)) {
                 foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key) {
                     if (array_key_exists($key,$patch)) {
-                        $snapshot['values'][$key]=$patch[$key]; $snapshot['sources'][$key]=array_replace($source,['source'=>$generated[$key]??'shared_edit']);
+                        $snapshot['values'][$key]=$patch[$key]; $snapshot['sources'][$key]=array_replace($source,['source'=>$generated[$key]??($restock?'restock_actual':'shared_edit')]);
                     }
                 }
             }

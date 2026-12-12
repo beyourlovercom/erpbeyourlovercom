@@ -38,11 +38,16 @@ final class ProductDesignWorkspaceTest extends TestCase
         Product::create(['sku'=>'00W-EXCLUDED','name'=>'Excluded']);
         $this->actingAs($designer)->get('/products/weight-evidence')->assertOk()->assertInertia(fn($p)=>$p
             ->component('Products/WeightEvidence')->where('designOnly',true)->where('canDesign',true)->where('canOperate',false)->missing('evidences'));
-        $this->getJson('/products/weight-evidence/design-data')->assertOk()->assertJsonPath('summary.empty',1)
-            ->assertJsonPath('page.data.0.sku','SF036C')->assertJsonMissingPath('page.data.0.standard_purchase_cost');
-        $draft=$this->postJson('/products/weight-evidence/design-data/'.$product->id,['revision'=>null,'input'=>$this->sample(),'publish'=>false])->assertOk()->assertJsonPath('status','design_draft')->json();
-        $this->postJson('/products/weight-evidence/design-data/'.$product->id,['revision'=>$draft['revision'],'input'=>$this->sample(),'publish'=>true])->assertOk()->assertJsonPath('status','design_ref');
-        $this->getJson('/products/weight-evidence/design-data?status=design_ref&q=SF036C')->assertOk()->assertJsonPath('summary.published',1)->assertJsonPath('page.data.0.current.derived.units_per_carton',6);
+        $page=$this->getJson('/products/weight-evidence/design-data')->assertOk()
+            ->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.sku','SF036C')
+            ->assertJsonMissingPath('page.data.0.standard_purchase_cost')->json('page.data.0');
+        $this->postJson('/products/weight-evidence/design-data/'.$product->id,['revision'=>null,'input'=>$this->sample(),'publish'=>true])->assertUnprocessable();
+        $row=$this->postJson('/products/parameter-master/'.$product->id,['revision'=>$page['revision'],'patch'=>[
+            'package_length_cm'=>33.8,'layout_length'=>1,'layout_width'=>2,'layout_height'=>3,
+            'estimated_contents_kg'=>12,'carton_auxiliary_kg'=>2,
+        ]])->assertOk()->assertJsonPath('values.units_per_carton',6)->assertJsonPath('values.carton_gross_weight_kg',14)->json();
+        $this->getJson('/products/weight-evidence/design-data?q=SF036C')->assertOk()->assertJsonPath('page.data.0.revision',$row['revision']);
+        $this->assertDatabaseMissing('product_parameter_submissions',['product_id'=>$product->id,'status'=>'design_ref']);
         $this->get('/products/list')->assertForbidden();
         $this->get('/products/'.$product->id)->assertForbidden();
         $this->postJson('/products/weight-evidence/1/adopt',[])->assertForbidden();
@@ -71,8 +76,10 @@ final class ProductDesignWorkspaceTest extends TestCase
         $facts=$shared->shared($product->id);
         $this->assertEquals(11.7,$facts['parameters']['carton_gross_weight_kg']);
         $this->assertEquals(40.4,$facts['parameters']['carton_length_cm']);
-        $this->assertSame(14.0,$facts['design_reference']['derived']['carton_gross_weight_kg']);
-        $this->assertEquals(351,$facts['design_reference']['input']['carton_length_mm']);
+        $this->assertNull($facts['design_reference']);
+        $master=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id];
+        $this->assertSame(11.7,$master['values']['carton_gross_weight_kg']);
+        $this->assertSame(40.4,$master['values']['carton_length_cm']);
         $this->assertSame('restock_actual',$facts['parameters']['sources']['carton_gross_weight_kg']);
         $payload=['lines'=>[['product_id'=>$product->id,'sku'=>'SF036C','name'=>'Fixture','actual_qty'=>6]],'cartons'=>[['carton_no'=>1,'weight_kg'=>11.7,'length_cm'=>40.4,'width_cm'=>31.5,'height_cm'=>39.7,'lines'=>[['product_id'=>$product->id,'qty'=>6]]]]];
         $rows=\App\Modules\Inventory\Application\IndependentRestock\PackingListRows::from($payload);

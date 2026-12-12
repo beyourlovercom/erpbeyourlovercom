@@ -4,6 +4,7 @@ import Edit from './Edit.vue'
 import { router } from '@inertiajs/vue3'
 import axios from 'axios'
 vi.mock('axios',()=>({default:{put:vi.fn()}}))
+vi.mock('../../Components/Products/ProductDesignDataGrid.vue',()=>({default:{props:['productId','initialSku'],template:'<div data-shared-parameter-grid />'}}))
 
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<title>{{ title }}</title>' },

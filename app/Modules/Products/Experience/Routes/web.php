@@ -25,11 +25,18 @@ Route::middleware(['web', 'auth'])->get('/products/sku-search', [ProductControll
 
 Route::middleware(['web', 'auth', RequireAnyPermission::class.':products.view,products.design.operate'])->get('/products/weight-evidence', [ProductWeightEvidenceController::class, 'index'])->name('products.weight-evidence.index');
 Route::middleware(['web', 'auth', RequireAnyPermission::class.':products.design.operate,products.operate'])->group(function (): void {
-    Route::get('/products/weight-evidence/design-data', [ProductDesignDataController::class, 'index'])->name('products.design.index');
-    Route::post('/products/weight-evidence/design-data/{product}', [ProductDesignDataController::class, 'store'])->whereNumber('product')->name('products.design.store');
+    Route::get('/products/weight-evidence/design-data', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class, 'index'])->name('products.design.index');
+    Route::post('/products/weight-evidence/design-data/{product}', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class, 'store'])->whereNumber('product')->name('products.design.store');
 });
 
 Route::middleware(['web','auth'])->get('/products/parameter-center', [\App\Modules\Products\Experience\Controllers\ProductParameterCenterController::class,'index'])->name('products.parameter-center');
+
+// One shared parameter master: factory access is scoped inside the controller.
+Route::middleware(['web','auth'])->group(function (): void {
+    Route::get('/products/parameter-master', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'index'])->name('products.parameter-master.index');
+    Route::post('/products/parameter-master/{product}', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'store'])->whereNumber('product')->name('products.parameter-master.store');
+    Route::get('/products/parameter-master/{product}/history', [\App\Modules\Products\Experience\Controllers\SharedProductParameterController::class,'history'])->whereNumber('product')->name('products.parameter-master.history');
+});
 
 // Dedicated factory routes do not grant products.view or products.operate.
 Route::middleware(['web', 'auth'])->group(function (): void {
