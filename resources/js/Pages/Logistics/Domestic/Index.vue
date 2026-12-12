@@ -46,6 +46,7 @@ type Row = {
   workflow_status_projection?:{ code:string; zh:string; en:string; color:string; source:string; mutable?:boolean }; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; order_kind?:string; routing_warehouse?:{code:string;name:string;source:string;revision:number}
   recipient_name:string|null; phone:string|null; recipient_customs_id?:string|null; country:string|null; state:string|null; city:string|null; postal_code:string|null
   carrier:string|null; service:string|null; carrier_selection_source?:string|null; carrier_ready?:boolean; tracking_number:string|null; shipment_status:string|null; shipped_at:string|null
+  speeda_dispatch?:{status:string;failure_code?:string|null;provider_order_no?:string|null}|null
   procurement?:PurchaseInfo|null
   review_status:'approved'|'pending'|'stockout'|'conflict'; exception_type?:string; exception_reason?:string; export_blockers:string[]; items:Item[]; has_liquid?:boolean; liquid_skus?:string[]
 }
@@ -68,6 +69,7 @@ const props = withDefaults(defineProps<{
   view:string; rows:PageRows; viewCounts:Record<string,number>; canOperate:boolean; canReview:boolean; canLogisticsView?:boolean; canProcurementOperate?:boolean; canProcurementRelease?:boolean; canArchive?:boolean; canTrackingSync?:boolean
   trackingImportProvider:'4px'|'weship'|'generic'|null; trackingImportPreview:Preview|null; providerStatus:ProviderStatus
   carrierOptions:CarrierOption[]
+  speedaDispatch?:{enabled:boolean;label_enabled:boolean}
   globalGridPilotAvailable?:boolean
   globalGridPilotEnabled?:boolean
   gridSearch?:string
@@ -111,6 +113,32 @@ async function resolveWarehouseException(row:Row) {
 }
 type BulkChoice = {value:string; label:string; reasonRequired?:boolean}
 const selectedBulkOrderIds = ref<number[]>([])
+const speedaBusy=ref(false)
+const speedaResults=ref<{order_id:number;status:string;reason:string}[]>([])
+const speedaLabel=(row:Row)=>{
+  if(row.carrier!=='4PX')return '不适用'
+  const state=row.speeda_dispatch?.status
+  if(state==='in_flight')return '推单结果待核实'
+  if(state==='tracking_verified')return '单号已核实 · 待发货'
+  if(state==='oms_unverified')return '已获建单回执 · 待核实'
+  if(state==='exception')return '异常 · 核对原单'
+  if(row.tracking_number)return '已有单号'
+  return props.speedaDispatch?.enabled?'待自动识别':'待启用'
+}
+const speedaScope=computed(()=>selectedBulkOrderIds.value.length?selectedBulkOrderIds.value:props.rows.data.map(row=>row.order_id))
+const submitSpeeda=async()=>{
+  if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return
+  speedaBusy.value=true
+  speedaResults.value=[]
+  try{
+    const response=await axios.post('/logistics/china/speeda/pending',{order_ids:speedaScope.value,preview:!props.speedaDispatch?.enabled},{headers:{Accept:'application/json'}})
+    speedaResults.value=response.data.rows??[]
+    router.reload({only:['rows']})
+  }catch(error){
+    publishGlobalFeedback({state:'BLOCKED',title:'4PX 推单检查未完成',message:axios.isAxiosError(error)?String(error.response?.data?.message??'请刷新后核对。'):'请刷新后核对。'})
+  }finally{speedaBusy.value=false}
+}
+const speedaOrderLabel=(id:number)=>props.rows.data.find(row=>row.order_id===id)?.erp_order_id??String(id)
 const selectedExportQuery = computed(() => new URLSearchParams(
   selectedBulkOrderIds.value.map(id => ['order_ids[]', String(id)]),
 ).toString())
@@ -148,6 +176,7 @@ const onBulkSelectionChanged = (rows:GridListRow[])=>{
   selectedBulkOrderIds.value=[...new Set(rows.map(row=>Number(row.id)).filter(id=>Number.isSafeInteger(id)&&id>0))]
 }
 watch(()=>[props.view,props.rows.current_page,props.rows.per_page,props.gridSearch,props.gridFilters],()=>{
+  speedaResults.value=[]
   selectedBulkOrderIds.value=[]
 })
 watch(()=>props.rows.data, rows=>{
@@ -263,6 +292,7 @@ const domesticGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({
 
   quantity:row.items.map(item=>item.quantity).join(' / ') || '—',
   amount:row.amount!==null&&row.amount!==undefined ? row.amount+' '+(row.amount_currency??'USD'):'—',
+  speeda_dispatch:speedaLabel(row),
   export_status:row.export_blockers.length ? row.export_blockers.join(' / '):'可导出',
   carrier:displayCarrier(row.carrier),
   service:row.service??'—',
@@ -279,7 +309,7 @@ const domesticGridSettingsVersion = computed<1|2>(()=>props.view==='outsource'?1
 const domesticGridFieldGroups:FieldGroups={
   '订单信息':['line','order','contact','status','warehouse_route','review','paid_date'],
   '商品信息':['sku','material_full_name','quantity','amount'],
-  '物流信息':['export','carrier','service','shipment_status','tracking','sync'],
+  '物流信息':['export','carrier','service','shipment_status','tracking','sync','speeda_dispatch'],
   '收件信息':['recipient','phone','recipient_customs_id','destination'],
   '异常与操作':['exception_type','exception_reason','actions'],
 }
@@ -359,6 +389,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'shipment_status',field:'shipment_status',headerName:'发货状态',width:130,
     ...selectFilter([{value:'pending',label:'待发货'},{value:'shipped',label:'已发货'},{value:'completed',label:'已完成'},{value:'exception',label:'异常'}],'全部发货状态'),
   }),
+  ...(props.view==='pending'?[gridColumn({colId:'speeda_dispatch',field:'speeda_dispatch',headerName:'4PX API',width:170})]:[]),
   gridColumn({colId:'tracking',field:'tracking_number',headerName:'Tracking',width:186}),
   gridColumn({colId:'recipient',field:'recipient_name',headerName:'收件人',width:140}),
   gridColumn({colId:'phone',field:'phone',headerName:'电话',width:150}),
@@ -392,6 +423,10 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       syncTracking:(id:number)=>{
         const row=props.rows.data.find(item=>item.order_id===id)
         if(row&&props.canTrackingSync&&eligibleForTracking(row))pushTracking([id],true)
+      },
+      speedaLabelUrl:(id:number)=>{
+        const row=props.rows.data.find(item=>item.order_id===id)
+        return props.view==='pending'&&props.canOperate&&props.speedaDispatch?.label_enabled&&row?.carrier==='4PX'&&row.tracking_number?'/logistics/china/orders/'+id+'/speeda-label':null
       },
       source:(id:number)=>props.rows.data.find(item=>item.order_id===id),
       carrierBusy:(id:number)=>!!carrierBusy.value[id],
@@ -904,8 +939,10 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       <section v-if="view==='pending'" class="pending-batch-card">
         <div>
           <strong>待发货 · 批量登记</strong>
+          <small v-if="canOperate && speedaDispatch">4PX 自动推单：{{ speedaDispatch.enabled?'候选队列已启用':'尚未启用（仅检查）' }}；其他物流商保持原流程。</small>
         </div>
         <div class="actions">
+          <button v-if="canOperate && speedaDispatch" type="button" class="secondary" data-testid="speeda-pending-submit" :disabled="speedaBusy||!speedaScope.length" @click="submitSpeeda">{{ speedaDispatch.enabled?'提交4PX推单':'检查4PX推单' }}（{{ selectedBulkOrderIds.length?'已选':'本页' }} {{ speedaScope.length }} 单）</button>
           <a @click.prevent="downloadLogisticsExport" class="secondary" href="/logistics/china/pending-batch/export-sku-merged" data-testid="download-domestic-sku-merged">下载SKU合并版表</a>
           <a @click.prevent="downloadLogisticsExport" v-if="selectedBulkOrderIds.length" class="secondary" :href="'/logistics/china/pending-batch/export?'+selectedExportQuery" data-testid="download-domestic-selected">下载已选 {{ selectedBulkOrderIds.length }} 单</a>
           <a @click.prevent="downloadLogisticsExport" class="primary" href="/logistics/china/pending-batch/export">下载待发货批量表</a>
@@ -913,6 +950,11 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         </div>
       </section>
 
+      <section v-if="view==='pending' && speedaResults.length" class="pending-batch-card" data-testid="speeda-pending-results">
+        <div><strong>4PX 推单结果</strong>
+          <small v-for="result in speedaResults" :key="result.order_id">{{ speedaOrderLabel(result.order_id) }}：{{ result.reason }}</small>
+        </div><button type="button" class="secondary" @click="speedaResults=[]">关闭</button>
+      </section>
       <section v-if="view==='stockout' && canOperate && selectedBulkOrderIds.length" class="pending-batch-card">
         <div class="actions">
           <button type="button" class="secondary" :disabled="stockoutExportBusy" @click="exportStockout(selectedBulkOrderIds)">风险确认并导出已选 {{ selectedBulkOrderIds.length }} 单</button>
@@ -1127,7 +1169,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       </div>
       <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view==='stockout' && activeOperationId!==null) || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
         <table>
-          <thead><tr><th v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'">归档选择</th><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th>Tracking</th><th>收件人</th><th>电话</th><th>收件税号</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
+          <thead><tr><th v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'">归档选择</th><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th v-if="view==='pending'">4PX API</th><th>Tracking</th><th>收件人</th><th>电话</th><th>收件税号</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
           <tbody>
             <tr v-for="row in nativeOperationRows" :key="row.order_id">
               <td v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'"><input v-model="selectedBulkOrderIds" type="checkbox" :value="row.order_id" :aria-label="'选择归档 '+(row.erp_order_id??row.order_id)" /></td>
@@ -1185,6 +1227,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 </template>
                 <span v-else>{{ row.shipment_status==='pending' && row.carrier_selection_source!=='manual' ? '—' : (row.service ?? '—') }}</span>
               </td>
+              <td v-if="view==='pending'">{{ speedaLabel(row) }} <a v-if="canOperate && speedaDispatch?.label_enabled && row.carrier==='4PX' && row.tracking_number" :href="'/logistics/china/orders/'+row.order_id+'/speeda-label'">下载面单</a></td>
               <td class="domestic-tracking-cell">
                 <div v-if="canQuickShip(row)" class="domestic-tracking-entry">
                   <input :value="trackingDraft(row)" :aria-label="'填写发货单号 '+(row.erp_order_id ?? row.order_id)"
@@ -1210,7 +1253,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
                 :disabled="trackingBusy" @click="pushTracking([row.order_id], true)">{{ (['failed','retry_wait'].includes(row.tracking_sync_status ?? '') || !!row.tracking_sync_reason) ? '重新同步' : '同步官网物流' }}</button><span v-else>—</span></td>
               <td v-if="view==='exceptions' && canOperate"><button type="button" class="secondary" :disabled="exceptionBusy!==null" @click="resolveWarehouseException(row)">解除异常</button></td>
             </tr>
-            <tr v-if="!rows.data.length"><td :colspan="(view==='review'?18:view==='pending'?17:15)+(canTrackingSync && view!=='stockout'?2:0)+(view==='exceptions' && canOperate?1:0)" class="empty">当前视图暂无订单</td></tr>
+            <tr v-if="!rows.data.length"><td :colspan="(view==='review'?18:view==='pending'?18:15)+(canTrackingSync && view!=='stockout'?2:0)+(view==='exceptions' && canOperate?1:0)" class="empty">当前视图暂无订单</td></tr>
           </tbody>
         </table>
         <button v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'" type="button" class="secondary" :disabled="bulkBusy || !selectedBulkOrderIds.length" @click="applyGridBatch({action:'archive',reason:''})">批量归档（{{selectedBulkOrderIds.length}}）</button>

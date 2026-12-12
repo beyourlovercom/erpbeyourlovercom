@@ -46,6 +46,14 @@ class Product extends Model
         'height_cm',
         'country_of_origin',
         'hs_code',
+        'customs_us_title',
+        'customs_us_chinese_title',
+        'customs_us_unit_usd',
+        'customs_us_evidence',
+        'customs_other_title',
+        'customs_other_chinese_title',
+        'customs_other_unit_usd',
+        'customs_other_evidence',
         'standard_production_cost',
         'standard_packaging_cost',
         'standard_purchase_cost',
@@ -137,6 +145,8 @@ class Product extends Model
     }
 
     protected $casts = [
+        'customs_us_unit_usd' => 'decimal:2',
+        'customs_other_unit_usd' => 'decimal:2',
         'sale_sync_state' => 'array',
         'sale_sync_checked_at' => 'immutable_datetime',
         'sale_sync_attempted_at' => 'immutable_datetime',

@@ -20,6 +20,7 @@ use App\Modules\Logistics\Experience\Controllers\OverseaWarehouseController;
 use App\Modules\Logistics\Experience\Controllers\ShipOutMorePlusController;
 use App\Modules\Logistics\Experience\Controllers\ShipOutProductionBatchController;
 use App\Modules\Logistics\Experience\Controllers\ShipOutProductionV1Controller;
+use App\Modules\Logistics\Experience\Controllers\SpeedaPendingController;
 use App\Modules\Logistics\Experience\Controllers\TingonFulfillmentController;
 use App\Modules\Logistics\Experience\Controllers\UsNyOutboundBatchController;
 use App\Modules\Logistics\Experience\Controllers\WarehouseBatchReturnAllocationController;
@@ -63,6 +64,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->middleware($execution)->whereNumber('order')->name('logistics.china.quick-ship');
     Route::post('/logistics/tracking-outbound/selected', [LogisticsTrackingPushController::class, 'selected'])
         ->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.tracking-outbound.selected:'])->name('logistics.tracking-outbound.selected');
+    Route::post('/logistics/china/speeda/pending', [SpeedaPendingController::class, 'submit'])
+        ->middleware($execution)->name('logistics.china.speeda.pending');
+    Route::get('/logistics/china/orders/{order}/speeda-label', [SpeedaPendingController::class, 'label'])
+        ->middleware($execution)->whereNumber('order')->name('logistics.china.speeda.label');
     Route::get('/logistics/china/today/export', [DomesticLogisticsController::class, 'exportTodayOrders'])->middleware('can:logistics.view')->name('logistics.china.today.export');
     Route::get('/logistics/china/export/{provider}', [DomesticLogisticsController::class, 'export'])->middleware('can:logistics.view')->whereIn('provider', ['4px', 'weship'])->name('logistics.china.export');
     Route::get('/logistics/china/pending-batch/export', [DomesticLogisticsController::class, 'exportPendingBatch'])->middleware('can:logistics.view')->name('logistics.china.pending-batch.export');

@@ -1,0 +1,20 @@
+<?php
+
+return [
+    // Owner-approved legacy carrier transport, restricted to exact endpoints.
+    'base_url' => env('SPEEDA_API_URL', env('SPEEDA_SECURE_API_URL', '')),
+    'print_url' => env('SPEEDA_PRINT_URL', env('SPEEDA_SECURE_PRINT_URL', '')),
+    'allow_legacy_http' => env('SPEEDA_ALLOW_LEGACY_HTTP', false),
+    // Carrier-issued identifiers, configured locally; never commit live values.
+    'customer_id' => env('SPEEDA_CUSTOMER_ID', ''),
+    'customer_userid' => env('SPEEDA_CUSTOMER_USERID', ''),
+    'username' => env('SPEEDA_API_USERNAME', ''),
+    'password' => env('SPEEDA_API_PASSWORD', ''),
+    'create_enabled' => env('SPEEDA_CREATE_ENABLED', false),
+    'pending_enabled' => env('SPEEDA_PENDING_ENABLED', false),
+    'auto_enabled' => env('SPEEDA_AUTO_ENABLED', false),
+    'auto_min_shipment_id' => env('SPEEDA_AUTO_MIN_SHIPMENT_ID'),
+    // Customs facts come from the canonical product profile; parcel policy is separate.
+    'parcel_policies' => [],
+    'label_enabled' => env('SPEEDA_LABEL_ENABLED', false),
+];

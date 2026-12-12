@@ -415,7 +415,7 @@ describe('Domestic logistics production workbench', () => {
   })
 
   it('uses the correct table span in pending, review, and history empty states', () => {
-    for (const [view, expected] of [['pending','17'], ['review','18'], ['today','15']]) {
+    for (const [view, expected] of [['pending','18'], ['review','18'], ['today','15']]) {
       const wrapper = mount(Index,{props:{...baseProps,view,rows:{...baseProps.rows,data:[]}}})
       expect(wrapper.get('.orders tbody td.empty').attributes('colspan')).toBe(expected)
     }
@@ -901,4 +901,28 @@ it('domestic stockout submits the same explicit action once after confirming the
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(post.mock.calls.map(call=>call[1])).toEqual([{tracking_number:'ACTUAL-TRACK'},{tracking_number:'ACTUAL-TRACK',risk_confirmation:'domestic-scope'}])
   }finally{wrapper.unmount();confirm.mockRestore();post.mockRestore()}
+})
+
+describe('Speeda pending integration',()=>{
+  it('uses the existing pending workbench and previews mixed orders without selecting a carrier in the request',async()=>{
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{preview:true,rows:[{order_id:1,status:'blocked',reason:'缺少已批准的商品申报规则'},{order_id:2,status:'skipped',reason:'非4PX订单，不调用速达API'}]}})
+    const rows={...baseProps.rows,data:[baseProps.rows.data[0],{...baseProps.rows.data[0],order_id:2,erp_order_id:'C50002-007',carrier:'Weship'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,speedaDispatch:{enabled:false,label_enabled:false},globalGridPilotEnabled:false}})
+    expect(wrapper.text()).toContain('尚未启用（仅检查）')
+    expect(wrapper.text()).toContain('下载待发货批量表')
+    expect(wrapper.text()).toContain('不适用')
+    await wrapper.get('[data-testid="speeda-pending-submit"]').trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/logistics/china/speeda/pending',{order_ids:[1,2],preview:true},expect.anything())
+    expect(wrapper.get('[data-testid="speeda-pending-results"]').text()).toContain('非4PX订单，不调用速达API')
+    wrapper.unmount()
+    post.mockRestore()
+  })
+  it('does not expose the pending action to readonly staff or other views',()=>{
+    for(const props of [{...baseProps,canOperate:false},{...baseProps,view:'today'}]){
+      const wrapper=mount(Index,{props:{...props,speedaDispatch:{enabled:true,label_enabled:true},globalGridPilotEnabled:false}})
+      expect(wrapper.find('[data-testid="speeda-pending-submit"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
 })
