@@ -22,6 +22,7 @@ final class RestockGapCases
         private readonly RestockGapDecision $decision,
         private readonly NotificationPublisher $notifications,
         private readonly AuditRecorder $audit,
+        private readonly RestockGapScope $scope,
     ) {}
 
     private function decode(?string $value): ?array
@@ -40,11 +41,25 @@ final class RestockGapCases
         return DB::transaction(function()use($warehouse){
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             $existing=DB::table(self::TABLE)->where('warehouse_id',$warehouse->id)->get()->keyBy('product_id');
-            $accepted=$existing->filter(fn($r)=>in_array($r->state,['following','needs_action'],true))
-                ->map(fn($r)=>$this->decode($r->accepted_snapshot))->all();
-            $snapshots=$this->source->forWarehouse($warehouse,$accepted);
+            $scope=$this->scope->current();
             $changed=0;
+            $skuByProduct=DB::table('products')->whereIn('id',$existing->keys()->all())->pluck('sku','id');
+            foreach($existing as $id=>$row){
+                if(($multi=\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku($skuByProduct[$id]??null)) || !$this->scope->allows($scope,(int)$warehouse->id,(int)$id)){
+                    if($row->state==='paused')continue;
+                    $pauseReason=$multi?'multi_sku_excluded':'scope_paused';
+                    DB::table(self::TABLE)->where('id',$row->id)->update(['state'=>'paused','paused_from_state'=>$row->state,'reason'=>$pauseReason,'revision'=>$row->revision+1,'updated_at'=>now()]);
+                    $this->clearUnread($row->id);
+                    $this->audit->record(AuditActor::system(AuditSource::InternalSystem),'inventory.restock_gap.transition','inventory_restock_gap_case',$row->id,['state'=>$row->state,'reason'=>$row->reason],['state'=>'paused','reason'=>$pauseReason]);
+                    $changed++;
+                }
+            }
+            if($scope['warehouse_ids']!==null && !in_array((int)$warehouse->id,$scope['warehouse_ids'],true))return $changed;
+            $accepted=$existing->filter(fn($r)=>in_array($r->state,['following','needs_action','paused'],true))
+                ->map(fn($r)=>$this->decode($r->accepted_snapshot))->all();
+            $snapshots=$this->source->forWarehouse($warehouse,$accepted,fn(int $id)=>$this->scope->allows($scope,(int)$warehouse->id,$id));
             foreach($snapshots as $productId=>$current){
+                if(!$this->scope->allows($scope,(int)$warehouse->id,(int)$productId))continue;
                 $row=$existing->get($productId);
                 $old=$row?$this->decode($row->accepted_snapshot):null;
                 if(!$current['data_valid'] && !$row) continue; // unknown is not a zero-stock assertion
@@ -54,12 +69,12 @@ final class RestockGapCases
                 $reason=$decision['reason'];
                 if($state==='resolved' && collect($current['batches'])->contains(fn($b)=>$b['quantity']>0)) $state='healthy_transit';
                 // Once reopened, keep the actionable case visible until explicit acceptance or true resolution.
-                if($row && $row->state==='needs_action' && $state==='following'){
-                    $state='needs_action';$reason=$row->reason;
+                if($row && ($row->state==='needs_action'||($row->state==='paused'&&$row->paused_from_state==='needs_action')) && $state==='following'){
+                    $state='needs_action';$reason=$row->state==='paused'?'scope_resumed':$row->reason;
                 }
                 $snapshot=$this->encode($current);
                 if($row && $row->state===$state && $row->reason===$reason && $this->decode($row->current_snapshot)==$current) continue;
-                $values=['state'=>$state,'reason'=>$reason,'current_snapshot'=>$snapshot,'updated_at'=>now()];
+                $values=['state'=>$state,'paused_from_state'=>null,'reason'=>$reason,'current_snapshot'=>$snapshot,'updated_at'=>now()];
                 if(!$row){
                     $id=DB::table(self::TABLE)->insertGetId([...$values,'warehouse_id'=>$warehouse->id,'product_id'=>$productId,'revision'=>1,'created_at'=>now()]);
                 }else{
@@ -109,6 +124,7 @@ final class RestockGapCases
             $row=DB::table(self::TABLE)->where('id',$id)->lockForUpdate()->first();
             abort_unless($row && collect($this->source->warehouses())->contains(fn($w)=>(int)$w->id===(int)$row->warehouse_id),404);
             abort_unless((int)$row->revision===$revision && in_array($row->state,['needs_action','following'],true),409,'风险状态已更新，请刷新后确认。');
+            abort_if(\App\Modules\Products\Application\ProductTagPolicy::isMultiProductSku(DB::table('products')->where('id',$row->product_id)->value('sku')),409,'组合 SKU 不参与备货预警。');
             $current=$this->decode($row->current_snapshot);
             abort_unless($current['data_valid'],409,'库存数据未确认，不能将未知库存视为已处理的缺货。');
             $today=now('Asia/Shanghai')->toDateString();
@@ -142,7 +158,8 @@ final class RestockGapCases
         DB::transaction(function()use($warehouse,$key,$date,$actor){
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             $current=$this->source->forWarehouse($warehouse);
-            $valid=collect($current)->contains(fn($r)=>isset($r['batches'][$key]) && $r['batches'][$key]['quantity']>0);
+            $scope=$this->scope->current();
+            $valid=collect($current)->contains(fn($r,$id)=>$this->scope->allows($scope,(int)$warehouse->id,(int)$id) && isset($r['batches'][$key]) && $r['batches'][$key]['quantity']>0);
             abort_unless($valid,422,'补货批次不存在或已经完成。');
             $q=DB::table('inventory_restock_gap_etas')->where('warehouse_id',$warehouse->id)->where('source_key',$key);
             $old=$q->first();

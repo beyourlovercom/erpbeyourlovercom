@@ -18,7 +18,7 @@ final class RestockGapController
         abort_unless(config('restock_gap.enabled'),404);
         $data=$request->validate([
             'warehouse_id'=>['nullable','integer'],
-            'state'=>['nullable','in:needs_action,following,healthy_transit,resolved,all'],
+            'state'=>['nullable','in:needs_action,following,healthy_transit,resolved,paused,all'],
             'q'=>['nullable','string','max:100'],
             'per_page'=>['nullable','integer','in:20,50,100'],
         ]);
@@ -33,6 +33,7 @@ final class RestockGapController
             'warehouses'=>collect($warehouses)->map(fn($w)=>['id'=>$w->id,'name'=>$w->name])->all(),
             'filters'=>['warehouse_id'=>$warehouseId,'state'=>$state,'q'=>$search,'per_page'=>$perPage],
             'canOperate'=>$request->user()->can('inventory.operate'),
+            'canConfigure'=>$request->user()->can('inventory.warehouses.manage'),
         ]);
     }
 

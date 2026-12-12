@@ -152,7 +152,7 @@ final class RestockController
         $input=$request->validate(['warehouse_id'=>'nullable|integer|exists:warehouses,id','ids'=>'nullable|array|max:500','ids.*'=>'integer|distinct']);
         $query = trim((string) $request->query('q', ''));
         if (mb_strlen($query) < 1 && empty($input['ids'])) return response()->json([]);
-        $products = DB::table('products')->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
+        $products = DB::table('products')->when(empty($input['ids']),fn($q)=>$q->where(fn($s)=>$s->whereNull('sku')->orWhere('sku','not like','%&%')))->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
             $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%')->orWhere('material_full_name','like','%'.$query.'%');
         }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name','lifecycle_status']);
         $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
