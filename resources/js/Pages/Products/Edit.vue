@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProductCustomsFields from "../../Components/Products/ProductCustomsFields.vue"
+import { customsInitial, type CustomsValues } from "../../Components/Products/customsProfile"
 import CountrySelect from '../../Components/CountrySelect.vue';
 
 import { Head, router } from '@inertiajs/vue3'
@@ -17,7 +19,7 @@ type ExternalReference = {
   reference_type: string
 }
 
-type Product = {
+type Product = Partial<CustomsValues> & {
   id: number
   woocommerce_product_id: number | null
   source_type: string
@@ -107,6 +109,7 @@ const form = ref({
   height_cm: props.product.height_cm ?? '',
   country_of_origin: props.product.country_of_origin ?? '',
   hs_code: props.product.hs_code ?? '',
+  ...customsInitial(props.product),
   standard_production_cost: props.product.standard_production_cost ?? '',
   standard_packaging_cost: props.product.standard_packaging_cost ?? '',
   standard_purchase_cost: props.product.standard_purchase_cost ?? '',
@@ -659,6 +662,7 @@ const doDelete = () => {
               </div>
 
             </div>
+            <ProductCustomsFields :values="form" :errors="errors" prefix="edit-customs" />
           </div>
 
           <!-- Card 5: 成本参考 -->

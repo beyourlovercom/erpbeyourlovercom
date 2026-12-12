@@ -209,4 +209,14 @@ final class Product360InlineParametersTest extends TestCase
         $this->assertEquals(10, $product->fresh()->length_cm);
         $this->assertDatabaseCount('product_parameter_submissions', 0);
     }
+    public function test_inline_customs_parameters_use_existing_product_permission(): void
+    {
+        $p = $this->product();
+        $this->actingAs($this->userWith(['products.view', 'products.operate']))
+            ->put('/products/'.$p->id.'/inline-parameters', $this->payload(['customs_us_title' => 'Synthetic item',
+                'customs_us_chinese_title' => '测试商品', 'customs_us_unit_usd' => '20.00', 'customs_us_evidence' => 'TEST']))
+            ->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame('20.00', $p->fresh()->customs_us_unit_usd);
+    }
+
 }

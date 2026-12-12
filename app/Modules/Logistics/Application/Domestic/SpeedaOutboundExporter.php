@@ -3,10 +3,12 @@
 namespace App\Modules\Logistics\Application\Domestic;
 
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
-use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
+use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Support\Countries\CountryStandard;
 use DomainException;
 use Illuminate\Support\Collection;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -30,7 +32,7 @@ final class SpeedaOutboundExporter
     /** @return list<string> */
     public function blockers(Order $order, string $providerLabel = '速达'): array
     {
-        $reviewBlockers = $this->eligibility->blockers($order);
+        $reviewBlockers = $this->eligibility->exportBlockers($order);
         if ($reviewBlockers !== []) {
             return $reviewBlockers;
         }
@@ -124,7 +126,7 @@ final class SpeedaOutboundExporter
         }
         // Direct export callers may not bypass the same per-order gate.
         foreach ($orders as $order) {
-            $reasons = $this->eligibility->blockers($order);
+            $reasons = $this->eligibility->exportBlockers($order);
             if ($reasons !== []) {
                 throw new DomainException($order->erp_order_id.'：'.implode('、', $reasons));
             }
@@ -166,10 +168,10 @@ final class SpeedaOutboundExporter
 
             $order->loadMissing(['address', 'items.product', 'externalReferences']);
             $address = $order->address;
-            $countryCode = \App\Support\Countries\CountryStandard::forWrite($address?->country, 'country') ?? '';
+            $countryCode = CountryStandard::forWrite($address?->country, 'country') ?? '';
             $country = $countryMap[$countryCode] ?? $countryCode;
             $quantity = max(1, (int) $order->items->sum('quantity'));
-            $taxId = $this->taxId($order);
+            $taxId = self::verifiedShipperTaxId($order);
 
             // Preserve existing A:X mappings; 4PX-specific Y:AA fields are applied below.
             $sheet->setCellValueExplicit("A{$row}", $this->references->warehouse($order), DataType::TYPE_STRING);
@@ -199,6 +201,26 @@ final class SpeedaOutboundExporter
             } else {
                 $sheet->setCellValue("W{$row}", '');
                 $sheet->setCellValue("X{$row}", '');
+            }
+
+            if ($speeda && $order->items->count() <= 2) {
+                try {
+                    $facts = ProductCustomsProfile::orderDeclarations($order);
+                } catch (RuntimeException) {
+                    // Preserve existing manual Excel flow where order-level valuation needs review.
+                    $facts = [];
+                }
+                if ($facts !== []) {
+                    foreach ($order->items->values() as $i => $item) {
+                        $fact = $facts[$item->id];
+                        [$en, $zh, $pick, $amount, $qty] = $i === 0 ? ['M', 'N', 'O', 'P', 'Q'] : ['R', 'S', 'T', 'U', 'V'];
+                        $sheet->setCellValueExplicit($en.$row, $fact['title'], DataType::TYPE_STRING);
+                        $sheet->setCellValueExplicit($zh.$row, $fact['chinese_title'], DataType::TYPE_STRING);
+                        $sheet->setCellValueExplicit($pick.$row, $this->finalSkus->forShipment($order->shipment, $item), DataType::TYPE_STRING);
+                        $sheet->setCellValue($amount.$row, (float) $fact['total_amount']);
+                        $sheet->setCellValue($qty.$row, (int) $item->quantity);
+                    }
+                }
             }
 
             if ($speeda) {
@@ -325,7 +347,7 @@ final class SpeedaOutboundExporter
         return $map;
     }
 
-    private function taxId(Order $order): ?string
+    public static function verifiedShipperTaxId(Order $order): ?string
     {
         // No tax-id evidence is currently persisted by the Woo inbound contract.
         // Support an explicit future evidence reference without guessing from country/order text.
