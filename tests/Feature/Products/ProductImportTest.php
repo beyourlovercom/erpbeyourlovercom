@@ -284,6 +284,24 @@ final class ProductImportTest extends TestCase
         $this->assertSame('Updated A', $active->fresh()->name);
     }
 
+    public function test_csv_does_not_restore_explicitly_cleared_weight_and_audits_bootstrap(): void
+    {
+        $p=Product::create(['woocommerce_product_id'=>9001,'sku'=>'CLEARED-1','name'=>'Fixture','weight_kg'=>1.0]);
+        $actor=\App\Modules\Identity\Infrastructure\Models\User::factory()->create(['is_active'=>true]);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::create(['key'=>'import-reviewer','label'=>'Import reviewer']);
+        $role->permissions()->firstOrCreate(['key'=>'products.operate'],['label'=>'products.operate']);
+        $actor->roles()->attach($role);
+        $this->actingAs($actor);
+        $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+        $master->saveOperatorPatch($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['weight_kg'=>null],$actor);
+        $this->writeCsv([[9001,'simple','CLEARED-1','','Updated',2.0,10,11]]);
+        $service=app(ProductService::class);
+        $service->confirm($service->preview($this->csvPath)['candidates']);
+        $this->assertNull($p->fresh()->weight_kg);
+        $this->assertSame('Updated',$p->fresh()->name);
+        $this->assertSame('shared_edit',$master->forProductIds([$p->id])[$p->id]['sources']['weight_kg']['source']);
+    }
+
     public function test_confirm_preserves_existing_erp_fields_and_fills_null_weight_only(): void
     {
         Product::create(['woocommerce_product_id' => 8001, 'sku' => 'KEEP-1', 'name' => 'Old', 'product_type' => 'simple', 'weight_kg' => null, 'shipping_weight_kg' => 9, 'length_cm' => 8, 'notes' => 'ERP']);
@@ -292,6 +310,7 @@ final class ProductImportTest extends TestCase
         app(ProductService::class)->confirm($preview['candidates']);
         $product = Product::where('sku', 'KEEP-1')->firstOrFail();
         $this->assertSame('0.7000', $product->weight_kg);
+        $this->assertDatabaseHas('audit_records',['action'=>'product.shared_parameters.effective_changed','entity_id'=>$product->id,'actor_id'=>null]);
         $this->assertSame('9.0000', $product->shipping_weight_kg);
         $this->assertSame('8.00', $product->length_cm);
         $this->assertSame('ERP', $product->notes);

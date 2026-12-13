@@ -36,9 +36,10 @@ describe('shared packaging editor used by Product360 and legacy URL', () => {
   it('embeds all prior full-edit sections without a second-page return link', () => {
     const w = mount(PackagingEditor, { props: { product, presets, packagingProfile: profile, embedded: true } })
     const text = w.text()
-    for (const name of ['包装方式', '方案名称', '几个/箱', '新版·包装示范图', '旧版·原有包装图', '产品默认示意图覆盖']) {
+    for (const name of ['包装方式', '方案名称', '每箱数量：4', '在统一产品参数表维护', '新版·包装示范图', '旧版·原有包装图', '产品默认示意图覆盖']) {
       expect(text).toContain(name)
     }
+    expect(w.findAll('input[type=number]')).toHaveLength(0)
     expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('UAT only')
     expect(w.findAll('.preset-option')).toHaveLength(3)
     expect(w.findAll('img')).toHaveLength(3)

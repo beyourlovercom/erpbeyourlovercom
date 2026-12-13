@@ -34,6 +34,11 @@ final class RestockService
                 abort(409, '当前状态不允许此操作。');
             }
             if($order && in_array($action,['arrange','revise_v1','finalize'],true)) $this->shortfalls->lock((int)($action==='arrange'?($input['warehouse_id']??$order->warehouse_id):$order->warehouse_id));
+            $syncInput=$input['lines']??[];
+            if(!is_array($syncInput)||count($syncInput)>500)throw ValidationException::withMessages(['lines'=>'商品清单格式错误或超过 500 行。']);
+            $syncIds=collect($syncInput)->filter(fn($line)=>is_array($line)&&in_array($line['sync_parameters']??false,[true,1,'1'],true))
+                ->pluck('product_id')->filter(fn($id)=>is_numeric($id)&&(int)$id>0)->map(fn($id)=>(int)$id)->unique()->sort()->values()->all();
+            if($syncIds) DB::table('products')->whereIn('id',$syncIds)->orderBy('id')->lockForUpdate()->get(['id']);
             $review=null;
             // The ERP reference is not the carrier tracking number. Empty input never forces manual numbering.
             if (!isset($input['reference']) || (is_string($input['reference']) && trim($input['reference']) === '')) {
@@ -44,10 +49,10 @@ final class RestockService
             if ($action==='revise_v1') abort_unless($priorV1,409,'缺少 V1 版本，请刷新。');
             $cartonFirst = !$planning;
             if ($cartonFirst) {
-                $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->first();
+                $v1=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->lockForUpdate()->first();
                 abort_unless($v1,409,'缺少 V1 版本。');
                 $original=json_decode($v1->payload,true,512,JSON_THROW_ON_ERROR);
-                $input=app(ActualCartons::class)->derive($input,$original,$action==='finalize');
+                $input=app(ActualCartons::class)->derive($input,$original,$action==='finalize',$action==='finalize');
                 if($action==='finalize')$review=$this->reconciliation->requireConfirmation($id,$input,$actor);
             }
             $data = Validator::make($input, [
@@ -65,6 +70,8 @@ final class RestockService
                 'lines.*.carryover_requested_qty'=>['nullable','integer','min:0','max:1000000'],
                 'lines.*.carryover_warehouse_id'=>['nullable','integer','exists:warehouses,id'],
                 'lines.*.suggested_qty' => ['nullable','integer','min:0','max:1000000'],
+                'lines.*.sync_parameters' => ['sometimes','boolean'],
+                'lines.*.parameter_revision' => ['sometimes','nullable','string','size:64'],
                 'lines.*.parameter_edits' => ['sometimes','array:units_per_carton,code'],
                 'lines.*.parameter_edits.units_per_carton' => ['nullable','integer','min:1','max:1000000'],
                 'lines.*.parameter_edits.code' => ['nullable','string','max:191'],
@@ -144,9 +151,15 @@ final class RestockService
                 $editsByProduct=array_column($data['lines'],null,'product_id');
                 $sortedLines=$payload['lines'];usort($sortedLines,fn($a,$b)=>$a['product_id']<=>$b['product_id']);
                 foreach($sortedLines as $line){
-                    $edits=$editsByProduct[$line['product_id']]['parameter_edits']??[];
-                    $edits=array_intersect_key($line,$edits);
-                    if($edits)$this->parameters->rememberActual($line['product_id'],$edits,$data['reference'],$actor);
+                    $requested=$editsByProduct[$line['product_id']];
+                    if(!($requested['sync_parameters']??false))continue;
+                    if(!empty($requested['parameter_edits']['units_per_carton']) && (int)$requested['parameter_edits']['units_per_carton']!==(int)$line['units_per_carton'])
+                        throw ValidationException::withMessages(['lines'=>'同步箱数与本单箱数不一致，请核对。']);
+                    $edits=array_intersect_key($line,$requested['parameter_edits']??[]);
+                    if(!$edits||empty($requested['parameter_revision']))
+                        throw ValidationException::withMessages(['lines'=>'同步 SKU 参数必须明确选择改动字段，并携带原始参数版本；请重新打开核对。']);
+                    foreach($edits as $key=>$value)if($value===null||$value==='')throw ValidationException::withMessages(['lines'=>'列表不能清空 SKU 主档参数；请在产品参数弹窗中明确处理。']);
+                    $this->parameters->rememberActual($line['product_id'],$edits,$data['reference'],$actor,['revision'=>$requested['parameter_revision']]);
                 }
             }
             $payload = $this->documents->enrich($payload,$action==='finalize');

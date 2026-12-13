@@ -337,7 +337,18 @@ final class ProductService
             ! ProductCatalogExclusion::excludes($row['sku'] ?? null)
             && ! ProductCatalogExclusion::excludes($row['_parent_raw'] ?? null)));
         $inserted = $updated = $unchanged = 0;
-        DB::transaction(function () use ($candidates, &$inserted, &$updated, &$unchanged): void {
+        $targets=[];
+        foreach($candidates as $values){
+            if($values['_external_ref_only']??false)continue;
+            $connection=(string)($values['_connection_key']??config('services.woocommerce.connection_key','beyourlover.com'));
+            $wooId=(int)($values['_remote_woocommerce_id']??$values['woocommerce_product_id']??0);
+            $primary=(bool)($values['_write_legacy_woo_id']??$this->usesLegacyWooId($connection));
+            foreach([$this->products->findBySku((string)$values['sku']),$primary?$this->products->findByWooId($wooId):null,$this->externalRefs->findProduct('woocommerce',$connection,(string)$wooId)] as $target)
+                if($target)$targets[(int)$target->getKey()]=true;
+        }
+        $targetIds=array_keys($targets);sort($targetIds,SORT_NUMERIC);
+        DB::transaction(function () use ($candidates,$targetIds, &$inserted, &$updated, &$unchanged): void {
+            $locked=\App\Modules\Products\Infrastructure\Models\Product::query()->whereIn('id',$targetIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             // Phase 1: create/update canonical Products and write their external references.
             // External-ref-only rows are skipped here and handled in phase 2.
             foreach ($candidates as $values) {
@@ -380,14 +391,22 @@ final class ProductService
                     $product = $this->products->create($cleanValues);
                     $inserted++;
                 } else {
+                    $product=$locked->get((int)$product->getKey());
+                    if(!$product)throw new \RuntimeException('Confirm blocked: product identity changed; preview again.');
+                    $product->refresh();
                     $attributes = $this->bootstrapAttributes($values);
-                    if ($product->getAttribute('weight_kg') === null && $values['weight_kg'] !== null) {
+                    // Woo CSV is only a bootstrap source, never a writer of maintained/explicitly cleared ERP weights.
+                    $master=app(SharedProductParameters::class);
+                    $before=$master->forProductIds([(int)$product->getKey()])[$product->getKey()]??null;
+                    if ($product->getAttribute('weight_kg') === null && $values['weight_kg'] !== null && !isset($before['sources']['weight_kg'])) {
                         $attributes['weight_kg'] = $values['weight_kg'];
                     }
-                    if ($this->sameBootstrapValues($product, $values)) {
+                    $changed=collect($attributes)->contains(fn($value,$key)=>$product->getAttribute($key)!=$value);
+                    if (!$changed) {
                         $unchanged++;
                     } else {
                         $this->products->update($product, $attributes);
+                        if($before&&array_key_exists('weight_kg',$attributes))$master->recordEffectiveChange((int)$product->getKey(),$before,Auth::user(),'woocommerce_csv_bootstrap');
                         $updated++;
                     }
                 }

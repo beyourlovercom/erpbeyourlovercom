@@ -30,15 +30,15 @@ final class ProductDesignData
     public function __construct(private readonly AuditRecorder $audit) {}
 
     /** Read at most two snapshots per product regardless of revision history. */
-    public function forProductIds(array $ids): array
+    public function forProductIds(array $ids,bool $publishedOnly=false): array
     {
         if (!$ids) return [];
         $ids = array_values(array_unique(array_map('intval', $ids)));
         $latest = ProductParameterSubmission::query()->whereIn('product_id', $ids)
-            ->whereIn('status', [self::DRAFT, self::PUBLISHED])
+            ->whereIn('status', $publishedOnly?[self::PUBLISHED]:[self::DRAFT, self::PUBLISHED])
             ->selectRaw('MAX(id) as id')->groupBy('product_id', 'status');
         $snapshots = ProductParameterSubmission::query()->whereIn('id', $latest)->orderByDesc('id')->get();
-        $names = DB::table('users')->whereIn('id',$snapshots->pluck('created_by')->unique())->pluck('name','id');
+        $names = $publishedOnly?collect():DB::table('users')->whereIn('id',$snapshots->pluck('created_by')->unique())->pluck('name','id');
         $rows = $snapshots->groupBy('product_id');
         $out = [];
         foreach ($ids as $id) {

@@ -15,6 +15,7 @@ import ProductDesignDataGrid from '../../Components/Products/ProductDesignDataGr
 type Evidence = {
   id: number
   product_id: number
+  shared_revision?:string|null
   product_sku: string | null
   product_name: string | null
   weight_kind: string
@@ -141,17 +142,22 @@ function submitAdd() {
 
 // Adopt/reject
 const adoptConfirmId = ref<number | null>(null)
+const adoptConfirmRevision=ref<string|null>(null)
 const rejectId = ref<number | null>(null)
 const rejectNote = ref('')
 
 function adopt(id: number, force = false) {
-  router.post(`/products/weight-evidence/${id}/adopt`, { confirmed: force }, {
+  const revision=force?adoptConfirmRevision.value:props.evidences?.data.find(e=>e.id===id)?.shared_revision
+  if(!revision){alert('参数版本缺失，请重新加载。');return}
+  router.post(`/products/weight-evidence/${id}/adopt`, { confirmed: force,shared_revision:revision }, {
     preserveScroll: true,
     onSuccess: (page) => {
       if ((page.props as any).flash?.confirm_required) {
         adoptConfirmId.value = id
+        adoptConfirmRevision.value=revision
       } else {
         adoptConfirmId.value = null
+        adoptConfirmRevision.value=null
       }
     },
   })

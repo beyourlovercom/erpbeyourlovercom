@@ -62,6 +62,15 @@ final class ProductBarcode69ImportController
                 'status' => $status,
             ];
         }
+        $readyIds=collect($rows)->where('status','ready')->pluck('product_id')->all();
+        $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+        $versions=[];
+        foreach(array_chunk($readyIds,100) as $chunk)$versions+=$master->forProductIds($chunk);
+        foreach($rows as &$row)if($row['status']==='ready'){
+            if(!isset($versions[$row['product_id']]))$row['status']='missing_erp';
+            else $row['shared_revision']=$versions[$row['product_id']]['revision'];
+        }
+        unset($row);
         $fingerprint = hash('sha256', json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         $request->session()->put('barcode69_preview', ['rows' => $rows, 'hash' => $fingerprint]);
         return response()->json(['rows' => $rows, 'fingerprint' => $fingerprint,
@@ -77,15 +86,14 @@ final class ProductBarcode69ImportController
         }
         $updated = DB::transaction(function () use ($preview, $request): int {
             $count = 0;
-            foreach ($preview['rows'] as $row) {
-                if ($row['status'] !== 'ready') continue;
-                // Optimistic condition prevents replacing another person's value.
-                $affected = Product::query()->whereKey($row['product_id'])
-                    ->where('sku', $row['sku'])->whereNull('barcode_69')
-                    ->update(['barcode_69' => $row['barcode_69']]);
-                if ($affected !== 1) {
-                    throw ValidationException::withMessages(['fingerprint' => '产品数据已经变化，请重新预检']);
-                }
+            $rows=collect($preview['rows'])->where('status','ready')->sortBy('product_id');
+            $locked=Product::query()->whereIn('id',$rows->pluck('product_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+            foreach ($rows as $row) {
+                $product=$locked->get($row['product_id']);
+                if(!$product||$product->sku!==$row['sku']||$product->barcode_69!==null||empty($row['shared_revision']))
+                    throw ValidationException::withMessages(['fingerprint'=>'产品数据已经变化，请重新预检']);
+                $master->saveOperatorPatch($product->id,$row['shared_revision'],['barcode_69'=>$row['barcode_69']],$request->user());
                 $this->audit->record(
                     AuditActor::user($request->user(), AuditSource::Web),
                     'product.barcode_69.imported', Product::class, (int) $row['product_id'],

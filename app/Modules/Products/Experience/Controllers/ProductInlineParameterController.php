@@ -48,12 +48,15 @@ final class ProductInlineParameterController
         $measurements = $data['measurements'];
 
         DB::transaction(function () use ($request, $product, $measurements): void {
+            Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $row=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]??null;
+            abort_unless($row,404);
             $submission = ProductParameterSubmission::query()->create([
                 'product_id' => $product->id,
                 'task_id' => null,
                 'created_by' => $request->user()->id,
                 'status' => 'submitted',
-                'measurements' => $measurements,
+                'measurements' => $measurements+['_shared_revision'=>$row['revision']],
                 'accessories' => [],
                 'notes' => '产品编辑页提交变更，等待审核',
                 'submitted_at' => now(),
@@ -79,7 +82,7 @@ final class ProductInlineParameterController
             'has_liquid' => ['sometimes', 'required', 'boolean'],
             'material_full_name' => ['sometimes', 'nullable', 'string', 'max:10000'],
             'measurements' => ['sometimes', 'array:'.implode(',', self::REVIEW_FIELDS)],
-            'shared_revision'=>['sometimes','required','string','size:64'],
+            'shared_revision'=>['required','string','size:64'],
             ...\App\Modules\Products\Application\ProductCustomsProfile::rules(),
         ];
         foreach (self::MASTER_FIELDS as $field) {
@@ -116,7 +119,6 @@ final class ProductInlineParameterController
         }
         $barcode = $data['barcode_69'] ?: null;
         $barcodeChanged = $barcode !== $product->barcode_69;
-        if (isset($data['shared_revision'])) {
             return DB::transaction(function () use ($request,$product,$data,$masterChanges,$barcode,$barcodeChanged,$measurements): RedirectResponse {
                 $product=Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
                 $shared=app(\App\Modules\Products\Application\SharedProductParameters::class);
@@ -132,7 +134,7 @@ final class ProductInlineParameterController
                         $patch[$key]=$masterChanges[$column]; unset($other[$column]);
                     }
                 }
-                if ($patch) $shared->save($product->id,$data['shared_revision'],$patch,$request->user());
+                if ($patch) $shared->saveOperatorPatch($product->id,$data['shared_revision'],$patch,$request->user());
                 if ($other) {
                     $product->refresh();
                     $before=$product->only(array_keys($other));
@@ -142,67 +144,5 @@ final class ProductInlineParameterController
                 }
                 return back()->with('success','共享产品参数已保存');
             });
-        }
-        if (! $masterChanges && ! $barcodeChanged && ! $measurements) {
-            return back()->with('success', '参数没有变化');
-        }
-
-        DB::transaction(function () use ($request, $product, $masterChanges, $barcodeChanged, $barcode, $measurements): void {
-            if ($masterChanges) {
-                // Reuse ProductService so weight evidence is created/cleared via the canonical path.
-                $before = [];
-                foreach (array_keys($masterChanges) as $field) {
-                    $before[$field] = $product->getAttribute($field);
-                }
-                $this->products->updateProduct($product, $masterChanges);
-                $product->refresh();
-                $after = [];
-                foreach (array_keys($masterChanges) as $field) {
-                    $after[$field] = $product->getAttribute($field);
-                }
-                $this->audit->record(
-                    AuditActor::user($request->user(), AuditSource::Web),
-                    'product.inline_parameters.updated', Product::class, $product->id,
-                    before: $before, after: $after,
-                    reason: 'product360_inline_master_edit'
-                );
-            }
-            if ($barcodeChanged) {
-                $before = $product->barcode_69;
-                $product->barcode_69 = $barcode;
-                $product->save();
-                $this->audit->record(
-                    AuditActor::user($request->user(), AuditSource::Web),
-                    'product.barcode_69.updated', Product::class, $product->id,
-                    before: ['barcode_69' => $before],
-                    after: ['barcode_69' => $barcode],
-                    reason: 'product_barcode_69_updated'
-                );
-            }
-            if ($measurements) {
-                // Admin input enters the *existing* review queue; never spoof approved/reviewed_by.
-                $submission = ProductParameterSubmission::query()->create([
-                    'product_id' => $product->id,
-                    'task_id' => null,
-                    'created_by' => $request->user()->id,
-                    'status' => 'submitted',
-                    'measurements' => $measurements,
-                    'accessories' => [],
-                    'notes' => '产品360原位编辑提交，待工厂参数审核',
-                    'submitted_at' => now(),
-                ]);
-                $this->audit->record(
-                    AuditActor::user($request->user(), AuditSource::Web),
-                    'product.parameter_submission.submitted', ProductParameterSubmission::class,
-                    $submission->id,
-                    after: ['product_id' => $product->id, 'fields' => array_keys($measurements)],
-                    reason: 'product360_inline_review_submission'
-                );
-            }
-        });
-
-        return back()->with('success', $measurements
-            ? 'ERP主档已保存；工厂参数已提交审核，审核通过前不会覆盖现有值'
-            : '产品参数已保存');
     }
 }

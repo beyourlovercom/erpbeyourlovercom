@@ -36,56 +36,62 @@ final class IndependentRestockIntegrationTest extends TestCase
         $this->actingAs($this->employee(['logistics.view']))->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',null);
         $this->putJson($url,$input)->assertForbidden();
         $u=$this->employee(['logistics.view','logistics.operate','products.view','products.operate']);
-        $this->actingAs($u)->getJson($url)->assertOk()->assertJsonPath('master.length_cm',fn($v)=>(float)$v===25.0);
-        $this->putJson($url,$input)->assertOk()->assertJsonPath('parameters.units_per_carton',24)->assertJsonPath('parameters.unit_length_cm',26);
-        $record=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::where('product_id',$p->id)->firstOrFail();
+        $first=$this->actingAs($u)->getJson($url)->assertOk()->assertJsonPath('master.length_cm',fn($v)=>(float)$v===25.0)->json('revision');
+        $this->putJson($url,$input)->assertUnprocessable();
+        $saved=$this->putJson($url,$input+['expected_revision'=>$first])->assertOk()->assertJsonPath('parameters.units_per_carton',24)->assertJsonPath('parameters.unit_length_cm',26)->json();
+        $record=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::where('product_id',$p->id)->where('status','restock_actual')->sole();
         self::assertEquals(26,$record->measurements['package_length_cm']);
         self::assertEquals(0.7,$record->measurements['color_box_gross_kg']);
-        self::assertArrayNotHasKey('unit_length_cm',$record->measurements);
+        self::assertSame($saved['revision'],$record->measurements['_shared_revision']);
+        $this->getJson('/products/parameter-master/'.$p->id.'/history')->assertOk()
+            ->assertJsonPath('data.0.before.fields.package_length_cm',null)
+            ->assertJsonPath('data.0.after.fields.package_length_cm',26)
+            ->assertJsonPath('data.0.before.revision',$first)->assertJsonPath('data.0.after.revision',$saved['revision']);
         $this->get('/products/'.$p->id)->assertOk()->assertInertia(fn($page)=>$page->component('Products/Show')->where('sharedPackagingMeasurements.package_length_cm',26)->where('sharedPackagingMeasurements.units_per_carton',24)->where('sharedPackagingMeasurements.color_box_gross_kg',0.7));
-        $this->putJson($url,['parameters'=>['unit_length_cm'=>27]])->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
-        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
-        $this->putJson($url,['parameters'=>['units_per_carton'=>12]])->assertOk()->assertJsonPath('parameters.units_per_carton',12)->assertJsonPath('parameters.carton_length_cm',null);
+        $next=$this->putJson($url,['parameters'=>['unit_length_cm'=>27],'expected_revision'=>$saved['revision']])->assertOk()->assertJsonPath('parameters.unit_length_cm',27)->json();
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>99],'expected_revision'=>$saved['revision']])->assertUnprocessable();
+        $next=$this->putJson($url,['parameters'=>['units_per_carton'=>12],'expected_revision'=>$next['revision']])->assertOk()->assertJsonPath('parameters.units_per_carton',12)->assertJsonPath('parameters.carton_length_cm',null)->json();
         $this->assertDatabaseMissing('product_parameter_submissions',['product_id'=>$p->id,'status'=>'approved']);
         $approved=\App\Modules\Products\Infrastructure\Models\ProductParameterSubmission::create(['product_id'=>$p->id,'created_by'=>$u->id,'status'=>'approved','measurements'=>['package_length_cm'=>29],'accessories'=>[],'reviewed_by'=>$u->id,'reviewed_at'=>now(),'submitted_at'=>now()]);
-        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',27);
-        $this->putJson($url,['parameters'=>['unit_length_cm'=>30]])->assertOk()->assertJsonPath('parameters.unit_length_cm',30);
+        $current=$this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',27)->json();
+        $this->putJson($url,['parameters'=>['unit_length_cm'=>null],'expected_revision'=>$current['revision']])->assertOk()->assertJsonPath('parameters.unit_length_cm',null);
+        $this->getJson($url)->assertOk()->assertJsonPath('parameters.unit_length_cm',null);
         self::assertEquals(29,$approved->fresh()->measurements['package_length_cm']);
         $this->assertDatabaseCount('independent_restock_orders',0);
-
         $this->assertDatabaseHas('audit_records',['action'=>'product.restock_parameters.actual_saved','actor_id'=>$u->id]);
     }
 
-    public function test_list_edits_are_shared_without_rewriting_history_or_other_skus(): void
+    public function test_list_edits_are_document_only_by_default_and_explicit_sync_is_atomic(): void
     {
         $this->withoutVite();
         $u=$this->employee(['logistics.view','logistics.operate','products.view','products.operate']);
+        $designer=$this->employee(['products.design.operate']);
         $this->actingAs($u);
         $w=Warehouse::create(['slug'=>'actual-params','code'=>'ACTP','name'=>'Fixture']);
         $p=Product::create(['sku'=>'ACTUAL-PARAM-A','name'=>'A','is_active'=>true]);
         $q=Product::create(['sku'=>'ACTUAL-PARAM-B','name'=>'B','is_active'=>true]);
         $base='/logistics/independent-restock';
         $url=$base.'/products/'.$p->id.'/parameters';
-        $this->putJson($url,['parameters'=>['units_per_carton'=>24,'unit_length_cm'=>25,'unit_width_cm'=>18,'unit_height_cm'=>10,'unit_weight_kg'=>0.67,'carton_length_cm'=>52.5,'carton_width_cm'=>49,'carton_height_cm'=>33.2,'carton_gross_weight_kg'=>17.1]])->assertOk();
-        $first=['product_id'=>$p->id,'requested_qty'=>24,'rounding'=>'exact','units_per_carton'=>24,'code'=>'CODE-A','parameter_edits'=>['code'=>'CODE-A']];
-        $input=['warehouse_id'=>$w->id,'lines'=>[$first],'cartons'=>[]];
+        $first=$this->getJson($url)->assertOk()->json('revision');
+        $fresh=$this->putJson($url,['expected_revision'=>$first,'parameters'=>['units_per_carton'=>24,'unit_length_cm'=>25,'unit_width_cm'=>18,'unit_height_cm'=>7,'unit_weight_kg'=>0.67,'carton_length_cm'=>52.5,'carton_width_cm'=>49,'carton_height_cm'=>33.2,'carton_gross_weight_kg'=>17.1]])->assertOk()->json();
+        $line=['product_id'=>$p->id,'requested_qty'=>24,'rounding'=>'exact','units_per_carton'=>12,'code'=>'CODE-A','parameter_edits'=>['units_per_carton'=>12,'code'=>'CODE-A']];
+        $input=['warehouse_id'=>$w->id,'lines'=>[$line],'cartons'=>[]];
         $id=$this->postJson($base,$input)->assertCreated()->json('id');
-        unset($input['lines'][0]['parameter_edits']);
+        $this->getJson($url)->assertOk()->assertJsonPath('revision',$fresh['revision'])->assertJsonPath('parameters.units_per_carton',24)->assertJsonPath('parameters.code',null);
         $this->putJson($base.'/'.$id,$input+['action'=>'arrange','revision'=>0])->assertOk();
         $snapshot=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload');
-        $this->getJson($base.'/products?q=ACTUAL-PARAM-A&warehouse_id='.$w->id)->assertOk()->assertJsonPath('0.code','CODE-A')->assertJsonPath('0.units_per_carton',24);
-        $this->get('/products/'.$p->id)->assertOk()->assertInertia(fn($page)=>$page->where('restockDocumentCode','CODE-A')->where('sharedPackagingMeasurements.carton_length_cm',52.5));
-        $second=$first;
-        $second['units_per_carton']=12;
-        $second['code']='CODE-B';
-        $second['parameter_edits']=['units_per_carton'=>12,'code'=>'CODE-B'];
-        $id2=$this->postJson($base,['warehouse_id'=>$w->id,'lines'=>[$second],'cartons'=>[]])->assertCreated()->json('id');
-        $this->getJson($url)->assertOk()->assertJsonPath('parameters.units_per_carton',12)->assertJsonPath('parameters.code','CODE-B')->assertJsonPath('parameters.carton_length_cm',null)->assertJsonPath('parameters.unit_length_cm',25);
-        $this->putJson($url,['parameters'=>['carton_length_cm'=>40],'expected_units_per_carton'=>24])->assertUnprocessable();
-        $this->putJson($url,['parameters'=>['carton_length_cm'=>40,'unit_length_cm'=>null],'expected_units_per_carton'=>12])->assertOk()->assertJsonPath('parameters.carton_length_cm',40)->assertJsonPath('parameters.unit_length_cm',25);
-        $second['units_per_carton']=null;$second['code']=null;$second['parameter_edits']=['units_per_carton'=>null,'code'=>null];
-        $this->putJson($base.'/'.$id2,['warehouse_id'=>$w->id,'lines'=>[$second],'cartons'=>[],'action'=>'save','revision'=>0])->assertOk();
-        $this->getJson($url)->assertOk()->assertJsonPath('parameters.code','CODE-B')->assertJsonPath('parameters.units_per_carton',12);
+
+        $stale=$this->getJson($base.'/products?q=ACTUAL-PARAM-A&warehouse_id='.$w->id)->assertOk()->assertJsonPath('0.parameter_revision',$fresh['revision'])->json('0.parameter_revision');
+        $changed=$this->actingAs($designer)->postJson('/products/parameter-master/'.$p->id,['revision'=>$stale,'patch'=>['carton_gross_weight_kg'=>18]])->assertOk()->json();
+        $this->actingAs($u);
+        $sync=$line+['sync_parameters'=>true,'parameter_revision'=>$stale];
+        $counts=[DB::table('independent_restock_orders')->count(),DB::table('product_parameter_submissions')->count(),DB::table('audit_records')->count()];
+        $this->postJson($base,['warehouse_id'=>$w->id,'lines'=>[$sync],'cartons'=>[]])->assertUnprocessable();
+        self::assertSame($counts,[DB::table('independent_restock_orders')->count(),DB::table('product_parameter_submissions')->count(),DB::table('audit_records')->count()]);
+        $sync['parameter_revision']=$changed['revision'];
+        $this->postJson($base,['warehouse_id'=>$w->id,'lines'=>[$sync],'cartons'=>[]])->assertCreated();
+        $new=$this->getJson($url)->assertOk()->assertJsonPath('parameters.units_per_carton',12)->assertJsonPath('parameters.code','CODE-A')->assertJsonPath('parameters.carton_length_cm',null)->assertJsonPath('parameters.carton_gross_weight_kg',null)->assertJsonPath('parameters.unit_length_cm',25)->json();
+        $this->getJson('/products/parameter-master/'.$p->id.'/history')->assertOk()->assertJsonPath('data.0.before.fields.units_per_carton',24)->assertJsonPath('data.0.after.fields.units_per_carton',12)->assertJsonPath('data.0.before.fields.carton_gross_weight_kg',18)->assertJsonPath('data.0.after.fields.carton_gross_weight_kg',null)->assertJsonPath('data.0.after.revision',$new['revision']);
         $this->getJson($base.'/products/'.$q->id.'/parameters')->assertOk()->assertJsonPath('parameters.units_per_carton',null)->assertJsonPath('parameters.code',null);
         self::assertSame($snapshot,DB::table('independent_restock_versions')->where('order_id',$id)->where('version',1)->value('payload'));
     }

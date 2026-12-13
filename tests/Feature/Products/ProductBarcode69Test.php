@@ -86,7 +86,9 @@ final class ProductBarcode69Test extends TestCase
             ->assertInertia(fn ($page) => $page->component('Products/Packaging')
                 ->where('product.barcode_69', '6977291390537'));
 
-        $this->put('/products/'.$product->id.'/barcode-69', ['barcode_69' => '6977291390001'])
+        $revision=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]['revision'];
+        $this->putJson('/products/'.$product->id.'/barcode-69',['barcode_69'=>'6977291390001'])->assertUnprocessable();
+        $this->put('/products/'.$product->id.'/barcode-69', ['barcode_69' => '6977291390001','shared_revision'=>$revision])
             ->assertRedirect();
         $this->assertSame('6977291390001', $product->fresh()->barcode_69);
 
@@ -97,6 +99,6 @@ final class ProductBarcode69Test extends TestCase
 
     public function test_import_rejects_user_without_products_operate_permission(): void
     {
-        $this->postJson('/products/barcode-69/import/preview', [])->assertRedirect();
+        $this->postJson('/products/barcode-69/import/preview', [])->assertUnauthorized();
     }
 }

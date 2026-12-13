@@ -5,7 +5,7 @@ import { Head, router, useForm } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type Part={name:string;quantity:number|string;unit:string;notes?:string}
-type Draft={id:number;measurements:Record<string,string>;accessories:Part[];notes:string|null;media:{id:number;name:string;url:string}[]}
+type Draft={id:number;shared_revision?:string|null;measurements:Record<string,string>;accessories:Part[];notes:string|null;media:{id:number;name:string;url:string}[]}
 const props=defineProps<{parameterCenterTabs?:{key:string;label:string;href:string}[];canEditShared?:boolean;sharedValues?:Record<string,string|number|null>;product:{id:number;sku:string;name:string};task:{is_required:boolean;required_fields:string[]};draft:Draft|null;history:{id:number;status:string;review_note:string|null}[]}>()
 const form=useForm({
  snapshot_shared:true,
@@ -41,7 +41,7 @@ function upload(){
  <section v-else class="factory-card"><h2>当前产品参数</h2><p>当前账号没有共享编辑权限。</p><a :href="'/products/'+product.id">查看产品详情</a></section>
  <form @submit.prevent="save">
   <p class="factory-muted">以下仅用于工厂任务完成、配件、照片与证据审核。保存证据时自动读取当前共享参数，不产生第二份可编辑的参数。</p>
-  <section v-if="draft" class="factory-card"><h2>已保存的证据快照</h2><p>记录 #{{draft.id}}；证据快照不会覆盖已维护的当前参数。</p></section>
+  <section v-if="draft" class="factory-card"><h2>已保存的证据快照</h2><p>记录 #{{draft.id}} · 参数版本 {{draft.shared_revision?.slice(0,12)??"旧记录"}}；证据快照不会覆盖已维护的当前参数。</p></section>
   <section class="factory-card">
    <div class="factory-head"><h2>包装内含物 / 配件</h2><button type="button" class="factory-btn" @click="form.accessories.push({name:'',quantity:1,unit:'个'})">＋ 添加配件</button></div>
    <p class="factory-muted">只填写销售包装中的实际配件，不将外箱和填充材料混入。</p>

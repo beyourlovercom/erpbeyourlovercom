@@ -9,7 +9,7 @@ use Illuminate\Validation\ValidationException;
 /** V2 physical cartons are the only source of shipped quantities. No AI service calls. */
 final class ActualCartons
 {
-    public function derive(array $input,array $v1,bool $final=false): array
+    public function derive(array $input,array $v1,bool $final=false,bool $lockProducts=false): array
     {
         $data=Validator::make($input,[
             'cartons'=>['present','array','max:10000'],
@@ -47,7 +47,9 @@ final class ActualCartons
         if($final && !empty($data['uncertain_fields']) && ($input['uncertainties_reviewed']??false)!==true)
             $this->fail('请先人工核实 AI 待确认事项。');
         if(count($qty)>500) $this->fail('实际 SKU 数量超过500。');
-        $products=DB::table('products')->whereIn('id',array_keys($qty))->pluck('sku','id');
+        $query=DB::table('products')->whereIn('id',array_keys($qty))->orderBy('id');
+        if($lockProducts)$query->lockForUpdate();
+        $products=$query->pluck('sku','id');
         $original=array_column($v1['lines'],null,'product_id');
         $lines=[];
         // Preserve V1 SKU ordering; add new products after original ones. Zero shipments stay only in the comparison.

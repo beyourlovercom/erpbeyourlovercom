@@ -2,7 +2,7 @@
 
 namespace App\Modules\Products\Experience\Controllers;
 
-use App\Modules\Products\Application\ProductDesignData;
+use App\Modules\Products\Application\SharedProductParameters;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
 use App\Modules\Products\Infrastructure\Models\ProductParameterTask;
@@ -26,7 +26,7 @@ final class ProductParameterCenterController
         return $items;
     }
 
-    public function index(Request $request, ProductDesignData $design): Response|RedirectResponse
+    public function index(Request $request, SharedProductParameters $master): Response|RedirectResponse
     {
         $user=$request->user();
         $tabs=self::tabs($user);
@@ -38,7 +38,12 @@ final class ProductParameterCenterController
         $base=Product::query()->businessCatalog()->whereNotNull('sku')->where('sku','!=','');
         $total=(clone $base)->count();
         $allIds=(clone $base)->select('id');
-        $published=ProductParameterSubmission::query()->whereIn('product_id',$allIds)->where('status',\App\Modules\Products\Application\SharedProductParameters::STATUS)->distinct()->count('product_id');
+        $filledIds=[];
+        (clone $base)->select('id')->chunkById(2500,function($products)use($master,&$filledIds){
+            foreach($master->filledForProductIds($products->modelKeys()) as $id=>$filled)
+                if($filled)$filledIds[$id]=true;
+        });
+        $published=count($filledIds);
         $enabled=ProductParameterTask::query()->whereIn('product_id',$allIds)->where('enabled',true);
         $factoryTotal=(clone $enabled)->count();
         // Exact current assignment, not a previous assignee's or another product's records.
@@ -55,13 +60,13 @@ final class ProductParameterCenterController
         if($q!=='') $base->where(fn($query)=>$query->where('sku','like','%'.$q.'%')->orWhere('name','like','%'.$q.'%'));
         $page=$base->orderBy('sku')->orderBy('id')->paginate((int)($data['per_page']??50),['id','sku','name','weight_kg','shipping_weight_kg','barcode_69'])->withQueryString();
         $ids=$page->getCollection()->pluck('id')->all();
-        $refs=ProductParameterSubmission::query()->whereIn('product_id',$ids)->where('status',\App\Modules\Products\Application\SharedProductParameters::STATUS)->distinct()->pluck('product_id')->flip();
+
         $tasks=ProductParameterTask::query()->whereIn('product_id',$ids)->where('enabled',true)->get()->keyBy('product_id');
         $pageLatest=(clone $latest)->whereIn('task.product_id',$ids);
         $records=ProductParameterSubmission::query()->whereIn('id',$pageLatest)->get()->keyBy('task_id');
-        $page->through(function($p)use($refs,$tasks,$records){
+        $page->through(function($p)use($filledIds,$tasks,$records){
             $task=$tasks->get($p->id);$record=$task?$records->get($task->id):null;
-            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'design_status'=>$refs->has($p->id)?'parameter_master':null,'design_published'=>$refs->has($p->id),
+            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'design_status'=>isset($filledIds[$p->id])?'parameter_master':null,'design_published'=>isset($filledIds[$p->id]),
                 'factory_status'=>$task?($record?->status??'not_started'):'unassigned','weight_kg'=>$p->weight_kg,'shipping_weight_kg'=>$p->shipping_weight_kg,'barcode_69'=>$p->barcode_69];
         });
         return Inertia::render('Products/ParameterCenter',['parameterCenterTabs'=>$tabs,'page'=>$page,'q'=>$q,'factory'=>$factory,'canManage'=>$user->can('products.operate'),'summary'=>['total'=>$total,'design_missing'=>$total-$published,'factory_assigned'=>$factoryTotal,'factory_missing'=>$factoryTotal-$finished,'factory_pending_review'=>$pending]]);

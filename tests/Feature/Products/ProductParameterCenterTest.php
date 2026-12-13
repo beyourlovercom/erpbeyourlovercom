@@ -5,6 +5,7 @@ namespace Tests\Feature\Products;
 use App\Modules\Identity\Infrastructure\Models\Role;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Products\Application\ProductDesignData;
+use App\Modules\Products\Application\SharedProductParameters;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductParameterTask;
 use App\Modules\Products\Infrastructure\Models\ProductParameterSubmission;
@@ -38,6 +39,31 @@ final class ProductParameterCenterTest extends TestCase
         $this->actingAs($packager)->get('/products/parameter-center')->assertRedirect('/inventory/packaging');
         $this->get('/inventory/packaging')->assertOk()->assertInertia(fn($p)=>$p->has('parameterCenterTabs',1)->where('parameterCenterTabs.0.key','packaging'));
         $this->actingAs($noAccess)->get('/products/parameter-center')->assertForbidden();
+    }
+
+    public function test_overview_and_filtered_grid_use_same_effective_status(): void
+    {
+        $this->withoutVite();
+        $manager=$this->user(['products.view','products.operate']);
+        $this->actingAs($manager);
+        $native=Product::create(['sku'=>'STATUS-A','name'=>'Native imported','weight_kg'=>1.2,'barcode_69'=>'6977291391350']);
+        $clear=Product::create(['sku'=>'STATUS-B','name'=>'Cleared']);
+        $approved=Product::create(['sku'=>'STATUS-C','name'=>'Approved evidence']);
+        $legacy=Product::create(['sku'=>'STATUS-D','name'=>'Legacy profile']);
+        $weight=Product::create(['sku'=>'STATUS-E','name'=>'Adopted weight']);
+        $master=app(SharedProductParameters::class);
+        $r=$master->save($clear->id,$master->forProductIds([$clear->id])[$clear->id]['revision'],['net_weight_kg'=>1],$manager);
+        $master->save($clear->id,$r['revision'],['net_weight_kg'=>null],$manager);
+        ProductParameterSubmission::create(['product_id'=>$approved->id,'created_by'=>$manager->id,'status'=>'approved','measurements'=>['material'=>'fixture'],'accessories'=>[],'reviewed_at'=>now(),'submitted_at'=>now()]);
+        \App\Modules\Products\Infrastructure\Models\ProductPackagingProfile::create(['product_id'=>$legacy->id,'preset_key'=>'carton','units_per_carton'=>4,'is_active'=>true]);
+        $e=\App\Modules\Products\Infrastructure\Models\ProductWeightEvidence::create(['product_id'=>$weight->id,'weight_kind'=>'product_weight','observed_weight_kg'=>2,'source_type'=>'manual_measurement','status'=>'pending']);
+        $this->post('/products/weight-evidence/'.$e->id.'/adopt',['shared_revision'=>$master->forProductIds([$weight->id])[$weight->id]['revision']])->assertSessionHasNoErrors();
+        $base='/products/parameter-master?q=STATUS-';
+        $this->getJson($base.'&status=filled')->assertOk()->assertJsonPath('page.total',3)->assertJsonPath('page.data.0.sku','STATUS-C')->assertJsonPath('page.data.2.sku','STATUS-E');
+        $this->getJson($base.'&status=unfilled')->assertOk()->assertJsonPath('page.total',2)->assertJsonPath('page.data.0.sku','STATUS-A')->assertJsonPath('page.data.1.sku','STATUS-B');
+        $this->get('/products/parameter-center?q=STATUS-')->assertOk()->assertInertia(fn($p)=>$p
+            ->where('summary.total',5)->where('summary.design_missing',2)->where('page.data.0.design_published',false)->where('page.data.1.design_published',false)
+            ->where('page.data.2.design_published',true)->where('page.data.3.design_published',true)->where('page.data.4.design_published',true));
     }
 
     public function test_overview_reads_published_design_and_assigned_factory_without_overwriting_master(): void

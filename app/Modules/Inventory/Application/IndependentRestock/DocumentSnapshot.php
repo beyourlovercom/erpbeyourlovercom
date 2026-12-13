@@ -10,7 +10,7 @@ final class DocumentSnapshot
 {
     public function __construct(private readonly ProductRestockParameters $packaging) {}
 
-    public function enrich(array $payload,bool $actual=false): array
+    public function enrich(array $payload,bool $actual=false,bool $includeRevision=false): array
     {
         $ids = array_column($payload['lines'], 'product_id');
         $warehouse = DB::table('warehouses')->where('id', $payload['warehouse_id'])->first();
@@ -23,7 +23,7 @@ final class DocumentSnapshot
         $materials = DB::table('product_material_versions')->whereIn('product_id', $ids)
             ->where('factory_stock_approved', true)->whereNotNull('verified_at')
             ->get(['product_id', 'material_code', 'material_name'])->groupBy('product_id');
-        $standards = $this->packaging->forProductIds($ids);
+        $standards = $this->packaging->forProductIds($ids,$includeRevision);
         foreach ($payload['lines'] as &$line) {
             $id = $line['product_id'];
             $product = $products->get($id);
@@ -50,6 +50,7 @@ final class DocumentSnapshot
             }
             $line['reference_parameters'] = $params;
             $line['parameter_sources']=$standard['sources']??[];
+            if($includeRevision)$line['parameter_revision']=$standard['parameter_revision']??null;
             $dims = array_map(fn ($key) => $this->positive($params[$key] ?? null), ['unit_length_cm','unit_width_cm','unit_height_cm']);
             $line['unit_dimensions_cm'] = in_array(null, $dims, true) ? null : implode(' × ', $dims);
             $line['unit_gross_kg'] = $this->positive($params['unit_weight_kg'] ?? null);

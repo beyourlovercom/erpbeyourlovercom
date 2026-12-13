@@ -28,7 +28,7 @@ final class ProductPackagingPresentation
             'method'=>$preset['label'] ?? $profile->custom_method ?? '',
             'scenario'=>$profile->scenario,
             'version'=>$profile->version,
-            'units_per_carton'=>$profile->units_per_carton,
+            'units_per_carton'=>(app(SharedProductParameters::class)->forProductIds([(int)$profile->product_id])[$profile->product_id]??[])['values']['units_per_carton']??null,
             'inherits_global_template'=>$profile->preset_key !== null,
             'default_image'=>($m=$one('default')) ? ['id'=>$m->id,'name'=>$m->original_name,'url'=>$url($m)] : null,
             'rendered_image'=>($m=$one('rendered')) ? ['id'=>$m->id,'name'=>$m->original_name,'url'=>$url($m)] : null,

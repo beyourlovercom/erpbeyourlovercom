@@ -60,6 +60,38 @@ final class ProductParameterFactoryWorkflowTest extends TestCase
             'accessories' => [['name' => 'small pillow', 'quantity' => 1, 'unit' => 'pcs']]];
     }
 
+    public function test_snapshot_revision_is_frozen_and_approval_fallback_is_audited(): void
+    {
+        $p=$this->product();
+        $factory=$this->userWith(['products.parameters.submit']);
+        $admin=$this->userWith(['products.view','products.operate']);
+        $designer=$this->userWith(['products.design.operate']);
+        $this->assign($p,$factory,false);
+        $url='/products/parameter-master/'.$p->id;
+        $root='/products/factory-parameters/'.$p->id;
+        $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+        $r=$master->forProductIds([$p->id])[$p->id];
+        $saved=$this->actingAs($designer)->postJson($url,['revision'=>$r['revision'],'patch'=>['net_weight_kg'=>1.5]])->assertOk()->json();
+        $this->actingAs($factory)->post($root.'/draft',['snapshot_shared'=>true])->assertRedirect();
+        $draft=ProductParameterSubmission::where('product_id',$p->id)->where('status','draft')->sole();
+        $this->assertSame($saved['revision'],$draft->measurements['_shared_revision']);
+        $this->assertEquals(1.5,$draft->measurements['net_weight_kg']);
+        $snapshot=$draft->measurements;
+        $next=$this->actingAs($designer)->postJson($url,['revision'=>$saved['revision'],'patch'=>['net_weight_kg'=>null]])->assertOk()->json();
+        $this->actingAs($factory)->post($root.'/submissions/'.$draft->id.'/submit')->assertRedirect();
+        $this->post($root.'/submissions/'.$draft->id.'/submit')->assertForbidden();
+        $this->actingAs($admin)->post('/products/parameter-submissions/'.$p->id.'/'.$draft->id.'/review',['decision'=>'approved'])->assertRedirect();
+        $this->assertSame($snapshot,$draft->fresh()->measurements);
+        $this->assertNull($master->forProductIds([$p->id])[$p->id]['values']['net_weight_kg']);
+        // Old evidence can still fill a genuinely unmaintained field; record its effective transition.
+        $this->actingAs($factory)->post($root.'/draft',['measurements'=>['material'=>'test material']])->assertRedirect();
+        $e=ProductParameterSubmission::where('product_id',$p->id)->where('status','draft')->sole();
+        $this->post($root.'/submissions/'.$e->id.'/submit')->assertRedirect();
+        $this->actingAs($admin)->post('/products/parameter-submissions/'.$p->id.'/'.$e->id.'/review',['decision'=>'approved'])->assertRedirect();
+        $this->getJson($url.'/history')->assertOk()->assertJsonPath('data.0.before.fields.material',null)->assertJsonPath('data.0.after.fields.material','test material');
+        $this->assertEquals(1.5,$p->fresh()->weight_kg);
+    }
+
     public function test_product_viewer_can_fill_and_submit_without_factory_assignment_but_cannot_approve(): void
     {
         $p = $this->product();

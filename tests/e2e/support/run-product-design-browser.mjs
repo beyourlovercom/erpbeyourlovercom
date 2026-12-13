@@ -106,6 +106,10 @@ try {
   await dialog.getByText('Synthetic Designer',{exact:false}).first().waitFor();
   await dialog.getByRole('button',{name:'关闭',exact:true}).click();
   console.log('SHARED_HISTORY_PASS');
+  // Keep the designer's original revision open while an independent factory browser edits.
+  await grid.getByRole('button',{name:sku,exact:true}).click();
+  await dialog.locator('label').filter({hasText:'整箱毛重'}).locator('input').fill('13.9');
+
   const factoryContext=await browser.newContext({viewport:{width:1600,height:960},baseURL:base});
   await factoryContext.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
   const factory=await factoryContext.newPage();factory.on('pageerror',e=>errors.push(e.message));
@@ -129,6 +133,12 @@ try {
   await fd.getByText(/整箱 11.7 kg/).waitFor();
   await fd.getByText('14 → 11.7',{exact:false}).waitFor();
   await fd.getByRole('button',{name:'关闭',exact:true}).click();
+  const staleResponse=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/products/parameter-master/'));
+  await dialog.getByRole('button',{name:'保存参数',exact:true}).click();
+  assert.equal((await staleResponse).status(),422);
+  await dialog.getByRole('alert').filter({hasText:/已被其他员工修改/}).waitFor();
+  await page.reload();
+  console.log('TWO_BROWSER_CONTEXT_STALE_WRITE_REJECTED_PASS');
   const afterFactory=(await list()).page.data[0];assert.equal(afterFactory.values.carton_gross_weight_kg,11.7);assert.equal(afterFactory.values.package_length_cm,33.7);
   const evidence=factory.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/draft'));
   await factory.getByRole('button',{name:'保存证据快照',exact:true}).click();assert([200,302,303].includes((await evidence).status()));

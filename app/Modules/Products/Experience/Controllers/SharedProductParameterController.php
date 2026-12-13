@@ -22,15 +22,6 @@ final class SharedProductParameterController
         return is_array($raw)?array_values(array_unique(array_filter($raw,fn($id)=>is_int($id)&&$id>0))):[];
     }
 
-    private function filled(array $row): bool
-    {
-        foreach ($row['sources'] as $key=>$source) {
-            if (in_array($source['source']??null,['shared_edit','restock_actual','restock_reference','approved','legacy_design_estimate','calculated_layout','calculated_estimate','profile'],true)
-                && ($row['values'][$key]??null)!==null && $row['values'][$key]!=='') return true;
-        }
-        return false;
-    }
-
     public function visibility(Request $request,int $product): JsonResponse
     {
         abort_unless($this->scope($request)->whereKey($product)->exists(),403);
@@ -81,9 +72,9 @@ final class SharedProductParameterController
         if($q!=='') $base->where(fn($sub)=>$sub->where('sku','like','%'.$q.'%')->orWhere('name','like','%'.$q.'%'));
         if (!empty($data['status'])) {
             $matches=[];
-            (clone $base)->select('id')->chunkById(100,function($products)use($master,$data,&$matches){
-                foreach($master->forProductIds($products->modelKeys()) as $id=>$row)
-                    if ($this->filled($row)===($data['status']==='filled')) $matches[]=$id;
+            (clone $base)->select('id')->chunkById(2500,function($products)use($master,$data,&$matches){
+                foreach($master->filledForProductIds($products->modelKeys()) as $id=>$filled)
+                    if ($filled===($data['status']==='filled')) $matches[]=$id;
             });
             $base->whereIn('id',$matches);
         }
@@ -91,11 +82,11 @@ final class SharedProductParameterController
         $rows=$master->forProductIds($page->getCollection()->modelKeys());
         $actors=collect($rows)->flatMap(fn($r)=>collect($r['sources'])->pluck('actor_id'))->filter()->unique()->values();
         $names=DB::table('users')->whereIn('id',$actors)->pluck('name','id');
-        return response()->json(['page'=>$page->through(function($p)use($rows,$names,$hidden){
+        return response()->json(['page'=>$page->through(function($p)use($rows,$names,$hidden,$master){
             $row=$rows[$p->id];
             foreach($row['sources'] as &$source) if(isset($source['actor_id'])) $source['actor_name']=$names->get($source['actor_id']);
             unset($source);
-            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'brand'=>$p->brand,'filled'=>$this->filled($row),'hidden'=>in_array((int)$p->id,$hidden,true),...$row];
+            return ['id'=>$p->id,'sku'=>$p->sku,'name'=>$p->name,'brand'=>$p->brand,'filled'=>$master->isFilled($row),'hidden'=>in_array((int)$p->id,$hidden,true),...$row];
         }),'brands'=>$brands,'hidden_count'=>$hiddenCount,'can_adopt_weight'=>$request->user()->can('products.operate')]);
     }
 
@@ -107,19 +98,20 @@ final class SharedProductParameterController
         $names=DB::table('users')->whereIn('id',collect($row['sources'])->pluck('actor_id')->filter()->unique())->pluck('name','id');
         foreach($row['sources'] as &$source) if(isset($source['actor_id'])) $source['actor_name']=$names->get($source['actor_id']);
         unset($source);
-        return response()->json($row+['filled'=>$this->filled($row)]);
+        return response()->json($row+['filled'=>$master->isFilled($row)]);
     }
 
     public function history(Request $request,int $product): JsonResponse
     {
         abort_unless($this->scope($request)->whereKey($product)->exists(),403);
         $ids=ProductParameterSubmission::query()->where('product_id',$product)->where('status',SharedProductParameters::STATUS)->select('id');
-        $page=DB::table('audit_records')->where('action','product.shared_parameters.updated')
-            ->where('entity_type',ProductParameterSubmission::class)->whereIn('entity_id',$ids)
+        $page=DB::table('audit_records')->where(fn($q)=>$q
+            ->where(fn($x)=>$x->where('action','product.shared_parameters.updated')->where('entity_type',ProductParameterSubmission::class)->whereIn('entity_id',$ids))
+            ->orWhere(fn($x)=>$x->where('action','product.shared_parameters.effective_changed')->where('entity_type',Product::class)->where('entity_id',$product)))
             ->orderByDesc('id')->paginate(20);
         $names=DB::table('users')->whereIn('id',$page->getCollection()->pluck('actor_id')->filter()->unique())->pluck('name','id');
         return response()->json($page->through(fn($r)=>[
-            'id'=>$r->id,'actor'=>$names->get($r->actor_id),'at'=>$r->created_at,
+            'id'=>$r->id,'actor'=>$names->get($r->actor_id),'at'=>$r->created_at,'reason'=>$r->reason??null,
             'before'=>json_decode($r->before??'null',true),'after'=>json_decode($r->after??'null',true),
         ]));
     }

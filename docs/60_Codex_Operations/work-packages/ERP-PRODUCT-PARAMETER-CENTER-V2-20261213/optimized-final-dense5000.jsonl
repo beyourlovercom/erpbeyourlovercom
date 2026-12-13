@@ -1,0 +1,8 @@
+{"equivalence": "PASS", "density": "dense", "sku": 5000, "checked": 5000}
+{"phase": "optimized", "density": "dense", "sku": 5000, "history": 125000, "expected_filled": 3750}
+{"op": "default", "n": 10, "p95_ms": 236.7, "median_ms": 210.5, "sql_max": 11, "rows_examined_max": 262319, "rows_sent_max": 1137, "peak_extra_mib": 1.89}
+{"op": "filled", "n": 10, "p95_ms": 543.4, "median_ms": 540.8, "sql_max": 24, "rows_examined_max": 778056, "rows_sent_max": 15255, "peak_extra_mib": 14.51}
+{"op": "unfilled", "n": 10, "p95_ms": 467.1, "median_ms": 453, "sql_max": 24, "rows_examined_max": 771715, "rows_sent_max": 13861, "peak_extra_mib": 14.49}
+{"op": "filtered_page2", "n": 10, "p95_ms": 541.2, "median_ms": 538, "sql_max": 24, "rows_examined_max": 778043, "rows_sent_max": 15216, "peak_extra_mib": 14.51}
+{"op": "save_refresh", "n": 10, "p95_ms": 892, "median_ms": 889.5, "sql_max": 46, "rows_examined_max": 1528433, "rows_sent_max": 15386, "peak_extra_mib": 14.54}
+{"op": "overview", "n": 10, "p95_ms": 421.6, "median_ms": 411.3, "sql_max": 21, "rows_examined_max": 780326, "rows_sent_max": 13806, "peak_extra_mib": 14.55}

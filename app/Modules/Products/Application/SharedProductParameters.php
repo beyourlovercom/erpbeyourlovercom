@@ -31,9 +31,9 @@ final class SharedProductParameters
         'package_length_cm','package_width_cm','package_height_cm',
         'carton_length_cm','carton_width_cm','carton_height_cm','units_per_carton','carton_gross_weight_kg',
         'layout_length','layout_width','layout_height','flat_card_length_mm','flat_card_width_mm',
-        'flat_card_material','flat_card_top','flat_card_bottom','estimated_contents_kg','carton_auxiliary_kg','design_note',
+        'flat_card_material','flat_card_top','flat_card_bottom','estimated_contents_kg','carton_auxiliary_kg','design_note','restock_code',
     ];
-    private const TEXT_FIELDS = ['material','weight_composition','flat_card_material','design_note'];
+    private const TEXT_FIELDS = ['material','weight_composition','flat_card_material','design_note','restock_code'];
     private const INTEGER = ['units_per_carton','layout_length','layout_width','layout_height','flat_card_top','flat_card_bottom'];
 
     public function __construct(
@@ -48,25 +48,21 @@ final class SharedProductParameters
     {
         $ids=array_values(array_unique(array_map('intval',$ids)));
         if (!$ids) return [];
-        $products=Product::query()->businessCatalog()->whereIn('id',$ids)->get(['id',...array_values(self::NATIVE_FIELDS)]);
+        $products=Product::query()->businessCatalog()->whereIn('id',$ids)->get(['id',...array_values(self::NATIVE_FIELDS),'weight_evidence_id','shipping_weight_evidence_id','shipping_weight_standard_candidate_id']);
         $ids=$products->modelKeys();
         $latest=ProductParameterSubmission::query()->whereIn('product_id',$ids)->where('status',self::STATUS)
             ->selectRaw('MAX(id) as id')->groupBy('product_id');
         $revisions=ProductParameterSubmission::query()->whereIn('id',$latest)->get()->keyBy('product_id');
-        $approved=ProductParameterSubmission::query()->whereIn('product_id',$ids)->where('status','approved')
-            ->orderByDesc('reviewed_at')->orderByDesc('id')->get()->groupBy('product_id');
-        $legacy=$this->legacy->legacyForProductIds($ids,false);
-        $design=$this->design->forProductIds($ids);
+        $history=ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['approved',ProductRestockParameters::STATUS,ProductRestockParameters::ACTUAL])->orderByDesc('id')->toBase()->get(['id','product_id','status','measurements','created_by','reviewed_at']);
+        foreach($history as $record)if(is_string($record->measurements))$record->measurements=json_decode($record->measurements,true,512,JSON_THROW_ON_ERROR);
+        $history=$history->groupBy('product_id');
+        $approved=$history->map(fn($rows)=>$rows->where('status','approved')->sortByDesc('reviewed_at'));
+        $legacy=$this->legacy->legacyForProductIds($ids,false,$history);
+        $design=$this->design->forProductIds($ids,true);
         $out=[];
         foreach ($products as $product) {
             $id=(int)$product->id;
-            $values=array_fill_keys([...array_keys(self::NATIVE_FIELDS),...self::SUPPLEMENTAL_FIELDS],null);
-            $sources=[];
-            foreach (self::NATIVE_FIELDS as $key=>$column) {
-                $v=$product->getAttribute($column);
-                $values[$key]=$v===null?null:($key==='barcode_69'?(string)$v:(float)$v);
-                if ($v!==null) $sources[$key]=['source'=>'product_master'];
-            }
+            [$values,$sources]=$this->nativeValues($product);
             $put=function(string $key,mixed $v,array $source)use(&$values,&$sources):void {
                 if (!array_key_exists($key,$values)||isset($sources[$key])||$v===null||$v==='') return;
                 if (!in_array($key,self::TEXT_FIELDS,true)&&$key!=='barcode_69') {
@@ -84,6 +80,7 @@ final class SharedProductParameters
                 if (!$source||$source==='approved_shipping') continue;
                 $put(ProductRestockParameters::MEASUREMENT_KEYS[$key]??$key,$legacy[$id][$key]??null,['source'=>$source]);
             }
+            $put('restock_code',$legacy[$id]['code']??null,['source'=>'restock_actual']);
             foreach ($approved->get($id,collect()) as $record) {
                 foreach ($record->measurements??[] as $key=>$value) {
                     if (in_array($key,self::SUPPLEMENTAL_FIELDS,true)) {
@@ -116,16 +113,7 @@ final class SharedProductParameters
                 }
             }
             $record=$revisions->get($id);
-            $stored=$record?->measurements??[];
-            foreach ($stored['values']??[] as $key=>$value) {
-                if (!in_array($key,self::SUPPLEMENTAL_FIELDS,true)) continue;
-                $values[$key]=$this->cast($key,$value); // explicit null prevents historical fallback
-                $sources[$key]=$stored['sources'][$key]??['source'=>'shared_edit','actor_id'=>$record->created_by,'record_id'=>$record->id];
-            }
-            foreach (array_keys(self::NATIVE_FIELDS) as $key) {
-                if (isset($stored['native_sources'][$key]) && $this->cast($key,$stored['native_sources'][$key]['value']??null)===$values[$key])
-                    $sources[$key]=$stored['native_sources'][$key];
-            }
+            $this->applyStored($product,$record,$values,$sources);
             $out[$id]=[
                 'product_id'=>$id,'revision'=>$this->revision($id,$record?->id,$values,$sources),
                 'values'=>$values,'sources'=>$sources,
@@ -135,6 +123,102 @@ final class SharedProductParameters
             ];
         }
         return $out;
+    }
+
+    private function nativeValues(object $product): array
+    {
+        $values=array_fill_keys([...array_keys(self::NATIVE_FIELDS),...self::SUPPLEMENTAL_FIELDS],null);
+        $sources=[];
+        foreach (self::NATIVE_FIELDS as $key=>$column) {
+            $v=$product instanceof Product?$product->getAttribute($column):$product->{$column};
+            $values[$key]=$v===null?null:($key==='barcode_69'?(string)$v:(float)$v);
+            if ($v!==null) $sources[$key]=['source'=>'product_master'];
+        }
+        return [$values,$sources];
+    }
+
+    private function applyStored(object $product,?object $record,array &$values,array &$sources): void
+    {
+        $stored=$record?->measurements??[];
+        if(is_string($stored))$stored=json_decode($stored,true,512,JSON_THROW_ON_ERROR)??[];
+        foreach ($stored['values']??[] as $key=>$value) {
+            if (!in_array($key,self::SUPPLEMENTAL_FIELDS,true)) continue;
+            $values[$key]=$this->cast($key,$value); // explicit null prevents historical fallback
+            $sources[$key]=$stored['sources'][$key]??['source'=>'shared_edit','actor_id'=>$record->created_by,'record_id'=>$record->id];
+        }
+        foreach (array_keys(self::NATIVE_FIELDS) as $key) {
+            if (isset($stored['native_sources'][$key]) && $this->cast($key,$stored['native_sources'][$key]['value']??null)===$values[$key])
+                $sources[$key]=$stored['native_sources'][$key];
+        }
+        foreach(['weight_kg'=>'weight_evidence_id','shipping_weight_kg'=>'shipping_weight_evidence_id'] as $key=>$column){
+            $evidence=$product instanceof Product?$product->getAttribute($column):$product->{$column};
+            $candidate=$key==='shipping_weight_kg'?$product->shipping_weight_standard_candidate_id:null;
+            if(isset($stored['native_sources'][$key]['evidence_id'])&&$stored['native_sources'][$key]['evidence_id']!=$evidence){
+                if($values[$key]!==null)$sources[$key]=['source'=>'product_master'];
+                else unset($sources[$key]);
+            }
+            if(isset($sources[$key])&&$evidence!==null)$sources[$key]['evidence_id']=(int)$evidence;
+            if(isset($sources[$key])&&$candidate!==null)$sources[$key]['candidate_id']=(int)$candidate;
+        }
+    }
+
+    /** Fast positive proof for maintained current values; unresolved candidates use the exact projection.
+     * No status cache/table, and never infer "unfilled" from the mere absence of a shared revision.
+     * Returns only in-scope canonical IDs.
+     */
+    public function filledForProductIds(array $ids): array
+    {
+        if(!$ids)return [];
+        $products=Product::query()->businessCatalog()->whereIntegerInRaw('id',$ids)->toBase()->get(['id',...array_values(self::NATIVE_FIELDS),'weight_evidence_id','shipping_weight_evidence_id','shipping_weight_standard_candidate_id']);
+        $ids=$products->pluck('id')->all();
+        $latest=ProductParameterSubmission::query()->whereIntegerInRaw('product_id',$ids)->where('status',self::STATUS)
+            ->selectRaw('MAX(id) as id')->groupBy('product_id');
+        $records=ProductParameterSubmission::query()->whereIn('id',$latest)->toBase()->get(['id','product_id','measurements','created_by'])->keyBy('product_id');
+        foreach($records as $record)if(is_string($record->measurements))$record->measurements=json_decode($record->measurements,true,512,JSON_THROW_ON_ERROR);
+        $filled=[];$unresolved=[];
+        foreach($products as $product){
+            [$values,$sources]=$this->nativeValues($product);
+            $this->applyStored($product,$records->get($product->id),$values,$sources);
+            if($this->isFilled(['values'=>$values,'sources'=>$sources]))$filled[$product->id]=true;
+            else{$filled[$product->id]=false;$unresolved[]=$product->id;}
+        }
+        if(!$unresolved)return $filled;
+        // A valid approved non-carton scalar is sufficient unless explicitly overridden.
+        // Only prove positive; any ambiguous, missing or overridden candidate uses the full resolver.
+        $latest=ProductParameterSubmission::query()->whereIntegerInRaw('product_id',$unresolved)->where('status','approved')
+            ->selectRaw('MAX(id) as id')->groupBy('product_id');
+        $approvals=ProductParameterSubmission::query()->whereIn('id',$latest)->toBase()->get(['id','product_id','measurements'])->keyBy('product_id');
+        $remaining=[];
+        foreach($unresolved as $id){
+            $stored=$records->get($id)?->measurements['values']??[];
+            $approved=$approvals->get($id)?->measurements??[];
+            if(is_string($approved))$approved=json_decode($approved,true,512,JSON_THROW_ON_ERROR)??[];
+            // A positive approved net weight cannot be masked by another approval.
+            // Text values and other ambiguous cases are deliberately delegated to the exact resolver.
+            $v=$approved['net_weight_kg']??null;
+            $proof=!array_key_exists('net_weight_kg',$stored)&&is_numeric($v)&&is_finite((float)$v)&&(float)$v>0;
+            if($proof)$filled[$id]=true;else $remaining[]=$id;
+        }
+        if(!$remaining)return $filled;
+        // Absence of all fallback sources proves unfilled. All possible legacy values use the exact resolver.
+        $candidates=ProductParameterSubmission::query()->whereIntegerInRaw('product_id',$remaining)
+            ->whereIn('status',['approved',ProductRestockParameters::STATUS,ProductRestockParameters::ACTUAL,ProductDesignData::PUBLISHED])
+            ->distinct()->pluck('product_id')->all();
+        $profiles=DB::table('product_packaging_profiles')->where('is_active',true)->whereIntegerInRaw('product_id',$remaining)->where('units_per_carton','>',0)->distinct()->pluck('product_id')->all();
+        $fallback=array_values(array_unique([...$candidates,...$profiles]));
+        foreach(array_chunk($fallback,100) as $chunk)foreach($this->forProductIds($chunk) as $id=>$row)$filled[$id]=$this->isFilled($row);
+        return $filled;
+    }
+
+    public function isFilled(array $row): bool
+    {
+        foreach($row['sources'] as $key=>$source){
+            $value=$row['values'][$key]??null;
+            if($key==='restock_code'||$value===null||$value==='')continue;
+            if(in_array($source['source']??null,['shared_edit','restock_actual','restock_reference','approved','legacy_design_estimate','calculated_layout','calculated_estimate','profile'],true))return true;
+            if(in_array($key,['weight_kg','shipping_weight_kg'],true)&&(!empty($source['evidence_id'])||!empty($source['candidate_id'])))return true;
+        }
+        return false;
     }
 
     private function cast(string $key,mixed $v): mixed
@@ -150,10 +234,36 @@ final class SharedProductParameters
         return hash('sha256',json_encode([$id,$record,$values,$sources],JSON_THROW_ON_ERROR|JSON_PRESERVE_ZERO_FRACTION));
     }
 
+    public function recordEffectiveChange(int $id,array $before,?\Illuminate\Contracts\Auth\Authenticatable $actor,string $reason): array
+    {
+        $after=$this->forProductIds([$id])[$id]??null;
+        abort_unless($after,404);
+        $fields=[];
+        foreach($after['values'] as $key=>$value) {
+            if(($before['values'][$key]??null)!==$value||($before['sources'][$key]??null)!==($after['sources'][$key]??null))$fields[$key]=true;
+        }
+        if($fields){
+            $sku=Product::query()->whereKey($id)->value('sku');
+            $this->audit->record(($actor?AuditActor::user($actor,AuditSource::Web):AuditActor::system(AuditSource::InternalSystem)),'product.shared_parameters.effective_changed',Product::class,$id,
+                before:['product_id'=>$id,'sku'=>$sku,'revision'=>$before['revision'],'fields'=>array_intersect_key($before['values'],$fields),'sources'=>array_intersect_key($before['sources'],$fields)],
+                after:['product_id'=>$id,'sku'=>$sku,'revision'=>$after['revision'],'fields'=>array_intersect_key($after['values'],$fields),'sources'=>array_intersect_key($after['sources'],$fields)],reason:$reason);
+        }
+        return $after;
+    }
+
     /** Explicit field patch; missing keys are unchanged, null explicitly clears. */
     public function save(int $id,string $expectedRevision,array $patch,User $actor): array
     {
+        abort_if(array_key_exists('restock_code',$patch),403);
         return $this->saveInternal($id,$expectedRevision,$patch,$actor,false);
+    }
+
+    /** Existing operator-only routes keep their authorization without broadening the shared grid scope. */
+    public function saveOperatorPatch(int $id,string $expectedRevision,array $patch,User $actor): array
+    {
+        abort_unless($actor->is_active && $actor->can('products.operate'),403);
+        abort_if(array_key_exists('restock_code',$patch),403);
+        return $this->saveInternal($id,$expectedRevision,$patch,$actor,false,true);
     }
 
     /** Preserve existing logistics authorization and restrict this adapter to packaging fields. */
@@ -161,17 +271,18 @@ final class SharedProductParameters
     {
         abort_unless($actor instanceof User && $actor->is_active && $actor->can('logistics.operate'),403);
         $allowed=array_map(fn($k)=>ProductRestockParameters::MEASUREMENT_KEYS[$k]??$k,ProductRestockParameters::FIELDS);
-        abort_if(array_diff(array_keys($patch),$allowed),403);
+        abort_if(array_diff(array_keys($patch),[...$allowed,'restock_code']),403);
         return $this->saveInternal($id,$expectedRevision,$patch,$actor,true);
     }
 
-    private function saveInternal(int $id,string $expectedRevision,array $patch,User $actor,bool $restock): array
+    private function saveInternal(int $id,string $expectedRevision,array $patch,User $actor,bool $restock,bool $operator=false): array
     {
         $fields=[...array_keys(self::NATIVE_FIELDS),...self::SUPPLEMENTAL_FIELDS];
         $rules=['patch'=>['required','array:'.implode(',',$fields),'min:1']];
         foreach ($fields as $key) {
             $rules['patch.'.$key]=['sometimes','nullable',...match(true) {
                 $key==='barcode_69'=>['string','regex:/^[0-9]{8,14}$/'],
+                $key==='restock_code'=>['string','max:191'],
                 in_array($key,self::TEXT_FIELDS,true)=>['string','max:2000'],
                 in_array($key,self::INTEGER,true)=>['integer',in_array($key,['flat_card_top','flat_card_bottom'],true)?'min:0':'min:1','max:1000000'],
                 default=>['numeric',in_array($key,['estimated_contents_kg','carton_auxiliary_kg'],true)?'min:0':'gt:0','max:1000000'],
@@ -179,12 +290,12 @@ final class SharedProductParameters
         }
         $patch=Validator::make(['patch'=>$patch],$rules)->validate()['patch'];
         foreach ($patch as $key=>$value) $patch[$key]=$this->cast($key,$value);
-        return DB::transaction(function () use ($id,$expectedRevision,$patch,$actor,$restock) {
+        return DB::transaction(function () use ($id,$expectedRevision,$patch,$actor,$restock,$operator) {
             $product=Product::query()->businessCatalog()->whereKey($id)->lockForUpdate()->firstOrFail();
             $global=$actor->can('products.design.operate')||($actor->can('products.view')&&$actor->can('products.operate'));
             $assigned=$actor->can('products.parameters.submit')&&ProductParameterTask::query()->where('product_id',$id)
                 ->where('assigned_user_id',$actor->id)->where('enabled',true)->lockForUpdate()->first(['id'])!==null;
-            abort_unless($actor->is_active&&($global||$assigned||($restock&&$actor->can('logistics.operate'))),403);
+            abort_unless($actor->is_active&&($global||$assigned||($restock&&$actor->can('logistics.operate'))||($operator&&$actor->can('products.operate'))),403);
             // Formal logistics weight adoption remains under existing product-edit authorization.
             if (array_intersect(['weight_kg','shipping_weight_kg'],array_keys($patch))) {
                 abort_unless($actor->can('products.operate')&&(int)\Illuminate\Support\Facades\Auth::id()===(int)$actor->id,403);
@@ -210,6 +321,7 @@ final class SharedProductParameters
                 }
             }
             $changes=array_filter($patch,fn($v,$key)=>$v!==$current['values'][$key]
+                ||($v===null&&!isset($current['sources'][$key]))
                 ||(isset($current['sources'][$key])&&in_array($current['sources'][$key]['source'],['legacy_design_estimate','calculated_layout','calculated_estimate'],true)&&!isset($generated[$key])),
                 ARRAY_FILTER_USE_BOTH);
             if (!$changes) return $current;
@@ -244,6 +356,10 @@ final class SharedProductParameters
                         $product->setAttribute($column,$value); $product->save();
                     }
                     $snapshot['native_sources'][$key]=$source+['value'=>$value];
+                    if(in_array($key,['weight_kg','shipping_weight_kg'],true)){
+                        $product->refresh();
+                        $snapshot['native_sources'][$key]['evidence_id']=$product->getAttribute($key==='weight_kg'?'weight_evidence_id':'shipping_weight_evidence_id');
+                    }
                 } else {
                     $snapshot['values'][$key]=$value; $snapshot['sources'][$key]=array_replace($source,['source'=>$generated[$key]??($restock?'restock_actual':'shared_edit')]);
                 }
@@ -258,10 +374,11 @@ final class SharedProductParameters
             }
             $record=ProductParameterSubmission::create(['product_id'=>$id,'task_id'=>null,'created_by'=>$actor->id,
                 'status'=>self::STATUS,'measurements'=>$snapshot,'accessories'=>[],'notes'=>'共享产品参数版本','submitted_at'=>now()]);
+            $next=$this->forProductIds([$id])[$id];
             $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.shared_parameters.updated',ProductParameterSubmission::class,$record->id,
-                before:['product_id'=>$id,'fields'=>array_intersect_key($current['values'],$changes)],
-                after:['product_id'=>$id,'fields'=>$changes],reason:'shared_product_parameter_edit');
-            return $this->forProductIds([$id])[$id];
+                before:['product_id'=>$id,'sku'=>$product->sku,'revision'=>$current['revision'],'fields'=>array_intersect_key($current['values'],$changes),'sources'=>array_intersect_key($current['sources'],$changes)],
+                after:['product_id'=>$id,'sku'=>$product->sku,'revision'=>$next['revision'],'fields'=>array_intersect_key($next['values'],$changes),'sources'=>array_intersect_key($next['sources'],$changes)],reason:'shared_product_parameter_edit');
+            return $next;
         });
     }
 }

@@ -139,10 +139,11 @@ final class RestockController
         $data = $request->validate(['warehouse_id' => 'required|integer|exists:warehouses,id']);
         $warehouse = \App\Modules\Inventory\Infrastructure\Models\Warehouse::findOrFail($data['warehouse_id']);
         $rows = collect($projection->forWarehouse($warehouse)['rows'])->filter(fn ($row) => $row['final_restock_qty'] > 0)->values();
-        $facts=collect($documents->enrich(['warehouse_id'=>$warehouse->id,'cartons'=>[],'lines'=>$rows->map(fn($r)=>['product_id'=>$r['product_id'],'sku'=>$r['sku']])->all()])['lines'])->keyBy('product_id');
+        $facts=collect($documents->enrich(['warehouse_id'=>$warehouse->id,'cartons'=>[],'lines'=>$rows->map(fn($r)=>['product_id'=>$r['product_id'],'sku'=>$r['sku']])->all()],false,true)['lines'])->keyBy('product_id');
         return response()->json($rows->map(function($row)use($facts){
             $fact=$facts->get($row['product_id'],[]);
             $row['reference_parameters']=$fact['reference_parameters']??[];
+            $row['parameter_revision']=$fact['parameter_revision']??null;
             $row['units_per_carton']=$row['reference_parameters']['units_per_carton']??$row['units_per_carton'];
             foreach(['warehouse_sku','description','code'] as $key)$row[$key]=$fact[$key]??null;
             return $row;
@@ -157,13 +158,14 @@ final class RestockController
         $products = DB::table('products')->when(empty($input['ids']),fn($q)=>$q->where(fn($s)=>$s->whereNull('sku')->orWhere('sku','not like','%&%')))->when(!empty($input['ids']),fn($q)=>$q->whereIn('id',$input['ids']),fn($q)=>$q->where(function ($q) use ($query) {
             $q->where('sku', 'like', '%'.$query.'%')->orWhere('name', 'like', '%'.$query.'%')->orWhere('material_full_name','like','%'.$query.'%');
         }))->orderBy('sku')->limit(!empty($input['ids'])?500:30)->get(['id', 'sku', 'name','material_full_name','lifecycle_status']);
-        $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()])['lines'])->keyBy('product_id');
+        $facts=collect($documents->enrich(['warehouse_id'=>$input['warehouse_id']??null,'cartons'=>[],'lines'=>$products->map(fn($p)=>['product_id'=>$p->id,'sku'=>$p->sku])->all()],false,true)['lines'])->keyBy('product_id');
         foreach ($products as $product) {
             $fact=$facts->get($product->id,[]);
             $product->inventory_description=DocumentSnapshot::inventoryName($product);
             $product->restock_warning=\App\Modules\Products\Application\ProductTagPolicy::excludesRestockSuggestions($product->lifecycle_status)
                 ? '产品已停售或清仓，请确认人工备货需求。' : null;
             $product->reference_parameters=$fact['reference_parameters']??[];
+            $product->parameter_revision=$fact['parameter_revision']??null;
             $product->units_per_carton=$product->reference_parameters['units_per_carton']??null;
             foreach(['warehouse_sku','description','code'] as $key)$product->$key=$fact[$key]??null;
         }
@@ -178,10 +180,9 @@ final class RestockController
     public function saveSharedParameters(Request $request,int $product, \App\Modules\Products\Application\ProductRestockParameters $parameters)
     {
         $fields=\App\Modules\Products\Application\ProductRestockParameters::FIELDS;
-        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000'],'expected_revision'=>['sometimes','nullable','string','size:64']];
+        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000'],'expected_revision'=>['required','string','size:64']];
         foreach($fields as $field)$rules['parameters.'.$field]=['sometimes','nullable',$field==='units_per_carton'?'integer':'numeric','gt:0','max:1000000'];
         $validated=$request->validate($rules);
-        $parameters->shared($product);
         $expected=array_key_exists('expected_units_per_carton',$validated)?['units_per_carton'=>$validated['expected_units_per_carton']]:null;
         if(!empty($validated['expected_revision'])) $expected=array_merge($expected??[],['revision'=>$validated['expected_revision']]);
         $parameters->rememberActual($product,$validated['parameters'],'产品参数弹窗',$request->user(),$expected);

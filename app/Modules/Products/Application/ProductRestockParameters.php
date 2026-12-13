@@ -34,9 +34,10 @@ final class ProductRestockParameters
     {
         $master=DB::table('products')->where('id',$id)->first(['length_cm','width_cm','height_cm','weight_kg','shipping_weight_kg']);
         abort_unless($master,404);
-        $row=app(SharedProductParameters::class)->forProductIds([$id])[$id]??null;
-        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master, 'revision'=>$row['revision']??null,
-            'design_reference'=>null];
+        $facts=$this->forProductIds([$id],true)[$id];
+        $revision=$facts['parameter_revision']??null;
+        unset($facts['parameter_revision']);
+        return ['parameters'=>$facts, 'master'=>$master, 'revision'=>$revision,'design_reference'=>null];
     }
 
     public function __construct(private readonly ProductPackagingStandardReader $standards, private readonly AuditRecorder $audit) {}
@@ -51,11 +52,13 @@ final class ProductRestockParameters
     }
 
     /** Unified planning projection; legacy actual records remain immutable evidence. */
-    public function forProductIds(array $ids): array
+    public function forProductIds(array $ids,bool $includeRevision=false): array
     {
         $out=$this->legacyForProductIds($ids);
         $rows=app(SharedProductParameters::class)->forProductIds($ids);
         foreach ($rows as $id=>$row) {
+            if($includeRevision) $out[$id]['parameter_revision']=$row['revision'];
+            if(isset($row['sources']['restock_code']))$out[$id]['code']=$row['values']['restock_code'];
             foreach(self::FIELDS as $key) {
                 $canonical=self::MEASUREMENT_KEYS[$key]??$key;
                 // Keep legacy parcel defaults only if a sale-box value was never maintained.
@@ -68,19 +71,19 @@ final class ProductRestockParameters
     }
 
     /** Existing physical evidence projection used as initial master baseline. */
-    public function legacyForProductIds(array $ids,bool $includeParcelDefaults=true): array
+    public function legacyForProductIds(array $ids,bool $includeParcelDefaults=true,?\Illuminate\Support\Collection $history=null): array
     {
         $ids=array_values(array_unique(array_map('intval',$ids)));
         if (!$ids) return [];
         $profiles=DB::table('product_packaging_profiles')->where('is_active',true)->whereIn('product_id',$ids)->orderByDesc('id')->get()->unique('product_id')->keyBy('product_id');
-        $history=ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['approved',self::STATUS,self::ACTUAL])->orderByDesc('id')->get()->groupBy('product_id');
-        $standards=$this->standards->forProductIds($ids);
+        $history??=ProductParameterSubmission::query()->whereIn('product_id',$ids)->whereIn('status',['approved',self::STATUS,self::ACTUAL])->orderByDesc('id')->get()->groupBy('product_id');
+        $standards=$includeParcelDefaults?$this->standards->forProductIds($ids):[];
         $out=[];
         foreach($ids as $id){
             $records=$history->get($id,collect());
             $approved=$records->where('status','approved')->sortByDesc('reviewed_at');
             $references=$records->where('status',self::STATUS);
-            $actual=$records->where('status',self::ACTUAL);
+            $actual=$records->where('status',self::ACTUAL)->filter(fn($r)=>!isset($r->measurements['_shared_revision']));
             $result=array_fill_keys(self::FIELDS,null);
             $sources=[];
             $put=function(string $key,mixed $v,string $source)use(&$result,&$sources){
@@ -130,50 +133,44 @@ final class ProductRestockParameters
         return $out;
     }
 
-    /** Explicit employee edits become effective restock facts; factory review records remain immutable. */
+    /** Explicit SKU synchronization. The caller must send the original displayed revision. */
     public function rememberActual(int $productId,array $candidate,string $reference,Authenticatable $actor,?array $expected=null): void
     {
         DB::transaction(function()use($productId,$candidate,$reference,$actor,$expected){
-            if(!DB::table('products')->where('id',$productId)->lockForUpdate()->first())return;
-            $current=$this->forProductIds([$productId])[$productId];
-            if(isset($expected['revision'])) {
-                $row=app(SharedProductParameters::class)->forProductIds([$productId])[$productId]??null;
-                if (!$row||!hash_equals($row['revision'],$expected['revision'])) throw \Illuminate\Validation\ValidationException::withMessages(['parameters'=>'产品参数已被其他员工修改，请重新打开核对。']);
-            }
-            if($expected!==null && array_key_exists('units_per_carton',$expected) && (int)($expected['units_per_carton']??0)!==(int)($current['units_per_carton']??0))
-                throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'每箱数量已被其他员工修改，请重新打开参数弹窗核对。']);
-            $new=[];
-            foreach(self::FIELDS as $key){
-                $value=$candidate[$key]??null;
-                if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
-                if($key==='units_per_carton'&&floor((float)$value)!==(float)$value)continue;
-                if(!str_starts_with($key,'carton_')&&($current[$key]===null||(float)$current[$key]!=(float)$value))$new[$key]=$key==='units_per_carton'?(int)$value:(float)$value;
-            }
-            $pack=$new['units_per_carton']??$current['units_per_carton'];
-            foreach(self::FIELDS as $key){
-                if(!str_starts_with($key,'carton_'))continue;
-                $value=$candidate[$key]??null;
-                if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
-                if(!$pack)throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'请填写整箱对应的每箱数量。']);
-                if(isset($new['units_per_carton'])||$current[$key]===null||(float)$current[$key]!=(float)$value){$new[$key]=(float)$value;$new['units_per_carton']=(int)$pack;}
-            }
-            $code=trim((string)($candidate['code']??''));
-            if($code!==''&&$code!==($current['code']??null))$new['code']=$code;
-            if(!$new)return;
-            $canonical=[];
-            foreach($new as $key=>$value)$canonical[$key==='code'?'restock_code':(self::MEASUREMENT_KEYS[$key]??$key)]=$value;
-            $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::ACTUAL,'measurements'=>$canonical,'accessories'=>[],'notes'=>'备货人工确认实际参数：'.$reference,'submitted_at'=>now()]);
+            $product=DB::table('products')->where('id',$productId)->lockForUpdate()->first();
+            abort_unless($product,404);
             $shared=app(SharedProductParameters::class);
             $row=$shared->forProductIds([$productId])[$productId]??null;
-            if ($row && ProductParameterSubmission::query()->where('product_id',$productId)->where('status',SharedProductParameters::STATUS)->exists()) {
-                $patch=array_intersect_key($canonical,array_flip(SharedProductParameters::SUPPLEMENTAL_FIELDS));
-                if (isset($new['units_per_carton']) && (int)($current['units_per_carton']??0)!==(int)$new['units_per_carton']) {
-                    foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $k)
-                        if (!array_key_exists($k,$patch)) $patch[$k]=null;
-                }
-                if ($patch) $shared->saveRestockPatch($productId,$row['revision'],$patch,$actor);
+            if (!$row||!is_string($expected['revision']??null)||!hash_equals($row['revision'],$expected['revision']))
+                throw \Illuminate\Validation\ValidationException::withMessages(['parameters'=>'产品参数版本缺失或已被其他员工修改，请重新打开核对。']);
+            $current=$row['values'];
+            if(array_key_exists('units_per_carton',$expected)&&(int)($expected['units_per_carton']??0)!==(int)($current['units_per_carton']??0))
+                throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'每箱数量已变化，请重新打开核对。']);
+            $patch=[];
+            foreach(self::FIELDS as $key){
+                if(!array_key_exists($key,$candidate))continue;
+                $patch[self::MEASUREMENT_KEYS[$key]??$key]=$candidate[$key];
             }
-            $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.actual_saved',ProductParameterSubmission::class,$record->id,['product_id'=>$productId,'measurements'=>array_intersect_key($current,$new)],['product_id'=>$productId,'measurements'=>$new,'reference'=>$reference]);
+            if(array_key_exists('code',$candidate))$patch['restock_code']=$candidate['code'];
+            if(array_key_exists('units_per_carton',$patch)&&(int)$patch['units_per_carton']!==(int)($current['units_per_carton']??0)){
+                foreach(['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key)
+                    if(!array_key_exists($key,$patch))$patch[$key]=null;
+            }
+            if(!$patch)return;
+            $merged=array_replace($current,$patch);
+            foreach(['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $key)
+                if(array_key_exists($key,$patch)&&$patch[$key]!==null&&!$merged['units_per_carton'])
+                    throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'请填写整箱对应的每箱数量。']);
+            // Persist shared changes BEFORE evidence; first effective write and later writes have identical history.
+            $next=$shared->saveRestockPatch($productId,$expected['revision'],$patch,$actor);
+            if($next['revision']===$row['revision'])return;
+            $changes=array_filter(array_intersect_key($next['values'],$patch),fn($v,$key)=>$v!==$current[$key]||($next['sources'][$key]??null)!==($row['sources'][$key]??null),ARRAY_FILTER_USE_BOTH);
+            $evidence=$changes+['_shared_revision'=>$next['revision']];
+            if(array_intersect(array_keys($changes),['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg']))$evidence['units_per_carton']=$next['values']['units_per_carton'];
+            $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::ACTUAL,'measurements'=>$evidence,'accessories'=>[],'notes'=>'备货人工确认实际参数：'.$reference,'submitted_at'=>now()]);
+            $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.actual_saved',ProductParameterSubmission::class,$record->id,
+                ['product_id'=>$productId,'measurements'=>array_intersect_key($current,$changes),'revision'=>$row['revision']],
+                ['product_id'=>$productId,'measurements'=>$changes,'reference'=>$reference,'revision'=>$next['revision']]);
         });
     }
 
@@ -182,9 +179,13 @@ final class ProductRestockParameters
     {
         DB::transaction(function()use($productId,$candidate,$reference,$actor,$replaceReferences){
             if(!DB::table('products')->where('id',$productId)->lockForUpdate()->first())return;
+            $master=app(SharedProductParameters::class);
+            $before=$master->forProductIds([$productId])[$productId]??null;
             $current=$this->forProductIds([$productId])[$productId];
             $new=[];
             foreach(self::FIELDS as $key){
+                $canonicalKey=self::MEASUREMENT_KEYS[$key]??$key;
+                if(isset($before['sources'][$canonicalKey])&&$before['values'][$canonicalKey]===null)continue;
                 $value=$candidate[$key]??null;
                 if(!is_numeric($value)||!is_finite((float)$value)||(float)$value<=0)continue;
                 if($current[$key]!==null && (!$replaceReferences || ($current['sources'][$key]??null)!=='restock_reference' || (float)$current[$key]===(float)$value))continue;
@@ -198,6 +199,7 @@ final class ProductRestockParameters
             if(array_filter(array_keys($new),fn($key)=>str_starts_with($key,'carton_')))$new['units_per_carton']=(int)$candidate['units_per_carton'];
             $canonical=[]; foreach($new as $key=>$value)$canonical[self::MEASUREMENT_KEYS[$key]??$key]=$value;
             $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::STATUS,'measurements'=>$canonical,'accessories'=>[],'notes'=>'备货实测参考（未审核）：'.$reference,'submitted_at'=>now()]);
+            if($before)$master->recordEffectiveChange($productId,$before,$actor,'restock_reference_added');
             $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.reference_added',ProductParameterSubmission::class,$record->id,null,['product_id'=>$productId,'measurements'=>$new,'reference'=>$reference]);
         });
     }

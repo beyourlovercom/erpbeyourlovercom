@@ -41,38 +41,41 @@ final class ProductPackagingProfileController
             'method'=>['nullable','string','max:128'],
             'scenario'=>['nullable','string','max:512'],
             'version'=>['nullable','string','max:64'],
-            'units_per_carton'=>['nullable','integer','min:1','max:100000'],
+            'units_per_carton'=>['sometimes','nullable','integer','min:1','max:100000'],
+            'shared_revision'=>['sometimes','required','string','size:64'],
         ]);
         $presetKey = $data['preset_key'] ?? null;
         $customMethod = $presetKey ? null : trim((string)($data['method'] ?? ''));
         if (! $presetKey && $customMethod === '') throw ValidationException::withMessages(['method'=>'定制包装方案需要填写方案名称']);
 
-        $profile = ProductPackagingProfile::query()->updateOrCreate(
-            ['product_id'=>$item->id],
-            ['preset_key'=>$presetKey,'custom_method'=>$customMethod,'scenario'=>$data['scenario'] ?? null,'version'=>$data['version'] ?? null,'units_per_carton'=>$data['units_per_carton'] ?? null,'is_active'=>true],
-        );
-        $this->audit->record(AuditActor::user($request->user(), AuditSource::Web), 'product.packaging_profile.updated', $profile::class, $profile->id, after:['product_id'=>$item->id,'preset_key'=>$presetKey,'custom_method'=>$customMethod,'units_per_carton'=>$profile->units_per_carton], reason:'product_packaging_profile_updated');
+        DB::transaction(function()use($item,$data,$presetKey,$customMethod,$request){
+            $item=Product::query()->whereKey($item->id)->lockForUpdate()->firstOrFail();
+            $shared=app(\App\Modules\Products\Application\SharedProductParameters::class);
+            if(array_key_exists('units_per_carton',$data)){
+                $row=$shared->forProductIds([$item->id])[$item->id]??null;
+                abort_unless($row,404);
+                $qty=$data['units_per_carton']===null?null:(int)$data['units_per_carton'];
+                if($qty!==$row['values']['units_per_carton']){
+                    if(!isset($data['shared_revision']))throw ValidationException::withMessages(['shared_revision'=>'箱数已统一到产品参数表，请重新加载后修改。']);
+                    $shared->saveOperatorPatch($item->id,$data['shared_revision'],['units_per_carton'=>$qty],$request->user());
+                }
+            }
+            $profile = ProductPackagingProfile::query()->updateOrCreate(
+                ['product_id'=>$item->id],
+                ['preset_key'=>$presetKey,'custom_method'=>$customMethod,'scenario'=>$data['scenario'] ?? null,'version'=>$data['version'] ?? null,'is_active'=>true],
+            );
+            $this->audit->record(AuditActor::user($request->user(), AuditSource::Web), 'product.packaging_profile.updated', $profile::class, $profile->id, after:['product_id'=>$item->id,'preset_key'=>$presetKey,'custom_method'=>$customMethod], reason:'product_packaging_profile_updated');
+        });
         return back()->with('success', '产品包装引用已保存');
     }
 
     public function updateBarcode69(Request $request, int $product): RedirectResponse
     {
         $data = $request->validate([
-            'barcode_69' => ['nullable', 'string', 'regex:/^[0-9]{8,14}$/'],
+            'barcode_69' => ['present','nullable', 'string', 'regex:/^[0-9]{8,14}$/'],
+            'shared_revision'=>['required','string','size:64'],
         ]);
-        $item = Product::query()->findOrFail($product);
-        $before = $item->barcode_69;
-        $item->barcode_69 = $data['barcode_69'] ?? null;
-        $item->save();
-        $this->audit->record(
-            AuditActor::user($request->user(), AuditSource::Web),
-            'product.barcode_69.updated',
-            Product::class,
-            $item->id,
-            before: ['barcode_69' => $before],
-            after: ['barcode_69' => $item->barcode_69],
-            reason: 'product_barcode_69_updated'
-        );
+        app(\App\Modules\Products\Application\SharedProductParameters::class)->saveOperatorPatch($product,$data['shared_revision'],['barcode_69'=>$data['barcode_69']],$request->user());
         return back()->with('success', '69条形码已保存');
     }
 
