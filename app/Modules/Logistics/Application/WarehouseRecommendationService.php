@@ -48,6 +48,24 @@ final class WarehouseRecommendationService
             return $this->blocked('no_items', '订单没有可用于库存判断的商品。');
         }
 
+        $regional = app(RegionalRoutingPolicy::class)->match($countryCode, array_replace($destinationContext, [
+            'postal_code' => $postalCode ?? ($destinationContext['postal_code'] ?? $destinationContext['zip'] ?? null),
+        ]));
+        if ($regional) {
+            return $this->blocked(
+                in_array($regional['key'], ['ak','hi'], true) ? 'us_ak_hi_cost_review_required' : 'regional_cost_review_required',
+                $regional['message'],
+                $countryCode,
+                [
+                    'strategy' => 'cost_compare_us_vs_factory',
+                    'state' => RegionalRoutingPolicy::state($countryCode, $destinationContext['province_state'] ?? $destinationContext['state'] ?? null),
+                    'factory_allowed' => $this->routing->factoryAllowed($destinationContext),
+                    'human_review_required' => true,
+                    'regional_review' => $regional,
+                ],
+            );
+        }
+
         $context ??= $this->prepare($requirements->keys()->all());
         $warehouses = collect($context['warehouses'])
             ->filter(fn (array $warehouse): bool => (bool) ($warehouse['can_auto_allocate'] ?? false))
@@ -67,22 +85,6 @@ final class WarehouseRecommendationService
 
         if (($context['measurement_availability']['status'] ?? null) === 'missing_weight') {
             return $this->inventoryOnlyFallback($countryCode, $postalCode, $destinationContext, $requirements, $warehouses, $context);
-        }
-
-        if ($countryCode === 'US' && $this->routing->isUsAkHiDestination($destinationContext)) {
-            $state = (UsStateStandard::resolve($destinationContext['province_state'] ?? $destinationContext['state'] ?? null) ?? strtoupper(trim((string) ($destinationContext['province_state'] ?? $destinationContext['state'] ?? ''))));
-
-            return $this->blocked(
-                'us_ak_hi_cost_review_required',
-                "{$state} 订单必须比较美国 USPS 与中国工厂 SD经济挂号-带电成本后由人工选择，不提供一键美国仓推荐。",
-                $countryCode,
-                [
-                    'strategy' => 'cost_compare_us_vs_factory',
-                    'state' => $state,
-                    'factory_allowed' => true,
-                    'human_review_required' => true,
-                ],
-            );
         }
 
         if ($strategy === 'fixed') {
