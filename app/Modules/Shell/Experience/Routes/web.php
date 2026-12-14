@@ -18,6 +18,7 @@ Route::middleware(['web','auth','can:system.permissions.manage'])->group(functio
     Route::get('/settings/api', fn () => redirect()->route('settings.api'));
     Route::post('/setting/api/initialize', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'initialize'])->middleware('throttle:5,1');
     Route::put('/setting/api/environment/{scope}', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateEnvironment'])->where('scope','[a-z0-9-]+')->middleware('throttle:10,1');
+    Route::post('/setting/api/wordpress-rest/test', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'testWordPressRest'])->middleware('throttle:5,1,wordpress-rest-test:');
     Route::post('/setting/api/unlock', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'unlock'])->middleware('throttle:10,1');
     Route::put('/setting/api/andy-core', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateWordPress'])->middleware('throttle:10,1');
     Route::put('/setting/api/warehouse/{id}', [\App\Modules\Shell\Experience\Controllers\ApiProtectionController::class,'updateWarehouse'])->whereNumber('id')->middleware('throttle:10,1');

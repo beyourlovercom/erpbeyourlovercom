@@ -9,6 +9,7 @@ final class ApiInventory
 {
     private const DEFINITIONS = [
         ['woo', 'WooCommerce REST API', '网站', 'services.woocommerce.url', ['services.woocommerce.consumer_key', 'services.woocommerce.consumer_secret']],
+        ['wordpress-rest', 'WordPress REST API', '网站', 'blog_publishing.native_url', ['blog_publishing.native_username', 'blog_publishing.native_application_password']],
         ['andy-core', 'Andy Core / AffiliateWP / 邮件连接', '网站', 'services.andy_core.url', ['services.andy_core.key_id', 'services.andy_core.shared_secret']],
         ['shipout-production', 'MorePlus ShipOut 正式', '仓库', null, ['shipout.production_app_key', 'shipout.production_app_secret', 'shipout.production_bearer']],
         ['shipout-sandbox', 'ShipOut Sandbox', '仓库', null, ['shipout.sandbox_app_key', 'shipout.sandbox_app_secret', 'shipout.sandbox_bearer']],
@@ -29,6 +30,9 @@ final class ApiInventory
     /** Exact allowlist of host-local runtime fields, not arbitrary config paths. */
     public static function environmentFields(string $scope): array
     {
+        if ($scope === 'wordpress-rest') {
+            return ['blog_publishing.native_username', 'blog_publishing.native_application_password', 'blog_publishing.native_url', 'blog_publishing.author_id', 'blog_publishing.driver', 'blog_publishing.native_allow_admin'];
+        }
         foreach (self::DEFINITIONS as [$id,$name,$category,$url,$fields]) {
             if ($id === $scope && $id !== 'andy-core') {
                 return array_values(array_filter($fields, fn ($field) => ! in_array($field, ['mail.mailers.smtp.url', 'scm.read_worker_token_hash'], true)));
@@ -42,6 +46,10 @@ final class ApiInventory
     {
         $paths = [];
         foreach (self::DEFINITIONS as [$id,$name,$category,$url,$fields]) {
+            // Keep the legacy config map byte-schema compatible with rollback releases.
+            if ($id === 'wordpress-rest') {
+                continue;
+            }
             $paths = [...$paths, ...$fields];
             if ($url) {
                 $paths[] = $url;
@@ -76,6 +84,16 @@ final class ApiInventory
             ];
         }
         foreach ($rows as &$asset) {
+            if ($asset['id'] === 'wordpress-rest') {
+                $asset['host'] = 'www.beyourlover.com';
+                $asset['storage'] = '环境专用加密凭据库';
+                $asset['fields'] = [
+                    ['key' => 'blog_publishing.native_username', 'label' => 'WordPress 用户名'],
+                    ['key' => 'blog_publishing.native_application_password', 'label' => 'Application Password'],
+                ];
+                $asset['configured'] = $asset['configured'] && config('blog_publishing.native_url') === 'https://www.beyourlover.com'
+                    && (int) config('blog_publishing.author_id') === 7 && config('blog_publishing.driver') === 'native';
+            }
             if ($asset['id'] === 'woo') {
                 $c = app(WooApiCircuit::class)->state();
                 $asset['health'] = $c['read_paused'] || $c['write_paused'] ? '认证保护中' : ($c['last_read_success'] ? '读连接正常' : '待核验');
