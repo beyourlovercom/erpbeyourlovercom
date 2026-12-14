@@ -2,7 +2,7 @@
 
 namespace App\Modules\Orders\Infrastructure\Models;
 
-use App\Support\Countries\UsStateStandard;
+use App\Support\Countries\ProvinceStandard;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -18,7 +18,7 @@ class OrderAddress extends Model
         static::saving(function (self $address): void {
             // No bulk rewrite or normalization on unrelated edits of legacy addresses.
             if ($address->isDirty(['country', 'province_state'])) {
-                $address->province_state = UsStateStandard::forAddress($address->country, $address->province_state);
+                $address->province_state = ProvinceStandard::forAddress($address->country, $address->province_state);
             }
         });
     }

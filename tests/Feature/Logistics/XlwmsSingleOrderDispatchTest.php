@@ -89,6 +89,23 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         return $o->fresh();
     }
 
+    public function test_province_code_and_name_are_distinct_for_recognized_non_us_destination(): void
+    {
+        $order = $this->orderFixture();
+        $order->address()->firstOrFail()->update([
+            'country' => 'ES', 'province_state' => 'B', 'city' => 'Vic', 'postal_code' => '08500',
+        ]);
+        Http::fake();
+        $preview = app(\App\Modules\Logistics\Application\Xlwms\SingleOrderPreview::class)
+            ->forOrder($order->fresh());
+        self::assertSame('Barcelona', $order->address()->firstOrFail()->getRawOriginal('province_state'));
+        self::assertSame('B', $preview['payload']['provinceCode']);
+        self::assertSame('Barcelona', $preview['payload']['provinceName']);
+        self::assertSame('Vic', $preview['payload']['cityName']);
+        self::assertSame('08500', $preview['payload']['postCode']);
+        Http::assertNothingSent();
+    }
+
     public function test_us_ny_preview_requires_own_mapping_and_verified_usps_channel_without_create(): void
     {
         $o = $this->orderFixture();

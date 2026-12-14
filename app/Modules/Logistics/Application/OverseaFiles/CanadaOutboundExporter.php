@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application\OverseaFiles;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Support\Countries\CountryStandard;
+use App\Support\Countries\ProvinceStandard;
 use App\Support\Countries\UsStateStandard;
 
 final class CanadaOutboundExporter
@@ -102,7 +103,7 @@ final class CanadaOutboundExporter
             abort_if($value === '', 422, "订单 {$order} 缺少州/省，不能导出加拿大仓文件。");
         }
 
-        return UsStateStandard::forAddress($country, $value) ?? $value;
+        return $country === 'CA' ? (ProvinceStandard::code($country, $value) ?? $value) : (UsStateStandard::forAddress($country, $value) ?? $value);
     }
 
     private function optional(mixed $value): ?string

@@ -131,6 +131,7 @@ final class CanadaOutboundBatchTest extends TestCase
         $actor = $this->operator();
         $duplicate = $this->order($actor, '11');
         $good = $this->order($actor, '12');
+        $this->assertSame('Ontario', $good->address->province_state);
         $this->productionFixture();
         $creates = 0;
         $visible = false;
@@ -145,6 +146,7 @@ final class CanadaOutboundBatchTest extends TestCase
                 $creates++;
                 $this->assertSame('C99912', $b['ref_no']);
                 $this->assertSame('CA02', $b['from_warehouse_code']);
+                $this->assertSame('ON', $b['oconsignment_desc']['state']);
                 $this->assertSame('CAPOST', $b['logistics_service_info']['logistics_product_code']);
                 $this->assertSame('CA-PHYSICAL-12', $b['oconsignment_sku'][0]['sku_code']);
 
