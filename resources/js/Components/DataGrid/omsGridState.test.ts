@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
 
 describe('OMS Grid preference normalization', () => {
   it('reserves a scrollable middle column and clamps invalid pin counts', () => {
@@ -108,4 +108,35 @@ it('merges previous visible canonical field into surviving legacy display column
  const value={columns:[{colId:'sku',hide:true,width:240},{colId:'of__derived__sku_display',hide:false,width:180},{colId:'of__order_items__sku',hide:false}]}
  const restored=sanitizeOmsGridPreference(value,['sku','of__order_items__sku'],{of__derived__sku_display:'sku'})
  expect(restored?.columns.map(c=>[c.colId,c.hide,c.width])).toEqual([['sku',false,240],['of__order_items__sku',false,undefined]])
+})
+
+it('migrates V1 pins from the saved order and hides every new optional field',()=>{
+ const old={version:1 as const,columns:[{colId:'sku',hide:false},{colId:'barcode_69',hide:false},{colId:'actions',hide:false}],pinnedLeft:1,pinnedRight:1,density:'compact' as const,pageSize:50}
+ const fixed=resolveFixedColumnIds(old)
+ const upgraded=[{colId:'new_front',hide:false},{colId:'actions',hide:false},{colId:'new_end',hide:false},{colId:'barcode_69'},{colId:'sku'}]
+ const restored=restoreSavedGridColumns(old.columns,upgraded,fixed,new Set())
+ expect(restored.map(c=>[c.colId,c.hide,c.pinned])).toEqual([['sku',false,'left'],['barcode_69',false,null],['new_front',true,null],['new_end',true,null],['actions',false,'right']])
+})
+it('retains the identity, direction and order of multiple pins regardless of new definitions',()=>{
+ const saved={version:1 as const,columns:['a','b','middle','d','e'].map(colId=>({colId,hide:false})),pinnedLeft:2,pinnedRight:2,fixedLeftIds:['b','a'],fixedRightIds:['e','d'],density:'compact' as const,pageSize:50}
+ const fixed=resolveFixedColumnIds(saved)
+ const result=restoreSavedGridColumns(saved.columns,[...saved.columns,{colId:'new',hide:false}],fixed,new Set())
+ expect(result.map(c=>c.colId)).toEqual(['b','a','middle','new','e','d'])
+ expect(result.find(c=>c.colId==='new')?.hide).toBe(true)
+ expect(sanitizeOmsGridPreference(serializeOmsGridPreference(saved),saved.columns.map(c=>c.colId))?.fixedRightIds).toEqual(['e','d'])
+})
+
+it('changing left count cannot shrink or reorder right pins and vice versa',()=>{
+ const fixed={left:['a','b'],right:['e','d']}
+ const columns=['a','b','c','d','e'].map(colId=>({colId,hide:false}))
+ expect(resizeFixedSide(fixed,'left',99,columns)).toEqual(fixed)
+ expect(resizeFixedSide(fixed,'right',99,columns)).toEqual(fixed)
+ expect(resizeFixedSide(fixed,'left',1,columns)).toEqual({left:['a'],right:['e','d']})
+ expect(resizeFixedSide(fixed,'right',1,columns)).toEqual({left:['a','b'],right:['e']})
+})
+it('keeps unavailable fixed IDs reserved across schema changes',()=>{
+ const raw={version:1,columns:[{colId:'a',hide:false},{colId:'b',hide:false},{colId:'c',hide:false}],fixedLeftIds:['a'],fixedRightIds:['c'],pinnedLeft:1,pinnedRight:1}
+ const restricted=sanitizeOmsGridPreference(raw,['a','b'])!
+ expect(restricted.fixedRightIds).toEqual(['c'])
+ expect(restoreSavedGridColumns(restricted.columns,[{colId:'a'},{colId:'b'},{colId:'new'}],resolveFixedColumnIds(restricted),new Set()).find(c=>c.colId==='new')?.pinned).toBeNull()
 })

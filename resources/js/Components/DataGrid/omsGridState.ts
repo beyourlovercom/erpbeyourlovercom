@@ -6,6 +6,8 @@ export type OmsGridPreference = {
   columns: ColumnState[]
   pinnedLeft: number
   pinnedRight: number
+  fixedLeftIds?: string[]
+  fixedRightIds?: string[]
   density: OmsDensity
   pageSize: number | 'all'
 }
@@ -42,6 +44,52 @@ export function pinnedStateForVisibleColumns(
     colId: column.colId,
     pinned: leftIds.has(column.colId) ? 'left' : rightIds.has(column.colId) ? 'right' : null,
   }))
+}
+
+/** Freeze V1 pins using saved order, not the current definition order. */
+export function resolveFixedColumnIds(value: OmsGridPreference, locked: {left?: string[]; right?: string[]} = {}) {
+  if (value.fixedLeftIds !== undefined && value.fixedRightIds !== undefined)
+    return {left: [...value.fixedLeftIds], right: [...value.fixedRightIds]}
+  const known = new Set(value.columns.map(c => c.colId))
+  const state = pinnedStateForVisibleColumns(value.columns, value.pinnedLeft, value.pinnedRight, {
+    left: (locked.left ?? []).filter(id => known.has(id)),
+    right: (locked.right ?? []).filter(id => known.has(id)),
+  })
+  return {left: state.filter(c => c.pinned === 'left').map(c => c.colId),
+    right: state.filter(c => c.pinned === 'right').map(c => c.colId)}
+}
+
+/** Resize only the side explicitly edited; never make room by unpinning the opposite side. */
+export function resizeFixedSide(fixed: {left:string[];right:string[]}, side:'left'|'right', requested:number, columns: Pick<ColumnState,'colId'|'hide'>[], locked: {left?:string[];right?:string[]}={}) {
+  const other = side === 'left' ? 'right' : 'left'
+  const visible = columns.filter(c => !c.hide).map(c=>c.colId)
+  const unavailable = fixed[side].filter(id => !visible.includes(id))
+  const retained = fixed[side].filter(id => visible.includes(id))
+  const mandatory = (locked[side] ?? []).filter(id => visible.includes(id) && !fixed[other].includes(id))
+  const maximum = Math.max(0,visible.length-fixed[other].filter(id=>visible.includes(id)).length-1)
+  const target = Math.max(mandatory.length,Math.min(maximum,Math.max(0,count(requested)-unavailable.length)))
+  // Preserve the saved order of retained pins, even when some are domain-locked.
+  const optional = retained.filter(id => !mandatory.includes(id)).slice(0,Math.max(0,target-mandatory.length))
+  const selected = retained.filter(id => mandatory.includes(id) || optional.includes(id))
+  for (const id of mandatory) if (!selected.includes(id)) selected.push(id)
+  const free = visible.filter(id => !fixed[other].includes(id) && !selected.includes(id))
+  const need = Math.max(0,target-selected.length)
+  const extra = side === 'left' ? free.slice(0,need) : free.slice(free.length-need)
+  return {...fixed,[side]:[...selected,...extra,...unavailable]}
+}
+
+export function restoreSavedGridColumns(saved: ColumnState[], current: ColumnState[], fixed: {left: string[]; right: string[]}, required: ReadonlySet<string>) {
+  const known = new Set(current.map(c => c.colId))
+  const savedIds = new Set(saved.map(c => c.colId))
+  const left = new Set(fixed.left), right = new Set(fixed.right)
+  const columns = [...saved.filter(c => known.has(c.colId)), ...current.filter(c => !savedIds.has(c.colId)).map(c => ({...c, hide: true}))].map(c => ({
+    ...c, hide: required.has(c.colId) || left.has(c.colId) || right.has(c.colId) ? false : !!c.hide,
+    pinned: left.has(c.colId) ? 'left' as const : right.has(c.colId) ? 'right' as const : null,
+  }))
+  const byId = new Map(columns.map(c => [c.colId,c]))
+  return [...fixed.left.flatMap(id => byId.has(id) ? [byId.get(id)!] : []),
+    ...columns.filter(c => !left.has(c.colId) && !right.has(c.colId)),
+    ...fixed.right.flatMap(id => byId.has(id) ? [byId.get(id)!] : [])]
 }
 
 /**
@@ -99,9 +147,15 @@ export function sanitizeOmsGridPreference(
   }
   if (!columns.length) return null
   const pageSize = value.pageSize === 'all' ? 'all' : [20, 50, 100].includes(Number(value.pageSize)) ? Number(value.pageSize) : 50
+  const fixedIds = (input: unknown) => Array.isArray(input)
+    ? [...new Set(input.filter((id): id is string => typeof id === 'string').map(id => aliases[id] ?? id).filter(id => /^[A-Za-z0-9_.:-]{1,200}$/.test(id)))]
+    : undefined
+  const fixedLeftIds = fixedIds(value.fixedLeftIds)
+  const fixedRightIds = fixedIds(value.fixedRightIds)?.filter(id => !fixedLeftIds?.includes(id))
   return {
     version: 1,
     columns,
+    ...(fixedLeftIds !== undefined && fixedRightIds !== undefined ? {fixedLeftIds, fixedRightIds} : {}),
     pinnedLeft: count(value.pinnedLeft),
     pinnedRight: count(value.pinnedRight),
     density: value.density === 'standard' ? 'standard' : 'compact',

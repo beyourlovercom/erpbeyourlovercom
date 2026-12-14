@@ -86,4 +86,22 @@ final class UserUiPreferenceTest extends TestCase
         self::assertSame(302, $response->getStatusCode());
         $this->assertDatabaseCount('user_ui_preferences', 0);
     }
+
+    public function test_fixed_grid_layout_rejects_stale_revisions_and_old_tabs(): void
+    {
+        $user=User::factory()->create();
+        $url='/ui/preferences/grid.products.global.v1';
+        $base=$this->actingAs($user)->getJson($url)->assertOk()->json('revision');
+        $layout=['version'=>1,'columns'=>[['colId'=>'sku','hide'=>false],['colId'=>'actions','hide'=>false]],
+            'fixedLeftIds'=>['sku'],'fixedRightIds'=>['actions'],'pinnedLeft'=>1,'pinnedRight'=>1];
+        $saved=$this->putJson($url,['value'=>$layout,'baseRevision'=>$base])->assertOk()->json('revision');
+        $this->assertNotSame($base,$saved);
+        $changed=$layout;
+        $changed['fixedLeftIds']=[];
+        $changed['pinnedLeft']=0;
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$base])->assertConflict()->assertJsonPath('revision',$saved);
+        $this->putJson($url,['value'=>['version'=>1,'columns'=>$layout['columns']]])->assertConflict();
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$saved])->assertOk()->assertJsonPath('value.fixedLeftIds',[]);
+        $this->actingAs(User::factory()->create())->getJson($url)->assertOk()->assertJsonPath('value',null);
+    }
 }

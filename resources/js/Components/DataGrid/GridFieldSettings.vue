@@ -19,7 +19,7 @@ let dragged='';
 function start(e:DragEvent,id:string){dragged=id;e.dataTransfer?.setData('text/plain',id);if(e.dataTransfer)e.dataTransfer.effectAllowed='move';}
 function drop(e:DragEvent,target:string){e.preventDefault();const from=dragged||e.dataTransfer?.getData('text/plain');dragged='';if(from)draft.value=moveDraft(draft.value,from,target);}
 function move(id:string,delta:number){const a=selected.value.findIndex(c=>c.colId===id),target=selected.value[a+delta];if(target)draft.value=moveDraft(draft.value,id,target.colId);}
-function reset(){draft.value=(props.defaultOrder??props.catalog.map(f=>f.id)).map(id=>props.catalog.find(f=>f.id===id)).filter((f):f is GridFieldMeta=>!!f).map(f=>({colId:f.id,hide:props.requiredIds.includes(f.id)?false:!f.defaultVisible,width:props.defaultWidths?.[f.id]}));left.value=props.defaultLeft;right.value=props.defaultRight;}
+function reset(){draft.value=(props.defaultOrder??props.catalog.map(f=>f.id)).map(id=>props.catalog.find(f=>f.id===id)).filter((f):f is GridFieldMeta=>!!f).map(f=>({colId:f.id,hide:props.requiredIds.includes(f.id)?false:!f.defaultVisible,width:props.defaultWidths?.[f.id]}));}
 function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,right:Number(right.value)||0});}
 </script>
 <template>

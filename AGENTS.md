@@ -439,3 +439,12 @@ When a target project's explicit Owner-approved local rule conflicts with this p
 
 ## ERP1 API protection permanent governance (2026-12-10)
 All application API credentials default locked; exact Owner identity, current login password, independent password, and explicit per-API single-use authorization are mandatory for changes. Chat approval is not an unlock. Deployment, automation, CLI and ordinary administrators must never rotate API credentials. Keep encrypted vault and identity pin destination-local, outside release and backup; restore must preserve destination credential identities and must not activate source credentials. Authentication protection must preserve business intents and must not trigger automatic credential change. See docs/10_Planning_Roadmap/ERP1_API_MANAGEMENT_PROTECTION_V1_20261210.md for release gates and scope limits. Do not claim production acceptance without evidence.
+
+## Global Grid Preference Persistence V2.0 — mandatory compatibility contract
+
+- Applies to all ERP GlobalGrid/OmsGrid account-scoped lists, not to one role or product field.
+- Adding any optional field to an existing or new list MUST default to unchecked (hide/initialHide true), including first-login and explicit default-reset paths. Do not silently add mandatory fields; any new mandatory system column requires explicit Owner approval.
+- Keep existing column IDs stable. Never rename/remove/reuse a saved ID or change a column's default pin/visibility as a side effect of a release. If a replacement is unavoidable, document an explicit lossless alias and test all saved layouts first.
+- Store ordered left/right field IDs, not just counts. Programmatic schema updates, permission changes, viewport resize, cache refresh, and normal data refresh must not overwrite those IDs. A temporarily unavailable ID is a reservation, not permission to move another field into its slot.
+- The server account record is authoritative. Use revision-checked writes; retain unconfirmed human edits locally, retry on recoverable failure, and show a conflict rather than silently overwrite another device's changes. Do not persist program-generated default layouts as human edits.
+- General reset must preserve fixed IDs; pin changes must come from explicit user action. Before any release touching a Grid definition or layout schema, run preservation regressions with existing preferences, old/new column IDs, cross-account isolation and narrow viewport. No production settings may be cleared or bulk reset.
