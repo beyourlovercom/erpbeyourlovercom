@@ -107,6 +107,16 @@ final class AutomaticAllocationEligibilityService
             );
         }
 
+        $destinationContext = [
+            'province_state' => $order->address?->province_state,
+            'postal_code' => $order->address?->postal_code,
+            'city' => $order->address?->city,
+        ];
+        $regional = app(RegionalRoutingPolicy::class)->match($countryCode, $destinationContext);
+        if ($regional) {
+            return $this->blocked('BLOCKED_OTHER', 'regional_cost_review_required', $regional['message']);
+        }
+
         if ($recommendation === null) {
             $items = $order->items->map(fn ($item): array => [
                 'product_id' => $item->product_id,
@@ -122,7 +132,7 @@ final class AutomaticAllocationEligibilityService
                 $items,
                 $order->address?->postal_code,
                 [],
-                [],
+                $destinationContext,
                 $context,
             );
         }

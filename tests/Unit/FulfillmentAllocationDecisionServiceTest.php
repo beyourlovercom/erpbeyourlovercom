@@ -31,6 +31,21 @@ final class FulfillmentAllocationDecisionServiceTest extends TestCase
         self::assertTrue($decision['policy']['human_confirmation_required']);
     }
 
+    public function test_regional_review_disables_one_click_adoption_even_with_complete_costs(): void
+    {
+        $decision=app(FulfillmentAllocationDecisionService::class)->present($this->order(),[
+            'status'=>'preview',
+            'comparison'=>['status'=>'ready'],
+            'constraints'=>['regional_review'=>['message'=>'特殊地区：优先核实中国工厂']],
+            'plans'=>[$this->plan('factory','factory',false,80,'FACTORY'),$this->plan('us','single',false,120,'US-LA')],
+        ]);
+        self::assertSame('manual_review',$decision['status']);
+        self::assertFalse($decision['can_use_recommendation']);
+        self::assertNull($decision['recommended_plan_key']);
+        self::assertContains('特殊地区：优先核实中国工厂',$decision['manual_reasons']);
+        self::assertCount(2,$decision['plans']);
+    }
+
     public function test_split_candidate_without_frozen_penalty_falls_back_to_human_review(): void
     {
         config(['warehouse_routing.global.split_penalty_cny' => null]);

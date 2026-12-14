@@ -11,6 +11,7 @@ use Tests\TestCase;
 
 final class WarehouseRecommendationServiceTest extends TestCase
 {
+    use \Illuminate\Foundation\Testing\RefreshDatabase;
     public function test_generic_service_region_recommendation_still_works(): void
     {
         $service = $this->service(
@@ -164,6 +165,21 @@ final class WarehouseRecommendationServiceTest extends TestCase
         $this->assertSame('us_ak_hi_cost_review_required', $result['reason_code']);
         $this->assertTrue($result['routing_context']['factory_allowed']);
         $this->assertTrue($result['routing_context']['human_review_required']);
+    }
+
+    public function test_zip_only_and_territories_block_normal_recommendation_even_when_weight_is_missing(): void
+    {
+        $warehouses = [$this->warehouse(1, 'US-LA', true, [['country_code'=>'PR','priority'=>1]])];
+        $availability = [10 => [$this->stock(1, 10)]];
+        $service = $this->service($warehouses, $availability);
+        foreach ([['US','96815','us_ak_hi_cost_review_required'],['US','99501','us_ak_hi_cost_review_required'],['PR','00901','regional_cost_review_required'],['VI','00820','regional_cost_review_required']] as [$country,$zip,$reason]) {
+            $context=$service->prepare([10]);
+            $context['measurement_availability']=['status'=>'missing_weight'];
+            $r=$service->recommend($country,[['product_id'=>10,'quantity'=>1]],$zip,[],[],$context);
+            $this->assertSame('blocked',$r['status']);
+            $this->assertSame($reason,$r['reason_code']);
+            $this->assertTrue($r['routing_context']['human_review_required']);
+        }
     }
 
     public function test_canada_fixed_policy_only_recommends_ca_even_when_other_warehouse_has_ca_region(): void

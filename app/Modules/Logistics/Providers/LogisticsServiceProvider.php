@@ -68,6 +68,7 @@ final class LogisticsServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        $this->app->scoped(\App\Modules\Logistics\Application\RegionalRoutingPolicy::class);
         $this->app->singleton(XlwmsOmsWebGateway::class, fn (): XlwmsOmsWebGateway => new XlwmsOmsWebGateway(
             (string) config('xlwms.oms_web_base_url'),
             (string) config('xlwms.oms_web_token'),

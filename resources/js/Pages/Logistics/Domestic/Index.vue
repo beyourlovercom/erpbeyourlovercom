@@ -132,6 +132,7 @@ const speedaStatusText=(status:string)=>({
   matched:'已查询到单号 · 待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
+  auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
 } as Record<string,string>)[status]??'结果待核对'
 const querySpeeda=async()=>{
   if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return

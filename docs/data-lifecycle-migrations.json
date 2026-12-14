@@ -203,6 +203,12 @@
     "retention": "Preserve current connection and existing audit records; never retain old token payloads.",
     "recovery": "Verified database backup, preserve app key; refuse destructive rollback while credentials exist."
   },
+  "2026_12_14_184800_create_logistics_regional_routing_rules.php": {
+    "classification": "L1",
+    "growth_bound": "At most one current rule per country/state/postal-prefix condition; operator-managed only, no order or polling rows.",
+    "retention": "Retain current configuration until authorized change or deletion; use existing audit records for edits.",
+    "recovery": "Verified pre-release backup and forward repair. Never drop populated rules without preserving them."
+  },
   "2026_12_14_190000_create_ticket_os_foundation_tables.php": {
     "classification": "L1",
     "growth_bound": "Unique ticket/order and ticket/mailbox/thread links; at most 100 diagnosis events and 200 notes per ticket in the workbench, each note/evidence bounded to 4000 characters. No mail bodies, attachments or polling rows.",

@@ -27,6 +27,7 @@ final class CountryCarrierRuleController
         return Inertia::render('Logistics/Carriers/CountryRules', [
             'rules' => $overview['rows'],
             'fallback' => $overview['fallback'],
+            'regionalRules' => app(\App\Modules\Logistics\Application\RegionalRoutingPolicy::class)->overview(),
             'carriers' => Carrier::query()->where('is_active', true)->orderBy('id')->get()->map(fn ($c) => [
                 'id' => $c->id, 'label' => $c->displayName(),
             ])->values(),

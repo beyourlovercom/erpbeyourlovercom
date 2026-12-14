@@ -52,12 +52,13 @@ final class FulfillmentPlanPreviewService
         }
 
         $military = $countryCode === 'US' && $this->routing->isUsMilitaryDestination($destinationContext);
-        $akHi = $countryCode === 'US' && $this->routing->isUsAkHiDestination($destinationContext);
+        $regional = app(RegionalRoutingPolicy::class)->match($countryCode, $destinationContext);
+        $akHi = $countryCode === 'US' && in_array($regional['key'] ?? null, ['ak','hi'], true);
         $factoryAllowed = $this->routing->factoryAllowed($destinationContext);
         $warehouseCodes = $this->routing->warehouseCodes($countryCode);
         $physicalZone = null;
         if ($countryCode === 'US' && $this->routing->strategy($countryCode) === 'physical_zone_then_priority'
-            && ! $military && ! $akHi) {
+            && ! $military && ! in_array($regional['key'] ?? null, ['ak','hi','pr','vi'], true)) {
             $physicalZone = $this->physicalZones->resolve(
                 $destinationContext['postal_code'] ?? $destinationContext['zip'] ?? null,
                 $destinationContext,
@@ -112,12 +113,13 @@ final class FulfillmentPlanPreviewService
             'constraints' => [
                 'military_address' => $military,
                 'ak_hi' => $akHi,
+                'regional_review' => $regional,
                 'factory_allowed' => $factoryAllowed,
                 'must_use_us_warehouse' => $military,
                 'split_allowed' => $this->routing->splitShipmentAllowed(),
                 'automatic_split' => $this->routing->automaticSplitShipmentEnabled(),
                 'split_execution_mode' => $this->routing->splitExecutionMode(),
-                'human_review_required' => $inventoryOnly || $akHi || $military
+                'human_review_required' => $inventoryOnly || $regional !== null || $military
                     || ($physicalZone !== null && ($physicalZone['status'] ?? null) !== 'matched')
                     || collect($plans)->contains(fn (array $plan): bool => (bool) ($plan['is_split'] ?? false)),
                 'us_physical_zone' => $physicalZone,
