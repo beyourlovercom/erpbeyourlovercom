@@ -484,7 +484,10 @@ final class OrderMasterTest extends TestCase
         }
         $layout=['version'=>1,'compactColumns'=>array_map(fn($id)=>[$id,0,180,null],$ids),'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
         $prefUrl='/ui/preferences/grid.orders.master.v1';
-        $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertOk();
+        // V2 requires the current account revision even when importing a V1 layout.
+        $this->actingAs($actor)->putJson($prefUrl,['value'=>$layout])->assertConflict();
+        $revision=$this->actingAs($actor)->getJson($prefUrl)->assertOk()->json('revision');
+        $this->putJson($prefUrl,['value'=>$layout,'baseRevision'=>$revision])->assertOk();
         $layoutReadback=$this->actingAs($actor)->getJson($prefUrl)->assertOk()->json('value');
         $expected=$layout;ksort($expected);ksort($layoutReadback);$this->assertSame($expected,$layoutReadback);
 
