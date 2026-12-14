@@ -533,6 +533,16 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertDatabaseHas('audit_records', ['entity_id' => (string) $address->order_id, 'action' => 'order.province_normalized']);
         $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id, '--apply' => true, '--expect-plan' => $plan])
             ->assertExitCode(1);
+        // Existing manual override and shipment must each keep the legacy row untouched.
+        $address->newQuery()->whereKey($address->id)->update(['province_state' => 'B']);
+        $order = Order::findOrFail($address->order_id);
+        app(\App\Modules\Orders\Application\OrderManualFieldProtection::class)->protect($order, ['address.province_state'], $user);
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $order->id, '--apply' => true, '--expect-plan' => $plan])->assertExitCode(1);
+        self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
+        \Illuminate\Support\Facades\DB::table('order_manual_field_overrides')->where('order_id', $order->id)->delete();
+        $order->shipment()->create(['shipment_status' => 'pending', 'warehouse_id' => \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->firstOrFail()->id]);
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $order->id, '--apply' => true, '--expect-plan' => $plan])->assertExitCode(1);
+        self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
     }
 
     public function test_manual_erp_address_fields_win_over_repeated_woo_sync_and_unprotected_fields_can_update(): void
