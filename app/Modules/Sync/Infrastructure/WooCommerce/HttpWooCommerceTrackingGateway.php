@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Infrastructure\WooCommerce;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingBatchInspector;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\WooCommerceOrderStatusUnsupportedException;
@@ -340,6 +341,9 @@ final class HttpWooCommerceTrackingGateway implements WooCommerceTrackingBatchIn
             throw new RuntimeException('WooCommerce connection is not configured.');
         }
         $status = strtolower(trim($status));
+        if (WooCommerceStatus::isDelivered($status)) {
+            $status = WooCommerceStatus::DELIVERED;
+        }
         if ($status === '' || preg_match('/^[a-z0-9-]{1,32}$/', $status) !== 1) {
             throw new RuntimeException('WooCommerce status is invalid.');
         }
@@ -352,9 +356,13 @@ final class HttpWooCommerceTrackingGateway implements WooCommerceTrackingBatchIn
         // P0: an old Woo Completed order must not be silently reverted by
         // a later ERP drift/partial-shipment sync. Historical fixes require
         // individually verified, explicitly controlled action.
-        if ($status === 'processing' && in_array($current, ['completed', 'completed-delivered'], true)) {
+        if (WooCommerceStatus::isDelivered($current) && $current !== WooCommerceStatus::DELIVERED) {
+            throw new WooCommerceOrderStatusUnsupportedException('Legacy Woo delivered status requires controlled migration; no automatic status write.');
+        }
+        if (($status === 'processing' && $current === 'completed')
+            || (in_array($status, ['processing', 'completed'], true) && WooCommerceStatus::isDelivered($current))) {
             throw new WooCommerceOrderStatusUnsupportedException(
-                'Existing Woo Completed order may not be automatically reverted to Processing.'
+                'Existing Woo Completed or Delivered order may not be automatically downgraded.'
             );
         }
         if (in_array($current, ['cancelled', 'refunded', 'failed', 'on-hold', 'trash'], true)) {

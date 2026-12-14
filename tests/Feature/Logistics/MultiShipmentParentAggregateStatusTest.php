@@ -49,9 +49,9 @@ final class MultiShipmentParentAggregateStatusTest extends TestCase
         $this->delivery($shipmentB->fresh(), 'delivered');
         $delivered = app(WooCommerceOrderStatusOutboundService::class)->pushOne($parent->fresh());
         $this->assertSame(ShipmentCompletionSemantics::CompletedDelivered, $delivered['aggregate']);
-        $this->assertSame('completed-delivered', $delivered['woo_status']);
+        $this->assertSame('delivered', $delivered['woo_status']);
         $this->assertSame('completed_delivered', $parent->fresh()->order_status->value);
-        $this->assertSame(['processing', 'completed', 'completed-delivered'], $gateway->statuses);
+        $this->assertSame(['processing', 'completed', 'delivered'], $gateway->statuses);
     }
 
     public function test_manual_completed_marker_prevents_later_partial_auto_downgrade(): void
@@ -147,7 +147,7 @@ final class MultiShipmentParentAggregateStatusTest extends TestCase
             'services.woocommerce.completed_delivered_status' => 'completed-delivered',
         ]);
         $gateway = new AggregateStatusFakeGateway;
-        $gateway->unsupported = 'completed-delivered';
+        $gateway->unsupported = 'delivered';
         $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
 
         [$parent, $a, $b] = $this->splitScenario();
@@ -160,7 +160,7 @@ final class MultiShipmentParentAggregateStatusTest extends TestCase
         $result = app(WooCommerceOrderStatusOutboundService::class)->pushOne($parent);
 
         $this->assertSame('unsupported', $result['status']);
-        $this->assertSame('completed-delivered', $result['woo_status']);
+        $this->assertSame('delivered', $result['woo_status']);
         $this->assertDatabaseHas('sync_outbox', [
             'operation' => 'woocommerce.order_status_outbound',
             'status' => 'failed',

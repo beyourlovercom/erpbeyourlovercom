@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Logistics\Application\ShipmentAggregateStatusService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
@@ -59,7 +60,7 @@ final class WooCommerceOrderStatusOutboundService
             ];
         }
         $wooStatus = (string) $aggregate['woo_status'];
-        $needsEvidence = in_array($wooStatus, ['completed', 'completed-delivered'], true);
+        $needsEvidence = in_array($wooStatus, ['completed', WooCommerceStatus::DELIVERED], true);
         if ($needsEvidence && ! $deferTrackingEvidence && !$apiPaused) {
             $reason = $this->unverifiedTrackingReason($root, $providerOrderId);
             if ($reason !== null) {

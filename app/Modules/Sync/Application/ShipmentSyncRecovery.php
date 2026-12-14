@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sync\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Logistics\Application\ShipmentAggregateStatusService;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
 use App\Modules\Orders\Application\OrderKind;
@@ -72,6 +73,9 @@ final class ShipmentSyncRecovery
         }
         $remote = (string) ($record['remote_order_status'] ?? '');
         $delivered = app(ShipmentAggregateStatusService::class)->wooStatus(ShipmentCompletionSemantics::CompletedDelivered);
+        if (WooCommerceStatus::isDelivered($remote) && $remote !== $delivered) {
+            return 'conflict'; // Explicit historical status migration only.
+        }
         if (! in_array($remote, ['processing', 'completed', $delivered], true)) {
             return 'ineligible';
         }

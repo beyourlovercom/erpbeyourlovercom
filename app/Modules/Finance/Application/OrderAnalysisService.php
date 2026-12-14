@@ -2,6 +2,7 @@
 
 namespace App\Modules\Finance\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
@@ -324,7 +325,7 @@ final class OrderAnalysisService
             ->whereNotNull('provider_order_total')
             ->whereNotNull('tax_collected')
             ->whereNotNull('paid_at')
-            ->whereIn('provider_order_status', ['processing', 'completed', 'refunded'])
+            ->whereIn('provider_order_status', WooCommerceStatus::REVENUE_STATUSES)
             ->where('reconciliation_status', 'matched');
     }
 
@@ -362,7 +363,7 @@ final class OrderAnalysisService
             if ($financials->paid_at === null) {
                 $missing[] = 'payment_settlement';
             }
-            if (! in_array((string) $financials->provider_order_status, ['processing', 'completed', 'refunded'], true)) {
+            if (! in_array((string) $financials->provider_order_status, WooCommerceStatus::REVENUE_STATUSES, true)) {
                 $missing[] = 'provider_order_status_not_revenue_eligible';
             }
             if ($financials->reconciliation_status !== 'matched') {

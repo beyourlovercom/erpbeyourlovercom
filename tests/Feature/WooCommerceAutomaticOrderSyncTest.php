@@ -297,7 +297,7 @@ final class WooCommerceAutomaticOrderSyncTest extends TestCase
 
     public function test_single_import_never_creates_new_non_processing_orders(): void
     {
-        foreach (['pending', 'failed', 'on-hold', 'cancelled', 'refunded', 'completed', 'checkout-draft', 'unknown'] as $index => $status) {
+        foreach (['pending', 'failed', 'on-hold', 'cancelled', 'refunded', 'completed', 'delivered', 'completed-delivered', 'completed-deliver', 'checkout-draft', 'unknown'] as $index => $status) {
             $id = 710 + $index;
             $payload = $this->wooOrder($id, '01:05:00', 5001);
             $payload['status'] = $status;

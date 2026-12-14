@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -31,7 +32,7 @@ final class FactoryDemandForecast
             ->whereNull('o.deleted_at')
             ->where('o.order_status', '!=', 'cancelled')
             ->whereNotNull('f.paid_at')
-            ->whereIn('f.provider_order_status', ['processing', 'completed'])
+            ->whereIn('f.provider_order_status', WooCommerceStatus::PAID_STATUSES)
             ->groupBy('oi.product_id')
             ->selectRaw('oi.product_id, SUM(oi.quantity) as units_90d')
             ->pluck('units_90d', 'oi.product_id');
