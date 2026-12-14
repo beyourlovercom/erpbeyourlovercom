@@ -50,6 +50,8 @@ final class SingleOrderPreview
         $state = strtoupper(trim((string) ($address?->province_state ?? '')));
         if ($country === 'US') {
             $state = \App\Support\Countries\UsStateStandard::resolve($address?->province_state) ?? $state;
+        } else {
+            $state = \App\Support\Countries\ProvinceStandard::code($country, $address?->province_state) ?? $state;
         }
         $add(! $state && $warehouseCode !== 'DE', 'province_missing');
         $add(($country === 'US' && \App\Support\Countries\UsStateStandard::resolve($state) === null) || (in_array($country, ['CA', 'AU'], true) && ! preg_match('/^[A-Z]{2,3}$/', $state)), 'province_code_not_confirmed');

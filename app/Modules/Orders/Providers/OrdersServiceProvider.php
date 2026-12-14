@@ -7,6 +7,7 @@ use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Application\OrderWorkflowStatusDisplayCatalog;
 use App\Modules\Orders\Experience\Console\PaymentHealthPreviewCommand;
 use App\Modules\Orders\Experience\Console\PreviewStalePaymentsCommand;
+use App\Modules\Orders\Experience\Console\PreviewProvinceNormalizationCommand;
 use App\Modules\Orders\Experience\Console\RepairWooOrderIdentitiesCommand;
 use App\Modules\Orders\Experience\Console\RepairCollaborationOrderIdentitiesCommand;
 use App\Modules\Orders\Experience\Console\SyncWooCommerceOrdersCommand;
@@ -32,6 +33,7 @@ final class OrdersServiceProvider extends ServiceProvider
             $this->commands([
                 SyncWooCommerceOrdersCommand::class,
                 PreviewStalePaymentsCommand::class,
+                PreviewProvinceNormalizationCommand::class,
                 PaymentHealthPreviewCommand::class,
                 RepairWooOrderIdentitiesCommand::class,
                 RepairCollaborationOrderIdentitiesCommand::class,

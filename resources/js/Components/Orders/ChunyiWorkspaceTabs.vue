@@ -11,6 +11,7 @@ withDefaults(defineProps<{active:string;canImport?:boolean;canPrice?:boolean;can
 <Link v-if="canPrice" :href="base+'/inventory'" :class="{active:active==='inventory'}">合作库存</Link>
 <Link v-if="canAccounting" :href="base+'/accounting'" :class="{active:active==='accounting'}">财务结算</Link>
 <Link v-if="canSettings" :href="base+'/settings'" :class="{active:active==='settings'}">设置</Link>
+<Link v-if="base==='/orders/collaboration/mtzn'" :href="base+'/guide'" :class="{active:active==='guide'}">使用教程</Link>
 </nav>
 </template>
 <style scoped>
