@@ -28,6 +28,7 @@ const props = withDefaults(defineProps<{
   searchPlaceholder?: string
   sort?: { colId: string; direction: 'asc' | 'desc' }
   filterColumns?: string[]
+  compoundServerFilters?: boolean
   filterValues?: Record<string, string>
   showSearch?: boolean
   enableSelection?: boolean
@@ -95,7 +96,7 @@ const emit = defineEmits<{
       :row-identity-key="rowIdentityKey"
       :server-search="search"
       :server-sort="sort"
-      :server-filter-columns="filterColumns"
+      :server-filter-columns="filterColumns" :compound-server-filters="compoundServerFilters"
       :server-column-filters="filterValues"
       :show-search="showSearch"
       search-label="表格内搜索全部记录"

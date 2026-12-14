@@ -246,6 +246,36 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',15));
     }
 
+    public function test_carrier_aliases_and_compound_filters_are_global_and_permission_scoped(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $admin = $this->userWith(['orders.view', 'system.permissions.manage']);
+        $reader = $this->userWith(['orders.view']);
+        $older = $this->makeOrder($admin, 'carrier-older');
+        $older->shipment()->create(['shipment_status'=>'pending','carrier'=>'4PX']);
+        $legacy = $this->makeOrder($admin, 'carrier-legacy');
+        $legacy->shipment()->create(['shipment_status'=>'pending','carrier'=>'速达']);
+        $trash = $this->makeOrder($admin, 'carrier-trash');
+        $trash->shipment()->create(['shipment_status'=>'pending','carrier'=>'4PX']);
+        $trash->delete();
+        for ($i=0; $i<23; $i++) {
+            $order = $this->makeOrder($admin, 'carrier-usps-'.$i);
+            $order->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS']);
+        }
+        $key = 'grid_of__shipments__carrier';
+        $query = fn ($value, $extra=[]) => '/orders?'.http_build_query([$key=>$value,'per_page'=>20,...$extra]);
+        $compound = fn ($op,$a,$b) => '@grid:'.json_encode(['op'=>$op,'terms'=>[$a,$b]]);
+        $this->actingAs($reader);
+        foreach (['4px','速','Speeda',$compound('or','速','4'),$compound('and','速','4px')] as $value) {
+            $this->get($query($value))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',2)->where('counts.all',2)->where('orders.last_page',1)->has('orders.data',2));
+        }
+        $this->get($query($compound('or','USPS','4PX')))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',25)->where('orders.last_page',2)->has('orders.data',20));
+        $this->get($query($compound('and','USPS','4PX')))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',0));
+        $this->get($query($compound('or','USPS','4PX'), ['page'=>2]))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',25)->has('orders.data',5));
+        $this->getJson($query('@grid:{"op":"xor","terms":["4PX","USPS"]}'))->assertUnprocessable();
+        $this->actingAs($admin)->get($query('速达'))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',3)->where('counts.trash',1));
+    }
+
     public function test_master_projects_optional_full_material_name_by_order_sku(): void
     {
         $viewer = $this->userWith(['orders.view']);

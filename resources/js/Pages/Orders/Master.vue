@@ -190,7 +190,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
           namespace="grid.orders.master.v1" :column-settings-version="2" :field-groups="fieldGroups" :cell-text-selection="true" title="订单总表" :rows="rows" :columns="columns" :required-column-ids="['order_number']"
           :page="orders" :show-search="false" :enable-selection="false"
           :sort="{ colId: props.filters.sort ?? 'date', direction: props.filters.direction === 'asc' ? 'asc' : 'desc' }"
-          :filter-columns="filterColumns" :filter-values="filterValues"
+          :filter-columns="filterColumns" :filter-values="filterValues" :compound-server-filters="true"
           @page-change="page => go({ page })"
           @page-size-change="size => { if (size !== 'all') go({ per_page: size, page: 1 }) }"
           @sort-change="changeSort" @column-search-change="changeColumnSearch">
