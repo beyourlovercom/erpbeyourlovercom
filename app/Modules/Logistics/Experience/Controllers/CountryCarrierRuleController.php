@@ -8,6 +8,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Models\CountryCarrierRule;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
+use App\Modules\Logistics\Application\CountryCarrierRuleOverview;
 use App\Support\Countries\CountryStandard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -22,12 +23,10 @@ final class CountryCarrierRuleController
 {
     public function index(Request $request): Response
     {
+        $overview = app(CountryCarrierRuleOverview::class)->data();
         return Inertia::render('Logistics/Carriers/CountryRules', [
-            'rules' => CountryCarrierRule::query()->with('carrier')->orderBy('country_code')->get()->map(fn ($r) => [
-                'id' => $r->id, 'country_code' => $r->country_code, 'carrier_id' => $r->carrier_id,
-                'carrier_name' => $r->carrier->displayName(), 'carrier_active' => $r->carrier->is_active,
-                'is_active' => $r->is_active,
-            ])->values(),
+            'rules' => $overview['rows'],
+            'fallback' => $overview['fallback'],
             'carriers' => Carrier::query()->where('is_active', true)->orderBy('id')->get()->map(fn ($c) => [
                 'id' => $c->id, 'label' => $c->displayName(),
             ])->values(),
