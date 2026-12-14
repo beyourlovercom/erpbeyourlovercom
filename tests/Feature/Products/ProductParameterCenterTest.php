@@ -51,20 +51,22 @@ final class ProductParameterCenterTest extends TestCase
         $input=['package_length_mm'=>338,'package_width_mm'=>195,'package_height_mm'=>122,'carton_length_mm'=>351,'carton_width_mm'=>404,'carton_height_mm'=>397,'layout_length'=>1,'layout_width'=>2,'layout_height'=>3,'estimated_contents_kg'=>12,'carton_auxiliary_kg'=>2];
         $svc=app(ProductDesignData::class);
         $draft=$svc->save($product->id,null,$input,false,$manager);
-        $this->actingAs($factory)->get('/products/factory-parameters/'.$product->id)->assertOk()->assertInertia(fn($p)=>$p->where('designReference',null)->where('draft',null));
+        $this->actingAs($factory)->get('/products/factory-parameters/'.$product->id)->assertOk()->assertInertia(fn($p)=>$p->where('sharedValues.package_length_cm',null)->where('draft',null));
         $published=$svc->save($product->id,$draft['revision'],$input,true,$manager);
         $changed=$input;$changed['package_length_mm']=399;
         $svc->save($product->id,$published['revision'],$changed,false,$manager);
         $this->actingAs($factory)->get('/products/factory-parameters/'.$product->id)->assertOk()->assertInertia(fn($p)=>$p
-            ->where('designReference.input.package_length_mm',338)->where('designReference.derived.units_per_carton',6)->where('draft',null));
+            ->where('sharedValues.package_length_cm',33.8)->where('sharedValues.units_per_carton',6)->where('draft',null));
         $this->get('/products/factory-parameters/'.$other->id)->assertForbidden();
-        $this->post('/products/factory-parameters/'.$product->id.'/draft',['measurements'=>['package_length_cm'=>33.7]])->assertRedirect();
+        $current=$this->getJson('/products/parameter-master?product_id='.$product->id)->assertOk()->json('page.data.0');
+        $this->postJson('/products/parameter-master/'.$product->id,['revision'=>$current['revision'],'patch'=>['package_length_cm'=>33.7]])->assertOk()->assertJsonPath('values.package_length_cm',33.7);
+        $this->post('/products/factory-parameters/'.$product->id.'/draft',['snapshot_shared'=>true])->assertRedirect();
         $record=ProductParameterSubmission::query()->where('task_id',$task->id)->sole();
         $this->post('/products/factory-parameters/'.$product->id.'/submissions/'.$record->id.'/submit')->assertRedirect();
         $this->actingAs($manager)->get('/products/parameter-center?q=SF036C')->assertOk()->assertInertia(fn($p)=>$p
             ->component('Products/ParameterCenter')->has('parameterCenterTabs',5)->where('summary.total',2)->where('summary.design_missing',1)
             ->where('summary.factory_assigned',1)->where('summary.factory_missing',0)->where('summary.factory_pending_review',1)->has('page.data',1)
-            ->where('page.data.0.sku','SF036C')->where('page.data.0.design_status','design_draft')
+            ->where('page.data.0.sku','SF036C')->where('page.data.0.design_status','parameter_master')
             ->where('page.data.0.design_published',true)->where('page.data.0.factory_status','submitted'));
         $this->get('/products/parameter-center?view=factory')->assertOk()->assertInertia(fn($p)=>$p->where('factory',true));
         $this->assertEquals(1.2,$product->fresh()->weight_kg);

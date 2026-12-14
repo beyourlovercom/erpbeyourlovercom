@@ -55,6 +55,16 @@ final class WarehouseRestockPackageService
             $expected=$expectedItems->get($labelSku);
             app(\App\Modules\Logistics\Application\Wlwy\CanadaPdfVerifier::class)->verify((string)file_get_contents($real),['kind'=>'warehouse_blue','barcode_value'=>$expected['barcode_value']]);
         }
+        if($kind==='pdf'&&$job->independent_restock_order_id&&($job->payload['warehouse_code']??null)==='US-LA'){
+            $expected=$expectedItems->get($labelSku);
+            if(($expected['product_sku']??null)!==$labelSku)throw ValidationException::withMessages(['worker_artifact'=>'MorePlus SKU 不一致']);
+            app(\App\Modules\Logistics\Application\ShipOut\MorePlusPdfVerifier::class)->verify((string)file_get_contents($real),['kind'=>'moreplus_blue','barcode_value'=>$labelSku]);
+        }
+        if($kind==='pdf'&&$job->independent_restock_order_id&&($job->payload['warehouse_code']??null)==='DE'){
+            $expected=$expectedItems->get($labelSku);
+            if(($expected['product_sku']??null)!==$labelSku)throw ValidationException::withMessages(['worker_artifact'=>'德国仓 SKU 不一致']);
+            app(\App\Modules\Logistics\Application\Xlwms\DeRestockPdfVerifier::class)->verify((string)file_get_contents($real),['kind'=>'de_blue','sku_quantities'=>[$labelSku=>1]]);
+        }
         $path = $this->artifactPath($job, $kind, $labelSku);
         $disk = Storage::disk('local');
 

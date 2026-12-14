@@ -271,7 +271,7 @@ const changePage=(page:number)=>router.get('/products/weight-evidence',{...props
         :class="activeTab === 'import' ? 'border-b-2 border-indigo-600 text-indigo-700' : 'text-gray-600'"
         @click="activeTab = 'import'"
       >CSV 导入</button>
-      <button v-if="canDesign && !parameterCenterTabs?.length" class="px-4 py-2 text-sm font-medium" :class="activeTab==='design'?'border-b-2 border-indigo-600 text-indigo-700':'text-gray-600'" @click="activeTab='design'">设计师数据</button>
+      <button v-if="canDesign && !parameterCenterTabs?.length" class="px-4 py-2 text-sm font-medium" :class="activeTab==='design'?'border-b-2 border-indigo-600 text-indigo-700':'text-gray-600'" @click="activeTab='design'">产品参数</button>
     </div>
     <ProductDesignDataGrid v-if="canDesign && designVisited" v-show="activeTab==='design'" :initial-sku="designSku" />
 

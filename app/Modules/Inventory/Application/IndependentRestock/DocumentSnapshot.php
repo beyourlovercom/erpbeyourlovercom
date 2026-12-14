@@ -10,7 +10,7 @@ final class DocumentSnapshot
 {
     public function __construct(private readonly ProductRestockParameters $packaging) {}
 
-    public function enrich(array $payload): array
+    public function enrich(array $payload,bool $actual=false): array
     {
         $ids = array_column($payload['lines'], 'product_id');
         $warehouse = DB::table('warehouses')->where('id', $payload['warehouse_id'])->first();
@@ -49,6 +49,7 @@ final class DocumentSnapshot
                 $params[$key]=($sameLinePack?$this->positive($line['reference_parameters'][$key]??null):null)??($sameStandardPack?($standard[$key]??null):null);
             }
             $line['reference_parameters'] = $params;
+            $line['parameter_sources']=$standard['sources']??[];
             $dims = array_map(fn ($key) => $this->positive($params[$key] ?? null), ['unit_length_cm','unit_width_cm','unit_height_cm']);
             $line['unit_dimensions_cm'] = in_array(null, $dims, true) ? null : implode(' × ', $dims);
             $line['unit_gross_kg'] = $this->positive($params['unit_weight_kg'] ?? null);
@@ -61,7 +62,10 @@ final class DocumentSnapshot
             $params = $byProduct[$entry['product_id']]['reference_parameters'] ?? [];
             if (empty($params['units_per_carton']) || (int)$params['units_per_carton'] !== (int)$entry['qty']) continue;
             foreach (['weight_kg'=>'carton_gross_weight_kg','length_cm'=>'carton_length_cm','width_cm'=>'carton_width_cm','height_cm'=>'carton_height_cm'] as $field=>$key) {
-                $box[$field] = $this->positive($box[$field] ?? null) ?? ($params[$key] ?? null);
+                $source=$byProduct[$entry['product_id']]['parameter_sources'][$key]??null;
+                $unverified=in_array($source,['shared_edit','legacy_design_estimate','calculated_layout','calculated_estimate'],true);
+                // Current collaboration values are planning references, not proof of actual shipment measurements.
+                $box[$field] = $this->positive($box[$field] ?? null) ?? ($actual&&$unverified?null:($params[$key] ?? null));
             }
         }
         unset($box);

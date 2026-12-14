@@ -29,6 +29,8 @@ final class RestockController
         $detail = ['order' => $order, 'versions' => $versions];
         if($order->status==='final'){
             $detail['effective_pi']=$versions->firstWhere('version',2)?->payload;
+            $detail['de_inbound_available']=config('xlwms.de_restock_workspace_enabled',false)&&DB::table('warehouses')->where('id',$order->warehouse_id)->where('code','DE')->exists()&&!empty($detail['effective_pi']['cartons']);
+            $detail['moreplus_inbound_available']=config('shipout.production_restock_workspace_enabled',false)&&DB::table('warehouses')->where('id',$order->warehouse_id)->where('code','US-LA')->exists()&&!empty($detail['effective_pi']['cartons']);
             $detail['ca_inbound_available']=DB::table('warehouse_openapi_connections')->where('warehouse_id',$order->warehouse_id)->where('provider','wlwy')->where('oms_warehouse_code','CA02')->exists()&&!empty($detail['effective_pi']['cartons']);
         }
         $detail['ca_test_download_available']=($detail['ca_inbound_available']??false)&&\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::available($request->user(),$id);
@@ -176,11 +178,12 @@ final class RestockController
     public function saveSharedParameters(Request $request,int $product, \App\Modules\Products\Application\ProductRestockParameters $parameters)
     {
         $fields=\App\Modules\Products\Application\ProductRestockParameters::FIELDS;
-        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000']];
+        $rules=['parameters'=>['present','array:'.implode(',',$fields)],'expected_units_per_carton'=>['sometimes','nullable','integer','min:1','max:1000000'],'expected_revision'=>['sometimes','nullable','string','size:64']];
         foreach($fields as $field)$rules['parameters.'.$field]=['sometimes','nullable',$field==='units_per_carton'?'integer':'numeric','gt:0','max:1000000'];
         $validated=$request->validate($rules);
         $parameters->shared($product);
         $expected=array_key_exists('expected_units_per_carton',$validated)?['units_per_carton'=>$validated['expected_units_per_carton']]:null;
+        if(!empty($validated['expected_revision'])) $expected=array_merge($expected??[],['revision'=>$validated['expected_revision']]);
         $parameters->rememberActual($product,$validated['parameters'],'产品参数弹窗',$request->user(),$expected);
         return response()->json($parameters->shared($product));
     }

@@ -32,6 +32,7 @@ use App\Modules\Logistics\Application\Xlwms\UsNyOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyPhysicalStockSyncService;
 use App\Modules\Logistics\Application\Xlwms\UsNyTrackingRefresh;
 use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
+use App\Modules\Logistics\Infrastructure\SpeedaDeliveryEvidenceGateway;
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Shell\Application\ApiConfigVault;
@@ -745,6 +746,14 @@ Artisan::command('b2b-wallet:reconcile-shipments', function (): int {
 });
 if (app()->environment('production') && config('b2b_wallet.enabled') && config('b2b_wallet.dispatch_enabled')) {
     Schedule::command('b2b-wallet:reconcile-shipments')->everyFiveMinutes()->name('b2b-wallet.reconcile')->withoutOverlapping(15)->onOneServer();
+}
+
+// Independent carrier evidence only; never auto-dispatch or write Woo status.
+if (app()->environment('production') && config('speeda.tracking_enabled')
+    && SpeedaDeliveryEvidenceGateway::transportAllowed() && config('speeda.apply_enabled')
+    && config('speeda.schedule_enabled')) {
+    Schedule::command('logistics:sync-speeda-delivery --scheduled --apply')->everyThirtyMinutes()
+        ->name('speeda.delivery-evidence')->withoutOverlapping(15)->onOneServer();
 }
 
 // R5 candidate. Real production activation remains hard-disabled pending R5.4.

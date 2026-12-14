@@ -60,17 +60,17 @@ final class ProductLogisticsProjection
             elseif ($media && filter_var($media->source_url, FILTER_VALIDATE_URL) && str_starts_with($media->source_url,'https://')) $image = $media->source_url;
             $refs=$restock[$p->id]??[];
             $refDims=$this->dimensions($refs,'carton_');
-            $actualCarton=collect(['units_per_carton','carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'])->contains(fn($key)=>($refs['sources'][$key]??null)==='restock_actual');
+            $actualCarton=collect(['units_per_carton','carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'])->contains(fn($key)=>in_array($refs['sources'][$key]??null,['restock_actual','shared_edit','calculated_layout','calculated_estimate','legacy_design_estimate'],true));
             $effectiveOuter=$actualCarton?$refDims:($outer??$refDims);
             $refUnit=array_map(fn($a)=>$refs['unit_'.$a.'_cm']??null,['length','width','height']);
             return [
                 'restock_unit_dimensions'=>in_array(null,$refUnit,true)?null:$this->display($refUnit),
                 'restock_unit_weight_kg'=>$refs['unit_weight_kg']??null,
-                'restock_parameter_source'=>in_array('restock_actual',$refs['sources']??[],true)?'含备货人工确认参数':(in_array('restock_reference',$refs['sources']??[],true)?'含备货实测参考（未审核）':null),
+                'restock_parameter_source'=>array_intersect(['shared_edit','calculated_layout','calculated_estimate','legacy_design_estimate'],$refs['sources']??[])?'共享参数（含参考值）':(in_array('restock_actual',$refs['sources']??[],true)?'含备货人工确认参数':(in_array('restock_reference',$refs['sources']??[],true)?'含备货实测参考（未审核）':null)),
                 'id'=>$p->id, 'sku'=>$p->sku, 'material_name'=>$p->material_full_name ?: $p->name, 'image_url'=>$image,
                 'retail_dimensions'=>$this->display($boxDims), 'retail_volume_cm3'=>$boxDims ? array_product($boxDims) : null,
-                'retail_weight_kg'=>$this->positive($gross?->measurements['color_box_gross_kg'] ?? null) ?? $retailReference,
-                'retail_weight_source'=>$gross ? '工厂已审核填报' : ($retailReference !== null ? '腾讯文档（历史彩盒，非新增实测）' : null),
+                'retail_weight_kg'=>in_array($refs['sources']['unit_weight_kg']??null,['shared_edit','restock_actual','legacy_design_estimate'],true)?$refs['unit_weight_kg']:($this->positive($gross?->measurements['color_box_gross_kg'] ?? null) ?? $retailReference),
+                'retail_weight_source'=>in_array($refs['sources']['unit_weight_kg']??null,['shared_edit','restock_actual','legacy_design_estimate'],true)?'共享产品参数':($gross ? '工厂已审核填报' : ($retailReference !== null ? '腾讯文档（历史彩盒，非新增实测）' : null)),
                 'unclassified_package_dimensions'=>$this->display($this->dimensions($reference?->measurements ?? [], 'package_')),
                 'shipping_dimensions'=>$this->display($ship), 'shipping_volume_cm3'=>$ship ? array_product($ship) : null,
                 'shipping_weight_kg'=>$shipWeight, 'shipping_measurement_id'=>$standard['measurement_record_id'] ?? null,

@@ -58,12 +58,13 @@ final class ProductParameterFactoryController
     {
         $task = $this->entryTask($request, $product);
         $submissions = ProductParameterSubmission::query()->where('created_by', $request->user()->id)
-            ->where('product_id',$product->id)->where('task_id', $task?->id)->whereNotIn('status',['design_draft','design_ref'])->latest('id')->get();
+            ->where('product_id',$product->id)->where('task_id', $task?->id)->whereNotIn('status',['design_draft','design_ref','parameter_master'])->latest('id')->get();
         $draft = $submissions->firstWhere('status', 'draft');
 
         return Inertia::render('Products/FactoryParameters', [
             'parameterCenterTabs'=>ProductParameterCenterController::tabs($request->user()),
-            'designReference'=>app(\App\Modules\Products\Application\ProductRestockParameters::class)->designReferenceForProductIds([$product->id])[$product->id],
+            'canEditShared'=>$request->user()->can('products.design.operate')||($request->user()->can('products.view')&&$request->user()->can('products.operate'))||$task!==null,
+            'sharedValues'=>app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]['values']??[],
             'product' => $product->only(['id', 'sku', 'name']),
             'task' => ['is_required' => $task?->is_required ?? false, 'required_fields' => $task?->required_fields ?? []],
             'draft' => $draft ? $this->serialize($draft->load('media')) : null,
@@ -120,6 +121,7 @@ final class ProductParameterFactoryController
         $task = $this->entryTask($request, $product);
         $data = $this->validatedEntry($request);
         $record = DB::transaction(function () use ($request, $task, $product, $data): ProductParameterSubmission {
+            Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
             $draft = ProductParameterSubmission::query()->where('task_id', $task?->id)
                 ->where('product_id', $product->id)->where('created_by', $request->user()->id)->where('status', 'draft')
                 ->lockForUpdate()->latest('id')->first();
@@ -127,6 +129,12 @@ final class ProductParameterFactoryController
                 $draft = new ProductParameterSubmission(['task_id' => $task?->id,
                     'product_id' => $product->id, 'created_by' => $request->user()->id,
                     'status' => 'draft']);
+            }
+            if ($request->boolean('snapshot_shared')) {
+                // Capture an evidence snapshot, not another editable current master.
+                $current=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]??null;
+                abort_unless($current,404);
+                $data['measurements']=array_filter(array_intersect_key($current['values'],array_flip(self::MEASUREMENT_FIELDS)),fn($v)=>$v!==null&&$v!=='');
             }
             $draft->fill($data);
             $draft->save();
@@ -229,6 +237,7 @@ final class ProductParameterFactoryController
             }
         }
         DB::transaction(function () use ($request, $product, $submission, $data): void {
+            Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
             $record = ProductParameterSubmission::query()->lockForUpdate()->findOrFail($submission->id);
             abort_unless($record->product_id === $product->id && $record->status === 'submitted', 422);
             $record->update(['status' => $data['decision'], 'reviewed_by' => $request->user()->id,

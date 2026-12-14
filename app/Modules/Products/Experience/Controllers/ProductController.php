@@ -130,6 +130,7 @@ final class ProductController
                 ->whereIn('status', ['submitted', 'approved'])->orderByDesc('id')->get()->groupBy('product_id');
             $parts = ProductParameterAccessory::query()->whereIn('product_id', $ids)
                 ->get()->groupBy('product_id');
+            $shared = app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds($ids);
             foreach ($ids as $id) {
                 $history = $submissions->get($id, collect());
                 $approved = $history->where('status', 'approved');
@@ -141,6 +142,7 @@ final class ProductController
                         }
                     }
                 }
+                $measures = $shared[$id]['values'] ?? $measures;
                 $assigned = $tasks->get($id);
                 $state = $history->isNotEmpty() ? '已填'
                     : ($assigned?->enabled ? ($assigned->is_required ? '必填' : '待填') : '其他');
@@ -444,7 +446,7 @@ final class ProductController
         $canManageProduct = Auth::user()?->can(AuthorizationKeys::ProductsOperate->value) ?? false;
         $parameterTask = ProductParameterTask::query()->where('product_id', $id)->first();
         $parameterSubmissions = $canManageProduct
-            ? ProductParameterSubmission::query()->where('product_id', $id)->whereNotIn('status',['design_draft','design_ref'])->with('media')->latest('id')->limit(15)->get()
+            ? ProductParameterSubmission::query()->where('product_id', $id)->whereNotIn('status',['design_draft','design_ref','parameter_master'])->with('media')->latest('id')->limit(15)->get()
             : collect();
         $approvedParameterMeasurements = [];
         // Overlay latest confirmed non-empty values, rather than hiding previously
@@ -569,7 +571,8 @@ final class ProductController
             'packagingPresets' => $canManageProduct ? $this->packagingPresentation->presets() : [],
             'b2bStandard' => $request->user()->can('b2b.view') ? app(\App\Modules\B2b\Application\ProductStandardPrice::class)->read($request->user(), $product) : null,
             'approvedParameterMeasurements' => $approvedParameterMeasurements,
-            'designReference' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->designReferenceForProductIds([$id])[$id],
+            'designReference' => null,
+            'sharedRevision' => (app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$id])[$id]??[])['revision']??null,
             'canDesign' => Auth::user()?->can('products.design.operate') || $canManageProduct,
             'restockDocumentCode' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->forProductIds([$id])[$id]['code'],
             'sharedPackagingMeasurements' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->productMeasurements($id),

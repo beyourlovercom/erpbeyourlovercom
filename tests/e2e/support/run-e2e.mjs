@@ -44,6 +44,9 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
+    if (process.env.BYL_E2E_SUITE === 'orders-master') {
+        env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
+    }
     if (process.env.BYL_E2E_SUITE === 'workspace-performance') {
         Object.assign(env,{ERP_WORKSPACE_KEEPALIVE_PILOT:'true',ERP_WORKSPACE_KEEPALIVE_EXPANDED:'true'})
     }

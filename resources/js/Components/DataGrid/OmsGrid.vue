@@ -6,13 +6,14 @@ import { usePage } from '@inertiajs/vue3'
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { AgGridVue } from 'ag-grid-vue3'
 import OmsServerFloatingFilter from './OmsServerFloatingFilter.vue'
+import OmsServerOnlyFilter from './OmsServerOnlyFilter.vue'
 import TrackingNumber from './TrackingNumber.vue'
 import { trackingColumn } from '../../lib/trackingLinks'
 import GridFieldSettings from './GridFieldSettings.vue'
 import { existingFieldCatalog,makeColumnDraft,type FieldGroups } from './gridFieldCatalog'
 import {
   ClientSideRowModelModule, ColumnApiModule, RowApiModule, RenderApiModule,
-  PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule,
+  PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule, CustomFilterModule,
   QuickFilterModule, CsvExportModule, TooltipModule, ColumnAutoSizeModule,
   GridStateModule, EventApiModule, CellApiModule, DragAndDropModule,
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
@@ -25,7 +26,7 @@ import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, s
 // Tracking in the overseas workbench uses the native text editor.
 ModuleRegistry.registerModules([
   ClientSideRowModelModule, ColumnApiModule, RowApiModule, RenderApiModule,
-  PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule,
+  PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule, CustomFilterModule,
   QuickFilterModule, CsvExportModule, TooltipModule, ColumnAutoSizeModule,
   GridStateModule, EventApiModule, CellApiModule, DragAndDropModule,
   CellStyleModule, LocaleModule, TextEditorModule,
@@ -53,6 +54,7 @@ const props = withDefaults(defineProps<{
   serverSearch?: string
   serverColumnFilters?: Record<string, string>
   serverFilterColumns?: string[]
+  compoundServerFilters?: boolean
   rowIdentityKey?: string
   selectionOrderKey?: string
   selectedOrderIds?: number[]
@@ -93,7 +95,9 @@ const leafColumns = computed(() => flatten(props.columns).map(original => {
   const filterEnabled = props.serverFilterColumns?.includes(key) ?? false
   return {
     ...col,
-    filter: filterEnabled,
+    // A paginated server grid must never apply a native client row predicate.
+    filter: filterEnabled ? OmsServerOnlyFilter : false,
+    suppressFloatingFilterButton: true,
     floatingFilter: filterEnabled,
     suppressHeaderFilterButton: true,
     suppressHeaderMenuButton: true,
@@ -106,6 +110,7 @@ const leafColumns = computed(() => flatten(props.columns).map(original => {
         ...(typeof col.floatingFilterComponentParams === 'object' && col.floatingFilterComponentParams !== null
           ? col.floatingFilterComponentParams : {}),
         filterValue: props.serverColumnFilters?.[key] ?? '',
+        compoundEnabled: !!props.compoundServerFilters && !col.floatingFilterComponent,
         onServerFilter: (value: string) => emit('column-search-change', { colId: key, value }),
         suppressFilterButton: true,
       },

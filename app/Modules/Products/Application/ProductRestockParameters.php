@@ -22,7 +22,9 @@ final class ProductRestockParameters
     /** Product detail and restock use the same effective packaging facts. */
     public function productMeasurements(int $id): array
     {
-        $facts=$this->forProductIds([$id])[$id];
+        $row=app(SharedProductParameters::class)->forProductIds([$id])[$id]??null;
+        if ($row) return $row['values'];
+        $facts=$this->legacyForProductIds([$id])[$id];
         $values=[];
         foreach(self::FIELDS as $key) if($facts[$key]!==null) $values[self::MEASUREMENT_KEYS[$key]??$key]=$facts[$key];
         return $values;
@@ -32,7 +34,9 @@ final class ProductRestockParameters
     {
         $master=DB::table('products')->where('id',$id)->first(['length_cm','width_cm','height_cm','weight_kg','shipping_weight_kg']);
         abort_unless($master,404);
-        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master, 'design_reference'=>$this->designReferenceForProductIds([$id])[$id]];
+        $row=app(SharedProductParameters::class)->forProductIds([$id])[$id]??null;
+        return ['parameters'=>$this->forProductIds([$id])[$id], 'master'=>$master, 'revision'=>$row['revision']??null,
+            'design_reference'=>null];
     }
 
     public function __construct(private readonly ProductPackagingStandardReader $standards, private readonly AuditRecorder $audit) {}
@@ -46,7 +50,25 @@ final class ProductRestockParameters
         return $out;
     }
 
+    /** Unified planning projection; legacy actual records remain immutable evidence. */
     public function forProductIds(array $ids): array
+    {
+        $out=$this->legacyForProductIds($ids);
+        $rows=app(SharedProductParameters::class)->forProductIds($ids);
+        foreach ($rows as $id=>$row) {
+            foreach(self::FIELDS as $key) {
+                $canonical=self::MEASUREMENT_KEYS[$key]??$key;
+                // Keep legacy parcel defaults only if a sale-box value was never maintained.
+                if (!isset($row['sources'][$canonical])) continue;
+                $out[$id][$key]=$row['values'][$canonical];
+                $out[$id]['sources'][$key]=$row['sources'][$canonical]['source'];
+            }
+        }
+        return $out;
+    }
+
+    /** Existing physical evidence projection used as initial master baseline. */
+    public function legacyForProductIds(array $ids,bool $includeParcelDefaults=true): array
     {
         $ids=array_values(array_unique(array_map('intval',$ids)));
         if (!$ids) return [];
@@ -83,8 +105,10 @@ final class ProductRestockParameters
                 }
             }
             $standard=$standards[$id]??[];
-            foreach(['length','width','height'] as $axis)$put('unit_'.$axis.'_cm',$standard['packaging_'.$axis.'_cm']??null,'approved_shipping');
-            $put('unit_weight_kg',$standard['packaged_weight_kg']??null,'approved_shipping');
+            if($includeParcelDefaults) {
+                foreach(['length','width','height'] as $axis)$put('unit_'.$axis.'_cm',$standard['packaging_'.$axis.'_cm']??null,'approved_shipping');
+                $put('unit_weight_kg',$standard['packaged_weight_kg']??null,'approved_shipping');
+            }
             foreach($approved as $r){
                 $m=$r->measurements??[];
                 foreach(['length','width','height'] as $axis)$put('unit_'.$axis.'_cm',$m['package_'.$axis.'_cm']??null,'approved');
@@ -112,6 +136,10 @@ final class ProductRestockParameters
         DB::transaction(function()use($productId,$candidate,$reference,$actor,$expected){
             if(!DB::table('products')->where('id',$productId)->lockForUpdate()->first())return;
             $current=$this->forProductIds([$productId])[$productId];
+            if(isset($expected['revision'])) {
+                $row=app(SharedProductParameters::class)->forProductIds([$productId])[$productId]??null;
+                if (!$row||!hash_equals($row['revision'],$expected['revision'])) throw \Illuminate\Validation\ValidationException::withMessages(['parameters'=>'产品参数已被其他员工修改，请重新打开核对。']);
+            }
             if($expected!==null && array_key_exists('units_per_carton',$expected) && (int)($expected['units_per_carton']??0)!==(int)($current['units_per_carton']??0))
                 throw \Illuminate\Validation\ValidationException::withMessages(['parameters.units_per_carton'=>'每箱数量已被其他员工修改，请重新打开参数弹窗核对。']);
             $new=[];
@@ -135,6 +163,16 @@ final class ProductRestockParameters
             $canonical=[];
             foreach($new as $key=>$value)$canonical[$key==='code'?'restock_code':(self::MEASUREMENT_KEYS[$key]??$key)]=$value;
             $record=ProductParameterSubmission::query()->create(['product_id'=>$productId,'task_id'=>null,'created_by'=>$actor->getAuthIdentifier(),'status'=>self::ACTUAL,'measurements'=>$canonical,'accessories'=>[],'notes'=>'备货人工确认实际参数：'.$reference,'submitted_at'=>now()]);
+            $shared=app(SharedProductParameters::class);
+            $row=$shared->forProductIds([$productId])[$productId]??null;
+            if ($row && ProductParameterSubmission::query()->where('product_id',$productId)->where('status',SharedProductParameters::STATUS)->exists()) {
+                $patch=array_intersect_key($canonical,array_flip(SharedProductParameters::SUPPLEMENTAL_FIELDS));
+                if (isset($new['units_per_carton']) && (int)($current['units_per_carton']??0)!==(int)$new['units_per_carton']) {
+                    foreach (['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as $k)
+                        if (!array_key_exists($k,$patch)) $patch[$k]=null;
+                }
+                if ($patch) $shared->saveRestockPatch($productId,$row['revision'],$patch,$actor);
+            }
             $this->audit->record(AuditActor::user($actor,AuditSource::Web),'product.restock_parameters.actual_saved',ProductParameterSubmission::class,$record->id,['product_id'=>$productId,'measurements'=>array_intersect_key($current,$new)],['product_id'=>$productId,'measurements'=>$new,'reference'=>$reference]);
         });
     }
