@@ -43,6 +43,14 @@ final class UsStateStandard
         };
     }
 
+    /** Return the existing canonical USPS name, not the carrier code. */
+    public static function name(?string $value): ?string
+    {
+        $code = self::resolve($value);
+
+        return $code === null ? null : self::NAMES[$code];
+    }
+
     /** Normalize recognized US values only; leave unknown and non-US source values intact. */
     public static function forAddress(?string $country, ?string $value): ?string
     {

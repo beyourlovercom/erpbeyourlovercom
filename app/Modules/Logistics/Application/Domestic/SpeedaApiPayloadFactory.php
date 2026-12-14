@@ -9,6 +9,7 @@ use App\Modules\Logistics\Infrastructure\Models\WarehouseDispatchState;
 use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Support\Countries\CountryStandard;
+use App\Support\Countries\UsStateStandard;
 use RuntimeException;
 
 final class SpeedaApiPayloadFactory
@@ -68,7 +69,7 @@ final class SpeedaApiPayloadFactory
             'consignee_address' => trim((string) $a?->address_line_1.' '.(string) $a?->address_line_2),
             'consignee_telephone' => trim((string) $a?->phone),
             'country' => $country, 'consignee_city' => trim((string) $a?->city),
-            'consignee_state' => trim((string) $a?->province_state),
+            'consignee_state' => trim((string) (UsStateStandard::forAddress($country, $a?->province_state))),
             'consignee_postcode' => trim((string) $a?->postal_code),
             'consignee_email' => trim((string) $a?->email),
         ];

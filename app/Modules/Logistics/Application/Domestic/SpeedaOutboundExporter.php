@@ -8,6 +8,7 @@ use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Support\Countries\CountryStandard;
+use App\Support\Countries\UsStateStandard;
 use DomainException;
 use Illuminate\Support\Collection;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -178,7 +179,7 @@ final class SpeedaOutboundExporter
             $sheet->setCellValue("C{$row}", '');
             $sheet->setCellValueExplicit("D{$row}", $country, DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("E{$row}", trim((string) $address?->recipient_name), DataType::TYPE_STRING);
-            $sheet->setCellValueExplicit("F{$row}", trim((string) $address?->province_state), DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("F{$row}", trim((string) UsStateStandard::forAddress($countryCode, $address?->province_state)), DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("G{$row}", trim((string) $address?->city), DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("H{$row}", trim(implode(' ', array_filter([
                 trim((string) $address?->address_line_1),

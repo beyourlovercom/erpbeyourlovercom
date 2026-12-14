@@ -499,6 +499,30 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertDatabaseCount('sync_runs', 0);
     }
 
+    public function test_spanish_state_code_is_expanded_but_city_and_postcode_are_preserved(): void
+    {
+        $user = $this->userWith(['sync.operate']);
+        Product::create(['woocommerce_product_id' => 7093, 'sku' => 'ES-ADDRESS', 'name' => 'Widget', 'product_type' => 'simple']);
+        $payload = $this->wooOrder(7093, 'WC-7093', 'processing', '19.95', 7093, 'ES-ADDRESS');
+        $payload['shipping'] = array_replace($payload['shipping'], [
+            'country' => 'ES', 'state' => 'B', 'city' => 'Vic', 'postcode' => '08500',
+        ]);
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/7093' => Http::response($payload)]);
+        $this->actingAs($user)->post('/sync/woocommerce/single', ['woo_order_id' => 7093])->assertSessionHasNoErrors();
+        $address = Order::with('address')->firstOrFail()->address;
+        self::assertSame('ES', $address->country);
+        self::assertSame('Barcelona', $address->getRawOriginal('province_state'));
+        self::assertSame('Vic', $address->city);
+        self::assertSame('08500', $address->postal_code);
+
+        // Query update simulates an old row without invoking the new model writer.
+        $address->newQuery()->whereKey($address->id)->update(['province_state' => 'B']);
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id])
+            ->expectsOutput('{"mode":"read_only","scanned":1,"recognized":1,"manual_protected":0,"allocated_or_shipment":0,"eligible":1,"eligible_by_country":{"ES":1}}')
+            ->assertExitCode(0);
+        self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
+    }
+
     public function test_manual_erp_address_fields_win_over_repeated_woo_sync_and_unprotected_fields_can_update(): void
     {
         $user = $this->userWith(['sync.operate']);
@@ -519,7 +543,7 @@ final class WooCommerceInboundTest extends TestCase
         $order->refresh()->load('items', 'address');
         self::assertSame('ERP Manual City', $order->address->city);
         self::assertSame('ERP Manual Street', $order->address->address_line_1);
-        self::assertSame('HH', $order->address->province_state);
+        self::assertSame('Hamburg', $order->address->province_state);
         self::assertSame($itemId, $order->items->first()->id);
         self::assertSame('24.95', $order->items->first()->unit_price);
         $this->assertDatabaseHas('order_manual_field_overrides', ['order_id' => $order->id, 'field_key' => 'address.city']);

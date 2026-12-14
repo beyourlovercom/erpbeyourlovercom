@@ -6,6 +6,7 @@ use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Orders\Application\OrderStatus;
 use App\Support\Countries\CountryStandard;
+use App\Support\Countries\ProvinceStandard;
 use InvalidArgumentException;
 
 final class WooCommerceOrderNormalizer
@@ -275,7 +276,7 @@ final class WooCommerceOrderNormalizer
             'email' => $shippingEmail !== '' ? $shippingEmail : $billingEmail,
             'company' => $shippingCompany !== '' ? $shippingCompany : $billingCompany,
             'country' => (CountryStandard::forWrite((string) ($source['country'] ?? ''), 'country') ?? ''),
-            'province_state' => trim((string) ($source['state'] ?? '')),
+            'province_state' => ProvinceStandard::forAddress((string) ($source['country'] ?? ''), trim((string) ($source['state'] ?? ''))),
             'city' => trim((string) ($source['city'] ?? '')),
             'address_line_1' => trim((string) ($source['address_1'] ?? '')),
             'address_line_2' => trim((string) ($source['address_2'] ?? '')),
