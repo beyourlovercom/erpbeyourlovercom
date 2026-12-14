@@ -46,7 +46,7 @@ function remove(rule: Rule) {
     <section class="mvp-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">Country Carrier Rules</p><h2>国家/地区承运商规则</h2><p>仅国内发货：命中特殊规则优先，其他国家沿用现有默认逻辑。</p></div>
-        <div class="mvp-actions"><Link href="/logistics/carriers" class="mvp-button">返回承运商</Link><button v-if="canOperate" class="mvp-button mvp-button-primary" @click="start()">＋ 新增规则</button></div>
+        <div class="mvp-actions"><Link href="/guides/help/country-carrier-rules-v1" class="mvp-button">操作指南</Link><Link href="/logistics/carriers" class="mvp-button">返回承运商</Link><button v-if="canOperate" class="mvp-button mvp-button-primary" @click="start()">＋ 新增规则</button></div>
       </div>
       <div class="mvp-card rule-toolbar">
         <input v-model="search" class="erp-input" placeholder="搜索中文、英文、国家代码或承运商" aria-label="搜索规则">
@@ -57,6 +57,7 @@ function remove(rule: Rule) {
         <label>国家/地区<CountrySelect v-model="form.country_code" placeholder="例如 香港 / HK / Hong Kong" required /></label>
         <label>指定承运商<select v-model.number="form.carrier_id" class="erp-input" required>
           <option :value="0" disabled>选择承运商</option>
+          <option v-if="form.carrier_id && !carriers.some(c => c.id === form.carrier_id)" :value="form.carrier_id">{{ rules.find(r => r.id === editing)?.carrier_name }}（已停用）</option>
           <option v-for="c in carriers" :key="c.id" :value="c.id">{{ c.label }}</option>
         </select></label>
         <label><input v-model="form.is_active" type="checkbox"> 启用规则</label>

@@ -28,6 +28,9 @@ return new class extends Migration {
     }
     public function down(): void
     {
+        if (DB::table('logistics_country_carrier_rules')->exists()) {
+            throw new \RuntimeException('Preserve country carrier rules; use verified backup and forward repair.');
+        }
         Schema::dropIfExists('logistics_country_carrier_rules');
     }
 };
