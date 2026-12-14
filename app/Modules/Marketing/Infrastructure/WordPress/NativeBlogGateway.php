@@ -79,17 +79,34 @@ final class NativeBlogGateway
         return $this->request('POST', $path, $body)->json();
     }
 
-    private function assertIdentity(): void
+    private function assertIdentity(): int
     {
         $me = $this->get('/wp/v2/users/me', ['context' => 'edit']);
         $caps = $me['capabilities'] ?? [];
+        $approvedAdmin = config('blog_publishing.native_allow_admin') === '1'
+            && $this->host() === 'www.beyourlover.com'
+            && (int) config('blog_publishing.author_id') === 7
+            && ($me['id'] ?? null) === 7
+            && strcasecmp((string) config('blog_publishing.native_username'), 'Andy') === 0;
+
         // Authenticate the API actor independently of the configured editorial byline.
         // Cross-author publishing/review still requires edit_others_posts and private-post access.
         if (! is_int($me['id'] ?? null) || $me['id'] < 1 || (int) config('blog_publishing.author_id') < 1
             || empty($caps['edit_posts']) || empty($caps['edit_others_posts']) || empty($caps['read_private_posts'])
-            || empty($caps['publish_posts']) || empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']) || ! empty($caps['manage_options'])) {
+            || empty($caps['publish_posts']) || empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']) || (! empty($caps['manage_options']) && ! $approvedAdmin)) {
             throw new RuntimeException('BLOG_AUTHOR_INVALID');
         }
+
+        return $me['id'];
+    }
+
+    /** Read-only connection check, including when publishing is disabled. */
+    public function connectionCheck(): array
+    {
+        $actor = $this->assertIdentity();
+        $this->get('/wp/v2/posts', ['context' => 'edit', 'per_page' => 1, '_fields' => 'id,author']);
+        return ['authenticated' => true, 'actor_id' => $actor, 'author_id' => (int) config('blog_publishing.author_id'),
+            'seo_ready' => $this->seoAvailable(), 'write_performed' => false];
     }
 
     private function seoAvailable(): bool

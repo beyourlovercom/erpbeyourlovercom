@@ -47,12 +47,50 @@ final class ApiProtectionController
         $v=Validator::make($request->all(),['values'=>['required','array','min:1'],'values.*'=>['required','string','max:4096'],'confirm'=>['required','accepted']]);
         abort_if($v->fails(),422,'凭证参数无效');
         $values=$v->validated()['values'];
+        if ($scope === 'wordpress-rest') {
+            $keys = ['blog_publishing.native_username', 'blog_publishing.native_application_password'];
+            abort_unless(count($values) === 2 && array_diff(array_keys($values), $keys) === [], 422, '请输入完整 WordPress 账号及应用密码');
+            $username = trim($values[$keys[0]]);
+            $password = preg_replace('/\s+/', '', $values[$keys[1]]);
+            $allowAdmin = $request->input('allow_admin') === true;
+            abort_unless($username !== '' && strlen($username) <= 60 && !str_contains($username, ':')
+                && is_string($password) && preg_match('/^[A-Za-z0-9]{24}$/D', $password)
+                && (!$allowAdmin || strcasecmp($username, 'Andy') === 0), 422, 'WordPress 凭据参数无效');
+            $values = [
+                $keys[0] => $username,
+                $keys[1] => $password,
+                'blog_publishing.native_url' => 'https://www.beyourlover.com',
+                'blog_publishing.author_id' => '7',
+                'blog_publishing.driver' => 'native',
+                'blog_publishing.native_allow_admin' => $allowAdmin ? '1' : '0',
+            ];
+        }
+
         abort_unless(config('api_protection.vault_status')==='ready'&&array_diff(array_keys($values),ApiInventory::environmentFields($scope))===[],409,'接口或字段不在允许范围');
         try{app(\App\Modules\Shell\Application\ApiConfigVault::class)->rotate($request,$scope,$values);}
         catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){throw $e;}
         catch(\Throwable){abort(503,'凭证保存未确认');}
         $audit->record(AuditActor::user($request->user(),AuditSource::Web),'api_protection.credentials_changed','api_configuration',after:['scope'=>$scope,'credentials_changed'=>true,'locked'=>true],reason:'owner_api_update');
         return response()->json(['saved'=>true,'locked'=>true])->header('Cache-Control','no-store, private');
+    }
+
+    public function testWordPressRest(Request $request, ApiProtection $protection): JsonResponse
+    {
+        abort_unless($request->expectsJson() && $protection->isOwner($request->user()), 403);
+        abort_unless(config('api_protection.vault_status') === 'ready'
+            && config('blog_publishing.native_url') === 'https://www.beyourlover.com'
+            && (int) config('blog_publishing.author_id') === 7
+            && config('blog_publishing.driver') === 'native', 409, '请先配置 WordPress REST API');
+        try {
+            $gateway = app(\App\Modules\Marketing\Infrastructure\WordPress\NativeBlogGateway::class);
+            abort_unless($gateway->configured(), 409, '请先配置 WordPress REST API');
+            $result = $gateway->connectionCheck();
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
+        } catch (\Throwable) {
+            abort(422, 'WordPress REST 认证或权限核验失败');
+        }
+        return response()->json($result)->header('Cache-Control', 'no-store, private');
     }
 
     public function unlock(Request $request, ApiProtection $protection, AuditRecorder $audit): JsonResponse

@@ -120,6 +120,14 @@ final class ApiConfigVault
         $allowed=ApiInventory::environmentFields($scope);
         if($allowed===[]||$values===[]||array_diff(array_keys($values),$allowed)!==[])throw new RuntimeException('API vault field denied.');
         foreach($values as $value){if(!is_string($value)||trim($value)===''||strlen($value)>4096)throw new RuntimeException('API vault credential invalid.');}
+        if ($scope === 'wordpress-rest') {
+            if (count($values) !== count($allowed) || ($values['blog_publishing.native_url'] ?? null) !== 'https://www.beyourlover.com'
+                || ($values['blog_publishing.author_id'] ?? null) !== '7' || ($values['blog_publishing.driver'] ?? null) !== 'native'
+                || !in_array($values['blog_publishing.native_allow_admin'] ?? null, ['0','1'], true)
+                || ($values['blog_publishing.native_allow_admin'] === '1' && strcasecmp($values['blog_publishing.native_username'], 'Andy') !== 0)) {
+                throw new RuntimeException('WordPress REST identity or credential set invalid.');
+            }
+        }
         if($scope==='woo'&&count($values)!==2)throw new RuntimeException('Woo key and secret must rotate together.');
         $path=$this->path((string)config('api_protection.vault_path'));
         $this->exclusive($path,function() use($path,$values):void{

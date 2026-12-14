@@ -13,7 +13,7 @@ final class AndyCoreBlogGateway
 
     public function driver(): string
     {
-        $driver = config('blog_publishing.driver', 'andy_core');
+        $driver = config('blog_publishing.driver') ?? 'andy_core';
         if (! in_array($driver, ['andy_core', 'native'], true)) {
             throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
         }
