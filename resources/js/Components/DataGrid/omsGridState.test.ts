@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
 
 describe('OMS Grid preference normalization', () => {
   it('reserves a scrollable middle column and clamps invalid pin counts', () => {
@@ -139,4 +139,25 @@ it('keeps unavailable fixed IDs reserved across schema changes',()=>{
  const restricted=sanitizeOmsGridPreference(raw,['a','b'])!
  expect(restricted.fixedRightIds).toEqual(['c'])
  expect(restoreSavedGridColumns(restricted.columns,[{colId:'a'},{colId:'b'},{colId:'new'}],resolveFixedColumnIds(restricted),new Set()).find(c=>c.colId==='new')?.pinned).toBeNull()
+})
+
+it('refuses to infer old pin identities when current locks would change the saved sides',()=>{
+ const raw={version:1,columns:['a','actions','middle','z'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1}
+ const value=sanitizeOmsGridPreference(raw,raw.columns.map(c=>c.colId))!
+ expect(verifyLegacyFixedIds(raw,value,raw.columns,new Set(),{right:['actions']})).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,raw.columns,new Set())).toEqual({left:['a'],right:['z']})
+})
+it('refuses to migrate missing visible legacy columns or an added default-visible field that displaces a pin',()=>{
+ const raw={version:1,columns:['a','b','c'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1}
+ const value=sanitizeOmsGridPreference(raw,['a','b','c'])!
+ expect(verifyLegacyFixedIds(raw,value,[{colId:'a'},{colId:'b'}],new Set())).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,[...raw.columns,{colId:'new',hide:false}],new Set())).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,[...raw.columns,{colId:'new',hide:true}],new Set())).toEqual({left:['a'],right:['c']})
+})
+
+it('retains the default-hidden identity across reloads even after a user explicitly displays the new field',()=>{
+ const raw={version:1,columns:['a','new','c'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['a'],fixedRightIds:['c'],defaultHiddenIds:['new']}
+ const value=sanitizeOmsGridPreference(raw,['a','new','c'])!
+ expect(value.defaultHiddenIds).toEqual(['new'])
+ expect(sanitizeOmsGridPreference(serializeOmsGridPreference(value),['a','new','c'])?.defaultHiddenIds).toEqual(['new'])
 })

@@ -304,3 +304,28 @@ it('upgrades a server V1 record additively without touching its original columns
  expect(mock.put).toHaveBeenCalledWith('/ui/preferences/'+namespace,{baseRevision:revision,value:{...saved,fixedLeftIds:['order'],fixedRightIds:['actions']}})
  wrapper.unmount()
 })
+
+it('blocks ambiguous legacy pin migration without overwriting the original server preference',async()=>{
+ const saved={version:1,columns:['order','actions','sku','quantity','status'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1,density:'compact',pageSize:50}
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(wrapper.text()).toContain('历史固定列待核验')
+ expect(mock.put).not.toHaveBeenCalled()
+ expect(wrapper.findAll('button').find(b=>b.text().includes('⚙ 列设置'))?.attributes('disabled')).toBeDefined()
+ wrapper.unmount()
+ expect(mock.put).not.toHaveBeenCalled()
+})
+
+it('keeps new optional fields unchecked on ordinary reset after the account reloads a previously saved selection',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['order'],fixedRightIds:['actions'],defaultHiddenIds:['quantity'],density:'compact',pageSize:50}
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(mock.state.find(c=>c.colId==='quantity')?.hide).toBe(false)
+ await wrapper.findAll('button').find(b=>b.text().includes('列设置'))!.trigger('click')
+ await wrapper.findAll('button').find(b=>b.text()==='恢复默认')!.trigger('click')
+ expect(mock.state.find(c=>c.colId==='quantity')?.hide).toBe(true)
+ expect(mock.state.find(c=>c.colId==='order')?.pinned).toBe('left')
+ expect(mock.state.find(c=>c.colId==='actions')?.pinned).toBe('right')
+ wrapper.unmount();await flushPromises()
+ expect(mock.put.mock.lastCall?.[1].value.defaultHiddenIds).toEqual(['quantity'])
+})

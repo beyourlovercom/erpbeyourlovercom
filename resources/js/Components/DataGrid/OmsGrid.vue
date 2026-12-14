@@ -19,7 +19,7 @@ import {
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
   type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent, type CellDoubleClickedEvent,
 } from 'ag-grid-community'
-import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
+import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
@@ -125,13 +125,14 @@ const states = ref<ColumnState[]>([])
 const settingsOpen = ref(false)
 // Stateful definition properties must never overwrite restored account state.
 const knownLayoutIds = ref(new Set<string>())
+const newOptionalIds = ref(new Set<string>())
 const renderColumns = computed(() => leafColumns.value.map(({hide,pinned,...col}) => {
   const id = col.colId ?? col.field ?? ''
   const isNew = layoutReady.value && !knownLayoutIds.value.has(id) && !required.value.has(id)
   return {...col, initialHide:isNew ? true : hide ?? col.initialHide,
     initialPinned:isNew ? false : pinned ?? col.initialPinned}
 }))
-const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value, props.fieldGroups ?? {}, props.requiredColumnIds))
+const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value.map(c=>newOptionalIds.value.has(c.colId??c.field??'')?{...c,hide:true,initialHide:true}:c), props.fieldGroups ?? {}, props.requiredColumnIds))
 const settingsRequired = computed(() => fieldCatalog.value.filter(f=>f.required).map(f=>f.id))
 const settingsWidths = computed(() => Object.fromEntries(leafColumns.value.map(c=>[c.colId??c.field??'',c.width])))
 const maximized = ref(false)
@@ -145,7 +146,8 @@ const query = ref(props.serverSearch ?? '')
 const selectedCount = ref(0)
 let restoringSelection = false
 const visibleCount = ref(0)
-const syncState = ref<'idle' | 'saving' | 'saved' | 'error' | 'conflict'>('idle')
+const syncState = ref<'idle' | 'saving' | 'saved' | 'error' | 'conflict' | 'migration'>('idle')
+const settingsBlocked = computed(() => syncState.value === 'conflict' || syncState.value === 'migration')
 const layoutReady = ref(false)
 const page = usePage()
 const actorId = computed(() => {
@@ -292,6 +294,7 @@ const snapshot = (): OmsGridPreference => ({
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
   ...(fixedIds ? {fixedLeftIds: [...fixedIds.left], fixedRightIds: [...fixedIds.right]} : {}),
+  ...(newOptionalIds.value.size ? {defaultHiddenIds:[...newOptionalIds.value]} : {}),
 })
 const readCache = (key: string): OmsGridPreference | null => {
   try {
@@ -338,7 +341,7 @@ const rememberRevision = (raw: unknown) => {
 }
 const save = async () => {
   if (props.preferenceScope === 'local') { syncState.value = 'saved'; pendingValue = null; return }
-  if (saveInFlight || !pendingValue || syncState.value === 'conflict') return
+  if (saveInFlight || !pendingValue || settingsBlocked.value) return
   // Never send an unversioned write following a failed account read.
   if (!serverRevision) { syncState.value = 'error'; return }
   saveInFlight = true
@@ -379,7 +382,7 @@ const save = async () => {
   saveInFlight = false
 }
 const scheduleSave = () => {
-  if (restoring || !api.value || !layoutReady.value || syncState.value === 'conflict') return
+  if (restoring || !api.value || !layoutReady.value || settingsBlocked.value) return
   refresh()
   pendingValue = snapshot()
   lastLayout = pendingValue
@@ -409,7 +412,7 @@ const applyPins = (explicit = false) => {
   refresh()
 }
 const onColumnPinned = (event: {source?:string}) => {
-  if (restoring || !api.value || !layoutReady.value || syncState.value === 'conflict') return
+  if (restoring || !api.value || !layoutReady.value || settingsBlocked.value) return
   if (event.source === 'uiColumnDragged' || event.source === 'columnMenu') {
     const visible = api.value.getColumnState().filter(c => ids.value.includes(c.colId) && !c.hide)
     fixedIds = {left:visible.filter(c => c.pinned === 'left').map(c=>c.colId),
@@ -439,6 +442,8 @@ const restore = (value: OmsGridPreference) => {
   const limits = Object.fromEntries(leafColumns.value.map(col => [
     col.colId ?? col.field ?? '', { minWidth: col.minWidth, maxWidth: col.maxWidth },
   ]))
+  const savedIds = new Set(value.columns.map(c=>c.colId))
+  newOptionalIds.value = new Set([...newOptionalIds.value,...(value.defaultHiddenIds??[]),...ids.value.filter(id=>!savedIds.has(id) && !required.value.has(id))])
   fixedIds = resolveFixedColumnIds(value, lockedPins())
   const state = restoreColumnWidths(restoreSavedGridColumns(value.columns, api.value.getColumnState().filter(c => ids.value.includes(c.colId)), fixedIds, required.value), limits).map(col => ({
     ...col,
@@ -502,15 +507,22 @@ const load = async () => {
     value = pending.value
     syncState.value = 'error'
   }
-  if (value) { restore(value); cache(snapshot()) }
+  let verifiedLegacy: {left:string[];right:string[]} | null = null
+  if (accountRead && accountValue && accountValue.fixedLeftIds === undefined && !pending) {
+    verifiedLegacy = verifyLegacyFixedIds(rawAccountValue,accountValue,
+      api.value.getColumnState().filter(c=>ids.value.includes(c.colId)),required.value,lockedPins(),props.columnPreferenceAliases)
+    if (verifiedLegacy) value = {...accountValue,fixedLeftIds:verifiedLegacy.left,fixedRightIds:verifiedLegacy.right}
+    else syncState.value = 'migration'
+  }
+  if (value) { restore(value); if (!settingsBlocked.value) cache(snapshot()) }
   else { restoring = true; applyPins(); restoring = false; lastLayout = snapshot(); knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId)) }
   if (pendingValue) { void save(); return }
   // Add identities to the exact V1 server record, without rewriting its columns.
   // CAS prevents this one-time migration from replacing a concurrent human edit.
-  if (accountRead && accountValue && !pending && accountValue.fixedLeftIds === undefined && fixedIds && rawAccountValue && typeof rawAccountValue === 'object') {
+  if (accountRead && accountValue && !pending && accountValue.fixedLeftIds === undefined && verifiedLegacy && rawAccountValue && typeof rawAccountValue === 'object') {
     try {
       const response = await axios.put('/ui/preferences/' + encodeURIComponent(props.namespace), {
-        value:{...rawAccountValue,fixedLeftIds:fixedIds.left,fixedRightIds:fixedIds.right},baseRevision:serverRevision,
+        value:{...rawAccountValue,fixedLeftIds:verifiedLegacy.left,fixedRightIds:verifiedLegacy.right},baseRevision:serverRevision,
       })
       rememberRevision(response.data?.revision)
     } catch (error) {
@@ -520,7 +532,7 @@ const load = async () => {
   if (props.preferenceScope === 'account' && !accountRead) syncState.value = 'error'
 }
 const retryPreferences = async () => {
-  if (syncState.value === 'conflict') return
+  if (settingsBlocked.value) return
   retryCount = 0
   if (pendingValue && serverRevision) { await save(); return }
   await load()
@@ -607,7 +619,7 @@ const resetGrid = () => {
   // restore original per-definition visibility before recomputing pins.
   api.value.applyColumnState({ state: leafColumns.value.map(column => ({
     colId: column.colId ?? column.field ?? '',
-    hide: (column.hide ?? column.initialHide) === true,
+    hide: newOptionalIds.value.has(column.colId??column.field??'') || (column.hide ?? column.initialHide) === true,
   })).filter(column => column.colId) })
   api.value.setFilterModel(null)
   api.value.setGridOption('quickFilterText', '')
@@ -620,7 +632,7 @@ const resetGrid = () => {
   // Explicit Grid API visibility is needed for formerly lockVisible columns:
   // resetting their state and pinning alone does not always re-show them.
   api.value.setColumnsVisible(leafColumns.value
-    .filter(column => (column.hide ?? column.initialHide) !== true)
+    .filter(column => !newOptionalIds.value.has(column.colId??column.field??'') && (column.hide ?? column.initialHide) !== true)
     .map(column => column.colId ?? column.field ?? '').filter(Boolean), true)
   restoring = false
   // Commit the preference cache BEFORE a real server-page navigation.
@@ -737,11 +749,12 @@ onBeforeUnmount(() => {
       <button v-if="showSearch" type="button" @click="submitSearch">搜索</button>
       <button v-if="showSearch && query" type="button" aria-label="清空表格搜索" @click="clearSearch">×</button>
       <button v-if="!serverPagination && showClientCsvExport" type="button" title="导出当前表格为 CSV" @click="api?.exportDataAsCsv()">导出 CSV</button>
-      <button v-if="syncState === 'conflict'" type="button" @click="reloadAccountLayout">列设置存在版本冲突 · 重新读取</button>
+      <span v-if="syncState === 'migration'" role="status">历史固定列待核验 · 原配置未覆盖</span>
+      <button v-else-if="syncState === 'conflict'" type="button" @click="reloadAccountLayout">列设置存在版本冲突 · 重新读取</button>
       <button v-else-if="syncState === 'error'" type="button" @click="retryPreferences">列设置未确认 · 重试</button>
       <span v-else-if="syncState === 'saving'" role="status">保存列设置中…</span>
-      <button type="button" :disabled="!layoutReady || syncState === 'conflict'" :aria-pressed="settingsOpen" @click="settingsOpen = !settingsOpen">⚙ 列设置</button>
-      <button type="button" :disabled="!layoutReady || syncState === 'conflict'" @click="changeDensity">密度：{{ density === 'compact' ? '紧凑' : '标准' }}</button>
+      <button type="button" :disabled="!layoutReady || settingsBlocked" :aria-pressed="settingsOpen" @click="settingsOpen = !settingsOpen">⚙ 列设置</button>
+      <button type="button" :disabled="!layoutReady || settingsBlocked" @click="changeDensity">密度：{{ density === 'compact' ? '紧凑' : '标准' }}</button>
       <button type="button" :aria-label="maximized ? '退出最大化' : '最大化列表'" :title="maximized ? '退出最大化 (Esc)' : '最大化列表' " @click="toggleMaximize">{{ maximized ? '⤢ 退出' : '⛶ 最大化' }}</button>
     </div>
     <div class="oms-workspace">

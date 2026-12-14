@@ -8,6 +8,7 @@ export type OmsGridPreference = {
   pinnedRight: number
   fixedLeftIds?: string[]
   fixedRightIds?: string[]
+  defaultHiddenIds?: string[]
   density: OmsDensity
   pageSize: number | 'all'
 }
@@ -57,6 +58,45 @@ export function resolveFixedColumnIds(value: OmsGridPreference, locked: {left?: 
   })
   return {left: state.filter(c => c.pinned === 'left').map(c => c.colId),
     right: state.filter(c => c.pinned === 'right').map(c => c.colId)}
+}
+
+/**
+ * A V1 row never stored identities. Only migrate when its saved visible order
+ * and the current V1 renderer's required/locked/default rules imply the same
+ * left/right identities. A missing visible field or alias collision is not
+ * evidence of permission to replace a pinned field.
+ */
+export function verifyLegacyFixedIds(raw: unknown, value: OmsGridPreference, current: ColumnState[],
+  required: ReadonlySet<string>, locked: {left?:string[];right?:string[]}={}, aliases:Record<string,string>={}) {
+  if (!raw || typeof raw !== 'object') return null
+  const record=raw as {columns?:unknown[];compactColumns?:unknown[];pinnedLeft?:unknown;pinnedRight?:unknown}
+  if (!Number.isSafeInteger(record.pinnedLeft) || !Number.isSafeInteger(record.pinnedRight)
+    || Number(record.pinnedLeft)<0 || Number(record.pinnedRight)<0) return null
+  const input=Array.isArray(record.compactColumns)
+    ? record.compactColumns.map(c=>Array.isArray(c)?{colId:c[0],hide:c[1]===1}:null)
+    : record.columns
+  if (!Array.isArray(input)) return null
+  const allowed=new Set(current.map(c=>c.colId)), seen=new Set<string>(), visible:string[]=[]
+  for (const entry of input) {
+    if (!entry || typeof entry!=='object' || !('colId' in entry) || typeof entry.colId!=='string') return null
+    const id=aliases[entry.colId]??entry.colId
+    if (seen.has(id)) return null
+    seen.add(id)
+    if (!('hide' in entry) || entry.hide!==true) {
+      if (!allowed.has(id)) return null
+      visible.push(id)
+    }
+  }
+  const left=Number(record.pinnedLeft), right=Number(record.pinnedRight)
+  if (left+right>=visible.length) return null
+  const expected={left:visible.slice(0,left),right:right?visible.slice(-right):[]}
+  const savedIds=new Set(value.columns.map(c=>c.colId))
+  const legacyState=[...value.columns.map(c=>({...c,hide:required.has(c.colId)?false:c.hide})),
+    ...current.filter(c=>!savedIds.has(c.colId))]
+  const actual=pinnedStateForVisibleColumns(legacyState,left,right,locked)
+  const rendered={left:actual.filter(c=>c.pinned==='left').map(c=>c.colId),right:actual.filter(c=>c.pinned==='right').map(c=>c.colId)}
+  if (JSON.stringify(expected)!==JSON.stringify(rendered)) return null
+  return expected
 }
 
 /** Resize only the side explicitly edited; never make room by unpinning the opposite side. */
@@ -152,10 +192,12 @@ export function sanitizeOmsGridPreference(
     : undefined
   const fixedLeftIds = fixedIds(value.fixedLeftIds)
   const fixedRightIds = fixedIds(value.fixedRightIds)?.filter(id => !fixedLeftIds?.includes(id))
+  const defaultHiddenIds = fixedIds(value.defaultHiddenIds)
   return {
     version: 1,
     columns,
     ...(fixedLeftIds !== undefined && fixedRightIds !== undefined ? {fixedLeftIds, fixedRightIds} : {}),
+    ...(defaultHiddenIds?.length ? {defaultHiddenIds} : {}),
     pinnedLeft: count(value.pinnedLeft),
     pinnedRight: count(value.pinnedRight),
     density: value.density === 'standard' ? 'standard' : 'compact',

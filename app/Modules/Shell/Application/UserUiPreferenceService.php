@@ -38,7 +38,9 @@ final class UserUiPreferenceService
             // Old open browser tabs may not overwrite a migrated fixed-ID layout.
             $protected = isset($current['fixedLeftIds'], $current['fixedRightIds']);
             $incoming = isset($value['fixedLeftIds'], $value['fixedRightIds']);
-            if (($baseRevision !== null && ! hash_equals($revision, $baseRevision))
+            $omsLayout = isset($current['pinnedLeft'], $current['pinnedRight'])
+                || isset($value['pinnedLeft'], $value['pinnedRight']) || $incoming;
+            if (($omsLayout && $baseRevision === null) || ($baseRevision !== null && ! hash_equals($revision, $baseRevision))
                 || ($protected && (! $incoming || $baseRevision === null))) {
                 return ['conflict'=>true, 'value'=>$current, 'revision'=>$revision];
             }
