@@ -119,3 +119,57 @@ test('R6 isolated Dev: canonical /orders shows XLSX import and previews without 
   await guard.assertClean()
   console.log('ORDER_MASTER_R6_DEV_PREVIEW_PASS=canonical,redirect,toolbar,template,xlsx,preview,no-confirm')
 })
+
+test('server filters: 4PX and 速达 OR across pages, no local filter and real pager', async ({ context, page }) => {
+  test.skip(process.env.BYL_E2E_SUITE !== 'orders-master', 'adds disposable order fixtures only in dedicated suite')
+  const guard = await installBrowserGuards(context, page)
+  if (process.env.BYL_E2E_DISPOSABLE !== 'true' || process.env.DB_CONNECTION !== 'sqlite') throw new Error('Disposable SQLite required')
+  const seed = String.raw`
+    $customer = \App\Modules\Orders\Infrastructure\Models\Order::where('internal_order_number','E2E-CUSTOMER-PRIVATE')->firstOrFail();
+    $customer->shipment()->update(['carrier'=>'4PX']);
+    for ($i=0;$i<23;$i++) {
+      $o = \App\Modules\Orders\Infrastructure\Models\Order::create([
+        'internal_order_number'=>'E2E-FILTER-'.$i, 'erp_order_id'=>'E2E-FILTER-'.$i,
+        'external_order_number'=>'E2E-FILTER-'.$i, 'source_type'=>'manual', 'order_kind'=>'customer',
+        'order_date'=>'2026-12-10', 'order_status'=>'pending_shipment', 'currency'=>'USD', 'owner_id'=>$customer->owner_id
+      ]);
+      $o->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS']);
+    }
+  `
+  execFileSync('php',['artisan','tinker','--execute='+seed],{cwd:process.cwd(),env:process.env,stdio:'pipe'})
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page, syntheticUsers().authorized)
+  await page.goto('/orders?per_page=20',{waitUntil:'domcontentloaded'})
+  const grid = page.locator('[data-testid="erp-global-grid-v1"]')
+  const footer = grid.locator('.oms-server-pagination')
+  await expect(footer).toContainText('共 27 条')
+  await expect(grid.getByText('007erp-1009-c999',{exact:true})).toHaveCount(0)
+  await grid.getByRole('button',{name:/列设置/}).click()
+  const settings = page.getByRole('dialog',{name:'分类字段设置'})
+  await settings.getByRole('textbox',{name:'搜索字段'}).fill('物流商')
+  await settings.locator('label.grid-v2-field').filter({hasText:'物流商'}).getByRole('checkbox').check()
+  await settings.getByRole('button',{name:'保存设置'}).click()
+  const scrollRight = async () => {
+    await grid.locator('.ag-body-horizontal-scroll-viewport').evaluate(el => {el.scrollLeft=el.scrollWidth})
+  }
+  await scrollRight()
+  const input = grid.getByRole('textbox',{name:'筛选列 物流商',exact:true})
+  await expect(input).toBeVisible()
+  // Wait for the newly selected registry column's server projection to finish.
+  await expect(grid.locator('.ag-cell[col-id="of__shipments__carrier"]').filter({hasText:'USPS'}).first()).toBeVisible()
+  await expect(grid.locator('.ag-floating-filter-button:visible')).toHaveCount(0)
+  await input.fill('速达')
+  await input.press('Enter')
+  await expect(footer).toContainText('共 1 条')
+  await expect(grid.getByText('007erp-1009-c999',{exact:true}).first()).toBeVisible()
+  await scrollRight()
+  await grid.getByRole('button',{name:'组合筛选 物流商',exact:true}).click()
+  await page.getByRole('textbox',{name:'第二条件'}).fill('4')
+  await page.getByRole('button',{name:'应用全局筛选'}).click()
+  await expect(page).toHaveURL(/%40grid%3A|@grid:/)
+  await expect(footer).toContainText('共 1 条')
+  await scrollRight()
+  await grid.getByRole('button',{name:'清空物流商筛选'}).click()
+  await expect(footer).toContainText('共 27 条')
+  await guard.assertClean()
+})
