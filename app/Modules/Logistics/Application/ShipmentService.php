@@ -10,6 +10,8 @@ use App\Modules\Inventory\Application\Contracts\WarehouseLotConsumptionCapture;
 use App\Modules\Inventory\Application\Contracts\WarehouseLotReconciliationRequired;
 use App\Modules\Inventory\Application\ProductPackagingStandardReader;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
+use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
 use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
@@ -46,7 +48,18 @@ final class ShipmentService
 
     public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false, ?array $manualRisk = null): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk): Model {
+        return $this->saveDraftInternal($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk);
+    }
+
+    /** Caller must first verify the account/order/parcel identity independently. */
+    public function saveVerifiedSpeedaTrackingDraft(Model $order, string $tracking): Model
+    {
+        return $this->saveDraftInternal($order, ['tracking_number' => $tracking], null, false, false, null, true);
+    }
+
+    private function saveDraftInternal(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation, bool $canonicalAllocation, ?array $manualRisk, bool $verifiedSpeedaTrackingOnly = false): Model
+    {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk, $verifiedSpeedaTrackingOnly): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -63,8 +76,38 @@ final class ShipmentService
             $this->paymentGate->assertAllowed($lockedOrder);
             abort_unless($lockedOrder->order_status?->value === 'pending_shipment', 409, '只有待发货订单可以保存履约草稿');
 
-            $shipment = $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
+            $shipment = $verifiedSpeedaTrackingOnly
+                ? $lockedOrder->shipment()->lockForUpdate()->firstOrFail()
+                : $lockedOrder->shipment()->firstOrCreate(['order_id' => $lockedOrder->getKey()]);
             $before = $this->snapshot($shipment);
+            if ($verifiedSpeedaTrackingOnly) {
+                // All shared payment, hold, review, allocation and historical
+                // gates above remain in force. Do not rerun carrier routing,
+                // SKU assignment, reservations or packaging snapshot writers.
+                abort_unless($lockedOrder instanceof Order
+                    && $shipment->carrier === '4PX'
+                    && $shipment->warehouse?->code === 'FACTORY'
+                    && $shipment->warehouse?->is_active
+                    && $shipment->shipment_status === 'pending'
+                    && $shipment->shipped_at === null
+                    && app(DomesticDispatchEligibility::class)->blockers($lockedOrder) === []
+                    && app(DomesticCarrierDefaults::class)->ready($lockedOrder)
+                    && ! $lockedOrder->activeFulfillmentChildren()->exists()
+                    && ! $lockedOrder->externalReferences()->where('provider', 'historical_logistics')->exists(), 409, '订单已不属于可自动回填的4PX待发货范围');
+                abort_if(DB::table('warehouse_dispatch_states')->where('shipment_id', $shipment->id)->exists(),
+                    409, '本单有独立仓库提交记录，请人工核对');
+                $this->assertRouteMatchesRealWarehouse($lockedOrder, $shipment->warehouse_id);
+                $tracking = $this->canonicalTrackingNumber($attributes['tracking_number']);
+                abort_unless(filled($tracking) && (blank($shipment->tracking_number) || $shipment->tracking_number === $tracking), 409, '自动回填禁止覆盖已有不同单号');
+                abort_if(DB::table('shipments')->where('tracking_number', $tracking)->where('id', '!=', $shipment->id)->exists(),
+                    409, '该 Tracking 已关联其他订单');
+                if ($shipment->tracking_number !== $tracking) {
+                    $shipment->forceFill(['tracking_number' => $tracking])->save();
+                    $this->record(null, 'shipment.fulfillment_draft_saved', $shipment, $before, $this->snapshot($shipment), 'verified_speeda_tracking_only');
+                }
+
+                return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
+            }
             // Recording a real Tracking draft is not a warehouse submission.
             // Do not relabel warehouse/carrier/SKU or touch inventory when acknowledging historical risk.
             $shortage = $localTrackingOnly ? $this->stockoutRiskFacts($lockedOrder) : [];

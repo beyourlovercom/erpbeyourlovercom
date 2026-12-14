@@ -24,6 +24,10 @@ on:
       - 'app/Modules/Logistics/Experience/Controllers/LogisticsRateCenterController.php'
       - 'app/Modules/Logistics/Experience/Routes/web.php'
       - 'app/Modules/Logistics/Application/CarrierRoutingPolicy.php'
+      - 'app/Modules/Logistics/Application/RegionalRoutingPolicy.php'
+      - 'app/Modules/Logistics/Experience/Controllers/RegionalRoutingRuleController.php'
+      - 'resources/js/Pages/Logistics/Carriers/**'
+      - 'database/migrations/**regional_routing_rules**'
       - 'app/Modules/Logistics/Experience/Controllers/CountryCarrierRuleController.php'
       - 'tests/Feature/Logistics/CountryCarrierRuleTest.php'
       - 'resources/js/Pages/Logistics/RateCenter/**'
@@ -46,7 +50,7 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Unit/WarehouseRecommendationServiceTest.php tests/Unit/FulfillmentPlanPreviewServiceTest.php tests/Unit/FulfillmentAllocationDecisionServiceTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite
@@ -84,7 +88,7 @@ jobs:
           extensions: mbstring, pdo_mysql
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Unit/WarehouseRecommendationServiceTest.php tests/Unit/FulfillmentPlanPreviewServiceTest.php tests/Unit/FulfillmentAllocationDecisionServiceTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql

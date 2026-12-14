@@ -3,10 +3,11 @@ import { Head, Link, useForm, router } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import CountrySelect from '../../../Components/CountrySelect.vue'
+import RegionalRules, { type RegionalRulesData } from './RegionalRules.vue'
 import { resolveCountry, searchCountries } from '../../../lib/countryStandard'
 
 type Rule = { key: string; id: number | null; country_code: string; warehouse_code: string; warehouse_name: string; warehouse_active: boolean | null; kind: 'custom' | 'legacy' | 'warehouse_fixed' | 'warehouse_default'; allocation_strategy: string | null; carrier_id: number | null; carrier_name: string; carrier_code: string; carrier_active: boolean; is_active: boolean; effective_carrier: string; service: string | null; service_ready: boolean; has_legacy?: boolean }
-const props = defineProps<{ rules: Rule[]; fallback: { carrier: string; service: string | null }; carriers: { id: number; label: string }[]; canOperate: boolean }>()
+const props = defineProps<{ regionalRules: RegionalRulesData; rules: Rule[]; fallback: { carrier: string; service: string | null }; carriers: { id: number; label: string }[]; canOperate: boolean }>()
 const base = '/logistics/carriers/country-rules'
 const search = ref('')
 const scope = ref('all')
@@ -53,6 +54,7 @@ function remove(rule: Rule) {
         <div><p class="mvp-kicker">Country Carrier Rules</p><h2>国家/地区承运商规则</h2><p>统一查看国内固定规则与海外仓承运商规则；自定义规则只影响中国工厂发货。</p></div>
         <div class="mvp-actions"><Link href="/guides/help/country-carrier-rules-v1" class="mvp-button">操作指南</Link><Link href="/logistics/carriers" class="mvp-button">返回承运商</Link><button v-if="canOperate" class="mvp-button mvp-button-primary" @click="start()">＋ 新增规则</button></div>
       </div>
+      <RegionalRules :data="regionalRules" :can-operate="canOperate" />
       <div class="mvp-card rule-summary">
         <div><small>国内已设定</small><strong>{{ domestic.length }}</strong><small>国家/地区（含停用记录）</small></div>
         <div><small>海外仓规则覆盖</small><strong>{{ overseasCount }}</strong><small>国家/地区（不代表自动分仓）</small></div>
