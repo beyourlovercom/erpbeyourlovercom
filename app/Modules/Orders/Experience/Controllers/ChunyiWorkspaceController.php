@@ -137,6 +137,15 @@ final class ChunyiWorkspaceController
         return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => $this->mtzn() ? app(DealerWooBridge::class)->descriptor() : null, 'canConfigureWoo' => $this->mtzn() && DealerWooBridge::canConfigure($r->user()), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
     }
 
+    public function guide(Request $r)
+    {
+        $this->access($r);
+        abort_unless($this->mtzn(), 403);
+
+        return Inertia::render('Orders/MtznDealerGuide', ['canConfigureWoo' => DealerWooBridge::canConfigure($r->user()), 'external' => Access::external($r->user()), ...$this->nav($r)])
+            ->toResponse($r)->header('Cache-Control', 'private,no-store');
+    }
+
     public function settings(Request $r)
     {
         $this->access($r, true);

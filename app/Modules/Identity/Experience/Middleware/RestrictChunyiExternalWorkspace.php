@@ -31,6 +31,9 @@ final class RestrictChunyiExternalWorkspace
         if ($w['key'] === 'cy' && in_array($name, ['orders.collaboration.cy.lingxing.configure', 'orders.collaboration.cy.lingxing.test'], true)) {
             return $next($request);
         }
+        if ($w['key'] === 'mtzn') {
+            $allowed[] = 'guide';
+        }
         if (in_array($name, array_map(fn ($suffix) => $prefix.($suffix === '' ? '' : '.'.$suffix), $allowed), true)) {
             return $next($request);
         }
