@@ -42,6 +42,41 @@ final class SharedProductParametersTest extends TestCase
         return $s->forProductIds([$p->id])[$p->id];
     }
 
+    public function test_fast_filled_status_matches_exact_projection_for_legacy_and_clear_cases(): void
+    {
+        $manager=$this->actor(['products.view','products.operate']);
+        $this->actingAs($manager);
+        $master=app(SharedProductParameters::class);
+        $ids=[];
+        $add=function($p,$status,$measurements)use($manager){
+            return ProductParameterSubmission::create(['product_id'=>$p->id,'created_by'=>$manager->id,'status'=>$status,'measurements'=>$measurements,'accessories'=>[],'submitted_at'=>now(),'reviewed_at'=>now()]);
+        };
+        $make=function($name)use(&$ids){
+            $p=Product::create(['sku'=>'STATUS-PROOF-'.$name,'name'=>'Fixture','weight_kg'=>1.2]);
+            $ids[]=$p->id;return $p;
+        };
+        $make('native');
+        $p=$make('draft');$add($p,'design_draft',['material'=>'draft only']);
+        $p=$make('approved');$add($p,'approved',['material'=>'old']);$add($p,'approved',['net_weight_kg'=>0]);
+        $p=$make('approved-latest');$add($p,'approved',['net_weight_kg'=>2]);
+        $p=$make('invalid');$add($p,'approved',['net_weight_kg'=>-2,'material'=>false]);
+        $p=$make('profile');\App\Modules\Products\Infrastructure\Models\ProductPackagingProfile::create(['product_id'=>$p->id,'preset_key'=>'carton','units_per_carton'=>4,'is_active'=>true]);
+        $p=$make('reference');$add($p,'restock_ref',['units_per_carton'=>4,'carton_length_cm'=>40]);
+        $p=$make('restock-actual');$add($p,'restock_actual',['units_per_carton'=>4,'carton_gross_weight_kg'=>7]);
+        $p=$make('evidence-only');$add($p,'restock_actual',['_shared_revision'=>'old','units_per_carton'=>4]);
+        $p=$make('legacy-design');$add($p,'design_ref',['net_weight_kg'=>1.1]);
+        $p=$make('explicit-null');$add($p,'approved',['net_weight_kg'=>1.5]);
+        $master->save($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['net_weight_kg'=>null],$manager);
+        $p=$make('native-clear');$master->save($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['weight_kg'=>null],$manager);
+        $p=$make('stored');$master->save($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['flat_card_top'=>0],$manager);
+        $p=$make('unknown-source');$add($p,'parameter_master',['values'=>['net_weight_kg'=>1.2],'sources'=>['net_weight_kg'=>['source'=>'unrecognized']]]);
+        $p=$make('override-mixed');$add($p,'approved',['material'=>'old','net_weight_kg'=>2]);$master->save($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['material'=>null],$manager);
+        $expected=array_map(fn($r)=>$master->isFilled($r),$master->forProductIds($ids));
+        $actual=$master->filledForProductIds($ids);ksort($expected);ksort($actual);
+        $this->assertSame($expected,$actual);
+        $this->assertCount(count($ids),$actual);
+    }
+
     public function test_three_people_edit_same_values_with_field_audit_and_no_historical_mutation(): void
     {
         $p=$this->product();

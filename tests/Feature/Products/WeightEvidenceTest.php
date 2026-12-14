@@ -40,6 +40,11 @@ final class WeightEvidenceTest extends TestCase
         ], $attrs));
     }
 
+    private function sharedRevision(Product $p): string
+    {
+        return app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$p->id])[$p->id]['revision'];
+    }
+
     private function pendingEvidence(Product $product, array $attrs = []): ProductWeightEvidence
     {
         return ProductWeightEvidence::create(array_merge([
@@ -110,6 +115,24 @@ final class WeightEvidenceTest extends TestCase
 
     // ── Adopt ─────────────────────────────────────────────────────────────────
 
+    public function test_weight_adoption_requires_original_revision_and_records_effective_history(): void
+    {
+        $p=$this->product(['weight_kg'=>1.0]);
+        $user=$this->userWith(['products.view','products.operate']);
+        $e=$this->pendingEvidence($p,['observed_weight_kg'=>3]);
+        $this->actingAs($user);
+        $old=$this->sharedRevision($p);
+        $url="/products/weight-evidence/{$e->id}/adopt";
+        $this->postJson($url,['confirmed'=>true])->assertUnprocessable();
+        $new=$this->postJson('/products/parameter-master/'.$p->id,['revision'=>$old,'patch'=>['weight_kg'=>2]])->assertOk()->json('revision');
+        $this->postJson($url,['confirmed'=>true,'shared_revision'=>$old])->assertUnprocessable();
+        $this->assertSame('pending',$e->fresh()->status);
+        $this->post($url,['confirmed'=>true,'shared_revision'=>$new])->assertSessionHasNoErrors()->assertRedirect();
+        $this->getJson('/products/parameter-master/'.$p->id.'/history')->assertOk()->assertJsonPath('data.0.before.fields.weight_kg',2)->assertJsonPath('data.0.after.fields.weight_kg',3);
+        $this->assertEquals($e->id,$p->fresh()->weight_evidence_id);
+        $this->postJson($url,['confirmed'=>true,'shared_revision'=>$this->sharedRevision($p)])->assertUnprocessable();
+    }
+
     public function test_adopt_updates_product_weight_and_pointer(): void
     {
         $user = $this->userWith(['products.view', 'products.operate']);
@@ -117,7 +140,7 @@ final class WeightEvidenceTest extends TestCase
         $evidence = $this->pendingEvidence($product, ['observed_weight_kg' => 3.0]);
 
         $this->actingAs($user)
-            ->post("/products/weight-evidence/{$evidence->id}/adopt")
+            ->post("/products/weight-evidence/{$evidence->id}/adopt",['shared_revision'=>$this->sharedRevision($product)])
             ->assertRedirect();
 
         $fresh = $product->fresh();
@@ -137,7 +160,7 @@ final class WeightEvidenceTest extends TestCase
         $evidence = $this->pendingEvidence($product, ['observed_weight_kg' => 2.0]);
 
         $response = $this->actingAs($user)
-            ->post("/products/weight-evidence/{$evidence->id}/adopt");
+            ->post("/products/weight-evidence/{$evidence->id}/adopt",['shared_revision'=>$this->sharedRevision($product)]);
 
         // Should redirect back with confirm_required in session
         $response->assertRedirect();
@@ -182,7 +205,7 @@ final class WeightEvidenceTest extends TestCase
         $evidence = $this->pendingEvidence($product, ['observed_weight_kg' => 2.0]);
 
         $this->actingAs($user)
-            ->post("/products/weight-evidence/{$evidence->id}/adopt", ['confirmed' => true])
+            ->post("/products/weight-evidence/{$evidence->id}/adopt", ['confirmed' => true,'shared_revision'=>$this->sharedRevision($product)])
             ->assertRedirect();
 
         $this->assertEquals(2.0, (float) $product->fresh()->weight_kg);
@@ -199,7 +222,7 @@ final class WeightEvidenceTest extends TestCase
         $evidence = $this->pendingEvidence($product);
 
         $this->actingAs($user)
-            ->post("/products/weight-evidence/{$evidence->id}/adopt")
+            ->post("/products/weight-evidence/{$evidence->id}/adopt",['shared_revision'=>$this->sharedRevision($product)])
             ->assertForbidden();
     }
 
@@ -248,7 +271,7 @@ final class WeightEvidenceTest extends TestCase
         $product->update(['weight_evidence_id' => $evidence->id]);
 
         $this->actingAs($user)
-            ->post("/products/{$product->id}/clear-weight", ['weight_kind' => 'product_weight'])
+            ->post("/products/{$product->id}/clear-weight", ['weight_kind' => 'product_weight','shared_revision'=>$this->sharedRevision($product)])
             ->assertRedirect();
 
         $fresh = $product->fresh();
@@ -262,7 +285,7 @@ final class WeightEvidenceTest extends TestCase
         $product = $this->product(['weight_kg' => 1.0]);
 
         $this->actingAs($user)
-            ->post("/products/{$product->id}/clear-weight", ['weight_kind' => 'product_weight'])
+            ->post("/products/{$product->id}/clear-weight", ['weight_kind' => 'product_weight','shared_revision'=>$this->sharedRevision($product)])
             ->assertForbidden();
     }
 
@@ -406,6 +429,7 @@ final class WeightEvidenceTest extends TestCase
         $product = $this->product(['weight_kg' => null]);
 
         $this->actingAs($user)->patch("/products/{$product->id}", [
+            'shared_revision'=>$this->sharedRevision($product),
             'name' => $product->name,
             'weight_kg' => 2.5,
         ])->assertRedirect();
@@ -431,6 +455,7 @@ final class WeightEvidenceTest extends TestCase
         $product->update(['weight_evidence_id' => $evidence->id]);
 
         $this->actingAs($user)->patch("/products/{$product->id}", [
+            'shared_revision'=>$this->sharedRevision($product),
             'name' => $product->name,
             'weight_kg' => null,
         ])->assertRedirect();
@@ -456,6 +481,7 @@ final class WeightEvidenceTest extends TestCase
         $product->update(['weight_evidence_id' => $oldEvidence->id]);
 
         $this->actingAs($user)->patch("/products/{$product->id}", [
+            'shared_revision'=>$this->sharedRevision($product),
             'name' => $product->name,
             'weight_kg' => 1.58,
             'shipping_weight_kg' => $product->shipping_weight_kg,
@@ -510,6 +536,7 @@ final class WeightEvidenceTest extends TestCase
         $product->update(['shipping_weight_evidence_id' => $oldEvidence->id]);
 
         $this->actingAs($user)->patch("/products/{$product->id}", [
+            'shared_revision'=>$this->sharedRevision($product),
             'name' => $product->name,
             'weight_kg' => $product->weight_kg,
             'shipping_weight_kg' => 1.10,
@@ -545,7 +572,7 @@ final class WeightEvidenceTest extends TestCase
         ]);
 
         $this->actingAs($user)
-            ->post("/products/weight-evidence/{$evidence->id}/adopt")
+            ->post("/products/weight-evidence/{$evidence->id}/adopt",['shared_revision'=>$this->sharedRevision($product)])
             ->assertRedirect();
 
         $fresh = $product->fresh();

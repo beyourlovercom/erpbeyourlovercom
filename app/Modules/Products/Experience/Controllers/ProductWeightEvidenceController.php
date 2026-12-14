@@ -8,6 +8,11 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use App\Modules\Products\Application\SharedProductParameters;
+use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Products\Infrastructure\Models\ProductWeightEvidence;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -37,6 +42,7 @@ final class ProductWeightEvidenceController
         );
 
         $summary = $this->evidenceService->coverageSummary();
+        $rows=app(SharedProductParameters::class)->forProductIds($evidences->getCollection()->pluck('product_id')->unique()->all());
 
         return Inertia::render('Products/WeightEvidence', [
             'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
@@ -44,7 +50,7 @@ final class ProductWeightEvidenceController
             'canDesign' => $canDesign,
             'designSelected' => $canDesign && $request->query('tab')==='design',
             'designSku' => mb_substr((string)$request->query('sku',''),0,200),
-            'evidences' => $evidences->through(fn ($e): array => $this->serializeEvidence($e))->toArray(),
+            'evidences' => $evidences->through(fn ($e): array => $this->serializeEvidence($e,$rows[$e->product_id]['revision']??null))->toArray(),
             'summary' => $summary,
             'filters' => $request->only(['status', 'source_type', 'weight_kind', 'search']),
             'canOperate' => Auth::user()?->can('products.operate') ?? false,
@@ -78,14 +84,19 @@ final class ProductWeightEvidenceController
 
     public function adopt(Request $request, int $id): RedirectResponse|JsonResponse
     {
-        $evidence = $this->evidenceService->findById($id);
-        if ($evidence === null || $evidence->status !== 'pending') {
-            return back()->withErrors(['evidence' => 'Evidence not found or not pending']);
-        }
-
-        $confirmed = (bool) $request->input('confirmed', false);
-
-        $error = $this->evidenceService->adoptEvidence($evidence, $confirmed, Auth::id());
+        $data=$request->validate(['shared_revision'=>'required|string|size:64','confirmed'=>'sometimes|boolean']);
+        $evidence=ProductWeightEvidence::query()->findOrFail($id);
+        $error=DB::transaction(function()use($request,$evidence,$data){
+            $product=Product::query()->whereKey($evidence->product_id)->lockForUpdate()->firstOrFail();
+            $locked=ProductWeightEvidence::query()->whereKey($evidence->id)->lockForUpdate()->firstOrFail();
+            if($locked->status!=='pending')throw ValidationException::withMessages(['evidence'=>'证据已处理，请刷新。']);
+            $master=app(SharedProductParameters::class);
+            $before=$master->forProductIds([$product->id])[$product->id]??null;
+            if(!$before||!hash_equals($before['revision'],$data['shared_revision']))throw ValidationException::withMessages(['shared_revision'=>'商品参数已变化，请刷新后重新确认采纳。']);
+            $error=$this->evidenceService->adoptEvidence($locked,(bool)($data['confirmed']??false),Auth::id());
+            if($error===null)$master->recordEffectiveChange($product->id,$before,$request->user(),'weight_evidence_adopted');
+            return $error;
+        });
 
         if ($error === 'confirm_required') {
             return back()->with('confirm_required', true)->with('evidence_id', $id);
@@ -114,14 +125,10 @@ final class ProductWeightEvidenceController
     {
         $data = $request->validate([
             'weight_kind' => ['required', 'string', 'in:product_weight,shipping_reference_weight'],
+            'shared_revision'=>['required','string','size:64'],
         ]);
-
-        $product = $this->productService->findById($productId);
-        if ($product === null) {
-            return back()->withErrors(['product' => 'Product not found']);
-        }
-
-        $this->evidenceService->clearWeight($product, $data['weight_kind'], Auth::id());
+        $field=$data['weight_kind']==='product_weight'?'weight_kg':'shipping_weight_kg';
+        app(SharedProductParameters::class)->saveOperatorPatch($productId,$data['shared_revision'],[$field=>null],$request->user());
 
         return redirect()->route('products.weight-evidence.index')->with('success', '重量已清除');
     }
@@ -204,7 +211,7 @@ final class ProductWeightEvidenceController
         ]);
     }
 
-    private function serializeEvidence(mixed $e): array
+    private function serializeEvidence(mixed $e,?string $revision=null): array
     {
         $product = $e->product;
         $isCurrentWeight = $product && (int) $product->getAttribute('weight_evidence_id') === (int) $e->id;
@@ -213,6 +220,7 @@ final class ProductWeightEvidenceController
         return [
             'id' => $e->id,
             'product_id' => $e->product_id,
+            'shared_revision'=>$revision,
             'product_sku' => $product?->getAttribute('sku'),
             'product_name' => $product?->getAttribute('name'),
             'weight_kind' => $e->weight_kind,

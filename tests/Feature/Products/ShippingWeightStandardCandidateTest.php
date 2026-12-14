@@ -25,7 +25,11 @@ final class ShippingWeightStandardCandidateTest extends TestCase
         parent::setUp();
         $this->service = new ShippingWeightStandardCandidateService();
         $this->reader = new ProductShippingWeightStandardReader();
-        $this->reviewerId = User::factory()->create()->id;
+        $reviewer=User::factory()->create(['is_active'=>true]);
+        $role=\App\Modules\Identity\Infrastructure\Models\Role::create(['key'=>'candidate-reviewer','label'=>'Candidate reviewer']);
+        $role->permissions()->firstOrCreate(['key'=>'products.operate'],['label'=>'products.operate']);
+        $reviewer->roles()->attach($role);
+        $this->reviewerId=$reviewer->id;
     }
 
     private function product(): Product
@@ -195,11 +199,29 @@ final class ShippingWeightStandardCandidateTest extends TestCase
 
     // ── Adoption / supersede / raw-status-unchanged ───────────────────────────
 
+    public function test_adoption_rejects_missing_or_stale_revision_and_records_history(): void
+    {
+        $p=$this->product();
+        $c=$this->create($p,[2.0]);
+        $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+        $old=$master->forProductIds([$p->id])[$p->id]['revision'];
+        $p->update(['shipping_weight_kg'=>1.5]);
+        foreach([null,$old] as $token){
+            try{$this->service->adopt($c->id,$this->reviewerId,true,$token);self::fail('stale or missing revision accepted');}
+            catch(\Illuminate\Validation\ValidationException){}
+        }
+        self::assertSame('pending',$c->fresh()->workflow_status);
+        $fresh=$master->forProductIds([$p->id])[$p->id]['revision'];
+        $this->service->adopt($c->id,$this->reviewerId,true,$fresh);
+        self::assertEquals(2,$p->fresh()->shipping_weight_kg);
+        $this->assertDatabaseHas('audit_records',['action'=>'product.shared_parameters.effective_changed','entity_id'=>$p->id,'actor_id'=>$this->reviewerId]);
+    }
+
     public function test_adoption_returns_null_on_success(): void
     {
         $p = $this->product();
         $c = $this->create($p, [1.9, 2.0, 2.1]);
-        $result = $this->service->adopt($c->id, $this->reviewerId, confirmed: true);
+        $result = $this->service->adopt($c->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
         $this->assertNull($result);
     }
 
@@ -207,7 +229,7 @@ final class ShippingWeightStandardCandidateTest extends TestCase
     {
         $p = $this->product();
         $c = $this->create($p, [1.9, 2.0, 2.1]);
-        $this->service->adopt($c->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
         $p->refresh();
         $this->assertEquals($c->id, $p->shipping_weight_standard_candidate_id);
         $this->assertNull($p->shipping_weight_evidence_id);
@@ -219,7 +241,7 @@ final class ShippingWeightStandardCandidateTest extends TestCase
         $p = $this->product();
         $p->update(['shipping_weight_kg' => 1.5]);
         $c = $this->create($p, [1.9, 2.0, 2.1]);
-        $result = $this->service->adopt($c->id, $this->reviewerId, confirmed: false);
+        $result = $this->service->adopt($c->id, $this->reviewerId, confirmed: false, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
         $this->assertSame('confirm_required', $result);
     }
 
@@ -228,12 +250,12 @@ final class ShippingWeightStandardCandidateTest extends TestCase
         $p = $this->product();
         $e1 = $this->shippingEvidence($p, 1.0);
         $c1 = $this->service->createFromEvidenceIds($p->id, [$e1->id]);
-        $this->service->adopt($c1->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c1->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c1->product_id])[$c1->product_id]['revision']);
 
         $e2 = $this->shippingEvidence($p, 1.1);
         $e3 = $this->shippingEvidence($p, 1.2);
         $c2 = $this->service->createFromEvidenceIds($p->id, [$e2->id, $e3->id]);
-        $this->service->adopt($c2->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c2->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c2->product_id])[$c2->product_id]['revision']);
 
         $c1->refresh();
         $this->assertEquals('superseded', $c1->workflow_status);
@@ -251,15 +273,15 @@ final class ShippingWeightStandardCandidateTest extends TestCase
 
         // Manually create a second candidate that is adopted but NOT pointed to by the product
         $c_orphan = $this->service->createFromEvidenceIds($p->id, [$e1->id]);
-        $this->service->adopt($c_orphan->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c_orphan->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c_orphan->product_id])[$c_orphan->product_id]['revision']);
 
         // Now adopt a second one — first adopt pointed by product
         $c_pointed = $this->service->createFromEvidenceIds($p->id, [$e2->id]);
-        $this->service->adopt($c_pointed->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c_pointed->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c_pointed->product_id])[$c_pointed->product_id]['revision']);
 
         // Now adopt a third — only c_pointed (the one currently pointed) should be superseded
         $c_new = $this->service->createFromEvidenceIds($p->id, [$e3->id]);
-        $this->service->adopt($c_new->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c_new->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c_new->product_id])[$c_new->product_id]['revision']);
 
         $c_orphan->refresh();
         $c_pointed->refresh();
@@ -276,7 +298,7 @@ final class ShippingWeightStandardCandidateTest extends TestCase
         $p = $this->product();
         $e = $this->shippingEvidence($p, 1.0, 'adopted');
         $c = $this->service->createFromEvidenceIds($p->id, [$e->id]);
-        $this->service->adopt($c->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
         $e->refresh();
         $this->assertEquals('adopted', $e->status);
     }
@@ -306,7 +328,7 @@ final class ShippingWeightStandardCandidateTest extends TestCase
     {
         $p = $this->product();
         $c = $this->create($p, [1.9, 2.0, 2.1]);
-        $this->service->adopt($c->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
 
         $result = $this->reader->forProductIds([$p->id]);
         $this->assertArrayHasKey($p->id, $result);
@@ -338,7 +360,7 @@ final class ShippingWeightStandardCandidateTest extends TestCase
         $p1 = $this->product();
         $p2 = $this->product();
         $c = $this->create($p1, [1.0]);
-        $this->service->adopt($c->id, $this->reviewerId, confirmed: true);
+        $this->service->adopt($c->id, $this->reviewerId, confirmed: true, expectedRevision: app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$c->product_id])[$c->product_id]['revision']);
 
         // Manually point p2 to p1's adopted candidate (simulates corrupt/invalid state)
         $p2->update(['shipping_weight_kg' => 1.0, 'shipping_weight_standard_candidate_id' => $c->id]);

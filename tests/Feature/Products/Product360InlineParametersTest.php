@@ -36,14 +36,31 @@ final class Product360InlineParametersTest extends TestCase
         ]);
     }
 
-    private function payload(array $overrides = []): array
+    private function payload(Product $product,array $overrides = []): array
     {
         return array_replace([
+            'shared_revision'=>app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]['revision'],
             'barcode_69' => '6977291391879',
             'weight_kg' => 1.0, 'shipping_weight_kg' => 1.2,
             'length_cm' => 10, 'width_cm' => 4, 'height_cm' => 3,
             'measurements' => [],
         ], $overrides);
+    }
+
+    public function test_old_or_stale_inline_client_cannot_change_master(): void
+    {
+        $p=$this->product();
+        $operator=$this->userWith(['products.view','products.operate']);
+        $this->actingAs($operator);
+        $url='/products/'.$p->id.'/inline-parameters';
+        $old=$this->payload($p,['length_cm'=>22]);
+        $without=$old;unset($without['shared_revision']);
+        $this->putJson($url,$without)->assertUnprocessable();
+        $designer=$this->userWith(['products.design.operate']);
+        $this->actingAs($designer)->postJson('/products/parameter-master/'.$p->id,['revision'=>$old['shared_revision'],'patch'=>['product_length_cm'=>33]])->assertOk();
+        $this->actingAs($operator)->putJson($url,$old)->assertUnprocessable();
+        $this->assertEquals(33,$p->fresh()->length_cm);
+        $this->assertNull($p->fresh()->barcode_69);
     }
 
     public function test_operator_can_override_selected_material_display_name(): void
@@ -52,7 +69,7 @@ final class Product360InlineParametersTest extends TestCase
         $product->forceFill(['selected_material_code_key'=>'FIXED-CODE','material_full_name'=>'Original'])->save();
         $operator = $this->userWith(['products.view','products.operate']);
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['material_full_name'=>'人工修改名称']))->assertRedirect();
+            $this->payload($product,['material_full_name'=>'人工修改名称']))->assertRedirect();
         $this->assertDatabaseHas('products',['id'=>$product->id,'selected_material_code_key'=>'FIXED-CODE','material_full_name'=>'人工修改名称','material_name_manual_override'=>true]);
     }
 
@@ -62,7 +79,7 @@ final class Product360InlineParametersTest extends TestCase
         $operator = $this->userWith(['products.view', 'products.operate']);
 
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['length_cm' => 23, 'barcode_69' => '06977291391879', 'name' => 'MALICIOUS',
+            $this->payload($product,['length_cm' => 23, 'barcode_69' => '06977291391879', 'name' => 'MALICIOUS',
                 'sku' => 'MALICIOUS']))->assertRedirect();
 
         $product->refresh();
@@ -70,7 +87,7 @@ final class Product360InlineParametersTest extends TestCase
         $this->assertSame('06977291391879', $product->barcode_69);
         $this->assertSame('Inline test', $product->name);
         $this->assertStringStartsWith('INLINE-', $product->sku);
-        $this->assertDatabaseCount('product_parameter_submissions', 0);
+        $this->assertDatabaseCount('product_parameter_submissions', 1);
     }
 
     public function test_battery_defaults_to_yes_and_can_be_toggled_exclusively_by_operator(): void
@@ -79,18 +96,18 @@ final class Product360InlineParametersTest extends TestCase
         $operator = $this->userWith(['products.view', 'products.operate']);
         $this->assertTrue($product->fresh()->has_battery);
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['has_battery' => false]))->assertRedirect();
+            $this->payload($product,['has_battery' => false]))->assertRedirect();
         $this->assertFalse($product->fresh()->has_battery);
         $this->get('/products/'.$product->id)->assertInertia(fn ($page) => $page->where('product.has_battery', false)
             ->where('product.brand', null)
             ->where('product.sku', $product->sku));
 
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['has_battery' => true]))->assertRedirect();
+            $this->payload($product,['has_battery' => true]))->assertRedirect();
         $this->assertTrue($product->fresh()->has_battery);
 
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['has_battery' => 'maybe', 'length_cm' => 26]))
+            $this->payload($product,['has_battery' => 'maybe', 'length_cm' => 26]))
             ->assertSessionHasErrors('has_battery');
         $this->assertEquals(10, $product->fresh()->length_cm);
     }
@@ -139,19 +156,19 @@ final class Product360InlineParametersTest extends TestCase
         $fullName = 'BV339A 胸部按摩仪成品 紫色 / BEYOURLOVER';
 
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['has_liquid' => true, 'material_full_name' => $fullName]))->assertRedirect();
+            $this->payload($product,['has_liquid' => true, 'material_full_name' => $fullName]))->assertRedirect();
         $this->assertTrue($product->fresh()->has_liquid);
         $this->assertSame($fullName, $product->fresh()->material_full_name);
         $this->get('/products/'.$product->id)->assertInertia(fn ($page) => $page
             ->where('product.has_liquid', true)->where('product.material_full_name', $fullName));
 
         $this->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['has_liquid' => 'maybe', 'material_full_name' => 'Cannot save']))
+            $this->payload($product,['has_liquid' => 'maybe', 'material_full_name' => 'Cannot save']))
             ->assertSessionHasErrors('has_liquid');
         $this->assertSame($fullName, $product->fresh()->material_full_name);
         $this->actingAs($this->userWith(['products.view']))
             ->put('/products/'.$product->id.'/inline-parameters',
-                $this->payload(['has_liquid' => false, 'material_full_name' => 'Viewer edit']))->assertForbidden();
+                $this->payload($product,['has_liquid' => false, 'material_full_name' => 'Viewer edit']))->assertForbidden();
         $this->assertTrue($product->fresh()->has_liquid);
     }
 
@@ -160,7 +177,7 @@ final class Product360InlineParametersTest extends TestCase
         $product = $this->product();
         $operator = $this->userWith(['products.view', 'products.operate']);
         $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['weight_kg' => 1.5, 'shipping_weight_kg' => 1.8]))->assertRedirect();
+            $this->payload($product,['weight_kg' => 1.5, 'shipping_weight_kg' => 1.8]))->assertRedirect();
         $product->refresh();
         $this->assertSame('1.5000', (string) $product->weight_kg);
         $this->assertSame('1.8000', (string) $product->shipping_weight_kg);
@@ -177,8 +194,8 @@ final class Product360InlineParametersTest extends TestCase
             'reviewed_at' => now(),
         ]);
         $operator = $this->userWith(['products.view', 'products.operate']);
-        $this->actingAs($operator)->put('/products/'.$product->id.'/inline-parameters',
-            $this->payload(['measurements' => ['material' => 'New pending', 'package_length_cm' => 18]]))
+        $this->actingAs($operator)->post('/products/'.$product->id.'/measurement-submissions',
+            ['measurements' => ['material' => 'New pending', 'package_length_cm' => 18]])
             ->assertRedirect();
         $pending = ProductParameterSubmission::where('product_id', $product->id)
             ->where('status', 'submitted')->firstOrFail();
@@ -193,7 +210,7 @@ final class Product360InlineParametersTest extends TestCase
         $product = $this->product();
         foreach (['products.view', 'products.parameters.submit'] as $permission) {
             $this->actingAs($this->userWith([$permission]))
-                ->put('/products/'.$product->id.'/inline-parameters', $this->payload())->assertForbidden();
+                ->put('/products/'.$product->id.'/inline-parameters', $this->payload($product))->assertForbidden();
         }
         $this->assertNull($product->fresh()->barcode_69);
     }
@@ -203,7 +220,7 @@ final class Product360InlineParametersTest extends TestCase
         $product = $this->product();
         $this->actingAs($this->userWith(['products.operate']))
             ->put('/products/'.$product->id.'/inline-parameters',
-                $this->payload(['barcode_69' => 'x', 'length_cm' => 25,
+                $this->payload($product,['barcode_69' => 'x', 'length_cm' => 25,
                     'measurements' => ['net_weight_kg' => -1]]))
             ->assertSessionHasErrors(['barcode_69', 'measurements.net_weight_kg']);
         $this->assertEquals(10, $product->fresh()->length_cm);
@@ -213,7 +230,7 @@ final class Product360InlineParametersTest extends TestCase
     {
         $p = $this->product();
         $this->actingAs($this->userWith(['products.view', 'products.operate']))
-            ->put('/products/'.$p->id.'/inline-parameters', $this->payload(['customs_us_title' => 'Synthetic item',
+            ->put('/products/'.$p->id.'/inline-parameters', $this->payload($p,['customs_us_title' => 'Synthetic item',
                 'customs_us_chinese_title' => '测试商品', 'customs_us_unit_usd' => '20.00', 'customs_us_evidence' => 'TEST']))
             ->assertSessionHasNoErrors()->assertRedirect();
         $this->assertSame('20.00', $p->fresh()->customs_us_unit_usd);

@@ -1,0 +1,13 @@
+# Product Parameter Center V2 — Development closeout (2026-12-13)
+Owner requested stop and archive. Development branch only; no merge or production deployment authorized by this closeout.
+Base: c9d0523d2d1e78c1d406be2cb7703a8d8c3660e1. PR #1169 is separate; its actual production release is not established by this receipt.
+
+## Delivered
+R1–R2 shared parameter revision validation, explicit restock synchronization, canonical history/provenance, immutable historical documents, evidence review and native weight adoption, stale write rejection. R3 unified effective filled/unfilled classification; native imports alone do not count. R4 two read-path optimizations; no new DB table/migration. Fast status proof only on unambiguous maintained values, with full resolver fallback. Existing role boundaries and personal SKU visibility preserved.
+
+## Evidence
+Pre-R4: SQLite 172 tests/1379 assertions, MySQL 8.4 107/908, two independent process InnoDB lock competitions PASS, Vue 13/13, typecheck/build and disposable Chrome multi-role/stale write/narrow viewport PASS. One SQLite-specific test excluded from MySQL suite, passed in SQLite. Final R4 SQLite regression 173/1381 PASS. Final R4 MySQL synthetic benchmark and per-SKU equivalence PASS. Full MySQL suite and Chrome were not repeated after R4 read-only optimization. No production writes or load test.
+Benchmark: direct PHP controller response serialization, synthetic data on socket-only MySQL 8.4.11, 10 warmed repetitions per operation, p95 nearest rank, no HTTP/network/browser or simultaneous load. Sparse and dense 195/1000/5000 datasets first optimized pass: 12,390 per-SKU checks equal to full resolver. Baseline only completed sparse 195/1000 and first four 5000 operations, intentionally stopped; dense baseline not measured. Second optimized pass only 5000 dense (125000 history records), all 5000 equivalent. Raw JSONL captures SQL count, examined/sent rows and incremental peak memory. Exact fixture generator and guarded lock test in tests/e2e/support.
+Final dense p95 ms default 236.7, filled 543.4, unfilled 467.1, filtered page 2 541.2, save+refresh 892.0, overview 421.6. Filled SQL 24 vs first optimization 42. First optimized 195 SKU scenarios all under candidate 500ms. No production SLA claim.
+R5 decision: current catalog scale does not warrant a separate state index. At 5000 SKU dense, filtered/read-after-save operations still exceed candidate target. Defer minimal rebuildable read-only state index design to a separate scale-triggered work package; never create a second canonical master. No further work scheduled by this receipt.
+Development archived as a draft PR; release gate remains separate.

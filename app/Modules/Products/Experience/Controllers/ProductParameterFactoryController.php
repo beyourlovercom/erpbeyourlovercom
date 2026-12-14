@@ -118,10 +118,10 @@ final class ProductParameterFactoryController
 
     public function saveDraft(Request $request, Product $product): RedirectResponse
     {
-        $task = $this->entryTask($request, $product);
         $data = $this->validatedEntry($request);
-        $record = DB::transaction(function () use ($request, $task, $product, $data): ProductParameterSubmission {
+        $record = DB::transaction(function () use ($request, $product, $data): ProductParameterSubmission {
             Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $task=$this->entryTask($request,$product,true);
             $draft = ProductParameterSubmission::query()->where('task_id', $task?->id)
                 ->where('product_id', $product->id)->where('created_by', $request->user()->id)->where('status', 'draft')
                 ->lockForUpdate()->latest('id')->first();
@@ -130,62 +130,71 @@ final class ProductParameterFactoryController
                     'product_id' => $product->id, 'created_by' => $request->user()->id,
                     'status' => 'draft']);
             }
+            $current=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]??null;
+            abort_unless($current,404);
             if ($request->boolean('snapshot_shared')) {
-                // Capture an evidence snapshot, not another editable current master.
-                $current=app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$product->id])[$product->id]??null;
-                abort_unless($current,404);
                 $data['measurements']=array_filter(array_intersect_key($current['values'],array_flip(self::MEASUREMENT_FIELDS)),fn($v)=>$v!==null&&$v!=='');
             }
+            $data['measurements']['_shared_revision']=$current['revision'];
             $draft->fill($data);
             $draft->save();
+            $this->audit($request, 'product.parameter_submission.draft_saved', $draft->id,
+                null, ['product_id' => $product->id,'shared_revision'=>$current['revision']]);
             return $draft;
         });
-        $this->audit($request, 'product.parameter_submission.draft_saved', $record->id,
-            null, ['product_id' => $product->id]);
         return back()->with('success', '草稿已保存');
     }
 
     public function submit(Request $request, Product $product, ProductParameterSubmission $submission): RedirectResponse
     {
-        $task = $this->entryTask($request, $product);
-        $this->mustOwnDraft($request, $product, $task, $submission);
-        $required = $task?->is_required ? ($task->required_fields ?? []) : [];
-        $measurements = $submission->measurements ?? [];
-        foreach ($required as $field) {
-            if (! in_array($field, self::MEASUREMENT_FIELDS, true) || ($measurements[$field] ?? '') === '') {
-                throw ValidationException::withMessages(['measurements' => "缺少必填测量字段：{$field}"]);
+        DB::transaction(function()use($request,$product,$submission){
+            Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $task = $this->entryTask($request, $product,true);
+            $submission=ProductParameterSubmission::query()->whereKey($submission->id)->lockForUpdate()->firstOrFail();
+            $this->mustOwnDraft($request, $product, $task, $submission);
+            $required = $task?->is_required ? ($task->required_fields ?? []) : [];
+            $measurements = array_intersect_key($submission->measurements ?? [],array_flip(self::MEASUREMENT_FIELDS));
+            foreach ($required as $field) {
+                if (! in_array($field, self::MEASUREMENT_FIELDS, true) || ($measurements[$field] ?? '') === '') {
+                    throw ValidationException::withMessages(['measurements' => "缺少必填测量字段：{$field}"]);
+                }
             }
-        }
-        if (count(array_filter($measurements, fn ($v) => $v !== null && $v !== '')) === 0
-            && count($submission->accessories ?? []) === 0) {
-            throw ValidationException::withMessages(['measurements' => '请先填写参数或配件清单']);
-        }
-        // Photos are deliberately OPTIONAL, unlike order-based Inventory packaging evidence.
-        $submission->update(['status' => 'submitted', 'submitted_at' => now()]);
-        $this->audit($request, 'product.parameter_submission.submitted', $submission->id,
-            null, ['product_id' => $product->id, 'media_count' => $submission->media()->count()]);
+            if (count(array_filter($measurements, fn ($v) => $v !== null && $v !== '')) === 0
+                && count($submission->accessories ?? []) === 0) {
+                throw ValidationException::withMessages(['measurements' => '请先填写参数或配件清单']);
+            }
+            // Photos are deliberately OPTIONAL, unlike order-based Inventory packaging evidence.
+            $submission->update(['status' => 'submitted', 'submitted_at' => now()]);
+            $this->audit($request, 'product.parameter_submission.submitted', $submission->id,
+                null, ['product_id' => $product->id, 'media_count' => $submission->media()->count(),'shared_revision'=>$submission->measurements['_shared_revision']??null]);
+        });
         return back()->with('success', '资料已提交审核');
     }
 
     public function upload(Request $request, Product $product, ProductParameterSubmission $submission): RedirectResponse
     {
-        $task = $this->entryTask($request, $product);
-        $this->mustOwnDraft($request, $product, $task, $submission);
         $request->validate(['photo' => ['required', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240']]);
-        abort_if($submission->media()->count() >= 8, 422, '每次提交最多八张照片');
         $file = $request->file('photo');
-        $path = $file->store("products/{$product->id}/parameter-evidence/{$submission->id}", 'local');
+        $path=null;
         try {
-            ProductParameterMedia::query()->create([
-                'submission_id' => $submission->id, 'disk' => 'local', 'path' => $path,
-                'original_name' => $file->getClientOriginalName(), 'mime_type' => $file->getMimeType(),
-                'size_bytes' => $file->getSize(),
-            ]);
+            DB::transaction(function()use($request,$product,$submission,$file,&$path){
+                Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+                $task=$this->entryTask($request,$product,true);
+                $record=ProductParameterSubmission::query()->whereKey($submission->id)->lockForUpdate()->firstOrFail();
+                $this->mustOwnDraft($request,$product,$task,$record);
+                abort_if($record->media()->count()>=8,422,'每次提交最多八张照片');
+                $path=$file->store("products/{$product->id}/parameter-evidence/{$record->id}",'local');
+                abort_unless(is_string($path)&&$path!=='',500,'照片保存失败');
+                ProductParameterMedia::query()->create([
+                    'submission_id'=>$record->id,'disk'=>'local','path'=>$path,
+                    'original_name'=>$file->getClientOriginalName(),'mime_type'=>$file->getMimeType(),'size_bytes'=>$file->getSize(),
+                ]);
+                $this->audit($request,'product.parameter_submission.photo_uploaded',$record->id);
+            });
         } catch (\Throwable $e) {
-            Storage::disk('local')->delete($path);
+            if(is_string($path)&&$path!=='')Storage::disk('local')->delete($path);
             throw $e;
         }
-        $this->audit($request, 'product.parameter_submission.photo_uploaded', $submission->id);
         return back()->with('success', '选填照片已上传');
     }
 
@@ -212,34 +221,39 @@ final class ProductParameterFactoryController
             'review_note' => ['required_if:decision,rejected', 'nullable', 'string', 'max:5000'],
             'apply_accessories' => ['nullable', 'boolean'],
         ]);
-        // Fail closed: an approved measurement-only submission cannot silently
-        // erase the last approved accessories snapshot, even if a client sends
-        // apply_accessories=true directly rather than using the checkbox UI.
-        if ($data['decision'] === 'approved' && ($data['apply_accessories'] ?? false)
-            && count($submission->accessories ?? []) === 0) {
-            throw ValidationException::withMessages(['apply_accessories' =>
-                '本次没有配件明细；不能用空清单覆盖已有已审核配件']);
-        }
-        // Packaging declarations cannot become approved truth if the carton is
-        // mathematically too small to contain the stated number of sales packs.
-        if ($data['decision'] === 'approved') {
-            $m = $submission->measurements ?? [];
-            $package = ['package_length_cm','package_width_cm','package_height_cm'];
-            $carton = ['carton_length_cm','carton_width_cm','carton_height_cm'];
-            if (collect([...$package, ...$carton, 'units_per_carton'])
-                ->every(fn ($key) => is_numeric($m[$key] ?? null) && (float) $m[$key] > 0)) {
-                $productVolume = array_product(array_map(fn ($key) => (float) $m[$key], $package));
-                $cartonVolume = array_product(array_map(fn ($key) => (float) $m[$key], $carton));
-                if ($cartonVolume < $productVolume * (float) $m['units_per_carton']) {
-                    throw ValidationException::withMessages(['measurements' =>
-                        '单件包装体积 × 装箱数量超过外箱容积，请工厂核实后重新提交']);
-                }
-            }
-        }
         DB::transaction(function () use ($request, $product, $submission, $data): void {
             Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
             $record = ProductParameterSubmission::query()->lockForUpdate()->findOrFail($submission->id);
             abort_unless($record->product_id === $product->id && $record->status === 'submitted', 422);
+            abort_unless((int)$record->created_by!==(int)$request->user()->id,403,'不能审核自己的填报');
+            $master=app(\App\Modules\Products\Application\SharedProductParameters::class);
+            $before=$master->forProductIds([$product->id])[$product->id]??null;
+            abort_unless($before,404);
+            // Fail closed: an approved measurement-only submission cannot silently
+            // erase the last approved accessories snapshot, even if a client sends
+            // apply_accessories=true directly rather than using the checkbox UI.
+            if ($data['decision'] === 'approved' && ($data['apply_accessories'] ?? false)
+                && count($record->accessories ?? []) === 0) {
+                throw ValidationException::withMessages(['apply_accessories' =>
+                    '本次没有配件明细；不能用空清单覆盖已有已审核配件']);
+            }
+            // Packaging declarations cannot become approved truth if the carton is
+            // mathematically too small to contain the stated number of sales packs.
+            if ($data['decision'] === 'approved') {
+                $m = $record->measurements ?? [];
+                $package = ['package_length_cm','package_width_cm','package_height_cm'];
+                $carton = ['carton_length_cm','carton_width_cm','carton_height_cm'];
+                if (collect([...$package, ...$carton, 'units_per_carton'])
+                    ->every(fn ($key) => is_numeric($m[$key] ?? null) && (float) $m[$key] > 0)) {
+                    $productVolume = array_product(array_map(fn ($key) => (float) $m[$key], $package));
+                    $cartonVolume = array_product(array_map(fn ($key) => (float) $m[$key], $carton));
+                    if ($cartonVolume < $productVolume * (float) $m['units_per_carton']) {
+                        throw ValidationException::withMessages(['measurements' =>
+                            '单件包装体积 × 装箱数量超过外箱容积，请工厂核实后重新提交']);
+                    }
+                }
+            }
+
             $record->update(['status' => $data['decision'], 'reviewed_by' => $request->user()->id,
                 'reviewed_at' => now(), 'review_note' => $data['review_note'] ?? null]);
             if ($data['decision'] === 'approved' && ($data['apply_accessories'] ?? false)) {
@@ -252,31 +266,32 @@ final class ProductParameterFactoryController
                     ]);
                 }
             }
+            $master->recordEffectiveChange($product->id,$before,$request->user(),'factory_evidence_'.$data['decision']);
+            $this->audit($request, 'product.parameter_submission.'.$data['decision'],
+                $record->id, null, ['product_id' => $product->id, 'review_note' => $data['review_note'] ?? null,
+                    'apply_accessories' => $data['apply_accessories'] ?? false,'shared_revision'=>$record->measurements['_shared_revision']??null]);
         });
         // Approval of evidence does NOT auto-change products.weight_kg or fulfillment snapshots.
-        $this->audit($request, 'product.parameter_submission.'.$data['decision'],
-            $submission->id, null, ['product_id' => $product->id, 'review_note' => $data['review_note'] ?? null,
-                'apply_accessories' => $data['apply_accessories'] ?? false]);
         return back()->with('success', '审核结果已记录');
     }
 
-    private function assignedTask(Request $request, Product $product): ProductParameterTask
+    private function assignedTask(Request $request, Product $product,bool $lock=false): ProductParameterTask
     {
         abort_unless($request->user()?->can('products.parameters.submit'), 403, '这是工厂专属填报入口，请使用已被指派的工厂账号登录。');
         $task = ProductParameterTask::query()->where('product_id', $product->id)
-            ->where('enabled', true)->where('assigned_user_id', $request->user()->id)->first();
+            ->where('enabled', true)->where('assigned_user_id', $request->user()->id)->when($lock,fn($q)=>$q->lockForUpdate())->first();
         abort_unless($task !== null, 403, '当前账号未获指派本产品的填写任务；请核对登录账号或联系管理员分配。');
         return $task;
     }
 
-    private function entryTask(Request $request, Product $product): ?ProductParameterTask
+    private function entryTask(Request $request, Product $product,bool $lock=false): ?ProductParameterTask
     {
         // Product viewers edit only products they are already authorized to view.
         // Task-only factory staff must remain scoped to their assigned product.
         if ($request->user()?->can('products.view')) {
             return null;
         }
-        return $this->assignedTask($request, $product);
+        return $this->assignedTask($request, $product,$lock);
     }
 
     private function mustManage(Request $request): void
@@ -315,7 +330,7 @@ final class ProductParameterFactoryController
     private function serialize(ProductParameterSubmission $s): array
     {
         return ['id' => $s->id, 'status' => $s->status,
-            'measurements' => $s->measurements ?? [], 'accessories' => $s->accessories ?? [],
+            'measurements' => array_intersect_key($s->measurements ?? [],array_flip(self::MEASUREMENT_FIELDS)), 'shared_revision'=>$s->measurements['_shared_revision']??null, 'accessories' => $s->accessories ?? [],
             'notes' => $s->notes, 'media' => $s->media->map(fn ($m) => ['id' => $m->id,
                 'name' => $m->original_name, 'url' => route('products.parameter.media', $m->id)])->all()];
     }

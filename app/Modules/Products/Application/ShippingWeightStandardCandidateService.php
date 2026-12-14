@@ -154,67 +154,43 @@ final class ShippingWeightStandardCandidateService
         int $candidateId,
         int $reviewedByUserId,
         bool $confirmed = false,
+        ?string $expectedRevision = null,
     ): ?string {
-        $candidate = ProductShippingWeightStandardCandidate::findOrFail($candidateId);
-
-        if ($candidate->workflow_status !== 'pending') {
-            throw new RuntimeException("Candidate {$candidateId} is not in pending status.");
-        }
-
-        $product = Product::findOrFail($candidate->product_id);
-
-        if (!$confirmed && $product->shipping_weight_kg !== null) {
-            return 'confirm_required';
-        }
-
-        DB::transaction(function () use ($candidate, $product, $reviewedByUserId): void {
-            // Supersede only the previous adopted candidate currently pointed to by the product, if different
-            $previousId = (int) $product->shipping_weight_standard_candidate_id;
-            if ($previousId && $previousId !== $candidate->id) {
-                ProductShippingWeightStandardCandidate::where('id', $previousId)
-                    ->where('workflow_status', 'adopted')
-                    ->update(['workflow_status' => 'superseded']);
-            }
-
-            $now = now();
-            $candidate->update([
-                'workflow_status' => 'adopted',
-                'reviewed_by_user_id' => $reviewedByUserId,
-                'reviewed_at' => $now,
-            ]);
-
-            $product->update([
-                'shipping_weight_kg' => $candidate->suggested_weight_kg,
-                'shipping_weight_standard_candidate_id' => $candidate->id,
-                'shipping_weight_evidence_id' => null,
-            ]);
+        $candidate=ProductShippingWeightStandardCandidate::findOrFail($candidateId);
+        $actor=\App\Modules\Identity\Infrastructure\Models\User::findOrFail($reviewedByUserId);
+        abort_unless($actor->is_active&&$actor->can('products.operate'),403);
+        return DB::transaction(function()use($candidate,$actor,$confirmed,$expectedRevision):?string{
+            $product=Product::query()->businessCatalog()->whereKey($candidate->product_id)->lockForUpdate()->firstOrFail();
+            $candidate=ProductShippingWeightStandardCandidate::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+            if($candidate->workflow_status!=='pending')throw new RuntimeException("Candidate {$candidate->id} is not in pending status.");
+            $master=app(SharedProductParameters::class);
+            $before=$master->forProductIds([$product->id])[$product->id];
+            if(!is_string($expectedRevision)||!hash_equals($before['revision'],$expectedRevision))
+                throw \Illuminate\Validation\ValidationException::withMessages(['revision'=>'商品参数已变化，请重新加载后采纳。']);
+            if(!$confirmed&&$product->shipping_weight_kg!==null)return 'confirm_required';
+            $previousId=(int)$product->shipping_weight_standard_candidate_id;
+            if($previousId&&$previousId!==$candidate->id)
+                ProductShippingWeightStandardCandidate::whereKey($previousId)->where('workflow_status','adopted')->update(['workflow_status'=>'superseded']);
+            $candidate->update(['workflow_status'=>'adopted','reviewed_by_user_id'=>$actor->id,'reviewed_at'=>now()]);
+            $product->update(['shipping_weight_kg'=>$candidate->suggested_weight_kg,'shipping_weight_standard_candidate_id'=>$candidate->id,'shipping_weight_evidence_id'=>null]);
+            $master->recordEffectiveChange($product->id,$before,$actor,'shipping_weight_candidate_adopted');
+            return null;
         });
-
-        return null;
     }
 
-    /**
-     * Reject a candidate. Rejection note is optional.
-     */
-    public function reject(
-        int $candidateId,
-        int $reviewedByUserId,
-        ?string $rejectionNote = null,
-    ): ProductShippingWeightStandardCandidate {
-        $candidate = ProductShippingWeightStandardCandidate::findOrFail($candidateId);
-
-        if ($candidate->workflow_status !== 'pending') {
-            throw new RuntimeException("Candidate {$candidateId} is not in pending status.");
-        }
-
-        $candidate->update([
-            'workflow_status' => 'rejected',
-            'reviewed_by_user_id' => $reviewedByUserId,
-            'reviewed_at' => now(),
-            'rejection_note' => $rejectionNote,
-        ]);
-
-        return $candidate->fresh();
+    /** Reject a candidate without mutating effective product parameters. */
+    public function reject(int $candidateId,int $reviewedByUserId,?string $rejectionNote=null): ProductShippingWeightStandardCandidate
+    {
+        $candidate=ProductShippingWeightStandardCandidate::findOrFail($candidateId);
+        $actor=\App\Modules\Identity\Infrastructure\Models\User::findOrFail($reviewedByUserId);
+        abort_unless($actor->is_active&&$actor->can('products.operate'),403);
+        return DB::transaction(function()use($candidate,$actor,$rejectionNote){
+            Product::query()->whereKey($candidate->product_id)->lockForUpdate()->firstOrFail();
+            $candidate=ProductShippingWeightStandardCandidate::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+            if($candidate->workflow_status!=='pending')throw new RuntimeException("Candidate {$candidate->id} is not in pending status.");
+            $candidate->update(['workflow_status'=>'rejected','reviewed_by_user_id'=>$actor->id,'reviewed_at'=>now(),'rejection_note'=>$rejectionNote]);
+            return $candidate;
+        });
     }
 
     /** @param  float[]  $values sorted ascending */

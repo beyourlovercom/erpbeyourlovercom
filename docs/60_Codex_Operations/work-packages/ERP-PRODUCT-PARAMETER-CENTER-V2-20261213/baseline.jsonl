@@ -1,0 +1,19 @@
+{"phase": "baseline", "density": "sparse", "sku": 195, "history": 195, "expected_filled": 146}
+{"op": "default", "n": 10, "p95_ms": 35.5, "median_ms": 31, "sql_max": 14, "rows_examined_max": 1709, "rows_sent_max": 187, "peak_extra_mib": 0.81}
+{"op": "filled", "n": 10, "p95_ms": 149.6, "median_ms": 145, "sql_max": 32, "rows_examined_max": 3863, "rows_sent_max": 896, "peak_extra_mib": 1.57}
+{"op": "unfilled", "n": 10, "p95_ms": 116.1, "median_ms": 114.4, "sql_max": 32, "rows_examined_max": 3632, "rows_sent_max": 792, "peak_extra_mib": 1.57}
+{"op": "filtered_page2", "n": 10, "p95_ms": 171.2, "median_ms": 144.6, "sql_max": 32, "rows_examined_max": 3912, "rows_sent_max": 895, "peak_extra_mib": 1.57}
+{"op": "save_refresh", "n": 10, "p95_ms": 178.2, "median_ms": 167.4, "sql_max": 63, "rows_examined_max": 5858, "rows_sent_max": 913, "peak_extra_mib": 1.61}
+{"op": "overview", "n": 10, "p95_ms": 122.4, "median_ms": 119.5, "sql_max": 26, "rows_examined_max": 3794, "rows_sent_max": 739, "peak_extra_mib": 1.57}
+{"phase": "baseline", "density": "sparse", "sku": 1000, "history": 1000, "expected_filled": 750}
+{"op": "default", "n": 10, "p95_ms": 33.3, "median_ms": 33.2, "sql_max": 14, "rows_examined_max": 6369, "rows_sent_max": 187, "peak_extra_mib": 0.81}
+{"op": "filled", "n": 10, "p95_ms": 602.9, "median_ms": 595.8, "sql_max": 105, "rows_examined_max": 38137, "rows_sent_max": 3713, "peak_extra_mib": 1.84}
+{"op": "unfilled", "n": 10, "p95_ms": 565.6, "median_ms": 562.3, "sql_max": 105, "rows_examined_max": 37818, "rows_sent_max": 3611, "peak_extra_mib": 1.83}
+{"op": "filtered_page2", "n": 10, "p95_ms": 789, "median_ms": 661.3, "sql_max": 105, "rows_examined_max": 38185, "rows_sent_max": 3712, "peak_extra_mib": 1.84}
+{"op": "save_refresh", "n": 10, "p95_ms": 852.1, "median_ms": 777.1, "sql_max": 136, "rows_examined_max": 47858, "rows_sent_max": 3730, "peak_extra_mib": 1.88}
+{"op": "overview", "n": 10, "p95_ms": 790.2, "median_ms": 647.4, "sql_max": 99, "rows_examined_max": 39623, "rows_sent_max": 3556, "peak_extra_mib": 1.86}
+{"phase": "baseline", "density": "sparse", "sku": 5000, "history": 5000, "expected_filled": 3750}
+{"op": "default", "n": 10, "p95_ms": 41.6, "median_ms": 39.2, "sql_max": 14, "rows_examined_max": 20419, "rows_sent_max": 187, "peak_extra_mib": 0.81}
+{"op": "filled", "n": 10, "p95_ms": 4039.5, "median_ms": 3260.6, "sql_max": 465, "rows_examined_max": 785472, "rows_sent_max": 17713, "peak_extra_mib": 2.92}
+{"op": "unfilled", "n": 10, "p95_ms": 4046.2, "median_ms": 3166.7, "sql_max": 465, "rows_examined_max": 781715, "rows_sent_max": 17611, "peak_extra_mib": 2.88}
+{"op": "filtered_page2", "n": 10, "p95_ms": 4157.4, "median_ms": 3791.9, "sql_max": 465, "rows_examined_max": 785535, "rows_sent_max": 17712, "peak_extra_mib": 2.92}

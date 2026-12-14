@@ -78,21 +78,13 @@ final class ProductWeightEvidenceService
      */
     public function adoptEvidence(Model $evidence, bool $confirmed, ?int $actorUserId): ?string
     {
-        $product = $this->products->findById((int) $evidence->getAttribute('product_id'));
-        if ($product === null) {
-            return null;
-        }
-
-        $weightKind = $evidence->getAttribute('weight_kind');
-        [$targetField, $pointerField] = $this->fieldPair($weightKind);
-
-        $currentValue = $product->getAttribute($targetField);
-
-        if ($currentValue !== null && !$confirmed) {
-            return 'confirm_required';
-        }
-
-        DB::transaction(function () use ($evidence, $product, $targetField, $pointerField, $currentValue, $actorUserId): void {
+        return DB::transaction(function()use($evidence,$confirmed,$actorUserId): ?string {
+            $product=\App\Modules\Products\Infrastructure\Models\Product::query()->whereKey($evidence->getAttribute('product_id'))->lockForUpdate()->firstOrFail();
+            $evidence=$evidence->newQuery()->whereKey($evidence->getKey())->lockForUpdate()->firstOrFail();
+            if($evidence->getAttribute('status')!=='pending')throw \Illuminate\Validation\ValidationException::withMessages(['evidence'=>'证据已处理，请刷新。']);
+            [$targetField,$pointerField]=$this->fieldPair($evidence->getAttribute('weight_kind'));
+            $currentValue=$product->getAttribute($targetField);
+            if($currentValue!==null&&!$confirmed)return 'confirm_required';
             $before = [
                 'product_id' => $product->getKey(),
                 'sku' => $product->getAttribute('sku'),
@@ -104,6 +96,7 @@ final class ProductWeightEvidenceService
             $this->products->update($product, [
                 $targetField => $evidence->getAttribute('observed_weight_kg'),
                 $pointerField => $evidence->getKey(),
+                ...($targetField==='shipping_weight_kg'?['shipping_weight_standard_candidate_id'=>null]:[]),
             ]);
 
             $this->evidences->update($evidence, [
@@ -128,66 +121,72 @@ final class ProductWeightEvidenceService
                     'source_type' => $evidence->getAttribute('source_type'),
                 ],
             );
+            return null;
         });
-
-        return null;
     }
 
     public function rejectEvidence(Model $evidence, ?string $rejectionNote, ?int $actorUserId): void
     {
-        $this->evidences->update($evidence, [
-            'status' => 'rejected',
-            'reviewed_by_user_id' => $actorUserId,
-            'reviewed_at' => now(),
-            'rejection_note' => $rejectionNote,
-        ]);
-
-        $this->audit->record(
-            actor: $this->actor($actorUserId),
-            action: 'product.weight_evidence.rejected',
-            entityType: 'product_weight_evidence',
-            entityId: $evidence->getKey(),
-            after: [
-                'product_id' => $evidence->getAttribute('product_id'),
-                'evidence_id' => $evidence->getKey(),
+        DB::transaction(function()use($evidence,$rejectionNote,$actorUserId){
+            \App\Modules\Products\Infrastructure\Models\Product::query()->whereKey($evidence->getAttribute('product_id'))->lockForUpdate()->firstOrFail();
+            $evidence=$evidence->newQuery()->whereKey($evidence->getKey())->lockForUpdate()->firstOrFail();
+            if($evidence->getAttribute('status')!=='pending')throw \Illuminate\Validation\ValidationException::withMessages(['evidence'=>'证据已处理，请刷新。']);
+            $this->evidences->update($evidence, [
+                'status' => 'rejected',
+                'reviewed_by_user_id' => $actorUserId,
+                'reviewed_at' => now(),
                 'rejection_note' => $rejectionNote,
-            ],
-        );
+            ]);
+
+            $this->audit->record(
+                actor: $this->actor($actorUserId),
+                action: 'product.weight_evidence.rejected',
+                entityType: 'product_weight_evidence',
+                entityId: $evidence->getKey(),
+                after: [
+                    'product_id' => $evidence->getAttribute('product_id'),
+                    'evidence_id' => $evidence->getKey(),
+                    'rejection_note' => $rejectionNote,
+                ],
+            );
+        });
     }
 
     public function clearWeight(Model $product, string $weightKind, ?int $actorUserId): void
     {
-        [$targetField, $pointerField] = $this->fieldPair($weightKind);
+        DB::transaction(function()use($product,$weightKind,$actorUserId){
+            $product=$product->newQuery()->whereKey($product->getKey())->lockForUpdate()->firstOrFail();
+            [$targetField, $pointerField] = $this->fieldPair($weightKind);
 
-        $before = [
-            'product_id' => $product->getKey(),
-            'sku' => $product->getAttribute('sku'),
-            'target_field' => $targetField,
-            'before_value' => $product->getAttribute($targetField),
-            'evidence_id' => $product->getAttribute($pointerField),
-        ];
-
-        DB::transaction(function () use ($product, $targetField, $pointerField): void {
-            $this->products->update($product, [
-                $targetField => null,
-                $pointerField => null,
-            ]);
-        });
-
-        $this->audit->record(
-            actor: $this->actor($actorUserId),
-            action: 'product.weight.cleared',
-            entityType: 'product',
-            entityId: $product->getKey(),
-            before: $before,
-            after: [
+            $before = [
                 'product_id' => $product->getKey(),
                 'sku' => $product->getAttribute('sku'),
                 'target_field' => $targetField,
-                'after_value' => null,
-                'evidence_id' => null,
-            ],
-        );
+                'before_value' => $product->getAttribute($targetField),
+                'evidence_id' => $product->getAttribute($pointerField),
+            ];
+
+                $this->products->update($product, [
+                    $targetField => null,
+                    $pointerField => null,
+                    ...($targetField==='shipping_weight_kg'?['shipping_weight_standard_candidate_id'=>null]:[]),
+                ]);
+
+            $this->audit->record(
+                actor: $this->actor($actorUserId),
+                action: 'product.weight.cleared',
+                entityType: 'product',
+                entityId: $product->getKey(),
+                before: $before,
+                after: [
+                    'product_id' => $product->getKey(),
+                    'sku' => $product->getAttribute('sku'),
+                    'target_field' => $targetField,
+                    'after_value' => null,
+                    'evidence_id' => null,
+                ],
+            );
+        });
     }
 
     /**
@@ -203,11 +202,11 @@ final class ProductWeightEvidenceService
     ): Model {
         [$targetField, $pointerField] = $this->fieldPair($weightKind);
 
-        $currentValue = $product->getAttribute($targetField);
-
         $evidence = null;
 
-        DB::transaction(function () use ($product, $weightKind, $newValue, $actorUserId, $targetField, $pointerField, $currentValue, &$evidence): void {
+        DB::transaction(function () use ($product, $weightKind, $newValue, $actorUserId, $targetField, $pointerField, &$evidence): void {
+            $product=$product->newQuery()->whereKey($product->getKey())->lockForUpdate()->firstOrFail();
+            $currentValue=$product->getAttribute($targetField);
             $evidence = $this->evidences->create([
                 'product_id' => $product->getKey(),
                 'weight_kind' => $weightKind,
@@ -231,6 +230,7 @@ final class ProductWeightEvidenceService
             $this->products->update($product, [
                 $targetField => $newValue,
                 $pointerField => $evidence->getKey(),
+                ...($targetField==='shipping_weight_kg'?['shipping_weight_standard_candidate_id'=>null]:[]),
             ]);
 
             $actor = $this->actor($actorUserId);
@@ -483,7 +483,7 @@ final class ProductWeightEvidenceService
             return AuditActor::user(Auth::user(), AuditSource::Web);
         }
 
-        return AuditActor::system(AuditSource::System);
+        return AuditActor::system(AuditSource::InternalSystem);
     }
 
     private function emptyPreviewResult(array $errors = []): array

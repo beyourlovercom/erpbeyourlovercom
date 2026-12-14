@@ -37,8 +37,11 @@ final class Product360PackagingTabIntegrationTest extends TestCase
             'scenario'=>'Synthetic package only',
             'version'=>'uat-v1',
             'units_per_carton'=>4,
+            'shared_revision'=>app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$p->id])[$p->id]['revision'],
         ])->assertRedirect();
         $this->assertDatabaseCount('product_packaging_profiles',1);
+        $this->assertDatabaseHas('product_packaging_profiles',['product_id'=>$p->id,'units_per_carton'=>null]);
+        $this->put('/products/'.$p->id.'/packaging',['preset_key'=>'carton','units_per_carton'=>6])->assertSessionHasErrors('shared_revision');
         $this->get('/products/'.$p->id)->assertOk()
             ->assertInertia(fn($page)=>$page->component('Products/Show')
                 ->where('packagingProfile.preset_key','carton')

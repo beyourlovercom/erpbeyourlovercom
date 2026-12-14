@@ -905,6 +905,7 @@ final class ProductController
         }
 
         $data = $request->validate([
+            'shared_revision'=>['sometimes','required','string','size:64'],
             'sku' => ['nullable', 'string', 'max:128', 'unique:products,sku,'.$id],
             'label_sku' => ['nullable', 'string', 'max:128', Rule::unique('products', 'label_sku')->ignore($id)],
             'label_description' => ['nullable', 'string', 'max:512'],
@@ -943,7 +944,20 @@ final class ProductController
                 $fields = \App\Modules\Products\Application\ProductCustomsProfile::fields();
                 $current = Product::query()->lockForUpdate()->findOrFail($product->getKey());
                 $before = $current->only($fields);
-                $this->products->updateProduct($current, $data);
+                $shared=app(\App\Modules\Products\Application\SharedProductParameters::class);
+                $patch=[]; $native=array_flip(\App\Modules\Products\Application\SharedProductParameters::NATIVE_FIELDS);
+                foreach(array_intersect_key($data,$native) as $column=>$value){
+                    $old=$current->getAttribute($column);
+                    $v=$value===null||$value===''?null:($column==='barcode_69'?(string)$value:(float)$value);
+                    $old=$old===null?null:($column==='barcode_69'?(string)$old:(float)$old);
+                    if($v!==$old)$patch[$native[$column]]=$v;
+                }
+                if($patch){
+                    if(!isset($data['shared_revision']))throw \Illuminate\Validation\ValidationException::withMessages(['shared_revision'=>'请在产品参数表中重新加载后维护。']);
+                    $shared->saveOperatorPatch($current->id,$data['shared_revision'],$patch,$request->user());
+                    $current->refresh();
+                }
+                $this->products->updateProduct($current, array_diff_key($data,$native,['shared_revision'=>true]));
                 $after = $current->refresh()->only($fields);
                 if ($before !== $after) {
                     $this->audit->record(AuditActor::user($request->user(), AuditSource::Web),

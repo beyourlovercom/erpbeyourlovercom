@@ -102,6 +102,7 @@ const reviewParameterFields = [
 const reviewInitial = () => Object.fromEntries(reviewParameterFields.map(
   field => [field.key, String((props.sharedPackagingMeasurements && field.key in props.sharedPackagingMeasurements ? props.sharedPackagingMeasurements[field.key] : props.approvedParameterMeasurements?.[field.key]) ?? '')]
 )) as Record<string, string>
+let originalMeasurements=reviewInitial()
 const parametersForm = useForm({
   barcode_69: String(props.product.barcode_69 ?? ''),
   has_battery: Boolean(props.product.has_battery ?? true),
@@ -126,7 +127,8 @@ function beginParametersEdit() {
     parametersForm[field.key] = String(props.product[field.key] ?? '')
   }
   Object.assign(parametersForm, customsInitial(props.product))
-  parametersForm.review_measurements = reviewInitial()
+  originalMeasurements=reviewInitial()
+  parametersForm.review_measurements = {...originalMeasurements}
   parametersForm.clearErrors()
   parametersEditing.value = true
   parametersSaved.value = false
@@ -153,9 +155,10 @@ function selectLiquidOption(value: boolean, event: Event) {
   parametersForm.has_liquid = value
 }
 function saveInlineParameters() {
+  if(!editRevision.value){parametersForm.setError('barcode_69','参数版本缺失，请重新加载页面后编辑。');return}
   parametersForm.transform(data => {
     const { review_measurements, ...main } = data
-    const initial = reviewInitial()
+    const initial = originalMeasurements
     const measurements = Object.fromEntries(Object.entries(review_measurements).filter(
       ([key, value]) => String(value).trim() !== String(initial[key] ?? '').trim()
     ))
