@@ -47,7 +47,7 @@ type Row = {
   recipient_name:string|null; phone:string|null; recipient_customs_id?:string|null; country:string|null; state:string|null; city:string|null; postal_code:string|null
   carrier:string|null; service:string|null; carrier_selection_source?:string|null; carrier_ready?:boolean; tracking_number:string|null; shipment_status:string|null; shipped_at:string|null
   speeda_dispatch?:{status:string;failure_code?:string|null;provider_order_no?:string|null}|null
-  speeda_readback?:{status:string;checked_at:string}|null
+  speeda_readback?:{status:string;checked_at:string;fulfillment_status?:string}|null
   procurement?:PurchaseInfo|null
   review_status:'approved'|'pending'|'stockout'|'conflict'; exception_type?:string; exception_reason?:string; export_blockers:string[]; items:Item[]; has_liquid?:boolean; liquid_skus?:string[]
 }
@@ -124,6 +124,7 @@ const speedaLabel=(row:Row)=>{
   if(state==='tracking_verified')return '单号已核实 · 待发货'
   if(state==='oms_unverified')return '已获建单回执 · 待核实'
   if(state==='exception')return '异常 · 核对原单'
+  if(row.speeda_readback?.fulfillment_status)return speedaStatusText(row.speeda_readback.fulfillment_status)
   if(row.tracking_number)return '已有单号'
   return row.speeda_readback?speedaStatusText(row.speeda_readback.status):'等待查询'
 }
@@ -132,7 +133,7 @@ const speedaStatusText=(status:string)=>({
   matched:'已查询到单号 · 待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
-  auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
+  auto_shipped:'已核实交运',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
 } as Record<string,string>)[status]??'结果待核对'
 const querySpeeda=async()=>{
   if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return
