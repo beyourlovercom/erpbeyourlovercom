@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS attachment (
  id TEXT PRIMARY KEY, mailbox_id TEXT NOT NULL REFERENCES mailbox(id),
  digest TEXT NOT NULL, size INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mailbox_settings (
+ mailbox_id TEXT PRIMARY KEY REFERENCES mailbox(id), sync_days INTEGER NOT NULL CHECK(sync_days IN (30,90,365,0))
+);
+CREATE TABLE IF NOT EXISTS sender_preference (
+ actor TEXT PRIMARY KEY, mailbox_id TEXT NOT NULL REFERENCES mailbox(id)
+);
 CREATE TABLE IF NOT EXISTS api_nonce (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_event (
  id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, mailbox_id TEXT NOT NULL,
@@ -211,9 +217,99 @@ class Store:
                 previous = json.loads(self.open(old[0], "config", mailbox))
                 if previous["address"] != address:
                     raise ValueError("mailbox address is immutable; provision a new mailbox ID")
+            self._address_available(c, mailbox, address)
             encrypted = self.seal(canonical({"address": address, "password": password}), "config", mailbox)
             c.execute("UPDATE mailbox SET kind=?,config=?,enabled=? WHERE id=?", (kind, encrypted, int(enabled), mailbox))
             self.audit(c, actor, mailbox, "configure", mailbox)
+
+    def _address_available(self, c, mailbox, address):
+        for mid, cfg in c.execute("SELECT id,config FROM mailbox WHERE config IS NOT NULL AND id<>?", (mailbox,)):
+            if json.loads(self.open(cfg, "config", mid))["address"].lower() == address.lower():
+                raise ValueError("address already configured")
+
+    def provision(self, actor, address, password, kind, sync_days, admin=False):
+        checked_id(actor)
+        if kind not in ("personal", "shared", "public") or (kind != "personal" and not admin):
+            raise PermissionError("administrator required")
+        if type(sync_days) is not int or sync_days not in (30,90,365,0):
+            raise ValueError("invalid scope")
+        if not isinstance(address, str) or len(address) > 254 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_{}|~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", address):
+            raise ValueError("invalid address")
+        if not isinstance(password, str) or not password or len(password)>1024 or any(x in password for x in ("\r","\n","\x00")):
+            raise ValueError("invalid credential")
+        mailbox = uuid.uuid4().hex
+        with self.tx() as c:
+            self._address_available(c, mailbox, address)
+            cfg = self.seal(canonical({"address":address,"password":password}),"config",mailbox)
+            c.execute("INSERT INTO mailbox(id,kind,config,enabled) VALUES (?,?,?,0)",(mailbox,kind,cfg))
+            c.execute("INSERT INTO mailbox_settings VALUES (?,?)",(mailbox,sync_days))
+            if kind == "personal":
+                c.execute("INSERT INTO mailbox_grant VALUES (?,?,?,?,?)",(mailbox,actor,1,1,1))
+            self.audit(c,actor,mailbox,"provision_disabled",mailbox)
+        return mailbox
+
+    def update_disabled_settings(self, actor, mailbox, password, days, admin=False):
+        if not isinstance(password, str) or not password or len(password)>1024 or any(x in password for x in ("\r","\n","\x00")):
+            raise ValueError("invalid credential")
+        if type(days) is not int or days not in (30,90,365,0):
+            raise ValueError("invalid scope")
+        with self.tx() as c:
+            row=c.execute("SELECT kind,config,enabled FROM mailbox WHERE id=?",(mailbox,)).fetchone()
+            if not row or not row[1]:
+                raise KeyError("mailbox not found")
+            if row[2]:
+                raise PermissionError("active mailbox rotation is gated")
+            if row[0]=="personal":
+                self.require(c,actor,mailbox,"can_manage")
+            elif not admin:
+                raise PermissionError("administrator required")
+            old=c.execute("SELECT sync_days FROM mailbox_settings WHERE mailbox_id=?",(mailbox,)).fetchone()
+            if old and old[0]!=days and c.execute("SELECT 1 FROM folder_cursor WHERE mailbox_id=? LIMIT 1",(mailbox,)).fetchone():
+                raise ValueError("explicit sync migration required")
+            cfg=json.loads(self.open(row[1],"config",mailbox))
+            cfg["password"]=password
+            c.execute("UPDATE mailbox SET config=? WHERE id=?",(self.seal(canonical(cfg),"config",mailbox),mailbox))
+            c.execute("INSERT OR REPLACE INTO mailbox_settings VALUES (?,?)",(mailbox,days))
+            self.audit(c,actor,mailbox,"update_disabled_settings",mailbox)
+
+    def settings(self, actor, admin=False):
+        own=self.mailboxes(actor)
+        with self.tx() as c:
+            pref=c.execute("SELECT mailbox_id FROM sender_preference WHERE actor=?",(actor,)).fetchone()
+            for item in own:
+                row=c.execute("SELECT sync_days FROM mailbox_settings WHERE mailbox_id=?",(item["id"],)).fetchone()
+                item["sync_days"]=row[0] if row else 30
+                item["default"]=bool(pref and pref[0]==item["id"] and item["send"] and item["enabled"])
+            shared=[]
+            if admin:
+                for mid,kind,cfg,enabled in c.execute("SELECT id,kind,config,enabled FROM mailbox WHERE kind IN ('shared','public') ORDER BY id"):
+                    row=c.execute("SELECT sync_days FROM mailbox_settings WHERE mailbox_id=?",(mid,)).fetchone()
+                    grants=c.execute("SELECT actor,can_read,can_send,can_manage FROM mailbox_grant WHERE mailbox_id=? AND (can_read OR can_send OR can_manage)",(mid,)).fetchall()
+                    shared.append({"id":mid,"kind":kind,"address":json.loads(self.open(cfg,"config",mid))["address"] if cfg else None,"enabled":bool(enabled),"sync_days":row[0] if row else 30,
+                        "grants":[{"actor":a,"read":bool(r),"send":bool(d),"manage":bool(m)} for a,r,d,m in grants]})
+        return {"mailboxes":own,"shared":shared,"admin":admin}
+
+    def set_default(self, actor, mailbox):
+        with self.tx() as c:
+            self.require(c,actor,mailbox,"can_send")
+            self._credentials(c,mailbox)
+            c.execute("INSERT OR REPLACE INTO sender_preference VALUES (?,?)",(actor,mailbox))
+            self.audit(c,actor,mailbox,"default_sender",mailbox)
+
+    def update_scope(self, actor, mailbox, days, admin=False):
+        if type(days) is not int or days not in (30,90,365,0):
+            raise ValueError("invalid scope")
+        with self.tx() as c:
+            if not admin:
+                self.require(c,actor,mailbox,"can_manage")
+                kind=c.execute("SELECT kind FROM mailbox WHERE id=?",(mailbox,)).fetchone()
+                if not kind or kind[0]!="personal":
+                    raise PermissionError("administrator required")
+            old=c.execute("SELECT sync_days FROM mailbox_settings WHERE mailbox_id=?",(mailbox,)).fetchone()
+            if old and old[0]!=days and c.execute("SELECT 1 FROM folder_cursor WHERE mailbox_id=? LIMIT 1",(mailbox,)).fetchone():
+                raise ValueError("explicit sync migration required")
+            c.execute("INSERT OR REPLACE INTO mailbox_settings VALUES (?,?)",(mailbox,days))
+            self.audit(c,actor,mailbox,"sync_scope",mailbox)
 
     def mailboxes(self, actor):
         with self.tx() as c:

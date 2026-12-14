@@ -16,6 +16,8 @@ Run from this directory in a dedicated venv: `python -m pip install --only-binar
 
 ## ERP contract and gates
 
-Proposed settings: personal `我的邮箱`, administrator `共享邮箱管理`, write-only provider authorization value, secure connection test, initial scope, default sender. Require existing ERP account/permission sources, CSRF, authenticated server-side actor, private TLS tunnel, secure key delivery and mailbox/business scope checks. No browser direct calls to the mail service. Existing marketing email routes remain unchanged.
+ERP pilot settings are implemented at /account/mailboxes: personal `我的邮箱`, administrator `共享邮箱管理`, write-only provider authorization value, explicitly gated connection test, initial scope, default sender. New mailboxes are disabled; no real authentication or live enablement from this page. Require existing ERP account/permission sources, CSRF, authenticated server-side actor, private TLS tunnel, secure key delivery and mailbox/business scope checks. No browser direct calls to the mail service. Existing marketing email routes remain unchanged.
 
 Before enabling real mail: independently verify resource budget, service account/private network, encrypted keys/backups and restore, service startup/restart recovery without affecting ERP, explicit test-account authorization, then one controlled IMAP/SMTP round trip and provider readback. Full M1–M3 acceptance remains incomplete. No Ticket OS/EDM changes.
+
+The ERP gateway is default-off and explicitly limited to local/testing loopback. BYL_MAIL_TEST_PYTHON pointing to an isolated venv enables the actual Laravel-to-Python loopback feature test; run vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php --no-coverage from the repository root. Actual provider connection and browser UAT are separate gates.

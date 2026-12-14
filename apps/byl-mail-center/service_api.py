@@ -62,12 +62,31 @@ class Service:
                 return (200 if healthy else 503), {"healthy": healthy, "mode": "isolated-development"}
             if method == "GET" and path == "/v1/mailboxes":
                 return 200, {"mailboxes": self.store.mailboxes(actor)}
+            admin = actor in self.admins
+            if method == "GET" and path == "/v1/settings":
+                return 200, self.store.settings(actor, admin=admin)
+            if method == "POST" and path == "/v1/settings/provision":
+                strict_fields(data, ("address","password","kind","sync_days"))
+                mailbox = self.store.provision(actor, admin=admin, **data)
+                return 201, {"id":mailbox,"enabled":False}
             parts = path.split("/")
             if len(parts) < 5 or parts[:3] != ["", "v1", "mailboxes"]:
                 return 404, {"error": "not_found"}
             mailbox = checked_id(parts[3])
             action = parts[4]
             admin = actor in self.admins
+            if len(parts) == 5 and method == "POST" and action == "settings":
+                strict_fields(data, ("password","days"))
+                self.store.update_disabled_settings(actor,mailbox,admin=admin,**data)
+                return 200, {"updated":True}
+            if len(parts) == 5 and method == "POST" and action == "default":
+                strict_fields(data, ())
+                self.store.set_default(actor, mailbox)
+                return 200, {"updated":True}
+            if len(parts) == 5 and method == "POST" and action == "scope":
+                strict_fields(data, ("days",))
+                self.store.update_scope(actor, mailbox, data["days"], admin=admin)
+                return 200, {"updated":True}
             if len(parts) == 5 and method == "POST" and action == "configure":
                 strict_fields(data, ("address", "password", "kind", "enabled"))
                 self.store.configure(actor, mailbox, admin=admin, **data)

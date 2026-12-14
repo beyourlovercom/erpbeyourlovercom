@@ -6,6 +6,10 @@ on:
     paths:
       - 'apps/byl-mail-center/**'
       - '.github/workflows/byl-mail-center-contract.yml'
+      - 'app/Modules/Identity/**'
+      - 'resources/js/Pages/Identity/Account/**'
+      - 'resources/js/Components/AppShell/UserAccountMenu.vue'
+      - 'tests/Feature/Identity/Mailbox*Test.php'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +22,7 @@ concurrency:
 jobs:
   isolated-contract:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,6 +31,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - name: Install isolated pinned test dependencies
         working-directory: apps/byl-mail-center
@@ -38,3 +43,9 @@ jobs:
         run: |
           php -l erp_contract.php
           python -m unittest discover -s tests -v
+      - name: Install ERP test dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Actual ERP session and independent loopback integration
+        run: |
+          export BYL_MAIL_TEST_PYTHON="$(command -v python)"
+          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php --no-coverage

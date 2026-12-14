@@ -70,6 +70,7 @@ const logout = () => router.post('/logout')
       <div class="shell-account-actions" role="presentation">
         <button ref="firstMenuItem" class="shell-account-action" type="button" role="menuitem" @click="visit('/account/profile')">个人信息</button>
         <button class="shell-account-action" type="button" role="menuitem" @click="visit('/account/password')">修改密码</button>
+        <button class="shell-account-action" type="button" role="menuitem" @click="visit('/account/mailboxes')">我的邮箱</button>
         <button class="shell-account-action shell-account-logout" type="button" role="menuitem" @click="logout">退出登录</button>
       </div>
     </div>
