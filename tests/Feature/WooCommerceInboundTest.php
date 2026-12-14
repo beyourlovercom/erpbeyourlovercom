@@ -517,10 +517,22 @@ final class WooCommerceInboundTest extends TestCase
 
         // Query update simulates an old row without invoking the new model writer.
         $address->newQuery()->whereKey($address->id)->update(['province_state' => 'B']);
+        $plan = hash('sha256', json_encode([[(int) $address->order_id, (int) $address->id, 'ES', 'B', 'Barcelona']], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
         $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id])
-            ->expectsOutput('{"mode":"read_only","scanned":1,"recognized":1,"manual_protected":0,"allocated_or_shipment":0,"eligible":1,"eligible_by_country":{"ES":1}}')
+            ->expectsOutput('{"mode":"read_only","scanned":1,"recognized":1,"manual_protected":0,"allocated_or_shipment":0,"eligible":1,"eligible_by_country":{"ES":1},"plan_sha256":"'.$plan.'"}')
             ->assertExitCode(0);
         self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id, '--apply' => true, '--expect-plan' => str_repeat('0', 64)])
+            ->assertExitCode(1);
+        self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id, '--apply' => true, '--expect-plan' => $plan])
+            ->assertExitCode(0);
+        self::assertSame('Barcelona', $address->fresh()->getRawOriginal('province_state'));
+        self::assertSame('Vic', $address->fresh()->city);
+        self::assertSame('08500', $address->fresh()->postal_code);
+        $this->assertDatabaseHas('audit_records', ['entity_id' => (string) $address->order_id, 'action' => 'order.province_normalized']);
+        $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $address->order_id, '--apply' => true, '--expect-plan' => $plan])
+            ->assertExitCode(1);
     }
 
     public function test_manual_erp_address_fields_win_over_repeated_woo_sync_and_unprotected_fields_can_update(): void
