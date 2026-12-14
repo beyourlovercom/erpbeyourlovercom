@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
 
 describe('OMS Grid preference normalization', () => {
   it('reserves a scrollable middle column and clamps invalid pin counts', () => {
@@ -108,4 +108,70 @@ it('merges previous visible canonical field into surviving legacy display column
  const value={columns:[{colId:'sku',hide:true,width:240},{colId:'of__derived__sku_display',hide:false,width:180},{colId:'of__order_items__sku',hide:false}]}
  const restored=sanitizeOmsGridPreference(value,['sku','of__order_items__sku'],{of__derived__sku_display:'sku'})
  expect(restored?.columns.map(c=>[c.colId,c.hide,c.width])).toEqual([['sku',false,240],['of__order_items__sku',false,undefined]])
+})
+
+it('migrates V1 pins from the saved order and hides every new optional field',()=>{
+ const old={version:1 as const,columns:[{colId:'sku',hide:false},{colId:'barcode_69',hide:false},{colId:'actions',hide:false}],pinnedLeft:1,pinnedRight:1,density:'compact' as const,pageSize:50}
+ const fixed=resolveFixedColumnIds(old)
+ const upgraded=[{colId:'new_front',hide:false},{colId:'actions',hide:false},{colId:'new_end',hide:false},{colId:'barcode_69'},{colId:'sku'}]
+ const restored=restoreSavedGridColumns(old.columns,upgraded,fixed,new Set())
+ expect(restored.map(c=>[c.colId,c.hide,c.pinned])).toEqual([['sku',false,'left'],['barcode_69',false,null],['new_front',true,null],['new_end',true,null],['actions',false,'right']])
+})
+it('retains the identity, direction and order of multiple pins regardless of new definitions',()=>{
+ const saved={version:1 as const,columns:['a','b','middle','d','e'].map(colId=>({colId,hide:false})),pinnedLeft:2,pinnedRight:2,fixedLeftIds:['b','a'],fixedRightIds:['e','d'],density:'compact' as const,pageSize:50}
+ const fixed=resolveFixedColumnIds(saved)
+ const result=restoreSavedGridColumns(saved.columns,[...saved.columns,{colId:'new',hide:false}],fixed,new Set())
+ expect(result.map(c=>c.colId)).toEqual(['b','a','middle','new','e','d'])
+ expect(result.find(c=>c.colId==='new')?.hide).toBe(true)
+ expect(sanitizeOmsGridPreference(serializeOmsGridPreference(saved),saved.columns.map(c=>c.colId))?.fixedRightIds).toEqual(['e','d'])
+})
+
+it('changing left count cannot shrink or reorder right pins and vice versa',()=>{
+ const fixed={left:['a','b'],right:['e','d']}
+ const columns=['a','b','c','d','e'].map(colId=>({colId,hide:false}))
+ expect(resizeFixedSide(fixed,'left',99,columns)).toEqual(fixed)
+ expect(resizeFixedSide(fixed,'right',99,columns)).toEqual(fixed)
+ expect(resizeFixedSide(fixed,'left',1,columns)).toEqual({left:['a'],right:['e','d']})
+ expect(resizeFixedSide(fixed,'right',1,columns)).toEqual({left:['a','b'],right:['e']})
+})
+it('keeps unavailable fixed IDs reserved across schema changes',()=>{
+ const raw={version:1,columns:[{colId:'a',hide:false},{colId:'b',hide:false},{colId:'c',hide:false}],fixedLeftIds:['a'],fixedRightIds:['c'],pinnedLeft:1,pinnedRight:1}
+ const restricted=sanitizeOmsGridPreference(raw,['a','b'])!
+ expect(restricted.fixedRightIds).toEqual(['c'])
+ expect(restoreSavedGridColumns(restricted.columns,[{colId:'a'},{colId:'b'},{colId:'new'}],resolveFixedColumnIds(restricted),new Set()).find(c=>c.colId==='new')?.pinned).toBeNull()
+})
+
+it('refuses to infer old pin identities when current locks would change the saved sides',()=>{
+ const raw={version:1,columns:['a','actions','middle','z'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1}
+ const value=sanitizeOmsGridPreference(raw,raw.columns.map(c=>c.colId))!
+ expect(verifyLegacyFixedIds(raw,value,raw.columns,new Set(),{right:['actions']})).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,raw.columns,new Set())).toEqual({left:['a'],right:['z']})
+})
+it('refuses to migrate missing visible legacy columns or an added default-visible field that displaces a pin',()=>{
+ const raw={version:1,columns:['a','b','c'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1}
+ const value=sanitizeOmsGridPreference(raw,['a','b','c'])!
+ expect(verifyLegacyFixedIds(raw,value,[{colId:'a'},{colId:'b'}],new Set())).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,[...raw.columns,{colId:'new',hide:false}],new Set())).toBeNull()
+ expect(verifyLegacyFixedIds(raw,value,[...raw.columns,{colId:'new',hide:true}],new Set())).toEqual({left:['a'],right:['c']})
+})
+
+it('retains the default-hidden identity across reloads even after a user explicitly displays the new field',()=>{
+ const raw={version:1,columns:['a','new','c'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['a'],fixedRightIds:['c'],defaultHiddenIds:['new']}
+ const value=sanitizeOmsGridPreference(raw,['a','new','c'])!
+ expect(value.defaultHiddenIds).toEqual(['new'])
+ expect(sanitizeOmsGridPreference(serializeOmsGridPreference(value),['a','new','c'])?.defaultHiddenIds).toEqual(['new'])
+})
+
+it('preserves metadata for temporarily unauthorized fields without rendering them',()=>{
+ const raw={version:1,columns:[{colId:'a',hide:false,width:160},{colId:'restricted',hide:false,width:203},{colId:'c',hide:false,width:180}],fixedLeftIds:['restricted','a'],fixedRightIds:['c'],pinnedLeft:2,pinnedRight:1}
+ const kept=retainOmsGridPreference(raw,['a','c'])!
+ const fixed=resolveFixedColumnIds(kept)
+ const visible=restoreSavedGridColumns(kept.columns,[{colId:'a'},{colId:'c'}],fixed,new Set())
+ expect(visible.map(c=>c.colId)).toEqual(['a','c'])
+ const edited=mergeUnavailableGridColumns([{colId:'a',hide:false,width:200},{colId:'c',hide:false,width:181}],kept.columns,new Set(['a','c']))
+ expect(edited.map(c=>c.colId)).toEqual(['a','restricted','c'])
+ expect(edited[1]).toMatchObject({colId:'restricted',width:203,hide:false})
+ const restored=restoreSavedGridColumns(edited,[{colId:'a'},{colId:'restricted'},{colId:'c'}],fixed,new Set())
+ expect(restored.map(c=>[c.colId,c.pinned])).toEqual([['restricted','left'],['a','left'],['c','right']])
+ expect(restored[0].width).toBe(203)
 })
