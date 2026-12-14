@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -10,7 +11,8 @@ class TestStore(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.store = Store(self.root / "mail")
+        self.key = os.urandom(32)
+        self.store = Store(self.root / "mail", self.key)
         self.store.seed_test_grant("m1", "actor-1", send=True)
         self.store.seed_test_grant("m2", "actor-2", send=True)
 
@@ -18,7 +20,7 @@ class TestStore(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_isolated_store(self):
-        other = Store(self.root / "other")
+        other = Store(self.root / "other", self.key)
         self.assertTrue(self.store.health())
         self.assertTrue(other.health())
         self.assertNotEqual(self.store.db, other.db)
@@ -30,7 +32,7 @@ class TestStore(unittest.TestCase):
         self.assertEqual(job, self.store.enqueue("actor-1","m1","k",b"fixture"))
         with self.assertRaises(ValueError):
             self.store.enqueue("actor-1","m1","k",b"changed")
-        self.assertEqual("queued", Store(self.root/"mail").state("actor-1","m1",job))
+        self.assertEqual("queued", Store(self.root/"mail", self.key).state("actor-1","m1",job))
 
     def test_acl_and_revocation(self):
         job = self.store.enqueue("actor-1","m1","k",b"fixture")
@@ -51,7 +53,7 @@ class TestStore(unittest.TestCase):
     def test_uncertain_restart_not_resent(self):
         job = self.store.enqueue("actor-1","m1","k",b"fixture")
         self.assertTrue(self.store.claim(job))
-        reopened = Store(self.root/"mail")
+        reopened = Store(self.root/"mail", self.key)
         self.assertEqual(1,reopened.recover_after_exclusive_stop())
         self.assertEqual("uncertain",reopened.state("actor-1","m1",job))
         self.assertFalse(reopened.claim(job))
@@ -66,7 +68,7 @@ class TestStore(unittest.TestCase):
 
     def test_durable_payload_after_restart(self):
         job = self.store.enqueue("actor-1","m1","k",b"fixture")
-        reopened = Store(self.root/"mail")
+        reopened = Store(self.root/"mail", self.key)
         self.assertTrue(reopened.claim(job))
         self.assertEqual(b"fixture",reopened.claimed_payload(job))
         reopened.finish(job,"accepted")
@@ -104,11 +106,12 @@ class TestStore(unittest.TestCase):
         ident = self.store.put_attachment("actor-1","m1",b"fixture")
         job = self.store.enqueue("actor-1","m1","k",b"fixture")
         target = self.root/"restored"
-        target.mkdir()
+        target.mkdir(mode=0o700)
         with sqlite3.connect(str(self.store.db)) as source, sqlite3.connect(str(target/"mail-center.sqlite3")) as dest:
             source.backup(dest)
         shutil.copytree(self.store.files,target/"attachments")
-        restored = Store(target)
+        (target/"mail-center.sqlite3").chmod(0o600)
+        restored = Store(target, self.key)
         self.assertTrue(restored.health())
         self.assertEqual("queued",restored.state("actor-1","m1",job))
         self.assertEqual(b"fixture",restored.get_attachment("actor-1","m1",ident))
