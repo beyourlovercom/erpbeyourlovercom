@@ -19,7 +19,7 @@ import {
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
   type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent, type CellDoubleClickedEvent,
 } from 'ag-grid-community'
-import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
+import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
@@ -290,7 +290,7 @@ const onSelectionChanged = (event: { api: GridApi<GridRow>; source?: string }) =
 watch(() => props.selectedOrderIds, () => restoreSelections())
 const getRowId = (params: { data: GridRow }) => String(params.data[props.rowIdentityKey ?? 'id'] ?? '')
 const snapshot = (): OmsGridPreference => ({
-  version: 1, columns: (api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),
+  version: 1, columns: mergeUnavailableGridColumns((api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),lastLayout?.columns??[],new Set(ids.value)),
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
   ...(fixedIds ? {fixedLeftIds: [...fixedIds.left], fixedRightIds: [...fixedIds.right]} : {}),
@@ -298,7 +298,7 @@ const snapshot = (): OmsGridPreference => ({
 })
 const readCache = (key: string): OmsGridPreference | null => {
   try {
-    return sanitizeOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value,props.columnPreferenceAliases)
+    return retainOmsGridPreference(JSON.parse(window.localStorage.getItem(key) ?? 'null'),ids.value,props.columnPreferenceAliases)
   } catch { return null }
 }
 const cache = (value: OmsGridPreference) => {
@@ -318,7 +318,7 @@ const readPending = (): PendingLayout | null => {
   try {
     if (!outboxKey.value) return null
     const raw = JSON.parse(window.localStorage.getItem(outboxKey.value) ?? 'null')
-    const value = sanitizeOmsGridPreference(raw?.value,ids.value,props.columnPreferenceAliases)
+    const value = retainOmsGridPreference(raw?.value,ids.value,props.columnPreferenceAliases)
     return value ? {value,baseRevision:validRevision(raw.baseRevision)} : null
   } catch { return null }
 }
@@ -332,7 +332,7 @@ const stableJson = (value: unknown): string => JSON.stringify(value,(_key,input)
 const sameLayout = (a: OmsGridPreference,b: OmsGridPreference) => stableJson(a) === stableJson(b)
 const clearConfirmedPending = (value: OmsGridPreference) => {
   const stored = readPending()
-  if (outboxKey.value && stored && sameLayout(stored.value,sanitizeOmsGridPreference(value,ids.value,props.columnPreferenceAliases) ?? value)) {
+  if (outboxKey.value && stored && sameLayout(stored.value,retainOmsGridPreference(value,ids.value,props.columnPreferenceAliases) ?? value)) {
     try { window.localStorage.removeItem(outboxKey.value) } catch { /* optional cache */ }
   }
 }
@@ -361,8 +361,8 @@ const save = async () => {
       retryCount = 0
     } catch (error) {
       const conflict = (error as {response?:{status?:number;data?:{value?:unknown;revision?:unknown}}}).response
-      const confirmed = sanitizeOmsGridPreference(conflict?.data?.value,ids.value,props.columnPreferenceAliases)
-      if (conflict?.status === 409 && confirmed && sameLayout(confirmed,sanitizeOmsGridPreference(value,ids.value,props.columnPreferenceAliases) ?? value)) {
+      const confirmed = retainOmsGridPreference(conflict?.data?.value,ids.value,props.columnPreferenceAliases)
+      if (conflict?.status === 409 && confirmed && sameLayout(confirmed,retainOmsGridPreference(value,ids.value,props.columnPreferenceAliases) ?? value)) {
         rememberRevision(conflict.data?.revision)
         clearConfirmedPending(value)
         if (pendingValue) writePending(pendingValue)
@@ -415,8 +415,11 @@ const onColumnPinned = (event: {source?:string}) => {
   if (restoring || !api.value || !layoutReady.value || settingsBlocked.value) return
   if (event.source === 'uiColumnDragged' || event.source === 'columnMenu') {
     const visible = api.value.getColumnState().filter(c => ids.value.includes(c.colId) && !c.hide)
-    fixedIds = {left:visible.filter(c => c.pinned === 'left').map(c=>c.colId),
-      right:visible.filter(c => c.pinned === 'right').map(c=>c.colId)}
+    const preserve=(side:'left'|'right')=>{
+      const selected=visible.filter(c=>c.pinned===side).map(c=>({colId:c.colId}))
+      return mergeUnavailableGridColumns(selected,(fixedIds?.[side]??[]).map(colId=>({colId})),new Set(ids.value)).map(c=>c.colId)
+    }
+    fixedIds = {left:preserve('left'),right:preserve('right')}
     pinnedLeft.value=fixedIds.left.length
     pinnedRight.value=fixedIds.right.length
     scheduleSave()
@@ -457,6 +460,7 @@ const restore = (value: OmsGridPreference) => {
   if (!props.serverPagination) api.value.setGridOption('paginationPageSize', resolvedPageSize())
   restoring = false
   refresh()
+  lastLayout = value
   lastLayout = snapshot()
   knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId))
 }
@@ -473,7 +477,7 @@ const load = async () => {
     try {
       const response = await axios.get('/ui/preferences/' + encodeURIComponent(namespace),{timeout:5000})
       const raw = response.data?.value
-      const result = sanitizeOmsGridPreference(raw,ids.value,props.columnPreferenceAliases)
+      const result = retainOmsGridPreference(raw,ids.value,props.columnPreferenceAliases)
         ?? (nativeLegacy ? sanitizeLegacyNativeGridPreference(raw,ids.value,props.defaultPinnedLeft,props.defaultPinnedRight) : null)
       if (namespace === props.namespace) {
         rememberRevision(response.data?.revision)
@@ -606,7 +610,7 @@ const saveFieldSettings = (value:{columns:ColumnState[];left:number;right:number
   let pins = fixedIds ?? resolveFixedColumnIds(previous,lockedPins())
   if (value.left !== previous.pinnedLeft) pins = resizeFixedSide(pins,'left',value.left,columns,lockedPins())
   if (value.right !== previous.pinnedRight) pins = resizeFixedSide(pins,'right',value.right,columns,lockedPins())
-  restore({...previous,columns,pinnedLeft:pins.left.length,pinnedRight:pins.right.length,fixedLeftIds:pins.left,fixedRightIds:pins.right})
+  restore({...previous,columns:mergeUnavailableGridColumns(columns,previous.columns,new Set(ids.value)),pinnedLeft:pins.left.length,pinnedRight:pins.right.length,fixedLeftIds:pins.left,fixedRightIds:pins.right})
   scheduleSave();settingsOpen.value=false
 }
 const resetGrid = () => {

@@ -70,5 +70,7 @@ jobs:
             tests/Feature/Logistics/DomesticTodayOrdersExportTest.php \
             tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php \
             --no-ansi
+      - name: Protect approved grid default visibility
+        run: node --test ops/production/verify-grid-default-hidden.test.mjs && node ops/production/verify-grid-default-hidden.mjs
       - name: Factory and product UI contract
         run: npm run test -- resources/js/Pages/Inventory/InventoryBatchSync.test.ts resources/js/lib/downloadLogisticsExport.test.ts resources/js/Pages/Products/Skus.test.ts resources/js/Components/DataGrid/GlobalGrid.test.ts

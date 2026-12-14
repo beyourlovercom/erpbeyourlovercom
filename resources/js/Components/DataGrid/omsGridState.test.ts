@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
+import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
 
 describe('OMS Grid preference normalization', () => {
   it('reserves a scrollable middle column and clamps invalid pin counts', () => {
@@ -160,4 +160,18 @@ it('retains the default-hidden identity across reloads even after a user explici
  const value=sanitizeOmsGridPreference(raw,['a','new','c'])!
  expect(value.defaultHiddenIds).toEqual(['new'])
  expect(sanitizeOmsGridPreference(serializeOmsGridPreference(value),['a','new','c'])?.defaultHiddenIds).toEqual(['new'])
+})
+
+it('preserves metadata for temporarily unauthorized fields without rendering them',()=>{
+ const raw={version:1,columns:[{colId:'a',hide:false,width:160},{colId:'restricted',hide:false,width:203},{colId:'c',hide:false,width:180}],fixedLeftIds:['restricted','a'],fixedRightIds:['c'],pinnedLeft:2,pinnedRight:1}
+ const kept=retainOmsGridPreference(raw,['a','c'])!
+ const fixed=resolveFixedColumnIds(kept)
+ const visible=restoreSavedGridColumns(kept.columns,[{colId:'a'},{colId:'c'}],fixed,new Set())
+ expect(visible.map(c=>c.colId)).toEqual(['a','c'])
+ const edited=mergeUnavailableGridColumns([{colId:'a',hide:false,width:200},{colId:'c',hide:false,width:181}],kept.columns,new Set(['a','c']))
+ expect(edited.map(c=>c.colId)).toEqual(['a','restricted','c'])
+ expect(edited[1]).toMatchObject({colId:'restricted',width:203,hide:false})
+ const restored=restoreSavedGridColumns(edited,[{colId:'a'},{colId:'restricted'},{colId:'c'}],fixed,new Set())
+ expect(restored.map(c=>[c.colId,c.pinned])).toEqual([['restricted','left'],['a','left'],['c','right']])
+ expect(restored[0].width).toBe(203)
 })

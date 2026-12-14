@@ -91,7 +91,7 @@ export function verifyLegacyFixedIds(raw: unknown, value: OmsGridPreference, cur
   if (left+right>=visible.length) return null
   const expected={left:visible.slice(0,left),right:right?visible.slice(-right):[]}
   const savedIds=new Set(value.columns.map(c=>c.colId))
-  const legacyState=[...value.columns.map(c=>({...c,hide:required.has(c.colId)?false:c.hide})),
+  const legacyState=[...value.columns.filter(c=>allowed.has(c.colId)).map(c=>({...c,hide:required.has(c.colId)?false:c.hide})),
     ...current.filter(c=>!savedIds.has(c.colId))]
   const actual=pinnedStateForVisibleColumns(legacyState,left,right,locked)
   const rendered={left:actual.filter(c=>c.pinned==='left').map(c=>c.colId),right:actual.filter(c=>c.pinned==='right').map(c=>c.colId)}
@@ -203,6 +203,29 @@ export function sanitizeOmsGridPreference(
     density: value.density === 'standard' ? 'standard' : 'compact',
     pageSize,
   }
+}
+
+/**
+ * Retain non-rendered metadata from the account record. Permission changes
+ * must not delete another day's layout; the renderer still filters current IDs.
+ */
+export function retainOmsGridPreference(raw:unknown, allowedIds:string[], aliases:Record<string,string>={}):OmsGridPreference|null {
+  if(!raw||typeof raw!=='object')return null
+  const v=raw as {columns?:unknown[];compactColumns?:unknown[]}
+  const source=Array.isArray(v.compactColumns)?v.compactColumns.map(c=>Array.isArray(c)?c[0]:null)
+    : Array.isArray(v.columns)?v.columns.map(c=>c&&typeof c==='object'&&'colId' in c?c.colId:null):[]
+  const retained=source.filter((id):id is string=>typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,200}$/.test(id))
+  return sanitizeOmsGridPreference(raw,[...new Set([...allowedIds,...retained.map(id=>aliases[id]??id)])],aliases)
+}
+
+/** Reinsert unavailable fields at their original slots without changing the order of the currently editable fields. */
+export function mergeUnavailableGridColumns(current:ColumnState[], previous:ColumnState[], available:ReadonlySet<string>):ColumnState[] {
+  const next=[...current], out:ColumnState[]=[]
+  for(const column of previous){
+    if(!available.has(column.colId))out.push({...column})
+    else if(next.length)out.push(next.shift()!)
+  }
+  return [...out,...next]
 }
 
 /** Import the authorized account's old native column order only via an explicit legacy namespace. */

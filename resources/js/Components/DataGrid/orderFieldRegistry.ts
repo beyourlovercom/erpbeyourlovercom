@@ -1,5 +1,6 @@
 import type { ColDef } from 'ag-grid-community'
 import type { FieldGroups } from './gridFieldCatalog'
+import { registryDefaultVisibleBaseline } from './registryDefaultVisibleBaseline'
 type Row=Record<string,unknown>
 type Scalar=string|number|boolean|null
 export type OrderFieldRegistryProjection={
@@ -92,7 +93,7 @@ export function orderRegistryColumns(base:ColDef<Row>[],projection?:OrderFieldRe
  return [
   ...base.map(c=>{const id=c.colId??c.field;return id==='actions'||id==='line'?c:{...c,initialHide:c.hide??c.initialHide,hide:undefined,lockVisible:false,lockPinned:false}}),
   ...projection.catalog.filter(f=>!seen.has(f.id)&&!aliases[f.id]).map(f=>({
-   colId:f.id,headerName:f.label,initialHide:!defaultVisible,width:180,sortable:false,filter:false,floatingFilter:false,
+   colId:f.id,headerName:f.label,initialHide:!defaultVisible||!registryDefaultVisibleBaseline.has(f.id),width:180,sortable:false,filter:false,floatingFilter:false,
    valueGetter:p=>registryText((p.data?.__orderRegistryValues as OrderFieldRegistryProjection['values'][string]|undefined)?.[f.id]),
    tooltipValueGetter:p=>registryText((p.data?.__orderRegistryValues as OrderFieldRegistryProjection['values'][string]|undefined)?.[f.id]),
   } satisfies ColDef<Row>)),
