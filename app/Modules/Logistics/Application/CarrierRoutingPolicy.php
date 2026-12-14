@@ -2,6 +2,8 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Logistics\Infrastructure\Models\CountryCarrierRule;
+
 final class CarrierRoutingPolicy
 {
     public function __construct(private readonly CarrierServiceCatalog $services) {}
@@ -18,6 +20,18 @@ final class CarrierRoutingPolicy
         $default = config('carrier_routing.factory_fallback', []);
         $override = $country !== '' ? config("carrier_routing.factory_country_overrides.{$country}") : null;
         if (! is_array($default)) $default = [];
+        $rule = $country !== '' ? CountryCarrierRule::query()->with('carrier')
+            ->where('country_code', $country)->where('is_active', true)->first() : null;
+        if ($rule) {
+            // Do not inherit 4PX service or rate metadata for a different carrier.
+            // If its master or service is disabled, leave selection for staff.
+            $carrier = $rule->carrier;
+            if (! $carrier || ! $carrier->is_active || ! $this->services->defaultService($carrier->name, $country)) {
+                return ['warehouse_code' => 'FACTORY', 'carrier' => '', 'service' => null, 'rate_source' => null, 'automatic_execution' => false];
+            }
+            return $this->normalizeRoute(['warehouse_code' => 'FACTORY', 'carrier' => $carrier->name,
+                'service' => null, 'automatic_execution' => false, 'rate_source' => null], $country);
+        }
         $route = is_array($override) ? array_replace($default, $override) : $default;
         return $this->normalizeRoute($route, $country);
     }
