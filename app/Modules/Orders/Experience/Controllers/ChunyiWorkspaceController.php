@@ -10,6 +10,7 @@ use App\Modules\Orders\Application\ChunyiWorkspaceIntake;
 use App\Modules\Orders\Application\ChunyiWorkspaceInventory;
 use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\DealerWoo\DealerWooBridge;
+use App\Modules\Orders\Application\DealerLingxing\DealerLingxingBridge;
 use App\Modules\Orders\Application\OrderOmsAvailability;
 use App\Modules\Orders\Application\OrderOmsBatchImport;
 use App\Modules\Orders\Application\OrderService;
@@ -141,8 +142,29 @@ final class ChunyiWorkspaceController
         $this->access($r, true);
         abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
 
-        return Inertia::render('Orders/DealerWooSettings', ['wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
+        return Inertia::render('Orders/DealerWooSettings', ['lingxingConnection' => $this->mtzn() ? null : app(DealerLingxingBridge::class)->descriptor(), 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
             ->toResponse($r)->header('Cache-Control', 'private,no-store');
+    }
+
+    public function lingxingConfigure(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(! $this->mtzn() && DealerWooBridge::canConfigure($r->user()), 403);
+        abort_unless($r->expectsJson(), 406);
+        $d = $r->validate(['app_id' => 'required|string|max:256', 'app_secret' => 'required|string|max:2048', 'consent' => 'required|accepted']);
+
+        return response()->json(app(DealerLingxingBridge::class)->configure($d, $r->user()))->header('Cache-Control', 'private,no-store');
+    }
+
+    public function lingxingTest(Request $r)
+    {
+        $this->access($r, true);
+        abort_unless(! $this->mtzn() && DealerWooBridge::canConfigure($r->user()), 403);
+        abort_unless($r->expectsJson(), 406);
+        $bridge = app(DealerLingxingBridge::class);
+        $bridge->accessToken(true);
+
+        return response()->json($bridge->descriptor())->header('Cache-Control', 'private,no-store');
     }
 
     public function wooTest(Request $r)
