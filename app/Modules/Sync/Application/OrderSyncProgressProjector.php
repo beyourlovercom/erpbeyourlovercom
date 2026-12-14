@@ -14,7 +14,7 @@ final class OrderSyncProgressProjector
      * @param  array<string,mixed>  $trackingState
      * @return array{code:string,label:string,reason:?string}
      */
-    public function forOrder(Order $order, array $trackingState, bool $isWooOrder): array
+    public function forOrder(Order $order, array $trackingState, bool $isWooOrder, ?array $remoteRecord = null): array
     {
         $state = (string) ($trackingState['status'] ?? 'pending');
         $manualStatus = $order->manualSync?->website_sync_status;
@@ -23,6 +23,15 @@ final class OrderSyncProgressProjector
         }
         $reason = trim((string) ($trackingState['reason'] ?? ''));
         $trackingNumber = trim((string) ($order->shipment?->tracking_number ?? ''));
+
+        // A confirmed website tracking number is sufficient for the Sync Grid;
+        // it does not authorize outbound writes or prove a customer notification.
+        if ($isWooOrder && ($remoteRecord['remote_inspected'] ?? false)
+            && ! ($remoteRecord['remote_read_error'] ?? false)
+            && ($remoteRecord['remote_order_status'] ?? '') !== 'not_found') {
+            $state = ($remoteRecord['remote_has_tracking'] ?? false) ? 'completed' : 'pending';
+            $reason = $state === 'completed' ? '' : '官网没有物流单号';
+        }
 
         if ($state === 'completed') {
             // Only a VERIFIED customer note receipt for this exact shipment

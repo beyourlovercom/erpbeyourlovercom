@@ -256,14 +256,15 @@ final class SyncOrchestrationService
                     throw new DomainException('订单不满足正常已付款、完整发货条件。');
                 }
                 $records = app(LogisticsTrackingListStatus::class)->forShipments([(int) $order->shipment->id], freshRemote: true);
-                $state = $recovery->state($target, $records[(int) $order->shipment->id] ?? null);
-                if ($state === 'verified') {
+                $record = $records[(int) $order->shipment->id] ?? null;
+                $state = $recovery->state($target, $record);
+                if ($recovery->displayState($target, $record) === 'verified') {
                     app(OrderSyncProgressSnapshot::class)->acknowledgeRecovery((int) $order->id);
                     $this->runs->finishItem($item, SyncRunItemStatus::Succeeded, 'already_verified');
 
                     return;
                 }
-                if (! in_array($state, ['missing', 'status'], true)) {
+                if ($state !== 'missing') {
                     throw new DomainException('官网状态不可核验、已非正常订单或 Tracking 存在冲突，未执行写回。');
                 }
             }

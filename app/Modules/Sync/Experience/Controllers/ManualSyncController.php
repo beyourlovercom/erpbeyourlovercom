@@ -204,14 +204,16 @@ final class ManualSyncController
                 $rootSource = $root?->source_type ?? $order->source_type;
                 $rootSourceType = $rootSource instanceof \BackedEnum ? $rootSource->value : (string) $rootSource;
                 $isWoo = $rootSourceType === 'woocommerce';
-                $proof = $progress->forOrder($order, $trackingState, $isWoo);
+                $record = $trackingStatuses[(int) $order->shipment?->id] ?? null;
+                $proof = $progress->forOrder($order, $trackingState, $isWoo, $record);
+                $websiteHasTracking = ($record['remote_inspected'] ?? false) && ! ($record['remote_read_error'] ?? false) && ($record['remote_has_tracking'] ?? false);
                 $number = trim((string) ($order->shipment?->tracking_number ?? ''));
                 $isArchived = $order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()
                     || ($root?->trashed() ?? false) || $root?->archived_at !== null;
                 $hasWooReference = $isWoo && ($root?->externalReferences ?? collect())->contains(
                     fn ($reference): bool => $reference->provider === 'woocommerce' && ctype_digit((string) $reference->reference)
                 );
-                $pushable = $canPush && ! $isArchived && $isWoo && $hasWooReference
+                $pushable = $canPush && ! $websiteHasTracking && ! $isArchived && $isWoo && $hasWooReference
                     && $order->shipment?->shipment_status === 'shipped'
                     && $number !== '' && ! in_array($trackingState['status'] ?? '', ['completed', 'conflict'], true);
                 // A row may be shown as unsynced/failed while it is not yet
@@ -224,6 +226,7 @@ final class ManualSyncController
                     ! $hasWooReference => '缺少可信的官网 WooCommerce 母订单引用。',
                     $order->shipment?->shipment_status !== 'shipped' => '订单尚未完成发货，请先完成发货审核。',
                     $number === '' => '尚未填写物流单号，请先填写有效的 Tracking。',
+                    $websiteHasTracking => '官网已有物流单号，无需重复同步。',
                     ($trackingState['status'] ?? '') === 'conflict' => '官网物流信息存在冲突，请先核对，不能直接覆盖。',
                     ($trackingState['status'] ?? '') === 'completed' => '官网物流已核验，请刷新同步进度。',
                     ! $canPush => '当前账号或同步开关不允许执行官网物流写回。',
@@ -234,8 +237,9 @@ final class ManualSyncController
                 $shipmentRecovery = false;
                 if ($recoveryOnly || isset($recoveryIds[(int) $order->id])) {
                     $record = $trackingStatuses[(int) $order->shipment?->id] ?? null;
-                    $state = $recovery->state($recoveryTargets[(int) $order->id] ?? null, $record);
-                    $shipmentRecovery = $recovery->isGap($state);
+                    $target = $recoveryTargets[(int) $order->id] ?? null;
+                    $state = $recovery->displayState($target, $record);
+                    $shipmentRecovery = $state === 'missing';
                     $recoveryFailure = $shipmentRecovery && (
                         in_array($trackingState['status'] ?? '', ['failed', 'retry_wait', 'conflict'], true)
                         || in_array($order->manualSync?->website_sync_status?->value ?? '', ['failed', 'returned', 'needs_confirmation'], true)
@@ -253,7 +257,8 @@ final class ManualSyncController
                         'label' => $state === 'verified' ? '已同步' : (($state === 'conflict' || $recoveryFailure || $state === 'unknown') ? '同步失败' : '未同步'),
                         'reason' => $reason,
                     ];
-                    $pushable = $canPush && ! $isArchived && $hasWooReference && in_array($state, ['missing', 'status'], true);
+                    $pushable = $canPush && ! $isArchived && $hasWooReference && $state === 'missing'
+                        && $recovery->state($target, $record) === 'missing';
                     if ((string) config('tracking_sync_v2.manual_mode') === 'canary') {
                         $pushable = $pushable && in_array((string) $order->id, array_map('trim', explode(',', (string) config('tracking_sync_v2.manual_canary_order_ids', ''))), true);
                     }
