@@ -3,8 +3,9 @@ import {Head,Link} from '@inertiajs/vue3'
 import {ref,watch} from 'vue'
 import axios from 'axios'
 import ChunyiMinimalLayout from '../../Components/Orders/ChunyiMinimalLayout.vue'
+import DealerLingxingSettings from '../../Components/Orders/DealerLingxingSettings.vue'
 type Connection={configured:boolean;enabled:boolean;url:string|null}
-const props=defineProps<{workspace:{key:string;name:string;prefix:string;base:string};external:boolean;canImport:boolean;canPrice:boolean;canAccounting:boolean;wooConnection:Connection}>()
+const props=defineProps<{workspace:{key:string;name:string;prefix:string;base:string};external:boolean;canImport:boolean;canPrice:boolean;canAccounting:boolean;wooConnection:Connection;lingxingConnection?:{configured:boolean;verified_at:string|null;expires_at:string|null}|null}>()
 const saved=ref({...props.wooConnection})
 const url=ref(saved.value.url??''),key=ref(''),secret=ref(''),enabled=ref(saved.value.enabled),show=ref(false)
 const busy=ref(false),message=ref(''),success=ref(false)
@@ -32,6 +33,7 @@ async function save(){
 <ChunyiMinimalLayout :dealer-name="workspace.name" :prefix="workspace.prefix" :base="workspace.base" active="settings" :external="external" :can-import="canImport" :can-price="canPrice" :can-accounting="canAccounting">
 <main class="woo-settings">
  <h2>设置</h2>
+ <DealerLingxingSettings v-if="workspace.key==='cy' && lingxingConnection" :base="workspace.base" :connection="lingxingConnection"/>
  <section class="panel">
   <header><div><h3>WooCommerce 网站连接</h3><p>仅配置本经销商网站的订单读取权限。</p></div><span class="state">{{saved.configured?(saved.enabled?'已配置 · 已启用':'已配置 · 未启用'):'尚未配置'}}</span></header>
   <form @submit.prevent="save">
