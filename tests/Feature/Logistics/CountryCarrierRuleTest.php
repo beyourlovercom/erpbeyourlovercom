@@ -47,6 +47,9 @@ final class CountryCarrierRuleTest extends TestCase
         self::assertSame('4PX', app(CarrierRoutingPolicy::class)->factoryRoute('JP')['carrier']);
         $this->delete($base.'/'.$rule->id)->assertRedirect();
         self::assertNull($rule->fresh());
+        foreach (['created', 'updated', 'deleted'] as $action) {
+            $this->assertDatabaseHas('audit_records', ['action' => 'carrier.country_rule.'.$action]);
+        }
     }
 
     private function user(bool $operate): User
