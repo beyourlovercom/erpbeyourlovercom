@@ -25,6 +25,12 @@ final class RestrictChunyiExternalWorkspace
         abort_unless($w, 403);
         $prefix = 'orders.collaboration.'.$w['key'];
         $allowed = ['', 'order', 'import', 'preview', 'confirm', 'template', 'price', 'inventory', 'accounting', 'accounting.export', 'export', 'edit', 'update', 'woo.list', 'woo.sync', 'woo.decision', 'settings', 'woo.configure', 'woo.test'];
+        if ($w['key'] === 'cy' && str_starts_with((string) $name, 'orders.collaboration.cy.woo.')) {
+            abort(403);
+        }
+        if ($w['key'] === 'cy' && in_array($name, ['orders.collaboration.cy.lingxing.configure', 'orders.collaboration.cy.lingxing.test'], true)) {
+            return $next($request);
+        }
         if ($w['key'] === 'mtzn') {
             $allowed[] = 'guide';
         }
