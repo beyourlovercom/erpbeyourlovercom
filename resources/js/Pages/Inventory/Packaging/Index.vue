@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParameterCenterNav from '../../../Components/Products/ParameterCenterNav.vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, nextTick, ref, watch } from 'vue'
 import { computed as gridComputed } from 'vue'
@@ -12,7 +13,7 @@ type RecordRow={id:number;status:string;product:{sku:string|null;name:string};wa
 type Input={weight_kg:number|null;length_cm:number|null;width_cm:number|null;height_cm:number|null;status:string;source:string}
 type Row={product_id:number;sku:string;name:string;material_name:string|null;input:Input;needs_measurement:boolean;awaiting_review:boolean;coverage_status:string;measurement_counts:Record<string,number>}
 type Page<T>={data:T[];links:{url:string|null;label:string;active:boolean}[];total?:number;current_page?:number;last_page?:number;per_page?:number}
-const props=defineProps<{records:Page<RecordRow>;filters:Record<string,any>;canReview:boolean;canSubmit:boolean;canQuote?:boolean;tab?:string;optimization?:{rows:Page<Row>;stats:{total:number;complete:number;missing:number;review:number}};selected?:any}>()
+const props=defineProps<{parameterCenterTabs?:{key:string;label:string;href:string}[];records:Page<RecordRow>;filters:Record<string,any>;canReview:boolean;canSubmit:boolean;canQuote?:boolean;tab?:string;optimization?:{rows:Page<Row>;stats:{total:number;complete:number;missing:number;review:number}};selected?:any}>()
 const labels:Record<string,string>={draft:'草稿',submitted:'待审核',approved:'已批准',rejected:'已驳回'}
 const coverageLabels:Record<string,string>={missing_weight:'缺少重量',missing_dimensions:'缺少尺寸',complete_adopted_standard:'完整标准',ready:'待采用'}
 const tab=computed(()=>props.tab||'records')
@@ -65,6 +66,7 @@ function gridPageSize(size:number|'all'){if(typeof size==='number'&&[20,50,100].
 <template>
 <Head v-if="!inPilotHost" title="包装与测量 · BYL ERP"/>
 <PageLayout title="包装与测量" :breadcrumbs="[{label:'库存',href:'/inventory'},'包装与测量']">
+<ParameterCenterNav :tabs="parameterCenterTabs" active="packaging"/>
 <section class="mvp-page packaging-workspace">
 <div class="heading"><h2>包装与测量</h2><nav aria-label="包装视图"><button v-if="canReview" :class="{active:tab==='optimization'}" @click="navigate('optimization')">包装优化</button><button :class="{active:tab==='records'}" @click="navigate('records')">测量记录</button><button v-if="canReview" :class="{active:tab==='standards'}" @click="navigate('standards')">包装标准</button></nav><div class="mvp-actions"><Link v-if="canSubmit" class="mvp-button mvp-button-primary" href="/inventory/packaging/create">＋ 新建测量</Link></div></div>
 <div v-if="optimization" class="stats"><span>商品 <b>{{optimization.stats.total}}</b></span><span>待补录 <b>{{optimization.stats.missing}}</b></span><span>完整标准 <b>{{optimization.stats.complete}}</b></span><span>待审核 <b>{{optimization.stats.review}}</b></span><span>预计月节省 <b>待核算</b></span></div>

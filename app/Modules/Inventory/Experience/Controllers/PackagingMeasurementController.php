@@ -41,14 +41,14 @@ final class PackagingMeasurementController
             abort_unless($reviewer,403);
             $workspace=app(PackagingOptimizationWorkspace::class);
             $list=$workspace->listing($filters);
-            return Inertia::render('Inventory/Packaging/Index',['records'=>['data'=>[],'links'=>[]],'filters'=>$filters,'tab'=>$tab,'canReview'=>$reviewer,'canSubmit'=>$user->can(AuthorizationKeys::InventoryPackagingSubmit->value),'canQuote'=>$canQuote,'optimization'=>$list,'selected'=>isset($filters['product_id'])?$workspace->detail((int)$filters['product_id'],$filters,$canQuote):null]);
+            return Inertia::render('Inventory/Packaging/Index',['parameterCenterTabs'=>\App\Modules\Products\Experience\Controllers\ProductParameterCenterController::tabs($user),'records'=>['data'=>[],'links'=>[]],'filters'=>$filters,'tab'=>$tab,'canReview'=>$reviewer,'canSubmit'=>$user->can(AuthorizationKeys::InventoryPackagingSubmit->value),'canQuote'=>$canQuote,'optimization'=>$list,'selected'=>isset($filters['product_id'])?$workspace->detail((int)$filters['product_id'],$filters,$canQuote):null]);
         }
         $query = PackagingMeasurementRecord::query()->with(['product:id,sku,name','warehouse:id,name','creator:id,name','media']);
         if (! $reviewer) $query->where('created_by', $user->getAuthIdentifier());
         if ($request->filled('status')) $query->where('status', $request->string('status'));
         if ($request->filled('search')) $query->whereHas('product', fn ($q) => $q->where('sku', 'like', '%'.$request->string('search').'%')->orWhere('name', 'like', '%'.$request->string('search').'%'));
         $records = $query->latest('id')->paginate((int)($filters['per_page']??20))->withQueryString()->through(fn (PackagingMeasurementRecord $r) => $this->summary($r));
-        return Inertia::render('Inventory/Packaging/Index', ['records'=>$records, 'filters'=>$filters, 'tab'=>'records', 'canReview'=>$reviewer, 'canSubmit'=>$user->can(AuthorizationKeys::InventoryPackagingSubmit->value)]);
+        return Inertia::render('Inventory/Packaging/Index', ['parameterCenterTabs'=>\App\Modules\Products\Experience\Controllers\ProductParameterCenterController::tabs($user),'records'=>$records, 'filters'=>$filters, 'tab'=>'records', 'canReview'=>$reviewer, 'canSubmit'=>$user->can(AuthorizationKeys::InventoryPackagingSubmit->value)]);
     }
 
     public function create(Request $request): Response

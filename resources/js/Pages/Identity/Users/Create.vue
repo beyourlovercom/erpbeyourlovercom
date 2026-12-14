@@ -29,6 +29,7 @@ const submit = () => form.post('/settings/users')
               <option v-for="preset in rolePresets" :key="preset.value" :value="preset.value">{{ preset.label }}</option>
             </select>
           </label>
+          <p v-if="form.role==='collaborator'" class="text-sm text-gray-500">协作者默认仅有工作台权限；创建后在该用户的个人权限中单独授权设计师数据、工厂填报或包装测量。</p>
           <span v-if="form.errors.role" class="mvp-field-error">{{ form.errors.role }}</span>
           <template v-if="form.role==='dealer'">
             <label>关联经销商<select v-model="form.dealer_company_id" required><option :value="null" disabled>请选择 B2B 经销商</option><option v-for="d in dealerOptions" :key="d.id" :value="d.id">{{d.name}}</option></select></label>

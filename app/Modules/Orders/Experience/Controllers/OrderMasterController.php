@@ -71,7 +71,7 @@ final class OrderMasterController
             }
             $registryColumns[$id] = $column;
         }
-        $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable', 'string', 'max:120']);
+        $registryFilterRules = array_fill_keys(array_map(fn ($id) => 'grid_'.$id, array_keys($registryColumns)), ['nullable', 'string', 'max:1600']);
         // Reject invented or unsupported registry filters, rather than
         // silently returning a misleading unfiltered page.
         foreach (array_keys($request->query()) as $key) {
@@ -87,15 +87,15 @@ final class OrderMasterController
             'sort' => ['nullable', Rule::in(['date', 'order_number', 'source', 'status', ...array_keys($registryColumns)])],
             'direction' => ['nullable', Rule::in(['asc', 'desc'])],
             'per_page' => ['nullable', Rule::in(['20', '50', '100'])],
-            'grid_order_number' => ['nullable', 'string', 'max:120'],
-            'grid_contact' => ['nullable', 'string', 'max:80'],
-            'grid_external_number' => ['nullable', 'string', 'max:120'],
-            'grid_recipient' => ['nullable', 'string', 'max:120'],
-            'grid_sku' => ['nullable', 'string', 'max:120'],
-            'grid_warehouse' => ['nullable', 'string', 'max:120'],
-            'grid_status' => ['nullable', 'string', 'max:120'],
-            'grid_date' => ['nullable', 'string', 'max:120'],
-            'grid_source' => ['nullable', 'string', 'max:120'],
+            'grid_order_number' => ['nullable', 'string', 'max:1600'],
+            'grid_contact' => ['nullable', 'string', 'max:1600'],
+            'grid_external_number' => ['nullable', 'string', 'max:1600'],
+            'grid_recipient' => ['nullable', 'string', 'max:1600'],
+            'grid_sku' => ['nullable', 'string', 'max:1600'],
+            'grid_warehouse' => ['nullable', 'string', 'max:1600'],
+            'grid_status' => ['nullable', 'string', 'max:1600'],
+            'grid_date' => ['nullable', 'string', 'max:1600'],
+            'grid_source' => ['nullable', 'string', 'max:1600'],
             ...$registryFilterRules,
         ]);
 
@@ -172,21 +172,24 @@ final class OrderMasterController
             }
         }
         $filters['grid_contact'] = trim((string) ($data['grid_contact'] ?? ''));
-        app(OrderContactProjection::class)->applyNameFilter($base, $filters['grid_contact']);
+        $this->applyTextFilter($base, 'grid_contact', $filters['grid_contact'], fn (Builder $q, string $term) => app(OrderContactProjection::class)->applyNameFilter($q, $term), 80);
         $this->applyColumnFilters($base, $filters);
         foreach ($registryColumns as $id => $column) {
             $key = 'grid_'.$id;
             $filters[$key] = trim((string) ($data[$key] ?? ''));
-            if ($filters[$key] !== '') {
-                // Explicit ESCAPE works in both MySQL and SQLite; user-entered
-                // percent / underscore remain literal rather than wildcards.
-                $pattern = '%'.strtr($filters[$key], ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
-                if ($column instanceof \Illuminate\Database\Query\Builder) {
-                    $base->whereRaw('('.$column->toSql().") LIKE ? ESCAPE '!'", [...$column->getBindings(), $pattern]);
-                } else {
-                    $base->whereRaw($column." LIKE ? ESCAPE '!'", [$pattern]);
+            $this->applyTextFilter($base, $key, $filters[$key], function (Builder $q, string $term) use ($id, $column): void {
+                if ($id === 'of__shipments__carrier') {
+                    $this->applyCarrierFilter($q, $term);
+                    return;
                 }
-            }
+                // Explicit ESCAPE works in both MySQL and SQLite.
+                $pattern = '%'.strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+                if ($column instanceof \Illuminate\Database\Query\Builder) {
+                    $q->whereRaw('('.$column->toSql().") LIKE ? ESCAPE '!'", [...$column->getBindings(), $pattern]);
+                } else {
+                    $q->whereRaw($column." LIKE ? ESCAPE '!'", [$pattern]);
+                }
+            });
         }
 
         $counts = [];
@@ -307,23 +310,76 @@ final class OrderMasterController
     private function applyColumnFilters(Builder $query, array $filters): void
     {
         foreach (['order_number', 'external_number', 'recipient', 'sku', 'warehouse', 'status', 'date', 'source'] as $column) {
-            if ($filters['grid_'.$column] === '') {
-                continue;
-            }
-            $like = $this->contains($filters['grid_'.$column]);
-            match ($column) {
-                'order_number' => $query->where('orders.erp_order_id', 'like', $like),
-                'external_number' => $query->where('orders.external_order_number', 'like', $like),
-                'recipient' => $query->whereHas('address', fn (Builder $address) => $address->where('recipient_name', 'like', $like)),
-                'sku' => $query->whereHas('items', fn (Builder $item) => $item->where('sku', 'like', $like)
-                    ->orWhere('source_sku', 'like', $like)->orWhere('final_sku', 'like', $like)),
-                'warehouse' => app(OrderWarehouseRouting::class)
-                    ->filterCurrentWarehouse($query, $filters['grid_warehouse']),
-                'status' => $query->where('orders.order_status', 'like', $like),
-                'date' => $query->where('orders.order_date', 'like', $like),
-                'source' => $query->where('orders.source_type', 'like', $like),
-            };
+            $this->applyTextFilter($query, 'grid_'.$column, $filters['grid_'.$column], function (Builder $scope, string $term) use ($column): void {
+                $like = $this->contains($term);
+                match ($column) {
+                    'order_number' => $scope->where('orders.erp_order_id', 'like', $like),
+                    'external_number' => $scope->where('orders.external_order_number', 'like', $like),
+                    'recipient' => $scope->whereHas('address', fn (Builder $address) => $address->where('recipient_name', 'like', $like)),
+                    'sku' => $scope->whereHas('items', fn (Builder $item) => $item->where('sku', 'like', $like)
+                        ->orWhere('source_sku', 'like', $like)->orWhere('final_sku', 'like', $like)),
+                    'warehouse' => app(OrderWarehouseRouting::class)
+                        ->filterCurrentWarehouse($scope, $term),
+                    'status' => $scope->where('orders.order_status', 'like', $like),
+                    'date' => $scope->where('orders.order_date', 'like', $like),
+                    'source' => $scope->where('orders.source_type', 'like', $like),
+                };
+            });
         }
+    }
+
+    /** Two explicit contains terms; grouped OR cannot escape existing order visibility scopes. */
+    private function applyTextFilter(Builder $query, string $key, string $value, \Closure $apply, int $limit = 120): void
+    {
+        if ($value === '') return;
+        $invalid = static fn () => ValidationException::withMessages([$key => 'Invalid column filter.']);
+        if (! str_starts_with($value, '@grid:')) {
+            if (mb_strlen($value) > $limit) throw $invalid();
+            $apply($query, $value);
+            return;
+        }
+        $model = json_decode(substr($value, 6), true);
+        if (! is_array($model) || ! in_array($model['op'] ?? null, ['and', 'or'], true)
+            || ! is_array($model['terms'] ?? null) || ! array_is_list($model['terms']) || count($model['terms']) !== 2) {
+            throw $invalid();
+        }
+        foreach ($model['terms'] as $term) {
+            if (! is_string($term) || trim($term) === '' || mb_strlen(trim($term)) > $limit) throw $invalid();
+        }
+        [$first, $second] = array_map('trim', $model['terms']);
+        $query->where(function (Builder $group) use ($apply, $first, $second, $model): void {
+            $group->where(fn (Builder $q) => $apply($q, $first));
+            if ($model['op'] === 'or') {
+                $group->orWhere(fn (Builder $q) => $apply($q, $second));
+            } else {
+                $group->where(fn (Builder $q) => $apply($q, $second));
+            }
+        });
+    }
+
+    /** Search both canonical carrier keys and the known business/legacy labels. */
+    private function applyCarrierFilter(Builder $query, string $term): void
+    {
+        $needle = mb_strtolower($term);
+        $groups = [
+            '4PX' => ['4px', '速达', 'speeda', '4px / 速达', '速达 / 4px'],
+            'Weship' => ['weship', '纬狮', 'weship / 纬狮', '纬狮 / weship'],
+        ];
+        foreach (\App\Modules\Logistics\Infrastructure\Models\Carrier::query()->get(['name', 'name_en', 'name_zh', 'display_name']) as $carrier) {
+            $groups[$carrier->name] = array_merge($groups[$carrier->name] ?? [], [$carrier->name, $carrier->name_en, $carrier->name_zh, $carrier->displayName()]);
+        }
+        $matches = [];
+        foreach ($groups as $canonical => $labels) {
+            $labels = array_values(array_filter(array_map(fn ($label) => mb_strtolower(trim((string) $label)), $labels)));
+            if (array_filter($labels, fn ($label) => str_contains($label, $needle))) {
+                $matches = array_merge($matches, [mb_strtolower($canonical)], $labels);
+            }
+        }
+        $pattern = '%'.strtr($needle, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+        $query->whereHas('shipment', fn (Builder $shipment) => $shipment->where(function (Builder $q) use ($pattern, $matches): void {
+            $q->whereRaw("LOWER(carrier) LIKE ? ESCAPE '!'", [$pattern]);
+            if ($matches !== []) $q->orWhereIn(DB::raw('LOWER(TRIM(carrier))'), array_values(array_unique($matches)));
+        }));
     }
 
     private function contains(string $input): string

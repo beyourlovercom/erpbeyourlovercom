@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Infrastructure\Xlwms;
 
+use App\Modules\Logistics\Application\Xlwms\DeRestockContract;
 use App\Modules\Logistics\Application\Xlwms\XlwmsInventoryGateway;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -11,7 +12,7 @@ final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
 {
     private const BASE_URL = 'https://api.xlwms.com/openapi/v1';
 
-    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list', 'inboundOrder/pageList', 'inboundOrder/detail'];
+    private const ALLOWED_PATHS = ['product/pagelist', 'integratedInventory/pageOpen', 'logistics/channel/list', 'inboundOrder/pageList', 'inboundOrder/detail', 'inboundOrder/pageBoxSkuList', 'inboundOrder/printBoxMark', 'inboundOrder/printSkuBarcode'];
 
     public function productPage(WarehouseOpenApiConnection $connection, array $data): array
     {
@@ -52,6 +53,47 @@ final class XlwmsInventoryReadOnlyGateway implements XlwmsInventoryGateway
         }
 
         return $r;
+    }
+
+    /** DE-only original-document reads, default OFF; no create, update or cancel. */
+    private function deRestockDetail(WarehouseOpenApiConnection $connection, string $inboundNo): array
+    {
+        if (! config('xlwms.de_restock_documents_read_enabled', false) || $connection->provider !== 'xlwms' || $connection->oms_warehouse_code !== 'Hannover') {
+            throw new RuntimeException('DE_RESTOCK_DOCUMENT_READ_DISABLED');
+        }
+        $r = $this->inboundDetail($connection, $inboundNo);
+        if (! $r) {
+            throw new RuntimeException('DE_RESTOCK_INBOUND_NOT_FOUND');
+        }
+        // Validate exact inbound identity and forecast mode before asking for a document.
+        DeRestockContract::totals($r, $inboundNo);
+
+        return $r;
+    }
+
+    /** Raw read-only page. Do not treat aggregate detail as per-carton proof. */
+    public function deRestockBoxPage(WarehouseOpenApiConnection $connection, string $inboundNo, int $page = 1): array
+    {
+        $this->deRestockDetail($connection, $inboundNo);
+
+        return $this->signedPost($connection, 'inboundOrder/pageBoxSkuList', DeRestockContract::boxPageRequest($inboundNo, $page));
+    }
+
+    /** Preserve original PDF bytes; caller must independently verify actual carton/quantity coverage. */
+    public function deRestockCartonPdf(WarehouseOpenApiConnection $connection, string $inboundNo, int $count): string
+    {
+        $this->deRestockDetail($connection, $inboundNo);
+
+        return DeRestockContract::originalPdf($this->signedPost($connection, 'inboundOrder/printBoxMark', DeRestockContract::cartonRequest($inboundNo, $count)));
+    }
+
+    /** The official endpoint expands SKU quantities into label copies. */
+    public function deRestockSkuPdf(WarehouseOpenApiConnection $connection, string $inboundNo): string
+    {
+        $r = $this->deRestockDetail($connection, $inboundNo);
+        $totals = DeRestockContract::totals($r, $inboundNo);
+
+        return DeRestockContract::originalPdf($this->signedPost($connection, 'inboundOrder/printSkuBarcode', DeRestockContract::skuRequest($inboundNo, array_sum($totals['sku_totals']))));
     }
 
     /** @return array<string,mixed> */

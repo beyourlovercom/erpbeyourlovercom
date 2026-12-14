@@ -359,4 +359,81 @@ final class ShipOutProductionReadOnlyGatewayTest extends TestCase
             Http::assertNothingSent();
         }
     }
+
+    public function test_carton_document_requires_separate_gate(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        config()->set('shipout.production_carton_read_enabled', false);
+        $this->expectExceptionMessage('SHIPOUT_CARTON_READ_DISABLED');
+        try {
+            $this->gateway()->cartonMarkByReference('IB-TEST-1', '90002');
+        } finally {
+            Http::assertNothingSent();
+        }
+    }
+
+    public function test_carton_document_rechecks_identity_and_preserves_binary(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        config()->set('shipout.production_carton_read_enabled', true);
+        $pdf = "%PDF-1.4\n% synthetic envelope test only\n%%EOF\n";
+        Http::fake([
+            'https://open.shipout.com/api/open-api/oms/inbound/list*' => Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [
+                ['warehouseId' => 'PROD-W-1', 'inboundOrderNO' => 'IB-TEST-1', 'inboundingId' => '90002', 'status' => '2'],
+            ]]]),
+            'https://open.shipout.com/api/open-api/oms/inbound/cartonMark*' => Http::response(['result' => 'OK', 'data' => ['cartonMarkBase64' => base64_encode($pdf)]]),
+        ]);
+        $this->assertSame($pdf, $this->gateway()->cartonMarkByReference('IB-TEST-1', '90002'));
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($r) => $r->method() === 'POST' && $r->url() === 'https://open.shipout.com/api/open-api/oms/inbound/cartonMark?inboundId=90002');
+    }
+
+    public function test_carton_document_refuses_wrong_inbound_before_post(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        config()->set('shipout.production_carton_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/inbound/list*' => Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [
+            ['warehouseId' => 'PROD-W-1', 'inboundOrderNO' => 'IB-TEST-1', 'inboundingId' => '90003', 'status' => '2'],
+        ]]])]);
+        $this->expectExceptionMessage('SHIPOUT_CARTON_IDENTITY_MISMATCH');
+        try {
+            $this->gateway()->cartonMarkByReference('IB-TEST-1', '90002');
+        } finally {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_business_reference_uses_documented_exact_query_key(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/inbound/list*' => Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [
+            ['warehouseId' => 'PROD-W-1', 'inboundBizUniqueNO' => 'TEST-REF', 'inboundOrderNO' => 'IB-TEST-1'],
+        ]]])]);
+        self::assertSame('IB-TEST-1', $this->gateway()->inboundByBusinessReference('TEST-REF')['records'][0]['inboundOrderNO']);
+        Http::assertSent(fn ($r) => $r->method() === 'GET' && str_contains($r->url(), 'inboundBizUniqueNOs=TEST-REF') && str_contains($r->url(), 'warehouseId=PROD-W-1'));
+        Http::assertSentCount(1);
+    }
+
+    public function test_business_reference_rejects_nonmatching_remote_record(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/inbound/list*' => Http::response(['result' => 'OK', 'data' => ['total' => 1, 'records' => [
+            ['warehouseId' => 'PROD-W-1', 'inboundBizUniqueNO' => 'OTHER', 'inboundOrderNO' => 'IB-TEST-1'],
+        ]]])]);
+        $this->expectExceptionMessage('SHIPOUT_INBOUND_IDENTITY_MISMATCH');
+        $this->gateway()->inboundByBusinessReference('TEST-REF');
+    }
+
+    public function test_moreplus_catalog_audit_evidence_does_not_change_default_projection(): void
+    {
+        config()->set('shipout.production_read_enabled', true);
+        Http::fake(['https://open.shipout.com/api/open-api/oms/product/queryList*' => Http::response(['result' => 'OK', 'data' => ['total' => 2, 'records' => [
+            ['omsSku' => 'TEST-A', 'skuId' => '10001', 'status' => 1, 'warehouseIds' => [], 'orgId' => 'PROD-ORG-1', 'wmsSkus' => [['omsSku' => 'TEST-A', 'warehouseId' => 'PROD-W-1', 'auditStatus' => 2]]],
+            ['omsSku' => 'TEST-B', 'skuId' => '10002', 'status' => 1, 'warehouseIds' => ['PROD-W-1'], 'orgId' => 'PROD-ORG-1', 'wmsSkus' => [['omsSku' => 'TEST-B', 'warehouseId' => 'PROD-W-1', 'auditStatus' => 1]]],
+        ]]])]);
+        self::assertArrayNotHasKey('warehouse_approved', $this->gateway()->products()['records'][0]);
+        $rows = $this->gateway()->products(1, 100, true)['records'];
+        self::assertTrue($rows[0]['warehouse_approved']);
+        self::assertFalse($rows[1]['warehouse_approved']);
+    }
 }

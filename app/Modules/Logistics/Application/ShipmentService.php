@@ -143,6 +143,13 @@ final class ShipmentService
                 'logistics_note' => array_key_exists('logistics_note', $attributes) ? $attributes['logistics_note'] : $shipment->logistics_note,
                 'handled_by' => $actor?->getAuthIdentifier(),
             ]);
+            // An acknowledged or unresolved Speeda submission must be reconciled
+            // before a carrier, service or warehouse change. Tracking-only drafts
+            // are still handled by the existing canonical gate.
+            if ($shipment->isDirty(['carrier', 'service', 'carrier_service_id', 'warehouse_id'])) {
+                abort_if(DB::table('warehouse_dispatch_states')->where('shipment_id', $shipment->id)
+                    ->where('provider', 'speeda')->exists(), 409, '速达已有建单或待核实记录，请先核对原单，不得改物流商、渠道或仓库。');
+            }
             $changed = $shipment->isDirty();
             $shipment->save();
             $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id, $allowUnreservedAllocation);

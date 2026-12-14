@@ -27,21 +27,30 @@ final class CanadaRestockDocuments
         $inbound=$this->inbounds->status($id);$job=$this->job($id);
         return ['inbound'=>$inbound,'blue'=>$job?$this->publicJob($job):null];
     }
+    private function exactBarcodeMap(int $id,array $proof,string $hash):array
+    {
+        $v=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
+        if(!$v||!hash_equals($hash,hash('sha256',$v->payload)))throw new RuntimeException('CA_BLUE_SNAPSHOT_MISMATCH');
+        return CanadaLabelCompatibility::exactSnapshotBarcodes($proof,json_decode($v->payload,true,512,JSON_THROW_ON_ERROR));
+    }
     public function requestBlue(int $id,Authenticatable $actor):array
     {
         // The labels depend on the final actual PL and a verified CA inbound binding.
-        $this->inbounds->labelContext($id);
-        $result=$this->jobs->requestIndependentBlueLabels($id,$actor);
+        [$row,, $proof]=$this->inbounds->labelContext($id);
+        if(app()->environment('production')&&!config('wlwy.ca_sku_label_approved'))throw new RuntimeException('CA_SKU_LABEL_APPROVAL_REQUIRED');
+        $result=$this->jobs->requestIndependentBlueLabels($id,$actor,$this->exactBarcodeMap($id,$proof,$row->snapshot_hash));
         return $this->publicJob($result['job']);
     }
-    private function blueFiles(int $id):?array
+    private function blueFiles(int $id,array $barcodes):?array
     {
         $job=$this->job($id);
         if(!$job||$job->status!=='succeeded')return null;
+        if(($job->payload['barcode_contract']??null)!=='ca02-v1')throw new RuntimeException('CA_BLUE_LEGACY_BARCODE');
         $version=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
         if(!$version||!hash_equals($job->plan_snapshot_checksum,hash('sha256',$version->payload)))throw new RuntimeException('CA_BLUE_SNAPSHOT_MISMATCH');
         $disk=Storage::disk('local');$out=[];$size=0;
         foreach($job->result_manifest['artifacts']??[] as $a){
+            if(($barcodes[$a['label_sku']]??null)!==($a['barcode_value']??null)||($a['barcode_value']??null)!==($a['warehouse_sku_id']??null)||$a['label_sku']!==$a['product_sku'])throw new RuntimeException('CA_BLUE_BARCODE_CHANGED');
             foreach(['btw','pdf'] as $kind){
                 $sku=$a['label_sku'];
                 $path=$this->packages->artifactPath($job,$kind,$sku);
@@ -62,9 +71,11 @@ final class CanadaRestockDocuments
             [$row,,$proof]=$this->inbounds->labelContext($id);
             if(!in_array($proof['status'],['A','IH','C'],true))return ['status'=>'pending','retry_after'=>30];
         }
+        if(app()->environment('production')&&!config('wlwy.ca_sku_label_approved'))throw new RuntimeException('CA_SKU_LABEL_APPROVAL_REQUIRED');
+        $barcodes=$this->exactBarcodeMap($id,$proof,$row->snapshot_hash);
         $files=[];$manifest=['warehouse'=>'CA02','consignment_no'=>$proof['consignment_no'],'reference'=>$proof['reference'],'snapshot_hash'=>$row->snapshot_hash,'sku_labels'=>[]];
         if(in_array($kind,['all','blue'],true)){
-            $blue=$this->blueFiles($id);
+            $blue=$this->blueFiles($id,$barcodes);
             if(!$blue){
                 $job=$this->job($id);
                 if($job?->status==='failed')throw new RuntimeException('CA_BLUE_JOB_FAILED');
@@ -72,7 +83,7 @@ final class CanadaRestockDocuments
                 return ['status'=>'pending','retry_after'=>15];
             }
             $files+=$blue['files'];
-            $manifest['blue_labels']=array_map(fn($a)=>array_intersect_key($a,array_flip(['product_sku','label_sku','restock_qty','btw_sha256','pdf_sha256'])),$blue['job']->result_manifest['artifacts']);
+            $manifest['blue_labels']=array_map(fn($a)=>array_intersect_key($a,array_flip(['product_sku','label_sku','warehouse_sku_id','barcode_value','restock_qty','btw_sha256','pdf_sha256'])),$blue['job']->result_manifest['artifacts']);
         }
         if($kind==='all'){
             $carton=$this->cartons->resolve($id);

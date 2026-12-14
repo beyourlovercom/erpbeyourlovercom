@@ -8,6 +8,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\Contracts\DeliveryEvidenceGateway;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\Models\ShipmentCarrierBilling;
+use App\Modules\Logistics\Infrastructure\SpeedaDeliveryEvidenceGateway;
 use App\Modules\Sync\Application\WooCommerceOrderStatusOutboundService;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -22,7 +23,7 @@ final class DeliveryEvidenceIngestService
     ) {}
 
     /** @return array<string,mixed> */
-    public function preview(int $shipmentId): array
+    public function preview(int $shipmentId, bool $useSpeeda = false): array
     {
         $shipment = Shipment::query()->with(['order', 'billingEvidence'])->findOrFail($shipmentId);
         if (! in_array($shipment->shipment_status, ['shipped', 'exception', 'completed'], true)) {
@@ -39,12 +40,19 @@ final class DeliveryEvidenceIngestService
             return $this->blocked($shipment, 'aftership_slug_missing');
         }
 
-        $descriptor = $this->gateway->descriptor();
+        $gateway = $this->gateway;
+        if ($useSpeeda) {
+            if ($slug !== '4px' || strcasecmp(trim((string) $shipment->carrier), '4PX') !== 0) {
+                return $this->blocked($shipment, 'speeda_carrier_mismatch');
+            }
+            $gateway = app(SpeedaDeliveryEvidenceGateway::class);
+        }
+        $descriptor = $gateway->descriptor();
         if (! ($descriptor['configured'] ?? false)) {
             return $this->blocked($shipment, 'delivery_source_not_configured', ['source' => $descriptor]);
         }
 
-        $remote = $this->gateway->inspect($slug, $trackingNumber);
+        $remote = $gateway->inspect($slug, $trackingNumber);
         if (! ($remote['found'] ?? false)) {
             return $this->blocked($shipment, 'aftership_tracking_not_registered', ['source' => $descriptor, 'remote' => $remote]);
         }
@@ -57,6 +65,19 @@ final class DeliveryEvidenceIngestService
         $billing = $shipment->billingEvidence;
         $evidence = $this->evidencePayload($descriptor, $remote, $deliveryStatus);
         $currentEvidence = is_array($billing?->raw_evidence) ? ($billing->raw_evidence['delivery_evidence'] ?? null) : null;
+        if (($descriptor['source'] ?? null) === 'speeda_hualei_api') {
+            if (filled($billing?->delivery_status) && ! in_array($currentEvidence['source'] ?? null,
+                ['speeda_hualei_api', 'aftership_branded_page', 'aftership_tracking_api'], true)) {
+                return $this->blocked($shipment, 'speeda_existing_manual_evidence');
+            }
+            if ($billing?->delivery_status === 'delivered' && $deliveryStatus !== 'delivered') {
+                return $this->blocked($shipment, 'speeda_delivered_regression');
+            }
+            if (is_array($currentEvidence) && ($currentEvidence['source'] ?? null) === 'speeda_hualei_api'
+                && ($currentEvidence['provider_updated_at'] ?? '') > ($remote['provider_updated_at'] ?? '')) {
+                return $this->blocked($shipment, 'speeda_stale_checkpoint');
+            }
+        }
         $decision = $billing?->delivery_status === $deliveryStatus && $currentEvidence === $evidence ? 'noop' : 'change';
         $fingerprintPayload = [
             'shipment_id' => (int) $shipment->getKey(),
@@ -88,9 +109,12 @@ final class DeliveryEvidenceIngestService
     }
 
     /** @return array<string,mixed> */
-    public function apply(int $shipmentId, string $expectedFingerprint): array
+    public function apply(int $shipmentId, string $expectedFingerprint, bool $reconcileOrder = true, bool $useSpeeda = false): array
     {
-        $preview = $this->preview($shipmentId);
+        if ($useSpeeda && ($reconcileOrder || ! config('speeda.apply_enabled', false))) {
+            throw new RuntimeException('SPEEDA_EVIDENCE_ONLY_APPLY_DISABLED');
+        }
+        $preview = $this->preview($shipmentId, $useSpeeda);
         if (($preview['decision'] ?? null) !== 'change') {
             throw new RuntimeException('Delivery evidence preview is not change.');
         }
@@ -146,6 +170,10 @@ final class DeliveryEvidenceIngestService
                 'source' => (string) ($preview['source']['source'] ?? 'aftership_branded_page'),
             ];
         });
+
+        if (! $reconcileOrder) {
+            return $result;
+        }
 
         $shipment = Shipment::query()->with('order')->findOrFail($shipmentId);
         $aggregate = $this->aggregateStatus->reconcile($shipment->order);

@@ -13,6 +13,9 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAccountOnboardingV2;
+use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
+use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -32,6 +35,7 @@ use App\Modules\Logistics\Experience\Jobs\ProcessDeTianyunOutboundBatch;
 use App\Modules\Marketing\Application\Blog\BlogPublicationService;
 use App\Modules\Marketing\Application\Blog\GoogleDocsArticleParser;
 use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
+use App\Modules\Logistics\Infrastructure\SpeedaDeliveryEvidenceGateway;
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Shell\Application\ApiConfigVault;
@@ -807,6 +811,27 @@ if (config('blog_publishing.enabled')) {
         ->everyMinute()->name('marketing.blog-publications')->withoutOverlapping(15)->onOneServer()->runInBackground();
 }
 
+// Independent carrier evidence only; never auto-dispatch or write Woo status.
+if (app()->environment('production') && config('speeda.tracking_enabled')
+    && SpeedaDeliveryEvidenceGateway::transportAllowed() && config('speeda.apply_enabled')
+    && config('speeda.schedule_enabled')) {
+    Schedule::command('logistics:sync-speeda-delivery --scheduled --apply')->everyThirtyMinutes()
+        ->name('speeda.delivery-evidence')->withoutOverlapping(15)->onOneServer();
+}
+
+// R5 candidate. Real production activation remains hard-disabled pending R5.4.
+Artisan::command('logistics:speeda-pending-scan', function (): int {
+    $service = app(SpeedaPendingDispatch::class);
+    $rows = $service->scan();
+    $readback = $service->refreshAccepted();
+    $this->line(json_encode(['considered' => count($rows), 'readback' => count($readback)], JSON_THROW_ON_ERROR));
+
+    return Command::SUCCESS;
+});
+if (app()->environment('testing') && config('speeda_outbound.auto_enabled') && config('speeda_outbound.pending_enabled')) {
+    Schedule::command('logistics:speeda-pending-scan')->everyFiveMinutes()->name('speeda.pending.scan')->withoutOverlapping(10)->onOneServer();
+}
+
 // Advisory stock-gap monitoring; explicitly enabled after isolated UAT.
 Artisan::command('inventory:refresh-restock-gaps', function (
     RestockGapSource $source,
@@ -831,4 +856,24 @@ Artisan::command('inventory:refresh-restock-gaps', function (
 if (config('restock_gap.enabled')) {
     Schedule::command('inventory:refresh-restock-gaps --no-interaction')->dailyAt('08:00')
         ->timezone('Asia/Shanghai')->name('inventory.restock-gaps.refresh')->withoutOverlapping(30);
+}
+
+// Speeda V2 read-only evidence. No scheduling or write permission in this phase.
+Artisan::command('logistics:speeda-readback-preview {--after=0}', function (): int {
+    $result = app(SpeedaReadbackPreview::class)
+        ->preview([], max(0, (int) $this->option('after')));
+    $this->line(json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+
+    return 0;
+})->purpose('Preview 4PX manual order readback; never write shipment data');
+
+Artisan::command('logistics:speeda-readback-poll', function (): int {
+    $result = app(SpeedaReadbackPoll::class)->run();
+    $this->line(json_encode($result, JSON_THROW_ON_ERROR));
+
+    return $result['status'] === 'unverified' ? 1 : 0;
+})->purpose('Poll 4PX manual order readback into expiring evidence cache');
+
+if (app()->environment('production') && config('speeda_outbound.readback_poll_enabled')) {
+    Schedule::command('logistics:speeda-readback-poll')->everyTenMinutes()->name('speeda.readback.poll')->withoutOverlapping(3)->onOneServer();
 }

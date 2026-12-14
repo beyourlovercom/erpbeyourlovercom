@@ -42,7 +42,7 @@ final class DomesticPendingBatchExporter
         $ready = collect();
         $blocked = [];
         foreach ($orders as $order) {
-            $reasons = $this->eligibility->blockers($order, in_array((int) $order->id, $confirmedIds, true));
+            $reasons = $this->eligibility->exportBlockers($order, in_array((int) $order->id, $confirmedIds, true));
             if ($reasons === []) {
                 $reasons = $this->finalSkus->blockers($order);
             }

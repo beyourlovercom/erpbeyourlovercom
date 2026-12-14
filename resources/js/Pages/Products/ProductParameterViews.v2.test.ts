@@ -5,6 +5,8 @@ import Index from './Index.vue'
 import FactoryParameters from './FactoryParameters.vue'
 import FactoryParameterTasks from './FactoryParameterTasks.vue'
 
+vi.mock('../../Components/Products/ProductDesignDataGrid.vue',()=>({default:{props:['productId','initialSku'],template:'<div data-shared-parameter-grid />'}}))
+
 const {go,save,post}=vi.hoisted(()=>({go:vi.fn(),save:vi.fn(),post:vi.fn()}))
 vi.mock('@inertiajs/vue3', () => ({
   Head: { props: ['title'], template: '<div data-head />' },
@@ -148,9 +150,9 @@ describe('Product OS canonical grid views', () => {
     expect(w.text()).toContain('必填')
   })
 
-  it('factory form permits submission without photos and computes actual packing volume', async () => {
+  it('factory task uses the shared editor and can submit its evidence without photos', async () => {
     const w=mount(FactoryParameters,{props:{
-      product:{id:77,sku:'DEMO77',name:'Factory Pillow'},
+      product:{id:77,sku:'DEMO77',name:'Factory Pillow'},canEditShared:true,
       task:{is_required:true,required_fields:['net_weight_kg']},
       draft:{id:3,measurements:{net_weight_kg:'1.589',package_length_cm:'50',
         package_width_cm:'23',package_height_cm:'19'},accessories:[],notes:null,media:[]},
@@ -158,9 +160,10 @@ describe('Product OS canonical grid views', () => {
     }})
     expect(w.text()).toContain('图片选填')
     expect(w.text()).toContain('不上传照片也能提交审核')
-    expect(w.text()).toContain('21.85')
+    expect(w.find('[data-shared-parameter-grid]').exists()).toBe(true)
+    expect(w.text()).toContain('保存证据快照')
     expect(w.find('input[type="file"]').exists()).toBe(true)
-    expect(w.findAll('input[type="number"]').length).toBeGreaterThan(8)
-    expect(w.findAll('button').some(b=>b.text()==='提交审核')).toBe(true)
+    expect(w.findAll('input[type="number"]').length).toBe(0)
+    expect(w.findAll('button').some(b=>b.text()==='提交证据审核')).toBe(true)
   })
 })

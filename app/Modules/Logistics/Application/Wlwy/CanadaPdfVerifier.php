@@ -15,7 +15,7 @@ class CanadaPdfVerifier
             chmod($a,0600);chmod($b,0600);file_put_contents($a,$pdf);file_put_contents($b,json_encode($proof,JSON_THROW_ON_ERROR));
             $process=new Process([$python,base_path('ops/label-generator/verify-carton-pdf.py'),$a,$b],null,null,null,90);
             try{$process->run();}catch(\Throwable){throw new RuntimeException('CA_LABEL_VERIFIER_UNAVAILABLE');}
-            if(!$process->isSuccessful()||trim($process->getOutput())!== (($proof['kind']??null)==='sku'?'SKU_PDF_VERIFIED 1':'CARTON_PDF_VERIFIED '.count($proof['boxes'])))throw new RuntimeException('CA_LABEL_BARCODE_VERIFICATION_FAILED');
+            if(!$process->isSuccessful()||trim($process->getOutput())!== (in_array($proof['kind']??null,['sku','warehouse_blue'],true)?'SKU_PDF_VERIFIED 1':'CARTON_PDF_VERIFIED '.count($proof['boxes'])))throw new RuntimeException('CA_LABEL_BARCODE_VERIFICATION_FAILED');
         }finally{@unlink($a);@unlink($b);}
     }
 }

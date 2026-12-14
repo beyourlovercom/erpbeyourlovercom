@@ -100,7 +100,7 @@ async function download(kind:'carton'|'sku'|'blue'|'all'){
     <button class="mvp-button mvp-button-primary full-download" :disabled="busy||state?.inbound.status!=='verified'" @click="download('all')">下载完整备货 ZIP</button>
    </template>
   </div>
-  <div v-if="testAvailable&&canOperate" class="test-download"><strong>指定人员验收 · 仅供打印扫码测试</strong><p>测试文件不是正式发货资料，不创建入库单或修改库存。第4、6箱 SKU 存在差异。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载测试箱唛及 SKU 标签</a><a class="mvp-button" :href="base+'/test-download/factory'">下载测试蓝标 V2</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
+  <div v-if="testAvailable&&canOperate" class="test-download"><strong>指定人员验收 · 仅供打印扫码测试</strong><p>箱唛分组及字母规则待仓库确认。第4、6箱 SKU 存在差异，15款精确匹配，TL278A 单独目录样本，VA617A 缺编码。仅测试，不用于发货或收货。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载兼容箱唛测试包</a><a class="mvp-button" :href="base+'/test-download/factory'">下载仓库编码 PDF / BTW 测试包</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
   <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
   <p v-if="!state">正在读取入库状态…</p>
   <template v-else>

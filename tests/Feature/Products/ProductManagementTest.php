@@ -521,4 +521,21 @@ final class ProductManagementTest extends TestCase
         $this->assertSame('2.0000', $product->standard_packaging_cost);
         $this->assertSame('Verified Q1', $product->cost_note);
     }
+    public function test_customs_profiles_are_independent_and_preserved_on_partial_update(): void
+    {
+        $p = Product::create(['source_type' => 'manual', 'product_type' => 'simple', 'sku' => 'CUSTOMS-SYNTHETIC', 'name' => 'Synthetic item', 'sale_price' => 80]);
+        $this->actingAs($this->userWith(['products.view', 'products.operate']))
+            ->patch('/products/'.$p->id, ['customs_us_title' => 'Synthetic item', 'customs_us_chinese_title' => '测试商品',
+                'customs_us_unit_usd' => '20.00', 'customs_us_evidence' => 'TEST-US',
+                'customs_other_title' => 'Synthetic product', 'customs_other_chinese_title' => '测试产品',
+                'customs_other_unit_usd' => '25.00', 'customs_other_evidence' => 'TEST-OTHER'])
+            ->assertSessionHasNoErrors()->assertRedirect();
+        $this->patch('/products/'.$p->id, ['name' => 'Updated'])->assertSessionHasNoErrors();
+        $this->assertSame('20.00', $p->fresh()->customs_us_unit_usd);
+        $this->assertSame('25.00', $p->fresh()->customs_other_unit_usd);
+        $this->assertSame('80.00', $p->fresh()->sale_price);
+        $this->patch('/products/'.$p->id, ['customs_us_unit_usd' => -1])->assertSessionHasErrors('customs_us_unit_usd');
+        $this->actingAs($this->userWith(['products.view']))->patch('/products/'.$p->id, ['customs_us_unit_usd' => 1])->assertForbidden();
+    }
+
 }

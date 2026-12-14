@@ -152,5 +152,20 @@ final class RestockGapWorkflowTest extends TestCase
         $scope=['warehouse_ids'=>null,'mode'=>'selected','product_ids'=>[$p->id,$b->id],'exceptions'=>[]];$preview=$this->postJson('/inventory/restock-gaps/settings/preview',$scope)->assertOk()->assertJsonPath('resume',0)->json();$this->postJson('/inventory/restock-gaps/settings',[...$scope,'revision'=>$preview['revision'],'token'=>$preview['token'],'confirmed'=>true])->assertOk()->assertJsonPath('scope.product_ids',[]);self::assertSame('paused',$q()->state);
     }
 
+    public function test_product_inventory_alerts_view_reuses_protected_workbench(): void
+    {
+        $reader=$this->employee(false);
+        config(['restock_gap.enabled'=>false]);
+        $this->actingAs($reader)->get('/inventory/products?view=alerts')->assertNotFound();
+        $this->get('/inventory/products?view=product')->assertOk()->assertInertia(fn($page)=>$page->where('restockGapEnabled',false));
+        config(['restock_gap.enabled'=>true]);
+        $this->get('/inventory/products?view=product')->assertOk()->assertInertia(fn($page)=>$page->where('restockGapEnabled',true)->where('restockGap',null));
+        $this->get('/inventory/products?view=alerts&state=following&q=fixture&per_page=50')->assertOk()->assertInertia(fn($page)=>$page->component('Inventory/Products')->where('inventoryView','alerts')->where('restockGap.filters.state','following')->where('restockGap.filters.q','fixture')->where('restockGap.filters.per_page',50)->where('restockGap.canOperate',false)->where('restockGap.canConfigure',false)->where('canViewLogistics',false)->has('restockGap.page')->has('matrixRows',0));
+        $this->get('/inventory/products?view=alerts&state=bad')->assertRedirect();
+        $this->get('/inventory/restock-gaps?state=following')->assertOk()->assertInertia(fn($page)=>$page->component('Inventory/RestockGaps')->where('filters.state','following'));
+        $this->get('/inventory/restock-gaps/settings')->assertForbidden();
+        $this->get('/inventory/products?view=logistics')->assertForbidden();
+    }
+
 }
 

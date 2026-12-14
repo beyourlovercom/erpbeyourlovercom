@@ -38,7 +38,7 @@ try{
  await p.getByRole('heading',{name:'WooCommerce 网站连接'}).waitFor()
  await p.getByText('尚未配置 · 未启用',{exact:true}).waitFor()
  assert.equal(await p.getByRole('link',{name:'连接设置',exact:true}).count(),1)
- assert.equal(await p.getByRole('button',{name:'读取待处理订单',exact:true}).isEnabled(),false)
+ assert.equal(await p.getByRole('button',{name:'同步订单',exact:true}).isEnabled(),false)
  await p.getByRole('link',{name:'连接设置',exact:true}).click()
  await p.getByRole('heading',{name:'设置',exact:true}).waitFor()
  assert.equal(await p.locator('.cy-workspace-tabs a').count(),6)
@@ -56,6 +56,23 @@ try{
  await p.getByText('已配置 · 未启用',{exact:true}).waitFor()
  assert.equal(await p.getByLabel('Consumer Key',{exact:true}).inputValue(),'')
  await p.getByRole('link',{name:'返回订单导入',exact:true}).click()
+ // Stage only a synthetic cooperation row in the disposable SQLite DB. No remote request.
+ await runManagedChild('php',['artisan','tinker','--execute=if(!app()->environment("testing")||config("database.default")!=="sqlite")throw new RuntimeException("wrong env");$c=DB::table("dealer_woo_connections")->first();DB::table("dealer_woo_review_orders")->insert(["connection_id"=>$c->id,"remote_order_id"=>50001,"remote_number"=>"FIX-50001","order_date"=>"2026-12-01","cooperation_lines"=>json_encode([["id"=>1,"sku"=>"'+dealerPrefix+'-FIXTURE-UAT","quantity"=>2,"unit_price"=>"28.00"]]),"mixed"=>true,"snapshot_hash"=>str_repeat("a",64),"status"=>"pending","created_at"=>now(),"updated_at"=>now()]);'],{env,timeout:30000})
+ await p.getByRole('button',{name:'WooCommerce 导入',exact:true}).click()
+ const reviewRow=p.getByRole('row').filter({hasText:'FIX-50001'})
+ await reviewRow.getByText('待审核',{exact:true}).waitFor()
+ await reviewRow.getByText('混合订单 · 仅合作商品',{exact:true}).waitFor()
+ assert.equal(await reviewRow.getByRole('button',{name:'通过审核',exact:true}).isEnabled(),false)
+ assert.equal(await p.getByRole('button',{name:'预检订单',exact:true}).count(),0)
+ await reviewRow.getByRole('button',{name:'拒绝发货',exact:true}).click()
+ await p.getByText('已拒绝发货，可重新通过审核。',{exact:false}).waitFor()
+ await reviewRow.getByText('拒绝发货',{exact:true}).waitFor()
+ assert.equal(await reviewRow.getByRole('button',{name:'拒绝发货',exact:true}).count(),0)
+ await p.reload()
+ await p.getByRole('button',{name:'WooCommerce 导入',exact:true}).click()
+ await reviewRow.getByText('拒绝发货',{exact:true}).waitFor()
+ assert.equal(await reviewRow.getByRole('button',{name:'通过审核',exact:true}).count(),1)
+
  await p.getByRole('button',{name:'Amazon 订单导入',exact:true}).click()
  await p.getByRole('heading',{name:'上传 Amazon FBM 原始报表'}).waitFor()
  const amazonHeader=['order-id','order-item-id','purchase-date','sku','quantity-to-ship','recipient-name','ship-address-1','ship-city','ship-country','ship-state','ship-postal-code','ship-phone-number','item-price']
@@ -103,7 +120,7 @@ try{
  assert.equal((await p.goto('/orders/collaboration/'+(mtzn?'cy':'mtzn')+'/price')).status(),403)
  assert.equal((await p.goto('/orders/collaboration/'+(mtzn?'cy':'mtzn')+'/settings')).status(),403)
  assert.deepEqual(errors,[])
- console.log(dealerPrefix+'_V34_LOCAL_BROWSER_PASS login lands on intake, Amazon upload and create, quote, paste, grid filters, finance XLSX, mobile, cross-scope 403')
+ console.log(dealerPrefix+'_V34_LOCAL_BROWSER_PASS dealer review rejection persisted, login lands on intake, Amazon upload and create, quote, paste, grid filters, finance XLSX, mobile, cross-scope 403')
 }finally{
  await browser?.close()
  if(server&&!server.killed){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}

@@ -1,0 +1,34 @@
+import { expect, test } from '@playwright/test';
+import { loginThroughUi, syntheticUsers } from '../support/auth-helpers';
+
+test('SKU customs reference fields save independently on the existing product editor and display on PC and mobile', async ({page}) => {
+    await page.setViewportSize({width:1440,height:900});
+    await loginThroughUi(page, syntheticUsers().authorized);
+    await page.goto('/products/create');
+    await page.locator('#create-sku').fill('E2E-CUSTOMS-PROFILE');
+    await page.locator('#create-customs-customs_us_title').fill('Synthetic product');
+    await page.locator('#create-customs-customs_us_chinese_title').fill('测试商品');
+    await page.locator('#create-customs-customs_us_unit_usd').fill('20');
+    await page.locator('#create-customs-customs_us_evidence').fill('Synthetic US valuation');
+    await page.locator('#create-customs-customs_other_title').fill('Other synthetic product');
+    await page.locator('#create-customs-customs_other_chinese_title').fill('测试产品');
+    await page.locator('#create-customs-customs_other_unit_usd').fill('25');
+    await page.locator('#create-customs-customs_other_evidence').fill('Synthetic other valuation');
+    await page.getByRole('button',{name:'创建产品'}).first().click();
+    await expect(page).toHaveURL(/\/products\/\d+\/edit$/);
+    const editUrl=page.url();
+    await expect(page.locator('#edit-customs-customs_us_unit_usd')).toHaveValue('20.00');
+    await expect(page.locator('#edit-customs-customs_other_unit_usd')).toHaveValue('25.00');
+    await page.goto(editUrl.replace(/\/edit$/, ''));
+    await page.getByRole('tab',{name:'产品参数',exact:true}).click();
+    await expect(page.getByText('美国申报品名：Synthetic product',{exact:false})).toBeVisible();
+    await expect(page.getByText('其他国家申报品名：Other synthetic product',{exact:false})).toBeVisible();
+    await page.getByRole('button',{name:'编辑参数',exact:true}).click();
+    await page.locator('#inline-customs-customs_other_unit_usd').fill('26');
+    await page.getByRole('button',{name:'保存参数',exact:true}).click();
+    await expect(page.getByText('USD 26.00',{exact:false})).toBeVisible();
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(editUrl);
+    await expect(page.locator('#edit-customs-customs_us_unit_usd')).toHaveValue('20.00');
+    await expect(page.locator('#edit-customs-customs_other_unit_usd')).toHaveValue('26.00');
+});

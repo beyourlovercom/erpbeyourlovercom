@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackingTimeline, { type TrackingParcel } from "../../Components/Orders/TrackingTimeline.vue"
 import TrackingNumber from "../../Components/DataGrid/TrackingNumber.vue"
 import CountrySelect from '../../Components/CountrySelect.vue';
 
@@ -159,6 +160,7 @@ type Order = {
 
 const props = withDefaults(defineProps<{
   order: Order
+  deliveryTracking?: TrackingParcel[]
   orderNavigation?: { previous_url: string | null; next_url: string | null }
   inventoryAvailability?: Record<number, Availability[]>
   packagingReferences?: Record<number, PackagingReference>
@@ -1438,6 +1440,7 @@ onBeforeUnmount(() => {
 
 
           </template>
+          <TrackingTimeline :parcels="deliveryTracking ?? []" />
           <div v-if="actualShipmentCosts && actualShipmentCosts.shipment_count" class="ord-fulfillment-table-wrap" data-testid="actual-shipment-cost-summary" style="margin-top:12px">
             <h3 class="erp-form-card-title">{{actualShipmentCosts.is_parent?'实际物流费用汇总':'本子订单实际物流费用'}}</h3>
             <div class="ord-fulfillment-grid">

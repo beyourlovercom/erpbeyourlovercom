@@ -41,15 +41,38 @@ final class CanadaCartonPdf
         return $out;
     }
     private static function line(float $y,float $width=1):string{return "$width w 18 ".(350-$y)." m 332 ".(350-$y)." l S\n";}
-    public function render(array $proof,bool $test=false):string
+    public function render(array $proof,bool $test=false,bool $compatibilityPreview=false):string
     {
         $objects=[1=>'<< /Type /Catalog /Pages 2 0 R >>',3=>'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'];$kids=[];
         $boxes=$proof['boxes'];$n=count($boxes);
+        if($compatibilityPreview&&!$test)throw new RuntimeException('CA_LABEL_COMPATIBILITY_PREVIEW_ONLY');
+        $groups=$compatibilityPreview?CanadaLabelCompatibility::groups($boxes):[];
         if(!$n||$n>1000)throw new RuntimeException('CA_LABEL_BOX_COUNT_INVALID');
         foreach($boxes as $i=>$b){
             $page=4+2*$i;$stream=$page+1;$kids[]="$page 0 R";
             $lines=$b['lines'];$count=count($lines);
             if(!$count||$count>15)throw new RuntimeException('CA_LABEL_TOO_MANY_SKUS');
+            if($compatibilityPreview){
+                $g=$groups[$b['box_no']];
+                $s=self::txt(19,22,'('.$proof['warehouse'].')',18).self::txt(134,22,'['.$g['index'].'/'.$g['total'].'] '.$b['box_no'].'/IC',16,120).self::txt(267,22,$proof['customer'],18,65).self::line(32,3);
+                $s.=self::barcode($b['pack_id'],37,38).self::txt(43,94,'Pack ID: '.$b['pack_id'],12,280);
+                $s.=self::txt(19,109,'IC#: '.$proof['consignment_no'].' ('.$n.')',9,150).self::txt(171,109,'SKUs: '.$count,9,65).self::txt(238,109,'REF#: '.$proof['reference'],9,95).self::line(120,3);
+                $s.=self::txt(114,139,'SKU',14).self::txt(235,139,'Batch.',13).self::txt(302,139,'QTY',13);
+                $s.="[1 3] 0 d ".self::line(146,.5)."[] 0 d ";
+                $step=min(19,139/$count);
+                foreach($lines as $j=>$r){$y=160+$j*$step;$size=min(10,max(5,(int)floor($step-2)));$s.=self::txt(19,$y,$r['sku'],$size,210).self::txt(235,$y,$r['batch_no'],min($size,9),63).self::txt(302,$y,(string)$r['qty'],$size,28);}
+                $total=array_sum(array_column($lines,'qty'));
+                // Only first carton A is shown in the supplied official screenshot.
+                // All other letter assignments remain unknown; never invent them.
+                $knownA=$proof['consignment_no']==='IC996322612080001'&&$b['box_no']===1&&$count===1&&$lines[0]['sku']==='SF036C'&&$total===6;
+                if($count===1){
+                    $s.=self::txt(76,231,$knownA?'A':'?',48).self::txt(237,229,(string)$total,35,86).self::txt(263,246,'Pcs',15);
+                }else{
+                    $s.=self::txt(217,318,'Total: '.$total.' Pcs',12,110);
+                }
+                $s.=self::txt(218,337,'Made in China',9,111);
+                $s.=self::txt(18,346,'TEST ONLY - GROUP / LETTER RULES UNCONFIRMED',7,310);
+            }else{
             $s=self::txt(19,22,'('.$proof['warehouse'].')',18).self::txt(145,22,$b['box_no'].'/IC',18).self::txt(267,22,$proof['customer'],18,65).self::line(32,3);
             $s.=self::barcode($b['pack_id'],37,38).self::txt(20,94,'Pack ID: '.$b['pack_id'],12,310);
             $s.=self::txt(19,109,'IC#: '.$proof['consignment_no'].' ('.$n.')',9).self::txt(207,109,'SKUs: '.$count,9).self::line(120,3);
@@ -63,6 +86,7 @@ final class CanadaCartonPdf
             }
             $s.=self::txt(265,338,'Made in China',9);
             if($test)$s.=self::txt(90,348,'TEST - NOT FOR SHIPMENT',7);
+            }
             $objects[$page]="<< /Type /Page /Parent 2 0 R /MediaBox [0 0 350 350] /Resources << /Font << /F1 3 0 R >> >> /Contents $stream 0 R >>";
             $objects[$stream]='<< /Length '.strlen($s)." >>\nstream\n".$s."endstream";
         }

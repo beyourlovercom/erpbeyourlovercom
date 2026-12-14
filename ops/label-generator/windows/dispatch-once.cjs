@@ -17,6 +17,7 @@ async function request(base, token, workerId, endpoint, options = {}) {
       Authorization: `Bearer ${token}`,
       'X-BYL-Worker-ID': workerId,
       'X-BYL-Label-Compatibility': '9.4',
+      'X-BYL-CA-Barcode-Contract': 'ca02-v1',
       Accept: 'application/json',
       ...(options.headers || {}),
     },

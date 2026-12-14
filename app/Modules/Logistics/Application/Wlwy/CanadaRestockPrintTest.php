@@ -16,8 +16,8 @@ final class CanadaRestockPrintTest
     private const ACCEPTANCE_USER=19;
     private const SNAPSHOT='a9b360fa011fc7b6df44a768c14520ca7b9cf836424eab3eb90efeddbb52b344';
     private const FILES=[
-        'warehouse'=>['ERP-CA-R9-WAREHOUSE-PRINT-TEST-ONLY.zip','bcbe64f4801eb7ee6b4771d361138062552fcbbe2de1b3c1abc7ffef784c85db'],
-        'factory'=>['R9-FACTORY-PRINT-TEST-ONLY-CENTERED-V2.zip','ac7d042aafc54e2a968bcd0a8ca28612b80521258dfb4c79446167ce8ef54c4b'],
+        'warehouse'=>['CA02-CARTON-COMPAT-TEST-ONLY.zip','f2964806287b487022792e59e89cfd66b65bb90ad7420d8a3b6b6d6f0c2d91dd'],
+        'factory'=>['CA02-SKU-BARCODE-COMPAT-TEST-ONLY.zip','31adc899663ef5b318594d94ee9b22e3f36870c912211f6f5b07a16314c4e9cf'],
     ];
     public static function authorized(?User $user,int $id):bool
     {
@@ -66,9 +66,9 @@ final class CanadaRestockPrintTest
             $zip=new ZipArchive();
             if($zip->open($tmp,ZipArchive::OVERWRITE)!==true)throw new \RuntimeException('Cannot assemble test ZIP');
             foreach($paths as $path)if(!$zip->addFile($path,basename($path)))throw new \RuntimeException('Cannot add test archive');
-            $zip->addFromString('TEST-ONLY.txt',"TEST ONLY — NOT FOR SHIPMENT\nCartons 4 and 6 have unresolved SKU differences. No live receiving or inventory posting. Warehouse and factory packages contain print-only samples. Obtain physical scan receipts before activation. Official PI/PL is available separately in ERP.\n");
+            $zip->addFromString('TEST-ONLY.txt',"TEST ONLY — NOT FOR SHIPMENT\nCartons 4 and 6 have unresolved SKU differences. No live receiving or inventory posting. Carton layout, grouping and letter rules are not approved. 15 exact inbound SKU matches and 1 catalog-only TL278A sample; VA617A missing. Warehouse and factory packages contain print-only samples. Obtain physical scan receipts before activation. Official PI/PL is available separately in ERP.\n");
             if(!$zip->close())throw new \RuntimeException('Cannot close test archive');
-            return response()->download($tmp,'ERP-A3-PRINT-TEST-ONLY-V2.zip',$headers)->deleteFileAfterSend(true);
+            return response()->download($tmp,'CA02-COMPAT-V1-TEST-ONLY.zip',$headers)->deleteFileAfterSend(true);
         }catch(\Throwable $e){@unlink($tmp);throw $e;}
     }
 }

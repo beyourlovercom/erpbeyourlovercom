@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProductCustomsFields from "../../Components/Products/ProductCustomsFields.vue"
+import { customsInitial } from "../../Components/Products/customsProfile"
 import CountrySelect from '../../Components/CountrySelect.vue';
 
 import { Head, router } from '@inertiajs/vue3'
@@ -37,6 +39,7 @@ const form = ref({
   height_cm: '',
   country_of_origin: '',
   hs_code: '',
+  ...customsInitial(),
   standard_production_cost: '',
   standard_packaging_cost: '',
   standard_purchase_cost: '',
@@ -434,6 +437,7 @@ const submit = () => {
               </div>
 
             </div>
+            <ProductCustomsFields :values="form" :errors="errors" prefix="create-customs" />
           </div>
 
           <!-- Card 5: 成本参考 -->

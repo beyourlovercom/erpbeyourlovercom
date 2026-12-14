@@ -2,14 +2,21 @@
 
 namespace App\Modules\Logistics\Experience\Controllers;
 
+use App\Modules\Audit\Application\AuditActor;
+use App\Modules\Audit\Application\AuditSource;
+use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
 use App\Modules\Logistics\Application\CarrierRoutingPolicy;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
+use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
+use App\Modules\Logistics\Application\TrackingLinkRules;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Logistics\Infrastructure\Models\Carrier;
 use App\Modules\Logistics\Infrastructure\Models\CarrierService;
 use App\Modules\Logistics\Infrastructure\Models\LogisticsReview;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Orders\Application\OrderContactProjection;
+use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -50,7 +57,7 @@ final class CarrierController
 
         return Inertia::render('Logistics/Carriers/Index', [
             'carriers' => $carriers,
-            'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
+            'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'canOperate' => (bool) $request->user()?->can('logistics.operate'),
             'statusBar' => $this->statusBar(),
         ]);
@@ -120,15 +127,15 @@ final class CarrierController
             ->with(['order.address', 'order.items.product', 'warehouse', 'handler', 'billingEvidence', 'carrierService'])
             ->whereHas('order', fn ($q) => $q->eligibleForOperations()->whereDoesntHave('externalReferences', fn ($r) => $r->where('provider', 'historical_logistics')))
             ->where('carrier', $carrier);
-        app(\App\Modules\Orders\Application\OrderContactProjection::class)->filterRequest($query, $request, true);
+        app(OrderContactProjection::class)->filterRequest($query, $request, true);
         $shipments = $query->latest('shipped_at')
             ->latest('id')
             ->paginate(self::PER_PAGE)
             ->withQueryString();
 
-        app(\App\Modules\Orders\Application\OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
-        $registryPilot = \App\Modules\Orders\Application\OrderFieldRegistry::enabled();
-        $orderFields = $registryPilot ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage(
+        app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
+        $registryPilot = OrderFieldRegistry::enabled();
+        $orderFields = $registryPilot ? app(OrderFieldRegistry::class)->forPage(
             $request, $shipments->getCollection()->pluck('order')->filter(), 'grid.logistics.carriers.ledger.v2'
         ) : null;
 
@@ -139,6 +146,7 @@ final class CarrierController
             'carrier' => $carrier,
             'carrierDisplayName' => $master->displayName(),
             'carrierMaster' => $this->carrierMasterData($master),
+            'customsRules' => $carrier === '4PX' ? ($master->customs_rules ?? []) : null,
             'canEditCarrier' => (bool) $request->user()?->can('logistics.operate'),
             'summary' => $this->summary($summaryRows),
             'shipments' => $shipments->through(fn (Shipment $shipment): array => $this->ledgerRow($shipment))->toArray(),
@@ -155,7 +163,7 @@ final class CarrierController
             'aftership_slug' => ['sometimes', 'nullable', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
             'tracking_url_template' => ['sometimes', 'nullable', 'string', 'max:500',
                 function (string $attribute, mixed $value, \Closure $fail): void {
-                    if (! \App\Modules\Logistics\Application\TrackingLinkRules::validTemplate((string) $value)) {
+                    if (! TrackingLinkRules::validTemplate((string) $value)) {
                         $fail('请输入 HTTPS 查询地址，且仅在路径、查询参数或片段中使用一次 {tracking_number}。');
                     }
                 },
@@ -235,6 +243,28 @@ final class CarrierController
     }
 
     /** @return array<string,mixed> */
+    public function updateCustomsRules(Request $request, string $carrier): RedirectResponse
+    {
+        abort_unless($carrier === '4PX', 404);
+        $data = $request->validate(SpeedaCustomsRules::rules());
+        $rules = SpeedaCustomsRules::normalize($data['rules']);
+        DB::transaction(function () use ($request, $rules): void {
+            $master = Carrier::query()->where('name', '4PX')->lockForUpdate()->firstOrFail();
+            $before = $master->customs_rules ?? [];
+            if ($before === $rules) {
+                return;
+            }
+            $master->forceFill(['customs_rules' => $rules, 'updated_by' => $request->user()->id])->save();
+            app(AuditRecorder::class)->record(
+                AuditActor::user($request->user(), AuditSource::Web),
+                'carrier.customs_rules.updated', Carrier::class, $master->id,
+                before: ['rules' => $before], after: ['rules' => $rules], reason: 'verified_product_classification'
+            );
+        });
+
+        return back()->with('success', '申报分类规则已保存');
+    }
+
     private function carrierMasterData(Carrier $carrier): array
     {
         return [
@@ -325,7 +355,7 @@ final class CarrierController
             'order_id' => $shipment->order_id,
             'shipped_at' => $shipment->shipped_at?->toIso8601String(),
             'erp_order_id' => $order?->erp_order_id,
-            ...app(\App\Modules\Orders\Application\OrderContactProjection::class)->for($order),
+            ...app(OrderContactProjection::class)->for($order),
             'order_kind' => $order?->order_kind?->value,
             'order_url' => $this->orderUrl($order),
             'warehouse_name' => $shipment->warehouse?->name,

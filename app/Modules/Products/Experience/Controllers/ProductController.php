@@ -130,6 +130,7 @@ final class ProductController
                 ->whereIn('status', ['submitted', 'approved'])->orderByDesc('id')->get()->groupBy('product_id');
             $parts = ProductParameterAccessory::query()->whereIn('product_id', $ids)
                 ->get()->groupBy('product_id');
+            $shared = app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds($ids);
             foreach ($ids as $id) {
                 $history = $submissions->get($id, collect());
                 $approved = $history->where('status', 'approved');
@@ -141,6 +142,7 @@ final class ProductController
                         }
                     }
                 }
+                $measures = $shared[$id]['values'] ?? $measures;
                 $assigned = $tasks->get($id);
                 $state = $history->isNotEmpty() ? '已填'
                     : ($assigned?->enabled ? ($assigned->is_required ? '必填' : '待填') : '其他');
@@ -444,7 +446,7 @@ final class ProductController
         $canManageProduct = Auth::user()?->can(AuthorizationKeys::ProductsOperate->value) ?? false;
         $parameterTask = ProductParameterTask::query()->where('product_id', $id)->first();
         $parameterSubmissions = $canManageProduct
-            ? ProductParameterSubmission::query()->where('product_id', $id)->with('media')->latest('id')->limit(15)->get()
+            ? ProductParameterSubmission::query()->where('product_id', $id)->whereNotIn('status',['design_draft','design_ref','parameter_master'])->with('media')->latest('id')->limit(15)->get()
             : collect();
         $approvedParameterMeasurements = [];
         // Overlay latest confirmed non-empty values, rather than hiding previously
@@ -496,6 +498,7 @@ final class ProductController
                 'cost_note' => $product->cost_note,
                 'country_of_origin' => $product->country_of_origin,
                 'hs_code' => $product->hs_code,
+                ...$product->only(\App\Modules\Products\Application\ProductCustomsProfile::fields()),
             ],
             'externalReferences' => $this->externalRefs->forProduct($id),
             'warehouseSkus' => Warehouse::query()->whereIn('code', (array) config('warehouse_master.fulfillment_codes', []))
@@ -568,6 +571,9 @@ final class ProductController
             'packagingPresets' => $canManageProduct ? $this->packagingPresentation->presets() : [],
             'b2bStandard' => $request->user()->can('b2b.view') ? app(\App\Modules\B2b\Application\ProductStandardPrice::class)->read($request->user(), $product) : null,
             'approvedParameterMeasurements' => $approvedParameterMeasurements,
+            'designReference' => null,
+            'sharedRevision' => (app(\App\Modules\Products\Application\SharedProductParameters::class)->forProductIds([$id])[$id]??[])['revision']??null,
+            'canDesign' => Auth::user()?->can('products.design.operate') || $canManageProduct,
             'restockDocumentCode' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->forProductIds([$id])[$id]['code'],
             'sharedPackagingMeasurements' => app(\App\Modules\Products\Application\ProductRestockParameters::class)->productMeasurements($id),
             'approvedAccessories' => ProductParameterAccessory::query()->where('product_id', $id)
@@ -758,6 +764,7 @@ final class ProductController
             'height_cm' => ['nullable', 'numeric', 'min:0'],
             'country_of_origin' => ['nullable', 'string', 'max:128'],
             'hs_code' => ['nullable', 'string', 'max:32'],
+            ...\App\Modules\Products\Application\ProductCustomsProfile::rules(),
             'standard_production_cost' => ['nullable', 'numeric', 'min:0'],
             'standard_packaging_cost' => ['nullable', 'numeric', 'min:0'],
             'standard_purchase_cost' => ['nullable', 'numeric', 'min:0'],
@@ -773,6 +780,12 @@ final class ProductController
             $product = DB::transaction(function () use ($data, $request) {
                 $product = $this->products->createManual([...$data, 'name' => $data['name'] ?? '']);
                 $this->persistManualMedia((int) $product->id, $request->file('images', []), (int) $request->input('primary_index', 0));
+                $customs = array_filter($product->only(\App\Modules\Products\Application\ProductCustomsProfile::fields()), fn ($value) => filled($value));
+                if ($customs !== []) {
+                    $this->audit->record(AuditActor::user($request->user(), AuditSource::Web),
+                        'product.customs_profile.updated', Product::class, $product->id,
+                        before: [], after: $customs, reason: 'product_customs_profile_create');
+                }
 
                 return $product;
             });
@@ -861,6 +874,7 @@ final class ProductController
                 'height_cm' => $product->height_cm,
                 'country_of_origin' => $product->country_of_origin,
                 'hs_code' => $product->hs_code,
+                ...$product->only(\App\Modules\Products\Application\ProductCustomsProfile::fields()),
                 'standard_production_cost' => $product->standard_production_cost,
                 'standard_packaging_cost' => $product->standard_packaging_cost,
                 'standard_purchase_cost' => $product->standard_purchase_cost,
@@ -914,6 +928,7 @@ final class ProductController
             'height_cm' => ['nullable', 'numeric', 'min:0'],
             'country_of_origin' => ['nullable', 'string', 'max:128'],
             'hs_code' => ['nullable', 'string', 'max:32'],
+            ...\App\Modules\Products\Application\ProductCustomsProfile::rules(),
             'standard_production_cost' => ['nullable', 'numeric', 'min:0'],
             'standard_packaging_cost' => ['nullable', 'numeric', 'min:0'],
             'standard_purchase_cost' => ['nullable', 'numeric', 'min:0'],
@@ -924,7 +939,18 @@ final class ProductController
 
         try {
             if (array_key_exists('name', $data)) $data['name'] = $data['name'] ?? '';
-            $this->products->updateProduct($product, $data);
+            DB::transaction(function () use ($product, $data, $request): void {
+                $fields = \App\Modules\Products\Application\ProductCustomsProfile::fields();
+                $current = Product::query()->lockForUpdate()->findOrFail($product->getKey());
+                $before = $current->only($fields);
+                $this->products->updateProduct($current, $data);
+                $after = $current->refresh()->only($fields);
+                if ($before !== $after) {
+                    $this->audit->record(AuditActor::user($request->user(), AuditSource::Web),
+                        'product.customs_profile.updated', Product::class, $current->id,
+                        before: $before, after: $after, reason: 'product_customs_profile_edit');
+                }
+            });
         } catch (\RuntimeException $e) {
             $field = str_contains($e->getMessage(), '蓝标') ? 'label_sku' : 'sku';
 

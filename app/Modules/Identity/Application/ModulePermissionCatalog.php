@@ -23,7 +23,7 @@ final class ModulePermissionCatalog
             'module.kol' => ['label' => '网红', 'permissions' => ['kol.view', 'kol.operate', 'kol.payouts.request']],
             'module.inventory' => ['label' => '库存', 'permissions' => ['inventory.view', 'inventory.operate', 'inventory.overdue.manage', 'inventory.warehouses.manage', 'inventory.packaging.submit', 'inventory.packaging.review']],
             'module.procurement' => ['label' => '采购', 'permissions' => ['procurement.view', 'procurement.create', 'procurement.operate']],
-            'module.products' => ['label' => '产品', 'permissions' => ['products.view', 'products.operate', 'products.parameters.submit']],
+            'module.products' => ['label' => '产品', 'permissions' => ['products.view', 'products.operate', 'products.parameters.submit', 'products.design.operate']],
             'module.guides' => ['label' => '指南', 'permissions' => ['guides.view', 'guides.manage']],
             'module.accounting' => ['label' => '算账', 'permissions' => ['accounting.view', 'analysis.view']],
         ];

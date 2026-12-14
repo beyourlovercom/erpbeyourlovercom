@@ -19,6 +19,7 @@ final class DashboardWorkspaceResolver
             RolePreset::Finance => ['mode' => 'work', 'eyebrow' => '财务工作台', 'title' => '经营财务总览', 'description' => '聚焦收入、成本、利润覆盖与需要补齐的财务证据。'],
             RolePreset::KolSpecialist, RolePreset::KolManager => ['mode' => 'work', 'eyebrow' => '网红工作台', 'title' => '今日网红运营', 'description' => '聚合网红履约、审批、订单与待处理事项。'],
             RolePreset::SalesRepresentative => ['mode' => 'work', 'eyebrow' => '业务员工作台', 'title' => '今日客户与订单', 'description' => '聚合客户、订单和需要继续跟进的业务事项。'],
+            RolePreset::Collaborator => ['mode' => 'work', 'eyebrow' => '协作者工作台', 'title' => '我的协作任务', 'description' => '仅显示管理员为当前账号独立授权的业务入口。'],
             RolePreset::Writer => ['mode' => 'work', 'eyebrow' => '内容工作台', 'title' => '今日内容任务', 'description' => '聚合内容与文档工作入口；业务数据仅按授权展示。'],
             default => ['mode' => 'work', 'eyebrow' => '我的工作台', 'title' => '今日工作总览', 'description' => '仅展示当前账号已授权的业务模块和入口。'],
         };
@@ -58,6 +59,7 @@ final class DashboardWorkspaceResolver
             RolePreset::KolSpecialist,
             RolePreset::SalesRepresentative,
             RolePreset::Writer,
+            RolePreset::Collaborator,
         ];
     }
 }

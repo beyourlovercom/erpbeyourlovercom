@@ -457,7 +457,7 @@ final class OrderController
         $authority = $this->detailAuthority($request, $order);
         KolOrderAccessScope::authorize($request->user(), $authority);
         $isDerived = $order->order_kind === OrderKind::FulfillmentDerived;
-        $order->load(['items', 'owner', 'address', 'shipment.warehouse', 'manualSync', 'financials', 'operationalMarkers', 'procurementOrder', 'fulfillmentAllocation', 'fulfillmentParent', 'fulfillmentChildren.items', 'fulfillmentChildren.shipment.warehouse', 'fulfillmentChildren.fulfillmentOrigin']);
+        $order->load(['items', 'owner', 'address', 'shipment.warehouse', 'shipment.billingEvidence', 'fulfillmentChildren.shipment.billingEvidence', 'manualSync', 'financials', 'operationalMarkers', 'procurementOrder', 'fulfillmentAllocation', 'fulfillmentParent', 'fulfillmentChildren.items', 'fulfillmentChildren.shipment.warehouse', 'fulfillmentChildren.fulfillmentOrigin']);
         $productIds = $order->items->pluck('product_id')->filter()->unique()->values()->all();
         $inventoryAvailability = $this->availability->forProductIds($productIds);
         $warehouses = $this->availability->activeWarehouses();
@@ -477,6 +477,7 @@ final class OrderController
                 && $order->order_status->value !== 'cancelled',
             'contactOptions' => $canEditContact ? OrderContactPolicy::manualOptions() : [],
             'order' => $this->orderData($order, collaboration: $isVisibleCollaboration),
+            'deliveryTracking' => \App\Modules\Logistics\Application\TrackingProgress::detail($order),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
             'canEditWarehouseRoute' => ! $order->isOperationallyArchived() && $order->archived_at === null
                 && OrderLogisticsAuthority::allows($request->user()),

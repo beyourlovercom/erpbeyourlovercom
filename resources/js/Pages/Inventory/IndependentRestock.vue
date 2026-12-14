@@ -8,6 +8,8 @@ import axios from 'axios'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import RestockPackingGrid from './RestockPackingGrid.vue'
 import CanadaRestockDocuments from './CanadaRestockDocuments.vue'
+import MorePlusRestockDocuments from './MorePlusRestockDocuments.vue'
+import DeRestockDocuments from './DeRestockDocuments.vue'
 import { buildRestockAiPrompt } from './restockAiPrompt'
 
 type Parameters=Record<string,number|null>
@@ -18,7 +20,7 @@ type DiffRow={product_id:number;sku:string;planned:number;actual:number;delta:nu
 type Review={token:string;rows:DiffRow[];planned:number;actual:number;shortfall:number;excess:number;uncertain_fields:string[]}
 type Shortfall={id:number;source_order_id:number;reference:string;product_id:number;sku:string;name:string;quantity:number;fulfilled:number;cancelled:number;remaining:number;reserved:number;available:number}
 type Payload = {reference:string; warehouse_id:number|null; transport_mode:string|null; lines:Line[]; cartons:Box[];v1_revision?:number;v1_updated_at?:string;v2_carton_first?:boolean;uncertain_fields?:string[];reconciliation?:Omit<Review,'token'>&{confirmed_at:string;confirmed_by:number;carryover?:{new_shortfalls:Record<string,number>;fulfilled:Record<string,number>}}}
-type Detail = {ca_inbound_available?:boolean;ca_test_download_available?:boolean;inventory_names?:Record<number,string|null>;order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
+type Detail = {de_inbound_available?:boolean;moreplus_inbound_available?:boolean;ca_inbound_available?:boolean;ca_test_download_available?:boolean;inventory_names?:Record<number,string|null>;order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
 type Row = {id:number;reference:string;status:string;current_revision:number;updated_at:string;warehouse_name:string}
 type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]; current_page?:number; last_page?:number; per_page?:number; total?:number}
 const props=defineProps<{orders:Page|null; detail:Detail|null; warehouses:{id:number;name:string}[]; canOperate:boolean}>()
@@ -161,10 +163,11 @@ const old=boxIndex.value===null?null:form.value.cartons[boxIndex.value];if(!edit
 async function deleteBox(no:number){const i=form.value.cartons.findIndex(b=>b.carton_no===no);if(editable.value&&i>=0&&await confirmAction('删除该箱？'))removeBox(i)}
 const paramLine=ref<Line|null>(null),paramDraft=ref<Parameters>({})
 const paramFields=[['unit_length_cm','单件长 cm'],['unit_width_cm','单件宽 cm'],['unit_height_cm','单件高 cm'],['unit_weight_kg','单件毛重 kg'],['carton_length_cm','整箱长 cm'],['carton_width_cm','整箱宽 cm'],['carton_height_cm','整箱高 cm'],['carton_gross_weight_kg','整箱毛重 kg']] as const
-type Shared={parameters:Parameters & {sources:Record<string,string>};master:Record<string,string|number|null>}
+type Shared={parameters:Parameters & {sources:Record<string,string>};master:Record<string,string|number|null>;revision?:string|null}
 const paramLoading=ref(false),paramSaving=ref(false),paramError=ref(''),paramSources=ref<Record<string,string>>({}),masterFacts=ref<Record<string,string|number|null>>({})
 let paramSeq=0
 const paramOriginal=ref<Parameters>({})
+const paramRevision=ref<string|null>(null)
 function convertCartonMm(){for(const k of ['carton_length_cm','carton_width_cm','carton_height_cm'] as const){const v=paramDraft.value[k];if(v!=null&&Number(v)>0)paramDraft.value[k]=Math.round(Number(v)*100)/1000}}
 function resetModalCarton(){if(Number(paramDraft.value.units_per_carton)!==Number(paramOriginal.value.units_per_carton))for(const k of ['carton_length_cm','carton_width_cm','carton_height_cm','carton_gross_weight_kg'] as const)paramDraft.value[k]=null}
 
@@ -174,13 +177,13 @@ function markParam(l:Line,key:'units_per_carton'|'code'){
    if(Number(l.reference_parameters?.units_per_carton)!==Number(l.units_per_carton)) l.reference_parameters={...l.reference_parameters,units_per_carton:l.units_per_carton,carton_length_cm:null,carton_width_cm:null,carton_height_cm:null,carton_gross_weight_kg:null}
  }else l.parameter_edits={...l.parameter_edits,code:l.code}
 }
-function setShared(data:Shared){const {sources,...raw}=data.parameters;const values=Object.fromEntries(Object.entries(raw).filter(([k])=>k!=='code')) as Parameters;paramDraft.value=values;paramOriginal.value={...values};paramSources.value=sources??{};masterFacts.value=data.master}
+function setShared(data:Shared){const {sources,...raw}=data.parameters;const values=Object.fromEntries(Object.entries(raw).filter(([k])=>k!=='code')) as Parameters;paramDraft.value=values;paramOriginal.value={...values};paramSources.value=sources??{};masterFacts.value=data.master;paramRevision.value=data.revision??null}
 async function openParams(l:Line){const seq=++paramSeq;paramLine.value=l;paramDraft.value={};paramSources.value={};masterFacts.value={};paramError.value='';paramLoading.value=true;try{const {data}=await axios.get<Shared>(base+'/products/'+l.product_id+'/parameters',{headers:{Accept:'application/json'}});if(seq===paramSeq){setShared(data);if(l.parameter_edits?.units_per_carton!=null){paramDraft.value.units_per_carton=l.parameter_edits.units_per_carton;resetModalCarton()}else if(paramDraft.value.units_per_carton==null&&l.units_per_carton) paramDraft.value.units_per_carton=l.units_per_carton}}catch{if(seq===paramSeq)paramError.value='读取产品参数失败，请关闭后重试。'}finally{if(seq===paramSeq)paramLoading.value=false}}
 function closeParams(){if(paramSaving.value)return;++paramSeq;paramLine.value=null;paramLoading.value=false}
 async function applyParams(){const l=paramLine.value;if(!l||!editable.value||paramLoading.value||paramSaving.value)return;paramError.value='';paramSaving.value=true;try{
  const values=Object.fromEntries(Object.entries(paramDraft.value).filter(([k,v])=>v!=null&&String(v)!==''&&Number(v)!==Number(paramOriginal.value[k as keyof Parameters]??0)));
  const previous=l.reference_parameters??{};
- const {data}=await axios.put<Shared>(base+'/products/'+l.product_id+'/parameters',{parameters:values,expected_units_per_carton:paramOriginal.value.units_per_carton??null},{headers:{Accept:'application/json'}});
+ const {data}=await axios.put<Shared>(base+'/products/'+l.product_id+'/parameters',{parameters:values,expected_units_per_carton:paramOriginal.value.units_per_carton??null,expected_revision:paramRevision.value??undefined},{headers:{Accept:'application/json'}});
  setShared(data);if(l.parameter_edits)delete l.parameter_edits.units_per_carton;l.reference_parameters={...paramDraft.value};if(paramDraft.value.units_per_carton!=null)l.units_per_carton=Number(paramDraft.value.units_per_carton);
  for(const b of form.value.cartons){if(b.lines.length!==1||b.lines[0]?.product_id!==l.product_id)continue;const defaults=boxDefaults(l,b.lines[0].qty);const map={weight_kg:'carton_gross_weight_kg',length_cm:'carton_length_cm',width_cm:'carton_width_cm',height_cm:'carton_height_cm'} as const;for(const field of ['weight_kg','length_cm','width_cm','height_cm'] as const)if(b[field]==null||Number(b[field])<=0||Number(b[field])===Number(previous[map[field]]))b[field]=defaults[field]}
  notice.value='产品参数已保存，产品详情页同步读取。';paramLine.value=null
@@ -276,6 +279,8 @@ function create(){editMode.value='v1';detail.value=null;form.value=empty();editi
   <div class="summary-steps"><span>✓ 备货需求</span><span>✓ 实际装箱</span><span>仓库入库 / 资料下载 ↓</span></div>
  </section>
  <CanadaRestockDocuments v-if="detail?.ca_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" :transport-mode="form.transport_mode" :test-available="detail.ca_test_download_available" />
+ <DeRestockDocuments v-else-if="detail?.de_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" />
+ <MorePlusRestockDocuments v-else-if="detail?.moreplus_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" />
  <section v-else-if="status==='final'&&detail" class="mvp-card restock-summary"><h2>备货资料下载</h2><a class="mvp-button mvp-button-primary" :href="base+'/'+detail.order.id+'/versions/2/download'">下载最终 PI / PL</a></section>
  <fieldset v-if="status!=='final'" class="mvp-card editor" :disabled="!editable||busy"><div class="fields"><label title="ERP 内部编号，自动生成；不是物流运输单号">备货单号 <input v-model="form.reference" maxlength="96" placeholder="自动生成，可修改" :disabled="status!=='draft'"></label><label>目标仓库 <select v-model="form.warehouse_id" :disabled="status!=='draft'"><option :value="null">请选择</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>运输方式 <select v-model="form.transport_mode"><option :value="null">未填写</option><option value="sea">海运</option><option value="air">空运</option><option value="other">其他</option></select></label><button v-if="editable&&status==='draft'" type="button" :disabled="!form.warehouse_id||importing" @click="importSuggestions">读取仓库备货建议</button></div>
  <template v-if="!showV2"><h2>商品（实际备货 {{totalQty}} 件）</h2><div v-if="editable" class="search"><label>搜索 SKU / 商品名称 <input v-model="query" @keyup.enter.prevent="search"></label><button type="button" @click="search">{{searching?'搜索中…':'搜索'}}</button><div v-if="results.length" class="results"><button v-for="p in results" :key="p.id" type="button" @click="addProduct(p)">{{p.sku || '无 SKU'}} · {{p.name}}<small v-if="p.restock_warning"> · {{p.restock_warning}}</small></button></div></div>

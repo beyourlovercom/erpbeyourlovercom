@@ -39,6 +39,7 @@ enum AuthorizationKeys: string
     case ProcurementOperate = 'procurement.operate';
     case ProductsView = 'products.view';
     case ProductParametersSubmit = 'products.parameters.submit';
+    case ProductDesignOperate = 'products.design.operate';
     case ProductsOperate = 'products.operate';
     case GuidesView = 'guides.view';
     case GuidesManage = 'guides.manage';

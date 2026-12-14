@@ -1,0 +1,5 @@
+# ERP1 产品库存 — 库存预警第一 Tab
+
+Owner requested the first internal tab under 库存 → 产品库存 as shown in screenshot. Add inventory alerts as first tab, followed by existing product, warehouse, logistics, sources. Preserve previous default/remembered ordinary inventory view; no duplicate warning engine or new sidebar menu. Canonical embedded route /inventory/products?view=alerts; existing /inventory/restock-gaps direct links and permissions remain compatible. Settings return goes to embedded tab. Reuse existing workbench component and validated page props; alert-only requests skip matrix and logistics queries. Feature flag and both existing permission gates unchanged. No migration or business writes.
+
+Isolated PHP 18 tests / 384 assertions PASS (inventory matrix/logistics, factory and alert workbench, disabled feature, protected direct/embedded views). Chrome first-tab order, single shell, URL/search/detail/reload, switching product and warehouse, return from settings, existing scope and composite SKU protections PASS. Build, 30-tab gate, typecheck PASS. Not yet deployed; exact CI and release authorization required.

@@ -86,6 +86,9 @@ final class ChunyiWorkspaceIntake
             $rows = [];
             $provenance = [];
             foreach ($input as $i => $entry) {
+                if (! $sourceContext && preg_match('/^WC-(CY|MTZN)-/i', trim((string) ($entry['external_order_number'] ?? '')))) {
+                    throw ValidationException::withMessages(['rows' => 'WooCommerce 来源编号必须通过经销商同步审核入口。']);
+                }
                 $match = $lookup->get(mb_strtolower(trim((string) ($entry['sku'] ?? ''))));
                 if (! $match || $match->count() !== 1) {
                     throw ValidationException::withMessages(['rows' => '第 '.($i + 1).' 行 SKU 未匹配唯一有效合作报价。']);

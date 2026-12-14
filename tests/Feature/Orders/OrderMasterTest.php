@@ -34,7 +34,7 @@ final class OrderMasterTest extends TestCase
             config(['order_field_registry.production_enabled' => true]);
             $this->assertTrue(\App\Modules\Orders\Application\OrderFieldRegistry::enabled());
             $this->get('/orders?order_fields=of__order_addresses__phone,of__order_addresses__email,of__order_financials__amount_paid')->assertOk()->assertInertia(fn ($page) => $page
-                ->has('orderFields.catalog',32)
+                ->has('orderFields.catalog',36)
                 ->where('orderFields.selected',['of__order_addresses__phone'])
                 ->where('orderFields.values.'.$order->id.'.of__order_addresses__phone','010-123456')
                 ->missing('orderFields.values.'.$order->id.'.of__order_addresses__email')
@@ -246,6 +246,36 @@ final class OrderMasterTest extends TestCase
             ->assertInertia(fn($page)=>$page->where('orders.total',1)->where('orders.data.0.id',$target->id)->has('registryQueryColumns',15));
     }
 
+    public function test_carrier_aliases_and_compound_filters_are_global_and_permission_scoped(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $admin = $this->userWith(['orders.view', 'system.permissions.manage']);
+        $reader = $this->userWith(['orders.view']);
+        $older = $this->makeOrder($admin, 'carrier-older');
+        $older->shipment()->create(['shipment_status'=>'pending','carrier'=>'4PX']);
+        $legacy = $this->makeOrder($admin, 'carrier-legacy');
+        $legacy->shipment()->create(['shipment_status'=>'pending','carrier'=>'速达']);
+        $trash = $this->makeOrder($admin, 'carrier-trash');
+        $trash->shipment()->create(['shipment_status'=>'pending','carrier'=>'4PX']);
+        $trash->delete();
+        for ($i=0; $i<23; $i++) {
+            $order = $this->makeOrder($admin, 'carrier-usps-'.$i);
+            $order->shipment()->create(['shipment_status'=>'pending','carrier'=>'USPS']);
+        }
+        $key = 'grid_of__shipments__carrier';
+        $query = fn ($value, $extra=[]) => '/orders?'.http_build_query([$key=>$value,'per_page'=>20,...$extra]);
+        $compound = fn ($op,$a,$b) => '@grid:'.json_encode(['op'=>$op,'terms'=>[$a,$b]]);
+        $this->actingAs($reader);
+        foreach (['4px','速','Speeda',$compound('or','速','4'),$compound('and','速','4px')] as $value) {
+            $this->get($query($value))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',2)->where('counts.all',2)->where('orders.last_page',1)->has('orders.data',2));
+        }
+        $this->get($query($compound('or','USPS','4PX')))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',25)->where('orders.last_page',2)->has('orders.data',20));
+        $this->get($query($compound('and','USPS','4PX')))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',0));
+        $this->get($query($compound('or','USPS','4PX'), ['page'=>2]))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',25)->has('orders.data',5));
+        $this->getJson($query('@grid:{"op":"xor","terms":["4PX","USPS"]}'))->assertUnprocessable();
+        $this->actingAs($admin)->get($query('速达'))->assertOk()->assertInertia(fn ($page) => $page->where('orders.total',3)->where('counts.trash',1));
+    }
+
     public function test_master_projects_optional_full_material_name_by_order_sku(): void
     {
         $viewer = $this->userWith(['orders.view']);
@@ -447,7 +477,7 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET');
         $request->setUserResolver(fn ()=>$actor);
         $meta=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(56,$meta['catalog']);
+        $this->assertCount(60,$meta['catalog']);
         $ids=array_column($meta['catalog'],'id');
         foreach (['of__product_provider_snapshots__provider_sku','of__product_parameter_submissions__id','of__product_cost_sources__unit_cost','of__customer_groups__name','of__product_media__id','of__audit_records__action','of__sync_outbox__operation','of__shipout_oms_readbacks__provider_order_id','of__oms_order_import_batches__id','of__orders__id','of__orders__workflow_revision','of__derived__workflow_color','of__structured__plan_snapshot_plan_key','of__order_note_entries__body','of__derived__latest_order_note'] as $removed) {
             $this->assertNotContains($removed,$ids);
@@ -465,9 +495,9 @@ final class OrderMasterTest extends TestCase
         $request=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>$compact]);
         $request->setUserResolver(fn ()=>$actor);
         $result=$registry->forPage($request,collect([$order]),'grid.orders.master.v1');
-        $this->assertCount(56,$result['selected']);
+        $this->assertCount(60,$result['selected']);
         $row=$result['values'][$order->id];
-        $this->assertCount(56,$row);
+        $this->assertCount(60,$row);
         $this->assertSame([['record_id'=>$item->id,'value'=>'R53-W4']],$row['of__derived__sku_display']);
         $this->assertSame('Note B',$row['of__orders__order_note']);
         $this->assertArrayNotHasKey($other->id,$result['values']);
@@ -542,6 +572,58 @@ final class OrderMasterTest extends TestCase
         $this->get('/kol/logistics?order_fields=of__order_addresses__recipient_name')->assertOk()
             ->assertInertia(fn ($page)=>$page->where('orderFields.selected',[])->where('orderFields.values',[])
                 ->where('orderFields.catalog',fn ($catalog)=>!collect($catalog)->pluck('id')->contains('of__order_addresses__recipient_name')));
+    }
+
+    public function test_tracking_progress_registry_is_scoped_and_excludes_cost_and_old_tracking(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view']);
+        $order=$this->makeOrder($actor,'tracking-v2');
+        $shipment=$order->shipment()->create(['shipment_status'=>'shipped','carrier'=>'4PX','tracking_number'=>'TEST00001','shipped_at'=>'2026-12-01 00:00:00']);
+        $shipment->billingEvidence()->create(['delivery_status'=>'in_transit','actual_cost'=>'12.3400','raw_evidence'=>['delivery_evidence'=>[
+            'source'=>'speeda_hualei_api','tracking_number'=>'TEST00001','tag'=>'OutForDelivery','subtag'=>'OutForDelivery','provider_updated_at'=>'2026-12-10 12:00:00','checkpoint'=>['description'=>'Out for delivery','events'=>[['time'=>'2026-12-10 12:00:00','description'=>'Out for delivery','location'=>'Synthetic hub']]],'private'=>'PRIVATE_ONLY'
+        ]]]);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $req=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__tracking__status,of__tracking__updated_at,of__tracking__description,of__tracking__days,of__shipment_carrier_billing__actual_cost']);
+        $req->setUserResolver(fn()=>$actor);
+        $row=$registry->forPage($req,collect([$order]),'grid.orders.master.v1')['values'][$order->id];
+        $this->assertSame('派送中',$row['of__tracking__status']);
+        $this->assertSame('Out for delivery',$row['of__tracking__description']);
+        $this->assertSame('2026-12-10 12:00:00',$row['of__tracking__updated_at']);
+        $this->assertArrayNotHasKey('of__shipment_carrier_billing__actual_cost',$row);
+        $this->assertStringNotContainsString('PRIVATE_ONLY',json_encode($row));
+        $shipment->update(['tracking_number'=>'TEST00002']);
+        $row=$registry->forPage($req,collect([$order]),'grid.orders.master.v1')['values'][$order->id];
+        $this->assertSame('未取得轨迹',$row['of__tracking__status']);
+        $this->assertNull($row['of__tracking__description']);
+    }
+
+    public function test_tracking_progress_keeps_split_package_and_detail_identity(): void
+    {
+        config(['order_field_registry.pilot'=>true]);
+        $actor=$this->userWith(['orders.view']);
+        $root=$this->makeOrder($actor,'tracking-root');
+        $a=$this->makeOrder($actor,'tracking-a','fulfillment_derived');
+        $b=$this->makeOrder($actor,'tracking-b','fulfillment_derived');
+        $a->forceFill(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'A','fulfillment_role'=>'original'])->save();
+        $b->forceFill(['fulfillment_parent_id'=>$root->id,'fulfillment_suffix'=>'B','fulfillment_role'=>'original'])->save();
+        $sa=$a->shipment()->create(['shipment_status'=>'shipped','carrier'=>'4PX','tracking_number'=>'SYNTHA001','shipped_at'=>'2026-12-01 00:00:00']);
+        $sb=$b->shipment()->create(['shipment_status'=>'shipped','carrier'=>'USPS','tracking_number'=>'SYNTHB001']);
+        $sa->billingEvidence()->create(['delivery_status'=>'delivered','raw_evidence'=>['delivery_evidence'=>['source'=>'speeda_hualei_api','tracking_number'=>'SYNTHA001','tag'=>'Delivered','subtag'=>'Delivered','provider_updated_at'=>'2026-12-10 12:00:00','checkpoint'=>['description'=>'Delivered','events'=>[['time'=>'2026-12-10 12:00:00','description'=>'Delivered','location'=>'Synthetic hub']]]]]]);
+        $req=\Illuminate\Http\Request::create('/orders','GET',['order_fields'=>'of__tracking__status']);
+        $req->setUserResolver(fn()=>$actor);
+        $registry=app(\App\Modules\Orders\Application\OrderFieldRegistry::class);
+        $values=$registry->forPage($req,collect([$root,$a,$b]),'grid.orders.master.v1')['values'];
+        $this->assertSame([['record_id'=>$sa->id,'value'=>'A：已签收'],['record_id'=>$sb->id,'value'=>'B：暂不支持']],$values[$root->id]['of__tracking__status']);
+        $this->assertSame('已签收',$values[$a->id]['of__tracking__status']);
+        $this->assertSame('暂不支持',$values[$b->id]['of__tracking__status']);
+        $this->actingAs($actor)->get('/customers/orders/'.$root->id)->assertOk()->assertInertia(fn($page)=>$page
+            ->has('deliveryTracking',2)
+            ->where('deliveryTracking.0.tracking_number','SYNTHA001')
+            ->where('deliveryTracking.0.status','已签收')
+            ->where('deliveryTracking.0.events.0.description','Delivered')
+            ->where('deliveryTracking.1.status','暂不支持')
+            ->has('deliveryTracking.1.events',0));
     }
 
     private function userWith(array $keys): User

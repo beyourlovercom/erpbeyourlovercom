@@ -13,6 +13,7 @@ type Params={
   isHeld?:(id:number)=>boolean
   canRiskTracking?:(id:number)=>boolean
   view?:string
+  speedaLabelUrl?:(id:number)=>string|null
   source:(id:number)=>Source|undefined
   carrierBusy:(id:number)=>boolean
   trackingBusy:(id:number)=>boolean
@@ -151,6 +152,7 @@ onBeforeUnmount(remove)
 
 <template>
   <div class="domestic-pending-actions">
+    <a v-if="params.speedaLabelUrl?.(id)" :href="params.speedaLabelUrl(id)??undefined" class="pending-edit" @click.stop>下载面单</a>
     <template v-if="params.compactActions">
       <button v-if="hasActions" ref="trigger" type="button" class="pending-compact-trigger"
         aria-label="操作" :aria-expanded="compactOpen" @click.stop="toggleCompact">操作 ▾</button>
