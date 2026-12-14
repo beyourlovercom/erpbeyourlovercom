@@ -129,7 +129,7 @@ const renderColumns = computed(() => leafColumns.value.map(({hide,pinned,...col}
   const id = col.colId ?? col.field ?? ''
   const isNew = layoutReady.value && !knownLayoutIds.value.has(id) && !required.value.has(id)
   return {...col, initialHide:isNew ? true : hide ?? col.initialHide,
-    initialPinned:isNew ? null : pinned ?? col.initialPinned}
+    initialPinned:isNew ? false : pinned ?? col.initialPinned}
 }))
 const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value, props.fieldGroups ?? {}, props.requiredColumnIds))
 const settingsRequired = computed(() => fieldCatalog.value.filter(f=>f.required).map(f=>f.id))
