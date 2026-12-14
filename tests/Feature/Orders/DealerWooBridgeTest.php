@@ -248,4 +248,67 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($base.'/import/woo/sync')->assertUnprocessable();
         $this->get('/settings/users')->assertForbidden();
     }
+
+    public function test_chunyi_lingxing_self_service_auth_and_isolation(): void
+    {
+        $this->withoutVite();
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $p = Product::create(['sku' => 'LX-SETTINGS-FIXTURE', 'name' => 'Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        [$cy, $company] = $this->account('cy', $p, '38.00', [1, 2, 3]);
+        [$mt] = $this->account('mtzn', $p, '38.00', [1, 2, 3]);
+        $base = '/orders/collaboration/cy/settings';
+        $configure = $base.'/lingxing/configure';
+        $test = $base.'/lingxing/test';
+        $cfg = ['app_id' => 'fixture-app-id', 'app_secret' => 'fixture-secret+&=', 'consent' => true];
+        $status = true;
+        Http::preventStrayRequests();
+        Http::fake(function ($request) use (&$status, $cfg) {
+            $this->assertSame('POST', $request->method());
+            $this->assertSame($cfg['app_id'], $request['appId']);
+            $this->assertStringNotContainsString($cfg['app_secret'], $request->url());
+            if ($request->url() === 'https://openapi.lingxing.com/api/auth-server/oauth/access-token') {
+                $this->assertSame($cfg['app_secret'], $request['appSecret']);
+                return Http::response($status
+                    ? ['code' => 200, 'data' => ['access_token' => 'fixture-token-1', 'refresh_token' => 'fixture-refresh-1', 'expires_in' => 7199]]
+                    : ['code' => 2001002, 'msg' => 'DO_NOT_ECHO_REMOTE_SECRET']);
+            }
+            $this->assertSame('https://openapi.lingxing.com/api/auth-server/oauth/refresh', $request->url());
+            $this->assertSame('fixture-refresh-1', $request['refreshToken']);
+
+            return Http::response(['code' => '200', 'data' => ['access_token' => 'fixture-token-2', 'refresh_token' => 'fixture-refresh-2', 'expires_in' => '7199']]);
+        });
+        $this->actingAs($mt)->get($base)->assertForbidden();
+        $this->postJson($configure, $cfg)->assertForbidden();
+        $this->postJson($test)->assertForbidden();
+        $this->get('/orders/collaboration/mtzn/settings')->assertOk()->assertInertia(fn (Assert $a) => $a->where('lingxingConnection', null));
+        $this->actingAs($cy)->get($base)->assertOk()->assertInertia(fn (Assert $a) => $a->where('workspace.key', 'cy')->where('lingxingConnection.configured', false));
+        $this->postJson($test)->assertUnprocessable();
+        $this->postJson($configure, array_replace($cfg, ['consent' => false]))->assertUnprocessable();
+        $this->postJson($configure, array_replace($cfg, ['app_secret' => '']))->assertUnprocessable();
+        Http::assertNothingSent();
+        $response = $this->postJson($configure, $cfg)->assertOk()->assertJsonPath('configured', true);
+        $this->assertStringNotContainsString($cfg['app_secret'], $response->getContent());
+        $this->assertStringNotContainsString('fixture-token', $response->getContent());
+        $row = DB::table('dealer_lingxing_connections')->where('company_id', $company->id)->firstOrFail();
+        $this->assertNotSame($cfg['app_id'], $row->app_id_encrypted);
+        $this->assertSame($cfg['app_id'], Crypt::decryptString($row->app_id_encrypted));
+        $this->assertSame($cfg['app_secret'], Crypt::decryptString($row->app_secret_encrypted));
+        $this->assertSame('fixture-token-1', Crypt::decryptString($row->access_token_encrypted));
+        $this->get($base)->assertOk()->assertInertia(fn (Assert $a) => $a->where('lingxingConnection.configured', true)->missing('lingxingConnection.app_secret_encrypted')->missing('lingxingConnection.access_token_encrypted'));
+        $this->postJson($test)->assertOk();
+        $row = DB::table('dealer_lingxing_connections')->where('company_id', $company->id)->firstOrFail();
+        $this->assertSame('fixture-refresh-2', Crypt::decryptString($row->refresh_token_encrypted));
+        $status = false;
+        $failure = $this->postJson($configure, $cfg)->assertUnprocessable();
+        $this->assertStringNotContainsString('DO_NOT_ECHO_REMOTE_SECRET', $failure->getContent());
+        $this->assertSame($row->refresh_token_encrypted, DB::table('dealer_lingxing_connections')->where('id', $row->id)->value('refresh_token_encrypted'));
+        $status = true;
+        DB::table('dealer_lingxing_connections')->where('id', $row->id)->update(['expires_at' => now()->subSecond()]);
+        $this->postJson($test)->assertOk();
+        $this->assertDatabaseCount('dealer_lingxing_connections', 1);
+        $this->assertDatabaseCount('dealer_woo_connections', 0);
+        $this->assertDatabaseCount('orders', 0);
+        Http::assertSentCount(4);
+    }
+
 }
