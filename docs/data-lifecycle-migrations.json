@@ -190,5 +190,17 @@
     "growth_bound": "One row per submitted blog job and one private immutable snapshot, max 12 MiB binary images plus 512 KiB HTML before encoding, plus one bounded native attempt receipt (post and media IDs, stage, attempt hash); no polling rows.",
     "retention": "Keep publication and duplicate-decision evidence; retain private snapshots until an explicit verified archive policy is approved. No automatic deletion or replay.",
     "recovery": "Disable publishing before restoring verified database and private storage backups; verify snapshot hash and reconcile uncertain external writes with WordPress before resuming."
+  },
+  "2026_12_14_154500_create_country_carrier_rules.php": {
+    "classification": "L1",
+    "growth_bound": "One current exception rule per ISO 3166-1 alpha-2 destination; at most 249 rules, no polling rows. Changes use existing audit recorder.",
+    "retention": "Retain current routing rules until authorized staff explicitly edit or delete; preserve audit records under the existing audit policy. No automated deletion.",
+    "recovery": "Verified pre-change database backup and forward repair. Preserve current rules and audit history; never destructively roll back a populated table."
+  },
+  "2026_12_14_160000_create_dealer_lingxing_connections.php": {
+    "classification": "L1",
+    "growth_bound": "One encrypted current credential and token pair per dealer company; no polling rows.",
+    "retention": "Preserve current connection and existing audit records; never retain old token payloads.",
+    "recovery": "Verified database backup, preserve app key; refuse destructive rollback while credentials exist."
   }
 }

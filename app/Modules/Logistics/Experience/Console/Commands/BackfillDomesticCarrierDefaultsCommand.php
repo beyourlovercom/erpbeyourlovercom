@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 
 final class BackfillDomesticCarrierDefaultsCommand extends Command
 {
-    protected $signature = 'domestic:backfill-carrier-defaults {--apply : Write approved unconfigured pending factory routes}';
+    protected $signature = 'domestic:backfill-carrier-defaults {--apply : Write approved unconfigured pending factory routes} {--country=* : Restrict to destination ISO alpha-2 codes}';
     protected $description = 'Preview or fill factory carrier defaults; never changes manual, dispatched, stockout or unreviewed orders.';
 
     public function handle(DomesticCarrierDefaults $defaults): int
@@ -23,6 +23,13 @@ final class BackfillDomesticCarrierDefaultsCommand extends Command
             return self::FAILURE;
         }
         $apply = (bool) $this->option('apply');
+        $countries = array_values(array_unique(array_map(fn ($code) => strtoupper(trim($code)), $this->option('country'))));
+        foreach ($countries as $code) {
+            if (\App\Support\Countries\CountryStandard::resolve($code) !== $code) {
+                $this->error('Invalid country code: '.$code);
+                return self::FAILURE;
+            }
+        }
         $candidate = 0;
         $changed = 0;
         $skipped = 0;
@@ -38,8 +45,9 @@ final class BackfillDomesticCarrierDefaultsCommand extends Command
                 ->whereNull('shipped_at')->whereNull('tracking_number')
                 ->where(fn (Builder $s) => $s->whereNull('carrier_selection_source')
                     ->orWhere('carrier_selection_source', 'automatic')))
+            ->when($countries !== [], fn (Builder $q) => $q->whereHas('address', fn (Builder $a) => $a->whereIn('country', $countries)))
             ->orderBy('id');
-        $query->chunkById(100, function ($orders) use ($defaults, $apply, &$candidate, &$changed, &$skipped): void {
+        $query->chunkById(100, function ($orders) use ($defaults, $apply, $countries, &$candidate, &$changed, &$skipped): void {
             foreach ($orders as $order) {
                 $candidate++;
                 if (! $defaults->recommended($order->loadMissing('address'))) {
@@ -49,10 +57,11 @@ final class BackfillDomesticCarrierDefaultsCommand extends Command
                 if (! $apply) {
                     continue;
                 }
-                DB::transaction(function () use ($order, $defaults, &$changed, &$skipped): void {
+                DB::transaction(function () use ($order, $defaults, $countries, &$changed, &$skipped): void {
                     $fresh = Order::query()->with(['shipment', 'address', 'operationalMarkers'])
                         ->whereKey($order->id)->lockForUpdate()->firstOrFail();
-                    if ($fresh->shipment?->carrier_selection_source === 'manual'
+                    if (($countries !== [] && ! in_array($fresh->address?->country, $countries, true))
+                        || $fresh->shipment?->carrier_selection_source === 'manual'
                         || $fresh->shipment?->shipment_status !== 'pending'
                         || filled($fresh->shipment?->tracking_number)
                         || $fresh->shipment?->shipped_at !== null

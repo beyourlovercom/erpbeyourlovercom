@@ -23,6 +23,9 @@ on:
       - 'app/Modules/Logistics/Application/FulfillmentPlanCostEstimator.php'
       - 'app/Modules/Logistics/Experience/Controllers/LogisticsRateCenterController.php'
       - 'app/Modules/Logistics/Experience/Routes/web.php'
+      - 'app/Modules/Logistics/Application/CarrierRoutingPolicy.php'
+      - 'app/Modules/Logistics/Experience/Controllers/CountryCarrierRuleController.php'
+      - 'tests/Feature/Logistics/CountryCarrierRuleTest.php'
       - 'resources/js/Pages/Logistics/RateCenter/**'
       - 'menu/APPROVED_MENU.json'
       - 'config/erp_shell_navigation.php'
@@ -43,7 +46,7 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php tests/Feature/AppShellNavigationTest.php tests/Feature/Logistics/DomesticLogisticsProductionClosureTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite
@@ -81,7 +84,7 @@ jobs:
           extensions: mbstring, pdo_mysql
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php
+      - run: vendor/bin/phpunit tests/Feature/Logistics/CountryCarrierRuleTest.php tests/Feature/Logistics/LogisticsRateCenterFoundationTest.php tests/Feature/Logistics/LogisticsRateCenterWorkflowTest.php tests/Feature/Logistics/AllocationRatePreviewTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Logistics/AutomaticAllocationV1Test.php tests/Feature/Logistics/PendingFulfillmentReallocationTest.php tests/Unit/Logistics/AllocationCostReviewPolicyTest.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
