@@ -1,0 +1,188 @@
+<?php
+
+namespace App\Modules\Support\Experience\Controllers;
+
+use App\Modules\Customers\Infrastructure\Models\Customer;
+use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Support\Application\SupportTicketService;
+use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
+use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
+use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
+use App\Modules\Support\Infrastructure\Models\SupportTicket;
+use Illuminate\Http\Request;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Inertia\Inertia;
+use Inertia\Response;
+
+final class TicketWorkbenchController
+{
+    private function actor(Request $request, bool $write = false): User
+    {
+        abort_unless(config('ticket_os.enabled'), 404);
+        $user = $request->user();
+        abort_unless($user instanceof User && TicketWorkbenchAccess::allows($user)
+            && (! $write || $user->can('customers.operate')), 403);
+        return $user;
+    }
+
+    private function order(Request $request, int $id): Order
+    {
+        $order = Order::query()->findOrFail($id);
+        abort_unless(TicketWorkbenchAccess::orderAllowed($this->actor($request), $order), 404);
+        return $order;
+    }
+
+    private function ticketRow(SupportTicket $ticket): array
+    {
+        return [
+            'id' => $ticket->id, 'number' => $ticket->ticket_number,
+            'subject' => $ticket->subject, 'status' => $ticket->status, 'priority' => $ticket->priority,
+            'customer_id' => $ticket->customer_id, 'customer_name' => $ticket->customer?->name,
+            'assigned_user_id' => $ticket->assigned_user_id, 'assignee' => $ticket->assignee?->name,
+            'opened_at' => $ticket->opened_at?->toIso8601String(),
+        ];
+    }
+
+    public function index(Request $request): Response
+    {
+        $actor = $this->actor($request);
+        $f = $request->validate([
+            'q' => ['nullable', 'string', 'max:150'],
+            'status' => ['nullable', Rule::in(CustomerSupportTicketController::STATUSES)],
+            'assignee' => ['nullable', 'integer', 'min:1'],
+            'order' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', Rule::in([20, 50, 100])],
+        ]);
+        $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
+        $query = SupportTicket::query()->with(['customer:id,name', 'assignee:id,name']);
+        if ($order) {
+            $query->whereIn('id', DB::table('support_ticket_order_links')->where('order_id', $order->id)->select('support_ticket_id'));
+        }
+        if (filled($f['q'] ?? null)) {
+            $search = trim($f['q']);
+            $query->where(function ($q) use ($search): void {
+                $q->where('subject', 'like', '%'.$search.'%')->orWhereHas('customer', fn ($c) => $c->where('name', 'like', '%'.$search.'%'));
+                if (preg_match('/^TKT-([0-9]+)$/D', $search, $m)) {
+                    $q->orWhere('id', (int) $m[1]);
+                }
+            });
+        }
+        if (! empty($f['status'])) $query->where('status', $f['status']);
+        if (! empty($f['assignee'])) $query->where('assigned_user_id', $f['assignee']);
+        $tickets = $query->orderByDesc('id')->paginate((int) ($f['per_page'] ?? 20))->withQueryString()->through(fn ($t) => $this->ticketRow($t));
+        return Inertia::render('Customers/Support/Workbench', [
+            'tickets' => $tickets, 'filters' => $f, 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
+            'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
+            'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'canOperate' => $actor->can('customers.operate'),
+        ]);
+    }
+
+    public function show(Request $request, SupportTicket $ticket): Response
+    {
+        $actor = $this->actor($request);
+        $ticket->load(['customer:id,name', 'assignee:id,name']);
+        $links = DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->pluck('order_id');
+        $orders = Order::query()->with(['items', 'shipment.warehouse', 'fulfillmentParent'])->whereIn('id', $links)->get()
+            ->filter(fn ($o) => TicketWorkbenchAccess::orderAllowed($actor, $o));
+        $itemIds = $orders->flatMap(fn ($o) => $o->items->pluck('id'))->all();
+        $diagnoses = DB::table('support_ticket_diagnoses')->where('support_ticket_id', $ticket->id)
+            ->where(fn ($q) => $q->whereNull('order_item_id')->orWhereIn('order_item_id', $itemIds))->orderByDesc('id')->get();
+        return Inertia::render('Customers/Support/WorkbenchDetail', [
+            'ticket' => [...$this->ticketRow($ticket), 'description' => $ticket->description],
+            'orders' => $orders->map(fn ($o) => [
+                'id' => $o->id, 'number' => $o->erp_order_id ?: $o->internal_order_number, 'role' => $o->fulfillment_role,
+                'origin_id' => $o->fulfillment_origin_id, 'warehouse' => $o->shipment?->warehouse?->name,
+                'carrier' => $o->shipment?->carrier, 'tracking' => $o->shipment?->tracking_number,
+                'items' => $o->items->map(fn ($i) => ['id' => $i->id, 'sku' => $i->sku, 'name' => $i->product_summary, 'quantity' => $i->quantity])->values(),
+            ])->values(),
+            'diagnoses' => $diagnoses,
+            'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
+            'categories' => TicketDiagnosisService::CATEGORIES, 'responsibilities' => TicketDiagnosisService::RESPONSIBILITIES,
+            'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'canOperate' => $actor->can('customers.operate'),
+        ]);
+    }
+
+    private function rules(bool $update = false): array
+    {
+        return [
+            'subject' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:10000'],
+            'priority' => ['required', Rule::in(CustomerSupportTicketController::PRIORITIES)],
+            'assigned_user_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->where('is_active', true))],
+            ...($update ? ['status' => ['required', Rule::in(CustomerSupportTicketController::STATUSES)]] : []),
+        ];
+    }
+
+    public function store(Request $request, SupportTicketService $service, TicketOrderLinkService $links): RedirectResponse
+    {
+        $actor = $this->actor($request, true);
+        $data = $request->validate([...$this->rules(), 'customer_id' => ['nullable', 'integer', 'exists:customers,id'], 'order_id' => ['nullable', 'integer', 'min:1']]);
+        $order = ! empty($data['order_id']) ? $this->order($request, (int) $data['order_id']) : null;
+        unset($data['order_id']);
+        if ($order) {
+            abort_if(! $order->customer_id || (! empty($data['customer_id']) && (int) $data['customer_id'] !== (int) $order->customer_id), 422, '订单客户未确认或与工单客户不一致。');
+            $data['customer_id'] = $order->customer_id;
+        }
+        if (! empty($data['customer_id'])) {
+            abort_if(Customer::query()->findOrFail($data['customer_id'])->archived_at !== null, 422, '请先核对已归档客户。');
+        }
+        $ticket = DB::transaction(function () use ($service, $actor, $data, $order, $links) {
+            $ticket = $service->create($data, $actor);
+            if ($order) $links->link($actor, $ticket, $order);
+            return $ticket;
+        });
+        return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    public function update(Request $request, SupportTicket $ticket, SupportTicketService $service): RedirectResponse
+    {
+        $actor = $this->actor($request, true);
+        $service->update($ticket, $request->validate($this->rules(true)), $actor);
+        return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    public function link(Request $request, SupportTicket $ticket, TicketOrderLinkService $service): RedirectResponse
+    {
+        $actor = $this->actor($request, true);
+        $data = $request->validate(['order_number' => ['required', 'string', 'max:100']]);
+        $orders = Order::query()->where('erp_order_id', trim($data['order_number']))->where('customer_id', $ticket->customer_id)->limit(2)->get();
+        abort_unless($ticket->customer_id && $orders->count() === 1 && TicketWorkbenchAccess::orderAllowed($actor, $orders->first()), 422, '没有找到唯一可访问且同客户的订单，请核对完整前台订单号。');
+        $service->link($actor, $ticket, $orders->first());
+        return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    public function diagnose(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse
+    {
+        $service->add($this->actor($request, true), $ticket, $request->all());
+        return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    public function note(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse
+    {
+        $actor = $this->actor($request, true);
+        $data = $request->validate(['body' => ['required', 'string', 'max:4000']]);
+        $service->note($actor, $ticket, $data['body']);
+        return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    public function quality(Request $request): Response
+    {
+        $actor = $this->actor($request);
+        // Initial quality overview counts diagnosis events only, not distinct
+        // incidents or sales-based failure rates. Exclude out-of-scope order data.
+        $rows = DB::table('support_ticket_diagnoses as d')->whereNull('d.order_item_id')
+            ->selectRaw('category, responsibility, count(*) as total')->groupBy('category', 'responsibility')->get();
+        $productRows = DB::table('support_ticket_diagnoses as d')->join('order_items as i', 'i.id', '=', 'd.order_item_id')
+            ->join('orders as o', 'o.id', '=', 'i.order_id')->leftJoin('orders as root', 'root.id', '=', 'o.fulfillment_parent_id')
+            ->whereNull('o.deleted_at')->where(fn ($q) => $q->where(fn ($x) => $x->whereNull('o.fulfillment_parent_id')->where('o.order_kind', 'customer'))
+                ->orWhere(fn ($x) => $x->whereNotNull('o.fulfillment_parent_id')->where('root.order_kind', 'customer')->whereNull('root.deleted_at')))
+            ->when(! $actor->can('system.permissions.manage'), fn ($q) => $q->whereNull('o.archived_at')->whereNull('root.archived_at'))
+            ->selectRaw('i.sku, d.category, d.responsibility, count(*) as total')->groupBy('i.sku', 'd.category', 'd.responsibility')->orderByDesc('total')->limit(200)->get();
+        return Inertia::render('Customers/Support/WorkbenchQuality', ['rows' => $rows, 'productRows' => $productRows]);
+    }
+}

@@ -202,5 +202,11 @@
     "growth_bound": "One encrypted current credential and token pair per dealer company; no polling rows.",
     "retention": "Preserve current connection and existing audit records; never retain old token payloads.",
     "recovery": "Verified database backup, preserve app key; refuse destructive rollback while credentials exist."
+  },
+  "2026_12_14_190000_create_ticket_os_foundation_tables.php": {
+    "classification": "L1",
+    "growth_bound": "Unique ticket/order and ticket/mailbox/thread links; at most 100 diagnosis events and 200 notes per ticket in the workbench, each note/evidence bounded to 4000 characters. No mail bodies, attachments or polling rows.",
+    "retention": "Preserve business references, diagnoses and notes as support evidence; no automatic deletion or overwriting. Explicit reviewed retention and data subject handling before production.",
+    "recovery": "Verified database backup before migration; disable Ticket OS workspace, preserve evidence and use forward repair; refuse down if any table is populated."
   }
 }

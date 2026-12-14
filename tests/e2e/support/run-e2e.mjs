@@ -44,6 +44,7 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
+    if (process.env.BYL_E2E_SUITE === 'ticket-os') env.ERP_TICKET_OS_ENABLED = 'true';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
     }
@@ -79,7 +80,7 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'ticket-os'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -92,7 +93,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'blog-publishing'
+    const testArgs = suite === 'ticket-os'
+        ? [playwrightCli,'test','tests/e2e/customers/ticket-os.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'blog-publishing'
         ? [playwrightCli,'test','tests/e2e/shell/blog-publishing.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'product-tags'
         ? [playwrightCli,'test','tests/e2e/shell/product-tags.spec.ts','--project=chromium','--timeout=90000']
