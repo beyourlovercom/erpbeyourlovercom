@@ -451,6 +451,35 @@ final class WooCommerceTrackingOutboundTest extends TestCase
             ->assertInertia(fn (AssertableInertia $page) => $page->where('pagination.total', 0));
     }
 
+    public function test_sync_grid_uses_website_tracking_presence_not_status_or_match(): void
+    {
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $order] = $this->scenario();
+        $order->update(['order_status' => 'completed_delivered']);
+        $order->financials()->create(['currency' => 'USD', 'provider_order_status' => 'processing', 'paid_at' => now()]);
+        $this->withoutVite();
+        $snapshot = app(OrderSyncProgressSnapshot::class);
+        $gateway->publishedPackages[7001] = [['tracking_number' => 'OTHER-NUMBER', 'provider' => 'other-provider']];
+        foreach (['processing', 'completed', 'completed-delivered', 'refunded'] as $status) {
+            $gateway->currentStatus = $status;
+            cache()->flush();
+            $index = $snapshot->refresh();
+            $this->assertSame([], $index['shipment_recovery_ids']);
+            $this->assertSame('synced', $index['non_unsynced'][$order->id]);
+            $this->actingAs($user)->get('/sync/orders?grid_progress=synced')->assertOk()
+                ->assertInertia(fn (AssertableInertia $page) => $page->where('pagination.total', 1)
+                    ->where('orders.0.progress.code', 'synced')->where('orders.0.can_sync', false));
+        }
+        app(SyncOrchestrationService::class)->trackingSelected([$order->id], $user, recoveryOnly: true);
+        $this->assertSame(0, $gateway->calls);
+        $this->assertSame(0, $gateway->statusCalls);
+        $gateway->publishedPackages[7001] = [];
+        $gateway->currentStatus = 'completed';
+        cache()->flush();
+        $this->assertSame([$order->id], $snapshot->refresh()['shipment_recovery_ids']);
+    }
+
     public function test_shipment_recovery_filters_full_database_and_excludes_non_completed_or_unpaid_orders(): void
     {
         $gateway = new FakeWooCommerceTrackingGateway;
