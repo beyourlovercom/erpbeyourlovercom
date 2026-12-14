@@ -59,9 +59,21 @@ final class SharedProductParameterController
         return $query;
     }
 
+    /** Evaluate current displayed values, never the presence of a history record. */
+    private function matchesFields(array $values,array $filters): bool
+    {
+        $present=static fn($key)=>isset($values[$key])&&$values[$key]!=='';
+        $dimensions=count(array_filter(['product_length_cm','product_width_cm','product_height_cm'],$present));
+        if(!empty($filters['product_size'])&&$filters['product_size']!==match($dimensions){0=>'empty',3=>'complete',default=>'partial'})return false;
+        foreach(['net_weight_kg','weight_kg','shipping_weight_kg'] as $key){
+            if(!empty($filters[$key])&&$filters[$key]!==($present($key)?'filled':'empty'))return false;
+        }
+        return true;
+    }
+
     public function index(Request $request, SharedProductParameters $master): JsonResponse
     {
-        $data=$request->validate(['q'=>'nullable|string|max:200','brand'=>'nullable|string|max:255','status'=>'nullable|in:filled,unfilled','visibility'=>'nullable|in:visible,hidden,all','product_id'=>'nullable|integer|min:1','page'=>'nullable|integer|min:1','per_page'=>'nullable|integer|in:20,50,100']);
+        $data=$request->validate(['field_filters'=>'sometimes|array:product_size,net_weight_kg,weight_kg,shipping_weight_kg','field_filters.product_size'=>'nullable|in:empty,partial,complete','field_filters.net_weight_kg'=>'nullable|in:empty,filled','field_filters.weight_kg'=>'nullable|in:empty,filled','field_filters.shipping_weight_kg'=>'nullable|in:empty,filled','q'=>'nullable|string|max:200','brand'=>'nullable|string|max:255','status'=>'nullable|in:filled,unfilled','visibility'=>'nullable|in:visible,hidden,all','product_id'=>'nullable|integer|min:1','page'=>'nullable|integer|min:1','per_page'=>'nullable|integer|in:20,50,100']);
         $base=$this->scope($request);
         if (!empty($data['product_id'])) {
             abort_unless((clone $base)->whereKey($data['product_id'])->exists(),403);
@@ -79,11 +91,12 @@ final class SharedProductParameterController
         }
 
         if($q!=='') $base->where(fn($sub)=>$sub->where('sku','like','%'.$q.'%')->orWhere('name','like','%'.$q.'%'));
-        if (!empty($data['status'])) {
+        $fieldFilters=array_filter($data['field_filters']??[]);
+        if (!empty($data['status'])||$fieldFilters) {
             $matches=[];
-            (clone $base)->select('id')->chunkById(100,function($products)use($master,$data,&$matches){
+            (clone $base)->select('id')->chunkById(100,function($products)use($master,$data,$fieldFilters,&$matches){
                 foreach($master->forProductIds($products->modelKeys()) as $id=>$row)
-                    if ($this->filled($row)===($data['status']==='filled')) $matches[]=$id;
+                    if ((empty($data['status'])||$this->filled($row)===($data['status']==='filled'))&&$this->matchesFields($row['values'],$fieldFilters)) $matches[]=$id;
             });
             $base->whereIn('id',$matches);
         }

@@ -3,6 +3,7 @@ import axios from 'axios'
 import { computed, onMounted, reactive, ref } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import GlobalGridTemplates from '../DataGrid/GlobalGridTemplates.vue'
+import ParameterFieldFilter from './ParameterFieldFilter.vue'
 import type { TemplateRow } from '../DataGrid/GridTemplateCell'
 
 type Input = Record<string, string | number | null | string[]>
@@ -48,12 +49,28 @@ const errors=reactive<Record<number,string>>({})
 const busy=ref(false), message=ref(''), detail=ref<Row|null>(null), pasteOpen=ref(false), pasted=ref('')
 const latestSource=(r:Row)=>Object.values(r.sources).filter(v=>v.updated_at).sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)))[0]
 const gridRows=computed<TemplateRow[]>(()=>rows.value.map(r=>({...r,status_label:statusLabel(r),designer:latestSource(r)?.actor_name??'—',updated_at:latestSource(r)?.updated_at??'—'})))
+const fieldFilters=ref<Record<string,string>>({})
+const scalarOptions=[{value:'empty',label:'为空'},{value:'filled',label:'不为空'}]
+const filterControls:Record<string,{label:string;options:{value:string;label:string}[]}[]>={
+ product_size:[{label:'产品尺寸',options:[{value:'empty',label:'为空'},{value:'partial',label:'不完整'},{value:'complete',label:'完整'}]}],
+ net_weight:[{label:'净重',options:scalarOptions}],
+ formal_weight:[{label:'ERP 产品重量',options:scalarOptions},{label:'运输参考重量',options:scalarOptions}],
+}
+function fieldQuery(){
+ const [weight,shipping]=(fieldFilters.value.formal_weight??'').split('|')
+ return Object.fromEntries(Object.entries({product_size:fieldFilters.value.product_size,net_weight_kg:fieldFilters.value.net_weight,weight_kg:weight,shipping_weight_kg:shipping}).filter(([,v])=>!!v))
+}
+function changeFieldFilter({colId,value}:{colId:string;value:string}){
+ if(busy.value||dirty.size||!filterControls[colId])return
+ fieldFilters.value={...fieldFilters.value,[colId]:value}
+ void load(1)
+}
 const columns:ColDef<TemplateRow>[]=[
  {field:'sku',headerName:'SKU',width:120,pinned:'left'},
  {field:'name',headerName:'产品名称',width:230},
  {field:'brand',headerName:'品牌',width:125,sortable:false},
  {field:'status_label',headerName:'填写状态',width:120},
- ...groups.map(g=>({colId:g.id,headerName:g.label,width:g.width,sortable:false})),
+ ...groups.map(g=>({colId:g.id,headerName:g.label,width:g.width,sortable:false,...(filterControls[g.id]?{floatingFilterComponent:ParameterFieldFilter,floatingFilterComponentParams:{controls:filterControls[g.id],isDisabled:()=>busy.value||!!dirty.size}}:{})})),
  {field:'cbm',sortable:false,headerName:'CBM',width:100},
  {field:'designer',headerName:'最近修改人',width:130},
  {field:'updated_at',headerName:'更新时间（北京时间）',width:185},
@@ -82,7 +99,7 @@ async function load(p=1,force=false){
  if(!force&&dirty.size){message.value='请先保存当前修改，或点击放弃修改。';return}
  busy.value=true;message.value=''
  try{
-   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),...(status.value?{status:status.value}:{}),...(visibility.value!=='visible'?{visibility:visibility.value}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
+   const {data}=await axios.get('/products/parameter-master',{params:{q:q.value||undefined,...(brand.value?{brand:brand.value}:{}),...(status.value?{status:status.value}:{}),...(visibility.value!=='visible'?{visibility:visibility.value}:{}),...(Object.keys(fieldQuery()).length?{field_filters:fieldQuery()}:{}),product_id:props.productId,page:p,per_page:page.value.per_page}})
    rows.value=data.page.data;page.value=data.page;brands.value=data.brands??[];hiddenCount.value=data.hidden_count??0;canAdoptWeight.value=data.can_adopt_weight;dirty.clear()
    for(const key of Object.keys(changed))delete changed[Number(key)]
    for(const key of Object.keys(values))delete values[Number(key)]
@@ -106,7 +123,7 @@ async function save(ids?:number[]){
  }
  message.value='已保存 '+success+' 个 SKU'+(failed?'；失败 '+failed+' 个，错误保留在对应行。':'。')
  busy.value=false
- if(status.value&&!dirty.size&&success){const savedMessage=message.value;await load(1);if(!message.value)message.value=savedMessage}
+ if((status.value||Object.keys(fieldQuery()).length)&&!dirty.size&&success){const savedMessage=message.value;await load(1);if(!message.value)message.value=savedMessage}
 }
 async function toggleHidden(id:number){
  if(busy.value||dirty.size||props.productId)return
@@ -164,7 +181,7 @@ onMounted(()=>load())
       <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-primary" @click="save()">保存参数</button>
       <button type="button" :disabled="busy||!dirty.size" class="mvp-button mvp-button-secondary" @click="load(page.current_page,true)">放弃修改</button>
     </div>
-    <p class="text-xs text-gray-500 mb-3">设计师、工厂、运营共同维护同一份参数。尺寸 mm、重量 kg；保存即更新当前值，历史出货记录不变。已填写指至少一项已维护参数，不代表全部填完；屏蔽仅影响本人清单。预估重量仅在未人工确认时自动计算。</p>
+    <p class="text-xs text-gray-500 mb-3">设计师、工厂、运营共同维护同一份参数。尺寸 mm、重量 kg；保存即更新当前值，历史出货记录不变。已填写指至少一项已维护参数，不代表全部填完；屏蔽仅影响本人清单。尺寸为空指三项皆空，不完整指部分缺失；列筛选可组合。预估重量仅在未人工确认时自动计算。</p>
     <p v-if="message" role="status" class="design-message">{{message}}</p>
     <div v-if="pasteOpen" class="design-paste">
       <p>Excel 按以下列顺序复制（含 SKU），仅匹配当前页精确 SKU，空白不覆盖。请将条码列设为文本。</p>
@@ -172,7 +189,7 @@ onMounted(()=>load())
       <textarea v-model="pasted" rows="5" aria-label="Excel 粘贴区" placeholder="在此粘贴 Excel 单元格"></textarea>
       <button type="button" class="mvp-button mvp-button-primary" @click="applyPaste">应用到清单</button>
     </div>
-    <GlobalGridTemplates namespace="grid.products.parameter-master.v12" title="产品参数" :columns="columns" :rows="gridRows" :required-column-ids="['sku','actions']" :page="page" :show-search="false" :default-pinned-right="1" row-identity-key="id" @page-change="load" @page-size-change="changePageSize">
+    <GlobalGridTemplates namespace="grid.products.parameter-master.v12" title="产品参数" :columns="columns" :rows="gridRows" :required-column-ids="['sku','actions']" :page="page" :show-search="false" :filter-columns="productId?[]:Object.keys(filterControls)" :filter-values="fieldFilters" @column-search-change="changeFieldFilter" :default-pinned-right="1" row-identity-key="id" @page-change="load" @page-size-change="changePageSize">
       <template #cell-sku="{row}"><button type="button" class="design-link" @click="openDetail(rows.find(r=>r.id===Number(row.id))??null)">{{row.sku}}</button></template>
       <template #cell-brand="{row}">{{row.brand||'—'}}</template>
       <template #cell-status_label="{row}"><span :title="errors[Number(row.id)]||''" :class="errors[Number(row.id)]?'text-red-700':''">{{errors[Number(row.id)]?'保存失败':dirty.has(Number(row.id))?'待保存':row.status_label}}<span v-if="derived(Number(row.id)).warning" title="排列超过外箱尺寸"> ⚠</span></span></template>
