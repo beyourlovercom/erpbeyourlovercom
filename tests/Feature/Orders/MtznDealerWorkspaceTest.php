@@ -35,6 +35,20 @@ final class MtznDealerWorkspaceTest extends TestCase
         return [$u->fresh(), $company, $revision];
     }
 
+    public function test_mtzn_guide_is_read_only_and_company_scoped(): void
+    {
+        $this->withoutVite();
+        $p = Product::create(['sku' => 'GUIDE-FIX', 'name' => 'Guide Fixture', 'brand' => 'BYL', 'is_active' => true]);
+        [$cy] = $this->account('cy', $p, '28.00', [1]);
+        [$mt] = $this->account('mtzn', $p, '38.00', [1]);
+        $url = '/orders/collaboration/mtzn/guide';
+        $this->get($url)->assertRedirect();
+        $this->actingAs($cy)->get($url)->assertForbidden();
+        $this->actingAs($mt)->get($url)->assertOk()->assertInertia(fn (Assert $a) => $a->component('Orders/MtznDealerGuide')->where('workspace.key', 'mtzn')->where('external', true)->missing('wooConnection'));
+        $this->post($url)->assertStatus(405);
+        $this->get('/settings/users')->assertForbidden();
+    }
+
     private function row(string $sku, string $number): array
     {
         return ['external_order_number' => $number, 'order_date' => '2026-12-01', 'sku' => $sku, 'quantity' => '1', 'recipient_name' => 'Fixture', 'phone' => '5550100', 'country' => 'US', 'province_state' => 'MA', 'city' => 'Boston', 'address_line_1' => '1 Test St', 'postal_code' => '02108', 'unit_price' => '0.01', 'currency' => 'EUR'];

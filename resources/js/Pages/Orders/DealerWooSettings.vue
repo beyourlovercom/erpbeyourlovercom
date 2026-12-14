@@ -45,7 +45,7 @@ async function save(){
    <div class="buttons"><button type="button" class="mvp-button" :disabled="busy||!url.trim()||(!saved.configured&&(!key||!secret))" @click="testConnection">测试连接</button><button type="submit" class="mvp-button mvp-button-primary" :disabled="busy">保存设置</button></div>
    <p v-if="message" role="status" :class="success?'ok':'notice'">{{message}}</p>
   </form>
-  <footer><Link :href="workspace.base+'/import'">返回订单导入</Link><a href="https://woocommerce.com/document/woocommerce-rest-api/" target="_blank" rel="noopener noreferrer">WooCommerce API 配置教程</a></footer>
+  <footer><Link v-if="workspace.key==='mtzn'" :href="workspace.base+'/guide#woocommerce'">查看 API 开通教程</Link><Link :href="workspace.base+'/import'">返回订单导入</Link><a href="https://woocommerce.com/document/woocommerce-rest-api/" target="_blank" rel="noopener noreferrer">WooCommerce API 配置教程</a></footer>
  </section>
 </main>
 </ChunyiMinimalLayout>
