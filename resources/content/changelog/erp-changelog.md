@@ -1,5 +1,14 @@
 # BYL ERP Changelog
 
+## 2026-12-14
+
+### 设置 / WordPress REST API 与博客发布准备（ERP1，#1130 正式发布）
+
+- 设置 → API 管理新增 WordPress REST API，复用 Owner 解锁、单次授权、加密凭据库；固定 WWW 站点及 Andy 作者 ID 7。允许用户明确确认后使用 Andy 的既有 Application Password；提供只读连接测试。凭据单独加密保存，不影响 WooCommerce、Andy Core 或其他既有 API，兼容旧版本回滚。
+- 精确 head `379330e7` CI 19/19 PASS，main 合并 `bc025798`，候选树一致。27 项专项测试 / 659 断言、隔离 Chrome 页面验收 2/2、前端构建与 30 Tab 保护通过。生产备份 51,238,800 字节，gzip/SHA256 通过；新增博客记录表迁移批次 157，0 条任务。保留 PR1174 正式版本回滚点。
+- 正式登录 HTTP 200、匿名设置页 302、新设置 JS 逐字节回读通过，运行时凭据库 Ready、新入口可编辑且锁定。博客自动发布保持关闭，未写入真实 WordPress 文章、未配置真实 Application Password。正式登录后的 Owner 填写凭据、实际 API 认证与真实 Google Docs 文章联合验收尚待完成；ERP2 不变。
+
+
 ## 2026-12-12
 
 ### 物流 / 德国天运仓备货 V1.0（ERP1，#1168 受控发布）
