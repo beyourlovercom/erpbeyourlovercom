@@ -77,6 +77,8 @@ vi.mock('ag-grid-vue3', async () => {
   }
 })
 
+const revision = 'a'.repeat(64)
+const newRevision = 'b'.repeat(64)
 const namespace = 'grid.logistics.oversea.review.global.v1'
 const definitions = [
   { colId: 'order', field: 'order_number', headerName: '订单号', pinned: 'left' as const, lockPinned: true },
@@ -109,8 +111,8 @@ beforeEach(() => {
   mock.actorId = 71
   mock.state = []
   mock.selected = []
-  mock.get.mockReset().mockResolvedValue({ data: { value: null } })
-  mock.put.mockReset().mockResolvedValue({ data: {} })
+  mock.get.mockReset().mockResolvedValue({ data: { value: null, revision } })
+  mock.put.mockReset().mockResolvedValue({ data: {revision:newRevision} })
   // Node 25 can expose an unusable experimental localStorage global. Use a
   // deterministic per-test browser cache on both Node and jsdom runtimes.
   const cache = new Map<string, string>()
@@ -155,7 +157,7 @@ describe('account-level Grid column stability', () => {
     wrapper.unmount()
     await flushPromises()
     expect(mock.put).toHaveBeenCalledWith('/ui/preferences/' + namespace,
-      expect.objectContaining({ value: expect.objectContaining({
+      expect.objectContaining({ baseRevision:revision, value: expect.objectContaining({
         columns: expect.arrayContaining([expect.objectContaining({ colId: 'sku' })]),
       }) }))
     expect(mock.put.mock.lastCall?.[1].value.columns.map((column: Column) => column.colId))
@@ -206,7 +208,7 @@ describe('account-level Grid column stability', () => {
   it('serializes a late earlier response before the newest edited order', async () => {
     let releaseFirst: ((value: unknown) => void) | undefined
     mock.put.mockImplementationOnce(() => new Promise(resolve => { releaseFirst = resolve }))
-      .mockResolvedValue({ data: {} })
+      .mockResolvedValue({ data: {revision:newRevision} })
     const wrapper = await mountReview()
     await wrapper.findAll('button').find(button => button.text().includes('列设置'))!.trigger('click')
     await dragBefore(wrapper, 'SKU', '状态')
@@ -215,7 +217,7 @@ describe('account-level Grid column stability', () => {
 
     await dragBefore(wrapper, '数量', '状态')
     wrapper.unmount()
-    releaseFirst?.({ data: {} })
+    releaseFirst?.({ data: {revision:newRevision} })
     await flushPromises()
     expect(mock.put).toHaveBeenCalledTimes(2)
     expect(mock.put.mock.calls[0][1].value.columns.map((column: Column) => column.colId))
@@ -256,4 +258,76 @@ describe('V4 grid dialog integration', () => {
     expect(mock.put).toHaveBeenCalledTimes(1)
     expect(mock.put.mock.lastCall?.[1].value.columns).toEqual(expect.arrayContaining([expect.objectContaining({colId:'sku',hide:true})]))
   })
+})
+
+it('restores server layout instead of stale local cache and protects pins against new columns',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['order'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+ window.localStorage.setItem('oms-grid-pref:user:71:'+namespace,JSON.stringify({...saved,columns:saved.columns.map(c=>({...c,hide:c.colId==='sku'}))}))
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=mount(OmsGrid,{props:{namespace,columns:[{colId:'new_field',headerName:'新字段'},...definitions],rows:[{id:1}],requiredColumnIds:['order']}})
+ await flushPromises()
+ expect(mock.state.find(c=>c.colId==='sku')?.hide).toBe(false)
+ expect(mock.state.find(c=>c.colId==='new_field')?.hide).toBe(true)
+ expect(mock.state.find(c=>c.colId==='order')?.pinned).toBe('left')
+ expect(mock.state.find(c=>c.colId==='actions')?.pinned).toBe('right')
+ wrapper.unmount()
+ expect(mock.put).not.toHaveBeenCalled()
+})
+
+it('sends a durable pending edit only if its original revision still matches',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false,sort:null})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['order'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+ const pending={...saved,columns:saved.columns.map(c=>({...c,hide:c.colId==='sku'}))}
+ window.localStorage.setItem('oms-grid-pref:user:71:'+namespace+':pending-v2',JSON.stringify({value:pending,baseRevision:revision}))
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(mock.state.find(c=>c.colId==='sku')?.hide).toBe(true)
+ expect(mock.put).toHaveBeenCalledWith('/ui/preferences/'+namespace,expect.objectContaining({baseRevision:revision,value:expect.objectContaining({columns:expect.arrayContaining([expect.objectContaining({colId:'sku',hide:true})])})}))
+ expect(window.localStorage.getItem('oms-grid-pref:user:71:'+namespace+':pending-v2')).toBeNull()
+ wrapper.unmount()
+})
+it('never replays an offline edit over another device revision',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['order'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+ const pending={...saved,columns:saved.columns.map(c=>({...c,hide:c.colId==='sku'}))}
+ window.localStorage.setItem('oms-grid-pref:user:71:'+namespace+':pending-v2',JSON.stringify({value:pending,baseRevision:revision}))
+ mock.get.mockResolvedValue({data:{value:saved,revision:newRevision}})
+ const wrapper=await mountReview()
+ expect(mock.state.find(c=>c.colId==='sku')?.hide).toBe(false)
+ expect(wrapper.text()).toContain('列设置存在版本冲突')
+ expect(mock.put).not.toHaveBeenCalled()
+ expect(window.localStorage.getItem('oms-grid-pref:user:71:'+namespace+':pending-v2')).not.toBeNull()
+ wrapper.unmount()
+})
+it('upgrades a server V1 record additively without touching its original columns',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false})),pinnedLeft:1,pinnedRight:1,density:'compact',pageSize:50}
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(mock.put).toHaveBeenCalledWith('/ui/preferences/'+namespace,{baseRevision:revision,value:{...saved,fixedLeftIds:['order'],fixedRightIds:['actions']}})
+ wrapper.unmount()
+})
+
+it('blocks ambiguous legacy pin migration without overwriting the original server preference',async()=>{
+ const saved={version:1,columns:['order','actions','sku','quantity','status'].map(colId=>({colId,hide:false})),pinnedLeft:1,pinnedRight:1,density:'compact',pageSize:50}
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(wrapper.text()).toContain('历史固定列待核验')
+ expect(mock.state.filter(c=>c.pinned==='left').map(c=>c.colId)).toEqual(['order'])
+ expect(mock.state.filter(c=>c.pinned==='right').map(c=>c.colId)).toEqual(['actions'])
+ expect(mock.put).not.toHaveBeenCalled()
+ expect(wrapper.findAll('button').find(b=>b.text().includes('⚙ 列设置'))?.attributes('disabled')).toBeDefined()
+ wrapper.unmount()
+ expect(mock.put).not.toHaveBeenCalled()
+})
+
+it('keeps new optional fields unchecked on ordinary reset after the account reloads a previously saved selection',async()=>{
+ const saved={version:1,columns:definitions.map(c=>({colId:c.colId,hide:false})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['order'],fixedRightIds:['actions'],defaultHiddenIds:['quantity'],density:'compact',pageSize:50}
+ mock.get.mockResolvedValue({data:{value:saved,revision}})
+ const wrapper=await mountReview()
+ expect(mock.state.find(c=>c.colId==='quantity')?.hide).toBe(false)
+ await wrapper.findAll('button').find(b=>b.text().includes('列设置'))!.trigger('click')
+ await wrapper.findAll('button').find(b=>b.text()==='恢复默认')!.trigger('click')
+ expect(mock.state.find(c=>c.colId==='quantity')?.hide).toBe(true)
+ expect(mock.state.find(c=>c.colId==='order')?.pinned).toBe('left')
+ expect(mock.state.find(c=>c.colId==='actions')?.pinned).toBe('right')
+ wrapper.unmount();await flushPromises()
+ expect(mock.put.mock.lastCall?.[1].value.defaultHiddenIds).toEqual(['quantity'])
 })
