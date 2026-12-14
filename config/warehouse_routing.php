@@ -126,6 +126,15 @@ foreach ($deBlockedCountries as $country) {
 
 return [
     'version' => '2026-11-28-v7',
+    // Protected destination review policies. A state OR ZIP signal is enough
+    // to require review; it never changes the address or grants eligibility.
+    'regional_review_rules' => [
+        ['key'=>'ak', 'label'=>'阿拉斯加 Alaska', 'country_code'=>'US', 'state_code'=>'AK', 'postal_prefixes'=>['995','996','997','998','999'], 'territory_code'=>null, 'action'=>'factory_compare'],
+        ['key'=>'hi', 'label'=>'夏威夷 Hawaii', 'country_code'=>'US', 'state_code'=>'HI', 'postal_prefixes'=>['967','968'], 'territory_code'=>null, 'action'=>'factory_compare'],
+        ['key'=>'pr', 'label'=>'波多黎各 Puerto Rico', 'country_code'=>'US', 'state_code'=>'PR', 'postal_prefixes'=>['006','007','009'], 'territory_code'=>'PR', 'action'=>'factory_compare'],
+        ['key'=>'vi', 'label'=>'美属维尔京群岛 US Virgin Islands', 'country_code'=>'US', 'state_code'=>'VI', 'postal_prefixes'=>['008'], 'territory_code'=>'VI', 'action'=>'manual_compare'],
+    ],
+
 
     // Owner confirmed the exact 32 destinations including Germany. This is a
     // physical destination eligibility gate, not an automatic-dispatch grant.

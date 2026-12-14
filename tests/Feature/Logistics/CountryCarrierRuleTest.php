@@ -109,6 +109,66 @@ final class CountryCarrierRuleTest extends TestCase
         self::assertSame('Weship',$getRow()['carrier_code']);
     }
 
+    public function test_regional_rules_protect_military_and_review_state_zip_and_territory_aliases(): void
+    {
+        $policy = app(\App\Modules\Logistics\Application\RegionalRoutingPolicy::class);
+        foreach ([
+            ['US',['state'=>'Alaska'],'ak','factory_compare'],
+            ['US',['postal_code'=>'99501'],'ak','factory_compare'],
+            ['US',['state'=>'Hawaii','postal_code'=>'96815-0001'],'hi','factory_compare'],
+            ['US',['postal_code'=>'96720'],'hi','factory_compare'],
+            ['US',['state'=>'PR','postal_code'=>'00601'],'pr','factory_compare'],
+            ['US',['postal_code'=>'00901'],'pr','factory_compare'],
+            ['PR',['postal_code'=>'00701'],'pr','factory_compare'],
+            ['VI',['postal_code'=>'00820'],'vi','manual_compare'],
+            ['US',['postal_code'=>'00820'],'vi','manual_compare'],
+            ['US',['state'=>'AK','postal_code'=>'07001'],'ak','manual_compare'],
+            ['US',['state'=>'CA','postal_code'=>'96815'],'hi','manual_compare'],
+            ['US',['state'=>'HI','postal_code'=>'99501'],'ak','manual_compare'],
+        ] as [$country,$ctx,$key,$action]) {
+            $r=$policy->match($country,$ctx);
+            self::assertSame($key,$r['key'],json_encode($ctx));
+            self::assertSame($action,$r['action'],json_encode($ctx));
+            self::assertTrue($r['human_review_required']);
+        }
+        foreach ([
+            ['US',['state'=>'AE','city'=>'APO','postal_code'=>'96815']],
+            ['US',['state'=>'CA','postal_code'=>'90210']],
+            ['US',['postal_code'=>'96910']],
+            ['CA',['postal_code'=>'99501']],
+        ] as [$country,$ctx]) self::assertNull($policy->match($country,$ctx));
+    }
+
+    public function test_regional_crud_is_audited_normalized_and_does_not_override_country_carrier(): void
+    {
+        $this->withoutVite();
+        $base='/logistics/carriers/regional-rules';
+        $payload=['country_code'=>'United States','province_state'=>'California','postal_prefix'=>'902','action'=>'manual_compare','is_active'=>true];
+        $this->actingAs($this->user(false))->post($base,$payload)->assertForbidden();
+        $this->actingAs($this->user(true))->post($base,$payload)->assertRedirect();
+        $rule=\App\Modules\Logistics\Infrastructure\Models\RegionalRoutingRule::sole();
+        self::assertSame('US',$rule->country_code);
+        self::assertSame('CA',$rule->province_state);
+        $match=fn($country,$ctx)=>(new \App\Modules\Logistics\Application\RegionalRoutingPolicy)->match($country,$ctx);
+        self::assertSame('manual_compare',$match('US',['state'=>'California','postal_code'=>'90210'])['action']);
+        self::assertNull($match('US',['state'=>'CA','postal_code'=>'90001']));
+        self::assertNull($match('US',['state'=>'TX','postal_code'=>'90210']));
+        $this->post($base,[...$payload,'province_state'=>'CA'])->assertSessionHasErrors('postal_prefix');
+        $this->post($base,[...$payload,'province_state'=>'','postal_prefix'=>''])->assertSessionHasErrors('province_state');
+        $this->post($base,[...$payload,'postal_prefix'=>'9'])->assertSessionHasErrors('postal_prefix');
+        $this->post($base,[...$payload,'country_code'=>'XX'])->assertSessionHasErrors('country_code');
+        $this->patch($base.'/'.$rule->id,[...$payload,'is_active'=>false])->assertRedirect();
+        self::assertNull($match('US',['state'=>'CA','postal_code'=>'90210']));
+        $this->delete($base.'/'.$rule->id)->assertRedirect();
+        self::assertNull($rule->fresh());
+        foreach(['created','updated','deleted'] as $action) $this->assertDatabaseHas('audit_records',['action'=>'carrier.regional_rule.'.$action]);
+        $this->post($base,['country_code'=>'US','province_state'=>'','postal_prefix'=>'006','action'=>'manual_compare','is_active'=>true])->assertRedirect();
+        self::assertSame('pr',$match('US',['postal_code'=>'00601'])['key']);
+        self::assertSame('factory_compare',$match('US',['postal_code'=>'00601'])['action']);
+        self::assertSame('4PX',app(CarrierRoutingPolicy::class)->factoryRoute('US')['carrier']);
+        self::assertSame('USPS',app(CarrierRoutingPolicy::class)->warehouseRoute('US','US-NY')['carrier']);
+    }
+
     private function user(bool $operate): User
     {
         $role = Role::query()->create(['key' => 'country-carrier-'.uniqid(), 'label' => 'Country rules']);

@@ -22,7 +22,11 @@ final class ImportCountryCarrierRulesManualCommand extends Command
 
     private const TITLE = '国家/地区承运商规则操作指南';
 
-    private const SUMMARY = '查看已有国内及海外仓规则，维护中国工厂的国家/地区特殊承运商规则。';
+    private const SUMMARY = '查看国内及海外仓规则，维护国家、州省及邮编匹配规则。';
+
+    private const V11_SUMMARY = '查看已有国内及海外仓规则，维护中国工厂的国家/地区特殊承运商规则。';
+
+    private const V11_BODY_SHA256 = '96875c22118f0bbbb2a7b53e4d08c3f083c067f93af02e858eb52c6212771b13';
 
     private const PRIOR_SUMMARY = '维护国内发货的国家/地区特殊承运商规则。';
 
@@ -41,7 +45,7 @@ final class ImportCountryCarrierRulesManualCommand extends Command
             $data = $this->validatedContent();
             if (! $this->option('apply')) {
                 $status = $this->inspectExisting($this->matchingGuides(), $data);
-                $this->line(match ($status) { 'missing' => 'DRY RUN: would create and publish one guide.', 'upgrade' => 'DRY RUN: would update exact V1.0 guide.', default => 'DRY RUN: unchanged; already published.' });
+                $this->line(match ($status) { 'missing' => 'DRY RUN: would create and publish one guide.', 'upgrade' => 'DRY RUN: would update exact prior guide.', default => 'DRY RUN: unchanged; already published.' });
 
                 return self::SUCCESS;
             }
@@ -104,7 +108,8 @@ final class ImportCountryCarrierRulesManualCommand extends Command
         if ($guide->summary === $data['summary'] && $guide->markdown_body === $data['markdown_body']) {
             return 'unchanged';
         }
-        if ($guide->summary === self::PRIOR_SUMMARY && hash('sha256', $guide->markdown_body) === self::PRIOR_BODY_SHA256) {
+        if (($guide->summary === self::PRIOR_SUMMARY && hash('sha256', $guide->markdown_body) === self::PRIOR_BODY_SHA256)
+            || ($guide->summary === self::V11_SUMMARY && hash('sha256', $guide->markdown_body) === self::V11_BODY_SHA256)) {
             return 'upgrade';
         }
         throw new RuntimeException('Existing, edited, unpublished or duplicate article detected; no changes. Review manually.');
@@ -121,7 +126,7 @@ final class ImportCountryCarrierRulesManualCommand extends Command
             throw new RuntimeException('Versioned manual source empty.');
         }
         preg_match_all('~!\[[^\]]*\]\(([^)]+)\)~', $body, $images);
-        $expected = ['/assets/guides/help-center-v1/country-carrier-rules-v11.png'];
+        $expected = ['/assets/guides/help-center-v1/country-carrier-rules-v12.png'];
         $actual = $images[1];
         sort($expected);
         sort($actual);
