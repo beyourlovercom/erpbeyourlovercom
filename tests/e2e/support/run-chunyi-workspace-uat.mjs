@@ -34,6 +34,7 @@ try{
  const route='/orders/collaboration/'+dealerKey
  await p.goto('/login');await p.getByLabel('邮箱').fill(dealerKey+'-fixture@local.test');await p.locator('input[name=password]').fill('password');await p.getByRole('button',{name:'登录系统'}).click();await p.waitForURL(u=>u.pathname===route+'/import')
  await p.getByRole('heading',{name:dealerName+'合作工作台'}).waitFor()
+ if(mtzn){
  await p.getByRole('button',{name:'WooCommerce 导入',exact:true}).click()
  await p.getByRole('heading',{name:'WooCommerce 网站连接'}).waitFor()
  await p.getByText('尚未配置 · 未启用',{exact:true}).waitFor()
@@ -73,6 +74,16 @@ try{
  await reviewRow.getByText('拒绝发货',{exact:true}).waitFor()
  assert.equal(await reviewRow.getByRole('button',{name:'通过审核',exact:true}).count(),1)
 
+ }else{
+  assert.equal(await p.getByRole('button',{name:'WooCommerce 导入',exact:true}).count(),0)
+  await p.getByRole('link',{name:'设置',exact:true}).click()
+  await p.getByRole('heading',{name:'领星 ERP API 接入',exact:true}).waitFor()
+  await p.getByText('销售渠道：Amazon · ERP 系统：领星',{exact:true}).waitFor()
+  assert.equal(await p.getByRole('heading',{name:'WooCommerce 网站连接'}).count(),0)
+  assert.equal(await p.getByLabel('App Secret',{exact:true}).getAttribute('type'),'password')
+  assert.equal(await p.getByRole('button',{name:'保存并测试连接',exact:true}).isEnabled(),false)
+  await p.getByRole('link',{name:'返回订单导入',exact:true}).click()
+ }
  await p.getByRole('button',{name:'Amazon 订单导入',exact:true}).click()
  await p.getByRole('heading',{name:'上传 Amazon FBM 原始报表'}).waitFor()
  const amazonHeader=['order-id','order-item-id','purchase-date','sku','quantity-to-ship','recipient-name','ship-address-1','ship-city','ship-country','ship-state','ship-postal-code','ship-phone-number','item-price']
