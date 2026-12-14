@@ -214,5 +214,11 @@
     "growth_bound": "Unique ticket/order and ticket/mailbox/thread links; at most 100 diagnosis events and 200 notes per ticket in the workbench, each note/evidence bounded to 4000 characters. No mail bodies, attachments or polling rows.",
     "retention": "Preserve business references, diagnoses and notes as support evidence; no automatic deletion or overwriting. Explicit reviewed retention and data subject handling before production.",
     "recovery": "Verified database backup before migration; disable Ticket OS workspace, preserve evidence and use forward repair; refuse down if any table is populated."
+  },
+  "2026_12_14_200000_create_ticket_os_claim_ledger.php": {
+    "classification": "L1",
+    "growth_bound": "One stable identity per original tracking or diagnosed original order item; one snapshot per replacement cost type; max 200 events per claim. No mail or polling data.",
+    "retention": "Keep claim identity, cost snapshots and receipt evidence; no destructive or automatic deletion.",
+    "recovery": "Disable workbench, preserve evidence and restore verified backup or forward repair; refuse down on populated tables."
   }
 }

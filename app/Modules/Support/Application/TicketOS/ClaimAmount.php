@@ -21,7 +21,16 @@ final class ClaimAmount
                 throw new InvalidArgumentException('Cost must be verified nonnegative integer minor units.');
             }
         }
-        $net = max(0, array_sum($costs) - $recovery);
+        return self::fromVerifiedGross(array_sum($costs), $recovery, $responsibilityBps, $confirmed, $received);
+    }
+
+    /** Integer arithmetic shared by persisted claim preparation. */
+    public static function fromVerifiedGross(int $gross, int $recovery, int $responsibilityBps, int $confirmed=0, int $received=0): array
+    {
+        if ($gross < 0 || $gross > 200000000000 || $recovery < 0 || $responsibilityBps < 0 || $responsibilityBps > 10000) {
+            throw new InvalidArgumentException('Invalid claim gross, recovery or responsibility.');
+        }
+        $net = max(0, $gross - $recovery);
         $requested = intdiv($net * $responsibilityBps + 5000, 10000);
         if ($confirmed < 0 || $confirmed > $requested || $received < 0 || $received > $confirmed) {
             throw new InvalidArgumentException('Inconsistent confirmation or settlement.');

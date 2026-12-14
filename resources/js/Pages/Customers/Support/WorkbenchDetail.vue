@@ -3,10 +3,11 @@ import { Head, Link, useForm } from '@inertiajs/vue3'
 import { computed } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import {label,statuses,priorities} from './ticketWorkbenchLabels'
+import ClaimCreatePanel from './ClaimCreatePanel.vue'
 type Item={id:number;sku:string;name:string;quantity:number}
-type Order={id:number;number:string;role:string|null;origin_id:number|null;warehouse:string|null;carrier:string|null;tracking:string|null;items:Item[]}
+type Order={id:number;number:string;role:string|null;origin_id:number|null;shipment_id?:number|null;warehouse:string|null;carrier:string|null;tracking:string|null;items:Item[]}
 type Diagnosis={id:number;category:string;symptom:string;root_cause:string|null;responsibility:string;evidence_reference:string|null;order_item_id:number|null;created_at:string}
-const props=defineProps<{ticket:{id:number;number:string;subject:string;description:string|null;status:string;priority:string;assigned_user_id:number|null;customer_name:string|null};orders:Order[];diagnoses:Diagnosis[];notes:{id:number;body:string;recorded_by:number;created_at:string}[];categories:string[];responsibilities:string[];users:{id:number;name:string}[];canOperate:boolean}>()
+const props=defineProps<{ticket:{id:number;number:string;subject:string;description:string|null;status:string;priority:string;assigned_user_id:number|null;customer_name:string|null};orders:Order[];diagnoses:Diagnosis[];notes:{id:number;body:string;recorded_by:number;created_at:string}[];categories:string[];responsibilities:string[];users:{id:number;name:string}[];canOperate:boolean;canViewClaims?:boolean;canManageClaims?:boolean;claimLinks?:{id:number;kind:string;state:string;counterparty_name:string}[]}>()
 const url='/ticket-os/'+props.ticket.id
 const edit=useForm({subject:props.ticket.subject,description:props.ticket.description??'',status:props.ticket.status,priority:props.ticket.priority,assigned_user_id:props.ticket.assigned_user_id??''})
 const link=useForm({order_number:''})
@@ -33,7 +34,7 @@ const saveDiagnosis=()=>diagnosis.post(url+'/diagnoses',{preserveScroll:true,onS
 <aside>
 <article class="erp-form-card"><h2 class="erp-form-card-title">关联订单 ({{orders.length}})</h2><form v-if="canOperate" @submit.prevent="link.post(url+'/orders',{preserveScroll:true,onSuccess:()=>link.reset()})"><label>完整前台订单号<input v-model="link.order_number" required maxlength="100" class="erp-input"/></label><p>仅允许唯一、同客户的已核实订单。</p><p v-if="link.errors.order_number" class="erp-field-error">{{link.errors.order_number}}</p><button class="erp-btn erp-btn-secondary" :disabled="link.processing">绑定订单</button></form><div v-for="o in orders" :key="o.id" class="record"><strong><Link :href="'/orders/'+o.id">{{o.number}}</Link> · {{label(o.role)}}</strong><p>{{o.warehouse??'—'}} · {{o.carrier??'—'}}</p><p>{{o.tracking??'暂无物流单号'}}</p><p v-if="o.origin_id">原履约 ID：{{o.origin_id}}</p><div v-for="i in o.items" :key="i.id">{{i.sku}} × {{i.quantity}} · {{i.name}}</div></div></article>
 <article class="erp-form-card"><h2 class="erp-form-card-title">邮件会话</h2><p>等待 Mail Center 正式接口；当前不收发邮件。</p></article>
-<article class="erp-form-card"><h2 class="erp-form-card-title">03 损失与结算</h2><p>工厂和物流追偿台账将在下一批开发。当前工单结案不代表费用已结清。</p></article>
+<ClaimCreatePanel v-if="canViewClaims" :ticket-id="ticket.id" :orders="orders" :diagnoses="diagnoses" :claim-links="claimLinks??[]" :can-manage="!!canManageClaims"/><article v-else class="erp-form-card"><h2 class="erp-form-card-title">损失与结算</h2><p>费用追偿仅限已授权员工；工单结案不代表费用已结清。</p></article>
 </aside>
 </div></div></div>
 </AuthenticatedLayout>

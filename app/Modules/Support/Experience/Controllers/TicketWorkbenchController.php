@@ -7,6 +7,7 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\SupportTicketService;
 use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
+use App\Modules\Support\Application\TicketOS\ClaimLedger;
 use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
@@ -95,13 +96,20 @@ final class TicketWorkbenchController
             'ticket' => [...$this->ticketRow($ticket), 'description' => $ticket->description],
             'orders' => $orders->map(fn ($o) => [
                 'id' => $o->id, 'number' => $o->erp_order_id ?: $o->internal_order_number, 'role' => $o->fulfillment_role,
-                'origin_id' => $o->fulfillment_origin_id, 'warehouse' => $o->shipment?->warehouse?->name,
+                'origin_id' => $o->fulfillment_origin_id, 'shipment_id' => $o->shipment?->id, 'warehouse' => $o->shipment?->warehouse?->name,
                 'carrier' => $o->shipment?->carrier, 'tracking' => $o->shipment?->tracking_number,
                 'items' => $o->items->map(fn ($i) => ['id' => $i->id, 'sku' => $i->sku, 'name' => $i->product_summary, 'quantity' => $i->quantity])->values(),
             ])->values(),
             'diagnoses' => $diagnoses,
             'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
             'categories' => TicketDiagnosisService::CATEGORIES, 'responsibilities' => TicketDiagnosisService::RESPONSIBILITIES,
+            'canViewClaims' => ClaimLedger::allows($actor),
+            'canManageClaims' => ClaimLedger::allows($actor,true),
+            'claimLinks' => ClaimLedger::allows($actor) ? DB::table('support_claims as c')->join('orders as o','o.id','=','c.root_order_id')
+                ->where('c.support_ticket_id',$ticket->id)->where('o.order_kind','customer')->whereNull('o.deleted_at')
+                ->when(!$actor->can('system.permissions.manage'),fn($q)=>$q->whereNull('o.archived_at'))
+                ->orderByDesc('c.id')->get(['c.id','c.kind','c.state','c.counterparty_name']) : [],
+
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
         ]);

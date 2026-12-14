@@ -6,5 +6,7 @@ return [
     'navigation' => ['key' => 'ticket-os', 'label' => '工单中心', 'emoji' => '🎫', 'path' => '/ticket-os', 'route' => 'ticket-os.index', 'permission' => 'customers.view', 'permissions_all' => ['orders.view'], 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false, 'children' => [
         ['key' => 'ticket-os-all', 'label' => '全部工单', 'path' => '/ticket-os', 'route' => 'ticket-os.index', 'permission' => 'customers.view', 'permissions_all' => ['orders.view'], 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false],
         ['key' => 'ticket-os-quality', 'label' => '产品质量分析', 'path' => '/ticket-os/quality', 'route' => 'ticket-os.quality', 'permission' => 'customers.view', 'permissions_all' => ['orders.view'], 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false],
+        ['key' => 'ticket-os-factory-claims', 'label' => '工厂费用追偿', 'path' => '/ticket-os/claims?kind=factory', 'route' => 'ticket-os.claims.index', 'permission' => 'analysis.view', 'permissions_all' => ['customers.view','orders.view'], 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
+        ['key' => 'ticket-os-logistics-claims', 'label' => '物流丢件追偿', 'path' => '/ticket-os/claims?kind=logistics', 'route' => 'ticket-os.claims.index', 'permission' => 'analysis.view', 'permissions_all' => ['customers.view','orders.view'], 'status' => 'in_progress', 'progress' => 60, 'placeholder' => false],
     ]],
 ];

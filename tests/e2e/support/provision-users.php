@@ -177,6 +177,23 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         'is_active' => true,
     ]);
     $authorized->roles()->attach($role);
+
+    if (getenv('BYL_E2E_SUITE') === 'ticket-os-claims') {
+        $client=\App\Modules\Customers\Infrastructure\Models\Customer::query()->create(['name'=>'E2E Claim Customer','source_type'=>'manual']);
+        $old=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-old','code'=>'E2E-CLAIM-OLD','name'=>'E2E Original Warehouse','country_code'=>'US','is_active'=>true]);
+        $new=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-new','code'=>'E2E-CLAIM-NEW','name'=>'E2E Replacement Warehouse','country_code'=>'US','is_active'=>true]);
+        $base=['customer_id'=>$client->id,'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-14','order_status'=>'shipped','currency'=>'USD'];
+        $root=Order::query()->create($base+['internal_order_number'=>'E2E-CLAIM-ROOT','erp_order_id'=>'E2E-CLAIM-ROOT']);
+        $replacement=Order::query()->create(array_merge($base,['internal_order_number'=>'E2E-CLAIM-R1','erp_order_id'=>'E2E-CLAIM-R1','order_kind'=>'fulfillment_derived','fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'replacement','fulfillment_reason'=>'lost','fulfillment_suffix'=>'R1']));
+        $root->shipment()->create(['warehouse_id'=>$old->id,'shipment_status'=>'shipped','carrier'=>'USPS','tracking_number'=>'E2E-CLAIM-ORIGINAL','shipped_at'=>now()]);
+        $replacement->shipment()->create(['warehouse_id'=>$new->id,'shipment_status'=>'shipped','carrier'=>'USPS','tracking_number'=>'E2E-CLAIM-REPLACEMENT','shipped_at'=>now()]);
+        $replacement->costEntries()->create(['cost_type'=>'product_cost','amount'=>'80.00','currency'=>'USD','status'=>'confirmed','provenance'=>'confirmed_manual']);
+        $replacement->costEntries()->create(['cost_type'=>'last_mile_cost','amount'=>'50.00','currency'=>'USD','status'=>'confirmed','provenance'=>'actual']);
+        $ticket=app(\App\Modules\Support\Application\SupportTicketService::class)->create(['customer_id'=>$client->id,'subject'=>'E2E claim synthetic loss','priority'=>'normal'],$authorized);
+        $links=app(\App\Modules\Support\Application\TicketOS\TicketOrderLinkService::class);
+        $links->link($authorized,$ticket,$root);$links->link($authorized,$ticket,$replacement);
+    }
+
     if (getenv('BYL_E2E_SUITE') === 'blog-publishing') {
         BlogPublication::create([
             'job_key' => (string) Str::uuid(),
