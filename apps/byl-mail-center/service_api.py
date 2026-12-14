@@ -20,11 +20,13 @@ def signature(key, method, path, actor, timestamp, nonce, body):
                                    hashlib.sha256(body).hexdigest()]), hashlib.sha256).hexdigest()
 
 class Service:
-    def __init__(self, store, service_key, admins=(), clock=time.time):
+    def __init__(self, store, service_key, admins=(), clock=time.time, settings_only=False, connection_probe=None):
         if not isinstance(service_key, bytes) or len(service_key) < 32:
             raise ValueError("independent API key required")
         self.store, self.key, self.clock = store, service_key, clock
         self.admins = frozenset(checked_id(x) for x in admins)
+        self.settings_only = settings_only
+        self.connection_probe = connection_probe
 
     def verify(self, method, path, headers, body):
         actor = headers.get("X-BYL-Actor", "")
@@ -75,6 +77,13 @@ class Service:
             mailbox = checked_id(parts[3])
             action = parts[4]
             admin = actor in self.admins
+            if self.settings_only and action not in ("settings","grants","default","test"):
+                return 409, {"error":"pilot_operation_disabled"}
+            if len(parts) == 5 and method == "POST" and action == "test":
+                strict_fields(data, ())
+                if self.connection_probe is None:
+                    return 409, {"error":"provider_auth_gated"}
+                return 200, self.connection_probe(actor,mailbox,admin)
             if len(parts) == 5 and method == "POST" and action == "settings":
                 strict_fields(data, ("password","days"))
                 self.store.update_disabled_settings(actor,mailbox,admin=admin,**data)
@@ -95,7 +104,8 @@ class Service:
                 if not admin:
                     raise PermissionError("administrator required")
                 strict_fields(data, ("actor", "read", "send", "manage"))
-                self.store.grant(actor, mailbox, data["actor"], data["read"], data["send"], data["manage"])
+                grant = self.store.grant_shared if self.settings_only else self.store.grant
+                grant(actor, mailbox, data["actor"], data["read"], data["send"], data["manage"])
                 return 200, {"updated": True}
             if len(parts) == 5 and method == "POST" and action == "outbox":
                 strict_fields(data, ("idempotency_key", "message"), ("reply_to",))

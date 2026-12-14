@@ -21,3 +21,10 @@ ERP pilot settings are implemented at /account/mailboxes: personal `我的邮箱
 Before enabling real mail: independently verify resource budget, service account/private network, encrypted keys/backups and restore, service startup/restart recovery without affecting ERP, explicit test-account authorization, then one controlled IMAP/SMTP round trip and provider readback. Full M1–M3 acceptance remains incomplete. No Ticket OS/EDM changes.
 
 The ERP gateway is default-off and explicitly limited to local/testing loopback. BYL_MAIL_TEST_PYTHON pointing to an isolated venv enables the actual Laravel-to-Python loopback feature test; run vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php --no-coverage from the repository root. Actual provider connection and browser UAT are separate gates.
+
+
+## Isolated operational pilot (M1.4–M3.4)
+
+runtime_pilot.py provides bounded settings-only loopback operation (1–120s), no daemon or mail workers. Use private disposable root and separate random 32-byte store/signing key files. Run test_runtime_pilot.py via unittest discovery; it starts/stops actual local child processes and exercises encrypted offline backup/restore. Restore is deliberately quarantined (no historical grants or queued/sending jobs become active). The bounded 32 MiB backup is a prototype, not a production large-mailbox or offsite backup system. Never restore over a live store.
+
+connection_probe.py is a disabled-by-default exact approved-address authentication contract, and canary_receipt.py is a disabled-by-default read-only exact self-test receipt verifier. Neither is wired to live activation or the current bounded runtime. Tests use mock provider adapters. ERP connection test returns gated 409 until an approved live test workflow exists. Live authentication cannot use the current 5-second synchronous ERP gateway; use an authorized bounded asynchronous service job and status readback. Do not enter real credentials in the pilot or tests. No production service installation or mail send/import was performed.

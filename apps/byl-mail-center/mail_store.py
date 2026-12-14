@@ -177,6 +177,19 @@ class Store:
                       (mailbox, actor, int(read), int(send), int(manage)))
             self.audit(c, admin, mailbox, "grant", actor)
 
+    def grant_shared(self, admin, mailbox, actor, read, send, manage):
+        for value in (admin,mailbox,actor):
+            checked_id(value)
+        if not all(type(v) is bool for v in (read,send,manage)):
+            raise ValueError("invalid permissions")
+        with self.tx() as c:
+            row=c.execute("SELECT kind,config FROM mailbox WHERE id=?",(mailbox,)).fetchone()
+            if not row or row[0] not in ("shared","public") or not row[1]:
+                raise PermissionError("shared mailbox required")
+            c.execute("INSERT OR REPLACE INTO mailbox_grant VALUES (?,?,?,?,?)",
+                      (mailbox,actor,int(read),int(send),int(manage)))
+            self.audit(c,admin,mailbox,"grant",actor)
+
     def seed_test_grant(self, mailbox, actor, read=True, send=False):
         self.grant("fixture-admin", mailbox, actor, read, send)
 

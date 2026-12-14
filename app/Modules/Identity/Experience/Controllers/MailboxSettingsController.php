@@ -178,7 +178,19 @@ final class MailboxSettingsController
         }
         abort_unless(collect($settings['mailboxes'])->contains(fn ($m) => $m['id']===$mailbox && $m['manage'] && $m['kind']==='personal')
             || ($settings['admin'] && collect($settings['shared'])->contains('id',$mailbox)),403);
-        return response()->json(['ok'=>false,'message'=>'真实连接测试尚未开放：需先完成测试邮箱及服务安全验收。'],409)
+        $result = $this->gateway->call($user, 'POST', "/v1/mailboxes/{$mailbox}/test");
+        if ($result['status'] === 409) {
+            return response()->json(['ok'=>false,'message'=>'真实连接测试尚未开放：需先完成测试邮箱及服务安全验收。'],409)
+                ->header('Cache-Control','no-store, private');
+        }
+        if ($result['status'] !== 200) {
+            return $this->result($result);
+        }
+        $imap = ($result['data']['imap'] ?? null) === 'authenticated';
+        $smtp = ($result['data']['smtp'] ?? null) === 'authenticated';
+        $ok = $imap && $smtp && ($result['data']['ok'] ?? false) === true;
+        return response()->json(['ok'=>$ok,'imap'=>$imap,'smtp'=>$smtp,
+            'message'=>$ok ? 'IMAP 与 SMTP 认证成功；未启用邮箱、未读取或发送邮件。' : '邮箱认证未完全通过，请核对授权及服务状态。'], $ok ? 200 : 422)
             ->header('Cache-Control','no-store, private');
     }
 }
