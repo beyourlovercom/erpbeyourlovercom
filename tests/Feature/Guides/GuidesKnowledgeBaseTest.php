@@ -141,10 +141,20 @@ final class GuidesKnowledgeBaseTest extends TestCase
         $this->actingAs($viewer)->get('/guides/help/country-carrier-rules-v1')->assertOk()->assertInertia(fn (Assert $p) => $p
             ->component('Guides/Show')->where('guide.status', 'published')
             ->where('html', fn (string $html): bool => str_contains($html, '新增规则')
-                && str_contains($html, '/assets/guides/help-center-v1/country-carrier-rules.png')));
+                && str_contains($html, '/assets/guides/help-center-v1/country-carrier-rules-v11.png')));
         $this->get('/guides/manuals')->assertForbidden();
         $this->actingAs($this->userWith(['orders.view']))->get('/guides/help/country-carrier-rules-v1')->assertForbidden();
         $guide = GuideArticle::where('slug','country-carrier-rules-v1')->sole();
+        $id = $guide->id;
+        $original = file_get_contents(base_path('tests/Fixtures/country-carrier-rules-v1-original.md'));
+        $guide->update(['summary'=>'维护国内发货的国家/地区特殊承运商规则。','markdown_body'=>$original]);
+        $this->artisan('guides:import-country-carrier-rules-manual', $args)->expectsOutput('DRY RUN: would update exact V1.0 guide.')->assertSuccessful();
+        $this->assertSame($original,$guide->fresh()->markdown_body);
+        $this->artisan('guides:import-country-carrier-rules-manual', $args+['--apply'=>true])->assertSuccessful();
+        $this->assertSame($id,$guide->fresh()->id);
+        $this->assertStringContainsString('V1.1',$guide->fresh()->markdown_body);
+        $this->assertDatabaseHas('audit_records', ['action'=>'guide.updated']);
+        $this->assertDatabaseCount('guide_articles', 1);
         $guide->update(['markdown_body'=>'Protected edit']);
         $this->artisan('guides:import-country-carrier-rules-manual', $args+['--apply'=>true])->assertFailed();
         $this->assertSame('Protected edit',$guide->fresh()->markdown_body);
