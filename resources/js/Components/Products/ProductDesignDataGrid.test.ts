@@ -58,6 +58,17 @@ describe('shared parameter workspace',()=>{
    expect(axios.put).toHaveBeenLastCalledWith('/products/parameter-master/1/visibility',{hidden:false})
    expect(axios.post).not.toHaveBeenCalled()
  })
+ it('combines per-column filters server-side and refuses changes while unsaved',async()=>{
+   const w=mount(ProductDesignDataGrid);await flushPromises()
+   const grid=w.findComponent({name:'GlobalGridTemplates'})
+   grid.vm.$emit('column-search-change',{colId:'product_size',value:'partial'});await flushPromises()
+   grid.vm.$emit('column-search-change',{colId:'formal_weight',value:'filled|empty'});await flushPromises()
+   expect(axios.get).toHaveBeenLastCalledWith('/products/parameter-master',{params:{q:undefined,field_filters:{product_size:'partial',weight_kg:'filled',shipping_weight_kg:'empty'},product_id:undefined,page:1,per_page:50}})
+   await w.get('input[aria-label="SF036C 整箱毛重"]').setValue('12')
+   const n=vi.mocked(axios.get).mock.calls.length
+   grid.vm.$emit('column-search-change',{colId:'net_weight',value:'empty'});await flushPromises()
+   expect(axios.get).toHaveBeenCalledTimes(n)
+ })
  it('rejects unknown SKU in batch paste without writing',async()=>{
    const w=mount(ProductDesignDataGrid);await flushPromises()
    await w.findAll('button').find(b=>b.text()==='批量粘贴')!.trigger('click')
