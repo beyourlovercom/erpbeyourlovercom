@@ -1217,7 +1217,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         $this->assertSame(' Colorado ', $order->address()->firstOrFail()->getRawOriginal('province_state'));
         $address = $order->address()->firstOrFail();
         $address->update(['province_state' => 'New York']);
-        $this->assertSame('NY', $address->fresh()->province_state);
+        $this->assertSame('New York', $address->fresh()->province_state);
         $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }

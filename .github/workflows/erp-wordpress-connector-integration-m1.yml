@@ -13,6 +13,12 @@ on:
       - 'tests/Feature/Marketing/NewsletterM2HttpContractTest.php'
       - 'tests/Feature/Marketing/WordPressSubscriberSyncTest.php'
       - 'tests/Feature/Marketing/HttpWordPressSubscriberGatewayTest.php'
+      - 'tests/Feature/Marketing/BlogPublicationWorkflowTest.php'
+      - 'tests/Feature/Marketing/NativeBlogGatewayTest.php'
+      - 'app/Modules/Marketing/Infrastructure/WordPress/**'
+      - 'tests/Unit/Marketing/BlogPublishingRulesTest.php'
+      - 'app/Modules/Marketing/Infrastructure/GoogleDocs/**'
+      - 'config/blog_publishing.php'
       - 'app/Modules/Sync/**'
       - 'app/Modules/Shell/Application/Api*.php'
       - 'app/Modules/Shell/Application/WooApiCircuit*.php'
@@ -70,6 +76,9 @@ jobs:
           tests/Feature/Marketing/NewsletterM2HttpContractTest.php
           tests/Feature/Marketing/WordPressSubscriberSyncTest.php
           tests/Feature/Marketing/HttpWordPressSubscriberGatewayTest.php
+          tests/Feature/Marketing/BlogPublicationWorkflowTest.php
+          tests/Feature/Marketing/NativeBlogGatewayTest.php
+          tests/Unit/Marketing/BlogPublishingRulesTest.php
           tests/Feature/SyncWorkspaceTest.php
           tests/Feature/Sync/WordPressConnectorReadOrchestrationTest.php
           tests/Unit/Sync/EmailTemplateSnapshotReaderTest.php

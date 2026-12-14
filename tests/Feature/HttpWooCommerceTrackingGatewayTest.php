@@ -348,6 +348,48 @@ final class HttpWooCommerceTrackingGatewayTest extends TestCase
         Http::assertNotSent(fn (Request $request): bool => $request->method() === 'PUT');
     }
 
+    public function test_legacy_outbound_slug_is_canonicalized_before_write(): void
+    {
+        Http::fake([
+            'https://shop.test/wp-json/wc/v3/orders/7001' => Http::sequence()
+                ->push($this->remoteOrder(status: 'completed'), 200)
+                ->push(['id' => 7001], 200)
+                ->push($this->remoteOrder(status: 'delivered'), 200),
+            'https://shop.test/wp-json/wc/v3/orders/statuses' => Http::response([
+                ['slug' => 'delivered', 'name' => 'Completed & Delivered'],
+            ], 200),
+        ]);
+        $result = app(HttpWooCommerceTrackingGateway::class)->syncOrderStatus(7001, 'completed-delivered');
+        $this->assertSame(['written' => true, 'verified' => true, 'status' => 'delivered'], $result);
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'PUT'
+            && ($request->data()['status'] ?? null) === 'delivered');
+    }
+
+    public static function deliveredStateCases(): array
+    {
+        return [
+            ['delivered', 'processing'], ['delivered', 'completed'],
+            ['completed-delivered', 'delivered'], ['completed-deliver', 'delivered'],
+            ['completed-delivered', 'processing'], ['completed-deliver', 'completed'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('deliveredStateCases')]
+    public function test_delivered_states_never_downgrade_or_automigrate(string $current, string $target): void
+    {
+        Http::fake([
+            'https://shop.test/wp-json/wc/v3/orders/7001' => Http::response(
+                $this->remoteOrder(status: $current), 200
+            ),
+        ]);
+        try {
+            app(HttpWooCommerceTrackingGateway::class)->syncOrderStatus(7001, $target);
+            self::fail('Delivered state was not protected: '.$current.' -> '.$target);
+        } catch (WooCommerceOrderStatusUnsupportedException) {
+            Http::assertNotSent(fn (Request $request): bool => $request->method() === 'PUT');
+        }
+    }
+
     public function test_unregistered_custom_order_status_fails_closed_before_write(): void
     {
         Http::fake([

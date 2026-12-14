@@ -80,6 +80,10 @@ return [
         ],
     ],
     'factory_country_overrides' => [
+        // Explicit AU rule: preserve the already-used factory fallback including rate evidence.
+        'AU' => ['carrier' => '4PX', 'service' => 'SD经济挂号-带电', 'rate_source' => [
+            'file' => '仓库-物流-国内小包费用.xlsx', 'sheet' => 'SD经济挂号-带电',
+        ]],
         'CN' => ['carrier' => '中通快递', 'service' => null, 'rate_source' => null, 'reason' => 'Owner: 中国收件地址默认中通快递'],
         'MX' => ['carrier' => 'Weship', 'service' => null, 'rate_source' => null, 'reason' => 'Owner-frozen: 墨西哥由纬狮发货'],
         'CL' => ['carrier' => 'Weship', 'service' => null, 'rate_source' => null, 'reason' => 'Owner-frozen: 智利由纬狮发货'],

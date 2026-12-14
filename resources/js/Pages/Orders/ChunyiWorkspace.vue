@@ -10,10 +10,11 @@ type Row=Record<string,string>
 type Quote={revision:number|null;rows:{sku:string;name:string;unit_price:string}[];message:string}
 type Pager={data:Record<string,unknown>[];current_page:number;last_page:number;per_page:number;total:number}
 type Report={terms_pending?:boolean;month:string;timezone:string;earliest_order:string|null;totals:{orders:number;goods_cents:number;actual_cents:number;api_cents:number;estimate_cents:number;operation_cents:number;total_cents:number;review_count:number};rows:{order_id:number;erp_order_id:string;sku:string;quantity:number;shipped_at:string;goods_cents:number;actual_cents:number|null;api_cents:number|null;estimate_cents:number;operation_cents:number;total_cents:number}[];review:{shipment_id:number;erp_order_id:string;reason:string}[]}
-const props=defineProps<{tab:string;external:boolean;workspace?:{key:string;name:string;prefix:string;base:string};quote?:Quote;orders?:Pager;counts?:Record<string,number>;filters?:Record<string,string>;report?:Report;stockReport?:StockReport;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;wooConnection?:{configured:boolean;enabled:boolean;url:string|null};canConfigureWoo?:boolean}>()
+const props=defineProps<{tab:string;external:boolean;workspace?:{key:string;name:string;prefix:string;base:string};quote?:Quote;orders?:Pager;counts?:Record<string,number>;filters?:Record<string,string>;report?:Report;stockReport?:StockReport;canImport?:boolean;canPrice?:boolean;canAccounting?:boolean;wooConnection?:{configured:boolean;enabled:boolean;url:string|null}|null;canConfigureWoo?:boolean}>()
 const workspace=props.workspace??{key:'cy',name:'春意',prefix:'CY',base:'/orders/collaboration/cy'}
 const base=workspace.base
 const dealerName=workspace.name
+const importModes=[...(workspace.key==='mtzn'?[['woo','WooCommerce 导入']]:[]),['amazon','Amazon 订单导入'],['paste','复制粘贴订单'],['file','上传订单文件'],['manual','手工创建订单']]
 const gridNamespace='grid.orders.'+(workspace.key==='cy'?'chunyi':workspace.key)+'.external.v1'
 const views=[['all','全部订单'],['pending','待发货'],['shipped','已发货']]
 const selected=computed(()=>props.filters?.view_state??'all')
@@ -40,7 +41,7 @@ async function syncWoo(page=1){if(busy.value||!woo.value.enabled)return;busy.val
 async function decideWoo(o:WooRow,decision:'approve'|'reject'){if(busy.value||!props.external||o.status==='approved')return;busy.value=true;message.value='';try{const {data}=await axios.post(base+'/import/woo/decision',{id:o.id,decision});o.status=data.status;o.order_id=data.order_id;await readWoo(wooPage.value);message.value=decision==='approve'?'审核通过，已进入 Vita 待分仓。':'已拒绝发货，可重新通过审核。'}catch(e:any){wooError(e)}finally{busy.value=false}}
 const aliases:Record<string,string>={'订单号':'external_order_number','客户订单号':'external_order_number','来源订单号':'external_order_number','日期':'order_date','下单日期':'order_date','ds':'order_date','SKU':'sku','数量':'quantity','收件人':'recipient_name','电话':'phone','电话号码':'phone','国家':'country','州':'province_state','省':'province_state','城市':'city','地址':'address_line_1','地址2':'address_line_2','邮编':'postal_code','邮箱':'email','备注':'order_note'}
 function reset(){result.value=null;confirmed.value=false;message.value=''}
-function changeMode(v:string){if(busy.value)return;mode.value=v;file.value=null;format.value=v==='amazon'?'amazon_fbm':'standard';reset();if(v==='woo')void loadWoo(1)}
+function changeMode(v:string){if(busy.value||(v==='woo'&&workspace.key!=='mtzn'))return;mode.value=v;file.value=null;format.value=v==='amazon'?'amazon_fbm':'standard';reset();if(v==='woo')void loadWoo(1)}
 function parse(){
  reset();const lines=raw.value.trim().split(/\r?\n/).filter(Boolean)
  if(!lines.length){message.value='请先粘贴订单内容';return}
@@ -91,8 +92,8 @@ const stockClass=(n:number|null)=>n===null?'stock-unknown':n===0?'stock-zero':n<
 <main v-if="tab==='import'">
 <h2>导入 / 复制订单</h2><p class="muted">确认创建后进入{{dealerName}}订单列表；ERP 内部团队负责分仓发货。</p>
 <p v-if="quote?.message" class="notice">{{quote.message}}</p>
-<div class="choices"><button v-for="[v,label] in [['woo','WooCommerce 导入'],['amazon','Amazon 订单导入'],['paste','复制粘贴订单'],['file','上传订单文件'],['manual','手工创建订单']]" :key="v" :class="{active:mode===v}" @click="changeMode(v)">{{label}}</button></div>
-<section v-if="mode==='woo'" class="panel">
+<div class="choices"><button v-for="[v,label] in importModes" :key="v" :class="{active:mode===v}" @click="changeMode(v)">{{label}}</button></div>
+<section v-if="workspace.key==='mtzn'&&mode==='woo'" class="panel">
 <div class="actions"><div><h3>WooCommerce 网站连接</h3><p class="muted">{{woo.url??'尚未配置'}} · {{woo.enabled?'已启用（待实际读取验证）':'未启用'}}</p></div><Link v-if="canConfigureWoo" :href="base+'/settings'" class="mvp-button">连接设置</Link></div>
 <p class="muted">只同步已付款、处理中且无退款的合作商品；混合订单仅同步合作 SKU。通过审核后才进入 Vita 待分仓，拒绝发货后仍可重新通过。</p>
 <div class="actions"><button class="mvp-button mvp-button-primary" :disabled="busy||!woo.enabled" @click="syncWoo(1)">同步订单</button><button v-if="sourceMore" class="mvp-button" :disabled="busy||!woo.enabled||sourcePage>=100" @click="syncWoo(sourcePage+1)">同步下一页（{{sourcePage+1}}）</button></div>

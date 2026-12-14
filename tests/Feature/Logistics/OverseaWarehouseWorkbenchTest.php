@@ -1799,6 +1799,8 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouses = $this->warehouses();
         $order = $this->orderAt($warehouses['CA'], '007erp-0920-k26011301', 'CA');
+        $order->address()->firstOrFail()->update(['province_state' => 'ON']);
+        $this->assertSame('Ontario', $order->address()->firstOrFail()->province_state);
         $this->markAsPaidWooOrder($order, 'WC-CA-26011301');
         $this->actingAs($user)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
 
@@ -1811,6 +1813,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertSame('Woocommerce', $rows[1][13]);
         $this->assertSame('WC-CA-26011301', $rows[1][14]);
         $this->assertSame('CA', $rows[1][16]);
+        $this->assertSame('ON', $rows[1][17]);
         $this->assertSame('+1 555 0100', $rows[1][23]);
         $this->assertSame('review.recipient@example.test', $rows[1][24]);
         $this->assertSame('Review Company', $rows[1][25]);

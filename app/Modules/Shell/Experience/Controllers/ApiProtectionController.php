@@ -23,22 +23,8 @@ final class ApiProtectionController
             'assets'=>$inventory->rows(),
             'owner'=>$protection->isOwner($request->user()),
             'provisioned'=>$protection->provisioned(),
-            'canInitialize'=>$protection->canInitialize(),
             'vaultStatus'=>config('api_protection.vault_status'),
         ]);
-    }
-
-    public function initialize(Request $request,ApiProtection $protection,AuditRecorder $audit):JsonResponse
-    {
-        abort_unless($request->expectsJson()&&!$request->attributes->get('erp.local_admin_bypass.active'),400);
-        $v=Validator::make($request->all(),['password'=>['required','string','max:1024'],'unlock_password'=>['required','string','min:10','max:128','confirmed'],'confirm'=>['required','accepted']]);
-        abort_if($v->fails(),422,'解锁密码参数无效');
-        $d=$v->validated();
-        try{$protection->initialize($request,$d['password'],$d['unlock_password']);}
-        catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){throw $e;}
-        catch(\Throwable){abort(503,'Owner 授权初始化未确认');}
-        $audit->record(AuditActor::user($request->user(),AuditSource::Web),'api_protection.owner_initialized','api_configuration',after:['initialized'=>true],reason:'owner_api_initialize');
-        return response()->json(['initialized'=>true])->header('Cache-Control','no-store, private');
     }
 
     public function updateEnvironment(Request $request,string $scope,ApiProtection $protection,AuditRecorder $audit):JsonResponse
@@ -47,6 +33,25 @@ final class ApiProtectionController
         $v=Validator::make($request->all(),['values'=>['required','array','min:1'],'values.*'=>['required','string','max:4096'],'confirm'=>['required','accepted']]);
         abort_if($v->fails(),422,'凭证参数无效');
         $values=$v->validated()['values'];
+        if ($scope === 'wordpress-rest') {
+            $keys = ['blog_publishing.native_username', 'blog_publishing.native_application_password'];
+            abort_unless(count($values) === 2 && array_diff(array_keys($values), $keys) === [], 422, '请输入完整 WordPress 账号及应用密码');
+            $username = trim($values[$keys[0]]);
+            $password = preg_replace('/\s+/', '', $values[$keys[1]]);
+            $allowAdmin = $request->input('allow_admin') === true;
+            abort_unless($username !== '' && strlen($username) <= 60 && !str_contains($username, ':')
+                && is_string($password) && preg_match('/^[A-Za-z0-9]{24}$/D', $password)
+                && (!$allowAdmin || strcasecmp($username, 'Andy') === 0), 422, 'WordPress 凭据参数无效');
+            $values = [
+                $keys[0] => $username,
+                $keys[1] => $password,
+                'blog_publishing.native_url' => 'https://www.beyourlover.com',
+                'blog_publishing.author_id' => '7',
+                'blog_publishing.driver' => 'native',
+                'blog_publishing.native_allow_admin' => $allowAdmin ? '1' : '0',
+            ];
+        }
+
         abort_unless(config('api_protection.vault_status')==='ready'&&array_diff(array_keys($values),ApiInventory::environmentFields($scope))===[],409,'接口或字段不在允许范围');
         try{app(\App\Modules\Shell\Application\ApiConfigVault::class)->rotate($request,$scope,$values);}
         catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){throw $e;}
@@ -55,10 +60,29 @@ final class ApiProtectionController
         return response()->json(['saved'=>true,'locked'=>true])->header('Cache-Control','no-store, private');
     }
 
+    public function testWordPressRest(Request $request, ApiProtection $protection): JsonResponse
+    {
+        abort_unless($request->expectsJson() && $protection->isOwner($request->user()), 403);
+        abort_unless(config('api_protection.vault_status') === 'ready'
+            && config('blog_publishing.native_url') === 'https://www.beyourlover.com'
+            && (int) config('blog_publishing.author_id') === 7
+            && config('blog_publishing.driver') === 'native', 409, '请先配置 WordPress REST API');
+        try {
+            $gateway = app(\App\Modules\Marketing\Infrastructure\WordPress\NativeBlogGateway::class);
+            abort_unless($gateway->configured(), 409, '请先配置 WordPress REST API');
+            $result = $gateway->connectionCheck();
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
+        } catch (\Throwable) {
+            abort(422, 'WordPress REST 认证或权限核验失败');
+        }
+        return response()->json($result)->header('Cache-Control', 'no-store, private');
+    }
+
     public function unlock(Request $request, ApiProtection $protection, AuditRecorder $audit): JsonResponse
     {
         abort_unless($request->expectsJson(), 400);
-        $v=Validator::make($request->all(),['scope'=>['required','regex:/^[a-z0-9-]+$/','max:100'],'password'=>['required','string','max:1024'],'unlock_password'=>['required','string','max:1024'],'confirm'=>['required','accepted']]);
+        $v=Validator::make($request->all(),['scope'=>['required','regex:/^[a-z0-9-]+$/','max:100'],'confirm'=>['required','accepted']]);
         abort_if($v->fails(),422,'解锁参数无效');
         $data=$v->validated();
         $scope=$data['scope'];
@@ -70,9 +94,9 @@ final class ApiProtectionController
         }elseif($scope!=='andy-core'){
             abort_unless(config('api_protection.vault_status')==='ready'&&ApiInventory::environmentFields($scope)!==[],404);
         }
-        $protection->unlock($request,$data['scope'],$data['password'],$data['unlock_password']);
+        $protection->unlock($request,$data['scope']);
         try {
-            $audit->record(AuditActor::user($request->user(),AuditSource::Web),'api_protection.unlocked','api_configuration',$id,after:['scope'=>$data['scope'],'expires_seconds'=>600],reason:'owner_api_unlock');
+            $audit->record(AuditActor::user($request->user(),AuditSource::Web),'api_protection.unlocked','api_configuration',$id,after:['scope'=>$data['scope'],'expires_seconds'=>600,'authorization'=>'owner_session_click'],reason:'owner_api_unlock');
         } catch (\Throwable) {
             $protection->revoke($request,$scope);
             abort(503,'解锁审计未确认');

@@ -41,7 +41,7 @@ const carrierColumns=[
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">Carrier Master</p><h2>物流商</h2><p>Carrier Master 是海外仓发货的物流商事实源；Shipment 仅补充真实发货、重量与费用统计。</p></div>
-        <div class="mvp-actions"><Link href="/logistics/rates" class="mvp-button">物流报价</Link><button v-if="props.canOperate" class="mvp-button mvp-button-primary" type="button" @click="createOpen = !createOpen">＋ 新增物流商</button></div>
+        <div class="mvp-actions"><Link href="/logistics/carriers/country-rules" class="mvp-button">国家/地区承运商规则</Link><Link href="/logistics/rates" class="mvp-button">物流报价</Link><button v-if="props.canOperate" class="mvp-button mvp-button-primary" type="button" @click="createOpen = !createOpen">＋ 新增物流商</button></div>
       </div>
 
       <form v-if="props.canOperate && createOpen" class="mvp-card carrier-create" @submit.prevent="createCarrier">

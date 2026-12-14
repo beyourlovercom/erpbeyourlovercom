@@ -19,6 +19,7 @@ use App\Modules\Logistics\Infrastructure\Wlwy\CanadaReadGateway;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Support\Countries\ProvinceStandard;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -173,7 +174,7 @@ final class CanadaOutboundBatch
             throw new RuntimeException('CA_ITEMS_INVALID');
         }
         $street = trim($a->address_line_1.' '.($a->address_line_2 ?? ''));
-        $desc = ['country' => 'CA', 'state' => $a->province_state, 'city' => $a->city,
+        $desc = ['country' => 'CA', 'state' => ProvinceStandard::code('CA', $a->province_state) ?? $a->province_state, 'city' => $a->city,
             'post_code' => $a->postal_code, 'street' => $street, 'first_name' => $a->recipient_name, 'phone' => $a->phone];
         foreach (['state' => 64, 'city' => 64, 'post_code' => 64, 'street' => 256, 'first_name' => 128, 'phone' => 64] as $k => $max) {
             if (mb_strlen((string) $desc[$k]) > $max) {
