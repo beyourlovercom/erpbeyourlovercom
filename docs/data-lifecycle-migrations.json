@@ -202,5 +202,11 @@
     "growth_bound": "One encrypted current credential and token pair per dealer company; no polling rows.",
     "retention": "Preserve current connection and existing audit records; never retain old token payloads.",
     "recovery": "Verified database backup, preserve app key; refuse destructive rollback while credentials exist."
+  },
+  "2026_12_14_184800_create_logistics_regional_routing_rules.php": {
+    "classification": "L1",
+    "growth_bound": "At most one current rule per country/state/postal-prefix condition; operator-managed only, no order or polling rows.",
+    "retention": "Retain current configuration until authorized change or deletion; use existing audit records for edits.",
+    "recovery": "Verified pre-release backup and forward repair. Never drop populated rules without preserving them."
   }
 }

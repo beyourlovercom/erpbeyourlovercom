@@ -18,7 +18,8 @@ final class FulfillmentAllocationDecisionService
         $giftNeedsResolution = $order->items->contains(fn ($item): bool => strcasecmp(trim((string) ($item->source_sku ?: $item->sku)), 'gift') === 0);
         $physicalZone = $preview['constraints']['us_physical_zone'] ?? null;
         $physicalZoneReady = ! is_array($physicalZone) || ($physicalZone['status'] ?? null) === 'matched';
-        $canRank = ! $giftNeedsResolution
+        $regional = $preview['constraints']['regional_review'] ?? null;
+        $canRank = ! $regional && ! $giftNeedsResolution
             && $physicalZoneReady
             && ($comparison['status'] ?? null) === 'ready'
             && $allCosted
@@ -36,6 +37,10 @@ final class FulfillmentAllocationDecisionService
         $plans = $rankedPlans;
 
         $manualReasons = $recommended ? [] : $this->manualReasons($preview, $plans->all());
+        if ($regional) {
+            array_unshift($manualReasons, $regional['message']);
+            $manualReasons = array_values(array_unique($manualReasons));
+        }
         if ($giftNeedsResolution) {
             array_unshift($manualReasons, '订单包含 gift 礼品占位 SKU，需要 Vita 确认实际履约 SKU');
             $manualReasons = array_values(array_unique($manualReasons));
@@ -56,7 +61,7 @@ final class FulfillmentAllocationDecisionService
         return [
             'status' => $recommended ? 'system_recommendation' : 'manual_review',
             'status_label' => $recommended ? '系统推荐' : '需要人工判断',
-            'reason_code' => $recommended ? 'lowest_complete_cost_plan' : ($preview['reason_code'] ?? 'insufficient_decision_evidence'),
+            'reason_code' => $regional ? 'regional_cost_review_required' : ($recommended ? 'lowest_complete_cost_plan' : ($preview['reason_code'] ?? 'insufficient_decision_evidence')),
             'manual_reasons' => $manualReasons,
             'recommended_plan_key' => $recommended['plan_key'] ?? null,
             'recommended_plan' => $recommended,
