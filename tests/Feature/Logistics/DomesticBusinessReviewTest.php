@@ -399,6 +399,33 @@ final class DomesticBusinessReviewTest extends TestCase
         ]);
     }
 
+    public function test_country_rules_apply_to_new_approval_and_targeted_pending_correction(): void
+    {
+        $reviewer = $this->userWith(['domestic.review', 'logistics.view']);
+        $hk = $this->order();
+        $hk->address()->update(['country' => 'HK']);
+        $this->actingAs($reviewer)->post('/logistics/china/orders/'.$hk->id.'/approve')->assertRedirect();
+        $this->assertDatabaseHas('shipments', [
+            'order_id' => $hk->id, 'carrier' => 'SF Express', 'carrier_selection_source' => 'automatic',
+        ]);
+        $hk->shipment()->update(['carrier' => '4PX', 'service' => 'SD经济挂号-带电']);
+        $mo = $this->order();
+        $mo->address()->update(['country' => 'MO']);
+        $mo->shipment()->update([
+            'carrier' => '4PX', 'service' => 'SD标准挂号-带电', 'carrier_selection_source' => 'manual',
+        ]);
+        $this->actingAs($reviewer)->post('/logistics/china/orders/'.$mo->id.'/approve')->assertRedirect();
+        $other = $this->order();
+        $this->actingAs($reviewer)->post('/logistics/china/orders/'.$other->id.'/approve')->assertRedirect();
+        $other->shipment()->update(['carrier' => null, 'service' => null, 'carrier_service_id' => null, 'carrier_selection_source' => null]);
+        $this->artisan('domestic:backfill-carrier-defaults', ['--country' => ['HK', 'MO']])->assertExitCode(0);
+        self::assertSame('4PX', $hk->fresh()->shipment->carrier);
+        $this->artisan('domestic:backfill-carrier-defaults', ['--country' => ['HK', 'MO'], '--apply' => true])->assertExitCode(0);
+        self::assertSame('SF Express', $hk->fresh()->shipment->carrier);
+        self::assertSame('4PX', $mo->fresh()->shipment->carrier);
+        self::assertNull($other->fresh()->shipment->carrier);
+    }
+
     public function test_china_destination_defaults_to_existing_zto_master_and_preserves_manual_choice(): void
     {
         $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::create([
