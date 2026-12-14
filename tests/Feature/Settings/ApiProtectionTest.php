@@ -106,6 +106,13 @@ final class ApiProtectionTest extends TestCase
             $this->putJson($endpoint,['values'=>[...$update['values'],'blog_publishing.native_url'=>'https://wrong.test'],'confirm'=>true])->assertStatus(422);
             $this->putJson($endpoint,$update)->assertOk()->assertJson(['saved'=>true,'locked'=>true])->assertDontSee($secret);
             self::assertStringNotContainsString($secret,file_get_contents($path));
+            // Legacy releases reject unknown keys in config, but preserve other top-level sections.
+            $sealed=json_decode(\Illuminate\Support\Facades\Crypt::decryptString(file_get_contents($path)),true,flags:JSON_THROW_ON_ERROR);
+            self::assertSame([],array_filter(array_keys($sealed['config']),fn($key)=>str_starts_with($key,'blog_publishing.')));
+            self::assertSame($secret,$sealed['wordpress_rest']['blog_publishing.native_application_password']);
+            $v->apply();
+            self::assertSame('ready',config('api_protection.vault_status'));
+
             self::assertSame('https://www.beyourlover.com',config('blog_publishing.native_url'));
             self::assertSame(7,(int)config('blog_publishing.author_id'));
             self::assertSame('native',config('blog_publishing.driver'));

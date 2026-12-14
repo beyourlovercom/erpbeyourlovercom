@@ -46,12 +46,15 @@ final class ApiInventory
     {
         $paths = [];
         foreach (self::DEFINITIONS as [$id,$name,$category,$url,$fields]) {
+            // Keep the legacy config map byte-schema compatible with rollback releases.
+            if ($id === 'wordpress-rest') {
+                continue;
+            }
             $paths = [...$paths, ...$fields];
             if ($url) {
                 $paths[] = $url;
             }
         }
-        $paths = [...$paths, ...self::environmentFields('wordpress-rest')];
         $paths = [...$paths, 'services.woocommerce.connection_key', 'services.andy_core.connection_key', 'services.andy_core.verify_tls', 'services.google_ads.oauth_url',
             'services.google_ads.login_customer_id', 'services.google_ads.api_version',
             'services.aftership_tracking.version', 'xlwms.base_url', 'xlwms.ca_bundle', 'wlwy.ca_customer_code',

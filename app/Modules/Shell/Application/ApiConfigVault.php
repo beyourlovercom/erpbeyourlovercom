@@ -42,6 +42,20 @@ final class ApiConfigVault
         return $data;
     }
 
+    /** Optional extension stored outside the legacy config map, so prior releases can still read/rotate it. */
+    private function validWordPressRest(mixed $values): bool
+    {
+        if (!is_array($values) || count($values)!==count(ApiInventory::environmentFields('wordpress-rest'))
+            || array_diff(array_keys($values),ApiInventory::environmentFields('wordpress-rest'))!==[]) return false;
+        foreach ($values as $value) {
+            if (!is_string($value)||trim($value)===''||strlen($value)>4096) return false;
+        }
+        return $values['blog_publishing.native_url']==='https://www.beyourlover.com'
+            && $values['blog_publishing.author_id']==='7' && $values['blog_publishing.driver']==='native'
+            && in_array($values['blog_publishing.native_allow_admin'],['0','1'],true)
+            && ($values['blog_publishing.native_allow_admin']!=='1'||strcasecmp($values['blog_publishing.native_username'],'Andy')===0);
+    }
+
     private function exclusive(string $path,callable $fn): mixed
     {
         $lock=$path.'.lock';
@@ -88,10 +102,14 @@ final class ApiConfigVault
             $data=$this->read($this->path($requested));
             $values=array_fill_keys(ApiInventory::sealedPaths(),null);
             config(array_replace($values,$data['config']));
+            // Never inherit a native credential from .env when a sealed vault is active.
+            foreach (ApiInventory::environmentFields('wordpress-rest') as $key) config([$key=>null]);
+            if ($this->validWordPressRest($data['wordpress_rest']??null)) config($data['wordpress_rest']);
             config(['api_protection.vault_status'=>'ready']);
         }catch(\Throwable){
             // Do not fall back to credentials supplied by a restored DB or new release.
             foreach(ApiInventory::sealedPaths() as $key)config([$key=>null]);
+            foreach(ApiInventory::environmentFields('wordpress-rest') as $key)config([$key=>null]);
             config(['api_protection.vault_status'=>'unavailable']);
         }
     }
@@ -120,20 +138,17 @@ final class ApiConfigVault
         $allowed=ApiInventory::environmentFields($scope);
         if($allowed===[]||$values===[]||array_diff(array_keys($values),$allowed)!==[])throw new RuntimeException('API vault field denied.');
         foreach($values as $value){if(!is_string($value)||trim($value)===''||strlen($value)>4096)throw new RuntimeException('API vault credential invalid.');}
-        if ($scope === 'wordpress-rest') {
-            if (count($values) !== count($allowed) || ($values['blog_publishing.native_url'] ?? null) !== 'https://www.beyourlover.com'
-                || ($values['blog_publishing.author_id'] ?? null) !== '7' || ($values['blog_publishing.driver'] ?? null) !== 'native'
-                || !in_array($values['blog_publishing.native_allow_admin'] ?? null, ['0','1'], true)
-                || ($values['blog_publishing.native_allow_admin'] === '1' && strcasecmp($values['blog_publishing.native_username'], 'Andy') !== 0)) {
-                throw new RuntimeException('WordPress REST identity or credential set invalid.');
-            }
-        }
+        if ($scope==='wordpress-rest'&&!$this->validWordPressRest($values)) throw new RuntimeException('WordPress REST identity or credential set invalid.');
         if($scope==='woo'&&count($values)!==2)throw new RuntimeException('Woo key and secret must rotate together.');
         $path=$this->path((string)config('api_protection.vault_path'));
-        $this->exclusive($path,function() use($path,$values):void{
+        $this->exclusive($path,function() use($path,$values,$scope):void{
             $data=$this->read($path);
-            foreach($values as $key=>$value)$data['config'][$key]=$value;
-            ksort($data['config'],SORT_STRING);
+            if ($scope==='wordpress-rest') {
+                $data['wordpress_rest']=$values;
+            } else {
+                foreach($values as $key=>$value)$data['config'][$key]=$value;
+                ksort($data['config'],SORT_STRING);
+            }
             $this->persist($path,$data);
         });
         $this->apply();
