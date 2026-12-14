@@ -134,7 +134,7 @@ final class ChunyiWorkspaceController
     {
         $this->access($r, true);
 
-        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'canConfigureWoo' => DealerWooBridge::canConfigure($r->user()), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
+        return Inertia::render('Orders/ChunyiWorkspace', ['tab' => 'import', 'wooConnection' => $this->mtzn() ? app(DealerWooBridge::class)->descriptor() : null, 'canConfigureWoo' => $this->mtzn() && DealerWooBridge::canConfigure($r->user()), 'quote' => $this->quotes->current(), 'external' => Access::external($r->user()), ...$this->nav($r)]);
     }
 
     public function settings(Request $r)
@@ -142,7 +142,12 @@ final class ChunyiWorkspaceController
         $this->access($r, true);
         abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
 
-        return Inertia::render('Orders/DealerWooSettings', ['lingxingConnection' => $this->mtzn() ? null : app(DealerLingxingBridge::class)->descriptor(), 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
+        if (! $this->mtzn()) {
+            return Inertia::render('Orders/DealerLingxingSettings', ['lingxingConnection' => app(DealerLingxingBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
+                ->toResponse($r)->header('Cache-Control', 'private,no-store');
+        }
+
+        return Inertia::render('Orders/DealerWooSettings', ['lingxingConnection' => null, 'wooConnection' => app(DealerWooBridge::class)->descriptor(), 'external' => Access::external($r->user()), ...$this->nav($r)])
             ->toResponse($r)->header('Cache-Control', 'private,no-store');
     }
 
@@ -170,6 +175,7 @@ final class ChunyiWorkspaceController
     public function wooTest(Request $r)
     {
         $this->access($r, true);
+        abort_unless($this->mtzn(), 403);
         abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
         abort_unless($r->expectsJson(), 406);
         $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i']);
@@ -180,6 +186,7 @@ final class ChunyiWorkspaceController
     public function wooConfigure(Request $r)
     {
         $this->access($r, true);
+        abort_unless($this->mtzn(), 403);
         abort_unless(DealerWooBridge::canConfigure($r->user()), 403);
         abort_unless($r->expectsJson(), 406);
         $d = $r->validate(['url' => 'required|string|max:260', 'consumer_key' => 'nullable|required_with:consumer_secret|regex:/^ck_[a-f0-9]{40}$/i', 'consumer_secret' => 'nullable|required_with:consumer_key|regex:/^cs_[a-f0-9]{40}$/i', 'enabled' => 'required|boolean']);
@@ -190,6 +197,7 @@ final class ChunyiWorkspaceController
     public function wooList(Request $r)
     {
         $this->access($r, true);
+        abort_unless($this->mtzn(), 403);
         $d = $r->validate(['page' => 'nullable|integer|min:1|max:10000', 'status' => 'nullable|in:all,pending,approved,rejected']);
 
         return response()->json(app(DealerWooBridge::class)->listing((int) ($d['page'] ?? 1), $d['status'] ?? 'all'))->header('Cache-Control', 'private,no-store');
@@ -198,6 +206,7 @@ final class ChunyiWorkspaceController
     public function wooSync(Request $r)
     {
         $this->access($r, true);
+        abort_unless($this->mtzn(), 403);
         $d = $r->validate(['page' => 'nullable|integer|min:1|max:100']);
 
         return response()->json(app(DealerWooBridge::class)->synchronize((int) ($d['page'] ?? 1), $r->user()))->header('Cache-Control', 'private,no-store');
@@ -206,6 +215,7 @@ final class ChunyiWorkspaceController
     public function wooDecision(Request $r)
     {
         $this->access($r, true);
+        abort_unless($this->mtzn(), 403);
         $d = $r->validate(['id' => 'required|integer|min:1', 'decision' => 'required|in:approve,reject']);
 
         return response()->json(app(DealerWooBridge::class)->decision((int) $d['id'], $d['decision'], $r->user()))->header('Cache-Control', 'private,no-store');
