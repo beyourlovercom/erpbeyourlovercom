@@ -122,14 +122,14 @@ final class OrderSyncProgressSnapshot
                         throw new RuntimeException('WooCommerce 状态回读异常，无法完成全库同步状态筛选');
                     }
 
-                    if ($recovery->isGap($recovery->state($targets[(int) $order->id] ?? null, $record))) {
+                    if ($recovery->displayState($targets[(int) $order->id] ?? null, $record) === 'missing') {
                         $recoveryIds[] = (int) $order->id;
                     }
                     $status = $tracker->currentStatus($record, $order->manualSync?->website_sync_status);
                     $root = $order->fulfillment_parent_id ? $order->fulfillmentParent : $order;
                     $type = $root?->source_type ?? $order->source_type;
                     $type = $type instanceof \BackedEnum ? $type->value : (string) $type;
-                    $progress = $projector->forOrder($order, $status, $type === 'woocommerce');
+                    $progress = $projector->forOrder($order, $status, $type === 'woocommerce', $record);
                     if ($progress['code'] !== 'unsynced') {
                         $nonUnsynced[(int) $order->id] = $progress['code'];
                     }

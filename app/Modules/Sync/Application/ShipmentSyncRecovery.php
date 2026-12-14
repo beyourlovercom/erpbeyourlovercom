@@ -93,6 +93,20 @@ final class ShipmentSyncRecovery
         return $remote === $target || ($target === 'completed' && $remote === $delivered) ? 'verified' : 'status';
     }
 
+    /** Grid classification only: never use this to authorize website writes. */
+    public function displayState(?string $target, ?array $record): string
+    {
+        if (! ($record['remote_inspected'] ?? false) || ($record['remote_read_error'] ?? false)
+            || ($record['remote_order_status'] ?? '') === 'not_found') {
+            return $target === null ? 'ineligible' : 'unknown';
+        }
+        if ($record['remote_has_tracking'] ?? false) {
+            return 'verified';
+        }
+
+        return $target === null ? 'ineligible' : 'missing';
+    }
+
     public function isGap(string $state): bool
     {
         return in_array($state, ['missing', 'status', 'conflict'], true);

@@ -225,6 +225,9 @@ final class LogisticsTrackingListStatus
             // Outbox/manual success. Recovery filtering needs current Woo facts.
             $result[$shipmentId] ??= ['status' => 'pending', 'reason' => null];
             $result[$shipmentId]['remote_inspected'] = true;
+            // Presence is independent of exact package/provider matching; keep
+            // the existing strict match flags for the outbound write guards.
+            $result[$shipmentId]['remote_has_tracking'] = (bool) ($snapshot['has_tracking'] ?? false);
             $result[$shipmentId]['remote_order_status'] = (string) ($snapshot['order_status'] ?? '');
             if ($matches === []) {
                 $result[$shipmentId]['remote_tracking_missing'] = true;
@@ -255,6 +258,7 @@ final class LogisticsTrackingListStatus
                 'reason' => '官网已有相同 Tracking，但物流商不一致或无法核验，系统不会覆盖',
                 'remote_inspected' => true,
                 'remote_tracking_conflict' => true,
+                'remote_has_tracking' => (bool) ($snapshot['has_tracking'] ?? false),
                 'remote_order_status' => (string) ($snapshot['order_status'] ?? ''),
                 'verified_at' => $snapshot['checked_at'] ?? now()->toIso8601String(),
             ];
