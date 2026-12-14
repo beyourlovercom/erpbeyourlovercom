@@ -14,15 +14,19 @@ use RuntimeException;
 
 final class ImportCountryCarrierRulesManualCommand extends Command
 {
-    protected $signature = 'guides:import-country-carrier-rules-manual {--actor-id= : Active ERP user with guides.manage} {--apply : Explicitly create and publish the missing canonical guide}';
+    protected $signature = 'guides:import-country-carrier-rules-manual {--actor-id= : Active ERP user with guides.manage} {--apply : Explicitly create or safely update the canonical guide}';
 
-    protected $description = 'Preview or publish the versioned country carrier rules manual; never overwrite existing or unpublished articles.';
+    protected $description = 'Preview or publish the versioned country carrier rules manual; upgrade only the exact prior canonical version; preserve edited or unpublished articles.';
 
     private const SLUG = 'country-carrier-rules-v1';
 
     private const TITLE = '国家/地区承运商规则操作指南';
 
-    private const SUMMARY = '维护国内发货的国家/地区特殊承运商规则。';
+    private const SUMMARY = '查看已有国内及海外仓规则，维护中国工厂的国家/地区特殊承运商规则。';
+
+    private const PRIOR_SUMMARY = '维护国内发货的国家/地区特殊承运商规则。';
+
+    private const PRIOR_BODY_SHA256 = '5530956c0534dd1d07dbe54bb42815990d52551e0d84003b1caaeb6d2b78433b';
 
     public function handle(KnowledgeBaseService $service): int
     {
@@ -37,14 +41,19 @@ final class ImportCountryCarrierRulesManualCommand extends Command
             $data = $this->validatedContent();
             if (! $this->option('apply')) {
                 $status = $this->inspectExisting($this->matchingGuides(), $data);
-                $this->line($status === 'missing' ? 'DRY RUN: would create and publish one guide.' : 'DRY RUN: unchanged; already published.');
+                $this->line(match ($status) { 'missing' => 'DRY RUN: would create and publish one guide.', 'upgrade' => 'DRY RUN: would update exact V1.0 guide.', default => 'DRY RUN: unchanged; already published.' });
 
                 return self::SUCCESS;
             }
             $status = DB::transaction(function () use ($data, $service, $actor): string {
-                $status = $this->inspectExisting($this->matchingGuides(true), $data);
+                $matches = $this->matchingGuides(true);
+                $status = $this->inspectExisting($matches, $data);
                 if ($status === 'unchanged') {
                     return $status;
+                }
+                if ($status === 'upgrade') {
+                    $service->updateGuide($matches->first(), ['summary' => $data['summary'], 'markdown_body' => $data['markdown_body']], $actor, AuditSource::InternalSystem);
+                    return 'upgraded';
                 }
                 $guide = $service->createGuide($data, $actor, AuditSource::InternalSystem);
                 if ($guide->slug !== self::SLUG) {
@@ -54,7 +63,7 @@ final class ImportCountryCarrierRulesManualCommand extends Command
 
                 return 'created';
             });
-            $this->info($status === 'created' ? 'CREATED AND PUBLISHED: '.self::SLUG : 'UNCHANGED: already published.');
+            $this->info(match ($status) { 'created' => 'CREATED AND PUBLISHED: '.self::SLUG, 'upgraded' => 'UPDATED AND PUBLISHED: '.self::SLUG, default => 'UNCHANGED: already published.' });
 
             return self::SUCCESS;
         } catch (QueryException) {
@@ -88,12 +97,17 @@ final class ImportCountryCarrierRulesManualCommand extends Command
         if ($matches->count() !== 1 || $guide->slug !== self::SLUG
             || $guide->status !== 'published' || ! $guide->published_at || $guide->published_at->isFuture()
             || $guide->title !== $data['title'] || $guide->content_type !== $data['content_type']
-            || $guide->summary !== $data['summary'] || $guide->markdown_body !== $data['markdown_body']
             || filled($guide->video_url)) {
             throw new RuntimeException('Existing, edited, unpublished or duplicate article detected; no changes. Review manually.');
         }
 
-        return 'unchanged';
+        if ($guide->summary === $data['summary'] && $guide->markdown_body === $data['markdown_body']) {
+            return 'unchanged';
+        }
+        if ($guide->summary === self::PRIOR_SUMMARY && hash('sha256', $guide->markdown_body) === self::PRIOR_BODY_SHA256) {
+            return 'upgrade';
+        }
+        throw new RuntimeException('Existing, edited, unpublished or duplicate article detected; no changes. Review manually.');
     }
 
     private function validatedContent(): array
@@ -107,7 +121,7 @@ final class ImportCountryCarrierRulesManualCommand extends Command
             throw new RuntimeException('Versioned manual source empty.');
         }
         preg_match_all('~!\[[^\]]*\]\(([^)]+)\)~', $body, $images);
-        $expected = ['/assets/guides/help-center-v1/country-carrier-rules.png'];
+        $expected = ['/assets/guides/help-center-v1/country-carrier-rules-v11.png'];
         $actual = $images[1];
         sort($expected);
         sort($actual);
