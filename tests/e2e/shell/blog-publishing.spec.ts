@@ -33,3 +33,40 @@ test('Blog publishing: actual UI, duplicate review, abandon, disabled write gate
     await expect(page.locator('#main-content').getByRole('heading',{name:'博客发布',exact:true})).toBeVisible();
     await expect(job.getByRole('link',{name:'查看新文章原文'})).toBeVisible();
 });
+
+
+test('API details open in the viewport for every asset and close without leaving the list', async ({page}) => {
+    await loginThroughUi(page, syntheticUsers().authorized);
+    await page.goto('/setting/api');
+    const buttons=page.getByRole('button',{name:/ 详情$/});
+    const names=await buttons.evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')||''));
+    expect(names.length).toBeGreaterThan(3);
+    const dialog=page.getByRole('dialog');
+    for (const name of names) {
+        const button=page.getByRole('button',{name,exact:true});
+        await button.click();
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByRole('heading',{name:name.replace(/ 详情$/,''),exact:true})).toBeVisible();
+        await expect(dialog.getByRole('button',{name:'关闭 API 详情'})).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+        await expect(button).toBeFocused();
+    }
+    const wp=page.getByRole('button',{name:'WordPress REST API 详情',exact:true});
+    await page.setViewportSize({width:390,height:844});
+    await wp.click();
+    await expect(dialog).toBeVisible();
+    const box=await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeLessThanOrEqual(390);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await expect(dialog).toBeHidden();
+    await expect(wp).toBeFocused();
+    await page.setViewportSize({width:1440,height:900});
+    await wp.click();
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(10,100);
+    await expect(dialog).toBeHidden();
+    await expect(wp).toBeFocused();
+});
