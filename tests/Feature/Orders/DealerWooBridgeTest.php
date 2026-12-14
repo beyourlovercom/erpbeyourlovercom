@@ -75,14 +75,14 @@ final class DealerWooBridgeTest extends TestCase
         $this->assertNotSame($key, $connection->consumer_key_encrypted);
         $this->assertSame($secret, Crypt::decryptString($connection->consumer_secret_encrypted));
         $this->assertStringNotContainsString($secret, $res->getContent());
-        $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertUnprocessable();
-        $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://cy.example.test']))->assertOk();
+        $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertForbidden();
+        $this->postJson($cyBase.'/configure', array_replace($cfg, ['url' => 'https://cy.example.test']))->assertForbidden();
         $order = $this->payload(12345, $p->sku);
         $order['line_items'][] = ['id' => 124, 'sku' => 'UNRELATED-PRIVATE', 'quantity' => 5, 'price' => '12345.99', 'name' => 'Private other product'];
         $current = $order;
         Http::fake(function ($req) use (&$current, $order) {
             $this->assertSame('GET', $req->method());
-            $this->assertContains(parse_url($req->url(), PHP_URL_HOST), ['mtzn.example.test', 'cy.example.test']);
+            $this->assertContains(parse_url($req->url(), PHP_URL_HOST), ['mtzn.example.test']);
             $this->assertStringContainsString('/wp-json/wc/v3/orders', $req->url());
             $this->assertTrue($req->hasHeader('Authorization'));
             if (str_contains($req->url(), 'include=')) {
@@ -147,13 +147,11 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($base.'/decision', ['id' => 12345, 'decision' => 'reject'])->assertConflict();
         $this->postJson($base.'/sync')->assertOk()->assertJsonPath('added', 0);
         $this->assertDatabaseCount('orders', 1);
-        $this->actingAs($cy)->getJson($cyBase.'/list')->assertOk()->assertJsonCount(0, 'orders');
-        $this->postJson($cyBase.'/sync')->assertOk()->assertJsonPath('added', 1);
-        $this->postJson($cyBase.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertOk()->assertJsonPath('status', 'approved');
-        $cyOrder = Order::where('erp_order_id', 'CY12345-007')->firstOrFail();
-        $this->assertSame('WC-CY-12345', $cyOrder->external_order_number);
-        $this->assertSame('28.00', (string) $cyOrder->items()->first()->unit_price);
-        $this->assertDatabaseCount('orders', 2);
+        $this->actingAs($cy)->getJson($cyBase.'/list')->assertForbidden();
+        $this->postJson($cyBase.'/sync')->assertForbidden();
+        $this->postJson($cyBase.'/decision', ['id' => 12345, 'decision' => 'approve'])->assertForbidden();
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('dealer_woo_connections', 1);
 
     }
 
@@ -233,7 +231,7 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($base.'/settings/woo/test', ['url' => $cfg['url']])->assertOk()->assertJsonPath('ok', true);
         $this->postJson($base.'/settings/woo/test', ['url' => 'https://another.example.test'])->assertUnprocessable();
         $this->postJson($base.'/import/woo/configure', array_replace($cfg, ['url' => 'https://another.example.test']))->assertUnprocessable();
-        $this->actingAs($cy)->postJson($cyBase.'/settings/woo/test', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertUnprocessable();
+        $this->actingAs($cy)->postJson($cyBase.'/settings/woo/test', array_replace($cfg, ['url' => 'https://www.mtzn.example.test']))->assertForbidden();
         $this->actingAs($mt)->postJson($base.'/import/woo/configure', ['url' => $cfg['url'], 'enabled' => true])->assertOk()->assertJsonPath('enabled', true);
         $this->assertSame($c->consumer_secret_encrypted, DB::table('dealer_woo_connections')->where('id', $c->id)->value('consumer_secret_encrypted'));
         $this->postJson($base.'/import/woo/configure', array_replace($cfg, ['consumer_key' => 'ck_'.str_repeat('c', 40), 'consumer_secret' => 'cs_'.str_repeat('d', 40)]))->assertOk()->assertJsonPath('enabled', false);
@@ -281,7 +279,7 @@ final class DealerWooBridgeTest extends TestCase
         $this->postJson($configure, $cfg)->assertForbidden();
         $this->postJson($test)->assertForbidden();
         $this->get('/orders/collaboration/mtzn/settings')->assertOk()->assertInertia(fn (Assert $a) => $a->where('lingxingConnection', null));
-        $this->actingAs($cy)->get($base)->assertOk()->assertInertia(fn (Assert $a) => $a->where('workspace.key', 'cy')->where('lingxingConnection.configured', false));
+        $this->actingAs($cy)->get($base)->assertOk()->assertInertia(fn (Assert $a) => $a->component('Orders/DealerLingxingSettings')->where('workspace.key', 'cy')->where('lingxingConnection.configured', false)->missing('wooConnection'));
         $this->postJson($test)->assertUnprocessable();
         $this->postJson($configure, array_replace($cfg, ['consent' => false]))->assertUnprocessable();
         $this->postJson($configure, array_replace($cfg, ['app_secret' => '']))->assertUnprocessable();
