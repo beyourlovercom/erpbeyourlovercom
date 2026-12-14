@@ -411,7 +411,7 @@ Artisan::command('tracking:retry-oversea-status {--apply}', function (): int {
         ->where('b.id', '>', (int) $baseline)->where('b.operation', 'woocommerce.order_status_outbound')
         ->where('b.aggregate_type', 'order')->where('b.status', 'pending')
         ->where('b.available_at', '<=', now())->whereColumn('b.attempts', '<', 'b.max_attempts')
-        ->whereIn('b.payload->woo_status', ['completed', 'completed-delivered'])
+        ->whereIn('b.payload->woo_status', ['completed', 'delivered', 'completed-delivered'])
         ->whereExists(function ($q): void {
             $q->selectRaw('1')->from('orders as root')->whereRaw('root.id = b.aggregate_id')
                 ->whereNull('root.deleted_at')->whereNull('root.archived_at')->whereNull('root.operational_archived_at')

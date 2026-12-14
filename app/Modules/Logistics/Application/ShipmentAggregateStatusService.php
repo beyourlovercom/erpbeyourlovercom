@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Orders\Application\OrderStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -83,7 +84,7 @@ final class ShipmentAggregateStatusService
     {
         return match ($aggregate) {
             ShipmentCompletionSemantics::Completed, ShipmentCompletionSemantics::PartiallyDelivered => 'completed',
-            ShipmentCompletionSemantics::CompletedDelivered => trim((string) config('services.woocommerce.completed_delivered_status', 'completed-delivered')) ?: 'completed-delivered',
+            ShipmentCompletionSemantics::CompletedDelivered => WooCommerceStatus::DELIVERED,
             default => 'processing',
         };
     }

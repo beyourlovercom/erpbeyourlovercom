@@ -205,7 +205,7 @@ final class PaymentHealthPreviewService
         $query = $this->wooCustomerQuery()
             ->with(['financials', 'externalReferences'])
             ->whereHas('financials', fn ($financials) => $financials
-                ->whereIn('provider_order_status', ['processing', 'completed'])
+                ->whereIn('provider_order_status', WooCommerceStatus::PAID_STATUSES)
                 ->whereNull('paid_at'))
             ->orderBy('id');
 

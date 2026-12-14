@@ -70,6 +70,26 @@ final class PaymentAuthorityGateV1Test extends TestCase
         }
     }
 
+    public function test_delivered_aliases_require_real_paid_date_in_single_and_batch_checks(): void
+    {
+        $service = app(PaymentAuthorityService::class);
+        foreach (['delivered', 'completed-delivered'] as $status) {
+            $paid = $this->wooOrder();
+            $this->financials($paid, $status, now());
+            $unpaid = $this->wooOrder();
+            $this->financials($unpaid, $status, null);
+            self::assertSame(PaymentAuthorityState::Paid, $service->state($paid));
+            self::assertSame(PaymentAuthorityState::Unconfirmed, $service->state($unpaid));
+            $batch = $service->statesFor([$paid, $unpaid]);
+            self::assertSame(PaymentAuthorityState::Paid, $batch[$paid->id]);
+            self::assertSame(PaymentAuthorityState::Unconfirmed, $batch[$unpaid->id]);
+        }
+        $truncated = $this->wooOrder();
+        $this->financials($truncated, 'completed-deliver', now());
+        self::assertSame(PaymentAuthorityState::Unconfirmed, $service->state($truncated));
+        self::assertSame(PaymentAuthorityState::Unconfirmed, $service->statesFor([$truncated])[$truncated->id]);
+    }
+
     public function test_batch_payment_snapshot_preserves_paid_pending_and_manual_authority_states(): void
     {
         $paid = $this->wooOrder();
