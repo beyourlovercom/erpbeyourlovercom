@@ -66,6 +66,23 @@ try {
   await page.getByLabel('SKU 屏蔽筛选').selectOption('visible');await visibleResponse;
   await grid.getByRole('button',{name:sku,exact:true}).waitFor();
   console.log('SHARED_STATUS_HIDE_RESTORE_PASS');
+  const selectColumn=async(label,value,key)=>{
+    const response=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/products/parameter-master')&&new URL(r.url()).searchParams.get('field_filters['+key+']')===(value||null));
+    await grid.getByLabel(label,{exact:true}).selectOption(value);
+    const res=await response;assert.equal(res.status(),200);return await res.json();
+  };
+  assert.equal((await selectColumn('产品尺寸筛选','empty','product_size')).page.total,1);
+  assert.equal((await selectColumn('净重筛选','empty','net_weight_kg')).page.total,1);
+  assert.equal((await selectColumn('ERP 产品重量筛选','filled','weight_kg')).page.total,1);
+  assert.equal((await selectColumn('运输参考重量筛选','empty','shipping_weight_kg')).page.total,1);
+  assert.equal((await selectColumn('产品尺寸筛选','complete','product_size')).page.total,0);
+  await selectColumn('产品尺寸筛选','','product_size');
+  await selectColumn('净重筛选','','net_weight_kg');
+  await selectColumn('ERP 产品重量筛选','','weight_kg');
+  await selectColumn('运输参考重量筛选','','shipping_weight_kg');
+  await grid.getByRole('button',{name:sku,exact:true}).waitFor();
+  console.log('SHARED_FIELD_FILTER_COMBINATION_PASS');
+
 
 
   await grid.getByText(sku,{exact:true}).waitFor();

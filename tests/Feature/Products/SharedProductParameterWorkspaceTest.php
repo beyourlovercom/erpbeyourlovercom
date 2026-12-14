@@ -117,6 +117,34 @@ final class SharedProductParameterWorkspaceTest extends TestCase
         $this->assertDatabaseCount('product_parameter_submissions',2);
     }
 
+    public function test_field_filters_combine_before_pagination_with_scope_and_visibility(): void
+    {
+        $designer=$this->actor(['products.design.operate']);
+        $factory=$this->actor(['products.parameters.submit']);
+        $this->actingAs($designer);
+        $base='/products/parameter-master';
+        for($i=1;$i<=22;$i++)Product::create(['sku'=>sprintf('FIELD-A%02d',$i),'name'=>'Fixture','brand'=>'Filter']);
+        $p=Product::create(['sku'=>'FIELD-B','name'=>'Fixture','brand'=>'Filter','length_cm'=>10,'width_cm'=>20,'height_cm'=>30,'weight_kg'=>1.2]);
+        $q=Product::create(['sku'=>'FIELD-C','name'=>'Fixture','brand'=>'Filter','length_cm'=>10,'shipping_weight_kg'=>2]);
+        $r=Product::create(['sku'=>'FIELD-D','name'=>'Fixture','brand'=>'Other','length_cm'=>10,'width_cm'=>20,'height_cm'=>30,'weight_kg'=>1.2]);
+        $master=app(SharedProductParameters::class);
+        $master->save($p->id,$master->forProductIds([$p->id])[$p->id]['revision'],['net_weight_kg'=>1],$designer);
+        $this->getJson($base.'?brand=Filter&field_filters[product_size]=empty&per_page=20&page=2')->assertOk()->assertJsonPath('page.total',22)->assertJsonCount(2,'page.data');
+        $this->getJson($base.'?brand=Filter&field_filters[product_size]=partial')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.id',$q->id);
+        $filter='?brand=Filter&status=filled&field_filters[product_size]=complete&field_filters[net_weight_kg]=filled&field_filters[weight_kg]=filled&field_filters[shipping_weight_kg]=empty';
+        $this->getJson($base.$filter)->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.id',$p->id);
+        $this->putJson($base.'/'.$p->id.'/visibility',['hidden'=>true])->assertOk();
+        $this->getJson($base.$filter)->assertOk()->assertJsonPath('page.total',0);
+        $this->getJson($base.$filter.'&visibility=hidden')->assertOk()->assertJsonPath('page.total',1);
+        $this->putJson($base.'/'.$p->id.'/visibility',['hidden'=>false])->assertOk();
+        ProductParameterTask::create(['product_id'=>$q->id,'assigned_user_id'=>$factory->id,'enabled'=>true,'is_required'=>false,'required_fields'=>[]]);
+        $this->actingAs($factory)->getJson($base.'?field_filters[product_size]=complete')->assertOk()->assertJsonPath('page.total',0);
+        $this->getJson($base.'?field_filters[shipping_weight_kg]=filled')->assertOk()->assertJsonPath('page.total',1)->assertJsonPath('page.data.0.id',$q->id);
+        $this->getJson($base.'?field_filters[unknown]=empty')->assertUnprocessable();
+        $this->getJson($base.'?field_filters[weight_kg]=partial')->assertUnprocessable();
+        $this->assertDatabaseCount('product_parameter_submissions',1);
+    }
+
     public function test_unverified_estimate_is_visible_but_not_invented_for_actual_shipment_box(): void
     {
         $p=Product::create(['sku'=>'ESTIMATE-ONLY','name'=>'Fixture']);
