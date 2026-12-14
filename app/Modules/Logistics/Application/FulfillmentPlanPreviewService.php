@@ -214,7 +214,7 @@ final class FulfillmentPlanPreviewService
             'carrier' => (string) ($factory['carrier'] ?? '4PX'),
             'service' => $factory['service'] ?? null,
             'rate_source' => $factory['rate_source'] ?? null,
-            'carrier_selection_source' => 'automatic',
+            'carrier_selection_source' => filled($factory['carrier'] ?? null) ? 'automatic' : null,
             'items' => $this->items($requirements),
         ]];
 
@@ -266,7 +266,7 @@ final class FulfillmentPlanPreviewService
                     'carrier' => (string) ($factory['carrier'] ?? '4PX'),
                     'service' => $factory['service'] ?? null,
                     'rate_source' => $factory['rate_source'] ?? null,
-                    'carrier_selection_source' => 'automatic',
+                    'carrier_selection_source' => filled($factory['carrier'] ?? null) ? 'automatic' : null,
                 ];
             }
             if ($sources === []) {
