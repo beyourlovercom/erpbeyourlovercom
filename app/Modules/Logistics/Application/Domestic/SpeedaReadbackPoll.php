@@ -4,12 +4,13 @@ namespace App\Modules\Logistics\Application\Domestic;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class SpeedaReadbackPoll
 {
     private const PREFIX = 'speeda-readback-v2:';
 
-    /** Bounded round robin; cache-only, no shipment write or provider mutation. */
+    /** Bounded round robin; only the separately authorized exact R3.1 canary may save a draft. */
     public function run(): array
     {
         if (! config('speeda_outbound.readback_poll_enabled')) {
@@ -23,10 +24,25 @@ final class SpeedaReadbackPoll
                 if ($page['rows'] === [] && $cursor !== 0) {
                     $page = app(SpeedaReadbackPreview::class)->preview();
                 }
-                foreach ($page['rows'] as $row) {
-                    // Cache internal order IDs and readback facts only; never mark as applied.
+                foreach ($page['rows'] as &$row) {
+                    $apply = app(SpeedaReadbackApply::class);
+                    if ($row['status'] === 'matched' && $apply->autoScope((int) $row['order_id'])) {
+                        try {
+                            $result = $apply->applyAutomatic((int) $row['order_id']);
+                            $row['status'] = match ($result['status']) {
+                                'saved' => 'auto_saved',
+                                'noop', 'auto_already_applied' => 'auto_already_applied',
+                                default => 'auto_identity_unverified',
+                            };
+                        } catch (HttpExceptionInterface|\RuntimeException $e) {
+                            $row['status'] = 'auto_blocked';
+                            Log::warning('speeda.readback.auto_blocked', ['order_id' => $row['order_id'], 'error_type' => $e::class]);
+                        }
+                    }
+                    // Cache status; only the canonical save service can establish a saved draft.
                     Cache::put(self::PREFIX.'row:'.$row['order_id'], $row + ['checked_at' => now()->toIso8601String()], now()->addMinutes(30));
                 }
+                unset($row);
                 Cache::put(self::PREFIX.'cursor', count($page['rows']) < 25 ? 0 : (int) $page['next_after_id'], now()->addDay());
                 Log::info('speeda.readback.poll', ['count' => count($page['rows']), 'statuses' => array_count_values(array_column($page['rows'], 'status'))]);
 

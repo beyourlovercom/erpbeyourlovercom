@@ -17,6 +17,11 @@ return [
     // Customs facts come from the canonical product profile; parcel policy is separate.
     'parcel_policies' => [],
     'readback_apply_enabled' => env('SPEEDA_READBACK_APPLY_ENABLED', false),
+    // One-shot R3.1 canary; no broad unattended writes from public lookups.
+    'readback_auto_enabled' => env('SPEEDA_READBACK_AUTO_ENABLED', false),
+    'readback_auto_canary_order_id' => env('SPEEDA_READBACK_AUTO_CANARY_ORDER_ID', 0),
+    'readback_auto_canary_provider_id' => env('SPEEDA_READBACK_AUTO_CANARY_PROVIDER_ID', ''),
+    'readback_auto_canary_identity' => env('SPEEDA_READBACK_AUTO_CANARY_IDENTITY', ''),
     'readback_poll_enabled' => env('SPEEDA_READBACK_POLL_ENABLED', false),
     'readback_label_enabled' => env('SPEEDA_READBACK_LABEL_ENABLED', false),
     'label_enabled' => env('SPEEDA_LABEL_ENABLED', false),
