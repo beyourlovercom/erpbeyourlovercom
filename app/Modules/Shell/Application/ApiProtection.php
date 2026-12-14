@@ -5,8 +5,6 @@ namespace App\Modules\Shell\Application;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\RateLimiter;
 
 final class ApiProtection
 {
@@ -25,51 +23,22 @@ final class ApiProtection
             && $user->can('system.permissions.manage');
     }
 
-    private function unlockHash(): string
-    {
-        if ((string)config('api_protection.vault_path')!=='') {
-            return (string)app(ApiConfigVault::class)->unlockHash();
-        }
-        return (string)config('api_protection.unlock_hash');
-    }
-
-    public function canInitialize(): bool
-    {
-        return config('api_protection.vault_status')==='ready' && !$this->provisioned();
-    }
-
-    public function initialize(Request $request,string $loginPassword,string $unlockPassword): void
-    {
-        abort_unless($this->isOwner($request->user())&&$this->canInitialize(),403);
-        $rate='api-protection:unlock:'.$request->user()->id;
-        abort_if(RateLimiter::tooManyAttempts($rate,5),429);
-        RateLimiter::hit($rate,900);
-        abort_unless(Hash::check($loginPassword,$request->user()->getAuthPassword())&&!hash_equals($loginPassword,$unlockPassword),403);
-        app(ApiConfigVault::class)->initializeUnlockHash(password_hash($unlockPassword,defined('PASSWORD_ARGON2ID')?PASSWORD_ARGON2ID:PASSWORD_DEFAULT));
-        RateLimiter::clear($rate);
-    }
-
     public function provisioned(): bool
     {
         return (int) config('api_protection.owner_id') > 0
-            && strlen((string) config('api_protection.owner_email_sha256')) === 64
-            && password_get_info($this->unlockHash())['algo'] !== null;
+            && preg_match('/^[a-f0-9]{64}$/D', (string) config('api_protection.owner_email_sha256')) === 1;
     }
 
     private function grantKey(Request $request, string $scope): string
     {
-        return 'api-protection:grant:'.hash('sha256', $request->session()->getId().'|'.$request->user()->id.'|'.$scope);
+        return 'api-protection:click-grant:v2:'.hash('sha256', $request->session()->getId().'|'.$request->user()->id.'|'.$scope);
     }
 
-    public function unlock(Request $request, string $scope, string $loginPassword, string $unlockPassword): void
+    /** Explicit Owner action in an authenticated, CSRF-protected session. */
+    public function unlock(Request $request, string $scope): void
     {
-        abort_unless(!$request->attributes->get('erp.local_admin_bypass.active') && $this->isOwner($request->user()) && $this->provisioned(), 403, 'API 保护未授权');
-        $rate = 'api-protection:unlock:'.$request->user()->id;
-        abort_if(RateLimiter::tooManyAttempts($rate, 5), 429, '尝试次数过多');
-        RateLimiter::hit($rate, 900);
-        abort_unless(Hash::check($loginPassword, $request->user()->getAuthPassword())
-            && password_verify($unlockPassword, $this->unlockHash()), 403, '验证失败');
-        RateLimiter::clear($rate);
+        abort_unless(!$request->attributes->get('erp.local_admin_bypass.active')
+            && $this->isOwner($request->user()) && $this->provisioned(), 403, '仅已登录的 Owner 可解锁 API');
         Cache::put($this->grantKey($request, $scope), true, now()->addMinutes(10));
     }
 
