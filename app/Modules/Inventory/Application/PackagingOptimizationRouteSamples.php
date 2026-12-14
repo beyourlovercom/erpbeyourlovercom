@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -32,7 +33,7 @@ final class PackagingOptimizationRouteSamples
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('shipment_attempts as a')->whereColumn('a.order_id','o.id'))
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('xlwms_reshipments as x')->whereColumn('x.original_order_id','o.id'))
             ->join('order_financials as f','f.order_id','=','o.id')->whereNotNull('f.paid_at')
-            ->whereIn('f.provider_order_status',['processing','completed'])->where('f.refund_amount',0)
+            ->whereIn('f.provider_order_status',WooCommerceStatus::PAID_STATUSES)->where('f.refund_amount',0)
             ->join('order_addresses as a','a.order_id','=','o.id')->join('warehouses as w','w.id','=','s.warehouse_id')
             ->join('shipment_item_packaging_snapshots as p',function ($j) { $j->on('p.shipment_id','=','s.id')->on('p.order_item_id','=','i.id')->on('p.product_id','=','i.product_id'); })
             ->whereNotNull('s.tracking_number')->where('s.tracking_number','!=','')

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Orders\Application\Inbound;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Orders\Application\OrderStatus;
 use App\Support\Countries\CountryStandard;
@@ -241,7 +242,7 @@ final class WooCommerceOrderNormalizer
     private function status(string $status): string
     {
         return match (strtolower($status)) {
-            'completed' => OrderStatus::Shipped->value,
+            'completed', WooCommerceStatus::DELIVERED, WooCommerceStatus::LEGACY_DELIVERED => OrderStatus::Shipped->value,
             'cancelled', 'refunded', 'failed', 'trash' => OrderStatus::Cancelled->value,
             default => OrderStatus::PendingShipment->value,
         };

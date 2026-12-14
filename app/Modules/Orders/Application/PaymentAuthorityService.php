@@ -46,7 +46,7 @@ final class PaymentAuthorityService
             return $blocked;
         }
 
-        if (! in_array($status, ['processing', 'completed'], true) || $financials->paid_at === null) {
+        if (! in_array($status, WooCommerceStatus::PAID_STATUSES, true) || $financials->paid_at === null) {
             return PaymentAuthorityState::Unconfirmed;
         }
 
@@ -127,7 +127,7 @@ final class PaymentAuthorityService
             return $blocked;
         }
 
-        if (! in_array($status, ['processing', 'completed'], true) || $financials->paid_at === null) {
+        if (! in_array($status, WooCommerceStatus::PAID_STATUSES, true) || $financials->paid_at === null) {
             return PaymentAuthorityState::Unconfirmed;
         }
 

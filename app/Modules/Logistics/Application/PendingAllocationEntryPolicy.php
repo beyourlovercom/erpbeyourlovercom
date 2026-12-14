@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -16,7 +17,7 @@ final class PendingAllocationEntryPolicy
                     $nonWoo->where('source_type', '!=', 'woocommerce')
                         ->whereDoesntHave('externalReferences', fn (Builder $reference) => $reference->where('provider', 'woocommerce'));
                 })->orWhereHas('financials', fn (Builder $financial) => $financial
-                ->whereIn('provider_order_status', ['processing', 'completed'])->whereNotNull('paid_at'));
+                ->whereIn('provider_order_status', WooCommerceStatus::PAID_STATUSES)->whereNotNull('paid_at'));
         })->where(function (Builder $eligible): void {
             // Staff may return a paid completed order for review, but cannot
             // override the payment evidence required for Woo customer orders.

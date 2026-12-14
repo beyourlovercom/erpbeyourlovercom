@@ -2,6 +2,7 @@
 
 namespace App\Modules\Finance\Application;
 
+use App\Modules\Orders\Application\WooCommerceStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 
@@ -283,7 +284,7 @@ final class EstimatedProfitProjectionService
                 && $financials->provider_order_total !== null
                 && $financials->tax_collected !== null
                 && $financials->paid_at !== null
-                && in_array((string) $financials->provider_order_status, ['processing', 'completed', 'refunded'], true)
+                && in_array((string) $financials->provider_order_status, WooCommerceStatus::REVENUE_STATUSES, true)
                 && (string) $financials->reconciliation_status === 'matched';
 
             if (! $providerReady) {
