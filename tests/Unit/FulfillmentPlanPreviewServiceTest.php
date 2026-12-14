@@ -53,6 +53,23 @@ final class FulfillmentPlanPreviewServiceTest extends TestCase
         $this->assertContains('factory', $sourceTypes);
     }
 
+    public function test_regional_postcode_gate_preserves_review_and_does_not_grant_territory_warehouse_eligibility(): void
+    {
+        $service=$this->service([$this->warehouse(1,'US-LA')],[10=>[$this->stock(1,5)]]);
+        $items=[['product_id'=>10,'quantity'=>1]];
+        $preview=$service->preview('US',$items,['postal_code'=>'96815']);
+        self::assertTrue($preview['constraints']['ak_hi']);
+        self::assertSame('factory_compare',$preview['constraints']['regional_review']['action']);
+        self::assertTrue($preview['constraints']['human_review_required']);
+        $pr=$service->preview('PR',$items,['postal_code'=>'00901']);
+        self::assertSame('pr',$pr['constraints']['regional_review']['key']);
+        self::assertTrue($pr['constraints']['human_review_required']);
+        self::assertSame(['factory'],collect($pr['plans'])->pluck('segments.0.source_type')->unique()->values()->all());
+        $military=$service->preview('US',$items,['city'=>'APO','province_state'=>'AE','postal_code'=>'96815']);
+        self::assertNull($military['constraints']['regional_review']);
+        self::assertFalse($military['constraints']['factory_allowed']);
+    }
+
     public function test_cost_evidence_can_compare_best_split_and_best_unsplit_without_auto_executing_split(): void
     {
         $service = $this->service([

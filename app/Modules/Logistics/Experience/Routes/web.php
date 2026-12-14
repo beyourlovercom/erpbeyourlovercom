@@ -9,6 +9,7 @@ use App\Modules\Logistics\Experience\Controllers\AllocationCostReviewController;
 use App\Modules\Logistics\Experience\Controllers\CanadaOutboundBatchController;
 use App\Modules\Logistics\Experience\Controllers\CarrierController;
 use App\Modules\Logistics\Experience\Controllers\CountryCarrierRuleController;
+use App\Modules\Logistics\Experience\Controllers\RegionalRoutingRuleController;
 use App\Modules\Logistics\Experience\Controllers\ChinaSmallPacketBarcode69Controller;
 use App\Modules\Logistics\Experience\Controllers\DeTianyunOutboundBatchController;
 use App\Modules\Logistics\Experience\Controllers\DomesticInlineTrackingController;
@@ -275,6 +276,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/logistics/rates/quote', [LogisticsRateCenterController::class, 'quote'])->middleware(['can:logistics.view', 'throttle:100,1,erp-logistics:logistics.rates.quote:'])->name('logistics.rates.quote');
     Route::get('/logistics/carriers', [CarrierController::class, 'index'])->middleware('can:logistics.view')->name('logistics.carriers');
     Route::post('/logistics/carriers', [CarrierController::class, 'store'])->middleware('can:logistics.operate')->name('logistics.carriers.store');
+    Route::post('/logistics/carriers/regional-rules', [RegionalRoutingRuleController::class, 'store'])->middleware('can:logistics.operate');
+    Route::patch('/logistics/carriers/regional-rules/{regionalRule}', [RegionalRoutingRuleController::class, 'update'])->middleware('can:logistics.operate');
+    Route::delete('/logistics/carriers/regional-rules/{regionalRule}', [RegionalRoutingRuleController::class, 'destroy'])->middleware('can:logistics.operate');
     Route::get('/logistics/carriers/country-rules', [CountryCarrierRuleController::class, 'index'])->middleware('can:logistics.view')->name('logistics.carriers.country-rules');
     Route::post('/logistics/carriers/country-rules', [CountryCarrierRuleController::class, 'store'])->middleware('can:logistics.operate');
     Route::patch('/logistics/carriers/country-rules/{rule}', [CountryCarrierRuleController::class, 'update'])->middleware('can:logistics.operate');
