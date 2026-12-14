@@ -464,6 +464,43 @@ const restore = (value: OmsGridPreference) => {
   lastLayout = snapshot()
   knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId))
 }
+// R5: verify the actual V1 renderer on this authorized page while it is still
+// hidden. A guessed list of historical field IDs is never sufficient to write.
+const sameLayoutPins=(a:{left:string[];right:string[]},b:{left:string[];right:string[]})=>JSON.stringify(a)===JSON.stringify(b)
+const renderedPins = (state: ColumnState[]) => ({
+  left:state.filter(c=>!c.hide&&c.pinned==='left').map(c=>c.colId),
+  right:state.filter(c=>!c.hide&&c.pinned==='right').map(c=>c.colId),
+})
+const restoreLegacyRuntime = (value:OmsGridPreference) => {
+  if (!api.value) return null
+  restoring = true
+  const allowed=new Set(ids.value)
+  const limits=Object.fromEntries(leafColumns.value.map(c=>[c.colId??c.field??'',{minWidth:c.minWidth,maxWidth:c.maxWidth}]))
+  // Apply the original V1 restore and pin algorithm using the live page's
+  // actual authorized catalog and lock rules, not a server-side guess.
+  const legacy=restoreColumnWidths(value.columns.filter(c=>allowed.has(c.colId)),limits).map(c=>({
+    ...c,hide:required.value.has(c.colId)?false:c.hide,
+    sort:props.serverPagination?(props.serverSort?.colId===c.colId?props.serverSort.direction:null):c.sort,
+  }))
+  api.value.applyColumnState({state:legacy,applyOrder:true})
+  const current=api.value.getColumnState().filter(c=>allowed.has(c.colId))
+  api.value.applyColumnState({state:pinnedStateForVisibleColumns(current,value.pinnedLeft,value.pinnedRight,lockedPins())})
+  const state=api.value.getColumnState().filter(c=>allowed.has(c.colId))
+  const pins=renderedPins(state)
+  // Keep the V1 display if migration is ambiguous; retain raw metadata without
+  // persisting any guessed identities or allowing a normal edit to overwrite it.
+  fixedIds=pins
+  pinnedLeft.value=pins.left.length
+  pinnedRight.value=pins.right.length
+  density.value=value.density
+  if(!props.serverPagination){pageSize.value=value.pageSize;api.value.setGridOption('paginationPageSize',resolvedPageSize())}
+  lastLayout=value
+  lastLayout=snapshot()
+  knownLayoutIds.value=new Set(lastLayout.columns.map(c=>c.colId))
+  restoring=false
+  refresh()
+  return {state,pins}
+}
 // Never expose AG Grid's default column order before personal settings are
 // applied. The account copy wins over an older browser cache when available.
 const load = async () => {
@@ -501,6 +538,7 @@ const load = async () => {
   // Acknowledged account state wins; replay a durable edit only on its original revision.
   const accountValue = account.value
   const rawAccountValue = account.raw
+  if (accountRead && syncState.value==='migration') syncState.value='idle'
   if (pending && accountRead) {
     if (accountValue && sameLayout(accountValue,pending.value)) clearConfirmedPending(pending.value)
     else if (pending.baseRevision === serverRevision) {
@@ -512,14 +550,37 @@ const load = async () => {
     syncState.value = 'error'
   }
   let verifiedLegacy: {left:string[];right:string[]} | null = null
+  let legacyRuntime: ReturnType<typeof restoreLegacyRuntime> = null
   if (accountRead && accountValue && accountValue.fixedLeftIds === undefined && !pending) {
-    verifiedLegacy = verifyLegacyFixedIds(rawAccountValue,accountValue,
-      api.value.getColumnState().filter(c=>ids.value.includes(c.colId)),required.value,lockedPins(),props.columnPreferenceAliases)
-    if (verifiedLegacy) value = {...accountValue,fixedLeftIds:verifiedLegacy.left,fixedRightIds:verifiedLegacy.right}
-    else syncState.value = 'migration'
+    // Capture the current definitions before applying V1; otherwise absent
+    // newly added fields could be mistaken for previously saved columns.
+    const original=api.value.getColumnState().filter(c=>ids.value.includes(c.colId))
+    verifiedLegacy = verifyLegacyFixedIds(rawAccountValue,accountValue,original,required.value,lockedPins(),props.columnPreferenceAliases)
+    legacyRuntime=restoreLegacyRuntime(accountValue)
+    if (verifiedLegacy && legacyRuntime && sameLayoutPins(verifiedLegacy,legacyRuntime.pins)) {
+      value = {...accountValue,fixedLeftIds:verifiedLegacy.left,fixedRightIds:verifiedLegacy.right}
+    } else {verifiedLegacy=null;syncState.value='migration'}
   }
-  if (value) { restore(value); if (!settingsBlocked.value) cache(snapshot()) }
-  else { restoring = true; applyPins(); restoring = false; lastLayout = snapshot(); knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId)) }
+  if (value && syncState.value !== 'migration') {
+    restore(value)
+    // The V2 render must reproduce the verified V1 identities on this actual
+    // grid, not merely return matching metadata from a pure helper.
+    if(verifiedLegacy&&legacyRuntime&&!sameLayoutPins(verifiedLegacy,renderedPins(api.value.getColumnState().filter(c=>ids.value.includes(c.colId))))){
+      restoring=true
+      api.value.applyColumnState({state:legacyRuntime.state,applyOrder:true})
+      fixedIds=legacyRuntime.pins
+      pinnedLeft.value=fixedIds.left.length
+      pinnedRight.value=fixedIds.right.length
+      lastLayout=accountValue
+      lastLayout=snapshot()
+      restoring=false
+      refresh()
+      verifiedLegacy=null
+      syncState.value='migration'
+    }
+    if (!settingsBlocked.value) cache(snapshot())
+  }
+  else if (!value) { restoring = true; applyPins(); restoring = false; lastLayout = snapshot(); knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId)) }
   if (pendingValue) { void save(); return }
   // Add identities to the exact V1 server record, without rewriting its columns.
   // CAS prevents this one-time migration from replacing a concurrent human edit.
@@ -668,7 +729,7 @@ const changePageSize = (event: Event) => {
 watch(ids, (next, previous) => {
   if (!layoutReady.value || !lastLayout || !api.value || JSON.stringify(next) === JSON.stringify(previous)) return
   const saved = lastLayout
-  void nextTick(() => { if (!disposed && api.value) restore(saved) })
+  void nextTick(() => { if (!disposed && api.value && syncState.value!=='migration') restore(saved) })
 })
 const onColumnLayoutEvent = (event: {source?:string}) => {
   if (!['uiColumnMoved','uiColumnResized','uiColumnDragged','toolPanelUi','toolPanelDragAndDrop','columnMenu'].includes(event.source ?? '')) return

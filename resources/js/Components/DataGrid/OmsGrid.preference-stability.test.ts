@@ -310,6 +310,8 @@ it('blocks ambiguous legacy pin migration without overwriting the original serve
  mock.get.mockResolvedValue({data:{value:saved,revision}})
  const wrapper=await mountReview()
  expect(wrapper.text()).toContain('历史固定列待核验')
+ expect(mock.state.filter(c=>c.pinned==='left').map(c=>c.colId)).toEqual(['order'])
+ expect(mock.state.filter(c=>c.pinned==='right').map(c=>c.colId)).toEqual(['actions'])
  expect(mock.put).not.toHaveBeenCalled()
  expect(wrapper.findAll('button').find(b=>b.text().includes('⚙ 列设置'))?.attributes('disabled')).toBeDefined()
  wrapper.unmount()

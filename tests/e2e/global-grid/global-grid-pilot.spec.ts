@@ -2347,3 +2347,34 @@ test('Grid V2 product preferences migrate and persist exact fixed identities acr
   } finally {await fresh.close()}
   console.log('GRID_V2_PRODUCT_REAL_BROWSER_MIGRATION_AND_CROSS_DEVICE_PASS')
 })
+
+test('Grid V2 product preferences refuse ambiguous legacy migration and keep the original account row',async({page})=>{
+  const path='/ui/preferences/grid.products.global.v1'
+  await page.setViewportSize({width:1450,height:900})
+  await loginThroughUi(page,syntheticUsers().kolManager)
+  // Simulate an old visible field removed from today's authorized catalog.
+  // This is a separate disposable test account record, never production data.
+  const seeded=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const before=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const ids=['old_removed_visible','status','sku','name','barcode_69','actions']
+    const value={version:1,columns:ids.map(colId=>({colId,hide:false,width:144,sort:null})),pinnedLeft:2,pinnedRight:1,density:'compact',pageSize:50}
+    const r=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:before.revision})})
+    return {status:r.status,...await r.json()}
+  },path)
+  expect(seeded.status).toBe(200)
+  let writes=0
+  page.on('request',req=>{if(req.url().endsWith(path)&&req.method()==='PUT')writes++})
+  await page.goto('/products/list?global_grid=1',{waitUntil:'domcontentloaded'})
+  const grid=page.getByTestId('erp-global-grid-v1')
+  await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+  await expect(grid.getByText('历史固定列待核验 · 原配置未覆盖')).toBeVisible()
+  await expect(grid.getByRole('button',{name:'⚙ 列设置'})).toBeDisabled()
+  await expect(grid.locator('.ag-header-cell[col-id="status"]')).toBeVisible()
+  await expect(grid.locator('.ag-header-cell[col-id="sku"]')).toBeVisible()
+  const readback=await page.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()),path)
+  expect(readback.revision).toBe(seeded.revision)
+  expect(readback.value).toEqual(seeded.value)
+  expect(writes).toBe(0)
+  console.log('GRID_V2_AMBIGUOUS_REAL_BROWSER_FAIL_CLOSED_PASS')
+})
