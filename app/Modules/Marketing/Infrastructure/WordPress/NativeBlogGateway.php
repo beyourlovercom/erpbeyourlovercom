@@ -79,7 +79,11 @@ final class NativeBlogGateway
         } catch (\Throwable) {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
-        if (! $response->successful() || ! is_array($response->json())) {
+        // WordPress's native duplicate-term receipt is meaningful only on tag creation.
+        $existingTag = $method === 'POST' && $path === '/wp/v2/tags'
+            && $response->status() === 400 && $response->json('code') === 'term_exists'
+            && is_int($response->json('data.term_id')) && $response->json('data.term_id') > 0;
+        if ((! $response->successful() && ! $existingTag) || ! is_array($response->json())) {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
 
@@ -227,22 +231,118 @@ final class NativeBlogGateway
         return $exact[0]['id'];
     }
 
+    /** Null means a complete, successful search found no exact tag. */
+    private function findTag(string $name): ?int
+    {
+        $decoded = html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $queries = array_unique([$decoded, htmlspecialchars($decoded, ENT_QUOTES | ENT_HTML401, 'UTF-8')]);
+        $exact = [];
+        foreach ($queries as $query) {
+            $rows = $this->collection('/wp/v2/tags', ['search' => $query, 'hide_empty' => false]);
+            foreach ($rows as $row) {
+                $id = $row['id'] ?? null;
+                if (! is_int($id) || $id < 1 || ! is_string($row['name'] ?? null)) {
+                    throw new RuntimeException('BLOG_TAG_UNKNOWN');
+                }
+                if ($this->titleKey($row['name']) === $this->titleKey($name)) {
+                    $exact[$id] = $id;
+                }
+            }
+        }
+        if (count($exact) > 1) {
+            throw new RuntimeException('BLOG_TAG_UNKNOWN');
+        }
+
+        return array_values($exact)[0] ?? null;
+    }
+
+    /** Plan all taxonomy operations before the irreversible receipt is created. */
+    private function tagPlan(array $names): array
+    {
+        if (! $names || count($names) > 50) {
+            throw new RuntimeException('BLOG_TAG_UNKNOWN');
+        }
+        $plan = [];
+        foreach ($names as $name) {
+            if (! is_string($name)) {
+                throw new RuntimeException('BLOG_TAG_UNKNOWN');
+            }
+            $name = trim(html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            if ($name === '' || mb_strlen($name) > 200 || preg_match('/[<>\\x00-\\x1f\\x7f]/u', $name)) {
+                throw new RuntimeException('BLOG_TAG_UNKNOWN');
+            }
+            $key = $this->titleKey($name);
+            if (! isset($plan[$key])) {
+                $plan[$key] = ['name' => $name, 'id' => $this->findTag($name)];
+            }
+        }
+        if (collect($plan)->contains(fn ($tag) => $tag['id'] === null)) {
+            $methods = $this->request('OPTIONS', '/wp/v2/tags')->json('methods');
+            if (! is_array($methods) || ! in_array('POST', $methods, true)) {
+                throw new RuntimeException('BLOG_TAG_UNKNOWN');
+            }
+        }
+
+        return array_values($plan);
+    }
+
+    private function resolveTag(array $tag): int
+    {
+        // Recheck immediately before a possible create; WP owns concurrent term uniqueness.
+        $id = $this->findTag($tag['name']);
+        if ($tag['id'] !== null && $id !== $tag['id']) {
+            throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+        }
+        if ($id === null) {
+            $row = $this->post('/wp/v2/tags', ['name' => $tag['name']]);
+            $id = ($row['code'] ?? null) === 'term_exists' ? ($row['data']['term_id'] ?? null) : ($row['id'] ?? null);
+            if (! is_int($id) || $id < 1) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $read = $this->get('/wp/v2/tags/'.$id, ['context' => 'edit', '_fields' => 'id,name,taxonomy']);
+            if (($read['id'] ?? null) !== $id || ($read['taxonomy'] ?? null) !== 'post_tag'
+                || $this->titleKey((string) ($read['name'] ?? '')) !== $this->titleKey($tag['name'])
+                || $this->findTag($tag['name']) !== $id) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+        }
+
+        return $id;
+    }
+
     private function categoryId(string $name): int
     {
-        // WWW's stored entity-encoded category name does not match WP's decoded
-        // search. Read the verified canonical resource and check its identity.
-        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)
-            && in_array($this->titleKey($name), ['tips & advices', 'sex tips & advice'], true)) {
-            $row = $this->get('/wp/v2/categories/120', ['context' => 'edit', '_fields' => 'id,name,slug']);
-            if (($row['id'] ?? null) !== 120 || ($row['slug'] ?? null) !== 'sex-tips-advice'
-                || $this->titleKey((string) ($row['name'] ?? '')) !== 'sex tips & advice') {
-                throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
-            }
+        // BYL's editorial labels are not necessarily the actual WP term names.
+        // Resolve only verified site-scoped aliases and validate the term identity.
+        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)) {
+            $term = match ($this->titleKey($name)) {
+                'tips & advices', 'sex tips & advice' => [120, 'sex-tips-advice', 'sex tips & advice'],
+                'positions', 'sex positions' => [954, 'sex-positions', 'sex positions'],
+                default => null,
+            };
+            if ($term !== null) {
+                [$id, $slug, $title] = $term;
+                $row = $this->get('/wp/v2/categories/'.$id, ['context' => 'edit', '_fields' => 'id,name,slug']);
+                if (($row['id'] ?? null) !== $id || ($row['slug'] ?? null) !== $slug
+                    || $this->titleKey((string) ($row['name'] ?? '')) !== $title) {
+                    throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+                }
 
-            return 120;
+                return $id;
+            }
         }
 
         return $this->term('categories', $name);
+    }
+
+    private function categoryIds(string $names): array
+    {
+        $parts = array_map('trim', explode(',', $names));
+        if (count($parts) > 20 || in_array('', $parts, true)) {
+            throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+        }
+
+        return array_values(array_unique(array_map(fn (string $name): int => $this->categoryId($name), $parts)));
     }
 
     private function receiptPath(string $job): string
@@ -374,17 +474,22 @@ final class NativeBlogGateway
             if (! $due || $due < time() + 120) {
                 throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
             }
-            $categories = [$this->categoryId($input['category'])];
-            $tags = array_values(array_unique(array_map(fn ($tag) => $this->term('tags', $tag), $input['tags'])));
+            $categories = $this->categoryIds($input['category']);
+            $tagPlan = $this->tagPlan($input['tags']);
             $images = $this->prepareMedia($input);
             $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));
             if (! isset($seo['seo_title']) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
                 throw new RuntimeException('BLOG_INVALID');
             }
             // Persist irreversible-attempt marker before any remote write. No automatic replay.
-            $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'author_id' => (int) $input['author_id'], 'media_ids' => []];
+            $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'author_id' => (int) $input['author_id'], 'media_ids' => [], 'tag_ids' => []];
             $this->saveReceipt($path, $receipt);
             try {
+                foreach ($tagPlan as $tag) {
+                    $receipt['tag_ids'][] = $this->resolveTag($tag);
+                    $this->saveReceipt($path, $receipt);
+                }
+                $tags = array_values(array_unique($receipt['tag_ids']));
                 $html = $input['html'];
                 foreach ($images as $key => $image) {
                     $media = $this->upload($image);
