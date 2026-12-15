@@ -34,9 +34,10 @@ final class SpeedaReadbackApply
     }
 
     /**
-     * R3.1 first real acceptance is one independently verified account order.
-     * Never infer account ownership from an anonymous lookup or use an actor
-     * on behalf of staff. A future authenticated account feed may broaden scope.
+     * Owner-approved exact-reference mode uses the already eligible local
+     * fulfillment and a fresh exact provider match, without a second staff
+     * review or per-order canary. This is not an account-ownership attestation.
+     * The old tracking-only canary remains available when this policy is off.
      */
     public function applyAutomatic(int $id): array
     {
@@ -45,18 +46,29 @@ final class SpeedaReadbackApply
         }
         $row = app(SpeedaReadbackPreview::class)->preview([$id])['rows'][0] ?? [];
         if (($row['status'] ?? '') !== 'matched' || empty($row['review_token'])
-            || ($row['provider_order_id'] ?? '') !== (string) config('speeda_outbound.readback_auto_canary_provider_id')) {
+            || (! $this->referenceMatchPolicy() && ($row['provider_order_id'] ?? '') !== (string) config('speeda_outbound.readback_auto_canary_provider_id'))) {
             return ['status' => 'auto_identity_unverified'];
         }
 
         return $this->persist($id, $row['review_token'], $row['tracking_number'], $row, null);
     }
 
+    public function referenceMatchPolicy(): bool
+    {
+        return (bool) config('speeda_outbound.tracking_confirmation_enabled');
+    }
+
     public function autoScope(int $id): bool
     {
-        return (bool) config('speeda_outbound.readback_auto_enabled')
-            && (bool) config('speeda_outbound.readback_poll_enabled')
-            && $id > 0 && $id === (int) config('speeda_outbound.readback_auto_canary_order_id')
+        if (! config('speeda_outbound.readback_auto_enabled')
+            || ! config('speeda_outbound.readback_poll_enabled') || $id <= 0) {
+            return false;
+        }
+        if ($this->referenceMatchPolicy()) {
+            return true; // preview and locked persistence still restrict to eligible 4PX orders
+        }
+
+        return $id === (int) config('speeda_outbound.readback_auto_canary_order_id')
             && preg_match('/^[1-9][0-9]*$/D', (string) config('speeda_outbound.customer_id')) === 1
             && preg_match('/^[1-9][0-9]*$/D', (string) config('speeda_outbound.readback_auto_canary_provider_id')) === 1
             && preg_match('/^[a-f0-9]{64}$/D', (string) config('speeda_outbound.readback_auto_canary_identity')) === 1;
@@ -147,16 +159,22 @@ final class SpeedaReadbackApply
                 abort_if(DB::table('shipments')->where('id', '!=', $shipment->id)->where('tracking_number', $verifiedTracking)->exists(),
                     409, '单号已关联其他订单');
                 if ($actor === null) {
-                    abort_unless($this->autoScope($id)
-                        && ($row['provider_order_id'] ?? '') === (string) config('speeda_outbound.readback_auto_canary_provider_id'), 409, '速达账户订单身份未独立核实');
-                    // A staff correction/clear must never be undone by this one-shot canary.
-                    if ($order->operationalMarkers()->where('marker', 'speeda_auto_readback_applied')->exists()) {
+                    abort_unless($this->autoScope($id), 409, '速达自动回填未启用');
+                    // A staff correction/clear must never be undone by an automatic replay.
+                    if ($order->operationalMarkers()->where('marker', 'speeda_auto_readback_applied')->exists()
+                        && (! $this->referenceMatchPolicy() || blank($shipment->tracking_number)
+                            || $order->operationalMarkers()->where('marker', 'speeda_tracking_policy_confirmed')->exists())) {
                         return ['status' => 'auto_already_applied'];
                     }
-                    abort_unless(hash_equals((string) config('speeda_outbound.readback_auto_canary_identity'),
-                        $this->identityFingerprint($order, $row['provider_order_id'])), 409, '速达账户订单身份或待发货资料已变化');
+                    if ($this->referenceMatchPolicy()) {
+                        abort_unless($order->operationalMarkers()->where('marker', 'domestic_reviewed')->exists(), 409, '订单尚未通过国内发货审核');
+                    } else {
+                        abort_unless(($row['provider_order_id'] ?? '') === (string) config('speeda_outbound.readback_auto_canary_provider_id')
+                            && hash_equals((string) config('speeda_outbound.readback_auto_canary_identity'),
+                                $this->identityFingerprint($order, $row['provider_order_id'])), 409, '速达账户订单身份或待发货资料已变化');
+                    }
                 }
-                if ($shipment->tracking_number === $verifiedTracking) {
+                if ($shipment->tracking_number === $verifiedTracking && ! $this->referenceMatchPolicy()) {
                     return ['status' => 'noop', 'tracking_number' => $verifiedTracking];
                 }
                 $route = $shipment->only(['warehouse_id', 'carrier', 'service', 'carrier_service_id']);
@@ -174,15 +192,17 @@ final class SpeedaReadbackApply
                     && $saved->shipment->shipped_at === null
                     && $saved->shipment->tracking_number === $verifiedTracking, 409, '回填结果不符合待发货契约');
                 if ($actor === null) {
-                    $order->operationalMarkers()->create(['marker' => 'speeda_auto_readback_applied', 'marked_at' => now()]);
+                    $order->operationalMarkers()->firstOrCreate(['marker' => 'speeda_auto_readback_applied'], ['marked_at' => now()]);
                 }
                 app(AuditRecorder::class)->record(
                     $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem),
                     $actor ? 'speeda.manual_readback.applied' : 'speeda.auto_readback.applied',
                     get_class($shipment), $shipment->id,
                     before: ['tracking_number' => $shipment->tracking_number],
-                    after: ['tracking_number' => $verifiedTracking, 'provider_order_id' => $row['provider_order_id'], 'reference' => $ref],
-                    reason: $actor ? 'operator_verified_speeda_account_order' : 'independently_verified_speeda_canary_identity'
+                    after: ['tracking_number' => $verifiedTracking, 'provider_order_id' => $row['provider_order_id'], 'reference' => $ref,
+                        'account_verified' => $actor !== null || ! $this->referenceMatchPolicy(),
+                        'match_basis' => $actor ? 'operator_account_review' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_policy' : 'independent_canary')],
+                    reason: $actor ? 'operator_verified_speeda_account_order' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_match' : 'independently_verified_speeda_canary_identity')
                 );
 
                 // Owner-approved Speeda-only administrative confirmation policy.

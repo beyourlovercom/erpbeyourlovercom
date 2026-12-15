@@ -71,7 +71,7 @@ const props = withDefaults(defineProps<{
   view:string; rows:PageRows; viewCounts:Record<string,number>; canOperate:boolean; canReview:boolean; canLogisticsView?:boolean; canProcurementOperate?:boolean; canProcurementRelease?:boolean; canArchive?:boolean; canTrackingSync?:boolean
   trackingImportProvider:'4px'|'weship'|'generic'|null; trackingImportPreview:Preview|null; providerStatus:ProviderStatus
   carrierOptions:CarrierOption[]
-  speedaDispatch?:{enabled:boolean;label_enabled:boolean;readback_apply_enabled?:boolean;readback_poll_enabled?:boolean;tracking_confirmation_enabled?:boolean}
+  speedaDispatch?:{enabled:boolean;label_enabled:boolean;readback_apply_enabled?:boolean;readback_poll_enabled?:boolean;tracking_confirmation_enabled?:boolean;reference_auto_enabled?:boolean}
   globalGridPilotAvailable?:boolean
   globalGridPilotEnabled?:boolean
   gridSearch?:string
@@ -131,7 +131,7 @@ const speedaLabel=(row:Row)=>{
 }
 const speedaScope=computed(()=>props.rows.data.filter(row=>row.carrier==='4PX'&&(!selectedBulkOrderIds.value.length||selectedBulkOrderIds.value.includes(row.order_id))).map(row=>row.order_id))
 const speedaStatusText=(status:string)=>({
-  matched:'已查询到单号 · 账户身份待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
+  matched:props.speedaDispatch?.reference_auto_enabled?'原单号匹配 · 等待自动回填':'已查询到单号 · 账户身份待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
   auto_shipped:'已核实交运',tracking_confirmed:'速达规则自动确认 · 官网待同步',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
@@ -1021,7 +1021,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       <section v-if="view==='pending'" class="pending-batch-card">
         <div>
           <strong>待发货 · 批量登记</strong>
-          <small v-if="canOperate && speedaDispatch">速达人工下单 · {{ speedaDispatch.readback_poll_enabled?'每10分钟自动查询':'API 单号查询预览' }}；{{ speedaDispatch.readback_apply_enabled?(speedaDispatch.tracking_confirmation_enabled?'已核实的速达单号自动确认发货并同步官网。':'核对后回填单号，不确认发货。'):'暂不自动回填或确认发货。' }}</small>
+          <small v-if="canOperate && speedaDispatch">速达人工下单 · {{ speedaDispatch.readback_poll_enabled?'每10分钟自动查询':'API 单号查询预览' }}；{{ speedaDispatch.reference_auto_enabled?'原单号精确匹配后自动回填并确认发货，客户订单自动同步官网。':speedaDispatch.readback_apply_enabled?(speedaDispatch.tracking_confirmation_enabled?'已核实的速达单号自动确认发货并同步官网。':'核对后回填单号，不确认发货。'):'暂不自动回填或确认发货。' }}</small>
         </div>
         <div class="actions">
           <button v-if="canOperate && speedaDispatch" type="button" class="secondary" data-testid="speeda-readback-query" :disabled="speedaBusy||!speedaScope.length" @click="querySpeeda">{{ speedaBusy?'查询中…':'查询速达单号' }}（{{ selectedBulkOrderIds.length?'已选':'本页' }} {{ speedaScope.length }} 单）</button>
@@ -1034,7 +1034,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
 
       <section v-if="view==='pending' && speedaResults.length" class="pending-batch-card" data-testid="speeda-readback-results">
         <div><strong>速达查询结果</strong>
-          <small v-for="result in speedaResults" :key="result.order_id">{{ speedaOrderLabel(result.order_id) }}：{{ speedaStatusText(result.status) }}<template v-if="result.tracking_number"> · {{ result.tracking_number }}</template><template v-if="result.transfer_number"> · 转单号 {{ result.transfer_number }}</template> <button v-if="speedaDispatch?.readback_apply_enabled && result.status==='matched' && result.review_token" type="button" class="secondary" :disabled="speedaBusy" @click="applySpeeda(result)">核对后回填</button></small>
+          <small v-for="result in speedaResults" :key="result.order_id">{{ speedaOrderLabel(result.order_id) }}：{{ speedaStatusText(result.status) }}<template v-if="result.tracking_number"> · {{ result.tracking_number }}</template><template v-if="result.transfer_number"> · 转单号 {{ result.transfer_number }}</template> <button v-if="!speedaDispatch?.reference_auto_enabled && speedaDispatch?.readback_apply_enabled && result.status==='matched' && result.review_token" type="button" class="secondary" :disabled="speedaBusy" @click="applySpeeda(result)">核对后回填</button></small>
         </div><button type="button" class="secondary" @click="speedaResults=[]">关闭</button>
       </section>
       <section v-if="view==='stockout' && canOperate && selectedBulkOrderIds.length" class="pending-batch-card">
