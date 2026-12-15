@@ -81,7 +81,7 @@ final class SpeedaReadbackPreview
                     ->where('id', '!=', $order->shipment->id)->exists())) {
                 $evidence['status'] = 'tracking_conflict';
             }
-            // The public query is not account-scoped. No automatic apply from it.
+            // Public lookup does not attest account ownership; the Owner exact-reference policy accepts this limited evidence.
             $rows[$order->id] = ['order_id' => $order->id, 'reference' => $ref, ...$evidence,
                 'review_token' => $evidence['status'] === 'matched' ? $this->reviewToken($order, $ref, $evidence) : null];
         }

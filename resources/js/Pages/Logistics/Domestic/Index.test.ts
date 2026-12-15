@@ -1009,6 +1009,19 @@ describe('Speeda pending integration',()=>{
       expect(wrapper.get('[data-testid="speeda-readback-results"]').text()).toContain('速达规则自动确认')
     }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
   })
+  it('does not demand another manual account review under the automatic exact-reference policy',async()=>{
+    const post=vi.spyOn(axios,'post').mockResolvedValue({data:{preview:true,rows:[{order_id:1,status:'matched',tracking_number:'SYNTHETIC-123',review_token:'a'.repeat(64)}]}})
+    const rows={...baseProps.rows,data:[{...baseProps.rows.data[0],carrier:'4PX'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,speedaDispatch:{enabled:false,label_enabled:false,readback_apply_enabled:true,readback_poll_enabled:true,tracking_confirmation_enabled:true,reference_auto_enabled:true},globalGridPilotEnabled:false}})
+    try{
+      expect(wrapper.text()).toContain('原单号精确匹配后自动回填并确认发货')
+      await wrapper.get('[data-testid="speeda-readback-query"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="speeda-readback-results"]').text()).toContain('原单号匹配 · 等待自动回填')
+      expect(wrapper.findAll('button').some(b=>b.text()==='核对后回填')).toBe(false)
+      expect(post).toHaveBeenCalledTimes(1)
+    }finally{wrapper.unmount();post.mockRestore()}
+  })
   it('does not expose the pending action to readonly staff or other views',()=>{
     for(const props of [{...baseProps,canOperate:false},{...baseProps,view:'today'}]){
       const wrapper=mount(Index,{props:{...props,speedaDispatch:{enabled:true,label_enabled:true},globalGridPilotEnabled:false}})
