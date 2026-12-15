@@ -13,6 +13,16 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/_erp2/identity', OriginalErpIdentityController::class)
         ->name('erp2.original.identity');
 
+    Route::prefix('/account/mailboxes')->name('account.mailboxes.')->group(function (): void {
+        Route::get('/', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'index'])->name('index');
+        Route::get('/data', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'data'])->middleware('throttle:30,1,mailbox-data')->name('data');
+        Route::post('/provision', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'provision'])->middleware('throttle:10,1,mailbox-provision')->name('provision');
+        Route::post('/{mailbox}/settings', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'update'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:10,1,mailbox-settings')->name('update');
+        Route::post('/{mailbox}/grants', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'grant'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:20,1,mailbox-grants')->name('grants');
+        Route::post('/{mailbox}/default', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'defaultSender'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:20,1,mailbox-default')->name('default');
+        Route::post('/{mailbox}/test', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'testConnection'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:5,1,mailbox-test')->name('test');
+    });
+
     Route::get('/account/profile', [AccountController::class, 'profile'])->name('account.profile');
     Route::match(['put', 'patch'], '/account/profile', [AccountController::class, 'updateProfile'])->name('account.profile.update');
     Route::get('/account/password', [AccountController::class, 'password'])->name('account.password');

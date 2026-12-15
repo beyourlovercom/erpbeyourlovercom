@@ -1,0 +1,183 @@
+<?php
+
+namespace Tests\Feature\Identity;
+
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+final class MailboxSettingsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const MAILBOX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    private function pilot(): void
+    {
+        config(['byl_mail_center.pilot'=>true,'byl_mail_center.endpoint'=>'http://127.0.0.1:19876','byl_mail_center.signing_key'=>base64_encode(str_repeat('x',32))]);
+        Http::preventStrayRequests();
+    }
+
+    private function mailbox(array $extra = []): array
+    {
+        return $extra + ['id'=>self::MAILBOX,'address'=>'staff@example.test','kind'=>'personal','enabled'=>false,'read'=>true,'send'=>true,'manage'=>true,'sync_days'=>30,'default'=>false];
+    }
+
+    private function admin(): User
+    {
+        $user=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $permission=Permission::query()->firstOrCreate(['key'=>'system.permissions.manage'],['label'=>'Manage permissions']);
+        $user->customPermissions()->attach($permission);
+        return $user;
+    }
+
+    public function test_guest_external_and_disabled_accounts_cannot_access_settings(): void
+    {
+        $this->getJson('/account/mailboxes/data')->assertUnauthorized();
+        $external=User::factory()->create(['is_active'=>true]);
+        $role=Role::query()->firstOrCreate(['key'=>'dealer_external'],['label'=>'Dealer']);
+        $external->roles()->attach($role);
+        $this->actingAs($external)->getJson('/account/mailboxes/data')->assertForbidden();
+        $disabled=User::factory()->create(['is_active'=>false]);
+        $this->actingAs($disabled)->getJson('/account/mailboxes/data')->assertRedirect(route('login'));
+    }
+
+    public function test_offline_page_and_mutation_do_not_call_network(): void
+    {
+        $this->withoutVite();
+        Http::fake();
+        config(['byl_mail_center.pilot'=>false]);
+        $u=User::factory()->create(['is_active'=>true]);
+        $this->actingAs($u)->get('/account/mailboxes')->assertOk()->assertInertia(fn (Assert $p)=>$p->component('Identity/Account/Mailboxes')->where('canAdmin',false));
+        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('online',false)->assertJsonPath('mailboxes',[]);
+        $this->postJson('/account/mailboxes/provision',['address'=>'staff@example.test','password'=>'fixture','kind'=>'personal','sync_days'=>30])->assertStatus(503);
+        Http::assertNothingSent();
+    }
+
+    public function test_real_session_actor_signed_and_secret_never_projected(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        Http::fake(['http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>true,'mailboxes'=>[$this->mailbox(['password'=>'fixture-sensitive'])],'shared'=>[$this->mailbox(['kind'=>'shared'])]])]);
+        $r=$this->actingAs($u)->getJson('/account/mailboxes/data?actor=erp-999');
+        $r->assertOk()->assertJsonPath('admin',false)->assertJsonPath('shared',[])->assertJsonPath('mailboxes.0.address','staff@example.test')->assertDontSee('fixture-sensitive');
+        Http::assertSent(fn ($request)=>$request->hasHeader('X-BYL-Actor','erp-'.$u->id) && $request->hasHeader('X-BYL-Signature'));
+    }
+
+    public function test_personal_provision_no_enable_or_impersonation(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        Http::fake(['http://127.0.0.1:19876/v1/settings/provision'=>Http::response(['enabled'=>false],201)]);
+        $this->actingAs($u)->postJson('/account/mailboxes/provision',['address'=>'staff@example.test','password'=>'fixture','kind'=>'personal','sync_days'=>30,'actor'=>'erp-999','enabled'=>true])->assertOk()->assertJsonPath('ok',true)->assertDontSee('fixture');
+        Http::assertSent(fn ($request)=>$request->hasHeader('X-BYL-Actor','erp-'.$u->id) && !isset($request['actor']) && !isset($request['enabled']) && $request['sync_days']===30);
+        $this->postJson('/account/mailboxes/provision',['address'=>'shared@example.test','password'=>'fixture','kind'=>'shared','sync_days'=>30])->assertForbidden();
+        $this->postJson('/account/mailboxes/provision',['address'=>'staff@example.test','password'=>'fixture','kind'=>'personal','sync_days'=>0])->assertStatus(422);
+        Http::assertSentCount(1);
+    }
+
+    public function test_update_is_scoped_and_disabled_only(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        Http::fake([
+            'http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[$this->mailbox()]]),
+            'http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX.'/settings'=>Http::response(['updated'=>true]),
+        ]);
+        $data=['password'=>'fixture','sync_days'=>90,'address'=>'other@example.test','enabled'=>true];
+        $this->actingAs($u)->postJson('/account/mailboxes/'.str_repeat('b',32).'/settings',$data)->assertForbidden();
+        $this->postJson('/account/mailboxes/'.self::MAILBOX.'/settings',$data)->assertOk();
+        Http::assertSent(fn ($r)=>str_ends_with($r->url(),'/settings') && $r->method()==='POST' && $r['days']===90 && !isset($r['enabled']) && !isset($r['address']));
+    }
+
+    public function test_queued_authentication_is_not_reported_as_successful_login(): void
+    {
+        $this->pilot();
+        $owner=User::factory()->create(['is_active'=>true]);
+        Http::fake([
+            'http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[$this->mailbox([
+                'auth_state'=>'queued','auth_imap'=>false,'auth_smtp'=>false,'password'=>'fixture-secret',
+            ])],'shared'=>[]]),
+            'http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX.'/test'=>Http::response(['auth_state'=>'queued','job_id'=>str_repeat('f',32)]),
+        ]);
+        $this->actingAs($owner)->postJson('/account/mailboxes/'.self::MAILBOX.'/test',[])
+            ->assertStatus(202)->assertJsonPath('auth_state','queued')->assertJsonMissingPath('imap')->assertJsonMissingPath('job_id');
+        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('mailboxes.0.auth_state','queued')
+            ->assertJsonPath('mailboxes.0.auth_imap',false)->assertJsonPath('mailboxes.0.enabled',false)->assertDontSee('fixture-secret');
+    }
+
+    public function test_production_settings_pilot_requires_exact_operator_private_file_and_mailbox(): void
+    {
+        if (! function_exists('posix_geteuid')) $this->markTestSkipped('POSIX owner verification required');
+        $owner=User::factory()->create(['is_active'=>true]);
+        $other=User::factory()->create(['is_active'=>true]);
+        $dir=realpath(sys_get_temp_dir()).'/mail-production-pilot-'.bin2hex(random_bytes(12));
+        mkdir($dir,0700);
+        $key=$dir.'/key';$ca=$dir.'/ca.pem';
+        file_put_contents($key,random_bytes(32));chmod($key,0600);
+        file_put_contents($ca,'synthetic-fixture-ca');chmod($ca,0600);
+        $old=app()->environment();
+        try {
+            app()->instance('env','production');
+            config([
+                'byl_mail_center.pilot'=>false,
+                'byl_mail_center.production_settings'=>false,
+                'byl_mail_center.production_actor'=>'erp-'.$owner->id,
+                'byl_mail_center.production_address'=>'pilot@example.test',
+                'byl_mail_center.transport'=>'private_tls',
+                'byl_mail_center.endpoint'=>'https://100.99.21.57:18746',
+                'byl_mail_center.private_peer'=>'100.99.21.57',
+                'byl_mail_center.private_ca'=>$ca,
+                'byl_mail_center.signing_key'=>'',
+                'byl_mail_center.signing_key_file'=>$key,
+            ]);
+            Http::preventStrayRequests();
+            Http::fake([
+                'https://100.99.21.57:18746/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[],'shared'=>[]]),
+                'https://100.99.21.57:18746/v1/settings/provision'=>Http::response(['enabled'=>false],201),
+            ]);
+            $data=['address'=>'pilot@example.test','password'=>'fixture-only','kind'=>'personal','sync_days'=>30];
+            $gateway=app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
+            $this->assertSame(503,$gateway->call($owner,'GET','/v1/settings')['status']);
+            $this->assertSame(503,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertNothingSent();
+            config(['byl_mail_center.production_settings'=>true]);
+            $this->assertSame(503,$gateway->call($other,'POST','/v1/settings/provision',$data)['status']);
+            $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['address'=>'other@example.test']))['status']);
+            $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['sync_days'=>90]))['status']);
+            $this->assertSame(200,$gateway->call($owner,'GET','/v1/settings')['status']);
+            $this->assertSame(201,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertSentCount(2);
+            Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$owner->id) && $r->hasHeader('X-BYL-Signature'));
+            config(['byl_mail_center.signing_key_file'=>'','byl_mail_center.signing_key'=>base64_encode(random_bytes(32))]);
+            $this->assertSame(503,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertSentCount(2);
+        } finally {
+            app()->instance('env',$old);
+            unlink($key);unlink($ca);rmdir($dir);
+        }
+    }
+
+    public function test_admin_grant_only_existing_active_internal_user(): void
+    {
+        $this->pilot();
+        $admin=$this->admin();
+        $staff=User::factory()->create(['is_active'=>true]);
+        $disabled=User::factory()->create(['is_active'=>false]);
+        Http::fake([
+            'http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>true,'mailboxes'=>[],'shared'=>[$this->mailbox(['kind'=>'shared','grants'=>[]])]]),
+            'http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX.'/grants'=>Http::response(['updated'=>true]),
+        ]);
+        $url='/account/mailboxes/'.self::MAILBOX.'/grants';
+        $data=['employee_id'=>$staff->id,'read'=>true,'send'=>false,'manage'=>false];
+        $this->actingAs($staff)->postJson($url,$data)->assertForbidden();
+        $this->actingAs($admin)->postJson($url,$data)->assertOk();
+        Http::assertSent(fn ($r)=>str_ends_with($r->url(),'/grants') && $r->hasHeader('X-BYL-Actor','erp-'.$admin->id) && $r['actor']==='erp-'.$staff->id);
+        $this->postJson($url,array_replace($data,['employee_id'=>$disabled->id]))->assertForbidden();
+        $this->postJson($url,['employee_id'=>$disabled->id,'read'=>false,'send'=>false,'manage'=>false])->assertOk();
+    }
+}
