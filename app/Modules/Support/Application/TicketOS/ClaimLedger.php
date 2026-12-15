@@ -120,7 +120,13 @@ final class ClaimLedger
         if (!$this->currentReplacement($actor,$c)) return [];
         return OrderCostEntry::query()->where('order_id',$c->replacement_order_id)->whereIn('cost_type',self::COST_TYPES)
             ->where('status','confirmed')->whereIn('provenance',self::ACTUAL)->whereIn('currency',self::CURRENCIES)
-            ->where('amount','>',0)->orderBy('id')->get()->map(fn($e)=>$e->only(['id','cost_type','amount','currency','provenance','source_reference']))->all();
+            ->where('amount','>',0)->orderBy('id')->get()->map(fn($e)=>$e->only(['id','cost_type','amount','currency','provenance','source_reference'])+['revision'=>$this->costRevision($e)])->all();
+    }
+
+    private function costRevision(OrderCostEntry $entry):string
+    {
+        $fields=$entry->only(['id','order_id','cost_type','amount','currency','provenance','status','source_reference','effective_at','updated_at']);
+        return hash('sha256',json_encode($fields,JSON_THROW_ON_ERROR));
     }
 
     private function minor(string $amount):int
@@ -135,15 +141,18 @@ final class ClaimLedger
         $this->claim($actor,$id);
         $d=Validator::make($input,[
             'operation_id'=>['required','uuid'],
-            'action'=>['required',Rule::in(['prepare','submit','acknowledge','dispute','confirm','receive','reject'])],
+            'action'=>['required',Rule::in(['prepare','submit','acknowledge','dispute','confirm','receive','reject','reverse_receipt'])],
             'evidence_reference'=>['required','string','max:1000'],
             'cost_ids'=>['exclude_unless:action,prepare','required','array','min:1','max:20'],'cost_ids.*'=>['integer','distinct','min:1'],
+            'cost_revisions'=>['exclude_unless:action,prepare','required','array','min:1','max:20'],'cost_revisions.*'=>['required','string','regex:/^[a-f0-9]{64}$/D'],
             'responsibility_bps'=>['nullable','integer','min:1','max:10000'],
             'other_recovery'=>['nullable','string','max:20'],'amount'=>['nullable','string','max:20'],
             'receipt_reference'=>['nullable','string','max:200'],
+            'reverses_event_id'=>['exclude_unless:action,reverse_receipt','required','integer','min:1'],
             'receipt_method'=>['nullable',Rule::in(['cash','purchase_offset'])],
             'occurred_on'=>['required','date_format:Y-m-d','before_or_equal:today'],
         ])->validate();
+        abort_if($d['action']==='reverse_receipt'&&!$actor->can('system.permissions.manage'),403);
         ksort($d);
         $hash=hash('sha256',json_encode($d,JSON_THROW_ON_ERROR));
         DB::transaction(function()use($actor,$id,$d,$hash):void{
@@ -151,7 +160,7 @@ final class ClaimLedger
             $old=DB::table('support_claim_events')->where('operation_id',$d['operation_id'])->first();
             if($old){abort_unless((int)$old->claim_id===$id && (int)$old->actor_id===$actor->id && hash_equals($old->payload_hash,$hash),409,'操作编号已使用。');return;}
             abort_if(DB::table('support_claim_events')->where('claim_id',$id)->count()>=200,422,'流水上限，请联系财务核对。');
-            $from=$c->state;$to=$from;$updates=[];$amount=null;$receiptKey=null;
+            $from=$c->state;$to=$from;$updates=[];$amount=null;$receiptKey=null;$reverseId=null;$receiptMethod=null;
             switch($d['action']){
                 case 'prepare':
                     abort_unless($from==='draft',409,'仅草稿可核定费用。');
@@ -164,6 +173,7 @@ final class ClaimLedger
                     $gross=0;
                     foreach($entries as $e){
                         abort_unless(in_array($e->cost_type,self::COST_TYPES,true)&&$e->status==='confirmed'&&in_array($e->provenance,self::ACTUAL,true),422,'估算或未确认费用不可用于正式追偿。');
+                        abort_unless(isset($d['cost_revisions'][$e->id])&&hash_equals($this->costRevision($e),$d['cost_revisions'][$e->id]),409,'实际费用已变化，请刷新后重新核定。');
                         $n=$this->minor((string)$e->amount);abort_if($n<=0,422,'费用必须大于零。');
                         $key=hash('sha256','order-cost:'.$e->order_id.':'.$e->cost_type);
                         abort_if(DB::table('support_claim_costs')->where('source_key',$key)->exists(),409,'该费用已计入另一追偿，不得重复申请。');
@@ -191,14 +201,26 @@ final class ClaimLedger
                     abort_unless(in_array($from,['confirmed','partial'],true),409,'必须先确认追偿金额。');
                     $amount=$this->minor($d['amount']??'');
                     abort_unless($amount>0 && $amount+$c->received_minor<=$c->confirmed_minor && filled($d['receipt_reference']??null) && filled($d['receipt_method']??null),422,'赔付金额或财务凭证不完整，不能超过确认余额。');
+                    $receiptMethod=$d['receipt_method'];
                     $receiptKey=hash('sha256',mb_strtolower(trim($d['receipt_reference'])));
                     abort_if(DB::table('support_claim_events')->where('receipt_key',$receiptKey)->exists(),409,'该财务凭证已登记，不得重复赔付。');
                     $updates=['received_minor'=>$amount+$c->received_minor];$to=$updates['received_minor']==$c->confirmed_minor?'settled':'partial';break;
+                case 'reverse_receipt':
+                    abort_unless(in_array($from,['partial','settled'],true),409,'仅已登记赔付可冲正。');
+                    $original=DB::table('support_claim_events')->where('claim_id',$id)->where('id',$d['reverses_event_id'])->where('event_type','receive')->first();
+                    abort_unless($original && filled($d['receipt_reference']??null),422,'须选择本追偿原赔付流水并填写实际冲正凭证。');
+                    abort_if(DB::table('support_claim_events')->where('reverses_event_id',$original->id)->exists(),409,'该笔赔付已冲正。');
+                    abort_if($d['occurred_on']<$original->occurred_on,422,'冲正实际日期不得早于原赔付。');
+                    $amount=(int)$original->amount_minor;$reverseId=$original->id;$receiptMethod=$original->receipt_method;
+                    $receiptKey=hash('sha256',mb_strtolower(trim($d['receipt_reference'])));
+                    abort_if(DB::table('support_claim_events')->where('receipt_key',$receiptKey)->exists(),409,'该财务凭证已登记。');
+                    abort_unless($amount>0 && $amount<=$c->received_minor,409,'原赔付余额不一致，请核对。');
+                    $updates=['received_minor'=>$c->received_minor-$amount];$to=$updates['received_minor']>0?'partial':'confirmed';break;
                 case 'reject':
                     abort_unless(in_array($from,['submitted','acknowledged','disputed'],true),409,'已确认或赔付的记录不得直接拒赔。');$to='rejected';break;
             }
             DB::table('support_claims')->where('id',$id)->update($updates+['state'=>$to,'updated_at'=>now()]);
-            DB::table('support_claim_events')->insert(['claim_id'=>$id,'operation_id'=>$d['operation_id'],'payload_hash'=>$hash,'event_type'=>$d['action'],'from_state'=>$from,'to_state'=>$to,'amount_minor'=>$amount,'receipt_key'=>$receiptKey,'receipt_reference'=>$receiptKey ? $d['receipt_reference'] : null,'receipt_method'=>$receiptKey ? $d['receipt_method'] : null,'occurred_on'=>$d['occurred_on'],'evidence_reference'=>$d['evidence_reference'],'actor_id'=>$actor->id,'created_at'=>now(),'updated_at'=>now()]);
+            DB::table('support_claim_events')->insert(['claim_id'=>$id,'operation_id'=>$d['operation_id'],'payload_hash'=>$hash,'event_type'=>$d['action'],'from_state'=>$from,'to_state'=>$to,'amount_minor'=>$amount,'receipt_key'=>$receiptKey,'receipt_reference'=>$receiptKey ? $d['receipt_reference'] : null,'receipt_method'=>$receiptMethod,'reverses_event_id'=>$reverseId,'occurred_on'=>$d['occurred_on'],'evidence_reference'=>$d['evidence_reference'],'actor_id'=>$actor->id,'created_at'=>now(),'updated_at'=>now()]);
             $this->record($actor,$id,$d['action'],['from'=>$from,'to'=>$to,'amount_minor'=>$amount]);
         });
     }

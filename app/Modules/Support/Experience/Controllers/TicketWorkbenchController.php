@@ -75,6 +75,7 @@ final class TicketWorkbenchController
         if (! empty($f['assignee'])) $query->where('assigned_user_id', $f['assignee']);
         $tickets = $query->orderByDesc('id')->paginate((int) ($f['per_page'] ?? 20))->withQueryString()->through(fn ($t) => $this->ticketRow($t));
         return Inertia::render('Customers/Support/Workbench', [
+            'guideUrl'=>\App\Modules\Guides\Infrastructure\Models\GuideArticle::query()->published()->where('slug','ticket-os-v1')->exists()?route('guides.contextual',['slug'=>'ticket-os-v1']):null,
             'tickets' => $tickets, 'filters' => $f, 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
@@ -157,10 +158,14 @@ final class TicketWorkbenchController
     public function link(Request $request, SupportTicket $ticket, TicketOrderLinkService $service): RedirectResponse
     {
         $actor = $this->actor($request, true);
-        $data = $request->validate(['order_number' => ['required', 'string', 'max:100']]);
-        $orders = Order::query()->where('erp_order_id', trim($data['order_number']))->where('customer_id', $ticket->customer_id)->limit(2)->get();
-        abort_unless($ticket->customer_id && $orders->count() === 1 && TicketWorkbenchAccess::orderAllowed($actor, $orders->first()), 422, '没有找到唯一可访问且同客户的订单，请核对完整前台订单号。');
-        $service->link($actor, $ticket, $orders->first());
+        $data = $request->validate(['order_number'=>['required','string','max:100'],'confirmed_customer_id'=>['nullable','integer','min:1'],'identity_evidence'=>['nullable','string','max:1000']]);
+        $orders = Order::query()->where('erp_order_id',trim($data['order_number']))
+            ->when($ticket->customer_id,fn($q)=>$q->where('customer_id',$ticket->customer_id))->limit(2)->get();
+        abort_unless($orders->count()===1&&TicketWorkbenchAccess::orderAllowed($actor,$orders->first()),422,'没有找到唯一可访问订单，请核对完整前台订单号。');
+        if($ticket->customer_id===null){
+            abort_unless(!empty($data['confirmed_customer_id'])&&filled($data['identity_evidence']??null),422,'先人工核实客户档案编号及依据。');
+            $service->verifyCustomerAndLink($actor,$ticket,$orders->first(),(int)$data['confirmed_customer_id'],$data['identity_evidence']);
+        }else $service->link($actor,$ticket,$orders->first());
         return redirect()->route('ticket-os.show', $ticket);
     }
 

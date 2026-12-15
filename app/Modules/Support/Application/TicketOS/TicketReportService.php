@@ -71,7 +71,7 @@ final class TicketReportService
         foreach($quality as $r){$key=json_encode([$r->sku,$r->category,$r->responsibility]);$groups[$key]??=['sku'=>$r->sku,'category'=>$r->category,'responsibility'=>$r->responsibility,'events'=>0,'tickets'=>[]];$groups[$key]['events']++;$groups[$key]['tickets'][$r->support_ticket_id]=true;}
         foreach($groups as &$g)$g['tickets']=count($g['tickets']);unset($g);
         return ['period'=>$p->metadata(),'summary'=>['new'=>$new->count(),'resolved'=>count($resolved),'closed'=>count($closed),'reopened'=>count($reopened),'diagnoses'=>$quality->count()],
-            'staff'=>array_values($staff),'quality'=>array_values($groups),'new_tickets'=>$new->map(fn($r)=>(array)$r)->all()];
+            'staff'=>array_values($staff),'quality'=>array_values($groups),'sales_cohort'=>app(PaidSalesCohort::class)->read($actor,$p),'new_tickets'=>$new->map(fn($r)=>(array)$r)->all()];
     }
 
     public function claims(User $actor,TicketReportPeriod $p,string $kind='all',?int $target=null):array
@@ -93,7 +93,7 @@ final class TicketReportService
         $q->where(function($q)use($p){$q->whereNotIn('c.state',['settled','rejected'])
             ->orWhere('c.created_at','>=',$p->startUtc)->orWhereExists(fn($e)=>$e->selectRaw('1')->from('support_claim_events as e')->whereColumn('e.claim_id','c.id')->where('e.created_at','>=',$p->startUtc));});
         $claims=$this->bounded($q->orderBy('c.id')->select('c.*'));
-        $events=$this->bounded(DB::table('support_claim_events')->whereIn('claim_id',$claims->pluck('id'))->where('created_at','<',$p->endUtc)->orderBy('id'),30000)->groupBy('claim_id');
+        $events=$this->bounded(DB::table('support_claim_events')->whereIn('claim_id',$claims->pluck('id'))->where('created_at','<',$p->endUtc)->orderBy('id')->select(['id','claim_id','event_type','to_state','amount_minor','receipt_method','occurred_on','created_at']),30000)->groupBy('claim_id');
         $diagnoses=DB::table('support_ticket_diagnoses')->whereIn('id',$claims->pluck('diagnosis_id')->filter())->get(['id','category','root_cause'])->keyBy('id');
         $rows=[];$totals=[];$receipts=[];
         foreach($claims as $c){
@@ -112,9 +112,10 @@ final class TicketReportService
                 'period_submitted'=>$after['submitted']-$before['submitted'],'period_confirmed'=>$after['confirmed']-$before['confirmed'],'period_received'=>$after['received']-$before['received'],
                 'net_loss'=>$currency?(int)$c->net_minor:0,'responsibility_bps'=>$currency?(int)$c->responsibility_bps:null,'requested'=>$after['requested'],'confirmed'=>$after['confirmed'],'received'=>$after['received'],'ending_confirmed_due'=>$after['due'],'ending_unconfirmed'=>$after['pending'],
                 'cash_received'=>0,'offset_received'=>0];
-            foreach($inPeriod as $e)if($e->event_type==='receive'){
-                $r[$e->receipt_method==='purchase_offset'?'offset_received':'cash_received']+=(int)$e->amount_minor;
-                $receipts[]=['claim_id'=>(int)$c->id,'currency'=>$currency,'amount_minor'=>(int)$e->amount_minor,'method'=>$e->receipt_method,'occurred_on'=>$e->occurred_on,'recorded_at'=>$e->created_at];
+            foreach($inPeriod as $e)if(in_array($e->event_type,['receive','reverse_receipt'],true)){
+                $signed=(int)$e->amount_minor*($e->event_type==='reverse_receipt'?-1:1);
+                $r[$e->receipt_method==='purchase_offset'?'offset_received':'cash_received']+=$signed;
+                $receipts[]=['claim_id'=>(int)$c->id,'currency'=>$currency,'amount_minor'=>$signed,'method'=>$e->receipt_method,'occurred_on'=>$e->occurred_on,'recorded_at'=>$e->created_at];
             }
             $rows[]=$r;
         }
@@ -142,6 +143,7 @@ final class TicketReportService
             if($e->event_type==='submit')$submitted=$requested;
             if($e->event_type==='confirm')$confirmed=(int)$e->amount_minor;
             if($e->event_type==='receive')$received+=(int)$e->amount_minor;
+            if($e->event_type==='reverse_receipt')$received-=(int)$e->amount_minor;
         }
         $pending=in_array($state,['ready','submitted','acknowledged','disputed'],true)?$requested:0;
         return compact('state','currency','requested','submitted','confirmed','received','pending')+['due'=>$confirmed-$received];

@@ -63,6 +63,7 @@ final class TicketReportWorkbook
         $this->sheet($w,'产品质量',['SKU','问题分类','责任方','归因记录数','涉及工单数'],
             array_map(fn($r)=>[$r['sku']??'未定位',self::CATEGORIES[$r['category']]??'其他',self::RESPONSIBILITIES[$r['responsibility']]??'待判定',$r['events'],$r['tickets']],$data['quality']));
         $this->sheet($w,'新增工单',['工单号','创建时间 UTC','优先级'],array_map(fn($r)=>['TKT-'.str_pad((string)$r['id'],8,'0',STR_PAD_LEFT),$r['opened_at'],$r['priority']],$data['new_tickets']));
+        if(!empty($data['sales_cohort']))$this->sheet($w,'付费销售批次质量',['SKU','确认付费件数','商品行数','最新归因为工厂质量的商品行','受影响商品行比例 %'],array_map(fn($r)=>[$r['sku'],$r['paid_units'],$r['paid_lines'],$r['factory_issue_lines'],$r['affected_line_pct']],$data['sales_cohort']));
         return $w;
     }
 

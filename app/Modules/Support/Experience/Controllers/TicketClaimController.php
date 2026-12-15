@@ -56,9 +56,9 @@ final class TicketClaimController
         return Inertia::render('Customers/Support/ClaimDetail',[
             'claim'=>$view,'identity'=>$snapshot,
             'costs'=>DB::table('support_claim_costs')->where('claim_id',$claim)->orderBy('id')->get()->map(fn($r)=>['id'=>$r->id,'amount_minor'=>$r->amount_minor,'currency'=>$r->currency,'source'=>json_decode($r->source_snapshot,true,512,JSON_THROW_ON_ERROR)]),
-            'events'=>DB::table('support_claim_events')->where('claim_id',$claim)->orderByDesc('id')->get(['id','event_type','from_state','to_state','amount_minor','receipt_reference','receipt_method','occurred_on','evidence_reference','actor_id']),
+            'events'=>DB::table('support_claim_events')->where('claim_id',$claim)->orderByDesc('id')->get(['id','event_type','from_state','to_state','amount_minor','receipt_reference','receipt_method','occurred_on','evidence_reference','actor_id','reverses_event_id']),
             'candidates'=>$c->state==='draft'?$ledger->candidates($actor,$c):[],
-            'canOperate'=>ClaimLedger::allows($actor,true),'today'=>now('Asia/Shanghai')->toDateString(),
+            'canOperate'=>ClaimLedger::allows($actor,true),'canReverse'=>ClaimLedger::allows($actor,true)&&$actor->can('system.permissions.manage'),'today'=>now('Asia/Shanghai')->toDateString(),
         ]);
     }
 

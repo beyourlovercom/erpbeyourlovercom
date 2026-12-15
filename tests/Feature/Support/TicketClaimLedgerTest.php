@@ -72,6 +72,13 @@ final class TicketClaimLedgerTest extends TestCase
 
     private function event(int $id,string $action,array $extra=[]):array
     {
+        if($action==='prepare'&&!isset($extra['cost_revisions'])){
+            $claim=DB::table('support_claims')->where('id',$id)->first();
+            $reader=app(\App\Modules\Support\Application\TicketOS\ClaimLedger::class);
+            // Invalid source rows still carry a placeholder so backend checks actual scope/provenance first.
+            $extra['cost_revisions']=array_fill_keys($extra['cost_ids']??[],str_repeat('0',64));
+            foreach($reader->candidates(auth()->user(),$claim) as $candidate)if(in_array($candidate['id'],$extra['cost_ids']??[]))$extra['cost_revisions'][$candidate['id']]=$candidate['revision'];
+        }
         return array_merge(['operation_id'=>(string)Str::uuid(),'action'=>$action,'evidence_reference'=>'Synthetic evidence','occurred_on'=>now()->toDateString()],$extra);
     }
 
@@ -247,6 +254,108 @@ final class TicketClaimLedgerTest extends TestCase
         $book->disconnectWorksheets();
         $this->get('/ticket-os/reports/export?'.$q.'&report=claims')->assertForbidden();
         $this->travelBack();
+    }
+
+    public function test_reversal_requires_authority_preserves_original_and_moves_balance_in_current_month():void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-20 04:00:00','UTC'));
+        $f=$this->fixture();$id=$this->createLogistics($f);$url='/ticket-os/claims/'.$id.'/events';
+        $this->post($url,$this->event($id,'prepare',['cost_ids'=>[$f['a']->id],'responsibility_bps'=>10000,'other_recovery'=>'0']))->assertRedirect();
+        $this->post($url,$this->event($id,'submit'))->assertRedirect();
+        $this->post($url,$this->event($id,'confirm',['amount'=>'80']))->assertRedirect();
+        $this->post($url,$this->event($id,'receive',['amount'=>'80','receipt_reference'=>'REV-ORIGINAL','receipt_method'=>'cash']))->assertRedirect();
+        $original=DB::table('support_claim_events')->where('event_type','receive')->first();
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-10 04:00:00','UTC'));
+        $payload=$this->event($id,'reverse_receipt',['reverses_event_id'=>$original->id,'receipt_reference'=>'REV-CORRECTION']);
+        $this->postJson($url,$payload)->assertForbidden();
+        $admin=$this->user(['customers.view','customers.operate','orders.view','analysis.view','system.permissions.manage']);
+        $this->actingAs($admin)->post($url,$payload)->assertRedirect();
+        $this->post($url,$payload)->assertRedirect();
+        $this->postJson($url,$this->event($id,'reverse_receipt',['reverses_event_id'=>$original->id,'receipt_reference'=>'REV-AGAIN']))->assertStatus(409);
+        $this->assertDatabaseHas('support_claims',['id'=>$id,'received_minor'=>0,'confirmed_minor'=>8000,'state'=>'confirmed']);
+        $this->assertDatabaseHas('support_claim_events',['id'=>$original->id,'event_type'=>'receive','amount_minor'=>8000]);
+        $this->assertDatabaseHas('support_claim_events',['reverses_event_id'=>$original->id,'event_type'=>'reverse_receipt','amount_minor'=>8000]);
+        $this->get('/ticket-os/reports?mode=month&from=2026-11-01')->assertOk()->assertInertia(fn($p)=>$p->where('claims.rows.0.state','settled')->where('claims.rows.0.ending_confirmed_due',0));
+        $this->get('/ticket-os/reports?mode=month&from=2026-12-01')->assertOk()->assertInertia(fn($p)=>$p->where('claims.rows.0.period_received',-8000)->where('claims.rows.0.ending_confirmed_due',8000));
+        $this->travelBack();
+    }
+
+    public function test_paid_cohort_counts_root_paid_units_and_distinct_latest_factory_lines():void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-10 04:00:00','UTC'));
+        $f=$this->fixture('damaged');
+        $f['root']->update(['source_type'=>'woocommerce']);
+        $f['root']->financials()->create(['currency'=>'USD','provider_order_status'=>'processing','paid_at'=>now(),'provider_order_total'=>'25.00','amount_paid'=>'25.00']);
+        $f['item']->update(['quantity'=>3]);
+        $url='/ticket-os/'.$f['ticket']->id.'/diagnoses';
+        $data=['category'=>'function','symptom'=>'Synthetic defect','root_cause'=>'Verified synthetic cause','responsibility'=>'factory','evidence_reference'=>'EVIDENCE','order_item_id'=>$f['item']->id];
+        $this->post($url,$data)->assertRedirect();$this->post($url,$data)->assertRedirect();
+        $this->get('/ticket-os/reports?mode=month&from=2026-11-01')->assertOk()->assertInertia(fn($p)=>$p->has('operations.sales_cohort',1)->where('operations.sales_cohort.0.paid_units',3)->where('operations.sales_cohort.0.paid_lines',1)->where('operations.sales_cohort.0.factory_issue_lines',1)->where('operations.sales_cohort.0.affected_line_pct',100));
+        $f['root']->financials()->update(['provider_order_status'=>'refunded']);
+        $this->get('/ticket-os/reports?mode=month&from=2026-11-01')->assertOk()->assertInertia(fn($p)=>$p->has('operations.sales_cohort',0));
+        $this->travelBack();
+    }
+
+    public function test_mail_reference_offline_denies_write_and_mock_reauthorizes_each_read():void
+    {
+        $f=$this->fixture();
+        $actor=$f['actor'];$ticket=$f['ticket'];
+        $input=['mailbox_ref'=>'box-1','thread_ref'=>'thread-1','audience'=>'customer'];
+        $offline=app(\App\Modules\Support\Application\TicketOS\MailReferenceService::class);
+        try{$offline->link($actor,$ticket,$input);self::fail('Offline must not write');}
+        catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){self::assertSame(503,$e->getStatusCode());}
+        $this->app->instance(\App\Modules\Support\Application\TicketOS\MailThreadReader::class,new \App\Modules\Support\Application\TicketOS\MockMailThreadReader([[$actor->id,'box-1','thread-1']]));
+        $service=app(\App\Modules\Support\Application\TicketOS\MailReferenceService::class);
+        $id=$service->link($actor,$ticket,$input);self::assertSame($id,$service->link($actor,$ticket,$input));
+        self::assertCount(1,$service->visible($actor,$ticket)['links']);
+        $other=$this->user(['customers.view','orders.view','customers.operate']);
+        self::assertCount(0,$service->visible($other,$ticket)['links']);
+        self::assertSame(['available'=>false,'links'=>[]],$offline->visible($actor,$ticket));
+        self::assertSame(1,DB::table('support_ticket_mail_links')->count());
+        try{$service->link($actor,$ticket,array_merge($input,['audience'=>'factory']));self::fail('Audience mismatch');}
+        catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){self::assertSame(409,$e->getStatusCode());}
+    }
+
+    public function test_changed_cost_preview_cannot_be_submitted():void
+    {
+        $f=$this->fixture();$id=$this->createLogistics($f);$url='/ticket-os/claims/'.$id.'/events';
+        $payload=$this->event($id,'prepare',['cost_ids'=>[$f['a']->id],'responsibility_bps'=>10000,'other_recovery'=>'0']);
+        $f['a']->update(['amount'=>'81.00']);
+        $this->postJson($url,$payload)->assertStatus(409);
+        self::assertSame(0,DB::table('support_claim_costs')->count());
+        $this->post($url,$this->event($id,'prepare',['cost_ids'=>[$f['a']->id],'responsibility_bps'=>10000,'other_recovery'=>'0']))->assertRedirect();
+        $this->assertDatabaseHas('support_claims',['id'=>$id,'requested_minor'=>8100]);
+    }
+
+    public function test_synthetic_thousand_claim_report_and_xlsx_volume():void
+    {
+        $f=$this->fixture();$actor=$f['actor'];
+        $now=now();$stamp=$now->toDateTimeString();$day=$now->toDateString();
+        $rows=[];
+        for($i=0;$i<1000;$i++)$rows[]=[
+            'support_ticket_id'=>$f['ticket']->id,'root_order_id'=>$f['root']->id,'replacement_order_id'=>$f['replacement']->id,
+            'kind'=>'logistics','identity_key'=>hash('sha256','scale-'.$i),'warehouse_id'=>$f['wh1']->id,'counterparty_name'=>'Synthetic Scale Warehouse',
+            'identity_snapshot'=>json_encode(['root_number'=>'SCALE-'.$i,'replacement_number'=>'SCALE-R-'.$i,'original_carrier'=>'USPS','original_tracking_number'=>'SCALE-TRACK-'.$i]),
+            'evidence_reference'=>'Synthetic volume only','state'=>'partial','currency'=>'USD','net_minor'=>13000,'requested_minor'=>13000,'confirmed_minor'=>10000,'received_minor'=>4000,'created_by'=>$actor->id,'created_at'=>$stamp,'updated_at'=>$stamp,
+        ];
+        foreach(array_chunk($rows,100) as $chunk)DB::table('support_claims')->insert($chunk);
+        $events=[];
+        foreach(DB::table('support_claims')->pluck('id') as $id){
+            foreach([['prepare','draft','ready',null],['submit','ready','submitted',null],['confirm','submitted','confirmed',10000],['receive','confirmed','partial',4000]] as [$kind,$from,$to,$amount]){
+                $events[]=['claim_id'=>$id,'operation_id'=>(string)Str::uuid(),'payload_hash'=>hash('sha256',$id.'-'.$kind),'event_type'=>$kind,'from_state'=>$from,'to_state'=>$to,'amount_minor'=>$amount,'receipt_method'=>$kind==='receive'?'cash':null,'evidence_reference'=>'Synthetic scale','actor_id'=>$actor->id,'occurred_on'=>$day,'created_at'=>$stamp,'updated_at'=>$stamp];
+            }
+            if(count($events)>=400){DB::table('support_claim_events')->insert($events);$events=[];}
+        }
+        if($events)DB::table('support_claim_events')->insert($events);
+        $p=\App\Modules\Support\Application\TicketOS\TicketReportPeriod::from(['mode'=>'month']);
+        $start=microtime(true);
+        $data=app(\App\Modules\Support\Application\TicketOS\TicketReportService::class)->claims($actor,$p,'logistics',$f['wh1']->id);
+        self::assertCount(1000,$data['rows']);self::assertSame(6000000,$data['totals'][0]['ending_confirmed_due']);
+        $book=app(\App\Modules\Support\Application\TicketOS\TicketReportWorkbook::class)->claims($data);
+        $path=tempnam(sys_get_temp_dir(),'ticket-volume-');
+        try{(new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);self::assertGreaterThan(10000,filesize($path));}
+        finally{unlink($path);$book->disconnectWorksheets();}
+        fwrite(STDOUT,sprintf("SYNTHETIC_1000_CLAIMS_4000_EVENTS_XLSX_SECONDS=%.3f PEAK_MB=%.1f\n",microtime(true)-$start,memory_get_peak_usage(true)/1048576));
     }
 
     public function test_claim_finance_scope_and_default_off():void

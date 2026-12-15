@@ -58,6 +58,24 @@ final class TicketWorkbenchTest extends TestCase
         self::assertFalse(collect(app(ErpShellNavigation::class)->for($limited))->contains('key', 'ticket-os'));
     }
 
+    public function test_guide_import_dry_run_publication_context_and_no_overwrite():void
+    {
+        $manager=$this->user(['guides.manage','customers.view','orders.view']);
+        $reader=$this->user(['customers.view','orders.view']);
+        $denied=$this->user(['customers.view']);
+        $args=['--actor-id'=>$manager->id];
+        $this->artisan('guides:import-ticket-os-manual',$args)->assertSuccessful();
+        self::assertSame(0,DB::table('guide_articles')->where('slug','ticket-os-v1')->count());
+        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertSuccessful();
+        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertSuccessful();
+        $this->actingAs($reader)->get('/guides/help/ticket-os-v1')->assertOk()->assertInertia(fn($p)=>$p->component('Guides/Show')->where('guide.slug','ticket-os-v1'));
+        $this->get('/ticket-os')->assertOk()->assertInertia(fn($p)=>$p->where('guideUrl',route('guides.contextual',['slug'=>'ticket-os-v1'])));
+        $this->actingAs($denied)->get('/guides/help/ticket-os-v1')->assertForbidden();
+        DB::table('guide_articles')->where('slug','ticket-os-v1')->update(['markdown_body'=>'Manual edit']);
+        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertFailed();
+        self::assertSame('Manual edit',DB::table('guide_articles')->where('slug','ticket-os-v1')->value('markdown_body'));
+    }
+
     public function test_create_update_order_link_notes_and_diagnosis(): void
     {
         $operator = $this->user(['customers.view', 'customers.operate', 'orders.view']);
@@ -84,6 +102,40 @@ final class TicketWorkbenchTest extends TestCase
         self::assertSame('resolved', $ticket->fresh()->status);
         $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('orders', 2)->has('notes', 1)->has('diagnoses', 2)->where('ticket.status', 'resolved'));
         $this->get('/ticket-os/quality')->assertOk()->assertInertia(fn ($p) => $p->has('productRows', 2)->where('productRows.0.sku', 'WB-SKU'));
+    }
+
+    public function test_unbound_ticket_requires_explicit_verified_customer_before_link():void
+    {
+        $actor=$this->user(['customers.view','customers.operate','orders.view']);
+        $customer=Customer::query()->create(['name'=>'Synthetic customer','source_type'=>'manual']);
+        $other=Customer::query()->create(['name'=>'Synthetic other','source_type'=>'manual']);
+        $order=$this->order($customer);$otherOrder=$this->order($other);
+        $this->actingAs($actor)->post('/ticket-os',['subject'=>'Unbound','priority'=>'normal'])->assertRedirect();
+        $ticket=SupportTicket::query()->firstOrFail();$url='/ticket-os/'.$ticket->id.'/orders';
+        $this->postJson($url,['order_number'=>$order->erp_order_id])->assertStatus(422);
+        $this->postJson($url,['order_number'=>$order->erp_order_id,'confirmed_customer_id'=>$other->id,'identity_evidence'=>'Synthetic verification'])->assertStatus(422);
+        self::assertNull($ticket->fresh()->customer_id);
+        $this->post($url,['order_number'=>$order->erp_order_id,'confirmed_customer_id'=>$customer->id,'identity_evidence'=>'Synthetic verification'])->assertRedirect();
+        self::assertSame($customer->id,$ticket->fresh()->customer_id);
+        $this->postJson($url,['order_number'=>$otherOrder->erp_order_id,'confirmed_customer_id'=>$other->id,'identity_evidence'=>'Wrong'])->assertStatus(422);
+        self::assertSame(1,DB::table('support_ticket_order_links')->count());
+        self::assertSame(1,DB::table('audit_records')->where('action','support_ticket.customer_verified')->count());
+    }
+
+    public function test_operations_report_bounded_synthetic_volume():void
+    {
+        $actor=$this->user(['customers.view','orders.view']);
+        $now=now();$rows=[];
+        for($i=0;$i<1000;$i++)$rows[]=['subject'=>'Synthetic scale '.$i,'status'=>'open','priority'=>'normal','source_type'=>'manual','opened_at'=>$now,'created_at'=>$now,'updated_at'=>$now];
+        foreach(array_chunk($rows,100) as $chunk)DB::table('support_tickets')->insert($chunk);
+        $period=\App\Modules\Support\Application\TicketOS\TicketReportPeriod::from(['mode'=>'month']);
+        $start=microtime(true);
+        $data=app(\App\Modules\Support\Application\TicketOS\TicketReportService::class)->operations($actor,$period);
+        self::assertSame(1000,$data['summary']['new']);
+        $book=app(\App\Modules\Support\Application\TicketOS\TicketReportWorkbook::class)->operations($data);
+        self::assertSame(1001,$book->getSheetByName('新增工单')->getHighestDataRow());
+        $book->disconnectWorksheets();
+        fwrite(STDOUT,sprintf("SYNTHETIC_1000_REPORT_SECONDS=%.3f PEAK_MB=%.1f\n",microtime(true)-$start,memory_get_peak_usage(true)/1048576));
     }
 
     public function test_cross_customer_and_unlinked_sku_and_unverified_responsibility_rejected(): void
