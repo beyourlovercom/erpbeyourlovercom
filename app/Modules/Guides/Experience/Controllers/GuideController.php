@@ -39,6 +39,12 @@ final class GuideController
 
     public function contextualManual(Request $request, string $slug): Response
     {
+        if($slug==='billing-manager-finance-v13'){
+            abort_unless(config('billing_manager.enabled')&&config('billing_manager.finance_enabled'),404);
+            $user=$request->user();
+            abort_unless($user&&$user->is_active&&$user->can('billing.review')&&$user->can('accounting.view')&&$user->can('analysis.view'),403);
+            return $this->show($request,GuideArticle::query()->published()->where('slug',$slug)->firstOrFail());
+        }
         if($slug==='billing-manager-core-v13'){
             abort_unless(config('billing_manager.enabled'),404);
             $user=$request->user();

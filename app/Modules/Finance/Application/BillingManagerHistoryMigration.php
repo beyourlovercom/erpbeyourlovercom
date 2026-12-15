@@ -88,6 +88,8 @@ final class BillingManagerHistoryMigration
             $slot=$r['warehouse_id'].':'.$d['month'];
             abort_if(isset($slots[$slot]),409,'Multiple source documents for one slot require separate finance consolidation.');
             $slots[$slot]=true;
+            $sameSlot=$plan->filter(fn($other)=>$other['batch_id']!==$r['batch_id']&&$other['warehouse_id']===$r['warehouse_id']&&$other['suggested_month']===$d['month']&&$other['sha256']!==$r['sha256']);
+            abort_if($sameSlot->isNotEmpty(),409,'Another historical source occupies the suggested month; finance must consolidate before archive.');
             if($r['state']==='ORIGINAL_ALREADY_ARCHIVED'){
                 $matching=collect($r['existing_versions'])->first(fn($v)=>$v['warehouse_id']===$r['warehouse_id']&&$v['month']===$d['month']);
                 abort_unless($matching,409,'Original is archived in another slot.');

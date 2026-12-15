@@ -217,6 +217,13 @@ final class WarehouseBillingCenterTest extends TestCase
             $month=app(\App\Modules\Finance\Application\BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];
             self::assertNull($month['fee_fen']);
             self::assertSame('pending',$month['state']);
+            $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+            $original=$archive->slot($w->id,'2026-11');
+            $new=$archive->upload($w,'2026-11',UploadedFile::fake()->createWithContent('corrected.csv','fee,amount'.PHP_EOL.'shipping,19'),['generation'=>1,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$operator);
+            self::assertSame('UNCHANGED',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            self::assertSame((int)$new['id'],(int)$archive->slot($w->id,'2026-11')->current_version_id);
+            $this->assertDatabaseCount('warehouse_monthly_bill_versions',2);
+            self::assertSame($before,$snapshot());
             unlink($dir.'/'.$b->original_filename);
             self::assertSame('ORIGINAL_MISSING',$svc->plan()[0]['state']);
         }finally{
