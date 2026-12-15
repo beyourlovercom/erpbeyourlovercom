@@ -28,7 +28,7 @@ final class MailCenterSettingsGateway
             require_once base_path('apps/byl-mail-center/erp_contract.php');
             $body = $method === 'POST' ? json_encode((object) $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : '';
             $headers = \bylMailCenterHeaders($key, $method, $path, 'erp-'.(string) $actor->getAuthIdentifier(), (string) time(), bin2hex(random_bytes(16)), $body);
-            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout(5)->withoutRedirecting();
+            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout(5)->withoutRedirecting()->withOptions(['proxy' => '']);
             if ($method === 'POST') {
                 $client = $client->withBody($body, 'application/json');
             }

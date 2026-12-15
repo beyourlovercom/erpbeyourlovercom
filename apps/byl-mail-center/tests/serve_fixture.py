@@ -14,7 +14,7 @@ if __name__=="__main__":
     store=Store(root/"data",os.urandom(32))
     key=base64.b64decode(os.environ["BYL_FIXTURE_SIGNING_KEY"],validate=True)
     admin=os.environ["BYL_FIXTURE_ADMIN"]
-    server=make_server(Service(store,key,admins=(admin,)))
+    server=make_server(Service(store,key,admins=(admin,),settings_only=True))
     print(server.server_port,flush=True)
     try:
         server.serve_forever()

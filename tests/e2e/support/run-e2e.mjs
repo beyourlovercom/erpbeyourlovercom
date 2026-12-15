@@ -1,4 +1,7 @@
-import { writeFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,6 +14,7 @@ import {
 } from './e2e-environment.mjs';
 
 let activeRun;
+let mailFixture;
 const abortController = new AbortController();
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -44,6 +48,7 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
+    if (process.env.BYL_E2E_SUITE === 'mailbox-offline') env.BYL_MAIL_CENTER_PILOT = 'false';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
     }
@@ -79,7 +84,36 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing'].includes(suite)) {
+    if (suite === 'mailbox-pilot') {
+        const python = process.env.BYL_MAIL_TEST_PYTHON;
+        if (!python || !path.isAbsolute(python)) throw new Error('Isolated Python test runtime required');
+        assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
+        const fixtureRoot=path.join(runRoot,'byl-mail-fixture-browser');
+        await mkdir(fixtureRoot,{mode:0o700});
+        const signingKey=randomBytes(32).toString('base64');
+        const admin=execFileSync('php',['-r',
+            '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
+            {env,encoding:'utf8'}).trim();
+        if (!/^\d+$/.test(admin)) throw new Error('Synthetic admin missing');
+        mailFixture=spawn(python,['apps/byl-mail-center/tests/serve_fixture.py'],{
+            env:{...env,BYL_FIXTURE_ROOT:fixtureRoot,BYL_FIXTURE_SIGNING_KEY:signingKey,BYL_FIXTURE_ADMIN:'erp-'+admin,PYTHONDONTWRITEBYTECODE:'1'},
+            stdio:['ignore','pipe','inherit'],
+        });
+        const port=await new Promise((resolve,reject)=>{
+            const timeout=setTimeout(()=>reject(new Error('Fixture readiness timeout')),10000);
+            mailFixture.once('error',e=>{clearTimeout(timeout);reject(e)});
+            mailFixture.once('exit',()=>{clearTimeout(timeout);reject(new Error('Fixture stopped before readiness'))});
+            mailFixture.stdout.once('data',data=>{
+                clearTimeout(timeout);
+                const result=data.toString().trim();
+                if (!/^\d+$/.test(result)) reject(new Error('Invalid loopback readiness'));
+                else resolve(result);
+            });
+        });
+        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:signingKey});
+    }
+
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -92,7 +126,11 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'blog-publishing'
+    const testArgs = suite === 'mailbox-pilot'
+        ? [playwrightCli,'test','tests/e2e/shell/mailbox-pilot.spec.ts','--project=chromium','--timeout=45000']
+        : suite === 'mailbox-offline'
+        ? [playwrightCli,'test','tests/e2e/shell/mailbox-offline.spec.ts','--project=chromium','--timeout=45000']
+        : suite === 'blog-publishing'
         ? [playwrightCli,'test','tests/e2e/shell/blog-publishing.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'product-tags'
         ? [playwrightCli,'test','tests/e2e/shell/product-tags.spec.ts','--project=chromium','--timeout=90000']
@@ -144,6 +182,11 @@ async function main() {
             await runFoundation();
         }
     } finally {
+        if (mailFixture?.pid && mailFixture.exitCode === null && mailFixture.signalCode === null) {
+            const exited=once(mailFixture,'exit');
+            mailFixture.kill('SIGTERM');
+            await exited;
+        }
         if (activeRun?.runRoot) {
             await cleanupDisposableRun(activeRun.runRoot);
             process.stdout.write('E2E_CLEANUP=PASS\n');

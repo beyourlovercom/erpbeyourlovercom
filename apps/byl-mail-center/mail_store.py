@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from email import policy
 from email.parser import BytesParser
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -109,7 +109,7 @@ class Store:
         if self.db.exists():
             if self.db.is_symlink() or self.db.stat().st_mode & 0o077:
                 raise ValueError("private database required")
-            with sqlite3.connect(str(self.db)) as c:
+            with closing(sqlite3.connect(str(self.db))) as c:
                 names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if names and "meta" not in names:
                     raise ValueError("unsupported plaintext prototype schema")

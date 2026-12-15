@@ -112,7 +112,7 @@ function saveGrant() {
       </section>
       <section class="mail-panel"><header><h3>默认发件设置</h3></header><div class="mail-body mvp-form-grid"><label>默认邮箱<select :disabled="busy || !defaultRows.length" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label><label>邮件签名（后续 M8）<input readonly value="由邮件中心模板与签名模块管理"></label></div></section>
       <section class="mail-panel"><header><h3>服务状态</h3><button class="mvp-button" :disabled="busy" @click="refresh">刷新状态</button></header><div class="mail-body">{{ online ? '独立配置服务在线；真实收发未开放。' : '独立服务尚未启用或不可用。' }}</div></section>
-      <div v-if="modal" class="mail-overlay" @click.self="reset"><section class="mail-dialog mail-panel" role="dialog" aria-modal="true" aria-labelledby="mail-title"><header><h3 id="mail-title">{{ modal === 'grant' ? '共享邮箱授权' : '配置邮箱' }}</h3><button class="mvp-button" :disabled="busy" @click="reset">关闭</button></header>
+      <div v-if="modal" class="mail-overlay" @click.self="!busy && reset()"><section class="mail-dialog mail-panel" role="dialog" aria-modal="true" aria-labelledby="mail-title"><header><h3 id="mail-title">{{ modal === 'grant' ? '共享邮箱授权' : '配置邮箱' }}</h3><button class="mvp-button" :disabled="busy" @click="reset">关闭</button></header>
         <form v-if="modal !== 'grant'" class="mail-body mvp-form" @submit.prevent="save">
           <p v-if="error && feedback" class="mail-warning" role="alert">{{ feedback }}</p>
           <div class="mvp-form-grid"><label>邮箱地址<input v-model="address" type="email" required :readonly="modal==='edit'" autocomplete="off"></label>

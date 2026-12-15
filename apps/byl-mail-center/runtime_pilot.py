@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mail_store import Store, checked_id
 from service_api import Service, make_server
@@ -72,7 +72,7 @@ def backup(root, store_key, backup_key, output):
         if not store.health():
             raise ValueError("unhealthy source")
         # No worker or API process can run under this lock. Do not copy SQLite sidecars.
-        with sqlite3.connect(str(store.db)) as c:
+        with closing(sqlite3.connect(str(store.db))) as c:
             if c.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
                 c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
