@@ -143,3 +143,46 @@ Lifecycle registry missing-entry failure identified and fixed locally.
 Focused 11 PHPUnit tests / 66 assertions PASS. Full browser UAT, exact original
 upload replay, complete all-warehouse bills, owner and payment exceptions,
 confirmed same-period reconciliation and latest CI remain release gates.
+
+## R7.1 final UAT / R8 release gate — 2026-12-15
+
+Prior GitHub head d1d63ce6: 10/10 checks SUCCESS. Integrated main through
+0c52bd5d (PR1194), no merge conflicts. Production active release verified
+erp-speeda-readback-pr1194-0c52bd5d-20261215. No production migration or write.
+
+Exact original files on China Mac (SHA-256 matches conversation uploads):
+* Oct 63bfc8679feaf2d092ab64817869acd8d06e2486ee8d234d65e5f4485b744853:
+  8 sheets, 342 charge rows, CNY 49074.03, no blocking parse errors, 1 identity
+  warning (Speeda row 84 missing tracking; CNY 51.43 retained).
+* Nov 475da68407bbd14d8383769ceacc719e684a7faa81be4d5e78bbf17e1dd2c73e:
+  11 sheets, 263 charge rows, CNY 38326.76, no parse errors/warnings.
+* Independent original bill audit: 4PX Oct CNY 31285.36 (247 rows), Nov
+  CNY 20602.88 (168 rows). One November non-007 charge CNY 38 excluded.
+  Matching October/November tracking tokens identify the same Dongxiang
+  shipment but different fee categories/amounts, not an exact duplicate charge.
+* Exact original HTTP upload/preview, SHA archive, repeat idempotency, operator
+  forbidden publish, finance confirmation, Inertia report read and ledger
+  isolation passed in disposable in-memory SQLite (1 test / 64 assertions)
+  on d1d63ce6. Original files not copied to git or production.
+
+Candidate improvements: reject source-declared month mismatch and already
+archived original in a different month; prevent page actions on an unqueried
+month; unique same-order/tracking/category matched charge differences; coverage
+gated by aligned ERP physical cohort and exact bill identity rather than
+permanently false. Never assert full historical period on missing evidence.
+
+Latest merged candidate 479e797b: 16 focused PHPUnit tests / 94 assertions PASS,
+lifecycle contract PASS. Full Vite build and actual Chromium browser scenario
+PASS (operator upload/repeat, finance publish, dual sources, filter/export,
+trend, scenario and mobile); disposable runtime cleanup PASS. Guide source and
+actual synthetic-only browser image; guide importer dry run/publish/idempotency
+and preserve human edits tested. No production guide publication yet.
+
+R8 HOLD: live aggregate readback still Oct 22 current shipments / 1 with actual
+bill / 1 historical attempt; Nov 220 / 3 / 26. Applied overseas bill rows by
+charge month Oct US-LA 336 / DE 178; Nov zero, despite actual Nov shipment
+records US-LA 46, DE 26, US-NY 17, US-SM 9, CA 6. Do not invent missing fee or
+historic quantity evidence, or relabel paid-status exceptions as settled.
+Source B and full historical dual-source reconciliation remain uncertified.
+Keep draft, do not run production migration, merge, or publish guide before
+approved release gate. New head CI must be checked independently of d1d63ce6.
