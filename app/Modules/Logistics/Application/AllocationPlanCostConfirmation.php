@@ -106,6 +106,16 @@ final class AllocationPlanCostConfirmation
         return $snapshot;
     }
 
+    /** Pricing drift is evidence, not a second veto of an administrator's allocation decision. */
+    public static function reviewPriceEvidence(array $submitted, array $current): array
+    {
+        $fields = ['groups', 'total_cny', 'unknown_group_count', 'partial_group_count', 'factory_default_reference'];
+        $changed = array_values(array_filter($fields, fn ($field) => ($submitted[$field] ?? null) != ($current[$field] ?? null)));
+        unset($current['confirmation_token']);
+
+        return ['changed_fields' => $changed, 'current_estimate' => $current];
+    }
+
     private function selectedRate(string $warehouse, array $segment, array $result): ?array
     {
         if ($warehouse === 'FACTORY') {
