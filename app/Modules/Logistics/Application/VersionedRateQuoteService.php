@@ -64,7 +64,7 @@ final class VersionedRateQuoteService
         $zoneRows = collect();
         $originZip = null;
         if ($public) {
-            if (! $draft || $weightOnly || $carrier !== 'USPS' || ! in_array($service, ['priority', 'ground_advantage'], true) || $country !== 'US') {
+            if (! $draft || $carrier !== 'USPS' || ! in_array($service, ['priority', 'ground_advantage'], true) || $country !== 'US') {
                 return $this->blocked('public_zone_reference_only');
             }
             $zip = trim($postal);
@@ -219,7 +219,7 @@ final class VersionedRateQuoteService
         $summaryZone = count($usedZones) === 1 ? $usedZones[0] : null;
 
         if ($weightOnly) {
-            return ['status' => 'weight_only_reference', 'reason' => 'dimensions_unavailable', 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
+            return ['status' => 'weight_only_reference', 'reason' => $public ? 'public_usps_weight_only_reference' : 'dimensions_unavailable', 'version_id' => $id, 'as_of' => $date, 'zone' => $summaryZone, 'package_zones' => $packageZones, 'origin_zip' => $public ? $originZip : null,
                 'components' => $result, 'native_totals' => null, 'total_cny' => null, 'reference_native_totals' => $totals,
                 'reference_total_cny' => ($fx['available'] ?? false) ? $fx['amount_cny'] : null, 'fx' => $fx,
                 'estimate_only' => true, 'eligible_for_ranking' => false, 'coverage' => $draft ? 'draft_actual_weight_transport_only' : 'actual_weight_only'];

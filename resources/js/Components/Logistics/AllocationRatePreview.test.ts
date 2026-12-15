@@ -23,6 +23,14 @@ describe('Allocation rate preview',()=>{
     expect(w.text()).not.toContain('¥37.50');expect(w.text()).toContain('暂不展示整单运费')
     expect(f).toHaveBeenCalledTimes(1);w.unmount()
   })
+  it('displays public USPS weight-only postage as an advisory amount and zone',async()=>{
+    const row={...result.rows[0],warehouse_code:'US-LA',book_key:'usps_public_20261004',version_status:'draft',service:'priority',status:'weight_only_reference',reason:'public_usps_weight_only_reference',amount_cny:108.34,native_totals:{USD:16.19},zone:'6',extra_item_usd:null}
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,json:async()=>({...result,rows:[row],warehouse_rows:[row]})}))
+    const w=mount(AllocationRatePreview,{props});await flushPromises()
+    expect(w.text()).toContain('USPS Priority');expect(w.text()).toContain('¥108.34');expect(w.text()).toContain('Zone 6')
+    expect(w.text()).toContain('官方公开费率 · 仅实重参考 · 未计体积重')
+    expect(w.text()).not.toContain('已审核费率');expect(w.text()).not.toContain('暂不可估算');w.unmount()
+  })
   it('cancels stale order response and reloads exact selected order',async()=>{
     let complete:(x:unknown)=>void=()=>{}
     const f=vi.fn().mockImplementationOnce(()=>new Promise(r=>{complete=r})).mockResolvedValueOnce({ok:true,json:async()=>({status:'unavailable',reason:'missing_packaging_standard',rows:[]})})
