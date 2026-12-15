@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Identity\Experience\Controllers\AccountController;
+use App\Modules\Identity\Experience\Controllers\MailboxWorkspaceController;
 use App\Modules\Identity\Experience\Controllers\OriginalErpIdentityController;
 use App\Modules\Identity\Experience\Controllers\RolePermissionsController;
 use App\Modules\Identity\Experience\Controllers\UserController;
@@ -22,6 +23,17 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         Route::post('/{mailbox}/default', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'defaultSender'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:20,1,mailbox-default')->name('default');
         Route::post('/{mailbox}/test', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'testConnection'])->where('mailbox','[a-f0-9]{32}')->middleware('throttle:5,1,mailbox-test')->name('test');
     });
+
+    Route::prefix('/account/mailboxes/{mailbox}/workspace')->name('account.mailboxes.workspace.')
+        ->where(['mailbox'=>'[a-f0-9]{32}'])->controller(MailboxWorkspaceController::class)->group(function (): void {
+            Route::get('/folders/{folder}', 'folder')->whereIn('folder',['inbox','sent'])->middleware('throttle:60,1,mail-folder')->name('folder');
+            Route::get('/sync/{folder}', 'sync')->whereIn('folder',['inbox','sent'])->middleware('throttle:60,1,mail-sync-status')->name('sync-status');
+            Route::post('/sync/{folder}', 'sync')->whereIn('folder',['inbox','sent'])->middleware('throttle:10,1,mail-sync')->name('sync');
+            Route::get('/messages/{message}', 'message')->where('message','[a-f0-9]{32}')->middleware('throttle:60,1,mail-message')->name('message');
+            Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}'])->middleware('throttle:20,1,mail-attachment')->name('attachment');
+            Route::get('/outbox/{job?}', 'outbox')->where('job','[a-f0-9]{32}')->middleware('throttle:60,1,mail-outbox')->name('outbox');
+            Route::post('/outbox', 'send')->middleware('throttle:10,1,mail-send')->name('send');
+        });
 
     Route::get('/account/profile', [AccountController::class, 'profile'])->name('account.profile');
     Route::match(['put', 'patch'], '/account/profile', [AccountController::class, 'updateProfile'])->name('account.profile.update');

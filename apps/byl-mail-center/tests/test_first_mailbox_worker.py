@@ -125,3 +125,41 @@ class TestFirstMailbox(unittest.TestCase):
         s=FakeSMTP("ok")
         with self.assertRaises(PermissionError):self.worker(smtp_factory=s).send_page()
         self.assertEqual("queued",self.store.state(self.actor,self.mid,j));self.assertEqual(0,s.data_calls)
+
+    def test_workspace_sync_progress_resume_and_actor_scope(self):
+        from workspace_sync import WorkspaceSync
+        self.enable()
+        msgs={1:mail(),2:mail("<two@example.test>")}
+        worker=self.worker(imap_factory=FakeIMAP(msgs,fail=2))
+        sync=WorkspaceSync(worker,clock=lambda:self.now)
+        self.assertIsNone(sync.step("inbox",today=date(2026,12,15)))
+        with self.assertRaises(PermissionError):sync.request("erp-99",self.mid,"inbox")
+        self.assertEqual("queued",sync.request(self.actor,self.mid,"inbox")["state"])
+        self.assertEqual("failed",sync.step("inbox",today=date(2026,12,15))["state"])
+        self.assertEqual(1,sync.status(self.actor,self.mid,"inbox")["message_count"])
+        self.assertIsNone(sync.step("inbox"))
+        worker.imap=FakeIMAP(msgs)
+        sync.request(self.actor,self.mid,"inbox")
+        self.assertEqual("idle",sync.step("inbox",today=date(2026,12,15))["state"])
+        self.assertEqual(2,sync.status(self.actor,self.mid,"inbox")["message_count"])
+        self.assertIsNone(sync.step("inbox"))
+        self.now+=120
+        self.assertEqual(0,sync.step("inbox")["processed"])
+        self.assertEqual("2026-11-15",sync.status(self.actor,self.mid,"inbox")["since_date"])
+        with self.store.tx() as c:c.execute("UPDATE workspace_sync SET state='running'")
+        self.assertEqual(1,sync.recover_after_exclusive_stop())
+        self.assertEqual("interrupted",sync.status(self.actor,self.mid,"inbox")["state"])
+
+    def test_workspace_guard_stops_after_scope_revocation(self):
+        self.enable()
+        owner=self
+        class RevokedIMAP(FakeIMAP):
+            def uid(self,command,*args):
+                result=super().uid(command,*args)
+                if command=="FETCH" and "BODY.PEEK" in args[1]:
+                    owner.store.grant("fixture-admin",owner.mid,owner.actor,False,True,True)
+                return result
+        with self.assertRaises(PermissionError):
+            self.worker(imap_factory=RevokedIMAP({1:mail()})).sync_page(today=date(2026,12,15))
+        with self.store.tx() as c:
+            self.assertEqual(0,c.execute("SELECT COUNT(*) FROM message").fetchone()[0])

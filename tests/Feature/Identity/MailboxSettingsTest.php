@@ -162,6 +162,47 @@ final class MailboxSettingsTest extends TestCase
         }
     }
 
+    public function test_workspace_read_projection_and_cursor_validation(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        $base='http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX;
+        Http::fake([
+            $base.'/folders/inbox/5/20'=>Http::response(['items'=>[['id'=>str_repeat('c',32),'subject'=>'Fixture']],'next'=>null]),
+            $base.'/messages/'.str_repeat('c',32)=>Http::response(['subject'=>'Fixture','text'=>'Plain text','attachments'=>[]]),
+            $base.'/messages/'.str_repeat('c',32).'/attachments/1'=>Http::response(['content_type'=>'application/octet-stream','data'=>base64_encode('fixture bytes')]),
+        ]);
+        $path='/account/mailboxes/'.self::MAILBOX.'/workspace';
+        $this->actingAs($u)->getJson($path.'/folders/inbox?epoch=5&before=20')->assertStatus(409);
+        Http::assertNothingSent();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $this->getJson($path.'/folders/inbox?epoch=5&before=20')->assertOk()->assertJsonPath('items.0.subject','Fixture');
+        $this->getJson($path.'/folders/inbox?epoch=5')->assertStatus(422);
+        $this->getJson($path.'/messages/'.str_repeat('c',32))->assertOk()->assertJsonPath('text','Plain text');
+        $this->get($path.'/messages/'.str_repeat('c',32).'/attachments/1')->assertOk()
+            ->assertHeader('Content-Type','application/octet-stream')->assertSee('fixture bytes');
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$u->id) && $r->hasHeader('X-BYL-Signature'));
+    }
+
+    public function test_workspace_send_uses_canonical_actor_and_reports_queued_not_sent(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $u=User::factory()->create(['is_active'=>true]);
+        $path='/v1/mailboxes/'.self::MAILBOX.'/outbox';
+        Http::fake(['http://127.0.0.1:19876'.$path=>Http::response(['id'=>str_repeat('b',32),'status'=>'queued'],202)]);
+        $url='/account/mailboxes/'.self::MAILBOX.'/workspace/outbox';
+        $this->actingAs($u)->postJson($url,['actor'=>'erp-999','idempotency_key'=>'fixture-one',
+            'message'=>['to'=>['recipient@example.test'],'subject'=>'Fixture','body'=>'Fixture only']])
+            ->assertStatus(202)->assertJsonPath('status','queued');
+        Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$u->id) && $r->hasHeader('X-BYL-Signature')
+            && $r['idempotency_key']==='fixture-one' && !isset($r['actor']) && !isset($r['message']['from']));
+        $this->postJson($url,['idempotency_key'=>'fixture-two','message'=>['to'=>['recipient@example.test'],
+            'subject'=>'Fixture','body'=>'Fixture only','from'=>'other@example.test']])->assertStatus(422);
+        Http::assertSentCount(1);
+    }
+
     public function test_admin_grant_only_existing_active_internal_user(): void
     {
         $this->pilot();
