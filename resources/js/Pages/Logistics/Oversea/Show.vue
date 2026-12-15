@@ -94,6 +94,7 @@ const columnDefinitions: GridColumnDefinition<ColumnKey>[] = [
 type TrackingImportRow = { row:number; order_id:number|null; order_number:string; tracking_number:string; carrier:string|null; shipped_at:string; shipped_time_source:'provider'|'apply'; provider_order_reference:string|null; provider_service:string|null; provider_status:string|null; status:'apply'|'noop'|'blocked'; message:string }
 type TrackingImportPreview = { token:string; rows:TrackingImportRow[]; apply_count:number; noop_count:number; blocked_count:number; risk_count?:number }
 const props = defineProps<{
+  billingManagerEntry?:boolean; billingManagerEnabled?:boolean;
   orderFields?:OrderFieldRegistryProjection|null
   warehouseKey:string; warehouse:WarehouseOption|null; warehouseOptions:WarehouseOption[]; view:string
   globalGridEnabled?:boolean; gridSearch?:string; gridSort?:{colId:string;direction:'asc'|'desc'}|null; gridFilters?:Record<string,string>
@@ -1898,7 +1899,7 @@ const compactPages = computed<(number|string)[]>(() => {
         <main class="oversea-main">
       <header class="oversea-heading">
         <div><h1>{{ pageTitle }}</h1><p v-if="!gridEnabled && warehouseKey === 'us-3sm'">审核通过后，下载订单文件，在世迈 OMS 人工导入。重复导入前先检查当前草稿箱，避免重复下单。</p><p v-else-if="!gridEnabled">审核 Vita 分仓结果；通过后进入真实下单，驳回则退回运营重新分配。</p><p v-if="!gridEnabled && warehouseKey === 'us-moreplus'" class="xlwms-channel-hint">ShipOut 自动渠道和指定渠道需核对仓库最终物流商，不能假定 USPS Priority。</p></div>
-        <div class="oversea-file-actions">
+        <div class="oversea-file-actions"><a v-if="billingManagerEntry" class="file-button file-link" href="/accounting/billing-manager">海外仓月度账单</a>
           <button type="button" class="file-button" data-testid="oversea-global-grid-toggle" @click="toggleGrid">{{gridEnabled?'返回原表':'切换新版表'}}</button>
           <button v-if="(shipoutProductionBatchUi && warehouseKey==='us-moreplus') || (isNyBatch && ['pending','exceptions'].includes(view)) || (isCaBatch && view==='pending')" type="button"
             class="file-button primary" :disabled="shipoutBatchBusy || Boolean(shipoutBatchStatus && ['queued','running','awaiting_oms','paused'].includes(shipoutBatchStatus.status))"

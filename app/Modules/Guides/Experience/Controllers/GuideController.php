@@ -39,6 +39,12 @@ final class GuideController
 
     public function contextualManual(Request $request, string $slug): Response
     {
+        if($slug==='billing-manager-core-v13'){
+            abort_unless(config('billing_manager.enabled'),404);
+            $user=$request->user();
+            abort_unless($user&&app(\App\Modules\Finance\Application\BillingManagerScope::class)->codes($user)!==[],403);
+            return $this->show($request,GuideArticle::query()->published()->where('slug',$slug)->firstOrFail());
+        }
         $catalog = json_decode(file_get_contents(resource_path('content/manuals/help-center-catalog.json')), true, 512, JSON_THROW_ON_ERROR);
         $entry = match ($slug) { 'tracking-center-v1' => ['permission' => 'orders.view'], 'restock-gap-v1' => ['permission' => 'inventory.view'], 'restock-gap-settings-v11' => ['permission' => 'inventory.view'], 'country-carrier-rules-v1' => ['permission' => 'logistics.view'], default => collect($catalog)->firstWhere('slug', $slug) };
         abort_unless($entry, 404);

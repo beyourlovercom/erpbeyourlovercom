@@ -18,6 +18,7 @@ final class WarehouseBillBatchImportController
     public function preview(Request $request,string $warehouse):JsonResponse
     {
         $w=$this->inventory->warehouse($warehouse);$provider=$this->provider($w);
+        abort_if(config('billing_manager.enabled')&&!$request->user()->can('billing.review'),403);
         $request->validate(['bills'=>'required|array|min:1|max:12','bills.*'=>'required|file|mimes:xlsx|max:16384']);
         $key=$this->sessionKey($w);$old=$request->session()->get($key,[]);
         foreach($old as $item)Storage::disk('local')->deleteDirectory(dirname($item['path']));
@@ -63,6 +64,7 @@ final class WarehouseBillBatchImportController
     public function apply(Request $request,string $warehouse):JsonResponse
     {
         $w=$this->inventory->warehouse($warehouse);$provider=$this->provider($w);
+        abort_if(config('billing_manager.enabled'),409,'请使用统一账单管理中心。');
         if(!$this->enabled($provider))return response()->json(['message'=>'正式批量导入授权尚未开启，可继续预览。','code'=>'warehouse_bill_batch_apply_disabled'],409);
         $data=$request->validate(['selected'=>'required|array|min:1|max:12','selected.*.id'=>'required|string|uuid|distinct','selected.*.source_checksum'=>'required|string|regex:/^[a-f0-9]{64}$/D','selected.*.plan_checksum'=>'required|string|regex:/^[a-f0-9]{64}$/D','confirm'=>'required|accepted']);
         $key=$this->sessionKey($w);$items=$request->session()->get($key,[]);$result=[];
@@ -99,6 +101,7 @@ final class WarehouseBillBatchImportController
     private function sessionKey($w):string{return 'inventory.warehouse_bill_batch_preview.'.$w->id;}
     private function enabled(string $provider):bool
     {
+        if(config('billing_manager.enabled'))return false;
         if(app()->environment(['local','testing']))return true;
         if(!app()->environment('production')||!filter_var(getenv('ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL))return false;
         return match($provider){

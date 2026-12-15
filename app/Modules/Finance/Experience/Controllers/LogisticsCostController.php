@@ -16,8 +16,9 @@ final class LogisticsCostController
 
     private function report(string $month):array
     {
-        $erp=$this->erp->month($month);$bill=$this->snapshots->latest($month,'bill');$sales=$this->snapshots->latest($month,'website');
-        $b=$this->snapshots->billProjection($bill,$month);$warehouse=$this->warehouse->month($month);$rateFen=$this->erp->fen('1000000','USD');
+        $core=\App\Modules\Finance\Application\BillingManagerLegacyGuard::active();
+        $erp=$this->erp->month($month);$bill=$core?null:$this->snapshots->latest($month,'bill');$sales=$this->snapshots->latest($month,'website');
+        $b=$this->snapshots->billProjection($bill,$month);$warehouse=$core?['fees'=>[],'details'=>[],'issues'=>[['code'=>'BILLING_MANAGER_EVIDENCE_PENDING']],'covered'=>[]]:$this->warehouse->month($month);$rateFen=$this->erp->fen('1000000','USD');
         $rate=$rateFen===null?null:bcdiv((string)$rateFen,'100000000',8);
         $a=$this->cost->summarize($erp['fees'],$erp['lines'],$erp['known_sales_fen'],$rate,$erp['coverage']);
         $billRows=[...$b['details'],...$warehouse['details']];$billIssues=[...$b['issues'],...$warehouse['issues']];
@@ -28,21 +29,23 @@ final class LogisticsCostController
         // known amounts and both paid-cohort denominators.
         $comparable=$coverage['complete']&&!in_array(null,$this->cost->compare($a,$br),true);
         return ['month'=>$month,'erp'=>$a,'bill'=>$br,'erpSalesKnown'=>$erp['known_sales_fen'],'erpSalesCount'=>$erp['sales_count'],'erpSalesMissing'=>$erp['sales_missing'],'dayProgress'=>now('Asia/Shanghai')->format('Y-m')===$month?['elapsed'=>now('Asia/Shanghai')->day,'days'=>now('Asia/Shanghai')->daysInMonth]:null,'site'=>$sales,'billVersion'=>$bill?array_diff_key($bill,['payload'=>true]):null,
-            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>$comparable,'billCoverage'=>$coverage,'chargeReconciliation'=>$this->reconciliation->compare($erp['details'],$billRows)];
+            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>$comparable,'billingManagerCore'=>$core,'billCoverage'=>$coverage,'chargeReconciliation'=>$this->reconciliation->compare($erp['details'],$billRows)];
     }
 
     public function index(Request $r)
     {
-        return Inertia::render('Finance/LogisticsCostControl',['report'=>$this->report($this->month($r)),'uploadOnly'=>false,'canPublish'=>$r->user()->can('accounting.view'),'canUpload'=>$r->user()->can('logistics.operate')||$r->user()->can('accounting.view')]);
+        return Inertia::render('Finance/LogisticsCostControl',['report'=>$this->report($this->month($r)),'uploadOnly'=>false,'canPublish'=>!config('billing_manager.enabled')&&$r->user()->can('accounting.view'),'canUpload'=>!config('billing_manager.enabled')&&($r->user()->can('logistics.operate')||$r->user()->can('accounting.view'))]);
     }
 
     public function uploadPage(Request $r)
     {
+        if(config('billing_manager.enabled'))return redirect('/accounting/billing-manager?month='.$this->month($r));
         return Inertia::render('Finance/LogisticsCostControl',['report'=>['month'=>$this->month($r)],'uploadOnly'=>true,'canPublish'=>false,'canUpload'=>true]);
     }
 
     public function upload(Request $r)
     {
+        abort_if(config('billing_manager.enabled'),409,'请使用统一账单管理中心。');
         abort_unless($r->user()->can('logistics.operate')||($r->user()->can('analysis.view')&&$r->user()->can('accounting.view')),403);
         $month=$this->month($r);$r->validate(['bill'=>'required|file|mimes:xlsx|max:16384']);
         try{return response()->json($this->snapshots->upload($month,$r->file('bill'),$r->user()->id));}
@@ -52,6 +55,7 @@ final class LogisticsCostController
 
     public function publish(Request $r,int $id)
     {
+        abort_if(config('billing_manager.enabled'),409,'请使用统一账单管理中心。');
         $this->snapshots->publish($this->month($r),$id,$r->user()->id);
         return response()->json(['published'=>true]);
     }
@@ -79,6 +83,7 @@ final class LogisticsCostController
 
     public function drafts(Request $r)
     {
+        abort_if(config('billing_manager.enabled'),409,'请使用统一账单管理中心。');
         $rows=\Illuminate\Support\Facades\DB::table('logistics_cost_snapshots')->where(['month'=>$this->month($r),'source'=>'bill','state'=>'draft'])->latest('id')->get(['id','original_name','created_at','payload']);
         return response()->json($rows->map(function($row){$p=json_decode($row->payload,true,512,JSON_THROW_ON_ERROR);return ['id'=>$row->id,'name'=>$row->original_name,'date'=>$row->created_at,'sheets'=>$p['sheets'],'issues'=>$p['issues'],'warnings'=>$p['warnings']??[]];}));
     }

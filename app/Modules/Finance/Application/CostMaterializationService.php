@@ -396,6 +396,8 @@ final class CostMaterializationService
 
     public function applyHistoricalWarehouseBillGate(Model $order, string $evidenceKey, string $expectedPlan, bool $completeFeeScopeConfirmed, bool $allPackages = false, ?\Illuminate\Contracts\Auth\Authenticatable $actor = null): array
     {
+        if(\App\Modules\Finance\Application\BillingManagerLegacyGuard::active())throw new \RuntimeException('billing_manager_historical_ledger_adjustment_requires_separate_release');
+
         if (! $completeFeeScopeConfirmed || !preg_match('/^[a-f0-9]{64}$/D',$expectedPlan)) throw new \RuntimeException('historical_bill_exact_scope_confirmation_required');
         if (!app()->environment(['local','testing']) && (!app()->environment('production')
             || !filter_var(getenv('ERP_WAREHOUSE_BILL_ACCOUNTING_DELTA_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)

@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Finance\Experience\Controllers\FxSettingsController;
+use App\Modules\Finance\Experience\Controllers\BillingManagerController;
 use App\Modules\Finance\Experience\Controllers\LogisticsCostController;
 use App\Modules\Finance\Experience\Controllers\OrderAnalysisController;
 use App\Modules\Finance\Experience\Controllers\ProfitDashboardController;
@@ -10,6 +11,13 @@ use Illuminate\Support\Facades\Route;
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/settings/fx', [FxSettingsController::class, 'index'])->middleware('can:system.permissions.manage')->name('settings.fx');
     Route::put('/settings/fx', [FxSettingsController::class, 'update'])->middleware('can:system.permissions.manage')->name('settings.fx.update');
+    Route::prefix('/accounting/billing-manager')->group(function (): void {
+        Route::get('/',[BillingManagerController::class,'index'])->name('accounting.billing-manager');
+        Route::get('/{warehouse}/{month}',[BillingManagerController::class,'detail'])->whereNumber('warehouse');
+        Route::post('/{warehouse}/{month}/upload',[BillingManagerController::class,'upload'])->whereNumber('warehouse')->middleware('throttle:10,1,billing-manager-upload');
+        Route::post('/{warehouse}/{month}/approve',[BillingManagerController::class,'approve'])->whereNumber('warehouse');
+        Route::get('/{warehouse}/{month}/original/{version}',[BillingManagerController::class,'download'])->whereNumber(['warehouse','version']);
+    });
     Route::get('/accounting', [ProfitDashboardController::class, 'index'])->middleware('can:accounting.view')->name('accounting.index');
     Route::prefix('/accounting/warehouse-billing')->middleware('can:analysis.view')->group(function () {
         Route::get('/', [WarehouseBillingController::class, 'index'])->name('accounting.warehouse-billing');

@@ -13,6 +13,7 @@ type MetricRow = { label: string; confirmed_order_count: number; revenue_usd: st
 type TrendRow = { date: string; revenue_usd: string; cost_usd: string; profit_usd: string }
 type TableKey = 'country' | 'product' | 'source'
 const props = defineProps<{
+    billingManagerEntry?:boolean
     orderRegistryPilotEnabled?:boolean
     filters: Record<string, string>
     kpis: { confirmed_revenue: string; confirmed_cost: string; confirmed_profit: string; margin: number | null; confirmed_loss_orders: number; profit_completeness_percent: number }
@@ -62,7 +63,7 @@ const metricColumns=[
         <section class="mvp-page accounting-dashboard">
             <div class="mvp-page-heading">
                 <div><p class="mvp-kicker">FINANCE / PROFIT DASHBOARD</p><h2>算账总览</h2><p>仅确认或已对账订单进入确认金额；历史物流订单、估算与 FX 未冻结订单均不进入 USD 汇总。</p></div>
-                <div class="page-header-actions"><Link class="mvp-button" href="/accounting/logistics-cost">物流费用统计</Link><Link class="mvp-button" href="/accounting/order-costs?profit_status=loss">亏损订单</Link><Link class="mvp-button" href="/accounting/order-costs">订单利润</Link></div>
+                <div class="page-header-actions"><Link v-if="billingManagerEntry" class="mvp-button" href="/accounting/billing-manager">账单管理中心</Link><Link class="mvp-button" href="/accounting/logistics-cost">物流费用统计</Link><Link class="mvp-button" href="/accounting/order-costs?profit_status=loss">亏损订单</Link><Link class="mvp-button" href="/accounting/order-costs">订单利润</Link></div>
             </div>
 
             <form class="mvp-card dashboard-filters" @submit.prevent="apply">
