@@ -104,6 +104,12 @@ final class BillingManagerFinanceTest extends TestCase
             $this->actingAs($f)->postJson($base.'/approve',['version_id'=>$id,'generation'=>1])->assertOk();
             $this->sales('2026-11',1000000);
             $this->postJson($refresh,['year'=>2026])->assertOk()->assertJsonPath('months',1);
+            // Simulate MySQL's JSON object reordering without changing the observation.
+            $audit=DB::table('audit_records')->where('action','billing.domestic_classification.observed')->sole();
+            $reordered=json_decode($audit->after,true,512,JSON_THROW_ON_ERROR);
+            $reordered=array_reverse($reordered,true);$reordered['independent']=array_reverse($reordered['independent'],true);
+            DB::table('audit_records')->where('id',$audit->id)->update(['after'=>json_encode($reordered,JSON_THROW_ON_ERROR)]);
+
             $this->postJson($refresh,['year'=>2026])->assertOk();
             self::assertSame(1,DB::table('audit_records')->where('action','billing.domestic_classification.observed')->count());
             $r=app(BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];
