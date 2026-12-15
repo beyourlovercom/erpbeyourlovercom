@@ -327,6 +327,28 @@ final class SpeedaApiCandidateTest extends TestCase
         Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007');
     }
 
+    public function test_auto_readback_preserves_created_instant_across_mysql_session_timezone_change(): void
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('MySQL session timezone regression');
+        }
+        $old = DB::selectOne('SELECT @@session.time_zone AS tz')->tz;
+        try {
+            DB::statement("SET time_zone = '-08:00'");
+            $o = $this->order('4PX', 90001);
+            $s = $o->shipment()->firstOrFail();
+            $before = DB::table('shipments')->where('id', $s->id)->selectRaw('UNIX_TIMESTAMP(created_at) AS epoch')->first()->epoch;
+            $this->autoReadbackFixture($o);
+            $result = app(SpeedaReadbackApply::class)->applyAutomatic($o->id);
+            $this->assertSame('saved', $result['status']);
+            $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+            $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+            $this->assertSame((string) $before, (string) DB::table('shipments')->where('id', $s->id)->selectRaw('UNIX_TIMESTAMP(created_at) AS epoch')->first()->epoch);
+        } finally {
+            DB::statement('SET time_zone = ?', [$old]);
+        }
+    }
+
     public function test_auto_readback_rejects_mismatched_independent_identity(): void
     {
         $o = $this->order('4PX', 90001);
