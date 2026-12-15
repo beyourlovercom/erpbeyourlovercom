@@ -20,6 +20,7 @@ return [
     'ca_inbound_fallback_approved' => env('WLWY_CA_INBOUND_FALLBACK_APPROVED', false),
     'ca_sku_label_approved' => env('WLWY_CA_SKU_LABEL_APPROVED', false),
     'ca_inbound_pdf_python' => env('WLWY_CA_INBOUND_PDF_PYTHON', ''),
-    'ca_inbound_pdf_hosts' => array_values(array_filter(explode(',', (string) env('WLWY_CA_INBOUND_PDF_HOSTS', '')))),
+    // Exact HTTPS host returned by the verified CA02 official label API. Preserve configured hosts.
+    'ca_inbound_pdf_hosts' => array_values(array_unique(array_filter(array_merge(['static.wlwytech.com'], explode(',', (string) env('WLWY_CA_INBOUND_PDF_HOSTS', '')))))),
     'ca_customer_code' => env('WLWY_CA_CUSTOMER_CODE'),
 ];

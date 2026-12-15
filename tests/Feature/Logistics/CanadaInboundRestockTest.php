@@ -79,9 +79,12 @@ final class CanadaInboundRestockTest extends TestCase
                 $this->remote=$this->createFixture;
                 return Http::response(['result'=>'1','data'=>['consignment_no'=>$this->remote['consignment_no']]]);
             }
-            if($method==='fu.wms.inbound.getinboundlabel'){
+            if($method==='fu.wms.inbound.getLabel'){
+                self::assertSame(['consignment_no'=>'IC1234567890123456','type'=>'LABEL_BOX_L1'],$req->data());
+                self::assertSame('api.wlwytech.com',parse_url($req->url(),PHP_URL_HOST));
+
                 if($this->labelMode==='failed')return Http::response(['result'=>'0','msg'=>'Fail!','errors'=>[['error_code'=>'com_err_044']]]);
-                return Http::response(['result'=>'1','data'=>['consignment_no'=>'IC1234567890123456','label_url'=>'https://example.com/fixture.pdf']]);
+                return Http::response(['result'=>'1','data'=>['consignment_no'=>'IC1234567890123456','label_url'=>'https://static.wlwytech.com/fixture.pdf']]);
             }
             throw new RuntimeException('Unexpected network request: '.$method);
         });
@@ -316,14 +319,14 @@ final class CanadaInboundRestockTest extends TestCase
     {
         $this->bind();$this->labelMode='official';
         $bytes=(new CanadaCartonPdf)->render($this->proof(),true);
-        $mock=\Mockery::mock(CanadaLabelDownload::class);$mock->shouldReceive('fetch')->twice()->with('https://example.com/fixture.pdf')->andReturn(null,$bytes);
+        $mock=\Mockery::mock(CanadaLabelDownload::class);$mock->shouldReceive('fetch')->twice()->with('https://static.wlwytech.com/fixture.pdf')->andReturn(null,$bytes);
         $this->app->instance(CanadaLabelDownload::class,$mock);
         $verify=\Mockery::mock(CanadaPdfVerifier::class);$verify->shouldReceive('verify')->once()->withArgs(fn($b,$proof)=>$b===$bytes);
         $this->app->instance(CanadaPdfVerifier::class,$verify);
         $this->postJson($this->base.'/labels')->assertStatus(202)->assertJsonPath('status','pending');
         self::assertSame($bytes,$this->post($this->base.'/labels')->assertOk()->getContent());
         $this->assertDatabaseHas('ca_restock_inbounds',['order_id'=>$this->id,'label_source'=>'official','label_sha256'=>hash('sha256',$bytes),'label_url_encrypted'=>null]);
-        self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.inbound.getinboundlabel')));
+        self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.inbound.getLabel')));
     }
     public function test_fallback_cannot_be_enabled_without_approval():void
     {

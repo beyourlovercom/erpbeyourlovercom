@@ -14,7 +14,7 @@ final class CanadaReadGateway
     public function read(WarehouseOpenApiConnection $connection, string $method, array $body): array
     {
         if (! in_array($method, ['com.basis.warehouse.getlist', 'com.basis.logistics.getlist',
-            'fu.wms.inbound.getlist', 'fu.wms.inbound.getinboundlabel', 'fu.wms.inventory.get', 'fu.wms.sku.getlist', 'fu.wms.outbound.getorderstatus', 'fu.wms.outbound.getBoxShippingNos'], true)
+            'fu.wms.inbound.getlist', 'fu.wms.inbound.getLabel', 'fu.wms.inventory.get', 'fu.wms.sku.getlist', 'fu.wms.outbound.getorderstatus', 'fu.wms.outbound.getBoxShippingNos'], true)
             || $connection->provider !== 'wlwy' || $connection->oms_warehouse_code !== 'CA02') {
             throw new RuntimeException('CA_READ_SCOPE_INVALID');
         }
