@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 
 type Grant = { actor: string; read: boolean; send: boolean; manage: boolean }
-type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; sync_days: number; grants?: Grant[] }
+type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; sync_days: number; auth_state?: string | null; auth_imap?: boolean; auth_smtp?: boolean; grants?: Grant[] }
 type Employee = { id: number; name: string }
 const props = defineProps<{ canAdmin: boolean }>()
 const rows = ref<Mailbox[]>([])
@@ -30,6 +30,7 @@ const base = '/account/mailboxes'
 const defaultRows = computed(() => rows.value.filter(m => m.send && m.enabled))
 const scopeLabel = (days: number) => days === 0 ? '全部（需确认）' : days === 365 ? '最近一年' : '最近' + days + '天'
 const kindLabel = (type: string) => (({ personal: '个人工作邮箱', shared: '部门共享邮箱', public: '公司公共邮箱' } as Record<string,string>)[type] ?? type)
+const connectionLabel = (m: Mailbox) => m.enabled ? '已启用（连接未验证）' : (({queued:'停用 · 认证排队中',running:'停用 · 正在认证',passed:'停用 · 认证通过',failed:'停用 · 认证失败',interrupted:'停用 · 需重新认证'} as Record<string,string>)[m.auth_state ?? ''] ?? '停用 · 待测试')
 const rights = (m: Grant | Mailbox) => [m.read && '读取', m.send && '发送', m.manage && '管理'].filter(Boolean).join(' / ') || '无权限'
 const employeeName = (actor: string) => employees.value.find(e => 'erp-' + e.id === actor)?.name ?? actor
 const reset = () => { credential.value = ''; modal.value = null; selected.value = null; confirmAll.value = false }
@@ -97,9 +98,9 @@ function saveGrant() {
       <section v-if="tab === 'mine'" class="mail-panel">
         <header><div><h3>已授权邮箱（{{ rows.length }}）</h3><span class="mvp-muted">个人工作邮箱与已授权共享邮箱统一显示</span></div><span>{{ online ? '配置服务在线' : '服务离线' }}</span></header>
         <div class="mail-scroll"><table><thead><tr><th>邮箱</th><th>类型 / 权限</th><th>连接状态</th><th>同步范围</th><th>默认发件邮箱</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="m in rows" :key="m.id"><td>{{ m.address }}</td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ m.enabled ? '已启用（连接未验证）' : '停用 · 待测试' }}</td><td>{{ scopeLabel(m.sync_days) }}</td>
+          <tr v-for="m in rows" :key="m.id"><td>{{ m.address }}</td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ connectionLabel(m) }}<small v-if="m.auth_state === 'passed' || m.auth_state === 'failed'">IMAP {{ m.auth_imap ? '通过' : '未通过' }} / SMTP {{ m.auth_smtp ? '通过' : '未通过' }}</small></td><td>{{ scopeLabel(m.sync_days) }}</td>
             <td><span v-if="m.default">默认</span><button v-else class="mvp-button" :disabled="!m.send || !m.enabled || busy" @click="mutate('/'+m.id+'/default',{})">设为默认</button></td>
-            <td><div class="mail-actions" v-if="m.kind === 'personal' && m.manage"><button class="mvp-button" :disabled="busy || m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" :disabled="busy" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div><span v-else class="mvp-muted">由管理员配置</span></td></tr>
+            <td><div class="mail-actions" v-if="m.kind === 'personal' && m.manage"><button class="mvp-button" :disabled="busy || m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" :disabled="busy || m.auth_state === 'queued' || m.auth_state === 'running'" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div><span v-else class="mvp-muted">由管理员配置</span></td></tr>
           <tr v-if="!rows.length"><td colspan="6" class="mvp-muted">{{ online ? '暂无获授权邮箱，请配置个人邮箱。' : '服务未连接，无法读取邮箱。' }}</td></tr>
         </tbody></table></div><footer>个人邮箱仅本人及明确授权人员可访问；授权密码不会回显。</footer>
       </section>

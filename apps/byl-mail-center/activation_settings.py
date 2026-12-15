@@ -13,9 +13,20 @@ def validate_scope(actor,approved):
     return actor,address(approved).casefold()
 
 class ActivationSettings(Service):
-    def __init__(self,store,sign,actor,approved,**kw):
+    def __init__(self,store,sign,actor,approved,auth_jobs=None,**kw):
         self.operator,self.approved=validate_scope(actor,approved)
+        self.auth_jobs=auth_jobs
+        if auth_jobs is not None:
+            if auth_jobs.store is not store or auth_jobs.actor!=self.operator or auth_jobs.approved!=self.approved:
+                raise ValueError("authentication job scope mismatch")
+            kw["connection_probe"]=self.queue_auth
         super().__init__(store,sign,admins=(),settings_only=True,**kw)
+
+    def queue_auth(self,actor,mailbox,admin):
+        if actor!=self.operator or self.auth_jobs is None:
+            raise PermissionError("authentication job not authorized")
+        job=self.auth_jobs.request(mailbox)
+        return {"auth_state":"queued","job_id":job}
 
     def verify(self,method,path,headers,body):
         actor=super().verify(method,path,headers,body)
@@ -57,4 +68,11 @@ class ActivationSettings(Service):
             payload={"admin":False,"shared":[],"mailboxes":[m for m in payload.get("mailboxes",[])
                 if m.get("kind")=="personal" and m.get("address","").casefold()==self.approved
                 and m.get("enabled") is False]}
+            if self.auth_jobs is not None:
+                for m in payload["mailboxes"]:
+                    try:result=self.auth_jobs.latest(m["id"])
+                    except Exception:return 503,{"error":"service_unavailable"}
+                    m["auth_state"]=result["state"]
+                    m["auth_imap"]=result["imap"]
+                    m["auth_smtp"]=result["smtp"]
         return status,payload

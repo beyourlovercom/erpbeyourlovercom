@@ -45,6 +45,9 @@ final class MailboxSettingsController
                 'manage' => ($mailbox['manage'] ?? false) === true,
                 'default' => ($mailbox['default'] ?? false) === true,
                 'sync_days' => (int) ($mailbox['sync_days'] ?? 30),
+                'auth_state' => in_array($mailbox['auth_state'] ?? null, ['not_tested','queued','running','passed','failed','interrupted'], true) ? $mailbox['auth_state'] : null,
+                'auth_imap' => ($mailbox['auth_imap'] ?? false) === true,
+                'auth_smtp' => ($mailbox['auth_smtp'] ?? false) === true,
             ];
         };
         $own = collect($data['mailboxes'] ?? [])->filter(fn ($v) => is_array($v))->map($project)->values()->all();
@@ -185,6 +188,11 @@ final class MailboxSettingsController
         }
         if ($result['status'] !== 200) {
             return $this->result($result);
+        }
+        if (($result['data']['auth_state'] ?? null) === 'queued') {
+            return response()->json(['ok'=>true,'auth_state'=>'queued',
+                'message'=>'连接测试已提交；请刷新状态查看结果。未启用邮箱、未读取或发送邮件。'],202)
+                ->header('Cache-Control','no-store, private');
         }
         $imap = ($result['data']['imap'] ?? null) === 'authenticated';
         $smtp = ($result['data']['smtp'] ?? null) === 'authenticated';

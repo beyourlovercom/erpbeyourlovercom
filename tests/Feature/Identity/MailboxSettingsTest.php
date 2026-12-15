@@ -94,6 +94,22 @@ final class MailboxSettingsTest extends TestCase
         Http::assertSent(fn ($r)=>str_ends_with($r->url(),'/settings') && $r->method()==='POST' && $r['days']===90 && !isset($r['enabled']) && !isset($r['address']));
     }
 
+    public function test_queued_authentication_is_not_reported_as_successful_login(): void
+    {
+        $this->pilot();
+        $owner=User::factory()->create(['is_active'=>true]);
+        Http::fake([
+            'http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[$this->mailbox([
+                'auth_state'=>'queued','auth_imap'=>false,'auth_smtp'=>false,'password'=>'fixture-secret',
+            ])],'shared'=>[]]),
+            'http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX.'/test'=>Http::response(['auth_state'=>'queued','job_id'=>str_repeat('f',32)]),
+        ]);
+        $this->actingAs($owner)->postJson('/account/mailboxes/'.self::MAILBOX.'/test',[])
+            ->assertStatus(202)->assertJsonPath('auth_state','queued')->assertJsonMissingPath('imap')->assertJsonMissingPath('job_id');
+        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('mailboxes.0.auth_state','queued')
+            ->assertJsonPath('mailboxes.0.auth_imap',false)->assertJsonPath('mailboxes.0.enabled',false)->assertDontSee('fixture-secret');
+    }
+
     public function test_production_settings_pilot_requires_exact_operator_private_file_and_mailbox(): void
     {
         if (! function_exists('posix_geteuid')) $this->markTestSkipped('POSIX owner verification required');
