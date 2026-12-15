@@ -3,11 +3,12 @@
 namespace App\Modules\Orders\Infrastructure\WooCommerce;
 
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
+use App\Modules\Orders\Application\Contracts\WooCommerceOrderRefundGateway;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
-final class HttpWooCommerceOrderGateway implements WooCommerceOrderGateway
+final class HttpWooCommerceOrderGateway implements WooCommerceOrderGateway, WooCommerceOrderRefundGateway
 {
     public function descriptor(): array
     {
@@ -37,6 +38,15 @@ final class HttpWooCommerceOrderGateway implements WooCommerceOrderGateway
             'items' => is_array($items) ? array_values($items) : [],
             'total_pages' => max(1, (int) $response->header('X-WP-TotalPages', 1)),
         ];
+    }
+
+    public function fetchRefunds(int $providerOrderId, array $query): array
+    {
+        if ($providerOrderId <= 0) throw new RuntimeException('Invalid provider order identity.');
+        $response = $this->request('orders/'.$providerOrderId.'/refunds', $query);
+        $items = $response->json();
+        if (!is_array($items) || !array_is_list($items)) throw new RuntimeException('WooCommerce refund response is not a list.');
+        return ['items'=>$items,'total_pages'=>max(1,(int)$response->header('X-WP-TotalPages',1))];
     }
 
     private function request(string $path, array $query = []): Response

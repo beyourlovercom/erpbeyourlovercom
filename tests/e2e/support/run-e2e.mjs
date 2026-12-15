@@ -113,7 +113,7 @@ async function runFoundation() {
         Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:signingKey});
     }
 
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'logistics-cost-control'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -130,6 +130,8 @@ async function runFoundation() {
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-pilot.spec.ts','--project=chromium','--timeout=45000']
         : suite === 'mailbox-offline'
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-offline.spec.ts','--project=chromium','--timeout=45000']
+        : suite === 'logistics-cost-control'
+        ? [playwrightCli,'test','tests/e2e/shell/logistics-cost-control.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'blog-publishing'
         ? [playwrightCli,'test','tests/e2e/shell/blog-publishing.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'product-tags'

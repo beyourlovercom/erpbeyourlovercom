@@ -23,10 +23,17 @@ final class SpeedaReadbackPreview
     }
 
     /** No database writes, provider mutations, customs checks, or shipment completion. */
-    public function preview(array $ids = [], int $afterId = 0): array
+    public function preview(array $ids = [], int $afterId = 0, bool $blankTrackingOnly = false, int $includeCanaryId = 0): array
     {
         $orders = app(OrderProgressQuery::class)->domesticReady(Order::query()->eligibleForOperations())
             ->whereHas('shipment', fn ($q) => $q->where('carrier', '4PX'))
+            ->when($blankTrackingOnly, fn ($q) => $q->where(function ($scope) use ($includeCanaryId): void {
+                $scope->whereHas('shipment', fn ($s) => $s->where(fn ($tracking) => $tracking
+                    ->whereNull('tracking_number')->orWhere('tracking_number', '')));
+                if ($includeCanaryId > 0) {
+                    $scope->orWhere('id', $includeCanaryId);
+                }
+            }))
             ->whereDoesntHave('activeFulfillmentChildren')
             ->whereDoesntHave('externalReferences', fn ($q) => $q->where('provider', 'historical_logistics'))
             ->where('id', '>', $afterId)

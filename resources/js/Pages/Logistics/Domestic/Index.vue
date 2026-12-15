@@ -130,7 +130,7 @@ const speedaLabel=(row:Row)=>{
 }
 const speedaScope=computed(()=>props.rows.data.filter(row=>row.carrier==='4PX'&&(!selectedBulkOrderIds.value.length||selectedBulkOrderIds.value.includes(row.order_id))).map(row=>row.order_id))
 const speedaStatusText=(status:string)=>({
-  matched:'已查询到单号 · 待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
+  matched:'已查询到单号 · 账户身份待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
   auto_shipped:'已核实交运',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
@@ -953,6 +953,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         <template #actions>
           <div class="domestic-head-actions">
             <a class="secondary" href="/logistics/wait-stock">待分配 →</a>
+            <a v-if="canOperate" class="secondary" href="/logistics/cost-bill-upload">月度物流账单上传</a>
             <button v-if="globalGridPilotAvailable" type="button" class="secondary"
               data-testid="domestic-global-grid-toggle" @click="gridNavigation.toggle()">
               {{ globalGridPilotEnabled ? '返回原表' : '切换新版表' }}
