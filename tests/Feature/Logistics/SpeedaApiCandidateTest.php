@@ -9,6 +9,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaCustomsRules;
+use App\Modules\Logistics\Application\Domestic\SpeedaFullFulfillment;
 use App\Modules\Logistics\Application\Domestic\SpeedaOutboundExporter;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackApply;
@@ -20,6 +21,8 @@ use App\Modules\Logistics\Infrastructure\Speeda\HualeiGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\ProductCustomsProfile;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
+use App\Modules\Sync\Infrastructure\Models\SyncRun;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
@@ -324,6 +327,28 @@ final class SpeedaApiCandidateTest extends TestCase
         Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007');
     }
 
+    public function test_auto_readback_preserves_created_instant_across_mysql_session_timezone_change(): void
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('MySQL session timezone regression');
+        }
+        $old = DB::selectOne('SELECT @@session.time_zone AS tz')->tz;
+        try {
+            DB::statement("SET time_zone = '-08:00'");
+            $o = $this->order('4PX', 90001);
+            $s = $o->shipment()->firstOrFail();
+            $before = DB::table('shipments')->where('id', $s->id)->selectRaw('UNIX_TIMESTAMP(created_at) AS epoch')->first()->epoch;
+            $this->autoReadbackFixture($o);
+            $result = app(SpeedaReadbackApply::class)->applyAutomatic($o->id);
+            $this->assertSame('saved', $result['status']);
+            $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+            $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+            $this->assertSame((string) $before, (string) DB::table('shipments')->where('id', $s->id)->selectRaw('UNIX_TIMESTAMP(created_at) AS epoch')->first()->epoch);
+        } finally {
+            DB::statement('SET time_zone = ?', [$old]);
+        }
+    }
+
     public function test_auto_readback_rejects_mismatched_independent_identity(): void
     {
         $o = $this->order('4PX', 90001);
@@ -364,6 +389,137 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertSame('auto_identity_unverified', $apply->applyAutomatic($o->id)['status']);
         $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
         Http::assertSentCount(1);
+    }
+
+    private function fullFulfillmentFixture(Order $o, string $message, string $ref = 'C90001-007'): void
+    {
+        $o->update(['order_date' => now()->subDay()->toDateString()]);
+        $o->shipment()->update(['tracking_number' => 'TEST001']);
+        config([
+            'speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.customer_id' => '123',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_canary_order_id' => $o->id,
+            'speeda_outbound.readback_auto_canary_provider_id' => '1234',
+            'speeda_outbound.full_fulfillment_enabled' => true,
+            'speeda_outbound.handoff_timezone' => 'UTC',
+            'speeda_outbound.handoff_checkpoint_messages' => ['Carrier received parcel at origin hub'],
+            'speeda.tracking_enabled' => true,
+            'speeda.tracking_endpoint' => 'https://speeda.example.test/selectTrack.htm',
+        ]);
+        config(['speeda_outbound.full_fulfillment_canary_identity' => app(SpeedaFullFulfillment::class)->handoffIdentity($o->fresh(), '1234', 'TEST001')]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+                'success' => true, 'code' => 200, 'data' => [
+                    ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ],
+            ]),
+            'https://speeda.example.test/selectTrack.htm' => Http::response([['ack' => 'true', 'data' => [
+                ['referenceNumber' => $ref, 'trackingNumber' => 'TEST001', 'trackContent' => $message,
+                    'trackDate' => now('UTC')->subMinutes(5)->format('Y-m-d H:i:s'), 'trackDetails' => []],
+            ]]]),
+        ]);
+    }
+
+    public function test_full_fulfillment_waits_for_real_handoff_not_label_or_generic_transit(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->fullFulfillmentFixture($o, 'Shipment information received');
+        $f = app(SpeedaFullFulfillment::class);
+        $this->assertSame('awaiting_handoff', $f->apply($o->id)['status']);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertNull($o->shipment()->firstOrFail()->shipped_at);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        config(['speeda_outbound.full_fulfillment_enabled' => false]);
+        $this->assertSame('fulfillment_disabled', $f->apply($o->id)['status']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_full_fulfillment_blocks_wrong_reference_even_with_pickup_event(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub', 'OTHER-007');
+        $f = app(SpeedaFullFulfillment::class);
+        $this->assertSame('handoff_identity_conflict', $f->apply($o->id)['status']);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseCount('sync_outbox', 0);
+    }
+
+    public function test_full_fulfillment_requires_verified_checkpoint_contract_and_account_identity(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub');
+        $f = app(SpeedaFullFulfillment::class);
+        config(['speeda_outbound.handoff_timezone' => '']);
+        $this->assertSame('handoff_contract_unverified', $f->apply($o->id)['status']);
+        config(['speeda_outbound.handoff_timezone' => 'UTC', 'speeda_outbound.full_fulfillment_canary_identity' => str_repeat('0', 64)]);
+        $this->assertSame('handoff_account_unverified', $f->apply($o->id)['status']);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseCount('sync_outbox', 0);
+    }
+
+    public function test_full_fulfillment_uses_actual_handoff_time_and_skips_independent_kol_website(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['order_kind' => 'kol_fulfillment']);
+        $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub');
+        $f = app(SpeedaFullFulfillment::class);
+        $p = $f->preview($o->id);
+        $this->assertSame('handoff_verified', $p['status']);
+        $this->assertSame(['status' => 'shipped', 'website_sync' => 'not_required'], $f->apply($o->id));
+        $this->assertSame('shipped', $o->fresh()->order_status->value);
+        $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        $this->assertSame('tracking_unverified', $f->apply($o->id)['status']);
+    }
+
+    public function test_full_fulfillment_woocommerce_stages_existing_sync_outbox_without_remote_write(): void
+    {
+        $gateway = \Mockery::mock(WooCommerceTrackingGateway::class);
+        $gateway->shouldReceive('descriptor')->andReturn(['configured' => true, 'connection_key' => 'shop-domestic']);
+        $gateway->shouldNotReceive('syncTracking');
+        $gateway->shouldNotReceive('syncOrderStatus');
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        $o = $this->order('4PX', 90001);
+        $o->update(['source_type' => 'woocommerce']);
+        $o->externalReferences()->create(['provider' => 'woocommerce', 'connection_key' => 'shop-domestic', 'reference' => '90001', 'provider_modified_at' => now()]);
+        $o->financials()->create(['currency' => 'USD', 'provider' => 'woocommerce', 'provider_reference' => '90001',
+            'provider_order_status' => 'processing', 'provider_modified_at' => now(), 'paid_at' => now(),
+            'provider_order_total' => '20.00', 'revenue_provenance' => 'provider_import', 'completeness_status' => 'INCOMPLETE']);
+        config(['services.woocommerce.order_sync_enabled' => true, 'services.woocommerce.connection_key' => 'shop-domestic']);
+        SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce', 'connection_key' => 'shop-domestic',
+            'status' => 'completed', 'requested_items' => 1, 'processed_items' => 1, 'succeeded_items' => 1,
+            'failed_items' => 0, 'conflict_items' => 0, 'retrying_items' => 0, 'skipped_items' => 0,
+            'started_at' => now()->subMinutes(10), 'completed_at' => now()->subMinutes(9),
+        ]);
+        $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub');
+        $f = app(SpeedaFullFulfillment::class);
+        $this->assertSame(['status' => 'shipped', 'website_sync' => 'pending'], $f->apply($o->id));
+        $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.tracking_outbound',
+            'aggregate_id' => (string) $o->shipment()->firstOrFail()->id, 'status' => 'pending', 'attempts' => 0]);
+        $this->assertDatabaseHas('manual_syncs', ['order_id' => $o->id, 'website_sync_status' => 'pending']);
+    }
+
+    public function test_full_fulfillment_poll_joins_tracking_and_handoff_in_one_tick_only_when_both_gates_are_verified(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['order_kind' => 'kol_fulfillment']);
+        $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub');
+        $o->shipment()->update(['tracking_number' => null]);
+        config([
+            'speeda_outbound.readback_auto_enabled' => true,
+            'speeda_outbound.readback_auto_canary_identity' => app(SpeedaReadbackApply::class)->identityFingerprint($o->fresh(), '1234'),
+        ]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('auto_shipped', $poll->cached($o->id)['status']);
+        $this->assertSame('not_required', $poll->cached($o->id)['website_sync']);
+        $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        $this->assertSame(0, $poll->run()['count']);
     }
 
     private function declarations(Order $o): array

@@ -38,7 +38,7 @@ import CompactWorkspaceToolbar from '../../../Components/UI/CompactWorkspaceTool
 import CompactWorkspaceHelp from '../../../Components/UI/CompactWorkspaceHelp.vue'
 import DomesticGridSelectFilter from './DomesticGridSelectFilter.vue'
 
-type Item = { sku:string|null; quantity:number; has_liquid?:boolean; material_full_name?:string|null }
+type Item = { sku:string|null; quantity:number; has_liquid?:boolean; material_full_name?:string|null; barcode_69?:string|null }
 type PurchaseLine = { id:number; sku:string; quantity:number; purchase_quantity:number; purchase_url:string|null; purchase_size:string|null; received_quantity:number; received_sku:string|null }
 type PurchaseInfo = { id:number; number:string; status:string; carrier:string|null; tracking_number:string|null; received_at:string|null; released_at:string|null; items:PurchaseLine[] }
 type Row = {
@@ -47,7 +47,7 @@ type Row = {
   recipient_name:string|null; phone:string|null; recipient_customs_id?:string|null; country:string|null; state:string|null; city:string|null; postal_code:string|null
   carrier:string|null; service:string|null; carrier_selection_source?:string|null; carrier_ready?:boolean; tracking_number:string|null; shipment_status:string|null; shipped_at:string|null
   speeda_dispatch?:{status:string;failure_code?:string|null;provider_order_no?:string|null}|null
-  speeda_readback?:{status:string;checked_at:string}|null
+  speeda_readback?:{status:string;checked_at:string;fulfillment_status?:string}|null
   procurement?:PurchaseInfo|null
   review_status:'approved'|'pending'|'stockout'|'conflict'; exception_type?:string; exception_reason?:string; export_blockers:string[]; items:Item[]; has_liquid?:boolean; liquid_skus?:string[]
 }
@@ -124,6 +124,7 @@ const speedaLabel=(row:Row)=>{
   if(state==='tracking_verified')return '单号已核实 · 待发货'
   if(state==='oms_unverified')return '已获建单回执 · 待核实'
   if(state==='exception')return '异常 · 核对原单'
+  if(row.speeda_readback?.fulfillment_status)return speedaStatusText(row.speeda_readback.fulfillment_status)
   if(row.tracking_number)return '已有单号'
   return row.speeda_readback?speedaStatusText(row.speeda_readback.status):'等待查询'
 }
@@ -132,7 +133,7 @@ const speedaStatusText=(status:string)=>({
   matched:'已查询到单号 · 待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
-  auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
+  auto_shipped:'已核实交运',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
 } as Record<string,string>)[status]??'结果待核对'
 const querySpeeda=async()=>{
   if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return
@@ -307,6 +308,7 @@ const domesticGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({
   has_liquid:Boolean(row.has_liquid),
   liquid_skus:row.liquid_skus??[],
   material_full_name:orderMaterialNames(row.items),
+  barcode_69:row.items.map(item=>item.barcode_69?.trim() || '—').join(' / ') || '—',
   country:row.country??'',
   source_type:row.source_type??'',
   tracking_sync_code:row.tracking_sync_status??'',
@@ -330,7 +332,7 @@ const pendingHasSyncAction = computed(()=>props.view==='pending' && props.canTra
 const domesticGridSettingsVersion = computed<1|2>(()=>props.view==='outsource'?1:2)
 const domesticGridFieldGroups:FieldGroups={
   '订单信息':['line','order','contact','status','warehouse_route','review','paid_date'],
-  '商品信息':['sku','material_full_name','quantity','amount'],
+  '商品信息':['sku','material_full_name','quantity','amount','barcode_69'],
   '物流信息':['export','carrier','service','shipment_status','tracking','sync','speeda_dispatch'],
   '收件信息':['recipient','phone','recipient_customs_id','destination'],
   '异常与操作':['exception_type','exception_reason','actions'],
@@ -378,6 +380,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
     hide:true,tooltipField:'material_full_name'}),
   gridColumn({colId:'quantity',field:'quantity',headerName:'数量',width:100}),
   gridColumn({colId:'amount',field:'amount',headerName:'金额',width:134}),
+  gridColumn({colId:'barcode_69',field:'barcode_69',headerName:'69码',width:180,hide:true,tooltipField:'barcode_69'}),
   gridColumn({colId:'export',field:'export_status',headerName:'导出状态',width:175}),
   gridColumn({colId:'carrier',field:'carrier',headerName:'物流商',width:156,
     ...selectFilter(carrierCatalog.value.map(item=>({value:item.value,label:item.label})),'全部物流商'),
