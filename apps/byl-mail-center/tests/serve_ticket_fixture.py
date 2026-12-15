@@ -12,7 +12,7 @@ for box in ("customer","factory"):
     store.grant("admin",box,actor,True,False,False)
     store.configure("admin",box,box+"@example.invalid","fixture","personal",True,admin=True)
     store.ingest_uid(box,"INBOX",1,1,("From: sender@example.invalid\r\nTo: "+box+"@example.invalid\r\nSubject: Synthetic "+box+"\r\nMessage-ID: <"+box+"@example.invalid>\r\n\r\nfixture-"+box).encode())
-server=make_server(Service(store,base64.b64decode(os.environ["BYL_FIXTURE_SIGNING_KEY"],validate=True),thread_access=True))
+server=make_server(Service(store,base64.b64decode(os.environ["BYL_FIXTURE_SIGNING_KEY"],validate=True),thread_access=True,admins=(os.environ["BYL_FIXTURE_ADMIN"],) if os.environ.get("BYL_FIXTURE_ADMIN") else ()))
 print(server.server_port,flush=True)
 try:server.serve_forever()
 finally:server.server_close()

@@ -322,10 +322,12 @@ final class TicketClaimLedgerTest extends TestCase
         if(!$python)$this->markTestSkipped('Explicit isolated Python required.');
         $f=$this->fixture();$actor=$f['actor'];$url='/ticket-os/'.$f['ticket']->id.'/mail';
         $other=$this->user(['customers.view','customers.operate','orders.view']);
+        $reader=$this->user(['customers.view','orders.view']);
+        $admin=$this->user(['system.permissions.manage']);
         $root=sys_get_temp_dir().'/byl-ticket-mail-fixture-'.bin2hex(random_bytes(12));
         mkdir($root,0700);$root=realpath($root);$key=random_bytes(32);
         $keyFile=$root.'/signing.key';file_put_contents($keyFile,$key);chmod($keyFile,0600);
-        $process=new \Symfony\Component\Process\Process([$python,base_path('apps/byl-mail-center/tests/serve_ticket_fixture.py')],base_path(),['BYL_FIXTURE_ROOT'=>$root,'BYL_FIXTURE_ACTOR'=>'erp-'.$actor->id,'BYL_FIXTURE_SIGNING_KEY'=>base64_encode($key),'PYTHONDONTWRITEBYTECODE'=>'1']);
+        $process=new \Symfony\Component\Process\Process([$python,base_path('apps/byl-mail-center/tests/serve_ticket_fixture.py')],base_path(),['BYL_FIXTURE_ROOT'=>$root,'BYL_FIXTURE_ACTOR'=>'erp-'.$actor->id,'BYL_FIXTURE_ADMIN'=>'erp-'.$admin->id,'BYL_FIXTURE_SIGNING_KEY'=>base64_encode($key),'PYTHONDONTWRITEBYTECODE'=>'1']);
         $process->setTimeout(40);
         try{
             $process->start();self::assertTrue($process->waitUntil(fn($type,$out)=>$type===\Symfony\Component\Process\Process::OUT&&preg_match('/^\d+\s*$/D',$out)));
@@ -341,15 +343,38 @@ final class TicketClaimLedgerTest extends TestCase
             $this->postJson($url,array_merge($input,['thread_ref'=>$factory]))->assertForbidden();
             $this->getJson($url)->assertOk()->assertJsonCount(1,'links');
             $msg=$this->getJson($url.'/'.$id)->assertOk()->json('messages.0.id');
-            $this->getJson($url.'/'.$id.'?message_ref='.$msg)->assertOk()->assertJsonPath('subject','Synthetic customer')->assertJsonPath('text','fixture-customer')->assertDontSee('fixture-factory');
+            $this->getJson($url.'/'.$id.'?message_ref='.$msg)->assertOk()->assertHeader('Cache-Control','no-store, private')->assertJsonPath('subject','Synthetic customer')->assertJsonPath('text','fixture-customer')->assertDontSee('fixture-factory');
             $this->getJson($url.'/'.$id.'?message_ref='.$factory)->assertForbidden();
             $this->actingAs($other)->getJson($url)->assertOk()->assertJsonCount(0,'links');
             $this->getJson($url.'/'.$id)->assertForbidden();
             $this->postJson($url,$input)->assertForbidden();
             $this->actingAs($actor);
+            $this->post('/ticket-os',['subject'=>'Synthetic second ticket','priority'=>'normal'])->assertRedirect();
+            $second=SupportTicket::query()->latest('id')->firstOrFail();
+            $this->getJson('/ticket-os/'.$second->id.'/mail/'.$id)->assertNotFound();
+            $gateway=app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
+            $grant=fn($user,$read)=>$gateway->call($admin,'POST','/v1/mailboxes/customer/grants',['actor'=>'erp-'.$user->id,'read'=>$read,'send'=>false,'manage'=>false]);
+            self::assertSame(200,$grant($reader,true)['status']);
+            $this->actingAs($reader)->getJson($url.'/'.$id.'?message_ref='.$msg)->assertOk()->assertJsonPath('text','fixture-customer');
+            $this->postJson($url,$input)->assertForbidden();
+            self::assertSame(200,$grant($actor,false)['status']);
+            $this->actingAs($actor)->getJson($url)->assertOk()->assertJsonCount(0,'links');
+            $this->getJson($url.'/'.$id.'?message_ref='.$msg)->assertForbidden();
+            $this->postJson($url,$input)->assertForbidden();
+            self::assertSame(200,$grant($actor,true)['status']);
+            $this->getJson($url.'/'.$id.'?message_ref='.$msg)->assertOk();
+            config(['ticket_os.mail_integration'=>false]);
+            $this->getJson($url)->assertStatus(503);
+            $this->postJson($url,$input)->assertStatus(503);
+            config(['ticket_os.mail_integration'=>true]);
+            config(['ticket_os.enabled'=>false]);
+            $this->getJson($url)->assertNotFound();
+            config(['ticket_os.enabled'=>true]);
             $process->stop(1);
             $this->getJson($url)->assertOk()->assertJsonPath('available',false)->assertJsonCount(0,'links');
             $this->postJson($url,$input)->assertStatus(503);
+            $this->get('/ticket-os/'.$f['ticket']->id)->assertOk();
+            $this->post('/ticket-os/'.$f['ticket']->id.'/notes',['body'=>'Synthetic offline support continues'])->assertRedirect();
             self::assertSame(1,DB::table('support_ticket_mail_links')->count());
         }finally{$process->stop(1);\Illuminate\Support\Facades\File::deleteDirectory($root);}
     }
