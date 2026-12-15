@@ -109,7 +109,10 @@ final class ExactShipmentBillBridgeService
             $physical=Shipment::query()->whereKey($selectedShipmentIds)->with('order')->get();
             if($physical->count()!==count(array_unique($selectedShipmentIds))||!$physical->every(fn($shipment)=> (int)$shipment->warehouse_id===$warehouseId&&$shipment->shipped_at!==null&&$shipment->shipped_at->timezone('Asia/Shanghai')->year===2026&&in_array($ownerReader->owner($shipment->order),['customer','kol'],true)))throw new RuntimeException('approved_bill_sync_physical_owner_unverified');
             $r=$this->writeExact($batchId,$source,$plan,$actor,$selectedShipmentIds,['billing_manager_version_id'=>$versionId,'billing_manager_slot_id'=>(int)$slot->id,'settlement_month'=>$month]);
-            $this->audit->record(AuditActor::user($actor,AuditSource::InternalSystem),'billing.current_approved_orders_synced','warehouse_monthly_bill',(int)$slot->id,after:['version_id'=>$versionId,'batch_id'=>$batchId,'source_checksum'=>$source,'plan_checksum'=>$plan,'shipping_created'=>$r['shipping_created'],'handling_created'=>$r['handling_created']],reason:'owner_authorized_exact_original_sync');
+            $matched='0.0000';
+            foreach(array_merge($r['groups']['shipping'],$r['groups']['parcel_outbound']) as $row)if(in_array($row['decision'],['ready','skip'],true))$matched=bcadd($matched,$row['amount'],4);
+            $fulfillment=bcadd((string)$batch->shipping_total,(string)$batch->parcel_outbound_total,4);
+            $this->audit->record(AuditActor::user($actor,AuditSource::InternalSystem),'billing.current_approved_orders_synced','warehouse_monthly_bill',(int)$slot->id,after:['version_id'=>$versionId,'batch_id'=>$batchId,'source_checksum'=>$source,'plan_checksum'=>$plan,'shipping_created'=>$r['shipping_created'],'handling_created'=>$r['handling_created'],'selected_shipments'=>count(array_unique($selectedShipmentIds)),'matched_native'=>$matched,'fulfillment_native'=>$fulfillment,'remaining_native'=>bcsub($fulfillment,$matched,4),'currency'=>$version->currency],reason:'owner_authorized_exact_original_sync');
             return $r;
         },3);
     }

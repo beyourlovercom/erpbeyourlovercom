@@ -19,6 +19,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         Route::get('/{warehouse}/{month}/fee-preview',[BillingManagerFinanceController::class,'preview'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-fee-preview');
         Route::post('/{warehouse}/{month}/verify-fees',[BillingManagerFinanceController::class,'verify'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-fee-verify');
 
+        Route::get('/{warehouse}/{month}/order-sync-preview',[BillingManagerFinanceController::class,'syncPreview'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-order-sync-preview');
+        Route::post('/{warehouse}/{month}/order-sync',[BillingManagerFinanceController::class,'syncApply'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-order-sync');
+
         Route::get('/{warehouse}/{month}',[BillingManagerController::class,'detail'])->whereNumber('warehouse');
         Route::post('/{warehouse}/{month}/upload',[BillingManagerController::class,'upload'])->whereNumber('warehouse')->middleware('throttle:10,1,billing-manager-upload');
         Route::post('/{warehouse}/{month}/approve',[BillingManagerController::class,'approve'])->whereNumber('warehouse');

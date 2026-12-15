@@ -34,6 +34,30 @@ final class BillingManagerFinanceController
         try{return response()->json($this->evidence->verify($w,$month,$d,$r->user()));}
         catch(\InvalidArgumentException $e){return response()->json(['message'=>'费用证据不能通过校验，请核对原件。'],422);}
     }
+    public function syncPreview(Request $r,int $warehouse,string $month)
+    {
+        return $this->syncOrders($r,$warehouse,$month,false);
+    }
+    public function syncApply(Request $r,int $warehouse,string $month)
+    {
+        return $this->syncOrders($r,$warehouse,$month,true);
+    }
+    private function syncOrders(Request $r,int $warehouse,string $month,bool $apply)
+    {
+        $this->gate($r);$w=$this->scope->warehouse($r->user(),$warehouse,'review');$month=$this->month($month);
+        $d=$apply?$r->validate(['version_id'=>'required|integer|min:1','plan_checksum'=>'required|regex:/^[a-f0-9]{64}$/D']):[];
+        try{return response()->json(app(\App\Modules\Finance\Application\BillingManagerApprovedOrderSync::class)->run($w->code,$month,$r->user(),$apply,isset($d['version_id'])?(int)$d['version_id']:null,$d['plan_checksum']??null));}
+        catch(\RuntimeException $e){
+            $message=match($e->getMessage()){
+                'approved_bill_sync_legacy_source_pending'=>'当前原件尚未建立可核对的历史明细映射；原件审核不受影响。请先核对账单明细。',
+                'approved_bill_sync_requires_current_approval'=>'请先审核当前原件。',
+                'approved_bill_sync_no_exact_shipment','approved_bill_sync_no_conflict_free_shipment'=>'当前没有可明确匹配并且无费用冲突的运单，请核对未匹配明细。',
+                'approved_bill_sync_explicit_plan_required','approved_bill_sync_stale_version','warehouse_bill_reconciliation_preflight_mismatch'=>'账单或运单数据已更新，请重新读取同步预览。',
+                default=>'同步未完成，原有账单及费用记录保持不变，请核对当前原件及匹配证据。',
+            };
+            return response()->json(['message'=>$message],409);
+        }
+    }
     private function selection(Request $r):array
     {
         $this->gate($r);
@@ -56,9 +80,9 @@ final class BillingManagerFinanceController
         // All exported text is controlled enum/date/numeric metadata, no arbitrary spreadsheet formulas.
         return response()->streamDownload(function()use($report,$w){
             $out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");
-            fputcsv($out,['warehouse','month','mode','state','currency','version','evidence_revision','customer_cny','kol_cny','customer_standard_head_cny','kol_standard_head_cny','independent_cny','selected_fee_cny','change_cny','change_percent','net_website_sales_cny','ratio_percent','change_pp','sales_snapshot_id','observed_at']);
+            fputcsv($out,['warehouse','month','mode','state','currency','version','evidence_revision','customer_cny','kol_cny','customer_standard_head_cny','kol_standard_head_cny','independent_cny','selected_fee_cny','change_cny','change_percent','net_website_sales_cny','ratio_percent','change_pp','sales_snapshot_id','observed_at','declared_native','latest_sync_native','latest_sync_remaining_native','ratio_reason']);
             $money=fn($n)=>$n===null?'':bcdiv((string)$n,'100',2);
-            foreach($report['rows'] as $r)fputcsv($out,[$w->code,$r['month'],$report['mode'],$r['state'],$r['currency']??'', $r['version_no']??'', $r['revision']??'', $money($r['customer_fen']),$money($r['kol_fen']),$money($r['head_fen']),$money($r['kol_head_fen']??null),$money($r['independent_fen']),$money($r['fee_fen']),$money($r['delta_fen']),$r['delta_percent']??'',$money($r['sales_fen']),$r['ratio_percent']??'',$r['delta_pp']??'',$r['sales_snapshot_id']??'',$r['sales_observed_at']??'']);
+            foreach($report['rows'] as $r)fputcsv($out,[$w->code,$r['month'],$report['mode'],$r['state'],$r['currency']??'', $r['version_no']??'', $r['revision']??'', $money($r['customer_fen']),$money($r['kol_fen']),$money($r['head_fen']),$money($r['kol_head_fen']??null),$money($r['independent_fen']),$money($r['fee_fen']),$money($r['delta_fen']),$r['delta_percent']??'',$money($r['sales_fen']),$r['ratio_percent']??'',$r['delta_pp']??'',$r['sales_snapshot_id']??'',$r['sales_observed_at']??'',$r['declared_amount']??'',$r['sync_receipt']['matched_native']??'',$r['sync_receipt']['remaining_native']??'',$r['ratio_reason']??'']);
             fclose($out);
         },'warehouse-trends-'.$w->code.'-'.$year.'-'.$mode.'.csv',['Content-Type'=>'text/csv; charset=UTF-8','Cache-Control'=>'private, no-store']);
     }

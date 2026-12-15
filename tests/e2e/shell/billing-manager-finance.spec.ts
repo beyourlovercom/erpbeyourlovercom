@@ -35,6 +35,9 @@ test('reviewed original, verified fees, trend, CSV and replacement invalidate ol
   const row=reviewer.locator('.trend tbody tr').filter({hasText:'2026-11'});
   await expect(row).toContainText('21,900.00');await expect(row).toContainText('8.76%');
   await expect(reviewer.locator('.trend tbody tr')).toHaveCount(12);
+  await expect(reviewer.getByRole('columnheader',{name:'原币账单总额'})).toBeVisible();
+  await expect(reviewer.getByRole('columnheader',{name:'最近同步覆盖（原币）'})).toBeVisible();
+  await expect(reviewer.locator('.trend tbody tr').filter({hasText:'2026-10'})).toContainText('未上传账单');
   await reviewer.setViewportSize({width:1440,height:1000});
   await reviewer.locator('.trend').screenshot({path:process.env.BYL_E2E_RUN_ROOT+'/billing-manager-finance.png'});
   const d=reviewer.waitForEvent('download');await reviewer.getByRole('link',{name:'导出 CSV'}).click();
