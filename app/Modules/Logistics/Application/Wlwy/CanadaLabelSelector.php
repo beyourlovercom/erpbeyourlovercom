@@ -59,6 +59,18 @@ final class CanadaLabelSelector
             return $this->save($r,'erp',$pdf,$reason);
         });
     }
+    /** Official bytes only, no fallback, cache mutation or inbound binding. */
+    public function independent($c,array $proof):?string
+    {
+        $d=$this->gateway->read($c,'fu.wms.inbound.getLabel',['consignment_no'=>$proof['consignment_no'],'type'=>'LABEL_BOX_L1']);
+        $url=$d['label_url']??($d['inboundconsignmentlabel']['label_url']??null);
+        $remoteId=$d['consignment_no']??($d['inboundconsignmentlabel']['consignment_no']??null);
+        if($remoteId!==$proof['consignment_no'])throw new RuntimeException('CA_LABEL_IDENTITY_CONFLICT');
+        if(!is_string($url)||$url==='')return null;
+        $pdf=$this->downloader->fetch($url);
+        if($pdf!==null)$this->verifier->verify($pdf,$proof);
+        return $pdf;
+    }
     private function save(object $r,string $source,string $pdf,?string $reason):array
     {
         if(strlen($pdf)>8*1024*1024)throw new RuntimeException('CA_LABEL_TOO_LARGE');

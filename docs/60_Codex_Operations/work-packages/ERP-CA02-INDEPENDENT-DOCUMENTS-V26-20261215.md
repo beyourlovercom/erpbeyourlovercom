@@ -1,0 +1,9 @@
+# Canada Restock V2.6 — Independent Document Download
+Owner direction: display business discrepancies as warnings; do not obstruct unrelated authorized manual document downloads. Existing ERP manual-first policy remains authoritative.
+
+## Scope
+- Read-only official carton PDF: explicitly select existing RO, verify exact customer, CA02, RO and returned Pack IDs, show V2 carton differences, require acknowledgement, re-read evidence and verify PDF barcodes. Never create or bind inbound, modify V2/stock or substitute ERP-generated labels on this independent path.
+- SKU and blue-label preparation: independently read canonical ERP V2 SKU and quantity against exact approved provider catalog, never infer alias. Partial SKU ZIP excludes missing identities and includes a manifest plus print quantities; complete blue-label job reuses existing job/worker and requires complete exact SKU coverage. The complete ZIP is not misrepresented as complete when source documents are absent.
+- Existing physical print-approval gate, RBAC, HTTPS allowlist, barcode verification, audit and historical cached official files remain intact. No database migration or production configuration change.
+- Real read-only order 4: IC996322612080001, 11 cartons/204 pieces, carton 4 TL278A vs TL278A-GREEN (6), carton 6 VA617A vs VX617A (16). Official PDF 43,834 bytes, SHA256 dcc42f0151e913e4b8f9085cfc876ac320378ec4f38866f2ae35b001f3bd37c8. Catalog 16 verified, VA617A missing; physical print approval false. Binding unchanged.
+- Local feature/regression tests, Vue tests, typecheck/build, isolated Chrome UI with synthetic provider responses; real provider API evidence separately verified using the new services in read-only context. Full production release requires exact-head CI and authorized release gate; no implied approval of physical print acceptance.

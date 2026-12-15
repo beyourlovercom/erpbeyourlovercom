@@ -56,6 +56,11 @@ final class CanadaInboundRestockTest extends TestCase
         Http::fake(function($req){
             parse_str(parse_url($req->url(),PHP_URL_QUERY),$query);$method=$query['method']??'unknown';$this->calls[]=$method;
             if($method==='fu.wms.inbound.getlist')return Http::response(['result'=>'1','data'=>['total'=>$this->remote?1:0,'consignmentlist'=>$this->remote?[$this->remote]:[]]]);
+            if($method==='fu.wms.sku.getlist'&&in_array($this->labelMode,['catalog_partial','catalog_full','catalog_conflict'],true)){
+                $available=['ERP-101'=>'8000000101'];if($this->labelMode!=='catalog_partial')$available['ERP-102']='8000000102';
+                $rows=[];foreach($available as $sku=>$id)if(in_array($sku,$req->data()['lstsku'],true))$rows[]=['sku_code'=>$sku,'customer_code'=>$this->labelMode==='catalog_conflict'&&$sku==='ERP-102'?'OTHER':'TEST1','sku_id'=>$id,'product_code'=>$id,'status'=>'C','include_batch'=>'N','expired_date'=>'N','sn_rule_code'=>null];
+                return Http::response(['result'=>'1','data'=>['skulist'=>$rows]]);
+            }
             if($method==='fu.wms.sku.getlist'&&config('wlwy.ca_sku_registration_enabled')){
                 $available=['ERP-101'=>'8000000101'];if($this->skuRegistered)$available['ERP-102']='8000000102';
                 $requested=$req->data()['lstsku'];
@@ -327,6 +332,72 @@ final class CanadaInboundRestockTest extends TestCase
         self::assertSame($bytes,$this->post($this->base.'/labels')->assertOk()->getContent());
         $this->assertDatabaseHas('ca_restock_inbounds',['order_id'=>$this->id,'label_source'=>'official','label_sha256'=>hash('sha256',$bytes),'label_url_encrypted'=>null]);
         self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.inbound.getLabel')));
+    }
+    public function test_independent_official_pdf_warns_on_sku_difference_without_binding():void
+    {
+        $this->remote['lstsku'][0]['sku_code']='CA-A-DIFFERENT';
+        $this->labelMode='official';
+        $ic=$this->remote['consignment_no'];
+        $p=$this->postJson($this->base.'/document-preview',['consignment_no'=>$ic])->assertOk()->assertJsonPath('carton_ready',true)->json();
+        self::assertNotEmpty($p['differences']);
+        self::assertContains('CA-A-DIFFERENT',$p['omitted_skus']);
+        $args=['consignment_no'=>$ic,'review_hash'=>$p['review_hash'],'acknowledged'=>true];
+        $this->postJson($this->base.'/independent-document/carton',array_replace($args,['acknowledged'=>false]))->assertUnprocessable();
+        $this->postJson($this->base.'/independent-document/carton',array_replace($args,['review_hash'=>str_repeat('0',64)]))->assertUnprocessable();
+        $bytes='%PDF-1.4 fixture';
+        $mock=\Mockery::mock(CanadaLabelDownload::class);$mock->shouldReceive('fetch')->once()->with('https://static.wlwytech.com/fixture.pdf')->andReturn($bytes);
+        $this->app->instance(CanadaLabelDownload::class,$mock);
+        $verify=\Mockery::mock(CanadaPdfVerifier::class);$verify->shouldReceive('verify')->once()->withArgs(fn($b,$proof)=>$b===$bytes&&count($proof['boxes'])===2);
+        $this->app->instance(CanadaPdfVerifier::class,$verify);
+        self::assertSame($bytes,$this->post($this->base.'/independent-document/carton',$args)->assertOk()->assertHeader('Content-Type','application/pdf')->getContent());
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+        self::assertNotContains('grl.wms.inbound.create',$this->calls);
+    }
+    public function test_independent_documents_reject_wrong_customer_and_permission():void
+    {
+        $ic=$this->remote['consignment_no'];
+        $this->remote['customer_code']='OTHER';
+        $this->postJson($this->base.'/document-preview',['consignment_no'=>$ic])->assertUnprocessable();
+        $this->remote['customer_code']='TEST1';
+        Gate::define('logistics.operate',fn()=>false);
+        $this->postJson($this->base.'/document-preview',['consignment_no'=>$ic])->assertForbidden();
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+    }
+    public function test_independent_catalog_partial_sku_download_does_not_require_inbound():void
+    {
+        $this->labelMode='catalog_partial';
+        $p=$this->postJson($this->base.'/catalog-document-preview')->assertOk()->assertJsonPath('sku_ready',true)->assertJsonPath('blue_ready',false)->assertJsonPath('verified.0.sku','ERP-101')->json();
+        self::assertArrayHasKey('ERP-102',$p['missing']);
+        $args=['review_hash'=>$p['review_hash'],'acknowledged'=>true];
+        $this->postJson($this->base.'/independent-document/blue',$args)->assertUnprocessable();
+        $mock=\Mockery::mock(CanadaPdfVerifier::class);$mock->shouldReceive('verify')->once()->withArgs(fn($bytes,$proof)=>str_starts_with($bytes,'%PDF-')&&$proof['sku_id']==='8000000101');
+        $this->app->instance(CanadaPdfVerifier::class,$mock);
+        $bytes=$this->post($this->base.'/independent-document/sku',$args)->assertOk()->assertHeader('Content-Type','application/zip')->getContent();
+        $path=tempnam(sys_get_temp_dir(),'ca-v26-test');file_put_contents($path,$bytes);
+        try{$z=new \ZipArchive();self::assertTrue($z->open($path));$m=json_decode($z->getFromName('manifest.json'),true);self::assertTrue($m['partial']);self::assertSame(['ERP-101'],array_column($m['sku_labels'],'sku'));self::assertSame(16,$m['sku_labels'][0]['quantity']);self::assertFalse($z->getFromName('SKU标签/ERP-102.pdf'));$z->close();}finally{unlink($path);}
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+        self::assertNotContains('fu.wms.inbound.getlist',$this->calls);
+    }
+    public function test_independent_catalog_isolates_bad_sku_without_blocking_healthy_sku():void
+    {
+        $this->labelMode='catalog_conflict';
+        $p=$this->postJson($this->base.'/catalog-document-preview')->assertOk()->assertJsonPath('sku_ready',true)->assertJsonPath('blue_ready',false)->assertJsonPath('verified.0.sku','ERP-101')->json();
+        self::assertArrayHasKey('ERP-102',$p['missing']);
+        self::assertCount(1,$p['verified']);
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+    }
+    public function test_independent_catalog_complete_blue_can_queue_without_inbound():void
+    {
+        $this->labelMode='catalog_full';
+        $p=$this->postJson($this->base.'/catalog-document-preview')->assertOk()->assertJsonPath('blue_ready',true)->json();
+        $args=['review_hash'=>$p['review_hash'],'acknowledged'=>true];
+        $this->postJson($this->base.'/independent-document/blue',$args)->assertStatus(202);
+        $this->postJson($this->base.'/independent-document/blue',$args)->assertStatus(202);
+        $this->assertDatabaseCount('warehouse_restock_document_jobs',1);
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+        self::assertNotContains('fu.wms.inbound.getlist',$this->calls);
     }
     public function test_fallback_cannot_be_enabled_without_approval():void
     {
