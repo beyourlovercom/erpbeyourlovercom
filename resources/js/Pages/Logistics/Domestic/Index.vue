@@ -38,7 +38,7 @@ import CompactWorkspaceToolbar from '../../../Components/UI/CompactWorkspaceTool
 import CompactWorkspaceHelp from '../../../Components/UI/CompactWorkspaceHelp.vue'
 import DomesticGridSelectFilter from './DomesticGridSelectFilter.vue'
 
-type Item = { sku:string|null; quantity:number; has_liquid?:boolean; material_full_name?:string|null }
+type Item = { sku:string|null; quantity:number; has_liquid?:boolean; material_full_name?:string|null; barcode_69?:string|null }
 type PurchaseLine = { id:number; sku:string; quantity:number; purchase_quantity:number; purchase_url:string|null; purchase_size:string|null; received_quantity:number; received_sku:string|null }
 type PurchaseInfo = { id:number; number:string; status:string; carrier:string|null; tracking_number:string|null; received_at:string|null; released_at:string|null; items:PurchaseLine[] }
 type Row = {
@@ -307,6 +307,7 @@ const domesticGridRows = computed<GridListRow[]>(()=>props.rows.data.map(row=>({
   has_liquid:Boolean(row.has_liquid),
   liquid_skus:row.liquid_skus??[],
   material_full_name:orderMaterialNames(row.items),
+  barcode_69:row.items.map(item=>item.barcode_69?.trim() || '—').join(' / ') || '—',
   country:row.country??'',
   source_type:row.source_type??'',
   tracking_sync_code:row.tracking_sync_status??'',
@@ -330,7 +331,7 @@ const pendingHasSyncAction = computed(()=>props.view==='pending' && props.canTra
 const domesticGridSettingsVersion = computed<1|2>(()=>props.view==='outsource'?1:2)
 const domesticGridFieldGroups:FieldGroups={
   '订单信息':['line','order','contact','status','warehouse_route','review','paid_date'],
-  '商品信息':['sku','material_full_name','quantity','amount'],
+  '商品信息':['sku','material_full_name','quantity','amount','barcode_69'],
   '物流信息':['export','carrier','service','shipment_status','tracking','sync','speeda_dispatch'],
   '收件信息':['recipient','phone','recipient_customs_id','destination'],
   '异常与操作':['exception_type','exception_reason','actions'],
@@ -378,6 +379,7 @@ const domesticGridColumns = computed<ColDef<GridListRow>[]>(()=>[
     hide:true,tooltipField:'material_full_name'}),
   gridColumn({colId:'quantity',field:'quantity',headerName:'数量',width:100}),
   gridColumn({colId:'amount',field:'amount',headerName:'金额',width:134}),
+  gridColumn({colId:'barcode_69',field:'barcode_69',headerName:'69码',width:180,hide:true,tooltipField:'barcode_69'}),
   gridColumn({colId:'export',field:'export_status',headerName:'导出状态',width:175}),
   gridColumn({colId:'carrier',field:'carrier',headerName:'物流商',width:156,
     ...selectFilter(carrierCatalog.value.map(item=>({value:item.value,label:item.label})),'全部物流商'),
