@@ -8,7 +8,7 @@ import GridBatchFooterControls from '../../Components/DataGrid/GridBatchFooterCo
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import type { OrderFieldRegistryProjection } from '../../Components/DataGrid/orderFieldRegistry'
-import { allocationCostReason, allocationCostStatusLabels, costNative, type CostGroup } from '../../lib/allocationCostConfirmation'
+import { allocationCostReason, allocationCostStatusLabels, type CostGroup } from '../../lib/allocationCostConfirmation'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 import { useWorkspaceActivity } from '../../lib/workspaceActivity'
@@ -253,34 +253,28 @@ async function save(){
       :warehouses="context.warehouses" :carrier-options="context.carrierOptions" :pending-total="1"
       :rejection-count="0" rejection-notice-version="" :rejection-filter="false" :can-operate="false" @review-close="closeReview">
       <template #review-actions>
-        <section class="mx-4 my-2 rounded border p-3">
-          <h3 class="mb-2 font-semibold">分仓费用审核 · {{ reasons(opened) }}（门槛 {{ usd(opened.review?.threshold_usd) }}）</h3>
-          <div class="grid gap-3 md:grid-cols-2">
-            <div class="rounded border p-3">
-              <p class="text-sm text-gray-600">提交时实际选定仓库及渠道的预计费用</p><strong class="text-xl">{{ usd(opened.review?.estimated_total_usd) }}</strong>
-              <div v-for="(group,i) in opened.cost?.groups??[]" :key="i" class="mt-2 border-t pt-2 text-sm" data-testid="selected-review-cost-group">
-                <strong>{{ group.warehouse_name }} · {{ group.carrier||'待选物流商' }} {{ group.service||'' }}</strong>
-                <div>{{ cny(group.amount_cny) }} <span v-if="group.native_totals">{{ costNative(group.native_totals) }}</span> · {{ allocationCostStatusLabels[group.status]??group.status }}</div>
-                <div v-if="group.reason" class="text-amber-800">{{ allocationCostReason(group.reason) }}</div>
-                <div v-if="group.measurement" class="text-xs text-gray-500">实重 {{ group.measurement.weight_kg }} kg · {{ group.measurement.dimensions_cm?.join(' × ')??'包装尺寸未知' }}</div>
-                <div v-if="group.rate?.version_status==='draft'" class="text-xs text-amber-800">所选渠道费率尚未审核</div>
-              </div>
-              <p class="mt-2 text-xs text-gray-600">上方各仓报价是备选渠道参考，不等于本次所选物流服务的费用；不能用其他渠道报价替代。</p>
-            </div>
-            <div class="rounded border p-3">
-              <div class="flex items-center justify-between"><strong class="text-sm">可行低成本方案</strong><button type="button" class="erp-btn erp-btn-secondary" :disabled="comparing" @click="compare(opened)">刷新</button></div>
-              <p v-if="comparing" class="text-sm">正在测算…</p>
-              <p v-else-if="compareError" role="alert" class="text-sm text-red-700">{{ compareError }}</p>
-              <div v-else-if="comparison" data-testid="cost-review-comparison" class="space-y-2 text-sm">
+        <section class="mx-4 my-2 space-y-2" data-testid="review-auxiliary">
+          <details class="rounded border px-3 py-2 text-sm" data-testid="review-comparison-disclosure">
+            <summary class="cursor-pointer text-gray-600">低成本方案参考</summary>
+            <div class="mt-2 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2"><span>审核原因：{{ reasons(opened) }} · 门槛 {{ usd(opened.review?.threshold_usd) }}</span><button type="button" class="erp-btn erp-btn-secondary" :disabled="comparing" @click="compare(opened)">刷新</button></div>
+              <p>提交时所选方案预计费用：{{ usd(opened.review?.estimated_total_usd) }}</p>
+              <p v-if="comparing">正在测算…</p>
+              <p v-else-if="compareError" role="alert" class="text-red-700">{{ compareError }}</p>
+              <div v-else-if="comparison" data-testid="cost-review-comparison" class="space-y-2">
                 <p>实际选定方案实时完整估算：{{ usd(comparison.selected_estimated_usd) }}</p>
                 <div v-for="alt in comparison.alternatives" :key="alt.plan_key" class="border-t pt-1">{{ alt.warehouses.join(' + ') }} · {{ usd(alt.estimated_usd) }}<strong v-if="alt.estimated_savings_usd!==null&&alt.estimated_savings_usd>0" class="ml-2 text-green-700">预计节省 {{ usd(alt.estimated_savings_usd) }}</strong></div>
                 <p v-if="!comparison.alternatives.length">暂无完整可比报价</p>
                 <p class="text-xs text-gray-500">未核实 {{ comparison.unverified_count }}；未测算 {{ comparison.unexamined_count }}。{{ comparison.message }}</p>
               </div>
+              <p class="text-xs text-gray-500">各仓报价仅供渠道对比，不等于本次所选服务的实际费用。</p>
             </div>
-          </div>
+          </details>
+          <details class="rounded border px-3 py-2 text-sm" data-testid="review-actual-disclosure">
+            <summary class="cursor-pointer text-gray-600">已核实费用（可选）</summary>
+            <label class="mt-2 block">USD <input v-model="actual" aria-label="已核实费用 USD" type="number" min="0" step="0.01" class="ml-2 rounded border p-1"></label>
+          </details>
           <label v-if="rejecting" class="mt-3 block text-sm">驳回原因（必填）<textarea v-model="note" data-testid="cost-review-note" maxlength="1000" class="mt-1 block w-full rounded border p-2" rows="2"/></label>
-          <label class="mt-2 block text-sm">已核实费用 USD（可选）<input v-model="actual" type="number" min="0" step="0.01" class="ml-2 rounded border p-1"></label>
           <p v-if="feedback" role="alert" class="mt-2 text-sm text-red-700">{{ feedback }}</p>
 
         </section>
