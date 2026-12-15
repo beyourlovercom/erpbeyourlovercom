@@ -11,6 +11,8 @@ import win32api,win32con,win32event,win32file,win32security,win32service,win32se
 from mail_store import Store
 from service_api import Service,make_server
 from activation_settings import ActivationSettings,validate_scope
+from auth_job import AuthJob
+from auth_dispatcher import AuthDispatcher
 from storage_security import assert_private
 
 NAME="BYLMailCenter"
@@ -54,7 +56,7 @@ def validate_config(c):
     base={"storage","bind","peer","port"}
     if set(c)==base:
         pass
-    elif set(c)==base|{"mode","actor","approved_address"} and c["mode"]=="settings_pilot":
+    elif set(c)==base|{"mode","actor","approved_address"} and c["mode"] in ("settings_pilot","auth_pilot"):
         validate_scope(c["actor"],c["approved_address"])
     else:
         raise ValueError("invalid simple storage config")
@@ -127,8 +129,8 @@ class HealthOnly(Service):
         return super().request(method,path,headers,body)
 
 class ScopedSettings(ActivationSettings):
-    def __init__(self,store,sign,sid,config):
-        super().__init__(store,sign,config["actor"],config["approved_address"])
+    def __init__(self,store,sign,sid,config,auth_jobs=None):
+        super().__init__(store,sign,config["actor"],config["approved_address"],auth_jobs=auth_jobs)
         self.sid,self.config=sid,config
     def request(self,method,path,headers,body):
         try:
@@ -165,6 +167,7 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
         server=None
         sid=None
         mutex=None
+        dispatcher=None
         stage="identity"
         try:
             sid=identity()
@@ -190,17 +193,32 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
             ctx.minimum_version=ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(str(DATA_VOLUME/"keys"/"tls.pem"),str(DATA_VOLUME/"keys"/"tls.key"))
             stage="listener"
-            pilot=c.get("mode")=="settings_pilot"
-            handler=ScopedSettings(store,sign,sid,c) if pilot else HealthOnly(store,sign,sid)
+            pilot=c.get("mode") in ("settings_pilot","auth_pilot")
+            jobs=None
+            if c.get("mode")=="auth_pilot":
+                stage="auth_dispatcher"
+                jobs=AuthJob(store,c["actor"],c["approved_address"])
+                def approved():
+                    if win32event.WaitForSingleObject(self.stop_event,0)!=win32event.WAIT_TIMEOUT:
+                        raise PermissionError("service stopping")
+                    guard(sid)
+                    if validate_config(trusted_read(CFG,sid))!=c:
+                        raise PermissionError("approval changed")
+                dispatcher=AuthDispatcher(jobs,approved,allow_network=True)
+                dispatcher.start()
+            stage="listener"
+            handler=ScopedSettings(store,sign,sid,c,auth_jobs=jobs) if pilot else HealthOnly(store,sign,sid)
             server=make_server(handler,c["port"],factory=factory(c,ctx))
             server.timeout=.5
-            record_startup("settings_pilot_ready" if pilot else "health_only_ready")
+            record_startup("auth_pilot_ready" if jobs else "settings_pilot_ready" if pilot else "health_only_ready")
             servicemanager.LogInfoMsg("BYL_MAIL_CENTER_RESTRICTED_SERVICE_READY")
             while win32event.WaitForSingleObject(self.stop_event,0)==win32event.WAIT_TIMEOUT:
                 stage="continuous_directory_guard"
                 guard(sid)
                 if validate_config(trusted_read(CFG,sid))!=c:
                     raise ValueError("configuration changed; restart required")
+                if dispatcher is not None and not dispatcher.healthy():
+                    raise RuntimeError("authentication dispatcher stopped")
                 stage="request"
                 server.handle_request()
         except Exception as exc:
@@ -211,6 +229,7 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
             raise RuntimeError("Mail Center activation gate blocked") from None
         finally:
             if server:server.server_close()
+            if dispatcher is not None:dispatcher.stop()
             if mutex is not None:mutex.Close()
 
 if __name__=="__main__":

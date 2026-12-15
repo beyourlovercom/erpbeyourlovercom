@@ -77,10 +77,17 @@ class AuthJob:
                 c.execute("UPDATE auth_job SET state='interrupted' WHERE id=?",(job,))
                 return None
             c.execute("UPDATE auth_job SET state='running' WHERE id=?",(job,))
+        def current_guard():
+            guard()
+            with self.store.tx() as c:
+                _,current=self._scope(c,mailbox)
+                row=c.execute("SELECT state,revision FROM auth_job WHERE id=? AND actor=?",(job,self.actor)).fetchone()
+                if current!=rev or row!=("running",rev):
+                    raise PermissionError("authentication approval changed")
         try:
-            guard()
-            result=check_auth(cfg,imap_factory,smtp_factory,allow_network)
-            guard()
+            current_guard()
+            result=check_auth(cfg,imap_factory,smtp_factory,allow_network,guard=current_guard)
+            current_guard()
             state="passed" if result["ok"] else "failed"
             imap=int(result["imap"]=="authenticated");smtp=int(result["smtp"]=="authenticated")
         except Exception:
@@ -92,6 +99,11 @@ class AuthJob:
             c.execute("UPDATE auth_job SET state=?,imap=?,smtp=? WHERE id=? AND state='running'",(state,imap,smtp,job))
             self.store.audit(c,self.actor,mailbox,"auth_"+state,job)
         return state
+
+    def next_queued(self):
+        with self.store.tx() as c:
+            row=c.execute("SELECT mailbox_id,id FROM auth_job WHERE actor=? AND state='queued' ORDER BY requested,id LIMIT 1",(self.actor,)).fetchone()
+            return row
 
     def recover_after_exclusive_stop(self):
         with self.store.tx() as c:
