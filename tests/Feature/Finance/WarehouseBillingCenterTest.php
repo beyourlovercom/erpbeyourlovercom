@@ -157,4 +157,26 @@ final class WarehouseBillingCenterTest extends TestCase
         $this->assertSame('confirmed_bill', $r[0]['source']);
         $this->assertDatabaseCount('order_cost_entries', 0);
     }
+    public function test_billing_manager_reuses_original_and_api_comparison_without_posting():void
+    {
+        $this->withoutVite();Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $svc=app(WarehouseBillingCenter::class);$w=$svc->warehouse();
+        $operator=$this->userWith(['billing.overseas']);$finance=$this->userWith(['billing.review','accounting.view','analysis.view']);
+        $o=Order::query()->create(['internal_order_number'=>'SYN-BILLING','erp_order_id'=>'ORDER-1001','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-11-10','order_status'=>'shipped','currency'=>'USD']);
+        $o->items()->create(['product_summary'=>'Synthetic','sku'=>'TEST-SKU','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+        $o->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK001','shipped_at'=>'2026-11-10 18:16:06']);
+        $svc->record($w,[$this->source()]);
+        $path=$this->invoiceFile();$base='/accounting/billing-manager/'.$w->id.'/2026-11';
+        try{
+            $id=$this->actingAs($operator)->postJson($base.'/upload',['bill'=>new UploadedFile($path,'moreplus.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true),'generation'=>0,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'])->assertOk()->json('id');
+            $this->actingAs($finance)->getJson($base.'/fee-preview')->assertOk()->assertJsonPath('preview.provider','moreplus')->assertJsonPath('preview.version_id',$id)->assertJsonPath('bridge.complete',true)->assertJsonPath('bridge.customer_units',1)->assertJsonPath('preview.api_comparison.counts.difference',1);
+            // Quantity drift cannot be converted into a new allocation from current mutable order items.
+            $o->items()->update(['quantity'=>2]);
+            $this->getJson($base.'/fee-preview')->assertOk()->assertJsonPath('bridge.complete',false)->assertJsonPath('bridge.reason','ORIGINAL_AND_ERP_QUANTITY_CONFLICT');
+            $this->assertDatabaseCount('warehouse_billing_comparison_files',0);
+            $this->assertDatabaseCount('warehouse_bill_import_batches',0);
+            $this->assertDatabaseCount('order_cost_entries',0);
+        }finally{if(is_file($path))unlink($path);}
+    }
 }

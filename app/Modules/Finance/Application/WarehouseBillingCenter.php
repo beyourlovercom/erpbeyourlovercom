@@ -224,6 +224,13 @@ final class WarehouseBillingCenter
     {
         $file = $this->invoice($warehouseId, $invoiceId);
         $bill = json_decode($file->evidence, true, flags: JSON_THROW_ON_ERROR);
+        return $this->reconcileOriginal($warehouseId,$month,$bill,['id'=>$file->id,'number'=>$file->invoice_number,'date'=>$file->invoice_date,'hash'=>$file->source_hash,'conflicting_versions'=>DB::table('warehouse_billing_comparison_files')->where('warehouse_id',$warehouseId)->where('invoice_number',$file->invoice_number)->count()>1],$asOfRun);
+    }
+
+    /** Compare a currently archived original directly against preserved API evidence, with no second archive. */
+    public function reconcileOriginal(int $warehouseId,string $month,array $bill,array $invoice,?int $asOfRun=null):array
+    {
+
         $api = collect($this->latestRows($warehouseId, $asOfRun))->filter(fn ($r) => in_array($r['state'], ['shipped', 'identity_conflict'], true) && $r['tracking'])->groupBy('tracking');
         $groups = [];
         $out = [];
@@ -283,9 +290,7 @@ final class WarehouseBillingCenter
                 }
             }
         }
-        $conflict = DB::table('warehouse_billing_comparison_files')->where('warehouse_id', $warehouseId)->where('invoice_number', $file->invoice_number)->count() > 1;
-
-        return ['invoice' => ['id' => $file->id, 'number' => $file->invoice_number, 'date' => $file->invoice_date, 'hash' => $file->source_hash, 'conflicting_versions' => $conflict],
+        return ['invoice' => $invoice,
             'totals' => $bill['totals'], 'periods' => $bill['periods'], 'counts' => collect($out)->countBy('status')->all(), 'rows' => $out];
     }
 

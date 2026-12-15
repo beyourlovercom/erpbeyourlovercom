@@ -37,6 +37,7 @@ final class HttpWooCommerceOrderGateway implements WooCommerceOrderGateway, WooC
         return [
             'items' => is_array($items) ? array_values($items) : [],
             'total_pages' => max(1, (int) $response->header('X-WP-TotalPages', 1)),
+            'pagination' => $this->pagination($response, $items),
         ];
     }
 
@@ -46,7 +47,18 @@ final class HttpWooCommerceOrderGateway implements WooCommerceOrderGateway, WooC
         $response = $this->request('orders/'.$providerOrderId.'/refunds', $query);
         $items = $response->json();
         if (!is_array($items) || !array_is_list($items)) throw new RuntimeException('WooCommerce refund response is not a list.');
-        return ['items'=>$items,'total_pages'=>max(1,(int)$response->header('X-WP-TotalPages',1))];
+        return ['items'=>$items,'total_pages'=>max(1,(int)$response->header('X-WP-TotalPages',1)),'pagination'=>$this->pagination($response,$items)];
+    }
+
+    /** Preserve strict header evidence without changing legacy consumers' defaults. */
+    private function pagination(Response $response, mixed $items): array
+    {
+        $total = $response->header('X-WP-Total');
+        $pages = $response->header('X-WP-TotalPages');
+        $valid = is_array($items) && array_is_list($items)
+            && preg_match('/^\d{1,9}$/D', (string) $total) === 1
+            && preg_match('/^\d{1,9}$/D', (string) $pages) === 1;
+        return ['verified' => $valid, 'total' => $valid ? (int) $total : null, 'pages' => $valid ? (int) $pages : null];
     }
 
     private function request(string $path, array $query = []): Response

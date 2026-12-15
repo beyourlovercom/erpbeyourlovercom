@@ -44,7 +44,8 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
-    if(process.env.BYL_E2E_SUITE==='billing-manager-core') env.ERP_BILLING_MANAGER_ENABLED='true';
+    if(['billing-manager-core','billing-manager-finance'].includes(process.env.BYL_E2E_SUITE)) env.ERP_BILLING_MANAGER_ENABLED='true';
+    if(process.env.BYL_E2E_SUITE==='billing-manager-finance') env.ERP_BILLING_MANAGER_FINANCE_ENABLED='true';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
     }
@@ -80,7 +81,7 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing','logistics-cost-control','billing-manager-core'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing','logistics-cost-control','billing-manager-core','billing-manager-finance'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -93,7 +94,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'billing-manager-core'
+    const testArgs = suite === 'billing-manager-finance'
+        ? [playwrightCli,'test','tests/e2e/shell/billing-manager-finance.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'billing-manager-core'
         ? [playwrightCli,'test','tests/e2e/shell/billing-manager-core.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'logistics-cost-control'
         ? [playwrightCli,'test','tests/e2e/shell/logistics-cost-control.spec.ts','--project=chromium','--timeout=90000']

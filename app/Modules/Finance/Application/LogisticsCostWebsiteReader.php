@@ -20,9 +20,10 @@ final class LogisticsCostWebsiteReader
 
     private function refundTax(int $orderId,array $expected):?string
     {
-        $seen=[];$tax='0';$pages=1;
+        $seen=[];$tax='0';$pages=1;$expectedTotal=null;
         for($page=1;$page<=min($pages,10);$page++){
             $r=$this->refunds->fetchRefunds($orderId,['per_page'=>100,'page'=>$page,'_fields'=>'id,amount,total_tax,line_items,shipping_lines,fee_lines']);
+            if(!$this->pageVerified($r,$page,100,$expectedTotal))return null;
             if($page>1&&$pages!==(int)$r['total_pages'])return null;
             $pages=(int)$r['total_pages'];if($pages>10)return null;
             foreach($r['items'] as $x){
@@ -44,7 +45,18 @@ final class LogisticsCostWebsiteReader
                 $tax=bcadd($tax,ltrim($t,'-'),4);
             }
         }
-        return count($seen)===count($expected)?$tax:null;
+        return count($seen)===count($expected)&&count($seen)===$expectedTotal?$tax:null;
+    }
+
+    private function pageVerified(array $r,int $page,int $limit,?int &$expectedTotal):bool
+    {
+        $p=$r['pagination']??[];
+        if(($p['verified']??false)!==true||!is_int($p['total']??null)||!is_int($p['pages']??null)||!is_array($r['items']??null)||!array_is_list($r['items']))return false;
+        $total=$p['total'];$pages=$p['pages'];
+        if($total<0||$pages<0||($total===0?!in_array($pages,[0,1],true):$pages!==(int)ceil($total/$limit)))return false;
+        if($expectedTotal!==null&&$expectedTotal!==$total)return false;
+        $expectedTotal=$total;
+        return count($r['items'])===min($limit,max(0,$total-($page-1)*$limit)) && (int)($r['total_pages']??-1)===max(1,$pages);
     }
 
     /** The paid timestamp and gross/tax/refund facts are independent of current order state. */
@@ -76,9 +88,10 @@ final class LogisticsCostWebsiteReader
         // A paid date cannot precede creation or follow modification in a valid Woo order.
         // Query all candidates modified since the start, created before the end; later updates
         // remain visible so refunds are assessed as of observation, not as a cash-flow month.
-        $seen=[];$native=[];$missing=0;$count=0;$pages=0;$maxPages=25;$totalPages=1;$expectedPages=null;$unstable=false;$reviews=[];
+        $seen=[];$native=[];$missing=0;$count=0;$pages=0;$maxPages=25;$totalPages=1;$expectedPages=null;$expectedTotal=null;$unstable=false;$reviews=[];
         for($page=1;$page<=min($maxPages,$totalPages);$page++){
             $response=$this->gateway->fetchOrders(['modified_after'=>$from->subSecond()->toIso8601String(),'dates_are_gmt'=>true,'before'=>$to->subSecond()->toIso8601String(),'status'=>'any','per_page'=>100,'page'=>$page,'orderby'=>'id','order'=>'asc','_fields'=>'id,parent_id,status,currency,date_created_gmt,date_modified_gmt,date_paid_gmt,total,total_tax,refunds']);
+            if(!$this->pageVerified($response,$page,100,$expectedTotal))$unstable=true;
             $totalPages=(int)$response['total_pages'];$pages++;
             $expectedPages??=$totalPages;if($totalPages!==$expectedPages)$unstable=true;
             foreach($response['items'] as $raw){
@@ -97,10 +110,10 @@ final class LogisticsCostWebsiteReader
                 $c=$a['currency'];$native[$c]=bcadd($native[$c]??'0',$a['net'],4);
             }
         }
-        $known=0;$missingFx=[];
-        foreach($native as $currency=>$amount){$fen=$this->erp->fen($amount,$currency);if($fen===null){$missingFx[]=$currency;continue;}$known+=$fen;}
-        $queryComplete=!$unstable&&$pages===$totalPages;
+        $known=0;$missingFx=[];$fxEvidence=[];
+        foreach($native as $currency=>$amount){$fx=$this->erp->strictFx($currency);if($fx===null){$missingFx[]=$currency;continue;}$fxEvidence[$currency]=$fx;$known+=(int)DecimalMoney::round(bcmul(bcmul($amount,$fx['rate'],8),'100',8),0);}
+        $queryComplete=!$unstable&&$pages===$totalPages&&$expectedTotal!==null&&count($seen)===$expectedTotal;
         $complete=$queryComplete&&$missing===0&&$missingFx===[];
-        return ['known_sales_fen'=>$known,'native_net'=>$native,'count'=>$count,'missing'=>$missing,'missing_fx'=>$missingFx,'reviews'=>$reviews,'pages'=>$pages,'total_pages'=>$totalPages,'candidate_count'=>count($seen),'query_complete'=>$queryComplete,'complete'=>$complete,'reason'=>$complete?'PAID_COHORT_RECONCILED':'PAID_COHORT_REVIEW','date_basis'=>'paid_at Asia/Shanghai; current refunds as observed','connection'=>$descriptor['connection_key'],'observed_at'=>now()->toIso8601String()];
+        return ['known_sales_fen'=>$known,'native_net'=>$native,'count'=>$count,'missing'=>$missing,'missing_fx'=>$missingFx,'fx_evidence'=>$fxEvidence,'reviews'=>$reviews,'pages'=>$pages,'total_pages'=>$totalPages,'candidate_count'=>count($seen),'query_complete'=>$queryComplete,'pagination_verified'=>$queryComplete,'expected_candidates'=>$expectedTotal,'complete'=>$complete,'reason'=>$complete?'PAID_COHORT_RECONCILED':'PAID_COHORT_REVIEW','date_basis'=>'paid_at Asia/Shanghai; current refunds as observed','connection'=>$descriptor['connection_key'],'observed_at'=>now()->toIso8601String()];
     }
 }
