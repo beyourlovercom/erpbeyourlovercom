@@ -1,0 +1,282 @@
+"""Tencent protocol adapters. Real network is disabled unless explicitly enabled by caller."""
+import base64
+import binascii
+from datetime import date
+from email import policy
+from email.message import EmailMessage
+from email.utils import formatdate
+import imaplib
+import json
+import re
+import smtplib
+import ssl
+from mail_store import MAX_ATTACHMENT, MAX_MESSAGE, canonical, exact_mid, parse_message, MID, checked_id
+
+ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_{}|~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
+IMAP_HOST, IMAP_PORT = "imap.exmail.qq.com", 993
+SMTP_HOST, SMTP_PORT = "smtp.exmail.qq.com", 465
+TIMEOUT = 15
+MAX_RECIPIENTS = 20
+
+def strict_fields(data, required, optional=()):
+    if not isinstance(data, dict) or set(data) - set(required) - set(optional) or set(required) - set(data):
+        raise ValueError("invalid request fields")
+
+def header(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or any(c in value for c in "\r\n\x00"):
+        raise ValueError("invalid header")
+    return value
+
+def address(value):
+    if not isinstance(value, str) or len(value) > 254 or not ADDRESS.fullmatch(value):
+        raise ValueError("invalid recipient")
+    return value
+
+def b64_decode(value, limit):
+    if not isinstance(value, str) or len(value) > ((limit + 2) // 3) * 4:
+        raise ValueError("invalid encoded size")
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        raise ValueError("invalid encoded bytes") from None
+    if len(raw) > limit:
+        raise ValueError("invalid encoded size")
+    return raw
+
+def prepare(data, parent=None):
+    """Canonical validated send payload. Caller resolves any reply parent under ACL."""
+    strict_fields(data, ("to", "subject", "body"), ("cc", "bcc", "attachments"))
+    result = {}
+    seen = set()
+    for field in ("to", "cc", "bcc"):
+        values = data.get(field, [])
+        if not isinstance(values, list):
+            raise ValueError("invalid recipients")
+        result[field] = []
+        for val in values:
+            val = address(val)
+            # Do not silently hide accidentally repeated recipient.
+            if val.lower() in seen:
+                raise ValueError("duplicate recipient")
+            seen.add(val.lower())
+            result[field].append(val)
+    if not result["to"] or len(seen) > MAX_RECIPIENTS:
+        raise ValueError("recipient count out of range")
+    result["subject"] = header(data["subject"], 250)
+    body = data["body"]
+    if not isinstance(body, str) or "\x00" in body or len(body.encode("utf-8")) > 250000:
+        raise ValueError("invalid body")
+    result["body"] = body
+    result["attachments"] = []
+    items = data.get("attachments", [])
+    if not isinstance(items, list) or len(items) > 8:
+        raise ValueError("invalid attachments")
+    total = 0
+    for item in items:
+        strict_fields(item, ("name", "data"))
+        name = header(item["name"], 200)
+        if "/" in name or "\\" in name or name in (".", ".."):
+            raise ValueError("invalid filename")
+        raw = b64_decode(item["data"], MAX_ATTACHMENT)
+        total += len(raw)
+        if total > MAX_ATTACHMENT:
+            raise ValueError("attachment total too large")
+        result["attachments"].append({"name": name, "data": base64.b64encode(raw).decode("ascii")})
+    if not body.strip() and not items:
+        raise ValueError("empty content")
+    if parent is not None:
+        mid = exact_mid(parent.get("Message-ID"))
+        if not mid:
+            raise ValueError("reply parent has no reliable Message-ID")
+        refs = MID.findall(str(parent.get("References", "")))[-20:]
+        result["reply"] = mid
+        result["references"] = list(dict.fromkeys(refs + [mid]))
+    return canonical(result)
+
+def envelope(sender, job, payload):
+    """Build RFC message from immutable validated payload; no user-controlled From/BCC header."""
+    checked_id(job)
+    address(sender)
+    obj = json.loads(payload)
+    base = {k: v for k, v in obj.items() if k not in ("reply", "references")}
+    validated = json.loads(prepare(base))
+    if "reply" in obj or "references" in obj:
+        refs = obj.get("references")
+        if not exact_mid(obj.get("reply")) or not isinstance(refs, list) or len(refs) > 21 or not all(exact_mid(v) for v in refs):
+            raise ValueError("invalid reply references")
+    msg = EmailMessage(policy=policy.SMTP)
+    msg["From"] = sender
+    msg["To"] = ", ".join(validated["to"])
+    if validated["cc"]:
+        msg["Cc"] = ", ".join(validated["cc"])
+    msg["Subject"] = validated["subject"]
+    msg["Message-ID"] = "<" + job + "@" + sender.split("@", 1)[1] + ">"
+    msg["Date"] = formatdate(localtime=False)
+    if "reply" in obj:
+        msg["In-Reply-To"] = obj["reply"]
+        msg["References"] = " ".join(obj["references"])
+    msg.set_content(validated["body"])
+    for item in validated["attachments"]:
+        msg.add_attachment(b64_decode(item["data"], MAX_ATTACHMENT),
+                           maintype="application", subtype="octet-stream", filename=item["name"])
+    raw = msg.as_bytes(policy=policy.SMTP)
+    if len(raw) > MAX_MESSAGE:
+        raise ValueError("message too large")
+    return validated["to"] + validated["cc"] + validated["bcc"], raw
+
+def tls_context():
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+def smtp_send(credentials, job, payload, factory=None, allow_network=False, guard=None):
+    """Conservative all-recipient transaction. No retries; post-DATA ambiguity is terminal."""
+    if factory is None and not allow_network:
+        raise PermissionError("real SMTP disabled")
+    sender = address(credentials["address"])
+    recipients, raw = envelope(sender, job, payload)
+    factory = factory or smtplib.SMTP_SSL
+    guard=guard or (lambda:None)
+    client, data_started = None, False
+    try:
+        guard()
+        client = factory(SMTP_HOST, SMTP_PORT, timeout=TIMEOUT, context=tls_context())
+        client.ehlo_or_helo_if_needed()
+        guard()
+        client.login(sender, credentials["password"])
+        guard()
+        code, _ = client.mail(sender)
+        if code != 250:
+            return "failed"
+        for recipient in recipients:
+            guard()
+            code, _ = client.rcpt(recipient)
+            if code not in (250, 251, 252):
+                # No DATA has been submitted, so no partial recipient delivery.
+                return "failed"
+        guard()
+        data_started = True
+        code, _ = client.data(raw)
+        if code == 250:
+            return "accepted"
+        return "failed" if 400 <= code <= 599 else "uncertain"
+    except smtplib.SMTPDataError as exc:
+        # Explicit server refusal is evidence; generic disconnect/timeout is not.
+        return "failed" if 400 <= exc.smtp_code <= 599 else "uncertain"
+    except (OSError, smtplib.SMTPException):
+        return "uncertain" if data_started else "failed"
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def send_one(store, job, factory=None, allow_network=False):
+    if factory is None and not allow_network:
+        raise PermissionError("real SMTP disabled")
+    if not store.claim(job):
+        return None
+    try:
+        _, _, payload, credentials = store.worker_job(job)
+        outcome = smtp_send(credentials, job, payload, factory, allow_network)
+    except (ValueError, PermissionError, KeyError):
+        outcome = "failed"
+    # Unexpected faults leave 'sending' for exclusive-stop uncertain recovery.
+    store.finish(job, outcome)
+    return outcome
+
+def ok(response):
+    status, data = response
+    if status != "OK":
+        raise RuntimeError("IMAP operation rejected")
+    return data
+
+def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False):
+    """Read-only one bounded page. Single sync worker per mailbox/folder required.
+    First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
+    """
+    if factory is None and not allow_network:
+        raise PermissionError("real IMAP disabled")
+    if not isinstance(folder, str) or not re.fullmatch(r"[A-Za-z0-9 _./-]{1,120}", folder) or type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("invalid sync settings")
+    if since is not None and type(since) is not date:
+        raise ValueError("invalid initial date")
+    credentials = store.worker_credentials(mailbox)
+    factory = factory or imaplib.IMAP4_SSL
+    client = factory(IMAP_HOST, IMAP_PORT, ssl_context=tls_context(), timeout=TIMEOUT)
+    try:
+        ok(client.login(credentials["address"], credentials["password"]))
+        ok(client.select('"' + folder + '"', readonly=True))
+        tag, values = client.response("UIDVALIDITY")
+        if tag != "UIDVALIDITY" or not values or not isinstance(values[-1], bytes) or not values[-1].isdigit():
+            raise RuntimeError("missing UIDVALIDITY")
+        epoch = int(values[-1])
+        last, floor = store.observe_epoch(mailbox, folder, epoch, since.isoformat() if since else None)
+        floor = date.fromisoformat(floor)
+        month = ("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")[floor.month-1]
+        criteria = ["UID", str(last+1) + ":*", "SINCE", f"{floor.day:02d}-{month}-{floor.year}"]
+        data = ok(client.uid("SEARCH", None, *criteria))
+        if not data or not isinstance(data[0], bytes):
+            raise RuntimeError("invalid UID search")
+        ids = sorted(set(int(x) for x in data[0].split() if x.isdigit() and int(x) > last))
+        count = 0
+        for uid in ids[:limit]:
+            metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
+            joined = b" ".join(x for x in metadata if isinstance(x, bytes))
+            size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
+            check_uid = re.search(rb"\bUID\s+(\d+)", joined)
+            if not size or not check_uid or int(check_uid[1]) != uid or int(size[1]) > MAX_MESSAGE:
+                # Do not skip/advance beyond an oversized or unverifiable message.
+                raise ValueError("message metadata rejected")
+            values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
+            bodies = [x for x in values if isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
+            if len(bodies) != 1:
+                raise RuntimeError("unexpected message body count")
+            meta, raw = bodies[0]
+            check_uid = re.search(rb"\bUID\s+(\d+)", meta)
+            if not check_uid or int(check_uid[1]) != uid or len(raw) != int(size[1]):
+                raise RuntimeError("message identity/size mismatch")
+            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True)
+            count += 1
+        return {"epoch": epoch, "processed": count, "more": len(ids) > limit}
+    finally:
+        try:
+            client.logout()
+        except Exception:
+            pass
+
+def message_preview(raw):
+    """Return inert plain text and attachment descriptors. Never render HTML or remote content."""
+    parsed = parse_message(raw)
+    plain = parsed.get_body(preferencelist=("plain",))
+    text = ""
+    if plain:
+        try:
+            text = plain.get_content()
+        except (ValueError, LookupError, UnicodeError):
+            text = ""
+    if not isinstance(text, str):
+        text = ""
+    attachments = []
+    for i, part in enumerate(parsed.walk()):
+        if part.get_content_disposition() == "attachment" or part.get_filename():
+            name = part.get_filename() or "attachment"
+            # Names are display metadata only, never filesystem paths.
+            name = str(name).replace("\\", "/").split("/")[-1][:200]
+            attachments.append({"part": i, "name": name or "attachment", "type": part.get_content_type()})
+    return {"subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
+            "to": str(parsed.get("To", ""))[:2000], "message_id": exact_mid(parsed.get("Message-ID")),
+            "text": text[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
+            "attachments": attachments}
+
+def attachment_part(raw, index):
+    if type(index) is not int or index < 0:
+        raise ValueError("invalid part")
+    for i, part in enumerate(parse_message(raw).walk()):
+        if i == index and (part.get_content_disposition() == "attachment" or part.get_filename()):
+            data = part.get_payload(decode=True)
+            if not isinstance(data, bytes) or len(data) > MAX_ATTACHMENT:
+                raise ValueError("attachment unavailable")
+            return {"content_type": "application/octet-stream", "data": base64.b64encode(data).decode("ascii")}
+    raise KeyError("attachment not found")

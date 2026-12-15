@@ -113,6 +113,7 @@ const transientComponents=new Set([
   'Guides/Releases/Edit',
   'Guides/Releases/Show',
   'Guides/Show',
+  'Identity/Account/Mailboxes',
   'Identity/Account/Password',
   'Identity/Account/Profile',
   'Identity/RolesPermissions/Index',
