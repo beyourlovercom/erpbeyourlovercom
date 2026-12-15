@@ -214,7 +214,7 @@ final class DomesticLogisticsController
     {
         $row = app(SpeedaReadbackPoll::class)->cached($id);
 
-        return $row ? array_intersect_key($row, array_flip(['status', 'checked_at'])) : null;
+        return $row ? array_intersect_key($row, array_flip(['status', 'checked_at', 'fulfillment_status'])) : null;
     }
 
     /** Run the existing authorized per-order review service, without bulk bypass. */
@@ -705,7 +705,8 @@ final class DomesticLogisticsController
         $conflict = $projection['code'] === 'progress_conflict';
         $businessDate = app(OrderBusinessDateResolver::class)->domesticReview($order);
         $amount = app(DomesticReviewAmountResolver::class)->resolve($order);
-        $items = $order->items->map(function ($item) use ($metadata, $fallbackProducts): array {
+        $barcodeReader = app(\App\Modules\Logistics\Application\Domestic\ChinaSmallPacketBarcode69Reader::class);
+        $items = $order->items->map(function ($item) use ($metadata, $fallbackProducts, $barcodeReader, $shipment, $includeRecipientCustomsId): array {
             $product = $metadata->productForItem($item, $fallbackProducts);
 
             return [
@@ -716,6 +717,9 @@ final class DomesticLogisticsController
                 'quantity' => (int) $item->quantity,
                 'has_liquid' => (bool) ($product?->has_liquid ?? false),
                 'material_full_name' => $product?->material_full_name,
+                'barcode_69' => $includeRecipientCustomsId
+                    ? $barcodeReader->forListItem($item, $product, $shipment?->warehouse_id)
+                    : null,
             ];
         })->values();
         $liquidSkus = $items->filter(fn (array $item): bool => $item['has_liquid'])

@@ -8,6 +8,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipmentService;
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -75,6 +76,21 @@ final class SpeedaReadbackApply
         ], JSON_THROW_ON_ERROR), (string) config('app.key'));
     }
 
+    /** Compare persisted instants, not MySQL's session-rendered wall clock. */
+    private function unchangedShipmentFacts(Shipment $shipment): array
+    {
+        $facts = collect($shipment->getAttributes())->except(['tracking_number', 'updated_at'])->all();
+        if ($shipment->getConnection()->getDriverName() === 'mysql') {
+            $timestamps = $shipment->getConnection()->table($shipment->getTable())->where('id', $shipment->getKey())
+                ->selectRaw('UNIX_TIMESTAMP(created_at) AS created_epoch, UNIX_TIMESTAMP(shipped_at) AS shipped_epoch')->first();
+            abort_unless($timestamps !== null, 409, '回填前后时间戳无法核实');
+            $facts['created_at'] = $timestamps->created_epoch === null ? null : (string) $timestamps->created_epoch;
+            $facts['shipped_at'] = $timestamps->shipped_epoch === null ? null : (string) $timestamps->shipped_epoch;
+        }
+
+        return $facts;
+    }
+
     private function persist(int $id, string $token, string $verifiedTracking, array $row, ?Authenticatable $actor): array
     {
         $preview = app(SpeedaReadbackPreview::class);
@@ -115,13 +131,13 @@ final class SpeedaReadbackApply
                     return ['status' => 'noop', 'tracking_number' => $verifiedTracking];
                 }
                 $route = $shipment->only(['warehouse_id', 'carrier', 'service', 'carrier_service_id']);
-                $unchanged = $actor === null ? collect($shipment->getAttributes())->except(['tracking_number', 'updated_at'])->all() : null;
+                $unchanged = $actor === null ? $this->unchangedShipmentFacts($shipment) : null;
                 $service = app(ShipmentService::class);
                 $saved = $actor === null
                     ? $service->saveVerifiedSpeedaTrackingDraft($order, $verifiedTracking)
                     : $service->saveDraft($order, ['tracking_number' => $verifiedTracking], $actor);
                 if ($unchanged !== null) {
-                    abort_unless(collect($saved->shipment->getAttributes())->except(['tracking_number', 'updated_at'])->all() === $unchanged,
+                    abort_unless($this->unchangedShipmentFacts($saved->shipment) === $unchanged,
                         409, '自动回填不得修改其他履约字段');
                 }
                 abort_unless($saved->shipment->only(array_keys($route)) === $route

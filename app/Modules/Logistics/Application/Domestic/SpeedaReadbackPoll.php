@@ -39,6 +39,23 @@ final class SpeedaReadbackPoll
                             Log::warning('speeda.readback.auto_blocked', ['order_id' => $row['order_id'], 'error_type' => $e::class]);
                         }
                     }
+                    $fulfillment = app(SpeedaFullFulfillment::class);
+                    if (in_array($row['status'], ['matched', 'auto_saved', 'auto_already_applied'], true)
+                        && $fulfillment->enabledFor((int) $row['order_id'])) {
+                        try {
+                            $result = $fulfillment->apply((int) $row['order_id']);
+                            $row['fulfillment_status'] = $result['status'];
+                            if ($result['status'] === 'shipped') {
+                                $row['status'] = 'auto_shipped';
+                            }
+                            if (isset($result['website_sync'])) {
+                                $row['website_sync'] = $result['website_sync'];
+                            }
+                        } catch (HttpExceptionInterface|\RuntimeException $e) {
+                            $row['fulfillment_status'] = 'handoff_blocked';
+                            Log::warning('speeda.fulfillment.blocked', ['order_id' => $row['order_id'], 'error_type' => $e::class]);
+                        }
+                    }
                     // Cache status; only the canonical save service can establish a saved draft.
                     Cache::put(self::PREFIX.'row:'.$row['order_id'], $row + ['checked_at' => now()->toIso8601String()], now()->addMinutes(30));
                 }

@@ -2378,3 +2378,50 @@ test('Grid V2 product preferences refuse ambiguous legacy migration and keep the
   expect(writes).toBe(0)
   console.log('GRID_V2_AMBIGUOUS_REAL_BROWSER_FAIL_CLOSED_PASS')
 })
+
+test('Domestic barcode69 optional product field copies exact value and preserves existing pins',async({page,context})=>{
+  await page.setViewportSize({width:3200,height:1000})
+  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  const path='/ui/preferences/grid.logistics.domestic.pending.global.v1'
+  const seed=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const before=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const value={version:1,columns:['line','order','status','warehouse_route','sku','quantity','actions'].map(colId=>({colId,hide:false,width:175,sort:null})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['line'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+    const res=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:before.revision})})
+    return res.status
+  },path)
+  expect(seed).toBe(200)
+  const open=async()=>{
+    await page.goto('/logistics/china?view=pending&global_grid=1',{waitUntil:'domcontentloaded'})
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+    return grid
+  }
+  const grid=await open()
+  const pins=async()=>grid.locator('.ag-header-cell[col-id]').evaluateAll(nodes=>({
+    left:[...new Set(nodes.filter(n=>!!n.closest('.ag-grid-pinned-left-cells')).map(n=>n.getAttribute('col-id')))],
+    right:[...new Set(nodes.filter(n=>!!n.closest('.ag-grid-pinned-right-cells')).map(n=>n.getAttribute('col-id')))]
+  }))
+  const before=await pins()
+  expect(before).toEqual({left:['line'],right:['actions']})
+  await expect(grid.locator('.ag-header-cell[col-id="barcode_69"]')).toHaveCount(0)
+  await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+  const dialog=page.getByTestId('grid-v2-settings')
+  const group=dialog.locator('.grid-v2-group').filter({has:page.getByText('商品信息',{exact:true})})
+  const checkbox=group.getByRole('checkbox',{name:'69码',exact:true})
+  await expect(checkbox).not.toBeChecked()
+  await checkbox.check()
+  await dialog.getByRole('button',{name:'保存设置'}).click()
+  const barcode=grid.locator('.ag-cell[col-id="barcode_69"]').filter({hasText:'0697729139053'}).first()
+  await expect(barcode).toBeVisible()
+  await expect(barcode).toHaveText('0697729139053')
+  await barcode.dblclick()
+  await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe('0697729139053')
+  expect(await pins()).toEqual(before)
+  await expect.poll(async()=>page.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()).value?.columns?.find((c:any)=>c.colId==='barcode_69')?.hide,path)).toBe(false)
+  const reopened=await open()
+  await expect(reopened.locator('.ag-cell[col-id="barcode_69"]').filter({hasText:'0697729139053'}).first()).toBeVisible()
+  expect(await pins()).toEqual(before)
+  console.log('DOMESTIC_BARCODE69_DEFAULT_HIDDEN_COPY_PERSIST_FIXED_PINS_PASS')
+})
