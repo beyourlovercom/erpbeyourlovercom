@@ -220,5 +220,11 @@
     "growth_bound": "One stable identity per original tracking or diagnosed original order item; one snapshot per replacement cost type; max 200 events per claim. No mail or polling data.",
     "retention": "Keep claim identity, cost snapshots and receipt evidence; no destructive or automatic deletion.",
     "recovery": "Disable workbench, preserve evidence and restore verified backup or forward repair; refuse down on populated tables."
+  },
+  "2026_12_15_102000_create_ticket_os_monthly_snapshots.php": {
+    "classification": "L1",
+    "growth_bound": "One immutable internal reporting projection per completed calendar month; max 8 MB per snapshot; no polling or mail bodies.",
+    "retention": "Retain frozen settlement evidence and hash; no automatic deletion or overwrite.",
+    "recovery": "Disable workspace, preserve frozen payload and use verified backup or forward repair; refuse down on populated table."
   }
 }

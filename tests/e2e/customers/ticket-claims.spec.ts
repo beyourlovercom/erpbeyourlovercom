@@ -1,9 +1,10 @@
 import {expect,test} from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import {loginThroughUi,syntheticUsers,authenticateUnauthorizedThroughFortify} from '../support/auth-helpers'
 import {installBrowserGuards} from '../support/browser-guards'
 test.skip(process.env.BYL_E2E_SUITE!=='ticket-os-claims','Dedicated opt-in claim suite.')
 test('original warehouse claim from ticket through partial receipt and settlement',async({context,page})=>{
-  const guard=await installBrowserGuards(context,page)
+  const guard=await installBrowserGuards(context,page,{allowedNavigationAbortPaths:['/ticket-os/reports/export']})
   await loginThroughUi(page,syntheticUsers().authorized)
   await page.goto('/ticket-os')
   await page.getByRole('link',{name:/TKT-/}).first().click()
@@ -43,6 +44,19 @@ test('original warehouse claim from ticket through partial receipt and settlemen
   await expect(page.locator('.erp-form-subtitle').filter({hasText:'已结清'})).toBeVisible()
   await page.getByRole('link',{name:'返回台账'}).click()
   await expect(page.getByRole('row').filter({hasText:'E2E Original Warehouse'}).filter({hasText:'已结清'})).toHaveCount(1)
+  await page.goto('/ticket-os/reports')
+  await expect(page.getByRole('heading',{name:'分币种追偿对账',exact:true})).toBeVisible()
+  await page.getByLabel('追偿类型',{exact:true}).selectOption('logistics')
+  await page.getByLabel('指定追偿对象',{exact:true}).selectOption({label:'E2E Original Warehouse'})
+  await page.getByRole('button',{name:'查询报表'}).click()
+  await expect(page.getByRole('link',{name:'导出指定对象 Excel'})).toBeVisible()
+  const pending=page.waitForEvent('download')
+  await page.getByRole('link',{name:'导出指定对象 Excel'}).click()
+  const download=await pending
+  expect(download.suggestedFilename()).toMatch(/ticket-external-logistics-.*\.xlsx$/)
+  const file=await download.path()
+  expect(file).toBeTruthy()
+  expect((await readFile(file!)).subarray(0,2).toString()).toBe('PK')
   await guard.assertClean()
 })
 test('unprivileged employee cannot read claims',async({context,page})=>{

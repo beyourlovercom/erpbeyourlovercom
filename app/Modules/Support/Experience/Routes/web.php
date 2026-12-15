@@ -17,6 +17,9 @@ Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->gr
     Route::get('/claims/{claim}', [\App\Modules\Support\Experience\Controllers\TicketClaimController::class, 'show'])->whereNumber('claim')->name('claims.show');
     Route::post('/claims/{claim}/events', [\App\Modules\Support\Experience\Controllers\TicketClaimController::class, 'event'])->whereNumber('claim')->name('claims.event');
     Route::post('/{ticket}/claims', [\App\Modules\Support\Experience\Controllers\TicketClaimController::class, 'store'])->whereNumber('ticket')->name('claims.store');
+    Route::get('/reports', [\App\Modules\Support\Experience\Controllers\TicketReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/export', [\App\Modules\Support\Experience\Controllers\TicketReportController::class, 'export'])->name('reports.export');
+    Route::post('/reports/freeze', [\App\Modules\Support\Experience\Controllers\TicketReportController::class, 'freeze'])->name('reports.freeze');
     Route::get('/quality', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'quality'])->name('quality');
     Route::post('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'store'])->name('store');
     Route::get('/{ticket}', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'show'])->whereNumber('ticket')->name('show');
