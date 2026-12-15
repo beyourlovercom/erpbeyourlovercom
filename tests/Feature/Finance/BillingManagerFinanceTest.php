@@ -88,4 +88,29 @@ final class BillingManagerFinanceTest extends TestCase
         $r=app(LogisticsCostWebsiteReader::class)->month('2026-11');self::assertFalse($r['complete']);self::assertFalse($r['pagination_verified']);self::assertSame(10000,$r['known_sales_fen']);
         $r=app(LogisticsCostWebsiteReader::class)->month('2026-11');self::assertTrue($r['complete']);self::assertSame(10000,$r['known_sales_fen']);self::assertSame('fixed',$r['fx_evidence']['CNY']['source']);
     }
+    public function test_domestic_observation_is_current_version_bound_and_not_certified():void
+    {
+        $this->withoutVite();Storage::fake('billing_originals');config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $w=$this->warehouse('FACTORY');$u=$this->employee(['billing.domestic']);$f=$this->employee(['billing.review','accounting.view','analysis.view']);
+        $base='/accounting/billing-manager/'.$w->id.'/2026-11';
+        $book=new \PhpOffice\PhpSpreadsheet\Spreadsheet;
+        $book->getActiveSheet()->setTitle('速达')->fromArray([['发货日期','追踪单号','订单号','部门','金额'],['2026-11-02','4PXTEST01','C123-007','B站007',100],['2026-11-03','4PXTEST02','KOL123-007','B站007',40],['2026-11-04','4PXTEST03','UNKNOWN','B站007',10]]);
+        $path=tempnam(sys_get_temp_dir(),'bm-domestic-');
+        try{
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $this->actingAs($u);$id=$this->postJson($base.'/upload',['bill'=>new UploadedFile($path,'bill.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true),'generation'=>0,'request_id'=>(string)Str::uuid(),'currency'=>'CNY'])->assertOk()->json('id');
+            $refresh='/accounting/billing-manager/warehouse-trends/refresh-domestic';
+            $this->postJson($refresh,['year'=>2026])->assertForbidden();
+            $this->actingAs($f)->postJson($base.'/approve',['version_id'=>$id,'generation'=>1])->assertOk();
+            $this->sales('2026-11',1000000);
+            $this->postJson($refresh,['year'=>2026])->assertOk()->assertJsonPath('months',1);
+            $this->postJson($refresh,['year'=>2026])->assertOk();
+            self::assertSame(1,DB::table('audit_records')->where('action','billing.domestic_classification.observed')->count());
+            $r=app(BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];
+            self::assertSame(15000,$r['domestic_observation']['total_fen']);self::assertSame(10000,$r['domestic_observation']['customer_fen']);self::assertSame(4000,$r['domestic_observation']['kol_fen']);self::assertSame(1000,$r['domestic_observation']['unassigned_fen']);self::assertSame(1.0,$r['domestic_observation']['observed_customer_ratio']);self::assertNull($r['ratio_percent']);self::assertNull($r['fee_fen']);
+            $this->assertDatabaseCount('warehouse_bill_fee_evidence',0);$this->assertDatabaseCount('order_cost_entries',0);
+            $this->actingAs($u);$this->upload($base,1,'fee,amount'.PHP_EOL.'shipping,100');
+            $r=app(BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];self::assertNull($r['domestic_observation']);
+        }finally{if(is_file($path))unlink($path);$book->disconnectWorksheets();}
+    }
 }

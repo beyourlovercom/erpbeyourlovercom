@@ -48,4 +48,17 @@ final class LogisticsCostBillReaderTest extends TestCase
         self::assertFalse($r['rows'][1]['identity_verified']);
         self::assertSame(14827,array_sum(array_column($r['rows'],'amount_fen')));
     }
+    public function test_legacy_alias_and_exact_sheet_copy():void
+    {
+        $book=new Spreadsheet;
+        foreach(['南美小包','纬狮'] as $i=>$name){
+            $sh=$i?$book->createSheet():$book->getActiveSheet();$sh->setTitle($name);
+            $sh->fromArray([['下单时间','运单编号','业务单号','部门','应付金额','订单号','货代名称'],['2026-06-05','WYTEST01',null,'B站-007',100,'C1-007','纬狮']]);
+        }
+        // Use the canonical tracking alias only, not a second ambiguous identity column.
+        foreach($book->getWorksheetIterator() as $sh)$sh->setCellValue('C1','备注');
+        $p=tempnam(sys_get_temp_dir(),'lc-copy-');
+        try{(new Xlsx($book))->save($p);$r=(new LogisticsCostBillReader)->read($p);self::assertCount(1,$r['rows']);self::assertSame(10000,$r['rows'][0]['amount_fen']);self::assertTrue($r['rows'][0]['in_scope']);self::assertSame('EXACT_DUPLICATE_SHEET',$r['warnings'][0]['code']);}
+        finally{unlink($p);$book->disconnectWorksheets();}
+    }
 }

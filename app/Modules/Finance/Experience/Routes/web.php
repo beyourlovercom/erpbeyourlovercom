@@ -22,6 +22,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         Route::get('/{warehouse}/{month}/order-sync-preview',[BillingManagerFinanceController::class,'syncPreview'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-order-sync-preview');
         Route::post('/{warehouse}/{month}/order-sync',[BillingManagerFinanceController::class,'syncApply'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-order-sync');
 
+        Route::post('/warehouse-trends/refresh-domestic',[BillingManagerFinanceController::class,'refreshDomestic'])->middleware('throttle:2,1,billing-domestic-classification');
         Route::get('/{warehouse}/{month}',[BillingManagerController::class,'detail'])->whereNumber('warehouse');
         Route::post('/{warehouse}/{month}/upload',[BillingManagerController::class,'upload'])->whereNumber('warehouse')->middleware('throttle:10,1,billing-manager-upload');
         Route::post('/{warehouse}/{month}/approve',[BillingManagerController::class,'approve'])->whereNumber('warehouse');
