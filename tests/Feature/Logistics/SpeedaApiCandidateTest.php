@@ -265,7 +265,7 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
     }
 
-    private function autoReadbackFixture(Order $o, string $providerId = '1234'): void
+    private function autoReadbackFixture(Order $o, string $providerId = '1234', string $reference = 'C90001-007'): void
     {
         config([
             'speeda_outbound.base_url' => 'https://speeda.example.test',
@@ -279,7 +279,7 @@ final class SpeedaApiCandidateTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
             'success' => true, 'code' => 200, 'data' => [
-                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
+                ['status' => '200', 'order_customerinvoicecode' => $reference, 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
             ],
         ])]);
     }
@@ -520,6 +520,31 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
         $this->assertDatabaseCount('sync_outbox', 0);
         $this->assertSame(0, $poll->run()['count']);
+    }
+
+    public function test_legacy_warehouse_reference_auto_readback_preserves_original_order_id(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['erp_order_id' => '007-1119-k90001', 'order_kind' => 'kol_fulfillment']);
+        $this->autoReadbackFixture($o, '1234', 'KOL90001-007');
+        $apply = app(SpeedaReadbackApply::class);
+        $this->assertTrue($apply->hasUniqueWarehouseReference($o->fresh(), 'KOL90001-007'));
+        $this->assertSame('saved', $apply->applyAutomatic($o->id)['status']);
+        $this->assertSame('007-1119-k90001', $o->fresh()->erp_order_id);
+        $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+    }
+
+    public function test_legacy_reference_collision_including_soft_deleted_is_blocked(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['erp_order_id' => '007-1119-k90001', 'order_kind' => 'kol_fulfillment']);
+        $other = $this->order('Weship', 90002);
+        $other->update(['erp_order_id' => 'KOL90001-007']);
+        $other->delete();
+        $apply = app(SpeedaReadbackApply::class);
+        $this->assertFalse($apply->hasUniqueWarehouseReference($o->fresh(), 'KOL90001-007'));
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
     }
 
     private function declarations(Order $o): array
