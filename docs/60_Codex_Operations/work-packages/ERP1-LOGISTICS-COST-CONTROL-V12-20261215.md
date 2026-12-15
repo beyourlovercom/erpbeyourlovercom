@@ -78,3 +78,30 @@ R8: separate production approval, current runtime reconciliation, migration back
 guide publication and rollback evidence. No automatic release from this draft.
 
 Do not mark incomplete integration or unverified production behavior PASS.
+
+## R2–R6 candidate checkpoint
+
+Implemented isolated ERP shipment/financial reader, multi-sheet XLSX charge reader,
+private immutable-source bill archive with draft/publish and duplicate-file protection,
+prior-month candidate duplicate detection, bounded Woo read-only sales observation,
+Inertia page and separate upload-only route. Existing accounting and logistics
+entry points are reused, without changing frozen navigation. The page labels
+ERP imported revenue as ERP scope, not authoritative complete site revenue.
+Actual head-leg charges are independent; all quantities use the approved USD
+1.50 per product management rule. Nothing posts into order financials.
+
+Tested in isolated SQLite with identical composer.lock dependency bundle,
+explicit worktree base and local autoload: 8 PHPUnit tests, 55 assertions PASS.
+Vue SFC parse/script/template compilation PASS. Initial test harness failures
+were stale dependency worktree paths and missing Vite manifest; corrected before
+the successful isolated run. No production database or website write.
+
+Not release-ready: site paid-date provider coverage remains unverified (bounded
+query result is deliberately provisional); source B settlement-month data is not
+yet comparable with ERP shipment-month; complete overseas tail-mile bill
+coverage, canonical quantity evidence for historical/split shipments, actual
+10/11-month workbook import/replay, and live API proof remain. Current page
+does not yet implement all approved historical charts, KOL owner breakdown,
+editable settings, or complete budget forecast. Guides source draft exists;
+actual illustrated browser UAT and formal guide publication remain pending.
+Keep PR draft; no merge/deployment until remaining R2–R6 and R7 gates pass.

@@ -1,0 +1,85 @@
+<?php
+
+namespace App\Modules\Finance\Application;
+
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use App\Modules\Logistics\Infrastructure\Models\ShipmentAttempt;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Application\WooCommerceStatus;
+use Carbon\CarbonImmutable;
+
+final class LogisticsCostErpReader
+{
+    public function __construct(private readonly FxReferenceSettingsService $fx) {}
+
+    public function fen(?string $amount, ?string $currency): ?int
+    {
+        if ($amount===null || !preg_match('/^-?\d+(?:\.\d+)?$/D',$amount) || !$currency) return null;
+        $r=$this->fx->convertToCny([['currency'=>$currency,'revenue'=>$amount]], true);
+        return ($r['available']??false) ? (int)round($r['amount_cny']*100) : null;
+    }
+
+    public function period(string $month): array
+    {
+        $start=CarbonImmutable::createFromFormat('!Y-m',$month,'Asia/Shanghai');
+        return [$start->utc(),$start->addMonth()->utc()];
+    }
+
+    public function owner(?Order $order): ?string
+    {
+        if (!$order) return null;
+        if ($order->fulfillment_parent_id) $order=Order::withTrashed()->find($order->fulfillment_parent_id);
+        return match($order?->order_kind?->value) {
+            'customer'=>'customer', 'kol_fulfillment'=>'kol', default=>null,
+        };
+    }
+
+    public function month(string $month): array
+    {
+        [$from,$to]=$this->period($month);
+        $shipments=Shipment::query()->with(['order'=>fn($q)=>$q->withTrashed()->with(['items','address']),'warehouse','billingEvidence','overseasHandlingEvidence'])
+            ->where('shipped_at','>=',$from)->where('shipped_at','<',$to)->get();
+        $fees=[];$lines=[];$details=[];$issues=[];$orders=[];
+        $counts=Shipment::query()->whereIn('tracking_number',$shipments->pluck('tracking_number')->filter()->unique())->selectRaw('tracking_number, count(*) as n')->groupBy('tracking_number')->pluck('n','tracking_number');
+        foreach($shipments as $s) {
+            $type=$this->owner($s->order); $track=strtoupper(trim((string)$s->tracking_number));
+            $channel=str_starts_with($track,'4PX')?'4PX':(str_starts_with($track,'WY')?'WY':(preg_match('/速达|speeda|4px/i',(string)$s->carrier)?'':trim((string)$s->carrier)));
+            $duplicate=$track==='' || (int)($counts[$s->tracking_number]??0)!==1;
+            if ($duplicate || !$type) $issues[]=['code'=>$duplicate?'TRACKING_UNVERIFIED':'OWNER_UNVERIFIED','id'=>$s->id];
+            $order=$s->order;
+            $country=$order?->address?->country;
+            $number=$order?->erp_order_id??$order?->internal_order_number;
+            foreach(['shipping'=>$s->billingEvidence,'handling'=>$s->overseasHandlingEvidence] as $kind=>$bill) {
+                if ($kind==='handling' && !$bill) continue;
+                $fen=!$duplicate&&$bill&&filled($bill->data_source)?$this->fen($bill->actual_cost,$bill->currency):null;
+                $fees[]=['id'=>$s->id.':'.$kind,'type'=>$type??'unknown','kind'=>'fulfillment','channel'=>$channel,'amount_fen'=>$fen];
+                $details[]=['id'=>$s->id.':'.$kind,'order'=>$number,'date'=>$s->shipped_at?->toDateString(),'country'=>$country,'warehouse'=>$s->warehouse?->code,'channel'=>$channel,'type'=>$type??'unknown','kind'=>$kind,'amount_fen'=>$fen,'source'=>$bill?->data_source??'missing'];
+            }
+            if ($type && $order) {
+                // A physical child owns its own items. Never allocate a root with child shipments as well.
+                if (isset($orders[$order->id]) || (!$order->fulfillment_parent_id && $order->fulfillmentChildren()->whereHas('shipment',fn($q)=>$q->whereNotNull('shipped_at'))->exists())) {
+                    $issues[]=['code'=>'PHYSICAL_QUANTITY_AMBIGUOUS','id'=>$order->id];
+                } else {
+                    $orders[$order->id]=true;
+                    $units=$order->items->count()&&$order->items->every(fn($i)=>$i->quantity>0)?(int)$order->items->sum('quantity'):null;
+                    $lines[]=['id'=>(string)$order->id,'type'=>$type,'units'=>$units];
+                }
+            }
+        }
+        // Historical attempts may contain physical shipments no longer present in current records.
+        $historical=ShipmentAttempt::query()->where('shipped_at','>=',$from)->where('shipped_at','<',$to)->count();
+        if($historical) $issues[]=['code'=>'HISTORICAL_ATTEMPTS_REVIEW','count'=>$historical];
+        $paid=Order::query()->whereNull('fulfillment_parent_id')->where('order_kind','customer')->whereHas('financials',fn($q)=>$q->where('provider','woocommerce')->where('paid_at','>=',$from)->where('paid_at','<',$to))->with('financials')->get();
+        $revenue=0;$missing=0;
+        foreach($paid as $o) {
+            $f=$o->financials;
+            if (!in_array($f->provider_order_status,WooCommerceStatus::REVENUE_STATUSES,true)||$f->reconciliation_status!=='matched'||$f->provider_order_total===null||$f->tax_collected===null||$f->refund_amount===null||($f->refund_amount>0&&$f->refund_tax===null)) {$missing++;continue;}
+            $net=bcadd(bcsub(bcsub($f->provider_order_total,$f->tax_collected,4),$f->refund_amount,4),$f->refund_tax??'0',4);
+            $fen=$this->fen($net,$f->currency);
+            if($fen===null){$missing++;continue;}
+            $revenue+=$fen;
+        }
+        // Coverage here refers only to the ERP-imported paid cohort, not all Woo orders.
+        return ['fees'=>$fees,'lines'=>$lines,'details'=>$details,'issues'=>$issues,'known_sales_fen'=>$revenue,'sales_count'=>$paid->count(),'sales_missing'=>$missing,'coverage'=>['fees'=>$historical===0&&$issues===[],'units'=>$historical===0&&$issues===[],'sales'=>$missing===0&&$paid->isNotEmpty()]];
+    }
+}

@@ -1,0 +1,38 @@
+<?php
+namespace Tests\Unit\Finance;
+
+use App\Modules\Finance\Application\LogisticsCostBillReader;
+use PHPUnit\Framework\TestCase;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+
+final class LogisticsCostBillReaderTest extends TestCase
+{
+    public function test_multiple_sheets_with_shifted_headers_and_totals():void
+    {
+        $book=new Spreadsheet;
+        $first=$book->getActiveSheet();$first->setTitle('万宇运通');
+        $first->fromArray([['月结账单'],['发货日期','国家','订单号','部门','出货数量','货代名称','追踪单号','金额'],[46328,'US','C1-007','B站007',2,'速达','4PXTEST01',100],[46325,'US','KOL1-007','B站007',1,'速达','WYTEST01',50],[null,null,null,null,null,null,null,150]]);
+        $second=$book->createSheet()->setTitle('京东');
+        $second->fromArray([['运单号','揽收时间','费用类型','结算金额','部门'],['JD01','2026-11-17','快递运费',11.2,'007'],['JD01','2026-11-17','包装费',2,'007'],[null,null,null,13.2]]);
+        $third=$book->createSheet()->setTitle('东翔');
+        $third->fromArray([['发货日期','FBA号','部门','追踪单号','总价','走货渠道','备注'],[46325,'US-SM','B站007',"SHIP01\nSHIP02",707.2,'以星海卡','拦截及贴标'],[null,null,null,null,707.2]]);
+        $p=tempnam(sys_get_temp_dir(),'lc-xlsx-');
+        try {
+            (new Xlsx($book))->save($p);
+            $result=(new LogisticsCostBillReader)->read($p);
+            self::assertCount(3,$result['sheets']);self::assertCount(5,$result['rows']);self::assertSame([],$result['issues']);
+            self::assertSame(87040,array_sum(array_column($result['rows'],'amount_fen')));
+            self::assertSame('4PX',$result['rows'][0]['channel']);self::assertSame('WY',$result['rows'][1]['channel']);
+            self::assertSame('other',$result['rows'][4]['kind']);
+            self::assertNotSame($result['rows'][2]['fee_type'],$result['rows'][3]['fee_type']);
+        } finally {unlink($p);$book->disconnectWorksheets();}
+    }
+
+    public function test_non007_is_explicit_and_total_mismatch_is_not_silently_accepted():void
+    {
+        $r=(new LogisticsCostBillReader)->parseSheet('旭达',[1=>['A'=>'发货日期','B'=>'追踪单号','C'=>'部门','D'=>'金额','E'=>'订单号'],2=>['A'=>46325,'B'=>'TEST01','C'=>'B站日本','D'=>38,'E'=>'C1'],3=>['D'=>40]]);
+        self::assertFalse($r['rows'][0]['in_scope']);
+        self::assertSame('TOTAL_MISMATCH',$r['issues'][0]['code']);
+    }
+}
