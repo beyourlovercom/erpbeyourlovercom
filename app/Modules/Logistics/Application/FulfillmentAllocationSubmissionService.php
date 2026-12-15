@@ -831,9 +831,7 @@ final class FulfillmentAllocationSubmissionService
                 abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
                 $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
                 $oldCost = $plan['cost_confirmation'] ?? [];
-                foreach (['groups', 'total_cny', 'unknown_group_count', 'partial_group_count', 'factory_default_reference'] as $field) {
-                    abort_unless(($freshCost[$field] ?? null) == ($oldCost[$field] ?? null), 409, '运费或报价依据已变化，请驳回并重新分仓。');
-                }
+                $review['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($oldCost, $freshCost);
                 foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
                     abort_unless(($freshPlan[$field][$detail] ?? null) == ($plan[$field][$detail] ?? null), 409, '库存证据已变化，请驳回并重新分仓。');
                 }

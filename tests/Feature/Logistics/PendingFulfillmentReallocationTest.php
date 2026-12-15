@@ -314,7 +314,15 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $newFingerprint = $b->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
         $this->assertNotSame($fingerprint, $newFingerprint);
         $this->actingAs($admin)->postJson($decide, ['decision' => 'approve', 'note' => '确认新的实际仓', 'fingerprint' => $fingerprint])->assertStatus(409);
+        // Simulate a legacy submitted estimate that predates a pricing-engine change.
+        $pendingReview = $b->fresh()->fulfillmentAllocation;
+        $legacy = $pendingReview->plan_snapshot;
+        $legacy['cost_confirmation']['total_cny'] = 999;
+        $pendingReview->forceFill(['plan_snapshot' => $legacy])->save();
         $this->postJson($decide, ['decision' => 'approve', 'note' => '确认新的实际仓', 'fingerprint' => $newFingerprint])->assertOk()->assertJsonPath('status', 'submitted');
+        $approved = $b->fresh()->fulfillmentAllocation->plan_snapshot;
+        $this->assertEquals(999, $approved['cost_confirmation']['total_cny']);
+        $this->assertContains('total_cny', $approved['cost_review']['approval_price_evidence']['changed_fields']);
         $this->assertFalse(AllocationCostReviewHold::blocks($b));
         $this->assertSame($target->id, $b->shipment()->value('warehouse_id'));
         $this->assertSame($aBefore, UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes()));

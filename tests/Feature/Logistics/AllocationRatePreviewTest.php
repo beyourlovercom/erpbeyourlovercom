@@ -141,19 +141,18 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertEquals(7.33,$cheaper['estimated_usd']);
         $this->assertEquals(20.67,$cheaper['estimated_savings_usd']);
         $this->assertDatabaseMissing('shipments',['order_id'=>$o->id]);
-        // A changed approved supplier rate invalidates the old approval, even
-        // if the order revision itself is unchanged.
+        // A changed quote is advisory; the administrator can approve the exact submitted route.
         DB::table('logistics_rate_bands')->whereIn('component_id', DB::table('logistics_rate_components')->where('version_id',$v)->where('warehouse_code','FACTORY')->pluck('id'))->update(['fixed_amount'=>220]);
         $decide='/logistics/allocation-cost-review/'.$o->id.'/decide';
-        $this->postJson($decide,['decision'=>'approve','note'=>'旧报价','fingerprint'=>$review['fingerprint']])->assertStatus(409);
-        $this->postJson($decide,['decision'=>'reject','note'=>'选择德国仓降低成本','fingerprint'=>$review['fingerprint']])->assertOk();
-        $new=$o->items->map(fn($item)=>['order_item_id'=>$item->id,'source_code'=>'DE'])->all();
-        $quote=$this->actingAs($u)->postJson($url.'/cost-preview',['mode'=>'manual','assignments'=>$new])->assertOk()->json();
-        $this->assertEquals(55,$quote['total_cny']);
-        $this->postJson($url.'/manual',['assignments'=>$new,'cost_confirmation'=>$quote['confirmation_token']])->assertOk()->assertJsonPath('status','submitted');
-        $this->assertSame('DE',$o->fresh()->shipment->warehouse->code);
-        $this->assertSame('pending_review',$o->fresh()->workflow_status);
-        $this->assertDatabaseHas('audit_records',['action'=>'order.allocation_cost_review_rejected','entity_id'=>(string)$o->id]);
+        $submitted=$o->fresh()->fulfillmentAllocation->plan_snapshot['cost_confirmation'];
+        $this->postJson($decide,['decision'=>'approve','fingerprint'=>$review['fingerprint']])->assertOk()->assertJsonPath('status','submitted');
+        $snapshot=$o->fresh()->fulfillmentAllocation->plan_snapshot;
+        $this->assertEquals($submitted,$snapshot['cost_confirmation']);
+        $this->assertContains('total_cny',$snapshot['cost_review']['approval_price_evidence']['changed_fields']);
+        $this->assertEquals(220,$snapshot['cost_review']['approval_price_evidence']['current_estimate']['total_cny']);
+        $this->assertSame('FACTORY',$o->fresh()->shipment->warehouse->code);
+        $this->assertDatabaseHas('audit_records',['action'=>'order.allocation_cost_review_approved','entity_id'=>(string)$o->id]);
+        $this->postJson($decide,['decision'=>'approve','fingerprint'=>$review['fingerprint']])->assertStatus(409);
     }
 
     public function test_draft_estimates_sum_measured_items_without_reusing_moreplus_price_or_mutating_order(): void
