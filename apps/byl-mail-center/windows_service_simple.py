@@ -10,6 +10,7 @@ import servicemanager
 import win32api,win32con,win32event,win32file,win32security,win32service,win32serviceutil
 from mail_store import Store
 from service_api import Service,make_server
+from activation_settings import ActivationSettings,validate_scope
 from storage_security import assert_private
 
 NAME="BYLMailCenter"
@@ -50,7 +51,14 @@ def trusted_read(path,sid):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 def validate_config(c):
-    if set(c)!={"storage","bind","peer","port"} or c["storage"]!="ordinary_directory":
+    base={"storage","bind","peer","port"}
+    if set(c)==base:
+        pass
+    elif set(c)==base|{"mode","actor","approved_address"} and c["mode"]=="settings_pilot":
+        validate_scope(c["actor"],c["approved_address"])
+    else:
+        raise ValueError("invalid simple storage config")
+    if c["storage"]!="ordinary_directory":
         raise ValueError("invalid simple storage config")
     if (ipaddress.ip_address(c["bind"]) not in TAILNET or ipaddress.ip_address(c["peer"]) not in TAILNET
         or c["bind"]==c["peer"] or type(c["port"]) is not int or c["port"]!=18746):
@@ -118,6 +126,18 @@ class HealthOnly(Service):
             return 409,{"error":"preactivation_health_only"}
         return super().request(method,path,headers,body)
 
+class ScopedSettings(ActivationSettings):
+    def __init__(self,store,sign,sid,config):
+        super().__init__(store,sign,config["actor"],config["approved_address"])
+        self.sid,self.config=sid,config
+    def request(self,method,path,headers,body):
+        try:
+            guard(self.sid)
+            if validate_config(trusted_read(CFG,self.sid))!=self.config:
+                raise ValueError("configuration changed")
+        except Exception:return 503,{"error":"activation_gate_closed"}
+        return super().request(method,path,headers,body)
+
 def factory(c,ctx):
     class PrivateHTTP(HTTPServer):
         def get_request(self):
@@ -170,13 +190,17 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
             ctx.minimum_version=ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(str(DATA_VOLUME/"keys"/"tls.pem"),str(DATA_VOLUME/"keys"/"tls.key"))
             stage="listener"
-            server=make_server(HealthOnly(store,sign,sid),c["port"],factory=factory(c,ctx))
+            pilot=c.get("mode")=="settings_pilot"
+            handler=ScopedSettings(store,sign,sid,c) if pilot else HealthOnly(store,sign,sid)
+            server=make_server(handler,c["port"],factory=factory(c,ctx))
             server.timeout=.5
-            record_startup("health_only_ready")
-            servicemanager.LogInfoMsg("BYL_MAIL_CENTER_PREACTIVATION_HEALTH_ONLY_READY")
+            record_startup("settings_pilot_ready" if pilot else "health_only_ready")
+            servicemanager.LogInfoMsg("BYL_MAIL_CENTER_RESTRICTED_SERVICE_READY")
             while win32event.WaitForSingleObject(self.stop_event,0)==win32event.WAIT_TIMEOUT:
                 stage="continuous_directory_guard"
                 guard(sid)
+                if validate_config(trusted_read(CFG,sid))!=c:
+                    raise ValueError("configuration changed; restart required")
                 stage="request"
                 server.handle_request()
         except Exception as exc:
