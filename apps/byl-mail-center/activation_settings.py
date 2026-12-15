@@ -13,9 +13,12 @@ def validate_scope(actor,approved):
     return actor,address(approved).casefold()
 
 class ActivationSettings(Service):
-    def __init__(self,store,sign,actor,approved,auth_jobs=None,**kw):
+    def __init__(self,store,sign,actor,approved,auth_jobs=None,canary_jobs=None,**kw):
         self.operator,self.approved=validate_scope(actor,approved)
         self.auth_jobs=auth_jobs
+        self.canary_jobs=canary_jobs
+        if canary_jobs is not None and (auth_jobs is None or canary_jobs.jobs is not auth_jobs):
+            raise ValueError("canary scope mismatch")
         if auth_jobs is not None:
             if auth_jobs.store is not store or auth_jobs.actor!=self.operator or auth_jobs.approved!=self.approved:
                 raise ValueError("authentication job scope mismatch")
@@ -75,4 +78,14 @@ class ActivationSettings(Service):
                     m["auth_state"]=result["state"]
                     m["auth_imap"]=result["imap"]
                     m["auth_smtp"]=result["smtp"]
+                    if self.canary_jobs is not None:
+                        with self.store.tx() as c:
+                            row=c.execute("SELECT id FROM self_canary_job WHERE mailbox_id=? AND actor=?",(m["id"],self.operator)).fetchone()
+                        if row is None:
+                            m["canary_state"]="not_requested";m["canary_receipt"]="not_checked"
+                        else:
+                            try:canary=self.canary_jobs.status(m["id"],row[0])
+                            except (PermissionError,KeyError,ValueError):return 503,{"error":"service_unavailable"}
+                            m["canary_state"]=canary["state"] if canary["current_credentials"] else "interrupted"
+                            m["canary_receipt"]=canary["receipt"] if canary["current_credentials"] else "not_checked"
         return status,payload
