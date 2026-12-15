@@ -45,6 +45,7 @@ $product = Product::query()->where('sku', 'E2E-SKU-0001')->firstOrFail();
 $warehouse = Warehouse::query()->where('slug', 'us-la')->firstOrFail();
 DB::transaction(function () use ($product, $warehouse, $owner): void {
     if (ProcurementOrder::query()->exists() || WarehouseInventory::query()->exists()) deny('database not fresh');
+    $product->update(['barcode_69' => '0697729139053']);
     if (getenv('BYL_E2E_SKU_NAME_FIXTURE') === '1') {
         $product->update(['material_full_name' => 'E2E-SKU-0001：闹钟']);
     }
