@@ -392,7 +392,7 @@ final class OrderOmsBatchImport
             ];
         }
         $existing = Order::withTrashed()
-            ->whereIn(DB::raw('LOWER(external_order_number)'), array_keys($groups))
+            ->whereIn(DB::raw('LOWER(external_order_number)'), array_map('strval', array_keys($groups)))
             ->pluck('external_order_number')
             ->map(fn ($number): string => mb_strtolower((string) $number))->all();
         foreach ($orders as $order) {
@@ -406,10 +406,7 @@ final class OrderOmsBatchImport
             $seen = [];
             foreach ($orders as $order) {
                 try {
-                    $identity = $identities->generateCollaboration($partnerId, $order['external_order_number']);
-                    if (isset($seen[$identity])) {
-                        $errors[] = ['row' => $order['row'], 'message' => '同一批次合作订单编号冲突：'.$identity];
-                    }
+                    $identity = $identities->previewAvailableCollaboration($partnerId, $order['external_order_number'], $seen);
                     $seen[$identity] = true;
                 } catch (ValidationException $exception) {
                     $errors[] = ['row' => $order['row'], 'message' => $exception->getMessage()];

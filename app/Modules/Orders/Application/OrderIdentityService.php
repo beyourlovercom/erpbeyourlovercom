@@ -40,27 +40,73 @@ final class OrderIdentityService
         });
     }
 
-    public function previewCollaboration(?int $partnerId, string $externalOrderNumber): string
+    /** @return array{0:string,1:string,2:string} */
+    private function collaborationParts(?int $partnerId, string $externalOrderNumber, bool $lock = false): array
     {
-        $prefix = OrderCollaborationPartner::query()->whereKey($partnerId)->value('identity_prefix');
+        $partner = OrderCollaborationPartner::query()->whereKey($partnerId);
+        if ($lock) {
+            $partner->lockForUpdate();
+        }
+        $prefix = $partner->first()?->identity_prefix;
         if (! is_string($prefix) || preg_match('/^[A-Z]{2,8}$/D', $prefix) !== 1) {
             throw ValidationException::withMessages(['partner_id' => '该合作商尚未配置唯一的订单编号缩写。']);
         }
-        if (preg_match('/([0-9]{5})$/D', trim($externalOrderNumber), $matches) !== 1) {
-            throw ValidationException::withMessages(['external_order_number' => '合作订单来源号必须以至少5位数字结尾。']);
+        // Preserve the legacy terminal digit run (including standard Amazon
+        // three-segment IDs). Only a short terminal segment is an extra suffix.
+        $source = trim($externalOrderNumber);
+        if (preg_match('/([0-9]{5,})$/D', $source, $matches) !== 1
+            && preg_match('/([0-9]{5,})(-[0-9]{1,4})$/D', $source, $matches) !== 1) {
+            throw ValidationException::withMessages(['external_order_number' => '合作订单来源号须包含至少5位连续数字，可带数字后缀（如-2）。']);
         }
 
-        return $prefix.$matches[1].'-007';
+        return [$prefix, $matches[1], $matches[2] ?? ''];
+    }
+
+    // Historical repair remains an explicit base-identity preview, never an automatic renumber.
+    public function previewCollaboration(?int $partnerId, string $externalOrderNumber): string
+    {
+        [$prefix, $digits, $suffix] = $this->collaborationParts($partnerId, $externalOrderNumber);
+
+        return $prefix.substr($digits, -5).$suffix.'-007';
+    }
+
+    public function previewAvailableCollaboration(?int $partnerId, string $externalOrderNumber, array $reserved = []): string
+    {
+        return $this->availableCollaboration($partnerId, $externalOrderNumber, $reserved, false);
     }
 
     public function generateCollaboration(?int $partnerId, string $externalOrderNumber): string
     {
-        $identity = $this->previewCollaboration($partnerId, $externalOrderNumber);
-        if (Order::withTrashed()->whereRaw('UPPER(erp_order_id) = ?', [$identity])->exists()) {
-            throw ValidationException::withMessages(['external_order_number' => '合作订单编号冲突：'.$identity.'，请人工核对来源订单号。']);
+        // OrderService creates inside a transaction. Serialize allocations for the same
+        // partner and use current reads (including soft-deleted orders) on MySQL.
+        return $this->availableCollaboration($partnerId, $externalOrderNumber, [], DB::transactionLevel() > 0);
+    }
+
+    private function availableCollaboration(?int $partnerId, string $externalOrderNumber, array $reserved, bool $lock): string
+    {
+        [$prefix, $digits, $suffix] = $this->collaborationParts($partnerId, $externalOrderNumber, $lock);
+        // Keep room for existing fulfillment child suffixes in the 64-character column.
+        $maxDigits = min(strlen($digits), 56 - strlen($prefix.$suffix.'-007'));
+        for ($length = 5; $length <= $maxDigits; $length++) {
+            $identity = $prefix.substr($digits, -$length).$suffix.'-007';
+            if (isset($reserved[$identity])) {
+                continue;
+            }
+            $query = Order::withTrashed();
+            // The production MySQL collation is case-insensitive; use its unique
+            // index for current reads rather than locking a full UPPER() scan.
+            if (DB::connection()->getDriverName() === 'mysql') {
+                $query->where('erp_order_id', $identity);
+            } else {
+                $query->whereRaw('UPPER(erp_order_id) = ?', [$identity]);
+            }
+            $occupied = $lock ? $query->lockForUpdate()->first(['id']) !== null : $query->exists();
+            if (! $occupied) {
+                return $identity;
+            }
         }
 
-        return $identity;
+        throw ValidationException::withMessages(['external_order_number' => '合作订单编号无法继续扩展，请核对完整来源订单号或联系管理员。']);
     }
 
     public function allocateCustomer(string $businessDate): string
