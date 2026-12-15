@@ -144,7 +144,7 @@ class Service:
         except PermissionError:
             return "submitted"
 
-def make_server(service, port=0):
+def make_server(service, port=0, *, factory=None):
     """Loopback-only test server, one concurrent request, never install a daemon here."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
@@ -189,4 +189,4 @@ def make_server(service, port=0):
                 self.wfile.write(raw)
             except (OSError, socket.timeout):
                 pass
-    return HTTPServer(("127.0.0.1", port), Handler)
+    return HTTPServer(("127.0.0.1", port), Handler) if factory is None else factory(Handler, port)
