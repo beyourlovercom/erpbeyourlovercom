@@ -87,7 +87,6 @@ final class CanadaInboundController
             return response($bytes,200,['Content-Type'=>$mime,'Content-Disposition'=>'attachment; filename="'.$name.'"','Cache-Control'=>'private, no-store','X-CA-Document-Warnings'=>$warning,'X-CA-Document-Partial'=>!empty($r['partial'])?'1':'0']);
         });
     }
-    public function testDownload(Request $request,int $id,string $kind,CanadaRestockPrintTest $svc){return $svc->download($request->user(),$id,$kind);}
     public function documents(int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->status($id)));}
     public function requestBlue(Request $request,int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->requestBlue($id,$request->user()),202));}
     public function downloadDocuments(Request $request,int $id,string $kind,CanadaRestockDocuments $svc){

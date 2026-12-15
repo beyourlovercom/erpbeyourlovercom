@@ -20,7 +20,7 @@ type DiffRow={product_id:number;sku:string;planned:number;actual:number;delta:nu
 type Review={token:string;rows:DiffRow[];planned:number;actual:number;shortfall:number;excess:number;uncertain_fields:string[]}
 type Shortfall={id:number;source_order_id:number;reference:string;product_id:number;sku:string;name:string;quantity:number;fulfilled:number;cancelled:number;remaining:number;reserved:number;available:number}
 type Payload = {reference:string; warehouse_id:number|null; transport_mode:string|null; lines:Line[]; cartons:Box[];v1_revision?:number;v1_updated_at?:string;v2_carton_first?:boolean;uncertain_fields?:string[];reconciliation?:Omit<Review,'token'>&{confirmed_at:string;confirmed_by:number;carryover?:{new_shortfalls:Record<string,number>;fulfilled:Record<string,number>}}}
-type Detail = {de_inbound_available?:boolean;moreplus_inbound_available?:boolean;ca_inbound_available?:boolean;ca_test_download_available?:boolean;inventory_names?:Record<number,string|null>;order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
+type Detail = {de_inbound_available?:boolean;moreplus_inbound_available?:boolean;ca_inbound_available?:boolean;inventory_names?:Record<number,string|null>;order:{id:number; status:string; current_revision:number; draft_payload:Payload}; versions:{version:number; payload:Payload; created_at:string; pl_rows:GridRow[]}[]}
 type Row = {id:number;reference:string;status:string;current_revision:number;updated_at:string;warehouse_name:string}
 type Page = {data:Row[]; links:{url:string|null;label:string;active:boolean}[]; current_page?:number; last_page?:number; per_page?:number; total?:number}
 const props=defineProps<{orders:Page|null; detail:Detail|null; warehouses:{id:number;name:string}[]; canOperate:boolean}>()
@@ -278,7 +278,7 @@ function create(){editMode.value='v1';detail.value=null;form.value=empty();editi
   <div class="summary-metrics"><div><small>箱数</small><strong>{{form.cartons.length}}</strong></div><div><small>SKU</small><strong>{{form.lines.filter(l=>actual(l)>0).length}}</strong></div><div><small>数量</small><strong>{{totalQty}}</strong></div><div><small>毛重</small><strong>{{form.cartons.every(b=>b.weight_kg!=null)?form.cartons.reduce((n,b)=>n+Number(b.weight_kg),0).toFixed(3)+' kg':'待核实'}}</strong></div></div>
   <div class="summary-steps"><span>✓ 备货需求</span><span>✓ 实际装箱</span><span>仓库入库 / 资料下载 ↓</span></div>
  </section>
- <CanadaRestockDocuments v-if="detail?.ca_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" :transport-mode="form.transport_mode" :test-available="detail.ca_test_download_available" />
+ <CanadaRestockDocuments v-if="detail?.ca_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" :transport-mode="form.transport_mode" />
  <DeRestockDocuments v-else-if="detail?.de_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" />
  <MorePlusRestockDocuments v-else-if="detail?.moreplus_inbound_available&&status==='final'" :key="detail.order.id" :order-id="detail.order.id" :can-operate="canOperate" />
  <section v-else-if="status==='final'&&detail" class="mvp-card restock-summary"><h2>备货资料下载</h2><a class="mvp-button mvp-button-primary" :href="base+'/'+detail.order.id+'/versions/2/download'">下载最终 PI / PL</a></section>

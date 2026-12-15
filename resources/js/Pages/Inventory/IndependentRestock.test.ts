@@ -12,14 +12,14 @@ describe('independent restock workspace', () => {
   vi.resetAllMocks()
   const plan={reference:'FINAL-TEST',warehouse_id:1,transport_mode:null,lines:[{product_id:7,sku:'SKU-7',requested_qty:10,units_per_carton:10,rounding:'exact' as const,actual_qty:10,code:null}],cartons:[{carton_no:1,lines:[{product_id:7,qty:10}],weight_kg:5,length_cm:20,width_cm:10,height_cm:10}],uncertain_fields:['Historical AI evidence']}
   vi.mocked(axios.get).mockImplementation(async (url)=>({data:String(url).endsWith('/documents')?{inbound:{status:'not_created',label_ready:false}}:{bound:[],candidates:[]}}))
-  const w=mount(Workspace,{props:{orders:null,detail:{ca_inbound_available:true,ca_test_download_available:true,order:{id:5,status:'final',current_revision:8,draft_payload:plan},versions:[{version:2,payload:plan,created_at:'2026-12-10',pl_rows:[]}]},warehouses:[{id:1,name:'测试仓'}],canOperate:true}});await flushPromises()
+  const w=mount(Workspace,{props:{orders:null,detail:{ca_inbound_available:true,order:{id:5,status:'final',current_revision:8,draft_payload:plan},versions:[{version:2,payload:plan,created_at:'2026-12-10',pl_rows:[]}]},warehouses:[{id:1,name:'测试仓'}],canOperate:true}});await flushPromises()
   expect(w.find('.restock-summary').text()).toContain('FINAL-TEST')
   expect(w.find('.summary-metrics').text()).toContain('5.000 kg')
   expect(w.find('.ca-docs').element.compareDocumentPosition(w.find('.pl-section').element)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(w.find('.pl-section').attributes('open')).toBeUndefined()
   expect(w.find('.pl-section details').attributes('open')).toBeUndefined()
   expect(w.text()).toContain('Historical AI evidence')
-  expect(w.find('.test-download').exists()).toBe(true);w.unmount()
+  expect(w.find('.test-download').exists()).toBe(false);w.unmount()
  })
  it('searches canonical products and generates partial cartons', async () => {
   vi.mocked(axios.get).mockResolvedValueOnce({data:[{id:7,sku:'SKU-7',name:'商品'}]})

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,onMounted,onBeforeUnmount} from 'vue'
 import axios from 'axios'
-const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null;testAvailable?:boolean}>()
+const props=defineProps<{orderId:number;canOperate:boolean;transportMode:string|null}>()
 const base='/logistics/independent-restock/'+props.orderId+'/ca-inbound'
 type State={inbound:{status:string;consignment_no?:string;remote_status?:string;label_ready:boolean;sku_registration_enabled?:boolean};blue?:{status:string;status_label?:string;progress_percent?:number;status_detail?:string}|null}
 type SkuProfile=Record<string,string|number|boolean|null>
@@ -130,7 +130,6 @@ async function download(kind:'carton'|'sku'|'blue'|'all',manual=false){
 
    </template>
   </section>
-  <div v-if="testAvailable&&canOperate" class="test-download"><strong>指定人员验收 · 仅供打印扫码测试</strong><p>箱唛分组及字母规则待仓库确认。第4、6箱 SKU 存在差异，15款精确匹配，TL278A 单独目录样本，VA617A 缺编码。仅测试，不用于发货或收货。</p><a class="mvp-button" :href="base+'/test-download/warehouse'">下载兼容箱唛测试包</a><a class="mvp-button" :href="base+'/test-download/factory'">下载仓库编码 PDF / BTW 测试包</a><a class="mvp-button" :href="base+'/test-download/all'">下载完整测试 ZIP</a></div>
   <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
   <p v-if="!state">正在读取入库状态…</p>
   <template v-else>
@@ -172,5 +171,5 @@ async function download(kind:'carton'|'sku'|'blue'|'all',manual=false){
 <style scoped>
 .ca-docs{padding:16px;margin:12px 0}.ca-docs h2{margin-bottom:10px;font-weight:600}.ca-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:10px 0}.ca-actions button,.ca-preview button{border:1px solid #b7c1c6;border-radius:6px;padding:7px 12px}.ca-preview{padding:12px;border:1px solid #d5dadf;border-radius:8px}.ca-preview button{margin-left:12px}.error{color:#b91c1c}.ca-actions input,.ca-actions select{border:1px solid #aeb8bf;border-radius:5px;padding:6px}
 .ca-profile{display:flex;flex-wrap:wrap;gap:12px;padding:12px;border:1px solid #d5dadf;margin:10px 0}.ca-profile p{width:100%}.ca-erp-source{width:100%;padding:8px;background:#f5f7fa;border-radius:4px;display:flex;flex-wrap:wrap;gap:6px 18px}.ca-erp-source strong{width:100%}.ca-erp-source p{width:auto;margin:0}.ca-profile label{display:flex;flex-direction:column;gap:4px}.ca-profile input,.ca-profile select{max-width:100%;border:1px solid #aeb8bf;border-radius:4px;padding:5px}
-.download-list{display:grid;gap:8px;margin:12px 0}.download-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #d5dadf;border-radius:7px;padding:12px;text-align:left;width:100%;background:#fff;color:inherit;text-decoration:none}.download-row small{display:block;color:#69767c;margin-top:3px}.download-row:disabled{opacity:.65;cursor:not-allowed}.download-status{font-size:12px;color:#52666e;white-space:nowrap}.full-download{width:100%;padding:10px}.test-download{background:#f6f8f9;border:1px solid #d5dadf;border-radius:7px;padding:12px;margin:12px 0}.test-download p{margin:6px 0}.test-download a{display:inline-block;margin:4px 8px 0 0}.ca-review summary{cursor:pointer;font-weight:600;padding:8px 0}
+.download-list{display:grid;gap:8px;margin:12px 0}.download-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #d5dadf;border-radius:7px;padding:12px;text-align:left;width:100%;background:#fff;color:inherit;text-decoration:none}.download-row small{display:block;color:#69767c;margin-top:3px}.download-row:disabled{opacity:.65;cursor:not-allowed}.download-status{font-size:12px;color:#52666e;white-space:nowrap}.full-download{width:100%;padding:10px}.ca-review summary{cursor:pointer;font-weight:600;padding:8px 0}
 </style>
