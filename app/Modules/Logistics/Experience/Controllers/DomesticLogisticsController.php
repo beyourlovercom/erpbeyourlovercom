@@ -205,7 +205,7 @@ final class DomesticLogisticsController
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
             'speedaDispatch' => ['enabled' => app(SpeedaPendingDispatch::class)->enabled(),
-                'label_enabled' => (app()->environment('testing') || config('speeda_outbound.readback_label_enabled')) && config('speeda_outbound.label_enabled', false), 'readback_apply_enabled' => (bool) config('speeda_outbound.readback_apply_enabled'), 'readback_poll_enabled' => (bool) config('speeda_outbound.readback_poll_enabled'), 'tracking_confirmation_enabled' => (bool) config('speeda_outbound.tracking_confirmation_enabled')],
+                'label_enabled' => (app()->environment('testing') || config('speeda_outbound.readback_label_enabled')) && config('speeda_outbound.label_enabled', false), 'readback_apply_enabled' => (bool) config('speeda_outbound.readback_apply_enabled'), 'readback_poll_enabled' => (bool) config('speeda_outbound.readback_poll_enabled'), 'tracking_confirmation_enabled' => (bool) config('speeda_outbound.tracking_confirmation_enabled'), 'reference_auto_enabled' => (bool) config('speeda_outbound.readback_auto_enabled') && (bool) config('speeda_outbound.readback_poll_enabled') && (bool) config('speeda_outbound.tracking_confirmation_enabled')],
             'providerStatus' => [
                 '4px' => ['export_ready' => true, 'return_ready' => true, 'label' => '速达'],
                 'weship' => ['export_ready' => true, 'return_ready' => true, 'label' => '纬狮', 'note' => '纬狮独立保留原 24 列模板 · XLSX 下载 · XLS/XLSX 回传'],

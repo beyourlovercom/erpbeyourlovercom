@@ -10,7 +10,7 @@ final class SpeedaReadbackPoll
 {
     private const PREFIX = 'speeda-readback-v2:';
 
-    /** Bounded round robin; only the separately authorized exact R3.1 canary may save a draft. */
+    /** Bounded round robin over eligible domestic orders; existing exact-reference policy owns automatic confirmation. */
     public function run(): array
     {
         if (! config('speeda_outbound.readback_poll_enabled')) {
@@ -24,7 +24,7 @@ final class SpeedaReadbackPoll
                 $apply = app(SpeedaReadbackApply::class);
                 // Tracking-only polling must not spend the bounded batch on already filled orders.
                 // Keep the exact enabled canary and separately enabled fulfillment checks intact.
-                $blankOnly = ! config('speeda_outbound.full_fulfillment_enabled');
+                $blankOnly = ! config('speeda_outbound.full_fulfillment_enabled') && ! (config('speeda_outbound.readback_auto_enabled') && $apply->referenceMatchPolicy());
                 $canaryId = (int) config('speeda_outbound.readback_auto_canary_order_id');
                 $canaryId = $apply->autoScope($canaryId) ? $canaryId : 0;
                 $page = $preview->preview([], $cursor, $blankOnly, $canaryId);
