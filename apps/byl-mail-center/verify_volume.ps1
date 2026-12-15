@@ -20,6 +20,9 @@ if($WriteProof){
     $tmp=Join-Path $r ('config\volume-proof-'+[Guid]::NewGuid().ToString('N')+'.tmp')
     $value=[ordered]@{volume=$guid;protected=$true;encrypted=$true;method='XtsAes256';unlocked=$true;checked_at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}
     [IO.File]::WriteAllText($tmp,($value|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
-    if(Test-Path -LiteralPath $p){[IO.File]::Replace($tmp,$p,$null)}else{[IO.File]::Move($tmp,$p)}
+    if(Test-Path -LiteralPath $p){
+        $backup=$tmp+'.previous'
+        try{[IO.File]::Replace($tmp,$p,$backup)}finally{if(Test-Path -LiteralPath $backup){Remove-Item -LiteralPath $backup}}
+    }else{[IO.File]::Move($tmp,$p)}
 }
 'PERMANENT_VOLUME_PROTECTION_PASS'

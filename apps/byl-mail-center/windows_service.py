@@ -15,6 +15,7 @@ from storage_security import assert_private
 NAME="BYLMailCenter"
 ROOT=Path(r"E:\ai\007mailcenter")
 MOUNT=ROOT/"storage"/"mounted"
+DATA_VOLUME=Path("M:/")
 CFG=ROOT/"config"/"service.json"
 PROOF=ROOT/"config"/"volume-proof.json"
 VOLUME="\\\\?\\Volume{9b307f71-2349-4593-bbc1-89969a09afc2}\\"
@@ -60,15 +61,27 @@ def verify_proof(proof,now):
         raise ValueError("fresh protected-volume proof required")
 
 def actual_volume(path):
-    mount=win32file.GetVolumePathName(str(path))
-    return win32file.GetVolumeNameForVolumeMountPoint(mount).lower()
+    # Query the actual opened object's volume GUID with read-attributes access.
+    # No volume-management or backup privilege is requested.
+    h=win32file.CreateFile(str(path),0x80,
+        win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
+        None,win32con.OPEN_EXISTING,0x02000000,None)
+    try:
+        final=win32file.GetFinalPathNameByHandle(h,1).lower()
+    finally:
+        h.Close()
+    prefix,sep,_=final.partition("}\\")
+    if not sep or not prefix.startswith("\\\\?\\volume{"):
+        raise ValueError("actual volume GUID unavailable")
+    return prefix+sep
 
 def check_mount():
     expected=VOLUME.lower()
-    if win32file.GetVolumeNameForVolumeMountPoint(str(MOUNT)+"\\").lower()!=expected:
+    if actual_volume(MOUNT)!=expected or actual_volume(DATA_VOLUME)!=expected:
         raise ValueError("expected mounted volume missing")
     if actual_volume(ROOT)==expected:
         raise ValueError("host volume fallback rejected")
+
 
 def validate_config(c):
     if set(c)!={"volume","bind","peer","port","recovery_custody_confirmed"}:
@@ -85,27 +98,41 @@ def check_data(path):
     if actual_volume(path)!=VOLUME.lower():
         raise ValueError("file not on expected protected volume")
 
-def guard(sid):
-    check_mount()
-    verify_proof(trusted_read(PROOF,sid),int(time.time()))
-    for p in (MOUNT/"data",MOUNT/"data"/"attachments",MOUNT/"data"/"mail-center.sqlite3",
-              MOUNT/"keys",MOUNT/"keys"/"store",MOUNT/"keys"/"signing",
-              MOUNT/"keys"/"tls.pem",MOUNT/"keys"/"tls.key"):
-        check_data(p)
-    if (MOUNT/"data"/".restore-quarantine").exists():
-        raise ValueError("quarantined store")
-    return True
+class GuardFailure(Exception):
+    def __init__(self,point,exc):
+        self.point=point
+        self.winerror=getattr(exc,"winerror",None)
+        self.kind=type(exc).__name__
+        super().__init__("protected volume guard failed")
 
-def record_startup(state):
+def guard(sid):
+    point="mount"
+    try:
+        check_mount()
+        point="proof"
+        verify_proof(trusted_read(PROOF,sid),int(time.time()))
+        for label,p in (("data",DATA_VOLUME/"data"),("attachments",DATA_VOLUME/"data"/"attachments"),
+            ("database",DATA_VOLUME/"data"/"mail-center.sqlite3"),("key_dir",DATA_VOLUME/"keys"),
+            ("store_key",DATA_VOLUME/"keys"/"store"),("sign_key",DATA_VOLUME/"keys"/"signing"),
+            ("tls_cert",DATA_VOLUME/"keys"/"tls.pem"),("tls_key",DATA_VOLUME/"keys"/"tls.key")):
+            point=label
+            check_data(p)
+        point="quarantine"
+        if (DATA_VOLUME/"data"/".restore-quarantine").exists():
+            raise ValueError("quarantined store")
+        return True
+    except Exception as exc:
+        raise GuardFailure(point,exc) from None
+
+
+def record_startup(state, stage=None, error_type=None, winerror=None):
     directory=ROOT/"logs"
     assert_private(directory)
-    dest=directory/"preactivation-status.json"
-    temp=directory/("startup-"+str(os.getpid())+".tmp")
+    temp=directory/("startup-"+str(os.getpid())+"-"+str(time.time_ns())+".json")
     with temp.open("x",encoding="utf-8") as f:
-        json.dump({"state":state,"pid":os.getpid(),"at":int(time.time())},f)
+        json.dump({"state":state,"pid":os.getpid(),"at":int(time.time()),"stage":stage,"error_type":error_type,"winerror":winerror},f)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(temp,dest)
 
 def readkey(p):
     check_data(p)
@@ -151,33 +178,43 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
         server=None
         sid=None
         mutex=None
+        stage="identity"
         try:
             sid=identity()
             record_startup("dedicated_identity_verified")
+            stage="singleton"
             mutex=win32event.CreateMutex(None,True,"Global\\BYLMailCenter-007")
             if win32api.GetLastError()==183:raise ValueError("duplicate service instance")
+            stage="config"
             c=validate_config(trusted_read(CFG,sid))
+            stage="volume_guard"
             guard(sid)
-            key=readkey(MOUNT/"keys"/"store")
-            sign=readkey(MOUNT/"keys"/"signing")
+            stage="keys"
+            key=readkey(DATA_VOLUME/"keys"/"store")
+            sign=readkey(DATA_VOLUME/"keys"/"signing")
             if key==sign:raise ValueError("independent keys required")
-            store=Store(MOUNT/"data",key)
+            stage="store"
+            store=Store(DATA_VOLUME/"data",key)
             with store.tx() as db:
                 if db.execute("SELECT 1 FROM meta WHERE name='restore-quarantine'").fetchone():raise ValueError("quarantined store")
             if not store.health():raise ValueError("unhealthy store")
+            stage="tls"
             ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-            ctx.load_cert_chain(str(MOUNT/"keys"/"tls.pem"),str(MOUNT/"keys"/"tls.key"))
+            ctx.load_cert_chain(str(DATA_VOLUME/"keys"/"tls.pem"),str(DATA_VOLUME/"keys"/"tls.key"))
+            stage="listener"
             server=make_server(HealthOnly(store,sign,sid),c["port"],factory=factory(c,ctx))
             server.timeout=.5
             record_startup("health_only_ready")
             servicemanager.LogInfoMsg("BYL_MAIL_CENTER_PREACTIVATION_HEALTH_ONLY_READY")
             while win32event.WaitForSingleObject(self.stop_event,0)==win32event.WAIT_TIMEOUT:
+                stage="continuous_guard"
                 guard(sid)
+                stage="request"
                 server.handle_request()
-        except Exception:
+        except Exception as exc:
             if sid is not None:
-                try:record_startup("activation_gate_blocked")
+                try:record_startup("activation_gate_blocked",stage+":"+exc.point if isinstance(exc,GuardFailure) else stage,exc.kind if isinstance(exc,GuardFailure) else type(exc).__name__,getattr(exc,"winerror",None))
                 except Exception:pass
             servicemanager.LogErrorMsg("BYL_MAIL_CENTER_ACTIVATION_GATE_BLOCKED")
             raise RuntimeError("Mail Center activation gate blocked") from None
