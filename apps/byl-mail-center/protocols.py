@@ -129,26 +129,32 @@ def tls_context():
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return ctx
 
-def smtp_send(credentials, job, payload, factory=None, allow_network=False):
+def smtp_send(credentials, job, payload, factory=None, allow_network=False, guard=None):
     """Conservative all-recipient transaction. No retries; post-DATA ambiguity is terminal."""
     if factory is None and not allow_network:
         raise PermissionError("real SMTP disabled")
     sender = address(credentials["address"])
     recipients, raw = envelope(sender, job, payload)
     factory = factory or smtplib.SMTP_SSL
+    guard=guard or (lambda:None)
     client, data_started = None, False
     try:
+        guard()
         client = factory(SMTP_HOST, SMTP_PORT, timeout=TIMEOUT, context=tls_context())
         client.ehlo_or_helo_if_needed()
+        guard()
         client.login(sender, credentials["password"])
+        guard()
         code, _ = client.mail(sender)
         if code != 250:
             return "failed"
         for recipient in recipients:
+            guard()
             code, _ = client.rcpt(recipient)
             if code not in (250, 251, 252):
                 # No DATA has been submitted, so no partial recipient delivery.
                 return "failed"
+        guard()
         data_started = True
         code, _ = client.data(raw)
         if code == 250:
