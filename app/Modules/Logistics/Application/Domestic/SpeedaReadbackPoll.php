@@ -37,9 +37,13 @@ final class SpeedaReadbackPoll
                             $result = $apply->applyAutomatic((int) $row['order_id']);
                             $row['status'] = match ($result['status']) {
                                 'saved' => 'auto_saved',
+                                'tracking_confirmed' => 'tracking_confirmed',
                                 'noop', 'auto_already_applied' => 'auto_already_applied',
                                 default => 'auto_identity_unverified',
                             };
+                            if (isset($result['website_sync'])) {
+                                $row['website_sync'] = $result['website_sync'];
+                            }
                         } catch (HttpExceptionInterface|\RuntimeException $e) {
                             $row['status'] = 'auto_blocked';
                             Log::warning('speeda.readback.auto_blocked', ['order_id' => $row['order_id'], 'error_type' => $e::class]);
