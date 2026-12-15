@@ -31,7 +31,7 @@ final class WarehouseOrderReference
         }
         // A persisted collaboration identity remains valid after partner prefix changes.
         // Derived split orders inherit the source from their fulfillment parent.
-        if (preg_match('/^([A-Z]{2,8})([0-9]{5})-007([A-Z](?:-(?:[2-9]|[1-9][0-9]))?)?$/iD', $erp, $collaboration) === 1
+        if (preg_match('/^([A-Z]{2,8})([0-9]{5,}(?:-[0-9]+)?)-007([A-Z](?:-(?:[2-9]|[1-9][0-9]))?)?$/iD', $erp, $collaboration) === 1
             && ($order->source_type === OrderSourceType::Collaboration
                 || ($order->fulfillment_parent_id !== null
                     && $order->fulfillmentParent?->source_type === OrderSourceType::Collaboration))) {
