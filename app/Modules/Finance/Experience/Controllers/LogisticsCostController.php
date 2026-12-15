@@ -1,13 +1,13 @@
 <?php
 namespace App\Modules\Finance\Experience\Controllers;
 
-use App\Modules\Finance\Application\{LogisticsCostControl,LogisticsCostErpReader,LogisticsCostSnapshots,LogisticsCostWebsiteReader};
+use App\Modules\Finance\Application\{LogisticsCostControl,LogisticsCostErpReader,LogisticsCostSnapshots,LogisticsCostWebsiteReader,LogisticsCostWarehouseBillReader};
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 final class LogisticsCostController
 {
-    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website){}
+    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website,private readonly LogisticsCostWarehouseBillReader $warehouse){}
 
     private function month(Request $r):string
     {
@@ -17,13 +17,13 @@ final class LogisticsCostController
     private function report(string $month):array
     {
         $erp=$this->erp->month($month);$bill=$this->snapshots->latest($month,'bill');$sales=$this->snapshots->latest($month,'website');
-        $b=$this->snapshots->billProjection($bill,$month);$rateFen=$this->erp->fen('1000000','USD');
+        $b=$this->snapshots->billProjection($bill,$month);$warehouse=$this->warehouse->month($month);$rateFen=$this->erp->fen('1000000','USD');
         $rate=$rateFen===null?null:bcdiv((string)$rateFen,'100000000',8);
         $a=$this->cost->summarize($erp['fees'],$erp['lines'],$erp['known_sales_fen'],$rate,$erp['coverage']);
-        $br=$this->cost->summarize($b['fees'],$erp['lines'],$sales['payload']['known_sales_fen']??null,$rate,['fees'=>false,'units'=>$erp['coverage']['units'],'sales'=>$sales['payload']['complete']??false]);
+        $br=$this->cost->summarize([...$b['fees'],...$warehouse['fees']],$erp['lines'],$sales['payload']['known_sales_fen']??null,$rate,['fees'=>false,'units'=>$erp['coverage']['units'],'sales'=>$sales['payload']['complete']??false]);
         // A uses shipped date, B uses invoice settlement month. Differences are deliberately not confirmed.
-        return ['month'=>$month,'erp'=>$a,'bill'=>$br,'erpSalesKnown'=>$erp['known_sales_fen'],'erpSalesCount'=>$erp['sales_count'],'erpSalesMissing'=>$erp['sales_missing'],'site'=>$sales,'billVersion'=>$bill?array_diff_key($bill,['payload'=>true]):null,
-            'erpRows'=>$erp['details'],'billRows'=>$b['details'],'erpIssues'=>$erp['issues'],'billIssues'=>$b['issues'],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>false];
+        return ['month'=>$month,'erp'=>$a,'bill'=>$br,'erpSalesKnown'=>$erp['known_sales_fen'],'erpSalesCount'=>$erp['sales_count'],'erpSalesMissing'=>$erp['sales_missing'],'dayProgress'=>now('Asia/Shanghai')->format('Y-m')===$month?['elapsed'=>now('Asia/Shanghai')->day,'days'=>now('Asia/Shanghai')->daysInMonth]:null,'site'=>$sales,'billVersion'=>$bill?array_diff_key($bill,['payload'=>true]):null,
+            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>false];
     }
 
     public function index(Request $r)
@@ -58,9 +58,23 @@ final class LogisticsCostController
         catch(\Throwable $e){report($e);return response()->json(['message'=>'官网读取失败，保留原快照。'],503);}
     }
 
+    public function trend(Request $r)
+    {
+        $month=$this->month($r);
+        $source=$r->validate(['source'=>'required|in:erp,bill'])['source'];
+        $start=\Carbon\CarbonImmutable::parse($month.'-01');
+        $rows=[];
+        foreach(range(4,0) as $offset){
+            $m=$start->subMonths($offset)->format('Y-m');
+            $report=$this->report($m);$summary=$report[$source];
+            $rows[]=['month'=>$m,'ratio'=>$summary['ratio_percent'],'sales_fen'=>$summary['sales_fen'],'customer_fen'=>$summary['customer']['total_fen'],'known_sales_fen'=>$source==='erp'?$report['erpSalesKnown']:($report['site']['payload']['known_sales_fen']??null)];
+        }
+        return response()->json($rows);
+    }
+
     public function drafts(Request $r)
     {
         $rows=\Illuminate\Support\Facades\DB::table('logistics_cost_snapshots')->where(['month'=>$this->month($r),'source'=>'bill','state'=>'draft'])->latest('id')->get(['id','original_name','created_at','payload']);
-        return response()->json($rows->map(function($row){$p=json_decode($row->payload,true,512,JSON_THROW_ON_ERROR);return ['id'=>$row->id,'name'=>$row->original_name,'date'=>$row->created_at,'sheets'=>$p['sheets'],'issues'=>$p['issues']];}));
+        return response()->json($rows->map(function($row){$p=json_decode($row->payload,true,512,JSON_THROW_ON_ERROR);return ['id'=>$row->id,'name'=>$row->original_name,'date'=>$row->created_at,'sheets'=>$p['sheets'],'issues'=>$p['issues'],'warnings'=>$p['warnings']??[]];}));
     }
 }

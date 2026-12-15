@@ -25,7 +25,7 @@ final class LogisticsCostBillReader
             }
         } finally { $zip->close(); }
         $reader = new Xlsx;
-        $reader->setReadDataOnly(true);
+        $reader->setReadDataOnly(true)->setReadEmptyCells(false)->setIgnoreRowsWithNoCells(true);
         $reader->setReadFilter(new class implements IReadFilter {
             public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
             {
@@ -33,7 +33,7 @@ final class LogisticsCostBillReader
             }
         });
         $book = $reader->load($path);
-        $result = ['sheets'=>[], 'rows'=>[], 'issues'=>[]];
+        $result = ['sheets'=>[], 'rows'=>[], 'issues'=>[], 'warnings'=>[]];
         try {
             foreach ($book->getWorksheetIterator() as $sheet) {
                 if ($sheet->getHighestDataRow() > 5000) throw new InvalidArgumentException('工作表行数超限。');
@@ -43,15 +43,17 @@ final class LogisticsCostBillReader
                     $cell = $sheet->getCell($coordinate);
                     if ($cell->isFormula()) {
                         preg_match('/^([A-Z]+)(\d+)$/', $coordinate, $m);
-                        $grid[(int)$m[2]][$m[1]] = $cell->getOldCalculatedValue();
+                        $grid[(int)$m[2]][$m[1]] = $cell->getOldCalculatedValue() ?? '[MISSING_FORMULA_CACHE]';
                     }
                 }
                 $parsed = $this->parseSheet($sheet->getTitle(), $grid);
                 $result['sheets'][] = $parsed['summary'];
                 array_push($result['rows'], ...$parsed['rows']);
                 array_push($result['issues'], ...$parsed['issues']);
+                array_push($result['warnings'], ...($parsed['warnings']??[]));
             }
         } finally { $book->disconnectWorksheets(); }
+        if (count($result['rows'])>20000) throw new InvalidArgumentException('账单总记录数超限。');
         if ($result['rows'] === []) throw new InvalidArgumentException('没有可识别的费用记录。');
         return $result;
     }
@@ -77,7 +79,7 @@ final class LogisticsCostBillReader
             if (isset($candidate['date'],$candidate['tracking'],$candidate['amount'],$candidate['department'])) { $map=$candidate; $header=$n; break; }
         }
         if (!$header) return ['summary'=>['sheet'=>$name,'count'=>0,'total_fen'=>0,'declared_fen'=>null],'rows'=>[],'issues'=>[['sheet'=>$name,'code'=>'UNKNOWN_HEADER']]];
-        $rows=[]; $issues=[]; $sum=0; $declared=null;
+        $rows=[]; $issues=[]; $warnings=[]; $sum=0; $exact='0'; $declared=null;
         foreach ($grid as $n=>$cells) {
             if ($n<=$header) continue;
             $get=fn($key)=>isset($map[$key])?trim((string)($cells[$map[$key]]??'')):'';
@@ -87,13 +89,17 @@ final class LogisticsCostBillReader
                 $issues[]=['sheet'=>$name,'row'=>$n,'code'=>'INVALID_AMOUNT']; continue;
             }
             $fen=(int)DecimalMoney::round(bcmul($amount,'100',8),0);
-            if ($track==='' && $date==='') {
+            if ($track==='' && $date==='' && $get('order')==='' && $get('department')==='' && $get('warehouse')==='') {
                 if ($declared!==null) $issues[]=['sheet'=>$name,'row'=>$n,'code'=>'MULTIPLE_TOTALS'];
                 $declared=$fen; continue;
             }
-            if ($track==='' || $date==='') { $issues[]=['sheet'=>$name,'row'=>$n,'code'=>'MISSING_IDENTITY']; continue; }
+            if ($track==='' || $date==='') { $warnings[]=['sheet'=>$name,'row'=>$n,'code'=>'MISSING_IDENTITY']; }
             $date=is_numeric($date)?Date::excelToDateTimeObject((float)$date)->format('Y-m-d'):substr($date,0,10);
-            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date)) { $issues[]=['sheet'=>$name,'row'=>$n,'code'=>'INVALID_DATE']; continue; }
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date) || !checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4))) { $warnings[]=['sheet'=>$name,'row'=>$n,'code'=>'INVALID_DATE']; $date=''; }
+            // Allocate any fractional-cent rounding remainder deterministically in sheet order.
+            $exact=bcadd($exact,$amount,8);
+            $rounded=(int)DecimalMoney::round(bcmul($exact,'100',8),0);
+            $fen=$rounded-$sum;
             $department=preg_replace('/\s+/u','',$get('department'));
             $order=$get('order'); $carrier=$get('carrier')?:$name; $channel=$get('channel'); $fee=$get('fee');
             $tracking=preg_split('/\s+/u',strtoupper($track),-1,PREG_SPLIT_NO_EMPTY);
@@ -106,10 +112,10 @@ final class LogisticsCostBillReader
             }
             $is007=in_array($department,['007','B站007'],true);
             $units=$get('units');
-            $rows[]=['id'=>$name.':'.$n,'sheet'=>$name,'row'=>$n,'date'=>$date,'order'=>$order,'tracking'=>$tracking,'country'=>$get('country'),'department'=>$department,'in_scope'=>$is007,'kind'=>$kind,'carrier'=>$carrier,'channel'=>$fourPx?'4PX':(count(array_filter($tracking,fn($t)=>str_starts_with($t,'WY')))>0?'WY':($carrier==='速达'?'':$carrier)),'fee_type'=>$fee?:($kind==='fulfillment'?'shipping':$kind),'amount_fen'=>$fen,'units'=>preg_match('/^\d+$/D',$units)?(int)$units:null,'warehouse'=>$get('warehouse')];
+            $rows[]=['id'=>$name.':'.$n,'sheet'=>$name,'row'=>$n,'date'=>$date,'order'=>$order,'tracking'=>$tracking,'country'=>$get('country'),'department'=>$department,'in_scope'=>$is007,'kind'=>$kind,'carrier'=>$carrier,'channel'=>$fourPx?'4PX':(count(array_filter($tracking,fn($t)=>str_starts_with($t,'WY')))>0?'WY':($carrier==='速达'?'':$carrier)),'fee_type'=>$fee?:($kind==='fulfillment'?'shipping':$kind),'amount_fen'=>$fen,'original_amount'=>$amount,'identity_verified'=>$track!==''&&$date!=='','units'=>preg_match('/^\d+$/D',$units)?(int)$units:null,'warehouse'=>$get('warehouse')];
             $sum+=$fen;
         }
         if ($declared!==null && $sum!==$declared) $issues[]=['sheet'=>$name,'code'=>'TOTAL_MISMATCH','difference_fen'=>$sum-$declared];
-        return ['summary'=>['sheet'=>$name,'count'=>count($rows),'total_fen'=>$sum,'declared_fen'=>$declared],'rows'=>$rows,'issues'=>$issues];
+        return ['summary'=>['sheet'=>$name,'count'=>count($rows),'total_fen'=>$sum,'declared_fen'=>$declared],'rows'=>$rows,'issues'=>$issues,'warnings'=>$warnings];
     }
 }

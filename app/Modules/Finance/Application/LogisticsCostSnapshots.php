@@ -23,17 +23,20 @@ final class LogisticsCostSnapshots
         $path=$file->getRealPath();$checksum=hash_file('sha256',$path);
         $existing=DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill','checksum'=>$checksum])->first();
         if($existing) return ['id'=>$existing->id,'state'=>$existing->state,'summary'=>$this->preview(json_decode($existing->payload,true,512,JSON_THROW_ON_ERROR))];
+        if(DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill'])->count()>=30)throw new InvalidArgumentException('本月账单版本上限已到，请财务检查历史版本。');
         $parsed=$this->reader->read($path);
+        $payload=json_encode($parsed,JSON_THROW_ON_ERROR);
+        if(strlen($payload)>16*1024*1024)throw new InvalidArgumentException('账单明细容量超限。');
         $storage='finance/logistics-cost/'.$checksum.'.xlsx';
         $disk=Storage::disk('local');
         $stream=fopen($path,'rb');
         try{if(!$disk->put($storage,$stream))throw new InvalidArgumentException('原始文件归档失败。');}finally{fclose($stream);}
-        DB::table('logistics_cost_snapshots')->insertOrIgnore(['month'=>$month,'source'=>'bill','state'=>'draft','checksum'=>$checksum,'original_name'=>mb_substr(basename($file->getClientOriginalName()),0,250),'storage_path'=>$storage,'payload'=>json_encode($parsed,JSON_THROW_ON_ERROR),'actor_id'=>$actor,'created_at'=>now(),'updated_at'=>now()]);
+        DB::table('logistics_cost_snapshots')->insertOrIgnore(['month'=>$month,'source'=>'bill','state'=>'draft','checksum'=>$checksum,'original_name'=>mb_substr(basename($file->getClientOriginalName()),0,250),'storage_path'=>$storage,'payload'=>$payload,'actor_id'=>$actor,'created_at'=>now(),'updated_at'=>now()]);
         $saved=DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill','checksum'=>$checksum])->first();
         return ['id'=>$saved->id,'state'=>$saved->state,'summary'=>$this->preview($parsed)];
     }
 
-    private function preview(array $p):array{return ['sheets'=>$p['sheets'],'issues'=>$p['issues'],'row_count'=>count($p['rows']),'total_fen'=>array_sum(array_column($p['rows'],'amount_fen')),'excluded_fen'=>array_sum(array_column(array_filter($p['rows'],fn($r)=>!$r['in_scope']),'amount_fen'))];}
+    private function preview(array $p):array{return ['sheets'=>$p['sheets'],'issues'=>$p['issues'],'warnings'=>$p['warnings']??[],'row_count'=>count($p['rows']),'total_fen'=>array_sum(array_column($p['rows'],'amount_fen')),'excluded_fen'=>array_sum(array_column(array_filter($p['rows'],fn($r)=>!$r['in_scope']),'amount_fen'))];}
 
     public function publish(string $month,int $id,int $actor):void
     {
@@ -52,6 +55,7 @@ final class LogisticsCostSnapshots
     public function sales(string $month,array $data,int $actor):void
     {
         $payload=json_encode($data,JSON_THROW_ON_ERROR);
+        if(strlen($payload)>16*1024*1024||DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'website'])->count()>=90)throw new InvalidArgumentException('本月官网快照上限已到，保留原始记录。');
         DB::table('logistics_cost_snapshots')->insertOrIgnore(['month'=>$month,'source'=>'website','state'=>'published','checksum'=>hash('sha256',$payload),'payload'=>$payload,'actor_id'=>$actor,'published_by'=>$actor,'published_at'=>now(),'created_at'=>now(),'updated_at'=>now()]);
     }
 
@@ -63,7 +67,7 @@ final class LogisticsCostSnapshots
         $versions=DB::table('logistics_cost_snapshots')->where('source','bill')->where('state','published')->where('month','<',$month)->selectRaw('MAX(id) as id')->groupBy('month')->pluck('id');
         foreach(DB::table('logistics_cost_snapshots')->whereIn('id',$versions)->cursor() as $old){
             foreach(json_decode($old->payload,true,512,JSON_THROW_ON_ERROR)['rows'] as $r){
-                if(!$r['in_scope'])continue;
+                if(!$r['in_scope']||empty($r['tracking'])||empty($r['date']))continue;
                 $identity=hash('sha256',json_encode([$r['tracking'],$r['fee_type'],$r['amount_fen'],$r['date']]));
                 $history[$identity]=$old->month;
             }
@@ -73,8 +77,9 @@ final class LogisticsCostSnapshots
             if(!$r['in_scope']){$r['source']='excluded_department';$details[]=$r;continue;}
             if(substr($r['date'],0,7)!==$month)$crossMonth+=$r['amount_fen'];
             $key=hash('sha256',json_encode([$r['tracking'],$r['fee_type'],$r['amount_fen'],$r['date']]));
-            if(isset($history[$key])){$issues[]=['id'=>$r['id'],'code'=>'PRIOR_MONTH_DUPLICATE_REVIEW','prior_month'=>$history[$key]];$r['source']='duplicate_review';$details[]=$r;continue;}
-            if(isset($seen[$key])){$issues[]=['id'=>$r['id'],'code'=>'POSSIBLE_DUPLICATE'];$r['source']='duplicate_review';$details[]=$r;continue;}$seen[$key]=true;
+            if(!empty($r['tracking'])&&isset($history[$key])){$issues[]=['id'=>$r['id'],'code'=>'PRIOR_MONTH_DUPLICATE_REVIEW','prior_month'=>$history[$key]];$r['source']='duplicate_review';$details[]=$r;continue;}
+            if(!empty($r['tracking'])&&isset($seen[$key])){$issues[]=['id'=>$r['id'],'code'=>'POSSIBLE_DUPLICATE'];$r['source']='duplicate_review';$details[]=$r;continue;}$seen[$key]=true;
+            if(empty($r['tracking'])||empty($r['date'])){$issues[]=['id'=>$r['id'],'code'=>'MISSING_IDENTITY'];$r['source']='identity_review';}
             if($r['kind']==='fulfillment'){
                 $orders=Order::withTrashed()->where(fn($q)=>$q->where('erp_order_id',$r['order'])->orWhere('internal_order_number',$r['order'])->orWhere('external_order_number',$r['order']))->limit(2)->get();
                 $owner=$orders->count()===1?$this->erp->owner($orders->first()):null;

@@ -105,3 +105,41 @@ does not yet implement all approved historical charts, KOL owner breakdown,
 editable settings, or complete budget forecast. Guides source draft exists;
 actual illustrated browser UAT and formal guide publication remain pending.
 Keep PR draft; no merge/deployment until remaining R2–R6 and R7 gates pass.
+
+## R2.1–R7 checkpoint — 2026-12-15
+
+Read-only production evidence: active release erp-speeda-v21-pr1189-170574b4-20261215.
+Candidate reader run against existing runtime (no migrations, no ledger or Woo writes).
+October: 22 current shipments, 1 current actual bill, 1 historic attempt; candidate
+23 fee rows, 1 known. ERP imported known sales CNY 245383.00 with 3 exceptions.
+November: 220 current shipments, 3 current actual bills, 26 historic attempts;
+candidate 248 fee rows, 5 known. ERP imported known sales CNY 260200.96 with 3
+exceptions. Historic quantities/identities not inferred from present-day items.
+
+Direct Woo paid cohort (Asia/Shanghai, current refund state, current ERP FX):
+Oct 398 payments, 769 candidates, 8/8 pages, known CNY 248522.67;
+Nov 436 payments, 855 candidates, 9/9 pages, known CNY 257474.31.
+All candidate pages stable; both months have 3 paid-status review records.
+Tax-bearing refund detail was read via GET and resolved; no missing FX.
+These are known amounts, not certified final sales. No snapshot persisted to prod.
+
+Reused existing applied overseas warehouse bill rows by charge date; October
+US-LA 336 / DE 178 rows (392 owner reviews), November none. Do not duplicate
+domestic-b007 applied batches and uploaded original department bill. Mixed
+settlement/charge/shipment dates must remain explicit; full coverage unavailable.
+
+Original conversation workbooks directly examined in model container: Oct 8
+worksheets, raw total CNY 49074.027 rounded 49074.03; Nov 11 worksheets,
+38326.76. Oct Speeda row 84 missing tracking (51.43) is a retained review,
+not discarded; fractional-cent handling rounds cumulative sheet totals.
+Actual original XLSX files were not imported through remote PHP endpoint;
+fixture parser tests cover structure, missing tracking and precision, not full
+original-file integration. Non-007 exclusion remains explicit.
+
+Added trend query, budget extrapolation, KOL owner ID breakdown and local
+scenario settings (not changes to approved standards). Historical snapshots
+retain immutable source evidence; migration rollback refuses populated table.
+Lifecycle registry missing-entry failure identified and fixed locally.
+Focused 11 PHPUnit tests / 66 assertions PASS. Full browser UAT, exact original
+upload replay, complete all-warehouse bills, owner and payment exceptions,
+confirmed same-period reconciliation and latest CI remain release gates.

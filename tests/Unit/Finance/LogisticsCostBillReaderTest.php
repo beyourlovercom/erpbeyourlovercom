@@ -35,4 +35,17 @@ final class LogisticsCostBillReaderTest extends TestCase
         self::assertFalse($r['rows'][0]['in_scope']);
         self::assertSame('TOTAL_MISMATCH',$r['issues'][0]['code']);
     }
+    public function test_missing_tracking_and_fractional_cent_are_preserved():void
+    {
+        $r=(new LogisticsCostBillReader)->parseSheet('跨越',[
+            1=>['A'=>'寄件日期','B'=>'单 号','C'=>'部门','D'=>'应付金额（元）','E'=>'订单号'],
+            2=>['A'=>'2026-10-09','B'=>'X1','C'=>'007','D'=>'96.836'],
+            3=>['A'=>'2026-10-10','C'=>'007','D'=>'51.431','E'=>'C1'],
+            4=>['D'=>'148.267'],
+        ]);
+        self::assertCount(2,$r['rows']);self::assertSame(14827,$r['summary']['total_fen']);
+        self::assertSame([],$r['issues']);self::assertSame('MISSING_IDENTITY',$r['warnings'][0]['code']);
+        self::assertFalse($r['rows'][1]['identity_verified']);
+        self::assertSame(14827,array_sum(array_column($r['rows'],'amount_fen')));
+    }
 }

@@ -19,6 +19,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         Route::post('/upload', [WarehouseBillingController::class, 'upload'])->middleware('throttle:10,1,warehouse-billing-upload');
     });
     Route::get('/accounting/logistics-cost', [LogisticsCostController::class, 'index'])->middleware('can:analysis.view')->name('accounting.logistics-cost');
+    Route::get('/accounting/logistics-cost/trend', [LogisticsCostController::class, 'trend'])->middleware(['can:analysis.view','throttle:6,1,logistics-cost-trend']);
     Route::get('/logistics/cost-bill-upload', [LogisticsCostController::class, 'uploadPage'])->middleware('can:logistics.operate')->name('logistics.cost-bill-upload');
     Route::post('/logistics/cost-bill-upload', [LogisticsCostController::class, 'upload'])->middleware('throttle:10,1,logistics-cost-upload');
     Route::prefix('/accounting/logistics-cost')->middleware(['can:analysis.view','can:accounting.view'])->group(function (): void {

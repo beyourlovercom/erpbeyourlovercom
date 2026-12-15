@@ -13,5 +13,8 @@ return new class extends Migration {
             $t->unique(['month','source','checksum']);$t->index(['month','source','state','id']);
         });
     }
-    public function down():void{Schema::dropIfExists('logistics_cost_snapshots');}
+    public function down():void{
+        if(Schema::hasTable('logistics_cost_snapshots') && \Illuminate\Support\Facades\DB::table('logistics_cost_snapshots')->exists())throw new \RuntimeException('Preserve logistics cost evidence before rollback.');
+        Schema::dropIfExists('logistics_cost_snapshots');
+    }
 };
