@@ -625,6 +625,14 @@
     "grid:warehouse",
     "grid:workflow_status"
   ],
+  "resources/js/Pages/Marketing/BlogPublishing.vue": [
+    "grid:actions",
+    "grid:beijing",
+    "grid:display_status",
+    "grid:id",
+    "grid:submitter_name",
+    "grid:title"
+  ],
   "resources/js/Pages/Marketing/Subscribers/Index.vue": [
     "native:email",
     "native:last_synced_at",
