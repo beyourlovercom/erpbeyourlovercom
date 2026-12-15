@@ -238,6 +238,36 @@ final class SpeedaApiCandidateTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_tracking_only_poll_prioritizes_blank_orders_without_changing_manual_lookup_scope(): void
+    {
+        $filled = $this->order('4PX', 90001);
+        $filled->shipment()->update(['tracking_number' => 'EXISTING001']);
+        $blank = $this->order('4PX', 90002);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_enabled' => false,
+            'speeda_outbound.full_fulfillment_enabled' => false]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => function ($request) {
+            $refs = explode(',', $request['documentCode']);
+
+            return Http::response(['success' => true, 'code' => 200, 'data' => array_map(fn ($ref) => [
+                'status' => '200', 'order_customerinvoicecode' => $ref,
+                'order_id' => $ref === 'C90001-007' ? '1234' : '1235',
+                'order_serveinvoicecode' => $ref === 'C90001-007' ? 'EXISTING001' : 'NEW002',
+            ], $refs)]);
+        }]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame(['status' => 'ok', 'count' => 1], $poll->run());
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90002-007');
+        $this->assertNull($poll->cached($filled->id));
+        $this->assertSame('matched', $poll->cached($blank->id)['status']);
+        $this->assertNull($blank->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('EXISTING001', $filled->shipment()->firstOrFail()->tracking_number);
+        $this->assertCount(2, app(SpeedaReadbackPreview::class)->preview()['rows']);
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007,C90002-007');
+    }
+
     public function test_manual_readback_label_requires_matching_saved_tracking_and_permission(): void
     {
         $o = $this->order('4PX', 90001);
