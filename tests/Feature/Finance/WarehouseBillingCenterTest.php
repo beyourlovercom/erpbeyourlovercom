@@ -157,4 +157,78 @@ final class WarehouseBillingCenterTest extends TestCase
         $this->assertSame('confirmed_bill', $r[0]['source']);
         $this->assertDatabaseCount('order_cost_entries', 0);
     }
+    public function test_billing_manager_reuses_original_and_api_comparison_without_posting():void
+    {
+        $this->withoutVite();Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $svc=app(WarehouseBillingCenter::class);$w=$svc->warehouse();
+        $operator=$this->userWith(['billing.overseas']);$finance=$this->userWith(['billing.review','accounting.view','analysis.view']);
+        $o=Order::query()->create(['internal_order_number'=>'SYN-BILLING','erp_order_id'=>'ORDER-1001','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-11-10','order_status'=>'shipped','currency'=>'USD']);
+        $o->items()->create(['product_summary'=>'Synthetic','sku'=>'TEST-SKU','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+        $o->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK001','shipped_at'=>'2026-11-10 18:16:06']);
+        $svc->record($w,[$this->source()]);
+        $path=$this->invoiceFile();$base='/accounting/billing-manager/'.$w->id.'/2026-11';
+        try{
+            $id=$this->actingAs($operator)->postJson($base.'/upload',['bill'=>new UploadedFile($path,'moreplus.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true),'generation'=>0,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'])->assertOk()->json('id');
+            $this->actingAs($finance)->getJson($base.'/fee-preview')->assertOk()->assertJsonPath('preview.provider','moreplus')->assertJsonPath('preview.version_id',$id)->assertJsonPath('bridge.complete',true)->assertJsonPath('bridge.customer_units',1)->assertJsonPath('preview.api_comparison.counts.difference',1);
+            // Quantity drift cannot be converted into a new allocation from current mutable order items.
+            $o->items()->update(['quantity'=>2]);
+            $this->getJson($base.'/fee-preview')->assertOk()->assertJsonPath('bridge.complete',false)->assertJsonPath('bridge.reason','ORIGINAL_AND_ERP_QUANTITY_CONFLICT');
+            $this->assertDatabaseCount('warehouse_billing_comparison_files',0);
+            $this->assertDatabaseCount('warehouse_bill_import_batches',0);
+            $this->assertDatabaseCount('order_cost_entries',0);
+        }finally{if(is_file($path))unlink($path);}
+    }
+    public function test_history_archive_replay_keeps_legacy_amounts_and_pending_version():void
+    {
+        Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>false]);
+        $w=app(WarehouseBillingCenter::class)->warehouse();
+        $reader=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillImportService::class);
+        $path=$this->invoiceFile();$dir=null;
+        try{
+            $result=$reader->apply($path,$w,null,'moreplus');
+            $b=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch::sole();
+            $dir=storage_path('app/private/warehouse-bill-originals/moreplus/'.$b->source_checksum);
+            if(!is_dir($dir))mkdir($dir,0700,true);
+            copy($path,$dir.'/'.$b->original_filename);
+            $tables=['warehouse_bill_import_batches','warehouse_bill_import_rows','warehouse_cost_entries','shipment_carrier_billing','order_cost_entries','logistics_cost_snapshots'];
+            $snapshot=fn()=>array_map(fn($t)=>hash('sha256',json_encode(\Illuminate\Support\Facades\DB::table($t)->orderBy('id')->get()->all(),JSON_THROW_ON_ERROR)),$tables);
+            $before=$snapshot();
+            config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+            $svc=app(\App\Modules\Finance\Application\BillingManagerHistoryMigration::class);
+            $finance=$this->userWith(['billing.review','analysis.view','accounting.view']);
+            $operator=$this->userWith(['billing.overseas']);
+            $plan=$svc->plan()[0];
+            self::assertSame('REVIEW_REQUIRED',$plan['state']);self::assertTrue($plan['row_hashes_match']);self::assertTrue($plan['plan_hash_matches']);self::assertSame('2026-11',$plan['suggested_month']);
+            $this->artisan('billing-manager:history')->assertExitCode(0);
+            $this->assertDatabaseCount('warehouse_monthly_bills',0);
+            $manifest=[['batch_id'=>$b->id,'sha256'=>$b->source_checksum,'month'=>'2026-11','reason'=>'Synthetic settlement reviewed']];
+            try{$svc->archiveApproved($manifest,$operator);self::fail('Unauthorized history write');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+            try{$svc->archiveApproved([array_replace($manifest[0],['month'=>'2026-12'])],$finance);self::fail('Wrong settlement accepted');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(409,$e->getStatusCode());}
+            self::assertSame('ARCHIVED_PENDING',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            self::assertSame('UNCHANGED',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            $this->assertDatabaseCount('warehouse_monthly_bills',1);
+            $this->assertDatabaseCount('warehouse_monthly_bill_versions',1);
+            $this->assertDatabaseHas('warehouse_monthly_bill_versions',['sha256'=>$b->source_checksum,'approved_at'=>null]);
+            $this->assertDatabaseCount('warehouse_bill_fee_evidence',0);
+            self::assertSame($before,$snapshot());
+            $this->assertDatabaseHas('audit_records',['action'=>'billing.version.uploaded']);
+            $month=app(\App\Modules\Finance\Application\BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];
+            self::assertNull($month['fee_fen']);
+            self::assertSame('pending',$month['state']);
+            $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+            $original=$archive->slot($w->id,'2026-11');
+            $new=$archive->upload($w,'2026-11',UploadedFile::fake()->createWithContent('corrected.csv','fee,amount'.PHP_EOL.'shipping,19'),['generation'=>1,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$operator);
+            self::assertSame('UNCHANGED',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            self::assertSame((int)$new['id'],(int)$archive->slot($w->id,'2026-11')->current_version_id);
+            $this->assertDatabaseCount('warehouse_monthly_bill_versions',2);
+            self::assertSame($before,$snapshot());
+            unlink($dir.'/'.$b->original_filename);
+            self::assertSame('ORIGINAL_MISSING',$svc->plan()[0]['state']);
+        }finally{
+            if($dir&&is_dir($dir)){foreach(glob($dir.'/*') as $f)if(is_file($f))unlink($f);rmdir($dir);}
+            if(is_file($path))unlink($path);
+        }
+    }
 }

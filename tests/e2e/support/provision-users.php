@@ -246,16 +246,19 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         'is_active' => true,
     ]);
     $operator->roles()->attach($operatorRole);
-    if(getenv('BYL_E2E_SUITE')==='billing-manager-core'){
+    if(in_array(getenv('BYL_E2E_SUITE'),['billing-manager-core','billing-manager-finance'],true)){
         $operatorRole->permissions()->attach(Permission::firstOrCreate(['key'=>'billing.domestic'],['label'=>'Domestic originals']));
         foreach(config('billing_manager.codes') as $code){
             \App\Modules\Inventory\Infrastructure\Models\Warehouse::firstOrCreate(['code'=>$code],['name'=>$code,'slug'=>strtolower($code),'country_code'=>'US','type'=>'overseas','is_active'=>true]);
         }
         foreach(['billing-reviewer'=>'billing.review','billing-overseas'=>'billing.overseas'] as $name=>$key){
             $r=Role::create(['key'=>$name,'label'=>$name]);$r->permissions()->attach(Permission::firstOrCreate(['key'=>$key],['label'=>$key]));
+            if(getenv('BYL_E2E_SUITE')==='billing-manager-finance'&&$name==='billing-reviewer'){foreach(['accounting.view','analysis.view'] as $extra)$r->permissions()->attach(Permission::firstOrCreate(['key'=>$extra],['label'=>$extra]));}
             $u=User::create(['name'=>$name,'email'=>$name.'-'.$runId.'@byl-e2e.invalid','password'=>Hash::make($activePassword),'is_active'=>true]);$u->roles()->attach($r);
         }
     }
+
+    if(getenv('BYL_E2E_SUITE')==='billing-manager-finance') app(\App\Modules\Finance\Application\LogisticsCostSnapshots::class)->sales('2026-11',['known_sales_fen'=>25000000,'complete'=>true,'pagination_verified'=>true,'observed_at'=>now()->toIso8601String()],1);
 
     User::query()->create([
         'name' => 'E2E Unauthorized',

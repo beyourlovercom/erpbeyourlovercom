@@ -13,7 +13,7 @@ final class LogisticsCostWebsiteReaderTest extends TestCase
     {
         $gateway=$this->createStub(WooCommerceOrderGateway::class);
         $refund=$this->createStub(WooCommerceOrderRefundGateway::class);
-        $refund->method('fetchRefunds')->willReturn(['items'=>$refunds,'total_pages'=>1]);
+        $refund->method('fetchRefunds')->willReturn(['items'=>$refunds,'total_pages'=>1,'pagination'=>['verified'=>true,'total'=>count($refunds),'pages'=>1]]);
         $erp=(new ReflectionClass(LogisticsCostErpReader::class))->newInstanceWithoutConstructor();
         return new LogisticsCostWebsiteReader($gateway,$refund,$erp);
     }

@@ -19,6 +19,15 @@ final class LogisticsCostErpReader
         return ($r['available']??false) ? (int)round($r['amount_cny']*100) : null;
     }
 
+    /** Strict reference-FX evidence for new financial snapshots only. */
+    public function strictFx(string $currency):?array
+    {
+        $r=$this->fx->convertToCny([['currency'=>$currency,'revenue'=>'1']],true);
+        $c=$r['conversions'][0]??null;
+        if(!($r['available']??false)||($r['stale']??false)||!$c||($c['rate_to_cny']??0)<=0)return null;
+        return ['currency'=>$currency,'rate'=>number_format((float)$c['rate_to_cny'],8,'.',''),'source'=>$c['source'],'reference_date'=>$r['reference_date']??null,'observed_at'=>now()->toIso8601String()];
+    }
+
     public function period(string $month): array
     {
         $start=CarbonImmutable::createFromFormat('!Y-m',$month,'Asia/Shanghai');

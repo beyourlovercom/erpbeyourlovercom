@@ -34,14 +34,14 @@ final class BillingManagerController
             }
             $rows[]=['id'=>$w->id,'code'=>$code,'name'=>$w->name,'canUpload'=>$upload,'canOriginal'=>$original,'cells'=>$cells];
         }
-        return Inertia::render('Finance/BillingManager',['month'=>$month,'warehouses'=>$rows,'canReview'=>$r->user()->can('billing.review'),'canFinance'=>$r->user()->can('analysis.view')&&$r->user()->can('accounting.view')]);
+        return Inertia::render('Finance/BillingManager',['month'=>$month,'warehouses'=>$rows,'canReview'=>$r->user()->can('billing.review'),'canFinance'=>$r->user()->can('analysis.view')&&$r->user()->can('accounting.view'),'canTrends'=>config('billing_manager.finance_enabled')&&$r->user()->can('billing.review')&&$r->user()->can('analysis.view')&&$r->user()->can('accounting.view')]);
     }
     public function detail(Request $r,int $warehouse,string $month)
     {
         $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'original');
         $s=$this->archive->slot($w->id,$month);$v=$s&&$s->current_version_id?$this->archive->version($s,(int)$s->current_version_id):null;
         $history=$s?DB::table('warehouse_monthly_bill_versions')->where('bill_id',$s->id)->orderByDesc('version_no')->get()->map(fn($x)=>$this->metadata($x)):collect();
-        return Inertia::render('Finance/BillingManagerReview',['warehouse'=>['id'=>$w->id,'name'=>$w->name,'code'=>$w->code],'month'=>$month,'generation'=>$s?->generation??0,'current'=>$v?$this->metadata($v):null,'history'=>$history,'canReview'=>$r->user()->can('billing.review'),'canUpload'=>$this->scope->canUpload($r->user(),$w->code)]);
+        return Inertia::render('Finance/BillingManagerReview',['warehouse'=>['id'=>$w->id,'name'=>$w->name,'code'=>$w->code],'month'=>$month,'generation'=>$s?->generation??0,'current'=>$v?$this->metadata($v):null,'history'=>$history,'canReview'=>$r->user()->can('billing.review'),'canUpload'=>$this->scope->canUpload($r->user(),$w->code),'canVerifyFees'=>config('billing_manager.finance_enabled')&&$r->user()->can('billing.review')&&$r->user()->can('analysis.view')&&$r->user()->can('accounting.view')]);
     }
     public function upload(Request $r,int $warehouse,string $month)
     {

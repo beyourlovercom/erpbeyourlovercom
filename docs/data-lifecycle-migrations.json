@@ -220,5 +220,11 @@
     "growth_bound": "Six canonical warehouses, one slot per settlement month, maximum 30 versions per slot, private original maximum 16 MiB. No polling rows.",
     "retention": "Preserve immutable originals, hashes, current pointer and approvals. Failed unreferenced objects isolated pending reconciliation. No automatic purge.",
     "recovery": "Restore database and private originals from one verified cutoff; check each referenced SHA before read/write. Refuse populated rollback; feature remains disabled until old entry isolation and recovery acceptance."
+  },
+  "2026_12_15_190000_create_warehouse_bill_fee_evidence.php": {
+    "classification": "L1",
+    "growth_bound": "At most 30 audited fee revisions per original version; bounded normalized evidence; no periodic rows.",
+    "retention": "Keep immutable original-linked revisions and actor; never post ledger; only current approved version latest evidence selected.",
+    "recovery": "Restore original storage plus database, check original SHA; populated rollback forbidden."
   }
 }
