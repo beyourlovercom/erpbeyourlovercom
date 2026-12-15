@@ -68,6 +68,27 @@ class TestService(unittest.TestCase):
         self.assertEqual(200,self.call("POST","/v1/mailboxes/m1/configure",data=cfg)[0])
         cfg["address"]="different@example.test"
         self.assertEqual(403,self.call("POST","/v1/mailboxes/m1/configure",data=cfg)[0])
+    def test_thread_access_default_off_and_scoped_reauthorization(self):
+        raw=b"From: sender@example.test\r\nTo: mailbox@example.test\r\nSubject: fixture\r\nMessage-ID: <fixture@example.test>\r\n\r\nfixture thread"
+        self.store.ingest_uid("m1","INBOX",1,1,raw)
+        row=self.store.list_messages("alice","m1")[0]
+        thread=row["thread_id"]
+        path="/v1/mailboxes/m1/threads/"+thread
+        self.assertEqual(409,self.call("POST",path+"/authorize",data={})[0])
+        self.service.thread_access=True
+        self.assertEqual((200,{"allowed":True,"version":1}),self.call("POST",path+"/authorize",data={}))
+        self.assertEqual(403,self.call("POST",path+"/authorize","bob",{})[0])
+        self.assertEqual(404,self.call("POST","/v1/mailboxes/m1/threads/unknown/authorize",data={})[0])
+        self.assertEqual(200,self.call("GET",path+"/messages")[0])
+        self.assertEqual("fixture thread",self.call("GET",path+"/messages/"+row["id"])[1]["text"])
+        self.assertEqual(404,self.call("GET",path+"/messages/unknown")[0])
+        self.service.settings_only=True
+        self.assertEqual(409,self.call("POST",path+"/authorize",data={})[0])
+        self.service.settings_only=False
+        self.store.grant("admin","m1","alice",False,False,True)
+        self.assertEqual(403,self.call("POST",path+"/authorize",data={})[0])
+        self.assertEqual(403,self.call("GET",path+"/messages/"+row["id"])[0])
+
     def test_outbox_api_idempotency_revocation(self):
         path="/v1/mailboxes/m1/outbox"
         data={"idempotency_key":"one","message":{"to":["recipient@example.test"],"subject":"test","body":"fixture"}}

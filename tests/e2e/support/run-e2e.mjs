@@ -48,7 +48,7 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
-    if (['ticket-os','ticket-os-claims'].includes(process.env.BYL_E2E_SUITE)) { env.ERP_TICKET_OS_ENABLED = 'true'; env.BYL_MAIL_CENTER_PILOT = 'false'; }
+    if (['ticket-os','ticket-os-claims','ticket-mail-native'].includes(process.env.BYL_E2E_SUITE)) { env.ERP_TICKET_OS_ENABLED = 'true'; env.BYL_MAIL_CENTER_PILOT = 'false'; }
     if (process.env.BYL_E2E_SUITE === 'mailbox-offline') env.BYL_MAIL_CENTER_PILOT = 'false';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
@@ -103,11 +103,12 @@ async function runFoundation() {
             BYL_MAIL_CENTER_SIGNING_KEY_FILE:path.join(privateRoot,'api-signing.key'),
         });
         process.stdout.write('MAIL_PRIVATE_FIXTURE_ISOLATED_ADMIN_VERIFIED\n');
-    } else if (suite === 'mailbox-pilot') {
+    } else if (['mailbox-pilot','ticket-mail-native'].includes(suite)) {
         const python = process.env.BYL_MAIL_TEST_PYTHON;
         if (!python || !path.isAbsolute(python)) throw new Error('Isolated Python test runtime required');
         assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
-        const fixtureRoot=path.join(runRoot,'byl-mail-fixture-browser');
+        const native=suite==='ticket-mail-native';
+        const fixtureRoot=path.join(runRoot,native?'byl-ticket-mail-fixture-browser':'byl-mail-fixture-browser');
         await mkdir(fixtureRoot,{mode:0o700});
         const rawSigningKey=randomBytes(32);
         const signingKey=rawSigningKey.toString('base64');
@@ -117,8 +118,8 @@ async function runFoundation() {
             '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
             {env,encoding:'utf8'}).trim();
         if (!/^\d+$/.test(admin)) throw new Error('Synthetic admin missing');
-        mailFixture=spawn(python,['apps/byl-mail-center/tests/serve_fixture.py'],{
-            env:{...env,BYL_FIXTURE_ROOT:fixtureRoot,BYL_FIXTURE_SIGNING_KEY:signingKey,BYL_FIXTURE_ADMIN:'erp-'+admin,PYTHONDONTWRITEBYTECODE:'1'},
+        mailFixture=spawn(python,[native?'apps/byl-mail-center/tests/serve_ticket_fixture.py':'apps/byl-mail-center/tests/serve_fixture.py'],{
+            env:{...env,BYL_FIXTURE_ROOT:fixtureRoot,BYL_FIXTURE_SIGNING_KEY:signingKey,BYL_FIXTURE_ADMIN:'erp-'+admin,BYL_FIXTURE_ACTOR:'erp-'+admin,PYTHONDONTWRITEBYTECODE:'1'},
             stdio:['ignore','pipe','inherit'],
         });
         const port=await new Promise((resolve,reject)=>{
@@ -132,10 +133,10 @@ async function runFoundation() {
                 else resolve(result);
             });
         });
-        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:'',BYL_MAIL_CENTER_SIGNING_KEY_FILE:signingKeyFile});
+        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:'',BYL_MAIL_CENTER_SIGNING_KEY_FILE:signingKeyFile,BYL_MAIL_CENTER_TRANSPORT:'loopback',ERP_TICKET_OS_MAIL_INTEGRATION:native?'true':'false'});
     }
 
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'ticket-os', 'ticket-os-claims', 'logistics-cost-control'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'ticket-os', 'ticket-os-claims', 'logistics-cost-control','ticket-mail-native'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -148,7 +149,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'ticket-os-claims'
+    const testArgs = suite === 'ticket-mail-native'
+        ? [playwrightCli,'test','tests/e2e/customers/ticket-mail-native.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'ticket-os-claims'
         ? [playwrightCli,'test','tests/e2e/customers/ticket-claims.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'ticket-os'
         ? [playwrightCli,'test','tests/e2e/customers/ticket-os.spec.ts','--project=chromium','--timeout=90000']

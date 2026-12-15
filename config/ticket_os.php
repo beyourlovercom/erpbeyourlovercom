@@ -2,6 +2,7 @@
 
 return [
     // Draft workspace stays dark until independent UAT and release approval.
+    'mail_integration' => (bool) env('ERP_TICKET_OS_MAIL_INTEGRATION', false),
     'enabled' => (bool) env('ERP_TICKET_OS_ENABLED', false),
     'navigation' => ['key' => 'ticket-os', 'label' => '工单中心', 'emoji' => '🎫', 'path' => '/ticket-os', 'route' => 'ticket-os.index', 'permission' => 'customers.view', 'permissions_all' => ['orders.view'], 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false, 'children' => [
         ['key' => 'ticket-os-all', 'label' => '全部工单', 'path' => '/ticket-os', 'route' => 'ticket-os.index', 'permission' => 'customers.view', 'permissions_all' => ['orders.view'], 'status' => 'in_progress', 'progress' => 40, 'placeholder' => false],

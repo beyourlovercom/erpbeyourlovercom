@@ -66,7 +66,7 @@ final class TicketWorkbenchController
             return Inertia::render('Customers/Support/Workbench',[
                 'tickets'=>['data'=>[],'per_page'=>20,'total'=>0,'current_page'=>1,'last_page'=>1],
                 'filters'=>['view'=>$f['view']],'preview'=>null,'actorId'=>$actor->id,'categories'=>[],'unboundCount'=>0,
-                'counts'=>[],'users'=>[],'canOperate'=>$actor->can('customers.operate'),'orderContext'=>null,'guideUrl'=>null,
+                'counts'=>[],'users'=>[],'mailIntegration'=>\App\Modules\Support\Application\TicketOS\NativeMailThreadReader::enabled(),'canOperate'=>$actor->can('customers.operate'),'orderContext'=>null,'guideUrl'=>null,
             ]);
         }
         $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
@@ -113,6 +113,7 @@ final class TicketWorkbenchController
             'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'mailIntegration'=>\App\Modules\Support\Application\TicketOS\NativeMailThreadReader::enabled(),
             'canOperate' => $actor->can('customers.operate'),
         ]);
     }
@@ -150,6 +151,7 @@ final class TicketWorkbenchController
                 ->orderByDesc('c.id')->get(['c.id','c.kind','c.state','c.counterparty_name']) : [],
 
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'mailIntegration'=>\App\Modules\Support\Application\TicketOS\NativeMailThreadReader::enabled(),
             'canOperate' => $actor->can('customers.operate'),
         ];
     }

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS message (
  UNIQUE(mailbox_id,fingerprint)
 );
 CREATE INDEX IF NOT EXISTS message_header_idx ON message(mailbox_id,header_id);
+CREATE INDEX IF NOT EXISTS message_thread_idx ON message(mailbox_id,thread_id,id);
 CREATE TABLE IF NOT EXISTS inbox_uid (
  mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
  epoch INTEGER NOT NULL, uid INTEGER NOT NULL, digest TEXT NOT NULL,
@@ -493,6 +494,29 @@ class Store:
             rows = c.execute("SELECT id,thread_id FROM message WHERE mailbox_id=? AND id<? ORDER BY id DESC LIMIT ?",
                              (mailbox, before or "z", limit)).fetchall()
             return [{"id": mid, "thread_id": thread} for mid, thread in rows]
+
+    def thread_authorize(self, actor, mailbox, thread):
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            if not c.execute("SELECT 1 FROM message WHERE mailbox_id=? AND thread_id=? LIMIT 1", (mailbox, thread)).fetchone():
+                raise KeyError("not found")
+            return True
+
+    def thread_messages(self, actor, mailbox, thread):
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            rows = c.execute("SELECT id FROM message WHERE mailbox_id=? AND thread_id=? ORDER BY id DESC LIMIT 51", (mailbox, thread)).fetchall()
+            if not rows:
+                raise KeyError("not found")
+            return {"messages": [{"id": row[0]} for row in rows[:50]], "truncated": len(rows)>50}
+
+    def thread_message_raw(self, actor, mailbox, thread, mid):
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            row = c.execute("SELECT raw FROM message WHERE mailbox_id=? AND thread_id=? AND id=?", (mailbox, thread, mid)).fetchone()
+            if not row:
+                raise KeyError("not found")
+            return self.open(row[0], "message", mailbox, mid)
 
     def message_raw(self, actor, mailbox, mid):
         with self.tx() as c:

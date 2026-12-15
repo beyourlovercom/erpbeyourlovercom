@@ -20,13 +20,14 @@ def signature(key, method, path, actor, timestamp, nonce, body):
                                    hashlib.sha256(body).hexdigest()]), hashlib.sha256).hexdigest()
 
 class Service:
-    def __init__(self, store, service_key, admins=(), clock=time.time, settings_only=False, connection_probe=None):
+    def __init__(self, store, service_key, admins=(), clock=time.time, settings_only=False, connection_probe=None, thread_access=False):
         if not isinstance(service_key, bytes) or len(service_key) < 32:
             raise ValueError("independent API key required")
         self.store, self.key, self.clock = store, service_key, clock
         self.admins = frozenset(checked_id(x) for x in admins)
         self.settings_only = settings_only
         self.connection_probe = connection_probe
+        self.thread_access = thread_access is True
 
     def verify(self, method, path, headers, body):
         actor = headers.get("X-BYL-Actor", "")
@@ -79,6 +80,22 @@ class Service:
             admin = actor in self.admins
             if self.settings_only and action not in ("settings","grants","default","test"):
                 return 409, {"error":"pilot_operation_disabled"}
+            if action == "threads":
+                if not self.thread_access:
+                    return 409, {"error":"thread_access_disabled"}
+                if len(parts) < 7:
+                    return 404, {"error":"not_found"}
+                thread = checked_id(parts[5])
+                if method == "POST" and len(parts) == 7 and parts[6] == "authorize":
+                    strict_fields(data, ())
+                    return 200, {"allowed": self.store.thread_authorize(actor, mailbox, thread), "version": 1}
+                if method == "GET" and parts[6] == "messages":
+                    if len(parts) == 7:
+                        return 200, self.store.thread_messages(actor, mailbox, thread)
+                    if len(parts) == 8:
+                        preview = message_preview(self.store.thread_message_raw(actor, mailbox, thread, checked_id(parts[7])))
+                        return 200, {k:preview[k] for k in ("subject","from","to","text","html_not_rendered")}
+                return 404, {"error":"not_found"}
             if len(parts) == 5 and method == "POST" and action == "test":
                 strict_fields(data, ())
                 if self.connection_probe is None:

@@ -12,7 +12,7 @@ import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
 type Ticket={id:number;number:string;subject:string;customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
-const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;guideUrl?:string|null;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
+const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;mailIntegration?:boolean;guideUrl?:string|null;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
 const q=ref(props.filters.q??'')
 const status=ref(props.filters.status??'')
 const assignee=ref(props.filters.assignee??'')
@@ -46,7 +46,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
 <template>
   <Head title="工单中心 · BYL ERP"/>
   <AuthenticatedLayout :title="view==='mail'?'邮件收件箱':view==='settings'?'工单设置':'工单中心'" :breadcrumbs="['BYL ERP','工单中心',view==='mail'?'邮件收件箱':view==='settings'?'工单设置':'全部工单']">
-    <div class="erp-form-page"><div class="erp-form-content ticket-content"><TicketMailInbox v-if="view==='mail'"/><TicketSettings v-else-if="view==='settings'"/><template v-else>
+    <div class="erp-form-page"><div class="erp-form-content ticket-content"><TicketMailInbox v-if="view==='mail'" :mail-integration="mailIntegration"/><TicketSettings v-else-if="view==='settings'"/><template v-else>
       <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="guideUrl" :href="guideUrl" class="erp-btn erp-btn-secondary">操作教程</Link><Link href="/ticket-os/reports" class="erp-btn erp-btn-secondary">周/月报表</Link><Link href="/ticket-os?view=mail" class="erp-btn erp-btn-secondary">邮件收件箱</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
       <article v-if="orderContext" class="erp-form-card"><strong>当前关联订单：{{ orderContext.number }}</strong> · <Link href="/ticket-os">查看全部工单</Link></article>
       <div class="ticket-stats"><button type="button" class="erp-form-card stat" :class="{active:activeTab==='all'}" @click="selectTab('all')"><span>工单总数</span><strong>{{total}}</strong><small>全部工单</small></button><button v-for="s in statuses" :key="s" type="button" class="erp-form-card stat" :class="{active:activeTab===s}" @click="selectTab(s)"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong><small>点击查看明细</small></button></div>

@@ -316,6 +316,44 @@ final class TicketClaimLedgerTest extends TestCase
         catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){self::assertSame(409,$e->getStatusCode());}
     }
 
+    public function test_native_ticket_mail_real_loopback_reference_and_scope():void
+    {
+        $python=getenv('BYL_MAIL_TEST_PYTHON');
+        if(!$python)$this->markTestSkipped('Explicit isolated Python required.');
+        $f=$this->fixture();$actor=$f['actor'];$url='/ticket-os/'.$f['ticket']->id.'/mail';
+        $other=$this->user(['customers.view','customers.operate','orders.view']);
+        $root=sys_get_temp_dir().'/byl-ticket-mail-fixture-'.bin2hex(random_bytes(12));
+        mkdir($root,0700);$root=realpath($root);$key=random_bytes(32);
+        $keyFile=$root.'/signing.key';file_put_contents($keyFile,$key);chmod($keyFile,0600);
+        $process=new \Symfony\Component\Process\Process([$python,base_path('apps/byl-mail-center/tests/serve_ticket_fixture.py')],base_path(),['BYL_FIXTURE_ROOT'=>$root,'BYL_FIXTURE_ACTOR'=>'erp-'.$actor->id,'BYL_FIXTURE_SIGNING_KEY'=>base64_encode($key),'PYTHONDONTWRITEBYTECODE'=>'1']);
+        $process->setTimeout(40);
+        try{
+            $process->start();self::assertTrue($process->waitUntil(fn($type,$out)=>$type===\Symfony\Component\Process\Process::OUT&&preg_match('/^\d+\s*$/D',$out)));
+            config(['byl_mail_center.pilot'=>true,'byl_mail_center.transport'=>'loopback','byl_mail_center.endpoint'=>'http://127.0.0.1:'.trim($process->getOutput()),'byl_mail_center.signing_key'=>'','byl_mail_center.signing_key_file'=>$keyFile,'ticket_os.mail_integration'=>true]);
+            $inbox='/ticket-os/mail/inbox';
+            $this->getJson($inbox)->assertOk()->assertJsonCount(2,'mailboxes');
+            $thread=$this->getJson($inbox.'?mailbox_ref=customer')->assertOk()->json('threads.0');
+            $factory=$this->getJson($inbox.'?mailbox_ref=factory')->assertOk()->json('threads.0');
+            $input=['mailbox_ref'=>'customer','thread_ref'=>$thread,'audience'=>'customer'];
+            $id=$this->postJson($url,$input)->assertOk()->json('id');
+            $this->postJson($url,$input)->assertOk()->assertJsonPath('id',$id);
+            $this->postJson($url,array_merge($input,['audience'=>'factory']))->assertStatus(409);
+            $this->postJson($url,array_merge($input,['thread_ref'=>$factory]))->assertForbidden();
+            $this->getJson($url)->assertOk()->assertJsonCount(1,'links');
+            $msg=$this->getJson($url.'/'.$id)->assertOk()->json('messages.0.id');
+            $this->getJson($url.'/'.$id.'?message_ref='.$msg)->assertOk()->assertJsonPath('subject','Synthetic customer')->assertJsonPath('text','fixture-customer')->assertDontSee('fixture-factory');
+            $this->getJson($url.'/'.$id.'?message_ref='.$factory)->assertForbidden();
+            $this->actingAs($other)->getJson($url)->assertOk()->assertJsonCount(0,'links');
+            $this->getJson($url.'/'.$id)->assertForbidden();
+            $this->postJson($url,$input)->assertForbidden();
+            $this->actingAs($actor);
+            $process->stop(1);
+            $this->getJson($url)->assertOk()->assertJsonPath('available',false)->assertJsonCount(0,'links');
+            $this->postJson($url,$input)->assertStatus(503);
+            self::assertSame(1,DB::table('support_ticket_mail_links')->count());
+        }finally{$process->stop(1);\Illuminate\Support\Facades\File::deleteDirectory($root);}
+    }
+
     public function test_changed_cost_preview_cannot_be_submitted():void
     {
         $f=$this->fixture();$id=$this->createLogistics($f);$url='/ticket-os/claims/'.$id.'/events';
