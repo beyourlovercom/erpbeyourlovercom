@@ -1,0 +1,80 @@
+# ERP1 Logistics Cost Control V1.2 — 2026-12-15
+
+## Owner acceptance / reference
+
+Owner approved the interactive design ERP-Logistics-Cost-Control-V1.2.html.
+Reference SHA-256: 69d90d48b837a8c5e24766cab58f332d6f51c92612229450106efbcac92173fe.
+Business scope: ERP1 only. Accounting > 物流费用统计. Reuse authenticated ERP
+layout, existing finance visibility, carrier billing evidence, Woo connection,
+canonical order lineage, and FX reference settings. No ERP2 or fulfillment changes.
+
+## Frozen calculation contract
+
+* Source A (ERP) and source B (logistics uploaded invoices + directly read website
+  sales) are independent; never sum A+B. Show B-A only on matching month/scope/FX.
+* Customer fulfillment cost = attributable last-mile/fulfillment fees + USD 1.50
+  per actual physically shipped product unit, including domestic and overseas,
+  every region and customer/KOL orders. Use one identity per physical fulfillment
+  line, not fee rows; multi-fee invoices cannot multiply quantity. Do not copy
+  prior $1 warehouse-only accounting charges into this management calculation.
+* KOL expenses are marketing, separate from customer numerator.
+* Customer ratio target strictly below 20%; denominator paid site sales less
+  refunds and collected taxes. Missing sales/FX/fees/units is not zero.
+* Domestic 4PX total budget CNY 15,000/month inclusive of customer and KOL;
+  separate verified channel identity from Speeda aggregate. Budget is advisory
+  only; it cannot veto order processing or external fulfillment.
+* Actual ocean charges separately reported; do not include in the numerator on
+  top of standard allocation. Restock air and internal/unclassified charges
+  separately reported as in approved UI pending final accounting attribution.
+* Use existing FX reference service, retain effective period/rate/source and
+  avoid overwriting posted accounting FX or historical profit costs.
+* Distinguish shipping month, billing month, paid month, and cross-month
+  adjustment. Record all source identities, charge type, evidence, and exclusions.
+
+## Current implementation / limits
+
+R0: origin/main inspected at 170574b40a04b3f5cb24a2ecfa3b4bb252959973.
+Existing relevant code: ShipmentFreightEvidenceReader, ActualShipmentCostSummary,
+WarehouseBillingCenter, CarrierBillingImportService/CarrierBillingFileReader,
+OrderAnalysisService, FxReferenceSettingsService, WooCommerceOrderGateway.
+CarrierBillingFileReader is first-sheet-only; cannot ingest the actual multi-sheet
+department invoices as a complete workbook without an explicit parser extension.
+The October/November examples have different headers, merged big-cargo detail,
+cross-month charges, multiple fee types on one tracking, and inflated worksheet
+dimensions. The November department has at least one non-007 row. Do not trust
+sheet dimension or sum subtotal rows. Do not classify fee ownership by guess.
+
+R1: normalized calculation service and isolated unit tests. Exact CNY fen;
+independent fee/physical quantity identities; missing values explicitly visible.
+The adapter must enforce completeness, one billing/fulfillment identity, same
+month/scope/rate for comparison and distinguish verified 4PX from other carriers.
+No database, route, menu, website read, or production mutation in this foundation.
+
+## Remaining implementation / mandatory acceptance
+
+R2: ERP source read model with canonical root/child and actual shipment evidence,
+unknown shipping fees, duplicate tracking, quantities, reference FX, date basis,
+and paid site revenue. Validate against real ERP month read-only.
+R3: private original invoice upload, explicit preview then publish monthly version;
+extend existing bounded XLSX reader to enumerate all worksheets and classify
+headers, preserve source sheet/row and charge identity, totals, duplicates,
+department, cross-month and unmatched exceptions. Idempotent version/actor audit.
+Separate source-B bill completeness (including overseas warehouse tail-mile).
+R4: existing Woo read-only connection; authoritative paid-date cohort, refund/tax
+scope, pagination coverage, snapshot/failure reporting. No write to Woo. Never
+present creation-date query as complete paid-date cohort.
+R5: authenticated Inertia/Vue page matching approved HTML; source A/B/compare,
+month and detail filters, trend, budget, customer/KOL, independent costs,
+upload/preview/version/refresh/export/settings. No sample data in live mode.
+R6: permissions and server-side scope; protect original bills, financial records,
+export, and settings. Existing Guides module with Chinese manual and synthetic
+screenshots. Budget warnings do not affect fulfillment actions.
+R7: reconcile real October and November raw workbook totals, cross-month and
+repeat-fee checks, site revenue and all warehouse coverage. Tests: split/replacement
+quantity, multi-currency, zero/unknown revenue, zero/unknown fee, retry, repeated
+invoice, rollback, protected permissions. Browser UAT, regression, CI.
+R8: separate production approval, current runtime reconciliation, migration backup
+(if applicable), bounded candidate, health checks, actual production readback,
+guide publication and rollback evidence. No automatic release from this draft.
+
+Do not mark incomplete integration or unverified production behavior PASS.
