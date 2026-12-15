@@ -41,6 +41,12 @@ final class NativeBlogGatewayTest extends TestCase
 
     private bool $failCancel = false;
 
+    private ?array $tagRows = null;
+
+    private string $tagCreateMode = 'success';
+
+    private bool $tagSearchFailed = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -94,8 +100,37 @@ final class NativeBlogGatewayTest extends TestCase
         if ($path === '/wp/v2/categories/120') {
             return Http::response(['id' => 120, 'name' => 'SEX TIPS &amp; ADVICE', 'slug' => $this->wrongCategory ? 'wrong-category' : 'sex-tips-advice']);
         }
+        if ($path === '/wp/v2/categories/954') {
+            return Http::response(['id' => 954, 'name' => 'SEX POSITIONS', 'slug' => 'sex-positions']);
+        }
         if ($path === '/wp/v2/categories' && $this->providerHost === 'www.beyourlover.com') {
             return Http::response([], 200, ['X-WP-TotalPages' => '0']);
+        }
+        if ($this->tagRows !== null && $path === '/wp/v2/tags') {
+            if ($r->method() === 'OPTIONS') {
+                return Http::response(['methods' => ['GET', 'POST']]);
+            }
+            if ($r->method() === 'POST') {
+                $id = 900 + count($this->tagRows);
+                $this->tagRows[$id] = ['id' => $id, 'name' => $this->tagCreateMode === 'wrong' ? 'Other term' : $data['name'], 'taxonomy' => 'post_tag'];
+                if ($this->tagCreateMode === 'uncertain') {
+                    return Http::response(['code' => 'unavailable'], 503);
+                }
+                if ($this->tagCreateMode === 'race') {
+                    return Http::response(['code' => 'term_exists', 'data' => ['status' => 400, 'term_id' => $id]], 400);
+                }
+
+                return Http::response($this->tagRows[$id], 201);
+            }
+            if ($this->tagSearchFailed) {
+                return Http::response(['code' => 'unavailable'], 503);
+            }
+            $rows = array_values(array_filter($this->tagRows, fn ($row) => stripos($row['name'], $query['search']) !== false));
+
+            return Http::response($rows, 200, ['X-WP-TotalPages' => $rows ? '1' : '0']);
+        }
+        if ($this->tagRows !== null && preg_match('#^/wp/v2/tags/(\\d+)$#', $path, $match)) {
+            return Http::response($this->tagRows[(int) $match[1]]);
         }
         if ($path === '/wp/v2/categories' || $path === '/wp/v2/tags') {
             return Http::response([['id' => $path === '/wp/v2/categories' ? 120 : 720, 'name' => $query['search']]], 200, ['X-WP-TotalPages' => '1']);
@@ -181,6 +216,98 @@ final class NativeBlogGatewayTest extends TestCase
         self::assertTrue($dup['matches'][0]['slug_match']);
     }
 
+    public function test_existing_tags_reused_missing_tags_created_once_and_source_seo_preserved(): void
+    {
+        $this->tagRows = [720 => ['id' => 720, 'name' => 'Existing &amp; verified', 'taxonomy' => 'post_tag']];
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['tags'] = ['Existing & verified', 'New tag', 'new TAG', 'New tag'];
+        $input['seo'] = ['seo_title' => 'Exact source title'];
+        $gateway->publish($input, 'new-tags');
+        self::assertSame([720, 901], $this->posts[91]['tags']);
+        self::assertSame(['rank_math_title' => 'Exact source title'], $this->seo[91]);
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/wp/v2/tags') && $r->data() === ['name' => 'New tag']);
+        self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/wp/v2/tags')));
+        $receipt = json_decode(Storage::disk('local')->get('blog-publications/'.$input['job_key'].'/native-receipt.json'), true);
+        self::assertSame([720, 901], $receipt['tag_ids']);
+    }
+
+    public function test_concurrent_term_exists_receipt_reuses_verified_tag_without_retry(): void
+    {
+        $this->tagRows = [];
+        $this->tagCreateMode = 'race';
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $gateway->publish($input, 'tag-race');
+        self::assertSame([900], $this->posts[91]['tags']);
+        self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/wp/v2/tags')));
+    }
+
+    public function test_ambiguous_existing_tags_never_trigger_creation(): void
+    {
+        $this->tagRows = [720 => ['id' => 720, 'name' => 'Tag'], 721 => ['id' => 721, 'name' => 'tag']];
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $this->expectExceptionMessage('BLOG_TAG_UNKNOWN');
+        try {
+            $gateway->publish($input, 'ambiguous-tag');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_failed_tag_search_is_not_treated_as_absence(): void
+    {
+        $this->tagRows = [];
+        $this->tagSearchFailed = true;
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        try {
+            $gateway->publish($input, 'tag-read-failed');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_uncertain_tag_create_is_never_replayed_and_does_not_create_article(): void
+    {
+        $this->tagRows = [];
+        $this->tagCreateMode = 'uncertain';
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        try {
+            $gateway->publish($input, 'uncertain-tag');
+            self::fail('Expected uncertain creation');
+        } catch (RuntimeException $e) {
+            self::assertSame('BLOG_PROVIDER_UNKNOWN', $e->getMessage());
+        }
+        self::assertSame([], $this->posts);
+        self::assertSame([], $this->media);
+        $count = count(Http::recorded());
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        try {
+            $gateway->publish($input, 'uncertain-tag');
+        } finally {
+            self::assertCount($count, Http::recorded());
+        }
+    }
+
+    public function test_created_tag_identity_mismatch_blocks_article_and_media(): void
+    {
+        $this->tagRows = [];
+        $this->tagCreateMode = 'wrong';
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        try {
+            $gateway->publish($input, 'wrong-tag');
+        } finally {
+            self::assertSame([], $this->posts);
+            self::assertSame([], $this->media);
+        }
+    }
+
     public function test_www_cdn_media_and_verified_entity_encoded_category_publish(): void
     {
         $this->providerHost = 'www.beyourlover.com';
@@ -194,6 +321,45 @@ final class NativeBlogGatewayTest extends TestCase
         self::assertStringContainsString('https://img.beyourlover.com/uploads/401.png', $this->posts[91]['content']['raw']);
         self::assertSame('future', $gateway->status($input['job_key'], 91)['status']);
         Http::assertNotSent(fn (Request $r) => parse_url($r->url(), PHP_URL_HOST) === 'img.beyourlover.com');
+    }
+
+    public function test_www_multiple_verified_categories_are_resolved_and_deduplicated(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices, positions, SEX POSITIONS';
+        self::assertSame(91, $gateway->publish($input, 'www-multi-category')['post_id']);
+        self::assertSame([120, 954], $this->posts[91]['categories']);
+    }
+
+    public function test_unknown_second_category_blocks_all_writes(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices, unknown';
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        try {
+            $gateway->publish($input, 'unknown-second-category');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_empty_category_component_blocks_all_writes(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'Tips, ';
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        try {
+            $gateway->publish($input, 'empty-category');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
     }
 
     public function test_www_category_identity_drift_blocks_before_any_write(): void
