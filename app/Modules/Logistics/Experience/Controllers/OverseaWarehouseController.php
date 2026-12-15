@@ -211,8 +211,8 @@ final class OverseaWarehouseController
         $orderFields = app(OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.oversea.'.$view.'.global.v1');
 
         return Inertia::render('Logistics/Oversea/Show', [
-            'billingManagerEntry'=>config('billing_manager.enabled')&&$request->user()->can('billing.overseas'),
-            'billingManagerEnabled'=>(bool)config('billing_manager.enabled'),
+            'billingManagerEntry' => config('billing_manager.enabled') && $request->user()->can('billing.overseas'),
+            'billingManagerEnabled' => (bool) config('billing_manager.enabled'),
             'orderFields' => $orderFields,
             'warehouseKey' => $warehouseKey,
             'warehouse' => $selectedWarehouse,

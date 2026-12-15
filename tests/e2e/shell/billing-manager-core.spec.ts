@@ -1,12 +1,12 @@
 import {readFile} from 'node:fs/promises';
-import { expect,test } from '@playwright/test';
+import { expect,test,type BrowserContext } from '@playwright/test';
 import { loginThroughUi,syntheticUsers } from '../support/auth-helpers';
 
 test.skip(process.env.BYL_E2E_SUITE!=='billing-manager-core','Dedicated disposable billing fixture');
 test('six warehouse matrix, role scope, original archive, current review and correction',async({browser,page})=>{
     const users=syntheticUsers(),run=(process.env.BYL_E2E_RUN_ID??'').replace(/[^a-z0-9]/gi,'');
     const base='/accounting/billing-manager';
-    const contexts=[];
+    const contexts:BrowserContext[]=[];
     const errors:string[]=[];
     const make=async(email:string,password:string)=>{
         const ctx=await browser.newContext({baseURL:process.env.BYL_E2E_BASE_URL});contexts.push(ctx);
