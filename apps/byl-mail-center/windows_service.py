@@ -15,10 +15,10 @@ from storage_security import assert_private
 NAME="BYLMailCenter"
 ROOT=Path(r"E:\ai\007mailcenter")
 MOUNT=ROOT/"storage"/"mounted"
-DATA_VOLUME=Path("M:/")
 CFG=ROOT/"config"/"service.json"
 PROOF=ROOT/"config"/"volume-proof.json"
 VOLUME="\\\\?\\Volume{9b307f71-2349-4593-bbc1-89969a09afc2}\\"
+DATA_VOLUME=Path(VOLUME)
 TAILNET=ipaddress.ip_network("100.64.0.0/10")
 ADMIN={"S-1-5-18","S-1-5-32-544"}
 MUTATE=0x10000000|0x40000000|0x10000|0x40000|0x80000|0x116|0x40
@@ -88,14 +88,17 @@ def actual_volume(path):
         raise VolumePathError(point,exc) from None
 
 def check_mount():
+    # The administrator-owned proof attests the exact VHDX, M: and management
+    # junction association. The service does not use or open the junction.
+    # It independently validates actual opened data objects, never a path alias.
     expected=VOLUME.lower()
-    for label,path,want in (("junction",MOUNT,True),("drive",DATA_VOLUME,True),("host",ROOT,False)):
+    for label,path,want in (("host",ROOT,False),("actual_data",DATA_VOLUME/"data",True)):
         try:
-            result=actual_volume(path)
+            actual=actual_volume(path)
         except VolumePathError as exc:
             exc.point=label+":"+exc.point
             raise
-        if (result==expected)!=want:
+        if (actual==expected)!=want:
             raise ValueError("unexpected actual volume GUID")
 
 
@@ -122,11 +125,11 @@ class GuardFailure(Exception):
         super().__init__("protected volume guard failed")
 
 def guard(sid):
-    point="mount"
+    point="proof"
     try:
-        check_mount()
-        point="proof"
         verify_proof(trusted_read(PROOF,sid),int(time.time()))
+        point="mount"
+        check_mount()
         for label,p in (("data",DATA_VOLUME/"data"),("attachments",DATA_VOLUME/"data"/"attachments"),
             ("database",DATA_VOLUME/"data"/"mail-center.sqlite3"),("key_dir",DATA_VOLUME/"keys"),
             ("store_key",DATA_VOLUME/"keys"/"store"),("sign_key",DATA_VOLUME/"keys"/"signing"),
