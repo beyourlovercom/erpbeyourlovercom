@@ -301,6 +301,30 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertTrue($confirmation['estimate_only']);
         $this->assertDatabaseCount('order_cost_entries', 0);
         $this->assertDatabaseCount('fulfillment_allocations', 0);
+
+        // The same warehouse-specific public zone chart must also support a weight-only advisory quote.
+        foreach ($o->items as $item) {
+            ProductPackagingProfile::where('product_id', $item->product_id)->delete();
+            Product::whereKey($item->product_id)->update(['weight_kg' => 0.561]);
+        }
+        $reference = $this->actingAs($u)->getJson($url)->assertOk()
+            ->assertJsonPath('measurement.basis', 'weight_only_reference')
+            ->assertJsonPath('eligible_for_ranking', false)->json();
+        foreach ($origins as [$code, $slug, $zip, $zonePrefix, $zone]) {
+            $row = collect($reference['rows'])->firstWhere('warehouse_code', $code);
+            $this->assertSame('weight_only_reference', $row['status']);
+            $this->assertSame('public_usps_weight_only_reference', $row['reason']);
+            $this->assertSame($zone, $row['zone']);
+            $this->assertEquals($zone === '2' ? 75 : 120, $row['amount_cny']);
+            $this->assertNull($row['extra_item_usd']);
+            $this->assertNull($row['components'][0]['dimensional_weight']);
+        }
+        $partial = app(\App\Modules\Logistics\Application\AllocationPlanCostConfirmation::class)->quote($o->fresh(), $plan, $u);
+        $this->assertSame('partial_reference', $partial['groups'][0]['status']);
+        $this->assertEquals(120, $partial['groups'][0]['amount_cny']);
+        $this->assertNull($partial['total_cny']);
+        $this->assertDatabaseCount('order_cost_entries', 0);
+        $this->assertDatabaseCount('fulfillment_allocations', 0);
     }
 
     public function test_priority_draft_is_selected_exactly_and_remains_partial_snapshot_not_actual_cost(): void

@@ -13,6 +13,8 @@ export function costNative(t:Record<string,number>|null|undefined){return Object
 // Explain the submitted service's evidence, not the cheapest warehouse card.
 export const allocationCostReasonLabels:Record<string,string>={
  selected_service_rate_missing:'所选仓库及实际渠道缺少对应费率',
+ public_usps_weight_only_reference:'USPS 官方公开费率 · 仅实重参考，未计体积重及尺寸附加费，非仓库协议价',
+ public_zone_base_reference_only:'USPS 官方公开基础运费参考，非仓库协议价',
  public_zone_reference_only:'当前 USPS 公开费率仅供分区参考，缺少可用于该实际渠道的有效运费',
  rate_version_ambiguous:'对应报价版本不唯一，需核实',
  eligibility_unconfirmed:'渠道适用性尚未确认',
