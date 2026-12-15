@@ -54,6 +54,9 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
         Route::post('/{id}/ca-inbound/refresh', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'refresh'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/blue', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'requestBlue'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/documents/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'downloadDocuments'])->whereNumber('id')->whereIn('kind',['all','sku','blue']);
+        Route::post('/{id}/ca-inbound/document-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'documentPreview'])->whereNumber('id');
+        Route::post('/{id}/ca-inbound/catalog-document-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'catalogDocumentPreview'])->whereNumber('id');
+        Route::post('/{id}/ca-inbound/independent-document/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'independentDocument'])->whereNumber('id')->whereIn('kind',['carton','sku','blue']);
         Route::post('/{id}/ca-inbound/labels', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'label'])->whereNumber('id');
         Route::post('/', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'store']);
         Route::put('/products/{product}/parameters', [\App\Modules\Inventory\Application\IndependentRestock\RestockController::class, 'saveSharedParameters'])->whereNumber('product');

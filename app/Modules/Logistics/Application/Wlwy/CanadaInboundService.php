@@ -151,6 +151,81 @@ final class CanadaInboundService
         $r=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
         return $r?['status'=>$r->status,'consignment_no'=>$r->consignment_no,'remote_status'=>$r->remote_status,'label_ready'=>filled($r->label_sha256),'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')]:['status'=>'not_created','label_ready'=>false,'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')];
     }
+    /** Read-only document selection, never an inbound claim or stock operation. */
+    public function documentContext(int $id,string $ic):array
+    {
+        [$order,$version,$c,$customer]=$this->context($id);
+        if(DB::table('ca_restock_inbounds')->where('order_id','<>',$id)->where('consignment_no',$ic)->exists())
+            throw new RuntimeException('CA_DOCUMENT_OTHER_ORDER');
+        $bound=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
+        if($bound&&$bound->consignment_no&&$bound->consignment_no!==$ic)throw new RuntimeException('CA_DOCUMENT_OTHER_ORDER');
+        $rows=$this->lookup($c,['consignment_no'=>$ic]);
+        $r=$rows[0]??[];
+        if(count($rows)!==1||($r['consignment_no']??null)!==$ic||!is_string($r['ref_no']??null)
+            ||!preg_match('/^[A-Za-z0-9._-]{1,50}$/D',$r['ref_no']))throw new RuntimeException('CA_INBOUND_EXISTING_NOT_FOUND');
+        if(($bound&&!$bound->consignment_no&&strcasecmp($bound->reference,$r['ref_no'])!==0)
+            ||DB::table('ca_restock_inbounds')->where('order_id','<>',$id)->where('reference',$r['ref_no'])->exists())
+            throw new RuntimeException('CA_DOCUMENT_OTHER_ORDER');
+        $items=[];foreach($r['lstsku']??[] as $x){
+            if(!preg_match('/^[1-9][0-9]{0,3}$/D',(string)($x['box_no']??''))||!preg_match('/^[A-Za-z0-9._-]{1,40}$/D',(string)($x['sku_code']??''))||filter_var($x['plan_qty']??null,FILTER_VALIDATE_INT)===false||(int)$x['plan_qty']<1)throw new RuntimeException('CA_INBOUND_CARTON_MISMATCH');
+            $items[]=['box_no'=>(string)$x['box_no'],'sku_code'=>$x['sku_code'],'plan_qty'=>(int)$x['plan_qty']];
+        }
+        if(count($items)>10000)throw new RuntimeException('CA_INBOUND_CARTONS_INVALID');
+        $proof=CanadaInboundContract::verify($r,['ref_no'=>$r['ref_no'],'iconsignment_sku'=>$items],$customer);
+        $snapshot=json_decode($version->payload,true,512,JSON_THROW_ON_ERROR);
+        $map=[];$expected=[];$actual=[];$diff=[];$bad=[];
+        foreach($snapshot['lines']??[] as $l)$map[$l['product_id']]=$l['sku'];
+        foreach($snapshot['cartons']??[] as $b)foreach($b['lines']??[] as $l){
+            $sku=$map[$l['product_id']]??null;if(!$sku)throw new RuntimeException('CA_INBOUND_SKU_UNVERIFIED');
+            $expected[$b['carton_no']][$sku]=(int)$l['qty'];
+        }
+        foreach($proof['boxes'] as $b)foreach($b['lines'] as $l)$actual[$b['box_no']][$l['sku']]=$l['qty'];
+        foreach(array_unique(array_merge(array_keys($expected),array_keys($actual))) as $no){
+            $a=$expected[$no]??[];$b=$actual[$no]??[];ksort($a);ksort($b);
+            if($a!==$b){$left=array_diff_assoc($a,$b);$right=array_diff_assoc($b,$a);$diff[]=['carton'=>$no,'erp'=>(object)$left,'warehouse'=>(object)$right];foreach(array_merge(array_keys($left),array_keys($right)) as $sku)$bad[$sku]=true;}
+        }
+        $approved=in_array($proof['status'],['A','IH','C'],true);
+        $review=['consignment_no'=>$ic,'reference'=>$proof['reference'],'remote_status'=>$proof['status'],'cartons'=>count($proof['boxes']),'quantity'=>array_sum(array_column($items,'plan_qty')),'differences'=>$diff,'omitted_skus'=>array_keys($bad),'carton_ready'=>$approved];
+        $review['review_hash']=self::hash(['snapshot'=>hash('sha256',$version->payload),'proof'=>$proof,'review'=>$review]);
+        return [$review,$c,$proof];
+    }
+    /** Product-label preparation uses V2 quantities and the exact SKU catalog, not RO cartons. */
+    public function catalogDocumentContext(int $id):array
+    {
+        [, $version,$c,$customer]=$this->context($id);
+        $snapshot=json_decode($version->payload,true,512,JSON_THROW_ON_ERROR);
+        $lines=$snapshot['lines']??[];
+        if(!$lines||count($lines)>500)throw new RuntimeException('CA_SKU_LABEL_ITEMS_INVALID');
+        $products=DB::table('products')->whereIn('id',array_column($lines,'product_id'))->get(['id','sku'])->keyBy('id');
+        $requested=[];$missing=[];$productIds=[];
+        foreach($lines as $l){
+            $sku=$l['sku']??null;$p=$products->get($l['product_id']??null);
+            if(!is_string($sku)||!preg_match('/^[A-Za-z0-9._-]{1,40}$/D',$sku)||isset($requested[$sku]))throw new RuntimeException('CA_SKU_LABEL_IDENTITY_CONFLICT');
+            $qty=filter_var($l['actual_qty']??null,FILTER_VALIDATE_INT);
+            if(!$p||$p->sku!==$sku||$qty===false||$qty<1){$missing[$sku]='ERP商品身份或数量待核对';continue;}
+            $requested[$sku]=$qty;$productIds[$sku]=(int)$p->id;
+        }
+        $rows=$this->registration->documentCatalog($c,array_keys($requested),$customer);
+        $claims=DB::table('ca_sku_registrations')->where('warehouse_id',$c->warehouse_id)->where('customer',$customer)->whereIn('sku',array_keys($requested))->get()->keyBy('sku');
+        $verified=[];$labelLines=[];$barcodes=[];
+        foreach($requested as $sku=>$qty){
+            $r=$rows[$sku]??null;
+            if(!$r||($r['status']??null)!=='C'||!is_string($r['product_code']??null)||$r['product_code']!==$r['sku_id']||!preg_match('/^[0-9]{6,20}$/D',$r['sku_id'])){
+                $missing[$sku]='仓库未返回已审核的精确条码';continue;
+            }
+            $claim=$claims->get($sku);
+            if($claim&&((int)$claim->product_id!==$productIds[$sku]||($claim->remote_sku_id&&$claim->remote_sku_id!==$r['sku_id']))){$missing[$sku]='仓库条码与既有已记录身份不一致';continue;}
+            $line=['sku'=>$sku,'sku_id'=>$r['sku_id'],'product_code'=>$r['product_code'],'qty'=>$qty];
+            try{CanadaSkuLabels::items(['boxes'=>[['lines'=>[$line]]]]);}catch(RuntimeException){$missing[$sku]='标签文件名或条码待核对';continue;}
+            $labelLines[]=$line;$verified[]=['sku'=>$sku,'quantity'=>$qty];$barcodes[$sku]=$r['sku_id'];
+        }
+        $approved=!app()->environment('production')||(bool)config('wlwy.ca_sku_label_approved');
+        $hash=hash('sha256',$version->payload);
+        $review=['verified'=>$verified,'missing'=>(object)$missing,'print_approved'=>$approved,'sku_ready'=>$approved&&count($verified)>0,'blue_ready'=>$approved&&count($verified)===count($lines),'snapshot_hash'=>$hash];
+        $review['review_hash']=self::hash(['review'=>$review,'barcodes'=>$barcodes]);
+        // Adapter for the existing SKU renderer; no synthetic carton numbers or Pack IDs.
+        return [$review,['boxes'=>[['lines'=>$labelLines]]],$barcodes];
+    }
     public function labelContext(int $id):array
     {
         [, $version,$c]=$this->context($id);
