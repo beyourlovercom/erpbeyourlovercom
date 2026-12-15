@@ -59,7 +59,7 @@ final class OrderIdentityContractTest extends TestCase
     {
         $reference = app(\App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference::class);
         $model = \App\Modules\Orders\Infrastructure\Models\Order::class;
-        foreach (['CY01265-007', 'PARTNERX00001-007'] as $id) {
+        foreach (['CY01265-007', 'PARTNERX00001-007', 'CY930553-007', 'CY97004-2-007'] as $id) {
             $parent = new $model(['erp_order_id' => $id, 'source_type' => 'collaboration']);
             $this->assertSame($id, $reference->warehouse($parent));
             $this->assertSame(substr($id, 0, -4), $reference->canada($parent));
