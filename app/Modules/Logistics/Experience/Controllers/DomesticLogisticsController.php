@@ -214,7 +214,7 @@ final class DomesticLogisticsController
     {
         $row = app(SpeedaReadbackPoll::class)->cached($id);
 
-        return $row ? array_intersect_key($row, array_flip(['status', 'checked_at'])) : null;
+        return $row ? array_intersect_key($row, array_flip(['status', 'checked_at', 'fulfillment_status'])) : null;
     }
 
     /** Run the existing authorized per-order review service, without bulk bypass. */
