@@ -84,7 +84,25 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (suite === 'mailbox-pilot') {
+    if (suite === 'mailbox-pilot' && process.env.BYL_E2E_MAIL_PRIVATE_FIXTURE === '1') {
+        assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
+        const admin=execFileSync('php',['-r',
+            '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
+            {env,encoding:'utf8'}).trim();
+        if (admin !== '1') throw new Error('Expected fresh isolated administrator ID');
+        // Explicit bounded cross-device fixture, never the permanent service port.
+        const privateRoot=await realpath('/Users/a/AI/uat/byl-mail-center-w6-20261215');
+        Object.assign(env,{
+            BYL_MAIL_CENTER_PILOT:'true',
+            BYL_MAIL_CENTER_ENDPOINT:'https://100.99.21.57:18747',
+            BYL_MAIL_CENTER_TRANSPORT:'private_tls',
+            BYL_MAIL_CENTER_PRIVATE_PEER:'100.99.21.57',
+            BYL_MAIL_CENTER_PRIVATE_CA:path.join(privateRoot,'simple-private-ca.pem'),
+            BYL_MAIL_CENTER_SIGNING_KEY:'',
+            BYL_MAIL_CENTER_SIGNING_KEY_FILE:path.join(privateRoot,'api-signing.key'),
+        });
+        process.stdout.write('MAIL_PRIVATE_FIXTURE_ISOLATED_ADMIN_VERIFIED\n');
+    } else if (suite === 'mailbox-pilot') {
         const python = process.env.BYL_MAIL_TEST_PYTHON;
         if (!python || !path.isAbsolute(python)) throw new Error('Isolated Python test runtime required');
         assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
