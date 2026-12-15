@@ -231,4 +231,38 @@ final class WarehouseBillingCenterTest extends TestCase
             if(is_file($path))unlink($path);
         }
     }
+    public function test_approved_current_sync_is_exact_guarded_and_idempotent():void
+    {
+        $this->withoutVite();Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>false]);
+        $w=app(WarehouseBillingCenter::class)->warehouse();
+        $operator=$this->userWith(['billing.overseas']);$finance=$this->userWith(['billing.review','analysis.view','accounting.view']);
+        $o=Order::query()->create(['internal_order_number'=>'SYN-SYNC','erp_order_id'=>'ORDER-1001','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-11-10','order_status'=>'shipped','currency'=>'USD']);
+        $shipment=$o->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'shipped','tracking_number'=>'TRACK001','shipped_at'=>'2026-11-10 18:16:06']);
+        $path=$this->invoiceFile();
+        try{
+            app(\App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillImportService::class)->apply($path,$w,null,'moreplus');
+            $b=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch::sole();
+            config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+            $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+            $v=$archive->upload($w,'2026-11',new UploadedFile($path,'moreplus.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true),['generation'=>0,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$operator);
+            $bridge=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\ExactShipmentBillBridgeService::class);
+            $p=$bridge->preview($b->id,[$shipment->id]);
+            self::assertSame(1,$p['shipping']['ready']);self::assertSame(1,$p['parcel_outbound']['ready']);
+            $sync=fn($user,$plan)=>$bridge->applyApprovedCurrent($w->id,'2026-11',$v['id'],$b->id,$b->source_checksum,$plan,$user,[$shipment->id]);
+            try{$sync($finance,$p['plan_checksum']);self::fail('Pending original allowed');}catch(\RuntimeException $e){self::assertSame('approved_bill_sync_requires_current_approval',$e->getMessage());}
+            $archive->approve($w,'2026-11',$v['id'],1,$finance);
+            try{$sync($operator,$p['plan_checksum']);self::fail('Unauthorized operator allowed');}catch(\RuntimeException $e){self::assertSame('approved_bill_sync_scope_denied',$e->getMessage());}
+            try{$bridge->applyExact($b->id,$b->source_checksum,$p['plan_checksum'],$finance,[$shipment->id]);self::fail('Legacy guard bypass');}catch(\RuntimeException $e){self::assertSame('billing_manager_legacy_write_disabled',$e->getMessage());}
+            try{$sync($finance,str_repeat('f',64));self::fail('Stale plan allowed');}catch(\RuntimeException $e){self::assertSame('warehouse_bill_reconciliation_preflight_mismatch',$e->getMessage());}
+            $this->artisan('billing-manager:sync-approved-orders',['warehouse'=>'US-LA','month'=>'2026-11','--actor-id'=>$finance->id])->assertExitCode(0);
+            $this->assertDatabaseCount('shipment_carrier_billing',0);
+            $r=$sync($finance,$p['plan_checksum']);self::assertSame(1,$r['shipping_created']);self::assertSame(1,$r['handling_created']);
+            $s=$shipment->fresh()->billingEvidence;self::assertSame($v['id'],$s->raw_evidence['billing_manager_version_id']);
+            $again=$bridge->preview($b->id,[$shipment->id]);$r=$sync($finance,$again['plan_checksum']);self::assertSame(0,$r['shipping_created']);self::assertSame(0,$r['handling_created']);
+            $archive->upload($w,'2026-11',UploadedFile::fake()->createWithContent('replacement.csv','fee,amount'.PHP_EOL.'shipping,19'),['generation'=>1,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$operator);
+            try{$sync($finance,$again['plan_checksum']);self::fail('Replaced version allowed');}catch(\RuntimeException $e){self::assertSame('approved_bill_sync_stale_version',$e->getMessage());}
+            $this->assertDatabaseCount('shipment_carrier_billing',1);$this->assertDatabaseCount('warehouse_bill_import_batches',1);$this->assertDatabaseCount('order_cost_entries',0);$this->assertDatabaseCount('warehouse_bill_fee_evidence',0);
+        }finally{if(is_file($path))unlink($path);}
+    }
 }
