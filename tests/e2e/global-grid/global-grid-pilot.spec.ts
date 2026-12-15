@@ -45,12 +45,19 @@ test('R3 authenticated Chrome verifies three canary pages, legacy fallback, exac
     const grid=page.locator('[data-testid="erp-global-grid-v1"]')
     await expect(grid.getByRole('button',{name:'⚙ 列设置'})).toBeVisible()
     await grid.getByRole('button',{name:'⚙ 列设置'}).click()
-    await expect(grid.getByText('拖拽调整顺序')).toBeVisible()
-    await grid.getByRole('button',{name:'关闭列设置'}).click()
+    const v2=page.getByRole('dialog',{name:'分类字段设置'})
+    if(await v2.isVisible()){
+      await expect(v2.getByText('可选字段',{exact:true})).toBeVisible()
+      await v2.getByRole('button',{name:'关闭',exact:true}).click()
+    }else{
+      await expect(grid.getByText('拖拽调整顺序')).toBeVisible()
+      await grid.getByRole('button',{name:'关闭列设置'}).click()
+    }
     expect(await grid.getByRole('option',{name:'全部'}).count()).toBe(0)
     if(item.label==='product'){
       await expect(page.locator('a[href="/products/1"]').first()).toBeVisible()
-      await expect(page.getByText('E2E Synthetic Product',{exact:true}).first()).toBeVisible()
+      // Product master displays material_full_name, falling back to SKU when absent.
+      await expect(grid.locator('.ag-cell[col-id="name"]').first()).toHaveText('E2E-SKU-0001')
     }
     if(item.label==='inventory'){
       await expect(page.getByText('15',{exact:true}).first()).toBeVisible()
@@ -2274,4 +2281,147 @@ test('V3 workspace persists three personal pins across fresh browser sessions',a
     }finally{await other.close()}
   }finally{await fresh.close()}
   console.log('V3_ACCOUNT_WORKSPACE_BROWSER_PASS',JSON.stringify({pins:3,crossBrowserRestore:true,lastPage:'/kol/orders',unpinPersisted:true,otherAccountIsolated:true,pinnedDrag:true,normalDrag:true,oldestPinAutoReleased:true}))
+})
+
+test('Grid V2 product preferences migrate and persist exact fixed identities across browser sessions',async({browser,page})=>{
+  const ns='grid.products.global.v1', path='/ui/preferences/'+ns
+  await page.setViewportSize({width:1450,height:900})
+  await loginThroughUi(page,syntheticUsers().authorized)
+  // Seed the real account endpoint in the disposable SQLite environment.
+  const legacy=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const prior=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const ids=['status','sku','cnf','material_name','has_liquid','name','image_url','woo_url','units_per_carton','packaging_dimensions','weight_kg','regular_price','sale_price','available_stock','gtin','barcode_69','label_description','dimensions_cm','shipping_weight_kg','standard_production_cost','standard_packaging_cost','cost_currency','unit','source','parameter_status','parameter_review_status','parameter_assigned_user_id','material','net_weight_kg','color_box_gross_kg','courier_gross_kg','package_dimensions','package_volume_l','carton_dimensions','carton_gross_weight_kg','accessories_count','accessories_summary','actions']
+    const visible=new Set(['status','sku','name','barcode_69','actions'])
+    const value={version:1,columns:ids.map(colId=>({colId,hide:!visible.has(colId),width:144,sort:null})),pinnedLeft:2,pinnedRight:1,density:'compact',pageSize:50}
+    const response=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:prior.revision})})
+    return {status:response.status,value}
+  },path)
+  expect(legacy.status).toBe(200)
+  const open=async(p:typeof page)=>{
+    await p.goto('/products/list?global_grid=1',{waitUntil:'domcontentloaded'})
+    const grid=p.getByTestId('erp-global-grid-v1')
+    await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+    return grid
+  }
+  const assertPins=async(grid:ReturnType<typeof page.getByTestId>)=>{
+    const readPins=async()=>grid.locator('.ag-header-cell[col-id]').evaluateAll(nodes=>nodes.map(n=>({
+      id:n.getAttribute('col-id'), cls:n.className, parent:n.parentElement?.parentElement?.className,
+      left:!!n.closest('.ag-grid-pinned-left-cells'),right:!!n.closest('.ag-grid-pinned-right-cells'),
+    })))
+    try{
+      await expect.poll(async()=> (await readPins()).filter(n=>n.left).map(n=>n.id),{timeout:10000}).toEqual(['status','sku'])
+      await expect.poll(async()=> (await readPins()).filter(n=>n.right).map(n=>n.id)).toEqual(['actions'])
+    }catch(error){console.log('GRID_V2_SYNTHETIC_PIN_DIAGNOSTIC',JSON.stringify(await readPins()),await grid.locator('.oms-toolbar').innerText());throw error}
+  }
+  const grid=await open(page)
+  await assertPins(grid)
+  await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+  await expect(grid.getByLabel('显示69码',{exact:true})).toBeChecked()
+  await expect(grid.getByLabel('显示品牌',{exact:true})).not.toBeChecked()
+  await expect(grid.getByLabel('显示状态',{exact:true})).toBeDisabled()
+  await grid.getByRole('button',{name:'关闭列设置'}).click()
+  const read=async(p:typeof page)=>p.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()),path)
+  await expect.poll(async()=> (await read(page)).value?.fixedLeftIds).toEqual(['status','sku'])
+  const migrated=await read(page)
+  expect(migrated.value.fixedRightIds).toEqual(['actions'])
+  expect(migrated.value.columns).toEqual(legacy.value.columns)
+  await page.setViewportSize({width:900,height:900})
+  await assertPins(grid)
+  await page.evaluate(()=>localStorage.clear())
+  const reopened=await open(page)
+  await assertPins(reopened)
+  await reopened.getByRole('button',{name:'⚙ 列设置'}).click()
+  await expect(reopened.getByLabel('显示69码',{exact:true})).toBeChecked()
+  await reopened.getByRole('button',{name:'关闭列设置'}).click()
+  const fresh=await browser.newContext({viewport:{width:1450,height:900}})
+  try{
+    const other=await fresh.newPage()
+    await loginThroughUi(other,syntheticUsers().authorized)
+    const otherGrid=await open(other)
+    await assertPins(otherGrid)
+    await otherGrid.getByRole('button',{name:'⚙ 列设置'}).click()
+    await expect(otherGrid.getByLabel('显示69码',{exact:true})).toBeChecked()
+    expect((await read(other)).value).toEqual(migrated.value)
+    await otherGrid.getByRole('button',{name:'关闭列设置'}).click()
+  } finally {await fresh.close()}
+  console.log('GRID_V2_PRODUCT_REAL_BROWSER_MIGRATION_AND_CROSS_DEVICE_PASS')
+})
+
+test('Grid V2 product preferences refuse ambiguous legacy migration and keep the original account row',async({page})=>{
+  const path='/ui/preferences/grid.products.global.v1'
+  await page.setViewportSize({width:1450,height:900})
+  await loginThroughUi(page,syntheticUsers().kolManager)
+  // Simulate an old visible field removed from today's authorized catalog.
+  // This is a separate disposable test account record, never production data.
+  const seeded=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const before=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const ids=['old_removed_visible','status','sku','name','barcode_69','actions']
+    const value={version:1,columns:ids.map(colId=>({colId,hide:false,width:144,sort:null})),pinnedLeft:2,pinnedRight:1,density:'compact',pageSize:50}
+    const r=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:before.revision})})
+    return {status:r.status,...await r.json()}
+  },path)
+  expect(seeded.status).toBe(200)
+  let writes=0
+  page.on('request',req=>{if(req.url().endsWith(path)&&req.method()==='PUT')writes++})
+  await page.goto('/products/list?global_grid=1',{waitUntil:'domcontentloaded'})
+  const grid=page.getByTestId('erp-global-grid-v1')
+  await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+  await expect(grid.getByText('历史固定列待核验 · 原配置未覆盖')).toBeVisible()
+  await expect(grid.getByRole('button',{name:'⚙ 列设置'})).toBeDisabled()
+  await expect(grid.locator('.ag-header-cell[col-id="status"]')).toBeVisible()
+  await expect(grid.locator('.ag-header-cell[col-id="sku"]')).toBeVisible()
+  const readback=await page.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()),path)
+  expect(readback.revision).toBe(seeded.revision)
+  expect(readback.value).toEqual(seeded.value)
+  expect(writes).toBe(0)
+  console.log('GRID_V2_AMBIGUOUS_REAL_BROWSER_FAIL_CLOSED_PASS')
+})
+
+test('Domestic barcode69 optional product field copies exact value and preserves existing pins',async({page,context})=>{
+  await page.setViewportSize({width:3200,height:1000})
+  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  const path='/ui/preferences/grid.logistics.domestic.pending.global.v1'
+  const seed=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const before=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const value={version:1,columns:['line','order','status','warehouse_route','sku','quantity','actions'].map(colId=>({colId,hide:false,width:175,sort:null})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['line'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+    const res=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:before.revision})})
+    return res.status
+  },path)
+  expect(seed).toBe(200)
+  const open=async()=>{
+    await page.goto('/logistics/china?view=pending&global_grid=1',{waitUntil:'domcontentloaded'})
+    const grid=page.getByTestId('erp-global-grid-v1')
+    await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+    return grid
+  }
+  const grid=await open()
+  const pins=async()=>grid.locator('.ag-header-cell[col-id]').evaluateAll(nodes=>({
+    left:[...new Set(nodes.filter(n=>!!n.closest('.ag-grid-pinned-left-cells')).map(n=>n.getAttribute('col-id')))],
+    right:[...new Set(nodes.filter(n=>!!n.closest('.ag-grid-pinned-right-cells')).map(n=>n.getAttribute('col-id')))]
+  }))
+  const before=await pins()
+  expect(before).toEqual({left:['line'],right:['actions']})
+  await expect(grid.locator('.ag-header-cell[col-id="barcode_69"]')).toHaveCount(0)
+  await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+  const dialog=page.getByTestId('grid-v2-settings')
+  const group=dialog.locator('.grid-v2-group').filter({has:page.getByText('商品信息',{exact:true})})
+  const checkbox=group.getByRole('checkbox',{name:'69码',exact:true})
+  await expect(checkbox).not.toBeChecked()
+  await checkbox.check()
+  await dialog.getByRole('button',{name:'保存设置'}).click()
+  const barcode=grid.locator('.ag-cell[col-id="barcode_69"]').filter({hasText:'0697729139053'}).first()
+  await expect(barcode).toBeVisible()
+  await expect(barcode).toHaveText('0697729139053')
+  await barcode.dblclick()
+  await expect.poll(async()=>await page.evaluate(()=>navigator.clipboard.readText())).toBe('0697729139053')
+  expect(await pins()).toEqual(before)
+  await expect.poll(async()=>page.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()).value?.columns?.find((c:any)=>c.colId==='barcode_69')?.hide,path)).toBe(false)
+  const reopened=await open()
+  await expect(reopened.locator('.ag-cell[col-id="barcode_69"]').filter({hasText:'0697729139053'}).first()).toBeVisible()
+  expect(await pins()).toEqual(before)
+  console.log('DOMESTIC_BARCODE69_DEFAULT_HIDDEN_COPY_PERSIST_FIXED_PINS_PASS')
 })

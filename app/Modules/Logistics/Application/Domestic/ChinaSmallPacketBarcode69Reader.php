@@ -3,6 +3,8 @@
 namespace App\Modules\Logistics\Application\Domestic;
 
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Infrastructure\Models\OrderItem;
+use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use Illuminate\Validation\ValidationException;
@@ -14,6 +16,29 @@ use Illuminate\Validation\ValidationException;
 final class ChinaSmallPacketBarcode69Reader
 {
     public function __construct(private readonly WarehouseFinalSkuResolver $finalSkus) {}
+
+    /** Read-only list display: missing or unverified identities must not block the order list. */
+    public function forListItem(OrderItem $item, ?Product $product, ?int $warehouseId): ?string
+    {
+        if (! $product || ! WarehouseSkuPresentation::verified($item)) {
+            return null;
+        }
+        $sku = trim((string) ($item->final_sku ?: $item->resolved_fulfillment_sku ?: $item->sku));
+        $barcode = trim((string) $product->barcode_69);
+        if ($sku === '' || $barcode === '' || strcasecmp($sku, 'gift') === 0) {
+            return null;
+        }
+        if (strcasecmp(trim((string) $product->sku), $sku) === 0) {
+            return $barcode;
+        }
+        // Only a linked product with a verified mapping in this warehouse may
+        // supply a barcode for a noncanonical physical SKU. Never use a guessed alias.
+        if ($item->product_id !== null && (int) $item->product_id === (int) $product->id
+            && $warehouseId && strcasecmp((string) $this->finalSkus->mapped((int) $product->id, $warehouseId), $sku) === 0) {
+            return $barcode;
+        }
+        return null;
+    }
 
     /** @return list<array{sku:string,quantity:int,barcode_69:string}> */
     public function forOrder(Order $order): array

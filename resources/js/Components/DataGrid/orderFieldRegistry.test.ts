@@ -61,3 +61,13 @@ it('reuses canonical order identity aliases in cost review but keeps independent
  expect(aliases).toEqual({of__orders__erp_order_id:'order_number',of__orders__external_order_number:'original_number'})
  expect(orderRegistryColumns(base,projection,aliases).map(c=>c.colId??c.field)).toEqual(['order_number','original_number','estimated_usd','actions','of__order_addresses__phone','of__order_financials__shipping_revenue'])
 })
+
+it('even the old sync all-visible option must not expose newly introduced registry fields to new accounts',()=>{
+ const projection={catalog:[
+  {id:'of__shipments__service',label:'服务类型',group:'物流'},
+  {id:'of__new_future_field__test',label:'未来字段',group:'物流'},
+ ],selected:[],values:{}}
+ const cols=orderRegistryColumns([],projection,{},true)
+ expect(cols.find(c=>c.colId==='of__shipments__service')?.initialHide).toBe(false)
+ expect(cols.find(c=>c.colId==='of__new_future_field__test')?.initialHide).toBe(true)
+})

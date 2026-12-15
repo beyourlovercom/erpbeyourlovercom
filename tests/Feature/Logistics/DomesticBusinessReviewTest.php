@@ -47,6 +47,7 @@ final class DomesticBusinessReviewTest extends TestCase
             'source_type' => 'manual', 'product_type' => 'simple',
             'sku' => 'BY489A', 'name' => 'Liquid Product',
             'has_liquid' => true, 'material_full_name' => 'BEYOURLOVER  35毫升软管润滑油',
+            'barcode_69' => '0697729139053',
         ]);
         $order = $this->order();
         $order->items()->create([
@@ -63,9 +64,36 @@ final class DomesticBusinessReviewTest extends TestCase
                     ->contains(fn ($item) => $item['sku'] === 'BY489A'
                         && $item['has_liquid'] === true
                         && $item['material_full_name'] === $product->material_full_name
-                        && $item['sku_display'] === 'BY489A')
-                    && collect($items)->contains(fn ($item) => $item['has_liquid'] === false))
+                        && $item['sku_display'] === 'BY489A'
+                        && $item['barcode_69'] === '0697729139053')
+                    && collect($items)->contains(fn ($item) => $item['has_liquid'] === false && $item['barcode_69'] === null))
         );
+    }
+
+    public function test_domestic_grid_barcode_is_read_only_and_never_uses_mismatched_product(): void
+    {
+        $this->withoutVite();
+        $actor = $this->userWith(['logistics.view', 'domestic.review']);
+        $product = Product::create(['source_type'=>'manual','product_type'=>'simple',
+            'sku'=>'BARCODE-EXACT','name'=>'Barcode Test','barcode_69'=>'0697729139053']);
+        $order = $this->order();
+        $order->items()->create(['product_id'=>$product->id,'sku'=>'BARCODE-EXACT','quantity'=>2,
+            'product_summary'=>'Correct','unit_price'=>'1.00','line_revenue'=>'2.00']);
+        $order->items()->create(['product_id'=>$product->id,'sku'=>'DIFFERENT-SKU','quantity'=>1,
+            'product_summary'=>'Mismatch','unit_price'=>'1.00','line_revenue'=>'1.00']);
+        $order->items()->create(['sku'=>'gift','quantity'=>1,'product_summary'=>'Unresolved gift',
+            'unit_price'=>'0.00','line_revenue'=>'0.00']);
+        $before = $order->items()->get()->toArray();
+        $this->actingAs($actor)->get('/logistics/china?view=review')->assertOk()->assertInertia(
+            fn ($page) => $page->where('rows.total',1)->where('rows.data.0.items', function ($items) {
+                $bySku=collect($items)->keyBy('sku');
+                return $bySku['BARCODE-EXACT']['barcode_69']==='0697729139053'
+                    && $bySku['DIFFERENT-SKU']['barcode_69']===null
+                    && $bySku['REVIEW-TEST']['barcode_69']===null
+                    && $bySku['实际礼品SKU未登记']['barcode_69']===null;
+            })
+        );
+        $this->assertSame($before, $order->items()->get()->toArray());
     }
 
     public function test_review_split_child_uses_parent_payment_date_in_real_inertia_response(): void

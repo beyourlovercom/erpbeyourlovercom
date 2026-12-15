@@ -24,7 +24,8 @@ final class UserUiPreferenceTest extends TestCase
         $columns=array_map(fn ($i)=>['of__synthetic__'.str_repeat('a',45).$i,0,180,null],range(1,1600));
         $layout=['version'=>1,'compactColumns'=>$columns,'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
         $this->assertGreaterThan(65535,strlen(json_encode($layout)));
-        $this->actingAs($user)->putJson($url,['value'=>$layout])->assertOk();
+        $revision=$this->actingAs($user)->getJson($url)->assertOk()->json('revision');
+        $this->putJson($url,['value'=>$layout,'baseRevision'=>$revision])->assertOk();
         $readback=$this->actingAs($user)->getJson($url)->assertOk()->json('value');
         $expected=$layout; ksort($expected); ksort($readback);
         $this->assertSame($expected,$readback);
@@ -85,5 +86,27 @@ final class UserUiPreferenceTest extends TestCase
         $response = $this->actingAs($user)->put('/ui/preferences/grid.customers.groups.v1', ['value' => ['blob' => str_repeat('x', 66000)]]);
         self::assertSame(302, $response->getStatusCode());
         $this->assertDatabaseCount('user_ui_preferences', 0);
+    }
+
+    public function test_fixed_grid_layout_rejects_stale_revisions_and_old_tabs(): void
+    {
+        $user=User::factory()->create();
+        $url='/ui/preferences/grid.products.global.v1';
+        $base=$this->actingAs($user)->getJson($url)->assertOk()->json('revision');
+        $layout=['version'=>1,'columns'=>[['colId'=>'sku','hide'=>false],['colId'=>'actions','hide'=>false]],
+            'fixedLeftIds'=>['sku'],'fixedRightIds'=>['actions'],'pinnedLeft'=>1,'pinnedRight'=>1,'defaultHiddenIds'=>['new']];
+        $legacy=$layout; unset($legacy['fixedLeftIds'],$legacy['fixedRightIds']);
+        $this->putJson($url,['value'=>$legacy])->assertConflict();
+        $base=$this->putJson($url,['value'=>$legacy,'baseRevision'=>$base])->assertOk()->json('revision');
+        $this->putJson($url,['value'=>$legacy])->assertConflict();
+        $saved=$this->putJson($url,['value'=>$layout,'baseRevision'=>$base])->assertOk()->assertJsonPath('value.defaultHiddenIds',['new'])->json('revision');
+        $this->assertNotSame($base,$saved);
+        $changed=$layout;
+        $changed['fixedLeftIds']=[];
+        $changed['pinnedLeft']=0;
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$base])->assertConflict()->assertJsonPath('revision',$saved);
+        $this->putJson($url,['value'=>['version'=>1,'columns'=>$layout['columns']]])->assertConflict();
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$saved])->assertOk()->assertJsonPath('value.fixedLeftIds',[]);
+        $this->actingAs(User::factory()->create())->getJson($url)->assertOk()->assertJsonPath('value',null);
     }
 }
