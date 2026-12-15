@@ -13,7 +13,7 @@ defineEmits<{refresh:[]}>()
       <div class="cost-lines">
       <div v-for="(g,i) in quote.groups" :key="i" class="cost-line">
         <span><b>{{String.fromCharCode(65+i)}} · {{g.warehouse_name}}</b><small>{{g.carrier??'待确认物流商'}} {{g.service??''}}<template v-if="g.rate?.version_number"> · 报价 V{{g.rate.version_number}}</template></small><small v-if="g.measurement">{{g.measurement.weight_kg}} kg · {{g.measurement.dimensions_cm?.join(' × ')??'尺寸未知'}}<template v-if="g.measurement.dimensions_cm"> cm</template></small></span>
-        <span class="cost-amount"><b>{{costMoney(g.amount_cny)}}</b><small>{{costNative(g.native_totals)}}</small><small>{{allocationCostStatusLabels[g.status]??g.status}}<template v-if="g.reason"> · {{allocationCostReason(g.reason)}}</template></small></span>
+        <span class="cost-amount"><b>{{costMoney(g.amount_cny)}}</b><small>{{costNative(g.native_totals)}}</small><small>{{allocationCostStatusLabels[g.status]??g.status}}<template v-if="g.reason"> · {{allocationCostReason(g.reason)}}</template><template v-if="readonly&&g.rate?.version_status==='draft'"> · 所选渠道费率尚未审核</template></small></span>
       </div>
       <div class="cost-line" v-if="showFactory!==false"><span>全部中国工厂直发参考</span><b>{{costMoney(quote.factory_default_reference?.amount_cny)}}</b></div>
       <div class="cost-line"><span>{{quote.total_cny!=null?'当前预计合计':'已知费用小计'}}<small v-if="quote.partial_group_count||quote.unknown_group_count">{{quote.partial_group_count}} 组部分估算、{{quote.unknown_group_count}} 组人民币费用未知；不含未知费用。</small></span><b class="cost-total">{{costMoney(quote.total_cny??quote.known_subtotal_cny)}}<template v-if="quote.total_cny==null&&quote.known_subtotal_cny!=null"> + 未知费用</template></b></div>

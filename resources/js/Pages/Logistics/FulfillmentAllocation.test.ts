@@ -1099,7 +1099,8 @@ it('reuses the full allocation dialog for review with immutable submitted choice
   expect(dialog.textContent).toContain('MF414A-ACTUAL')
   expect(dialog.textContent).toContain('SD经济挂号-带电')
   expect(dialog.textContent).toContain('123 West Test Ave')
-  expect(dialog.textContent).toContain('系统推荐结果说明')
+  expect(dialog.textContent).toContain('系统推荐依据')
+  expect(dialog.querySelector<HTMLDetailsElement>('[data-testid="system-explanation-disclosure"]')?.open).toBe(false)
   expect(dialog.querySelector('[data-testid="allocation-rate-preview"]')).not.toBeNull()
   const history=dialog.querySelector<HTMLDetailsElement>('[data-testid="historical-cost-disclosure"]')!
   expect(history.open).toBe(false)
