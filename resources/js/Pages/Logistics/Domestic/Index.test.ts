@@ -167,6 +167,61 @@ describe('Domestic logistics production workbench', () => {
     }
   })
 
+  it('confirms only selected pending rows with saved tracking, preserves failures and uses the existing shipping endpoint', async () => {
+    const row=baseProps.rows.data[0]
+    const rows={...baseProps.rows,data:[{...row,tracking_number:'TRACK-1'},{...row,order_id:2,erp_order_id:'ORDER-2',tracking_number:null},{...row,order_id:3,erp_order_id:'ORDER-3',tracking_number:'TRACK-3'},{...row,order_id:4,tracking_number:'TRACK-4'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,globalGridPilotEnabled:true,trackingImportPreview:null}})
+    const state=(wrapper.vm as any).$.setupState
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const post=vi.spyOn(axios,'post').mockResolvedValueOnce({data:{status:'shipped',sync_status:'queued'}})
+      .mockRejectedValueOnce({isAxiosError:true,response:{data:{message:'冻结发货'}}})
+    try{
+      expect(state.bulkOptions.map((o:{value:string})=>o.value)).toContain('confirm-ship')
+      state.onBulkSelectionChanged([{id:1},{id:2},{id:3}])
+      await state.applyGridBatch({action:'confirm-ship',reason:''})
+      expect(post).not.toHaveBeenCalled()
+      await state.applyGridBatch({action:'confirm-ship',reason:''})
+      expect(post.mock.calls.map(call=>[call[0],call[1]])).toEqual([
+        ['/logistics/china/orders/1/quick-ship',{tracking_number:'TRACK-1'}],
+        ['/logistics/china/orders/3/quick-ship',{tracking_number:'TRACK-3'}],
+      ])
+      expect(state.selectedBulkOrderIds).toEqual([2,3])
+      expect(feedbackSpy).toHaveBeenCalledWith(expect.objectContaining({state:'BLOCKED',title:'批量确认发货：成功 1 条，未确认 2 条'}))
+      expect(routerReload).toHaveBeenCalledTimes(1)
+    }finally{post.mockRestore();confirm.mockRestore();wrapper.unmount()}
+  })
+
+  it('preserves server risk confirmation and separates saved shipment from website handoff failure', async () => {
+    const row={...baseProps.rows.data[0],tracking_number:'TRACK-1'}
+    const rows={...baseProps.rows,data:[row,{...row,order_id:2,erp_order_id:'ORDER-2',tracking_number:'TRACK-2'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,globalGridPilotEnabled:true,trackingImportPreview:null}})
+    const state=(wrapper.vm as any).$.setupState
+    const challenge={isAxiosError:true,response:{status:409,data:{error_code:'MANUAL_BUSINESS_RISK_CONFIRMATION_REQUIRED',confirmation:'grant-1',warnings:['ERP 库存异常']}}}
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(false)
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce(challenge)
+      .mockResolvedValueOnce({data:{status:'shipped',sync_status:'handoff_failed'}}).mockRejectedValueOnce(challenge)
+    try{
+      state.onBulkSelectionChanged([{id:1},{id:2}])
+      await state.applyGridBatch({action:'confirm-ship',reason:''})
+      expect(post.mock.calls.map(call=>[call[0],call[1]])).toEqual([
+        ['/logistics/china/orders/1/quick-ship',{tracking_number:'TRACK-1'}],
+        ['/logistics/china/orders/1/quick-ship',{tracking_number:'TRACK-1',risk_confirmation:'grant-1'}],
+        ['/logistics/china/orders/2/quick-ship',{tracking_number:'TRACK-2'}],
+      ])
+      expect(state.selectedBulkOrderIds).toEqual([2])
+      expect(feedbackSpy).toHaveBeenCalledWith(expect.objectContaining({state:'ERROR',title:'批量确认发货：成功 1 条，未确认 1 条',message:expect.stringContaining('官网同步任务登记失败')}))
+    }finally{post.mockRestore();confirm.mockRestore();wrapper.unmount()}
+  })
+
+  it('only offers batch shipment in pending with execution permission', () => {
+    for(const props of [{view:'review',canOperate:true},{view:'pending',canOperate:false}]){
+      const wrapper=mount(Index,{props:{...baseProps,...props,globalGridPilotEnabled:true,trackingImportPreview:null}})
+      const state=(wrapper.vm as any).$.setupState
+      expect(state.bulkOptions.map((o:{value:string})=>o.value)).not.toContain('confirm-ship')
+      wrapper.unmount()
+    }
+  })
+
   it('does not offer force allocation to domestic viewers without review permission', () => {
     const wrapper=mount(Index,{props:{...baseProps,view:'pending',canReview:false,globalGridPilotEnabled:true}})
     const state=(wrapper.vm as unknown as {$:{setupState:Record<string,any>}}).$.setupState
