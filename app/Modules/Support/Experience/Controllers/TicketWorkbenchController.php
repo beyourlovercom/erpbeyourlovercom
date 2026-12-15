@@ -56,7 +56,19 @@ final class TicketWorkbenchController
             'assignee' => ['nullable', 'integer', 'min:1'],
             'order' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', Rule::in([20, 50, 100])],
+            'view' => ['nullable', Rule::in(['tickets','mail','settings'])],
+            'priority' => ['nullable', Rule::in(CustomerSupportTicketController::PRIORITIES)],
+            'category' => ['nullable', Rule::in(TicketDiagnosisService::CATEGORIES)],
+            'unbound' => ['nullable', 'boolean'],
+            'preview' => ['nullable', 'integer', 'min:1'],
         ]);
+        if(in_array($f['view']??'',['mail','settings'],true)){
+            return Inertia::render('Customers/Support/Workbench',[
+                'tickets'=>['data'=>[],'per_page'=>20,'total'=>0,'current_page'=>1,'last_page'=>1],
+                'filters'=>['view'=>$f['view']],'preview'=>null,'actorId'=>$actor->id,'categories'=>[],'unboundCount'=>0,
+                'counts'=>[],'users'=>[],'canOperate'=>$actor->can('customers.operate'),'orderContext'=>null,'guideUrl'=>null,
+            ]);
+        }
         $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
         $query = SupportTicket::query()->with(['customer:id,name', 'assignee:id,name']);
         if ($order) {
@@ -73,10 +85,32 @@ final class TicketWorkbenchController
         }
         if (! empty($f['status'])) $query->where('status', $f['status']);
         if (! empty($f['assignee'])) $query->where('assigned_user_id', $f['assignee']);
+        if (!empty($f['priority'])) $query->where('priority',$f['priority']);
+        if (!empty($f['category'])) {
+            $diagnoses=DB::table('support_ticket_diagnoses as d')
+                ->leftJoin('order_items as i','i.id','=','d.order_item_id')
+                ->leftJoin('orders as o','o.id','=','i.order_id')
+                ->leftJoin('orders as root','root.id','=','o.fulfillment_parent_id')
+                ->where('d.category',$f['category'])->where(function($q)use($actor){
+                    $q->whereNull('d.order_item_id')->orWhere(function($q)use($actor){
+                        $q->whereNull('o.deleted_at')->whereExists(fn($l)=>$l->selectRaw('1')->from('support_ticket_order_links as l')->whereColumn('l.support_ticket_id','d.support_ticket_id')->whereColumn('l.order_id','o.id'))
+                            ->where(fn($z)=>$z->where(fn($x)=>$x->whereNull('o.fulfillment_parent_id')->where('o.order_kind','customer'))->orWhere(fn($x)=>$x->whereNotNull('o.fulfillment_parent_id')->where('root.order_kind','customer')->whereNull('root.deleted_at')))
+                            ->when(!$actor->can('system.permissions.manage'),fn($z)=>$z->whereNull('o.archived_at')->whereNull('root.archived_at'));
+                    });
+                })->select('d.support_ticket_id');
+            $query->whereIn('id',$diagnoses);
+        }
+        if (!empty($f['unbound'])) $query->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'));
         $tickets = $query->orderByDesc('id')->paginate((int) ($f['per_page'] ?? 20))->withQueryString()->through(fn ($t) => $this->ticketRow($t));
+        $preview=null;
+        $previewId=$f['preview']??($tickets->getCollection()->first()['id']??null);
+        if (($f['view']??'tickets')==='tickets' && $previewId && $tickets->getCollection()->contains(fn($t)=>(int)$t['id']===(int)$previewId)) {
+            $selected=SupportTicket::query()->find((int)$previewId);
+            if($selected)$preview=$this->detailData($actor,$selected);
+        }
         return Inertia::render('Customers/Support/Workbench', [
             'guideUrl'=>\App\Modules\Guides\Infrastructure\Models\GuideArticle::query()->published()->where('slug','ticket-os-v1')->exists()?route('guides.contextual',['slug'=>'ticket-os-v1']):null,
-            'tickets' => $tickets, 'filters' => $f, 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
+            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
@@ -85,7 +119,11 @@ final class TicketWorkbenchController
 
     public function show(Request $request, SupportTicket $ticket): Response
     {
-        $actor = $this->actor($request);
+        return Inertia::render('Customers/Support/WorkbenchDetail',$this->detailData($this->actor($request),$ticket));
+    }
+
+    private function detailData(User $actor,SupportTicket $ticket):array
+    {
         $ticket->load(['customer:id,name', 'assignee:id,name']);
         $links = DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->pluck('order_id');
         $orders = Order::query()->with(['items', 'shipment.warehouse', 'fulfillmentParent'])->whereIn('id', $links)->get()
@@ -93,7 +131,7 @@ final class TicketWorkbenchController
         $itemIds = $orders->flatMap(fn ($o) => $o->items->pluck('id'))->all();
         $diagnoses = DB::table('support_ticket_diagnoses')->where('support_ticket_id', $ticket->id)
             ->where(fn ($q) => $q->whereNull('order_item_id')->orWhereIn('order_item_id', $itemIds))->orderByDesc('id')->get();
-        return Inertia::render('Customers/Support/WorkbenchDetail', [
+        return [
             'ticket' => [...$this->ticketRow($ticket), 'description' => $ticket->description],
             'orders' => $orders->map(fn ($o) => [
                 'id' => $o->id, 'number' => $o->erp_order_id ?: $o->internal_order_number, 'role' => $o->fulfillment_role,
@@ -113,7 +151,7 @@ final class TicketWorkbenchController
 
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
-        ]);
+        ];
     }
 
     private function rules(bool $update = false): array

@@ -65,7 +65,7 @@ test('original warehouse claim from ticket through partial receipt and settlemen
   await expect(page.locator('.erp-form-subtitle').filter({hasText:'已结清'})).toBeVisible()
   await page.getByRole('link',{name:'返回台账'}).click()
   await expect(page.getByTestId('erp-global-grid-v1')).toBeVisible()
-  await expect(page.getByRole('link',{name:/CLM-/})).toHaveCount(1)
+  await expect(page.getByTestId('erp-global-grid-v1').getByRole('link',{name:/CLM-/})).toHaveCount(1)
   const claimsGrid=page.getByTestId('erp-global-grid-v1')
   await claimsGrid.getByRole('button',{name:/列设置/}).click()
   const claimSettings=page.getByTestId('grid-v2-settings')

@@ -17,6 +17,12 @@ final class SupportIntegrationTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+    }
+
     public function test_support_schema_has_required_columns_indexes_and_foreign_keys(): void
     {
         self::assertTrue(Schema::hasTable('support_tickets'));

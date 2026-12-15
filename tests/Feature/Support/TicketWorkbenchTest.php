@@ -76,6 +76,25 @@ final class TicketWorkbenchTest extends TestCase
         self::assertSame('Manual edit',DB::table('guide_articles')->where('slug','ticket-os-v1')->value('markdown_body'));
     }
 
+    public function test_frozen_workspace_filters_and_preview_reuse_existing_authorized_projection():void
+    {
+        $actor=$this->user(['customers.view','customers.operate','orders.view']);
+        $customer=Customer::query()->create(['name'=>'Synthetic customer','source_type'=>'manual']);
+        $root=$this->order($customer);
+        $this->actingAs($actor)->post('/ticket-os',['subject'=>'Bound synthetic','priority'=>'high','order_id'=>$root->id,'assigned_user_id'=>$actor->id])->assertRedirect();
+        $bound=SupportTicket::query()->latest('id')->firstOrFail();
+        $this->post('/ticket-os/'.$bound->id.'/diagnoses',['category'=>'function','symptom'=>'Synthetic issue','responsibility'=>'unconfirmed'])->assertRedirect();
+        $this->post('/ticket-os',['subject'=>'Unbound synthetic','priority'=>'normal'])->assertRedirect();
+        $unbound=SupportTicket::query()->latest('id')->firstOrFail();
+        $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->has('preview.orders',1)->has('preview.diagnoses',1));
+        $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$unbound->id));
+        $this->get('/ticket-os?unbound=1&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
+        foreach(['mail','settings'] as $view)$this->get('/ticket-os?view='.$view)->assertOk()->assertInertia(fn($p)=>$p->where('filters.view',$view)->has('tickets.data',0)->where('preview',null)->has('users',0));
+        $this->get('/ticket-os?view=mail&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
+        self::assertSame(2,SupportTicket::query()->count());
+        self::assertSame(0,DB::table('support_ticket_mail_links')->count());
+    }
+
     public function test_create_update_order_link_notes_and_diagnosis(): void
     {
         $operator = $this->user(['customers.view', 'customers.operate', 'orders.view']);
