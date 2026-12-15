@@ -4,6 +4,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import FulfillmentAllocation from './FulfillmentAllocation.vue'
+import GridBatchFooterControls from '../../Components/DataGrid/GridBatchFooterControls.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import type { OrderFieldRegistryProjection } from '../../Components/DataGrid/orderFieldRegistry'
@@ -30,6 +31,54 @@ const note=ref('')
 const rejecting=ref(false)
 const actual=ref('')
 const deciding=ref(false)
+const selectedReviewIds=ref<number[]>([])
+const batchBusy=ref(false)
+const batchResults=ref<{succeeded:number; failures:string[]}|null>(null)
+const batchOptions=[{value:'approve',label:'批量审核通过'},{value:'reject',label:'批量驳回',reasonRequired:true}]
+function selectReviews(selected:GridListRow[]){
+  if(batchBusy.value)return
+  const allowed=new Set(props.reviews.data.map(row=>row.id))
+  selectedReviewIds.value=[...new Set(selected.map(row=>Number(row.id)).filter(id=>allowed.has(id)))]
+}
+watch(()=>props.reviews.data, data=>{
+  const allowed=new Set(data.map(row=>row.id))
+  selectedReviewIds.value=selectedReviewIds.value.filter(id=>allowed.has(id))
+})
+async function requestDecision(row:Row,decision:'approve'|'reject',reason:string,actualUsd:string|null=null){
+  if(!row.review?.fingerprint)throw new Error('审核方案已变化，请刷新后重试')
+  const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
+    method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
+    body:JSON.stringify({decision,...(decision==='reject'?{note:reason.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actualUsd}),
+  })
+  const result=await response.json()
+  if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
+  return result
+}
+async function executeBatch(payload:{action:string;reason:string}){
+  if(batchBusy.value||deciding.value||saving.value||opened.value)return
+  if(payload.action!=='approve'&&payload.action!=='reject')return
+  const decision=payload.action
+  const reason=payload.reason.trim()
+  if(decision==='reject'&&(!reason||reason.length>1000))return
+  const ids=new Set(selectedReviewIds.value)
+  const pending=props.reviews.data.filter(row=>ids.has(row.id))
+  if(!pending.length)return
+  if(!window.confirm('确认'+(decision==='approve'?'审核通过':'驳回')+' '+pending.length+' 条订单？'))return
+  batchBusy.value=true;batchResults.value=null
+  const failedIds:number[]=[]
+  const failures:string[]=[]
+  let succeeded=0
+  try{
+    for(const row of pending){
+      try{await requestDecision(row,decision,reason);succeeded++}
+      catch(e){failedIds.push(row.id);failures.push((row.order_number||'订单 '+row.order_id)+'：'+(e instanceof Error?e.message:'审核结果未确认，请刷新核对'))}
+    }
+    selectedReviewIds.value=failedIds
+    batchResults.value={succeeded,failures}
+    if(!failures.length)publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message:'批量处理成功 '+succeeded+' 条'})
+    router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields'],onFinish:()=>{batchBusy.value=false}})
+  }catch(e){batchBusy.value=false;feedback.value=e instanceof Error?e.message:'批量审核失败，请刷新核对'}
+}
 type AllocationProps=InstanceType<typeof FulfillmentAllocation>['$props']
 type ReviewContext={order:AllocationProps['orders']['data'][number];warehouses:AllocationProps['warehouses'];carrierOptions:AllocationProps['carrierOptions']}
 const context=ref<ReviewContext|null>(null)
@@ -82,9 +131,12 @@ const columns:ColDef<GridListRow>[]=[
   gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>[{label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
 ]
 function navigate(page=1,perPage=props.reviews.per_page,search=props.search??''){
+  if(batchBusy.value)return
+  selectedReviewIds.value=[]
   router.get('/logistics/allocation-cost-review',{page,per_page:perPage,search},{preserveState:true,preserveScroll:true,replace:true})
 }
 function openReview(id:number){
+  if(batchBusy.value)return
   const row=props.reviews.data.find(r=>r.id===id)
   if(!row)return
   opened.value=row;note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
@@ -126,12 +178,7 @@ async function decide(decision:'approve'|'reject'){
   }
   deciding.value=true;feedback.value=''
   try{
-    const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
-      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-      body:JSON.stringify({decision,...(decision==='reject'?{note:note.value.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actual.value||null}),
-    })
-    const result=await response.json()
-    if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
+    const result=await requestDecision(row,decision,note.value,actual.value||null)
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
     opened.value=null;compareSequence++;contextSequence++
@@ -140,7 +187,7 @@ async function decide(decision:'approve'|'reject'){
   finally{deciding.value=false}
 }
 async function save(){
-  if(saving.value)return
+  if(saving.value||batchBusy.value)return
   const returnPending=!configuration.value.enabled&&((props.pendingTotal??props.reviews.total)+(props.returnedChildren??0)>0)
   if(returnPending&&!window.confirm('关闭审核将撤回待审核方案：母订单退回待分仓，子单取消变更申请并恢复此前真实履约状态；不会直接执行仓库发货。确认关闭？'))return
   saving.value=true;feedback.value=''
@@ -166,18 +213,29 @@ async function save(){
       <header class="flex flex-wrap items-center gap-3">
         <Link href="/logistics/wait-stock" class="erp-btn erp-btn-secondary">待分仓</Link>
         <h1 class="font-semibold">分仓费用审核 ({{ pendingTotal??reviews.total }})</h1>
-        <label class="flex items-center gap-1 text-sm"><input v-model="configuration.enabled" data-testid="cost-review-enabled" type="checkbox" :disabled="saving||(!integrationReady&&!configuration.enabled)">启用审核</label>
+        <label class="flex items-center gap-1 text-sm"><input v-model="configuration.enabled" data-testid="cost-review-enabled" type="checkbox" :disabled="saving||batchBusy||(!integrationReady&&!configuration.enabled)">启用审核</label>
         <label class="flex items-center gap-1 text-sm">阈值 USD <input v-model.number="configuration.threshold_usd" data-testid="cost-review-threshold" type="number" min="0" max="999999" step="0.01" class="w-24 rounded border p-1"></label>
-        <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving" @click="save">保存</button>
+        <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving||batchBusy" @click="save">保存</button>
       </header>
       <p v-if="feedback&&!opened" role="alert" class="text-sm text-red-700">{{ feedback }}</p>
       <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="orderFields?2:1"
         :field-groups="{'订单信息':['order_number','original_number','order_date','order_kind','source_type','sku','material_full_name','quantity','amount','country','recipient','contact'],'费用审核':['warehouse','channel','estimated_usd','known_subtotal','reasons','cost_detail','kind','submitter','submitted_at'],'操作':['actions']}"
         namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
         :required-column-ids="['order_number','estimated_usd','actions']" :page="reviews" :search="search??''"
-        search-placeholder="搜索全部订单号..." :enable-selection="false"
+        search-placeholder="搜索全部订单号..." :enable-selection="true" :selected-order-ids="selectedReviewIds"
+        @selection-change="selectReviews"
         @search-change="navigate(1,reviews.per_page,$event)" @page-change="navigate($event)"
-        @page-size-change="$event!=='all'&&navigate(1,$event)"/>
+        @page-size-change="$event!=='all'&&navigate(1,$event)">
+        <template #footer-left>
+          <GridBatchFooterControls :selected-count="selectedReviewIds.length" :options="batchOptions"
+            :busy="batchBusy||deciding||saving||!!opened" action-label="批量执行" :reason-min-length="1" :reason-max-length="1000"
+            @apply="executeBatch"/>
+        </template>
+      </GlobalGrid>
+      <section v-if="batchResults" data-testid="cost-review-batch-result" class="rounded border p-2 text-sm" role="status">
+        已处理成功 {{ batchResults.succeeded }} 条；失败或待核实 {{ batchResults.failures.length }} 条。
+        <p v-for="(failure,i) in batchResults.failures" :key="i" class="text-red-700">{{ failure }}</p>
+      </section>
       <p v-if="returnedChildren" class="text-xs text-amber-700">驳回后仍暂停发货的子单：{{ returnedChildren }}，请运营在原订单履约发货重新提交。</p>
       <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
       <p class="text-xs text-gray-500">启用后：多仓拆分、实际选定方案预计运费超过门槛、费用或汇率不明确，任一条件成立即进入审核；子单换仓亦需审核。未知费用不能作为零成本。</p>

@@ -6,7 +6,10 @@ const props = withDefaults(defineProps<{
   selectedCount: number
   options: GridBatchOption[]
   busy?: boolean
-}>(), {busy:false})
+  actionLabel?: string
+  reasonMinLength?: number
+  reasonMaxLength?: number
+}>(), {busy:false,actionLabel:"批量操作",reasonMinLength:3,reasonMaxLength:500})
 const emit = defineEmits<{
   (event:'apply', data:{ action: string; reason:string }): void
 }>()
@@ -15,7 +18,7 @@ const reason = ref('')
 watch(()=>props.selectedCount, value => { if (!value) {action.value=''; reason.value=''} })
 const chosen = computed(()=>props.options.find(option=>option.value===action.value))
 const canApply = computed(()=>!props.busy && !!chosen.value
-  && (!chosen.value.reasonRequired || reason.value.trim().length>=3))
+  && (!chosen.value.reasonRequired || reason.value.trim().length>=props.reasonMinLength))
 const execute = () => {
   if (!canApply.value || !chosen.value) return
   emit('apply',{action:chosen.value.value, reason:reason.value.trim()})
@@ -24,12 +27,12 @@ const execute = () => {
 <template>
   <div v-if="selectedCount>0" class="grid-batch-footer" data-testid="grid-batch-footer">
     <strong>已选 {{ selectedCount }} 条</strong>
-    <select v-model="action" aria-label="批量操作">
-      <option value="">批量操作</option>
+    <select v-model="action" :aria-label="actionLabel" :disabled="busy">
+      <option value="">{{ actionLabel }}</option>
       <option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option>
     </select>
-    <input v-if="chosen?.reasonRequired" v-model="reason" type="text" minlength="3"
-      maxlength="500" placeholder="驳回原因（至少3字）" aria-label="批量驳回原因" />
+    <input v-if="chosen?.reasonRequired" v-model="reason" type="text" :minlength="reasonMinLength" :disabled="busy"
+      :maxlength="reasonMaxLength" :placeholder="reasonMinLength===1?'驳回原因（必填）':'驳回原因（至少'+reasonMinLength+'字）'" aria-label="批量驳回原因" />
     <button v-if="chosen" type="button" class="apply-batch" :disabled="!canApply" @click="execute">
       {{ busy?'执行中…':'应用' }}
     </button>
