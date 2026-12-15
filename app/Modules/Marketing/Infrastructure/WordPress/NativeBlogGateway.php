@@ -2,6 +2,7 @@
 
 namespace App\Modules\Marketing\Infrastructure\WordPress;
 
+use App\Modules\Marketing\Application\Blog\GutenbergArticleSerializer;
 use DOMDocument;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
@@ -361,6 +362,26 @@ final class NativeBlogGateway
         }
     }
 
+    /** Validate the exact source IDs before creating tags, media or posts. */
+    private function verifyProductCards(string $blocks): void
+    {
+        preg_match_all('/^\[product_card id="([1-9][0-9]{0,9})"\]$/m', $blocks, $matches);
+        $ids = array_unique($matches[1]);
+        if (count($ids) > 50) {
+            throw new RuntimeException('BLOG_PRODUCT_UNKNOWN');
+        }
+        foreach ($ids as $id) {
+            try {
+                $product = $this->get('/wc/v3/products/'.$id, ['_fields' => 'id,status']);
+                if (($product['id'] ?? null) !== (int) $id || ($product['status'] ?? null) !== 'publish') {
+                    throw new RuntimeException('BLOG_PRODUCT_UNKNOWN');
+                }
+            } catch (\Throwable) {
+                throw new RuntimeException('BLOG_PRODUCT_UNKNOWN');
+            }
+        }
+    }
+
     private function prepareMedia(array $input): array
     {
         $dom = new DOMDocument;
@@ -477,6 +498,8 @@ final class NativeBlogGateway
             $categories = $this->categoryIds($input['category']);
             $tagPlan = $this->tagPlan($input['tags']);
             $images = $this->prepareMedia($input);
+            $serializer = new GutenbergArticleSerializer;
+            $this->verifyProductCards($serializer->serialize($input['html']));
             $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));
             if (! isset($seo['seo_title']) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
                 throw new RuntimeException('BLOG_INVALID');
@@ -491,15 +514,17 @@ final class NativeBlogGateway
                 }
                 $tags = array_values(array_unique($receipt['tag_ids']));
                 $html = $input['html'];
+                $mediaIds = [];
                 foreach ($images as $key => $image) {
                     $media = $this->upload($image);
                     $receipt['media_ids'][$key] = $media['id'];
                     $this->saveReceipt($path, $receipt);
                     if ($key !== 'cover') {
+                        $mediaIds[$media['url']] = $media['id'];
                         $html = str_replace('BLOG_MEDIA_'.$key.'_END', htmlspecialchars($media['url'], ENT_QUOTES, 'UTF-8'), $html);
                     }
                 }
-                $payload = ['title' => $input['title'], 'slug' => $input['slug'], 'content' => $html,
+                $payload = ['title' => $input['title'], 'slug' => $input['slug'], 'content' => $serializer->serialize($html, $mediaIds),
                     'featured_media' => $receipt['media_ids']['cover'], 'categories' => $categories, 'tags' => $tags, 'author' => (int) $input['author_id']];
                 $draft = $this->post('/wp/v2/posts', [...$payload, 'status' => 'draft']);
                 $id = $draft['id'] ?? null;

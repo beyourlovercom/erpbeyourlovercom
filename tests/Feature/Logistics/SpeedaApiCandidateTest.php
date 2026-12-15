@@ -348,18 +348,63 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertSame(0, $poll->run()['count']);
     }
 
-    public function test_tracking_confirmation_policy_does_not_authorize_unverified_public_lookup(): void
+    public function test_exact_reference_policy_confirms_multiple_reviewed_orders_without_account_canary(): void
     {
-        $o = $this->order('4PX', 90001);
-        $this->autoReadbackFixture($o);
-        config(['speeda_outbound.tracking_confirmation_enabled' => true,
-            'speeda_outbound.readback_auto_canary_identity' => str_repeat('0', 64)]);
+        $one = $this->order('4PX', 90001);
+        $two = $this->order('4PX', 90002);
+        $three = $this->order('4PX', 90003);
+        $other = $this->order('Weship', 90004);
+        $unreviewed = $this->order('4PX', 90005);
+        $unreviewed->operationalMarkers()->where('marker', 'domestic_reviewed')->delete();
+        $three->shipment()->update(['tracking_number' => 'TEST003']);
+        $three->operationalMarkers()->create(['marker' => 'speeda_auto_readback_applied', 'marked_at' => now()]);
+        config([
+            'speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_enabled' => true,
+            'speeda_outbound.tracking_confirmation_enabled' => true,
+            'speeda_outbound.customer_id' => '',
+            'speeda_outbound.readback_auto_canary_order_id' => 0,
+            'speeda_outbound.readback_auto_canary_provider_id' => '',
+            'speeda_outbound.readback_auto_canary_identity' => '',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => function ($request) {
+            $refs = explode(',', $request['documentCode']);
+            $rows = [];
+            foreach ($refs as $ref) {
+                $n = (int) substr($ref, 1, 5);
+                $rows[] = ['status' => '200', 'order_customerinvoicecode' => $ref,
+                    'order_id' => (string) $n, 'order_serveinvoicecode' => 'TEST00'.($n - 90000)];
+            }
+
+            return Http::response(['success' => true, 'code' => 200, 'data' => array_reverse($rows)]);
+        }]);
         $poll = app(SpeedaReadbackPoll::class);
         $this->assertSame('ok', $poll->run()['status']);
-        $this->assertSame('auto_blocked', $poll->cached($o->id)['status']);
+        foreach ([$one, $two, $three] as $i => $order) {
+            $this->assertSame('tracking_confirmed', $poll->cached($order->id)['status']);
+            $this->assertSame('TEST00'.($i + 1), $order->shipment()->firstOrFail()->tracking_number);
+            $this->assertSame('shipped', $order->shipment()->firstOrFail()->shipment_status);
+            $this->assertDatabaseHas('order_operational_markers', ['order_id' => $order->id, 'marker' => 'speeda_tracking_policy_confirmed', 'marked_by' => null]);
+        }
+        $this->assertNull($other->shipment()->firstOrFail()->tracking_number);
+        $this->assertNull($unreviewed->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $unreviewed->shipment()->firstOrFail()->shipment_status);
+        $this->assertSame('auto_blocked', $poll->cached($unreviewed->id)['status']);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame(3, DB::table('order_operational_markers')->where('marker', 'speeda_tracking_policy_confirmed')->count());
+    }
+
+    public function test_exact_reference_policy_rejects_mismatched_response_without_writing(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->autoReadbackFixture($o, '1234', 'C90099-007');
+        config(['speeda_outbound.tracking_confirmation_enabled' => true]);
+        $this->assertSame('unverified', app(SpeedaReadbackPoll::class)->run()['status']);
         $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
         $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
-        $this->assertDatabaseCount('sync_outbox', 0);
     }
 
     public function test_auto_readback_default_off_no_network_or_write(): void
@@ -601,7 +646,11 @@ final class SpeedaApiCandidateTest extends TestCase
             'started_at' => now()->subMinutes(10), 'completed_at' => now()->subMinutes(9),
         ]);
         $this->autoReadbackFixture($o);
-        config(['speeda_outbound.tracking_confirmation_enabled' => true]);
+        config(['speeda_outbound.tracking_confirmation_enabled' => true,
+            'speeda_outbound.customer_id' => '',
+            'speeda_outbound.readback_auto_canary_order_id' => 0,
+            'speeda_outbound.readback_auto_canary_provider_id' => '',
+            'speeda_outbound.readback_auto_canary_identity' => '']);
         $result = app(SpeedaReadbackApply::class)->applyAutomatic($o->id);
         $this->assertSame('tracking_confirmed', $result['status']);
         $this->assertSame('pending', $result['website_sync']);

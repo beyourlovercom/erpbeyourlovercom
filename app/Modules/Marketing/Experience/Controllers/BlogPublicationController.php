@@ -19,10 +19,36 @@ final class BlogPublicationController
             $query->where('submitted_by', $request->user()->id);
         }
 
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:200'],
+            'status' => ['nullable', Rule::in(['importing', 'import_failed', 'needs_review', 'review_required', 'ready', 'queued_overwrite', 'submitting', 'scheduled', 'published', 'abandoned', 'canceling', 'cancelled', 'cancel_unknown', 'unknown'])],
+            'per_page' => ['nullable', 'integer', Rule::in([20, 50, 100])],
+        ]);
+        $search = trim($filters['search'] ?? '');
+        $status = $filters['status'] ?? '';
+        $counts = (clone $query)->selectRaw('status, count(*) as aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        if ($search !== '') {
+            $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search).'%';
+            $query->where(function ($q) use ($like, $search) {
+                foreach (['title', 'slug', 'source_url'] as $field) {
+                    $q->orWhereRaw($field." LIKE ? ESCAPE '!'", [$like]);
+                }
+                $id = preg_replace('/^(?:WP\s*#?|#)\s*/i', '', $search);
+                if (preg_match('/^[0-9]{1,10}$/D', $id)) {
+                    $q->orWhere('id', (int) $id)->orWhere('wordpress_post_id', (int) $id);
+                }
+            });
+        }
+        if ($status !== '') {
+            $query->where('status', $status);
+        }
+
         return Inertia::render('Marketing/BlogPublishing', [
             'configured' => $service->configured(),
             'canOperate' => $request->user()->can('marketing.operate'),
-            'jobs' => $query->latest('id')->paginate(20, ['id', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'error_code', 'created_at', 'decided_by', 'decided_at']),
+            'filters' => ['search' => $search, 'status' => $status],
+            'counts' => $counts,
+            'jobs' => $query->with('submitter:id,name')->latest('id')->paginate((int) ($filters['per_page'] ?? 50), ['id', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'wordpress_post_id', 'error_code', 'created_at', 'submitted_by', 'decided_by', 'decided_at'])->withQueryString(),
         ]);
     }
 
