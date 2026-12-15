@@ -73,6 +73,15 @@ final class BillingManagerFinanceController
         [$warehouses,$w,$year,$mode]=$this->selection($r);
         return Inertia::render('Finance/BillingManagerTrends',['warehouses'=>$warehouses,'warehouse'=>$w->only(['id','code','name']),'report'=>$this->trends->year($w->id,$year,$mode)]);
     }
+    public function refreshDomestic(Request $r)
+    {
+        $this->gate($r);
+        $d=$r->validate(['year'=>'required|integer|between:2001,2099']);
+        $w=Warehouse::query()->where('code','FACTORY')->sole();
+        $this->scope->warehouse($r->user(),$w->id,'review');
+        $rows=app(\App\Modules\Finance\Application\DomesticBillClassificationSnapshot::class)->refresh($w,(int)$d['year'],$r->user(),true);
+        return response()->json(['months'=>count($rows)]);
+    }
     public function export(Request $r)
     {
         [, $w,$year,$mode]=$this->selection($r);
@@ -80,9 +89,9 @@ final class BillingManagerFinanceController
         // All exported text is controlled enum/date/numeric metadata, no arbitrary spreadsheet formulas.
         return response()->streamDownload(function()use($report,$w){
             $out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");
-            fputcsv($out,['warehouse','month','mode','state','currency','version','evidence_revision','customer_cny','kol_cny','customer_standard_head_cny','kol_standard_head_cny','independent_cny','selected_fee_cny','change_cny','change_percent','net_website_sales_cny','ratio_percent','change_pp','sales_snapshot_id','observed_at','declared_native','latest_sync_native','latest_sync_remaining_native','ratio_reason']);
+            fputcsv($out,['warehouse','month','mode','state','currency','version','evidence_revision','customer_cny','kol_cny','customer_standard_head_cny','kol_standard_head_cny','independent_cny','selected_fee_cny','change_cny','change_percent','net_website_sales_cny','ratio_percent','change_pp','sales_snapshot_id','observed_at','declared_native','latest_sync_native','latest_sync_remaining_native','ratio_reason','domestic_observed_total_cny','domestic_customer_classified_cny','domestic_kol_classified_cny','domestic_unassigned_cny','domestic_independent_cny','domestic_fourpx_observed_cny','domestic_source_coded_customer_cny','domestic_source_coded_kol_cny','domestic_observed_customer_ratio','domestic_observed_at']);
             $money=fn($n)=>$n===null?'':bcdiv((string)$n,'100',2);
-            foreach($report['rows'] as $r)fputcsv($out,[$w->code,$r['month'],$report['mode'],$r['state'],$r['currency']??'', $r['version_no']??'', $r['revision']??'', $money($r['customer_fen']),$money($r['kol_fen']),$money($r['head_fen']),$money($r['kol_head_fen']??null),$money($r['independent_fen']),$money($r['fee_fen']),$money($r['delta_fen']),$r['delta_percent']??'',$money($r['sales_fen']),$r['ratio_percent']??'',$r['delta_pp']??'',$r['sales_snapshot_id']??'',$r['sales_observed_at']??'',$r['declared_amount']??'',$r['sync_receipt']['matched_native']??'',$r['sync_receipt']['remaining_native']??'',$r['ratio_reason']??'']);
+            foreach($report['rows'] as $r)fputcsv($out,[$w->code,$r['month'],$report['mode'],$r['state'],$r['currency']??'', $r['version_no']??'', $r['revision']??'', $money($r['customer_fen']),$money($r['kol_fen']),$money($r['head_fen']),$money($r['kol_head_fen']??null),$money($r['independent_fen']),$money($r['fee_fen']),$money($r['delta_fen']),$r['delta_percent']??'',$money($r['sales_fen']),$r['ratio_percent']??'',$r['delta_pp']??'',$r['sales_snapshot_id']??'',$r['sales_observed_at']??'',$r['declared_amount']??'',$r['sync_receipt']['matched_native']??'',$r['sync_receipt']['remaining_native']??'',$r['ratio_reason']??'', $money($r['domestic_observation']['total_fen']??null),$money($r['domestic_observation']['customer_fen']??null),$money($r['domestic_observation']['kol_fen']??null),$money($r['domestic_observation']['unassigned_fen']??null),$money($r['domestic_observation']['independent_fen']??null),$money($r['domestic_observation']['fourpx_fen']??null),$money($r['domestic_observation']['source_customer_fen']??null),$money($r['domestic_observation']['source_kol_fen']??null),$r['domestic_observation']['observed_customer_ratio']??'',$r['domestic_observation']['observed_at']??'']);
             fclose($out);
         },'warehouse-trends-'.$w->code.'-'.$year.'-'.$mode.'.csv',['Content-Type'=>'text/csv; charset=UTF-8','Cache-Control'=>'private, no-store']);
     }
