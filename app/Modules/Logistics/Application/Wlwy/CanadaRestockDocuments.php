@@ -63,6 +63,34 @@ final class CanadaRestockDocuments
         if(count($out)!==2*count($job->payload['items']))throw new RuntimeException('CA_BLUE_ARTIFACT_INCOMPLETE');
         return ['files'=>$out,'job'=>$job];
     }
+    /** Generate from the independently verified V2 catalog. A complete blue job still needs every SKU. */
+    public function independentBlue(int $id,array $barcodes,Authenticatable $actor):array
+    {
+        if(app()->environment('production')&&!config('wlwy.ca_sku_label_approved'))throw new RuntimeException('CA_SKU_LABEL_APPROVAL_REQUIRED');
+        $blue=$this->blueFiles($id,$barcodes);
+        if(!$blue){
+            $job=$this->job($id);
+            if($job?->status==='failed')throw new RuntimeException('CA_BLUE_JOB_FAILED');
+            $this->jobs->requestIndependentBlueLabels($id,$actor,$barcodes);
+            return ['status'=>'pending','retry_after'=>15];
+        }
+        $files=$blue['files'];
+        $files['manifest.json']=json_encode(['source'=>'exact_sku_catalog','blue_labels'=>$blue['job']->result_manifest['artifacts'],'files'=>array_map(fn($b)=>hash('sha256',$b),$files)],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+        return $this->zip($files);
+    }
+    public function independentSku(array $proof,array $review):array
+    {
+        $files=[];$manifest=['source'=>'exact_sku_catalog','partial'=>count((array)$review['missing'])>0,'review'=>$review,'sku_labels'=>[]];
+        foreach($this->skus->artifacts($proof) as $r){
+            $files['SKU标签/'.$r['sku'].'.pdf']=$r['pdf'];unset($r['pdf']);$manifest['sku_labels'][]=$r;
+        }
+        $csv="\xEF\xBB\xBFWarehouse SKU,Warehouse barcode,Print quantity\r\n";
+        foreach($manifest['sku_labels'] as $r){$sku=preg_match('/^[=+\-@]/',$r['sku'])?"'".$r['sku']:$r['sku'];$csv.='"'.$sku.'","'.$r['sku_id'].'",'.$r['quantity']."\r\n";}
+        $files['打印数量.csv']=$csv;
+        $manifest['files']=array_map(fn($bytes)=>hash('sha256',$bytes),$files);
+        $files['manifest.json']=json_encode($manifest,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR);
+        return $this->zip($files);
+    }
     public function download(int $id,string $kind,?Authenticatable $actor=null):array
     {
         [$row,,$proof]=$this->inbounds->labelContext($id);
@@ -113,6 +141,10 @@ final class CanadaRestockDocuments
         }
         $manifest['files']=array_map(fn($bytes)=>hash('sha256',$bytes),$files);
         $files['manifest.json']=json_encode($manifest,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR);
+        return $this->zip($files);
+    }
+    private function zip(array $files):array
+    {
         $path=tempnam(sys_get_temp_dir(),'ca-docs-');
         if(!$path)throw new RuntimeException('CA_PACKAGE_TEMP_FAILED');
         try{

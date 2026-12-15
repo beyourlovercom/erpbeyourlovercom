@@ -25,22 +25,36 @@ final class CanadaSkuRegistration
         return $snapshot;
     }
 
-    private function catalog(WarehouseOpenApiConnection $c,array $skus,string $customer):array
+    private function catalog(WarehouseOpenApiConnection $c,array $skus,string $customer,bool $isolate=false):array
     {
-        $found=[];$ids=[];
+        $found=[];$ids=[];$invalid=[];
         foreach(array_chunk($skus,50) as $chunk){
             $rows=$this->gateway->read($c,'fu.wms.sku.getlist',['lstsku'=>$chunk])['skulist']??null;
             if(!is_array($rows)||!array_is_list($rows))throw new RuntimeException('CA_SKU_CATALOG_INCOMPLETE');
             foreach($rows as $r){
-                $sku=$r['sku_code']??null;
-                if(!is_string($sku)||!in_array($sku,$chunk,true)||isset($found[$sku])||($r['customer_code']??null)!==$customer
-                    ||!is_string($r['sku_id']??null)||!preg_match('/^[A-Za-z0-9._-]{1,40}$/D',$r['sku_id'])
-                    ||isset($ids[$r['sku_id']])||($r['include_batch']??null)!=='N'||($r['expired_date']??null)!=='N'||filled($r['sn_rule_code']??null))
-                    throw new RuntimeException('CA_SKU_CATALOG_IDENTITY_CONFLICT');
-                $found[$sku]=$r;$ids[$r['sku_id']]=true;
+                $sku=$r['sku_code']??null;$id=$r['sku_id']??null;
+                if(!is_string($sku)||!in_array($sku,$chunk,true))throw new RuntimeException('CA_SKU_CATALOG_IDENTITY_CONFLICT');
+                if(($r['customer_code']??null)!==$customer||!is_string($id)||!preg_match('/^[A-Za-z0-9._-]{1,40}$/D',$id)
+                    ||($r['include_batch']??null)!=='N'||($r['expired_date']??null)!=='N'||filled($r['sn_rule_code']??null)){
+                    if(!$isolate)throw new RuntimeException('CA_SKU_CATALOG_IDENTITY_CONFLICT');
+                    $invalid[$sku]=true;continue;
+                }
+                if(isset($found[$sku])||isset($ids[$id])){
+                    if(!$isolate)throw new RuntimeException('CA_SKU_CATALOG_IDENTITY_CONFLICT');
+                    $invalid[$sku]=true;
+                    if(isset($ids[$id]))$invalid[$ids[$id]]=true;
+                }
+                $found[$sku]=$r;$ids[$id]=$sku;
             }
         }
+        foreach($invalid as $sku=>$_)unset($found[$sku]);
         return $found;
+    }
+
+    /** Same exact, customer-scoped catalog reader; never registers a SKU. */
+    public function documentCatalog(WarehouseOpenApiConnection $c,array $skus,string $customer):array
+    {
+        return $this->catalog($c,$skus,$customer,true);
     }
 
     public function inspect(WarehouseOpenApiConnection $c,array $snapshot,string $customer):array
