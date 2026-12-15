@@ -30,13 +30,8 @@ final class CanadaLabelSelector
             try{
                 $url=$r->label_url_encrypted?Crypt::decryptString($r->label_url_encrypted):null;
                 if(!$url){
-                    try{
-                        $d=$this->gateway->read($c,'fu.wms.inbound.getinboundlabel',['consignment_no'=>$proof['consignment_no'],'type'=>'LABEL_BOX_L2','print_remark'=>'Made in China']);
-                    }catch(RuntimeException $e){
-                        if($e->getMessage()!=='CA_BUSINESS_OR_RESPONSE_REJECTED')throw $e;
-                        // If the preferred size is rejected, try the other documented official format once.
-                        $d=$this->gateway->read($c,'fu.wms.inbound.getinboundlabel',['consignment_no'=>$proof['consignment_no'],'type'=>'LABEL_BOX_L1','print_remark'=>'Made in China']);
-                    }
+                    // GRL A0010007: exact live-verified method and underscore enum.
+                    $d=$this->gateway->read($c,'fu.wms.inbound.getLabel',['consignment_no'=>$proof['consignment_no'],'type'=>'LABEL_BOX_L1']);
                     $url=$d['label_url']??($d['inboundconsignmentlabel']['label_url']??null);
                     $remoteId=$d['consignment_no']??($d['inboundconsignmentlabel']['consignment_no']??null);
                     if($remoteId!==$proof['consignment_no'])throw new RuntimeException('CA_LABEL_IDENTITY_CONFLICT');
