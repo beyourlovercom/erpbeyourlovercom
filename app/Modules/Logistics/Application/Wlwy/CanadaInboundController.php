@@ -73,6 +73,20 @@ final class CanadaInboundController
             return response($bytes,200,['Content-Type'=>$mime,'Content-Disposition'=>'attachment; filename="'.$filename.'"','Cache-Control'=>'private, no-store']);
         });
     }
+    public function oneClickDocument(Request $request,int $id,string $kind,CanadaRestockDocuments $documents,\App\Modules\Audit\Application\Contracts\AuditRecorder $audit)
+    {
+        return $this->safely(function()use($request,$id,$kind,$documents,$audit){
+            $r=$documents->oneClick($id,$kind,$request->user());
+            if($r['status']==='pending')return response()->json($r,202)->header('Retry-After',(string)$r['retry_after']);
+            if($r['status']==='unavailable')return response()->json($r,422);
+            $bytes=$r['bytes'];$mime=$kind==='carton'?'application/pdf':'application/zip';
+            $name='restock-'.$id.'-'.$kind.(!empty($r['partial'])?'-partial':'').($kind==='carton'?'.pdf':'.zip');
+            $audit->record(\App\Modules\Audit\Application\AuditActor::user($request->user(),\App\Modules\Audit\Application\AuditSource::Web),'logistics.ca_one_click_document.downloaded','independent_restock_order',$id,after:['kind'=>$kind,'review'=>$r['review'],'sha256'=>hash('sha256',$bytes)]);
+            // Keep headers bounded; complete discrepancies are retained in the audit and ZIP manifest.
+            $warning=rawurlencode(implode('；',array_slice($r['warnings'],0,5)));
+            return response($bytes,200,['Content-Type'=>$mime,'Content-Disposition'=>'attachment; filename="'.$name.'"','Cache-Control'=>'private, no-store','X-CA-Document-Warnings'=>$warning,'X-CA-Document-Partial'=>!empty($r['partial'])?'1':'0']);
+        });
+    }
     public function testDownload(Request $request,int $id,string $kind,CanadaRestockPrintTest $svc){return $svc->download($request->user(),$id,$kind);}
     public function documents(int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->status($id)));}
     public function requestBlue(Request $request,int $id,CanadaRestockDocuments $svc){return $this->safely(fn()=>response()->json($svc->requestBlue($id,$request->user()),202));}

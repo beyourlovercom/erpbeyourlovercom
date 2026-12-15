@@ -22,5 +22,12 @@ return [
     'ca_inbound_pdf_python' => env('WLWY_CA_INBOUND_PDF_PYTHON', ''),
     // Exact HTTPS host returned by the verified CA02 official label API. Preserve configured hosts.
     'ca_inbound_pdf_hosts' => array_values(array_unique(array_filter(array_merge(['static.wlwytech.com'], explode(',', (string) env('WLWY_CA_INBOUND_PDF_HOSTS', '')))))),
+    // Verified historical document-only reference. Fenced to the immutable final snapshot.
+    'ca_document_legacy_references' => [
+        '007-BH-20261208-BF9049D4EB' => [
+            'snapshot_sha256'=>'a9b360fa011fc7b6df44a768c14520ca7b9cf836424eab3eb90efeddbb52b344',
+            'ref_no'=>'CA202612','consignment_no'=>'IC996322612080001',
+        ],
+    ],
     'ca_customer_code' => env('WLWY_CA_CUSTOMER_CODE'),
 ];
