@@ -117,11 +117,11 @@ final class AllocationCostReviewController
         $settings->assertAdministrator($request->user());
         $data = $request->validate([
             'decision' => ['required', 'in:approve,reject'],
-            'note' => ['required', 'string', 'max:1000'],
+            'note' => ['required_if:decision,reject', 'nullable', 'string', 'max:1000'],
             'fingerprint' => ['required', 'string', 'size:64'],
             'actual_usd' => ['nullable', 'numeric', 'min:0', 'max:999999', 'decimal:0,2'],
         ]);
-        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'], $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null);
+        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'] ?? '', $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null);
         return response()->json(['status' => $row->status]);
     }
 

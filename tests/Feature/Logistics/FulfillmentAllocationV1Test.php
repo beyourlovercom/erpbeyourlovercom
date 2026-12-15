@@ -1182,7 +1182,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertFalse(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists());
         $this->postJson($base.'/manual', ['assignments' => $assignments])->assertStatus(409);
         $url = '/logistics/allocation-cost-review/'.$order->id.'/decide';
-        $payload = ['decision' => 'approve', 'note' => '已核实拆单必要', 'fingerprint' => $review['fingerprint']];
+        $payload = ['decision' => 'approve', 'fingerprint' => $review['fingerprint']];
         $this->postJson($url, $payload)->assertForbidden();
         $alt = '/logistics/allocation-cost-review/'.$order->id.'/alternatives?fingerprint='.$review['fingerprint'];
         $this->getJson($alt)->assertForbidden();
@@ -1250,6 +1250,9 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->actingAs($operator)->postJson($base.'/manual', $payload)->assertOk()->assertJsonPath('status', 'cost_review_pending');
         $fingerprint = $order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
         $url = '/logistics/allocation-cost-review/'.$order->id.'/decide';
+        $this->actingAs($admin)->postJson($url, ['decision' => 'reject', 'fingerprint' => $fingerprint])->assertUnprocessable()->assertJsonValidationErrors('note');
+        $this->postJson($url, ['decision' => 'reject', 'note' => '   ', 'fingerprint' => $fingerprint])->assertUnprocessable()->assertJsonValidationErrors('note');
+        $this->assertSame('cost_review_pending', $order->fresh()->fulfillmentAllocation->status);
         $decision = ['decision' => 'reject', 'note' => '请核实较便宜仓库', 'fingerprint' => $fingerprint];
         $this->actingAs($admin)->postJson($url, $decision)->assertOk()->assertJsonPath('status', 'cost_review_rejected');
         $this->assertTrue(app(LogisticsStatusSummary::class)->pendingAllocationQuery()->whereKey($order->id)->exists());

@@ -797,7 +797,8 @@ final class FulfillmentAllocationSubmissionService
     {
         $settings = app(AllocationCostReviewSettings::class);
         $settings->assertAdministrator($actor);
-        abort_unless(in_array($decision, ['approve', 'reject'], true) && trim($note) !== '', 422, '请填写审核原因。');
+        abort_unless(in_array($decision, ['approve', 'reject'], true), 422, '审核操作无效。');
+        abort_if($decision === 'reject' && trim($note) === '', 422, '请填写驳回原因。');
         abort_if($actualUsd !== null && (! is_finite($actualUsd) || $actualUsd < 0 || $actualUsd > 999999), 422, '实际费用无效。');
 
         return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings): FulfillmentAllocation {
