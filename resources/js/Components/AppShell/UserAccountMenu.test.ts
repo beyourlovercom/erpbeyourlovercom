@@ -71,6 +71,10 @@ describe('UserAccountMenu', () => {
     await wrapper.get('.shell-account-trigger').trigger('click')
     await wrapper.findAll('.shell-account-action')[1].trigger('click')
     expect(router.visit).toHaveBeenCalledWith('/account/password')
+
+    await wrapper.get('.shell-account-trigger').trigger('click')
+    await wrapper.findAll('.shell-account-action')[2].trigger('click')
+    expect(router.visit).toHaveBeenCalledWith('/account/mailboxes')
   })
 
   it('posts logout through the existing route', async () => {

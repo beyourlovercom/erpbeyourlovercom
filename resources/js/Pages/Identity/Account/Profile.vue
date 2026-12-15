@@ -30,6 +30,7 @@ const submit = () => form.patch('/account/profile', { preserveScroll: true })
     <section class="mvp-page account-self-page">
       <div class="mvp-page-heading">
         <div><p class="mvp-kicker">账户设置</p><h2>个人信息</h2></div>
+        <a class="mvp-button" href="/account/mailboxes">我的邮箱</a>
       </div>
       <form class="mvp-form" @submit.prevent="submit">
         <p class="mvp-muted">这里只修改当前登录账户自己的资料；角色、权限和启用状态仍由管理员管理。</p>
