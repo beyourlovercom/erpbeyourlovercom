@@ -46,7 +46,6 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
         Route::post('/{id}/moreplus-inbound/blue', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'blue'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/carton', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'carton'])->whereNumber('id');
         Route::post('/{id}/moreplus-inbound/download', [\App\Modules\Logistics\Application\ShipOut\MorePlusRestockController::class, 'download'])->whereNumber('id');
-        Route::get('/{id}/ca-inbound/test-download/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'testDownload'])->whereNumber('id')->whereIn('kind',['warehouse','factory','all']);
         Route::post('/{id}/ca-inbound/preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'preview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/sku-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'skuPreview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/sku-register', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'skuRegister'])->whereNumber('id');
