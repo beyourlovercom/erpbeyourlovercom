@@ -91,6 +91,76 @@ final class CanadaRestockDocuments
         $files['manifest.json']=json_encode($manifest,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR);
         return $this->zip($files);
     }
+    /** One click: use current source evidence, never require ordinary download preapproval. */
+    public function oneClick(int $id,string $kind,Authenticatable $actor):array
+    {
+        $warnings=[];$review=[];
+        if($kind==='carton'){
+            // Preserve frozen cached official bytes when present; never generate substitute labels here.
+            $row=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
+            if($row&&$row->status==='verified'&&$row->label_source==='official'&&$row->label_sha256){
+                [$row,,$proof]=$this->inbounds->labelContext($id);
+                $bytes=base64_decode((string)$row->label_pdf_base64,true);
+                if(!$bytes||!hash_equals($row->label_sha256,hash('sha256',$bytes)))throw new RuntimeException('CA_LABEL_CACHE_CORRUPT');
+                return ['status'=>'ready','bytes'=>$bytes,'review'=>['consignment_no'=>$proof['consignment_no'],'source'=>'official_cache'],'warnings'=>[]];
+            }
+            [$review,$c,$proof]=$this->inbounds->automaticDocumentContext($id);
+            if(!$review['carton_ready'])throw new RuntimeException('CA_DOCUMENT_NOT_APPROVED');
+            $bytes=$this->cartons->independent($c,$proof);
+            if($bytes===null)return ['status'=>'pending','retry_after'=>30];
+            foreach($review['differences'] as $d)$warnings[]='第'.$d['carton'].'箱装箱资料有差异，官方原件已保留';
+            return ['status'=>'ready','bytes'=>$bytes,'review'=>$review,'warnings'=>$warnings];
+        }
+        if($kind==='all')return $this->availablePackage($id,$actor);
+        [$review,$proof,$barcodes]=$this->inbounds->catalogDocumentContext($id);
+        foreach((array)$review['missing'] as $sku=>$why)$warnings[]=$sku.'：'.$why;
+        if(!$review['print_approved'])return ['status'=>'unavailable','reason'=>'CA_SKU_LABEL_APPROVAL_REQUIRED','warnings'=>$warnings,'review'=>$review];
+        if(!$review[$kind.'_ready'])return ['status'=>'unavailable','reason'=>'CA_LABEL_WAREHOUSE_BARCODE_UNCONFIRMED','warnings'=>$warnings,'review'=>$review];
+        $r=$kind==='sku'?$this->independentSku($proof,$review):$this->independentBlue($id,$barcodes,$actor);
+        if($r['status']!=='ready')return $r;
+        return ['status'=>'ready','bytes'=>$r['zip'],'review'=>$review,'warnings'=>$warnings,'partial'=>$kind==='sku'&&count((array)$review['missing'])>0];
+    }
+    private function availablePackage(int $id,Authenticatable $actor):array
+    {
+        $order=DB::table('independent_restock_orders')->find($id);
+        abort_unless($order&&$order->status==='final',409);
+        $v=DB::table('independent_restock_versions')->where('order_id',$id)->where('version',2)->first();
+        abort_unless($v,409);
+        $p=json_decode($v->payload,true,512,JSON_THROW_ON_ERROR);
+        $p=\App\Modules\Inventory\Application\IndependentRestock\DocumentSnapshot::completeMissingAddress($p,$order);
+        $p['document_date']??=substr((string)$v->created_at,0,10);
+        $book=app(\App\Modules\Inventory\Application\IndependentRestock\RestockWorkbook::class)->build($p,2);
+        $path=tempnam(sys_get_temp_dir(),'ca-pipl-');if(!$path)throw new RuntimeException('CA_PACKAGE_TEMP_FAILED');
+        try{(new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);$pi=file_get_contents($path);if(!$pi)throw new RuntimeException('CA_PI_ARTIFACT_CORRUPT');}
+        finally{$book->disconnectWorksheets();@unlink($path);}
+        $files=['PI-PL.xlsx'=>$pi];$manifest=['snapshot_hash'=>hash('sha256',$v->payload),'documents'=>['pi_pl'=>['status'=>'ready']]];$warnings=[];
+        foreach(['carton'=>'官方箱唛.pdf','sku'=>'仓库SKU标签.zip','blue'=>'蓝标.zip'] as $kind=>$name){
+            try{$r=$this->oneClick($id,$kind,$actor);}
+            catch(RuntimeException $e){if(!preg_match('/^CA_[A-Z_]+$/D',$e->getMessage()))throw $e;$r=['status'=>'unavailable','reason'=>$e->getMessage()];}
+            $entry=array_diff_key($r,['bytes'=>true]);
+            if($r['status']==='ready'){$files[$name]=$r['bytes'];$entry['file']=$name;}
+            else {
+                $label=['carton'=>'官方箱唛','sku'=>'仓库SKU标签','blue'=>'蓝标'][$kind];
+                $reason=match($r['reason']??''){
+                    'CA_SKU_LABEL_APPROVAL_REQUIRED'=>'尚未完成实物打印验收',
+                    'CA_LABEL_WAREHOUSE_BARCODE_UNCONFIRMED'=>'缺少可核实的仓库商品条码',
+                    'CA_DOCUMENT_REFERENCE_NOT_FOUND'=>'尚未找到对应仓库入库单',
+                    'CA_DOCUMENT_REFERENCE_CONFLICT','CA_INBOUND_QUERY_AMBIGUOUS'=>'仓库单据对应关系待核实',
+                    'CA_DOCUMENT_NOT_APPROVED'=>'仓库尚未审核入库单',
+                    ''=>'正在生成',
+                    default=>'暂不可用（'.$r['reason'].'）',
+                };
+                $warnings[]=$label.'：'.$reason;
+            }
+            $warnings=array_merge($warnings,$r['warnings']??[]);
+            $manifest['documents'][$kind]=$entry;
+        }
+        $manifest['partial']=count($files)!==4||count((array)($manifest['documents']['sku']['review']['missing']??[]))>0;
+        $manifest['files']=array_map(fn($b)=>hash('sha256',$b),$files);
+        $files['manifest.json']=json_encode($manifest,JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR);
+        $files['资料说明.txt']="备货资料包（仅含当前真实可用资料）\r\n".implode("\r\n",array_unique($warnings))."\r\n详情见 manifest.json；缺失或生成中资料可稍后单独下载。";
+        return ['status'=>'ready','bytes'=>$this->zip($files)['zip'],'review'=>$manifest,'warnings'=>array_values(array_unique($warnings)),'partial'=>$manifest['partial']];
+    }
     public function download(int $id,string $kind,?Authenticatable $actor=null):array
     {
         [$row,,$proof]=$this->inbounds->labelContext($id);

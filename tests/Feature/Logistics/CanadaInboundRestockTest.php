@@ -333,6 +333,55 @@ final class CanadaInboundRestockTest extends TestCase
         $this->assertDatabaseHas('ca_restock_inbounds',['order_id'=>$this->id,'label_source'=>'official','label_sha256'=>hash('sha256',$bytes),'label_url_encrypted'=>null]);
         self::assertSame(1,count(array_filter($this->calls,fn($x)=>$x==='fu.wms.inbound.getLabel')));
     }
+    public function test_one_click_carton_resolves_exact_reference_without_input():void
+    {
+        $this->labelMode='official';
+        $bytes='%PDF-1.4 fixture';
+        $mock=\Mockery::mock(CanadaLabelDownload::class);$mock->shouldReceive('fetch')->once()->with('https://static.wlwytech.com/fixture.pdf')->andReturn($bytes);
+        $this->app->instance(CanadaLabelDownload::class,$mock);
+        $verify=\Mockery::mock(CanadaPdfVerifier::class);$verify->shouldReceive('verify')->once();
+        $this->app->instance(CanadaPdfVerifier::class,$verify);
+        $response=$this->post($this->base.'/one-click/carton')->assertOk()->assertHeader('Content-Type','application/pdf');
+        self::assertSame($bytes,$response->getContent());
+        self::assertStringContainsString('第1箱',rawurldecode($response->headers->get('X-CA-Document-Warnings')));
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+        $this->assertDatabaseCount('warehouse_inventory',0);
+        self::assertNotContains('grl.wms.inbound.create',$this->calls);
+    }
+    public function test_one_click_legacy_reference_is_exact_and_snapshot_fenced():void
+    {
+        $v=DB::table('independent_restock_versions')->where('order_id',$this->id)->where('version',2)->first();
+        $this->remote['ref_no']='LEGACY-REF';
+        config(['wlwy.ca_document_legacy_references'=>['RESTOCK-TEST-1'=>['snapshot_sha256'=>hash('sha256',$v->payload),'ref_no'=>'LEGACY-REF','consignment_no'=>$this->remote['consignment_no']]]]);
+        $ctx=app(CanadaInboundService::class)->automaticDocumentContext($this->id);
+        self::assertSame('LEGACY-REF',$ctx[0]['reference']);
+        self::assertSame($this->remote['consignment_no'],$ctx[0]['consignment_no']);
+        config(['wlwy.ca_document_legacy_references.RESTOCK-TEST-1.snapshot_sha256'=>str_repeat('0',64)]);
+        $this->postJson($this->base.'/one-click/carton')->assertUnprocessable();
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+    }
+    public function test_one_click_package_keeps_pi_when_carton_and_labels_missing():void
+    {
+        $this->remote=[];$this->labelMode='catalog_partial';
+        $mock=\Mockery::mock(CanadaPdfVerifier::class);$mock->shouldReceive('verify')->once();
+        $this->app->instance(CanadaPdfVerifier::class,$mock);
+        $r=$this->post($this->base.'/one-click/all')->assertOk()->assertHeader('X-CA-Document-Partial','1');
+        $path=tempnam(sys_get_temp_dir(),'ca-v27-test');file_put_contents($path,$r->getContent());
+        try{$z=new \ZipArchive();self::assertTrue($z->open($path));$m=json_decode($z->getFromName('manifest.json'),true);
+        self::assertTrue($m['partial']);self::assertNotFalse($z->getFromName('PI-PL.xlsx'));self::assertNotFalse($z->getFromName('仓库SKU标签.zip'));self::assertFalse($z->getFromName('官方箱唛.pdf'));self::assertSame('CA_DOCUMENT_REFERENCE_NOT_FOUND',$m['documents']['carton']['reason']);self::assertSame('CA_LABEL_WAREHOUSE_BARCODE_UNCONFIRMED',$m['documents']['blue']['reason']);$z->close();}finally{unlink($path);}
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+    }
+    public function test_one_click_sku_blue_use_catalog_without_inbound_and_keep_permission():void
+    {
+        $this->labelMode='catalog_full';
+        $this->postJson($this->base.'/one-click/blue')->assertStatus(202);
+        $this->postJson($this->base.'/one-click/blue')->assertStatus(202);
+        $this->assertDatabaseCount('warehouse_restock_document_jobs',1);
+        self::assertNotContains('fu.wms.inbound.getlist',$this->calls);
+        Gate::define('logistics.operate',fn()=>false);
+        $this->postJson($this->base.'/one-click/sku')->assertForbidden();
+        $this->assertDatabaseCount('ca_restock_inbounds',0);
+    }
     public function test_independent_official_pdf_warns_on_sku_difference_without_binding():void
     {
         $this->remote['lstsku'][0]['sku_code']='CA-A-DIFFERENT';

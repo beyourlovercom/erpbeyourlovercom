@@ -151,6 +151,26 @@ final class CanadaInboundService
         $r=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
         return $r?['status'=>$r->status,'consignment_no'=>$r->consignment_no,'remote_status'=>$r->remote_status,'label_ready'=>filled($r->label_sha256),'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')]:['status'=>'not_created','label_ready'=>false,'sku_registration_enabled'=>(bool)config('wlwy.ca_sku_registration_enabled')];
     }
+    /** Exact automatic document identity; not an inbound binding or stock operation. */
+    public function automaticDocumentContext(int $id):array
+    {
+        [$order,$version,$c,$customer]=$this->context($id);
+        $bound=DB::table('ca_restock_inbounds')->where('order_id',$id)->first();
+        if($bound&&$bound->consignment_no)return $this->documentContext($id,$bound->consignment_no);
+        $ref=$bound->reference??$order->reference;
+        $legacy=config('wlwy.ca_document_legacy_references',[])[$order->reference]??null;
+        if(!$bound&&is_array($legacy)&&hash_equals($legacy['snapshot_sha256'],hash('sha256',$version->payload)))$ref=$legacy['ref_no'];
+        else $legacy=null;
+        $rows=$this->lookup($c,['ref_no'=>$ref,'warehouse_code'=>'CA02']);
+        $r=$rows[0]??[];
+        if(!$rows)throw new RuntimeException('CA_DOCUMENT_REFERENCE_NOT_FOUND');
+        if(($r['ref_no']??null)!==$ref||($r['customer_code']??null)!==$customer||($r['to_warehouse_code']??null)!=='CA02'
+            ||!is_string($r['consignment_no']??null)||($legacy&&$r['consignment_no']!==$legacy['consignment_no']))
+            throw new RuntimeException('CA_DOCUMENT_REFERENCE_CONFLICT');
+        $ctx=$this->documentContext($id,$r['consignment_no']);
+        if($ctx[0]['reference']!==$ref)throw new RuntimeException('CA_DOCUMENT_REFERENCE_CONFLICT');
+        return $ctx;
+    }
     /** Read-only document selection, never an inbound claim or stock operation. */
     public function documentContext(int $id,string $ic):array
     {

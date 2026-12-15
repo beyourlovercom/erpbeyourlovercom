@@ -54,6 +54,7 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
         Route::post('/{id}/ca-inbound/refresh', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'refresh'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/blue', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'requestBlue'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/documents/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'downloadDocuments'])->whereNumber('id')->whereIn('kind',['all','sku','blue']);
+        Route::post('/{id}/ca-inbound/one-click/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'oneClickDocument'])->whereNumber('id')->whereIn('kind',['carton','sku','blue','all']);
         Route::post('/{id}/ca-inbound/document-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'documentPreview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/catalog-document-preview', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'catalogDocumentPreview'])->whereNumber('id');
         Route::post('/{id}/ca-inbound/independent-document/{kind}', [\App\Modules\Logistics\Application\Wlwy\CanadaInboundController::class, 'independentDocument'])->whereNumber('id')->whereIn('kind',['carton','sku','blue']);
