@@ -133,10 +133,10 @@ final class TicketClaimLedgerTest extends TestCase
         $f=$this->fixture('damaged');
         $company=Company::query()->create(['name'=>'Synthetic Factory','legal_name'=>'Synthetic Factory Ltd','status'=>'active']);
         $url='/ticket-os/'.$f['ticket']->id;
-        $this->postJson($url.'/claims',['kind'=>'factory','replacement_order_id'=>$f['replacement']->id,'company_id'=>$company->id,'evidence_reference'=>'Synthetic PO proof'])->assertStatus(422);
+        $this->postJson($url.'/claims',['kind'=>'factory','factory_proof_type'=>'purchase_order','factory_proof_reference'=>'SYN-PO-001','replacement_order_id'=>$f['replacement']->id,'company_id'=>$company->id,'evidence_reference'=>'Synthetic PO proof'])->assertStatus(422);
         $this->post($url.'/diagnoses',['category'=>'function','symptom'=>'Synthetic issue','root_cause'=>'Verified test defect','responsibility'=>'factory','evidence_reference'=>'TEST-DEFECT','order_item_id'=>$f['item']->id])->assertRedirect();
         $diagnosis=DB::table('support_ticket_diagnoses')->value('id');
-        $input=['kind'=>'factory','replacement_order_id'=>$f['replacement']->id,'company_id'=>$company->id,'diagnosis_id'=>$diagnosis,'evidence_reference'=>'Synthetic PO proves production identity'];
+        $input=['kind'=>'factory','factory_proof_type'=>'purchase_order','factory_proof_reference'=>'SYN-PO-001','replacement_order_id'=>$f['replacement']->id,'company_id'=>$company->id,'diagnosis_id'=>$diagnosis,'evidence_reference'=>'Synthetic PO proves production identity'];
         $this->post($url.'/claims',$input)->assertRedirect();
         $id=(int)DB::table('support_claims')->value('id');
         $this->assertDatabaseHas('support_claims',['id'=>$id,'kind'=>'factory','company_id'=>$company->id,'counterparty_name'=>'Synthetic Factory Ltd']);
@@ -217,7 +217,7 @@ final class TicketClaimLedgerTest extends TestCase
         $company=Company::query()->create(['name'=>'Synthetic Factory','status'=>'active']);
         $this->post($url.'/diagnoses',['category'=>'function','symptom'=>'Synthetic defect','root_cause'=>'Private customer detail example@test.invalid','responsibility'=>'factory','evidence_reference'=>'PRIVATE-EVIDENCE','order_item_id'=>$f['item']->id])->assertRedirect();
         $d=DB::table('support_ticket_diagnoses')->value('id');
-        $this->post($url.'/claims',['kind'=>'factory','replacement_order_id'=>$f['replacement']->id,'diagnosis_id'=>$d,'company_id'=>$company->id,'evidence_reference'=>'Private proof'])->assertRedirect();
+        $this->post($url.'/claims',['kind'=>'factory','factory_proof_type'=>'purchase_order','factory_proof_reference'=>'SYN-PO-001','replacement_order_id'=>$f['replacement']->id,'diagnosis_id'=>$d,'company_id'=>$company->id,'evidence_reference'=>'Private proof'])->assertRedirect();
         $id=(int)DB::table('support_claims')->value('id');
         $query='/ticket-os/reports/export?mode=month&from='.now('Asia/Shanghai')->toDateString().'&report=external&kind=factory&target_id='.$company->id;
         $book=$this->reportBook($query);
@@ -331,8 +331,9 @@ final class TicketClaimLedgerTest extends TestCase
     {
         $f=$this->fixture();$actor=$f['actor'];
         $now=now();$stamp=$now->toDateTimeString();$day=$now->toDateString();
+        $count=getenv('BYL_TICKET_VOLUME')==='3000'?3000:1000;
         $rows=[];
-        for($i=0;$i<1000;$i++)$rows[]=[
+        for($i=0;$i<$count;$i++)$rows[]=[
             'support_ticket_id'=>$f['ticket']->id,'root_order_id'=>$f['root']->id,'replacement_order_id'=>$f['replacement']->id,
             'kind'=>'logistics','identity_key'=>hash('sha256','scale-'.$i),'warehouse_id'=>$f['wh1']->id,'counterparty_name'=>'Synthetic Scale Warehouse',
             'identity_snapshot'=>json_encode(['root_number'=>'SCALE-'.$i,'replacement_number'=>'SCALE-R-'.$i,'original_carrier'=>'USPS','original_tracking_number'=>'SCALE-TRACK-'.$i]),
@@ -350,12 +351,79 @@ final class TicketClaimLedgerTest extends TestCase
         $p=\App\Modules\Support\Application\TicketOS\TicketReportPeriod::from(['mode'=>'month']);
         $start=microtime(true);
         $data=app(\App\Modules\Support\Application\TicketOS\TicketReportService::class)->claims($actor,$p,'logistics',$f['wh1']->id);
-        self::assertCount(1000,$data['rows']);self::assertSame(6000000,$data['totals'][0]['ending_confirmed_due']);
+        self::assertCount($count,$data['rows']);self::assertSame($count*6000,$data['totals'][0]['ending_confirmed_due']);
         $book=app(\App\Modules\Support\Application\TicketOS\TicketReportWorkbook::class)->claims($data);
         $path=tempnam(sys_get_temp_dir(),'ticket-volume-');
         try{(new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);self::assertGreaterThan(10000,filesize($path));}
         finally{unlink($path);$book->disconnectWorksheets();}
-        fwrite(STDOUT,sprintf("SYNTHETIC_1000_CLAIMS_4000_EVENTS_XLSX_SECONDS=%.3f PEAK_MB=%.1f\n",microtime(true)-$start,memory_get_peak_usage(true)/1048576));
+        fwrite(STDOUT,sprintf("SYNTHETIC_%d_CLAIMS_%d_EVENTS_XLSX_SECONDS=%.3f PEAK_MB=%.1f\n",$count,$count*4,microtime(true)-$start,memory_get_peak_usage(true)/1048576));
+    }
+
+    public function test_verified_mixed_costs_use_explicit_existing_usd_snapshot_and_freeze_source():void
+    {
+        $f=$this->fixture();$id=$this->createLogistics($f);$url='/ticket-os/claims/'.$id.'/events';
+        $f['b']->update(['currency'=>'CNY','amount'=>'350.00','source_reference'=>'synthetic-finance-bill','exchange_rate'=>'0.14000000','exchange_rate_date'=>now()->toDateString(),'exchange_rate_source'=>'synthetic-approved','base_currency'=>'USD','base_amount'=>'48.99']);
+        $inputs=['cost_ids'=>[$f['a']->id,$f['b']->id],'responsibility_bps'=>10000,'other_recovery'=>'0','settlement_currency'=>'USD'];
+        $this->postJson($url,$this->event($id,'prepare',$inputs))->assertStatus(422);
+        self::assertSame(0,DB::table('support_claim_costs')->count());
+        $f['b']->update(['base_amount'=>'49.00']);
+        $this->post($url,$this->event($id,'prepare',$inputs))->assertRedirect();
+        $this->assertDatabaseHas('support_claims',['id'=>$id,'currency'=>'USD','requested_minor'=>12900]);
+        $row=DB::table('support_claim_costs')->where('source_entry_id',$f['b']->id)->first();
+        self::assertSame('USD',$row->currency);self::assertSame(4900,(int)$row->amount_minor);
+        $snap=json_decode($row->source_snapshot,true);
+        self::assertSame('CNY',$snap['currency']);self::assertSame('350.00',$snap['amount']);self::assertSame('0.14000000',$snap['exchange_rate']);
+        $f['b']->update(['base_amount'=>'48.00']);self::assertSame('49.00',$snap['base_amount']);
+        self::assertSame('48.00',$f['b']->fresh()->base_amount);
+    }
+
+    public function test_refund_only_uses_matched_provider_revenue_and_refuses_duplicate_or_stale_source():void
+    {
+        $actor=$this->user(['customers.view','customers.operate','orders.view','analysis.view']);
+        $customer=Customer::query()->create(['name'=>'Synthetic refund','source_type'=>'manual']);
+        $root=$this->order($customer,['source_type'=>'woocommerce']);
+        $product=Product::query()->create(['sku'=>'REFUND-SKU','name'=>'Synthetic product','product_type'=>'simple']);
+        $item=$root->items()->create(['product_id'=>$product->id,'sku'=>$product->sku,'product_summary'=>'Synthetic product','quantity'=>1,'unit_price'=>'25.00','line_revenue'=>'25.00']);
+        $financial=$root->financials()->create(['currency'=>'USD','merchandise_list_amount'=>'25.00','discount_amount'=>'0.00','shipping_revenue'=>'0.00','refund_amount'=>'25.00','provider_order_total'=>'25.00','tax_collected'=>'0.00','refund_tax'=>'0.00','paid_at'=>now(),'provider'=>'woocommerce','provider_reference'=>'SYN-REFUND-ORDER','provider_order_status'=>'refunded','revenue_provenance'=>'provider_import','reconciliation_status'=>'matched']);
+        $company=Company::query()->create(['name'=>'Synthetic Refund Factory','status'=>'active']);
+        $this->actingAs($actor)->post('/ticket-os',['subject'=>'Synthetic refund','priority'=>'normal','order_id'=>$root->id])->assertRedirect();
+        $ticket=SupportTicket::query()->latest('id')->firstOrFail();$url='/ticket-os/'.$ticket->id;
+        $this->post($url.'/diagnoses',['category'=>'function','symptom'=>'Synthetic defect','root_cause'=>'Verified fault','responsibility'=>'factory','evidence_reference'=>'TEST-EVIDENCE','order_item_id'=>$item->id,'verified_defective_units'=>1])->assertRedirect();
+        $d=DB::table('support_ticket_diagnoses')->value('id');
+        $input=['kind'=>'factory','loss_basis'=>'refund_only','diagnosis_id'=>$d,'company_id'=>$company->id,'evidence_reference'=>'Synthetic factory claim','factory_proof_type'=>'production_batch','factory_proof_reference'=>'SYN-BATCH'];
+        $financial->update(['reconciliation_status'=>'unmatched']);
+        $this->postJson($url.'/claims',$input)->assertStatus(422);
+        $financial->update(['reconciliation_status'=>'matched']);
+        $this->post($url.'/claims',$input)->assertRedirect();
+        $this->postJson($url.'/claims',$input)->assertStatus(409);
+        $id=(int)DB::table('support_claims')->value('id');$events='/ticket-os/claims/'.$id.'/events';
+        $this->assertDatabaseHas('support_claims',['id'=>$id,'replacement_order_id'=>null]);
+        $payload=$this->event($id,'prepare',['cost_ids'=>[$financial->id],'responsibility_bps'=>8000,'other_recovery'=>'0']);
+        $financial->update(['refund_amount'=>'20.00']);
+        $this->postJson($events,$payload)->assertStatus(409);
+        $this->post($events,$this->event($id,'prepare',['cost_ids'=>[$financial->id],'responsibility_bps'=>8000,'other_recovery'=>'0']))->assertRedirect();
+        $this->assertDatabaseHas('support_claims',['id'=>$id,'requested_minor'=>1600]);
+        $source=json_decode(DB::table('support_claim_costs')->value('source_snapshot'),true);
+        self::assertSame('order_financials',$source['source_kind']);self::assertSame('20.00',$source['amount']);
+        self::assertSame('20.00',$financial->fresh()->refund_amount);
+    }
+
+    public function test_defect_quantity_requires_original_factory_line_and_deduplicates_latest_cumulative_observation():void
+    {
+        $f=$this->fixture('damaged');$f['root']->update(['source_type'=>'woocommerce']);
+        $f['root']->financials()->create(['currency'=>'USD','provider_order_status'=>'processing','paid_at'=>now(),'provider_order_total'=>'75.00','amount_paid'=>'75.00']);
+        $f['item']->update(['quantity'=>3]);
+        $url='/ticket-os/'.$f['ticket']->id.'/diagnoses';
+        $input=['category'=>'function','symptom'=>'Synthetic defect','root_cause'=>'Verified cause','responsibility'=>'factory','evidence_reference'=>'SYN-QA','order_item_id'=>$f['item']->id];
+        $this->postJson($url,$input+['verified_defective_units'=>4])->assertStatus(422);
+        $this->postJson($url,array_merge($input,['responsibility'=>'carrier','verified_defective_units'=>1]))->assertStatus(422);
+        $this->postJson($url,array_merge($input,['order_item_id'=>$f['replacement']->items()->first()->id,'verified_defective_units'=>1]))->assertStatus(422);
+        $this->post($url,$input+['verified_defective_units'=>1])->assertRedirect();
+        $this->post($url,$input+['verified_defective_units'=>2])->assertRedirect();
+        $query='/ticket-os/reports?mode=month&from='.now('Asia/Shanghai')->toDateString();
+        $this->get($query)->assertOk()->assertInertia(fn($p)=>$p->where('operations.sales_cohort.0.verified_defective_units',2)->where('operations.sales_cohort.0.unknown_defect_lines',0)->where('operations.sales_cohort.0.verified_defect_pct',66.67));
+        $this->post($url,$input)->assertRedirect();
+        $this->get($query)->assertOk()->assertInertia(fn($p)=>$p->where('operations.sales_cohort.0.verified_defective_units',0)->where('operations.sales_cohort.0.unknown_defect_lines',1));
     }
 
     public function test_claim_finance_scope_and_default_off():void

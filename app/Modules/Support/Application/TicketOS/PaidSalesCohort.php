@@ -28,19 +28,26 @@ final class PaidSalesCohort
         abort_if($items->count()>12000,422,'付费商品行超过安全范围，请缩小日期。');
         // Latest recorded diagnosis per original line as observed now, without counting duplicate events.
         $diagnoses=DB::table('support_ticket_diagnoses')->whereIn('order_item_id',$items->pluck('id'))
-            ->orderByDesc('id')->limit(30001)->get(['id','order_item_id','responsibility','category']);
+            ->orderByDesc('id')->limit(30001)->get(['id','order_item_id','responsibility','category','verified_defective_units']);
         abort_if($diagnoses->count()>30000,422,'质量记录超过安全范围。');
         $latest=$diagnoses->unique('order_item_id')->keyBy('order_item_id');
         $groups=[];
         foreach($items as $item){
             $sku=$item->source_sku?:$item->sku;
             if(blank($sku))continue;
-            $groups[$sku]??=['sku'=>$sku,'paid_units'=>0,'paid_lines'=>0,'factory_issue_lines'=>0];
+            $groups[$sku]??=['sku'=>$sku,'paid_units'=>0,'paid_lines'=>0,'factory_issue_lines'=>0,'verified_defective_units'=>0,'unknown_defect_lines'=>0];
             $groups[$sku]['paid_units']+=(int)$item->quantity;$groups[$sku]['paid_lines']++;
             $d=$latest->get($item->id);
-            if($d&&$d->responsibility==='factory'&&in_array($d->category,['charging','function','structure','appearance','packaging'],true))$groups[$sku]['factory_issue_lines']++;
+            if($d&&$d->responsibility==='factory'&&in_array($d->category,['charging','function','structure','appearance','packaging'],true)){
+                $groups[$sku]['factory_issue_lines']++;
+                if($d->verified_defective_units===null||(int)$d->verified_defective_units>(int)$item->quantity)$groups[$sku]['unknown_defect_lines']++;
+                else $groups[$sku]['verified_defective_units']+=(int)$d->verified_defective_units;
+            }
         }
-        foreach($groups as &$g)$g['affected_line_pct']=round($g['factory_issue_lines']*100/$g['paid_lines'],2);
+        foreach($groups as &$g){
+            $g['affected_line_pct']=round($g['factory_issue_lines']*100/$g['paid_lines'],2);
+            $g['verified_defect_pct']=round($g['verified_defective_units']*100/$g['paid_units'],2);
+        }
         unset($g);
         return array_values($groups);
     }

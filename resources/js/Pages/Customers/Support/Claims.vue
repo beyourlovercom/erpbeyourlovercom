@@ -17,8 +17,8 @@ const states=['draft','ready','submitted','acknowledged','disputed','confirmed',
 const search=(page=1)=>router.get('/ticket-os/claims',{kind:kind.value,state:state.value,q:q.value,overdue:overdue.value?1:0,warehouse_id:props.filters.warehouse_id,page},{preserveState:true,replace:true})
 const rows=computed(()=>props.claims.data.map(c=>({...c,number:'CLM-'+c.id,state:claimState(c.state),counterparty_name:c.counterparty_name+' · '+claimKind(c.kind),requested:money(c.requested_minor,c.currency),confirmed:money(c.confirmed_minor,c.currency),received:money(c.received_minor,c.currency),due:money(c.confirmed_minor-c.received_minor,c.currency),deadline:c.deadline??'未核实'})))
 const columns=[
- gridColumn<GridListRow>({field:'number',headerName:'追偿编号',width:135,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>'/ticket-os/claims/'+r.id}}),
- ...[['root_number','原订单',160],['counterparty_name','追偿对象',240],['state','状态',120],['requested','申请',125],['confirmed','确认',125],['received','已赔付',125],['due','已确认未赔付',155],['deadline','截止日',125]].map(([field,headerName,width])=>gridColumn<GridListRow>({field:String(field),headerName:String(headerName),width:Number(width)}))
+ gridColumn<GridListRow>({hide:true,field:'number',headerName:'追偿编号',width:135,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>'/ticket-os/claims/'+r.id}}),
+ ...[['root_number','原订单',160],['counterparty_name','追偿对象',240],['state','状态',120],['requested','申请',125],['confirmed','确认',125],['received','已赔付',125],['due','已确认未赔付',155],['deadline','截止日',125]].map(([field,headerName,width])=>gridColumn<GridListRow>({hide:true,field:String(field),headerName:String(headerName),width:Number(width)}))
 ]
 </script>
 <template>

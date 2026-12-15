@@ -19,8 +19,8 @@ const filter=(page=1)=>router.get('/ticket-os',{q:q.value,status:status.value,as
 const submit=()=>create.post('/ticket-os')
 const rows=computed(()=>props.tickets.data.map(t=>({...t,status:label(t.status),priority:label(t.priority),opened_at:t.opened_at?.slice(0,10)??'—'})))
 const columns=[
- gridColumn<GridListRow>({field:'number',headerName:'工单编号',width:165,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>'/ticket-os/'+r.id}}),
- ...[['subject','主题',260],['customer_name','客户',140],['priority','优先级',100],['assignee','负责人',120],['status','状态',120],['opened_at','创建日期',120]].map(([field,headerName,width])=>gridColumn<GridListRow>({field:String(field),headerName:String(headerName),width:Number(width)}))
+ gridColumn<GridListRow>({hide:true,field:'number',headerName:'工单编号',width:165,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>'/ticket-os/'+r.id}}),
+ ...[['subject','主题',260],['customer_name','客户',140],['priority','优先级',100],['assignee','负责人',120],['status','状态',120],['opened_at','创建日期',120]].map(([field,headerName,width])=>gridColumn<GridListRow>({hide:true,field:String(field),headerName:String(headerName),width:Number(width)}))
 ]
 const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v)){perPage.value=v;filter()}}
 </script>

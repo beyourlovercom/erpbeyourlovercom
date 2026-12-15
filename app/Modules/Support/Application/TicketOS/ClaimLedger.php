@@ -7,6 +7,8 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Customers\Infrastructure\Models\Company;
 use App\Modules\Finance\Infrastructure\Models\OrderCostEntry;
+use App\Modules\Finance\Infrastructure\Models\OrderFinancial;
+use App\Modules\Finance\Application\OrderAnalysisService;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -45,7 +47,10 @@ final class ClaimLedger
         abort_unless(self::allows($actor,true),403);
         $d=Validator::make($input,[
             'kind'=>['required',Rule::in(['factory','logistics'])],
-            'replacement_order_id'=>['required','integer','min:1'],
+            'replacement_order_id'=>['nullable','integer','min:1'],
+            'loss_basis'=>['nullable',Rule::in(['replacement','refund_only'])],
+            'factory_proof_type'=>['nullable',Rule::in(['purchase_order','production_batch','invoice','factory_confirmation'])],
+            'factory_proof_reference'=>['nullable','string','max:300'],
             'original_shipment_id'=>['nullable','integer','min:1'],
             'diagnosis_id'=>['nullable','integer','min:1'],
             'company_id'=>['nullable','integer','min:1'],
@@ -54,12 +59,29 @@ final class ClaimLedger
         ])->validate();
         return DB::transaction(function()use($actor,$ticket,$d):int{
             $ticket=SupportTicket::query()->lockForUpdate()->findOrFail($ticket->id);
-            $replacement=$this->order($actor,$ticket,(int)$d['replacement_order_id']);
-            abort_unless($replacement->fulfillment_role==='replacement' && $replacement->fulfillment_parent_id,422,'请选择真实补发单。');
-            $root=$this->order($actor,$ticket,(int)$replacement->fulfillment_parent_id);
+            $refundOnly=($d['loss_basis']??'replacement')==='refund_only';
+            $replacement=null;
+            if($refundOnly){
+                abort_unless($d['kind']==='factory'&&empty($d['replacement_order_id']),422,'仅工厂质量的无补发退款可使用此口径。');
+                $diag=DB::table('support_ticket_diagnoses')->where('support_ticket_id',$ticket->id)->where('id',$d['diagnosis_id']??0)->first();
+                abort_unless($diag&&$diag->order_item_id,422,'须明确原始商品行。');
+                $item=OrderItem::query()->findOrFail($diag->order_item_id);
+                $root=$this->order($actor,$ticket,(int)$item->order_id);
+                abort_unless(!$root->fulfillment_parent_id&&$root->items()->count()===1,422,'退款仅支持单原始商品行，禁止自行分摊多商品退款。');
+            }else{
+                $replacement=$this->order($actor,$ticket,(int)($d['replacement_order_id']??0));
+                abort_unless($replacement->fulfillment_role==='replacement' && $replacement->fulfillment_parent_id,422,'请选择真实补发单。');
+                $root=$this->order($actor,$ticket,(int)$replacement->fulfillment_parent_id);
+            }
             $root=Order::query()->lockForUpdate()->findOrFail($root->id);
-            $snapshot=['root_number'=>$root->erp_order_id,'replacement_number'=>$replacement->erp_order_id];
-            $row=['root_order_id'=>$root->id,'replacement_order_id'=>$replacement->id,'support_ticket_id'=>$ticket->id,'kind'=>$d['kind'],
+            if($refundOnly){
+                abort_unless($this->refundCandidate($root)!==null,422,'无可核实的已对账原单退款，或已存在补发/衍生订单。');
+                abort_if(DB::table('support_claims')->where('root_order_id',$root->id)->exists(),409,'该订单已有追偿，请先核对防止重复。');
+            }else{
+                abort_if(DB::table('support_claims')->where('root_order_id',$root->id)->whereNull('replacement_order_id')->exists(),409,'该订单已有退款追偿，请先核对避免重复。');
+            }
+            $snapshot=['root_number'=>$root->erp_order_id,'replacement_number'=>$replacement?->erp_order_id,'loss_basis'=>$refundOnly?'refund_only':'replacement'];
+            $row=['root_order_id'=>$root->id,'replacement_order_id'=>$replacement?->id,'support_ticket_id'=>$ticket->id,'kind'=>$d['kind'],
                 'created_by'=>$actor->id,'evidence_reference'=>$d['evidence_reference'],'deadline'=>$d['deadline']??null,'created_at'=>now(),'updated_at'=>now()];
             if($d['kind']==='logistics'){
                 $shipment=Shipment::query()->with('warehouse')->findOrFail($d['original_shipment_id']??0);
@@ -76,15 +98,17 @@ final class ClaimLedger
                 abort_unless($diagnosis && $diagnosis->responsibility==='factory' && filled($diagnosis->root_cause) && filled($diagnosis->evidence_reference) && $diagnosis->order_item_id,422,'须先确认具体商品、根因与工厂责任。');
                 $item=OrderItem::query()->findOrFail($diagnosis->order_item_id);
                 $itemOrder=$this->order($actor,$ticket,(int)$item->order_id);
-                abort_unless((int)$itemOrder->id===(int)$root->id && $replacement->fulfillment_reason!=='lost' && $item->fulfillmentSourceProductId()
+                abort_unless((int)$itemOrder->id===(int)$root->id&&$item->fulfillmentSourceProductId()
+                    && ($refundOnly||($replacement->fulfillment_reason!=='lost'
                     && $replacement->items()->exists() && $replacement->items()->get()->every(fn($i)=>$i->fulfillmentSourceProductId()===$item->fulfillmentSourceProductId())
                     && $root->items()->get()->filter(fn($i)=>$i->fulfillmentSourceProductId()===$item->fulfillmentSourceProductId())->count()===1
-                    && $replacement->items()->sum('quantity') <= $item->quantity,
-                    422,'首版仅支持原单明确商品、单一商品补发的工厂损失；混合商品或丢件请另行核对。');
+                    && $replacement->items()->sum('quantity') <= $item->quantity)),
+                    422,'须明确原始商品及同商品补发，或已核实单商品无补发退款。');
+                abort_unless(filled($d['factory_proof_type']??null)&&filled($d['factory_proof_reference']??null),422,'请登记生产工厂身份来源及证明编号。');
                 $company=Company::query()->whereNull('archived_at')->findOrFail($d['company_id']??0);
                 $key=hash('sha256','factory-item:'.$item->id);
                 $snapshot+=['item_id'=>$item->id,'sku'=>$item->sku,'product_id'=>$item->fulfillmentSourceProductId(),'company_id'=>$company->id,
-                    'factory_name'=>$company->legal_name?:$company->name,'factory_identity_source'=>'operator_attested','diagnosis_id'=>$diagnosis->id];
+                    'factory_name'=>$company->legal_name?:$company->name,'factory_identity_source'=>'operator_attested','factory_proof_type'=>$d['factory_proof_type'],'factory_proof_reference'=>$d['factory_proof_reference'],'diagnosis_id'=>$diagnosis->id];
                 $row+=['company_id'=>$company->id,'diagnosis_id'=>$diagnosis->id,'counterparty_name'=>$company->legal_name?:$company->name];
             }
             abort_if(DB::table('support_claims')->where('identity_key',$key)->exists(),409,'该原始包裹或商品已登记追偿，请使用已有记录。');
@@ -114,19 +138,66 @@ final class ClaimLedger
             && DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->where('order_id',$order->id)->exists();
     }
 
+    private function refundCandidate(Order $root,bool $lock=false):?array
+    {
+        if($root->fulfillment_parent_id||$root->items()->count()!==1||
+            DB::table('orders')->where('fulfillment_parent_id',$root->id)->exists())return null;
+        $query=$root->financials();
+        OrderAnalysisService::applyProviderRevenueReadyScope($query->getQuery());
+        if($lock)$query->lockForUpdate();
+        $f=$query->first();
+        if(!$f||$f->provider!=='woocommerce'||!filled($f->provider_reference)||!in_array($f->currency,self::CURRENCIES,true)||
+            bccomp((string)$f->refund_amount,'0',2)<=0)return null;
+        $commercial=bcadd(bcsub((string)$f->merchandise_list_amount,(string)$f->discount_amount,2),(string)$f->shipping_revenue,2);
+        if(bccomp((string)$f->refund_amount,$commercial,2)>0)return null;
+        $snapshot=$f->only(['id','order_id','refund_amount','refund_tax','currency','merchandise_list_amount','discount_amount','shipping_revenue','provider_order_total','paid_at','provider','provider_reference','provider_order_status','revenue_provenance','reconciliation_status','provider_modified_at','updated_at']);
+        return ['id'=>$f->id,'cost_type'=>'customer_refund','amount'=>(string)$f->refund_amount,'currency'=>$f->currency,'provenance'=>'provider_import','source_reference'=>$f->provider_reference,
+            'revision'=>hash('sha256',json_encode($snapshot,JSON_THROW_ON_ERROR)),'verified_usd'=>$f->currency==='USD'?(string)$f->refund_amount:null,'snapshot'=>$snapshot];
+    }
+
+    private function currentRefund(User $actor,object $c,bool $lock=false):?array
+    {
+        if($c->replacement_order_id!==null||$c->kind!=='factory')return null;
+        $root=Order::query()->find($c->root_order_id);
+        $ticket=SupportTicket::query()->find($c->support_ticket_id);
+        if(!$root||!$ticket||!$ticket->customer_id||(int)$root->customer_id!==(int)$ticket->customer_id||
+            !TicketWorkbenchAccess::orderAllowed($actor,$root)||
+            !DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->where('order_id',$root->id)->exists())return null;
+        if($lock)$root=Order::query()->lockForUpdate()->findOrFail($root->id);
+        return $this->refundCandidate($root,$lock);
+    }
+
     public function candidates(User $actor,object $c): array
     {
         abort_unless(self::allows($actor),403);
+        if($c->replacement_order_id===null){
+            $candidate=$this->currentRefund($actor,$c);
+            return $candidate?[array_diff_key($candidate,['snapshot'=>true])]:[];
+        }
         if (!$this->currentReplacement($actor,$c)) return [];
         return OrderCostEntry::query()->where('order_id',$c->replacement_order_id)->whereIn('cost_type',self::COST_TYPES)
             ->where('status','confirmed')->whereIn('provenance',self::ACTUAL)->whereIn('currency',self::CURRENCIES)
-            ->where('amount','>',0)->orderBy('id')->get()->map(fn($e)=>$e->only(['id','cost_type','amount','currency','provenance','source_reference'])+['revision'=>$this->costRevision($e)])->all();
+            ->where('amount','>',0)->orderBy('id')->get()->map(fn($e)=>$e->only(['id','cost_type','amount','currency','provenance','source_reference'])+['revision'=>$this->costRevision($e),'verified_usd'=>$this->verifiedUsd($e)])->all();
     }
 
     private function costRevision(OrderCostEntry $entry):string
     {
-        $fields=$entry->only(['id','order_id','cost_type','amount','currency','provenance','status','source_reference','effective_at','updated_at']);
+        $fields=$entry->only(['id','order_id','cost_type','amount','currency','provenance','status','source_reference','effective_at','updated_at','exchange_rate','exchange_rate_date','exchange_rate_source','base_amount','base_currency']);
         return hash('sha256',json_encode($fields,JSON_THROW_ON_ERROR));
+    }
+
+    /** Use only existing, arithmetically consistent Finance posting snapshots, never fetch a new FX rate. */
+    private function verifiedUsd(OrderCostEntry $e):?string
+    {
+        if($e->currency==='USD')return (string)$e->amount;
+        if($e->base_currency!=='USD'||!filled($e->source_reference)||!filled($e->exchange_rate_source)||!$e->exchange_rate_date||$e->base_amount===null||
+            !preg_match('/^\d{1,8}(?:\.\d{1,8})?$/D',(string)$e->exchange_rate)||bccomp((string)$e->exchange_rate,'0',8)<=0)return null;
+        // A materialized cost may already be in transaction currency; in that
+        // case the source rate is not a rate for the entry amount. Refuse an
+        // ambiguous or stale snapshot rather than reinterpret it.
+        $rounded=bcadd(bcmul((string)$e->amount,(string)$e->exchange_rate,10),'0.005',2);
+        if(bccomp($rounded,(string)$e->base_amount,2)!==0||bccomp($rounded,'0',2)<=0)return null;
+        return (string)$e->base_amount;
     }
 
     private function minor(string $amount):int
@@ -146,6 +217,7 @@ final class ClaimLedger
             'cost_ids'=>['exclude_unless:action,prepare','required','array','min:1','max:20'],'cost_ids.*'=>['integer','distinct','min:1'],
             'cost_revisions'=>['exclude_unless:action,prepare','required','array','min:1','max:20'],'cost_revisions.*'=>['required','string','regex:/^[a-f0-9]{64}$/D'],
             'responsibility_bps'=>['nullable','integer','min:1','max:10000'],
+            'settlement_currency'=>['exclude_unless:action,prepare','nullable',Rule::in(['USD'])],
             'other_recovery'=>['nullable','string','max:20'],'amount'=>['nullable','string','max:20'],
             'receipt_reference'=>['nullable','string','max:200'],
             'reverses_event_id'=>['exclude_unless:action,reverse_receipt','required','integer','min:1'],
@@ -164,28 +236,47 @@ final class ClaimLedger
             switch($d['action']){
                 case 'prepare':
                     abort_unless($from==='draft',409,'仅草稿可核定费用。');
-                    abort_unless($this->currentReplacement($actor,$c),409,'补发单关联已变化，请先核对原始追偿对象。');
                     abort_unless(!empty($d['cost_ids']) && isset($d['responsibility_bps'],$d['other_recovery']),422,'请选择实际成本并核对责任比例与已回收金额（含零）。');
+                    if($c->replacement_order_id===null){
+                        $candidate=$this->currentRefund($actor,$c,true);
+                        abort_unless($candidate&&count($d['cost_ids'])===1&&(int)$d['cost_ids'][0]===(int)$candidate['id'],422,'退款来源已变化或缺少对账证据。');
+                        abort_unless(isset($d['cost_revisions'][$candidate['id']])&&hash_equals($candidate['revision'],$d['cost_revisions'][$candidate['id']]),409,'退款金额已变化，请刷新。');
+                        $settlement=$candidate['currency'];
+                        abort_if(($d['settlement_currency']??null)==='USD'&&$settlement!=='USD',422,'该退款无已核实USD折算，不可换汇。');
+                        $gross=$this->minor($candidate['amount']);
+                        $key=hash('sha256','order-refund:'.$c->root_order_id);
+                        abort_if(DB::table('support_claim_costs')->where('source_key',$key)->exists(),409,'该实际退款已用于追偿。');
+                        DB::table('support_claim_costs')->insert(['claim_id'=>$id,'source_entry_id'=>$candidate['id'],'source_key'=>$key,'source_snapshot'=>json_encode($candidate['snapshot']+['cost_type'=>'customer_refund','amount'=>$candidate['amount'],'source_kind'=>'order_financials','settlement_currency'=>$settlement,'settlement_minor'=>$gross],JSON_THROW_ON_ERROR),'amount_minor'=>$gross,'currency'=>$settlement,'created_at'=>now(),'updated_at'=>now()]);
+                    }else{
+                    abort_unless($this->currentReplacement($actor,$c),409,'补发单关联已变化，请先核对原始追偿对象。');
                     $entries=OrderCostEntry::query()->where('order_id',$c->replacement_order_id)->whereIn('id',$d['cost_ids'])->orderBy('id')->lockForUpdate()->get();
                     abort_unless($entries->count()===count($d['cost_ids']),422,'费用必须来自该补发单。');
                     $currencies=$entries->pluck('currency')->unique();
-                    abort_unless($currencies->count()===1 && in_array($currencies->first(),self::CURRENCIES,true),422,'单笔追偿暂只支持同一两位小数币种。');
+                    abort_unless($currencies->every(fn($currency)=>in_array($currency,self::CURRENCIES,true)),422,'不支持的费用币种。');
+                    $convert=($d['settlement_currency']??null)==='USD';
+                    abort_unless($currencies->count()===1||$convert,422,'混合币种须明确选择 USD 结算并核对已有财务折算快照。');
+                    $settlement=$convert?'USD':$currencies->first();
                     $gross=0;
                     foreach($entries as $e){
                         abort_unless(in_array($e->cost_type,self::COST_TYPES,true)&&$e->status==='confirmed'&&in_array($e->provenance,self::ACTUAL,true),422,'估算或未确认费用不可用于正式追偿。');
                         abort_unless(isset($d['cost_revisions'][$e->id])&&hash_equals($this->costRevision($e),$d['cost_revisions'][$e->id]),409,'实际费用已变化，请刷新后重新核定。');
-                        $n=$this->minor((string)$e->amount);abort_if($n<=0,422,'费用必须大于零。');
+                        $original=$this->minor((string)$e->amount);abort_if($original<=0,422,'费用必须大于零。');
+                        $usd=$convert?$this->verifiedUsd($e):null;
+                        abort_if($convert&&$usd===null,422,'该费用缺少可核实的既有 USD 折算快照，禁止混合币种核定。');
+                        $n=$convert?$this->minor($usd):$original;
+                        abort_if($n<=0,422,'折算金额必须大于零。');
                         $key=hash('sha256','order-cost:'.$e->order_id.':'.$e->cost_type);
                         abort_if(DB::table('support_claim_costs')->where('source_key',$key)->exists(),409,'该费用已计入另一追偿，不得重复申请。');
-                        DB::table('support_claim_costs')->insert(['claim_id'=>$id,'source_entry_id'=>$e->id,'source_key'=>$key,'source_snapshot'=>json_encode($e->only(['id','order_id','cost_type','amount','currency','provenance','status','source_reference','effective_at']),JSON_THROW_ON_ERROR),'amount_minor'=>$n,'currency'=>$e->currency,'created_at'=>now(),'updated_at'=>now()]);
+                        DB::table('support_claim_costs')->insert(['claim_id'=>$id,'source_entry_id'=>$e->id,'source_key'=>$key,'source_snapshot'=>json_encode($e->only(['id','order_id','cost_type','amount','currency','provenance','status','source_reference','effective_at','exchange_rate','exchange_rate_date','exchange_rate_source','base_amount','base_currency'])+['settlement_currency'=>$settlement,'settlement_minor'=>$n],JSON_THROW_ON_ERROR),'amount_minor'=>$n,'currency'=>$settlement,'created_at'=>now(),'updated_at'=>now()]);
                         $gross+=$n;
+                    }
                     }
                     $recovery=$this->minor($d['other_recovery']);
                     abort_if($recovery>$gross,422,'已回收金额超过费用。');
                     $calculated=ClaimAmount::fromVerifiedGross($gross,$recovery,(int)$d['responsibility_bps']);
                     $net=$calculated['net_loss'];$requested=$calculated['requested'];
                     abort_if($requested<=0,422,'可追偿金额为零。');
-                    $updates=['currency'=>$currencies->first(),'net_minor'=>$net,'requested_minor'=>$requested,'other_recovery_minor'=>$recovery,'responsibility_bps'=>(int)$d['responsibility_bps']];
+                    $updates=['currency'=>$settlement,'net_minor'=>$net,'requested_minor'=>$requested,'other_recovery_minor'=>$recovery,'responsibility_bps'=>(int)$d['responsibility_bps']];
                     $to='ready';break;
                 case 'submit':
                     abort_unless($from==='ready',409,'请先核定费用，再登记实际提交凭证。');$to='submitted';break;

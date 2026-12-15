@@ -232,5 +232,17 @@
     "growth_bound": "One optional unique reference per existing claim event; reversal remains within 200 event cap.",
     "retention": "Preserve original receipt and reversal, never delete or overwrite financial evidence.",
     "recovery": "Disable feature and forward repair; refuse down when reversal evidence exists."
+  },
+  "2026_12_15_120000_add_verified_defect_quantity_to_ticket_diagnoses.php": {
+    "classification": "L1",
+    "growth_bound": "One optional integer per existing diagnosis, existing 100-per-ticket cap.",
+    "retention": "Keep immutable historical observations; missing stays unknown.",
+    "recovery": "Disable feature, forward repair; refuse down when verified quantities exist."
+  },
+  "2026_12_15_120100_allow_ticket_claim_without_replacement.php": {
+    "classification": "L1",
+    "growth_bound": "Nullable existing replacement reference for a bounded refund-only claim; no new table.",
+    "retention": "Preserve original refund evidence and claim identity.",
+    "recovery": "Disable feature, forward repair; refuse down on refund-only records."
   }
 }

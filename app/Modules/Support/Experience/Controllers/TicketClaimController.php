@@ -51,7 +51,7 @@ final class TicketClaimController
         $c=$ledger->claim($actor,$claim);
         $snapshot=json_decode($c->identity_snapshot,true,512,JSON_THROW_ON_ERROR);
         // Keep private evidence internal; do not expose hashes or unrelated finance records.
-        $fields=['id','support_ticket_id','kind','counterparty_name','state','currency','net_minor','requested_minor','confirmed_minor','received_minor','other_recovery_minor','responsibility_bps','deadline','evidence_reference'];
+        $fields=['id','root_order_id','support_ticket_id','kind','counterparty_name','state','currency','net_minor','requested_minor','confirmed_minor','received_minor','other_recovery_minor','responsibility_bps','deadline','evidence_reference'];
         $view=array_intersect_key((array)$c,array_flip($fields));
         return Inertia::render('Customers/Support/ClaimDetail',[
             'claim'=>$view,'identity'=>$snapshot,
