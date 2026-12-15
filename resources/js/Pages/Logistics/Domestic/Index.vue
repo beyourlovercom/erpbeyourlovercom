@@ -192,6 +192,7 @@ const bulkOptions = computed<BulkChoice[]>(()=>{
     selectedBulkOrderIds.value.includes(row.order_id) && eligibleForBatchTracking(row))) {
     result.push({value:'sync-tracking',label:'批量同步官网物流'})
   }
+  if (props.canOperate && props.view==='pending') result.push({value:'confirm-ship',label:'批量确认发货'})
   if (props.canArchive && props.view!=='frozen') result.push({value:'archive',label:'批量归档'})
   return result
 })
@@ -820,10 +821,64 @@ const submitReject = () => {
       onFinish:()=>{reviewBusy.value=false},
     })
 }
+// Confirm an already completed physical handoff, never create a carrier order.
+const confirmBatchShip = async () => {
+  if (bulkBusy.value || !props.canOperate || props.view!=='pending') return
+  const ids=[...selectedBulkOrderIds.value]
+  const failed:{id:number;label:string;message:string}[]=[]
+  const ready:{row:Row;tracking:string;label:string}[]=[]
+  for(const id of ids){
+    const row=props.rows.data.find(item=>item.order_id===id)
+    const label=row?.erp_order_id??String(id)
+    const tracking=row?.tracking_number?.trim()??''
+    const message=!row||!canQuickShip(row)?'订单已不在可发货状态'
+      :inlineBusy.value[id]||carrierBusy.value[id]?'订单正在处理中'
+      :!carrierReady(row)?'请先人工确认物流商及服务类型'
+      :!tracking?'请先保存真实发货单号'
+      :trackingTextChanged(row)?'单号存在未保存变更，请先保存或刷新核对':''
+    if(message||!row)failed.push({id,label,message})
+    else ready.push({row,tracking,label})
+  }
+  if(!ready.length){
+    publishGlobalFeedback({state:'BLOCKED',title:'没有可确认发货的订单',message:failed.map(item=>item.label+'：'+item.message).join('；')})
+    return
+  }
+  if(!window.confirm('确认以下 '+ready.length+' 单均已实际交付物流商？\n'+ready.map(item=>item.label+'：'+item.tracking).join('\n')+(failed.length?'\n另有 '+failed.length+' 单不符合条件，将保留待处理。':'')+'\n仅登记真实发货，沿用原官网同步流程。'))return
+  bulkBusy.value=true
+  let shipped=0
+  const syncFailed:string[]=[]
+  for(const {row} of ready)inlineBusy.value[row.order_id]=true
+  try{
+    for(const {row,tracking,label} of ready){
+      try{
+        const result=await withManualBusinessRisk('订单 '+label,{tracking_number:tracking},
+          payload=>axios.post('/logistics/china/orders/'+row.order_id+'/quick-ship',payload,{headers:{Accept:'application/json'}}))
+        if(!result){failed.push({id:row.order_id,label,message:'已取消风险确认'});continue}
+        if(result.data?.status!=='shipped')throw Error('发货结果未确认，请刷新核对。')
+        shipped++
+        if(result.data.sync_status==='handoff_failed')syncFailed.push(label)
+      }catch(error){
+        const message=axios.isAxiosError(error)?String(error.response?.data?.errors?.tracking_number?.[0]??error.response?.data?.message??'发货结果未确认，请刷新核对。')
+          :error instanceof Error?error.message:'发货结果未确认，请刷新核对。'
+        failed.push({id:row.order_id,label,message})
+      }
+    }
+    selectedBulkOrderIds.value=failed.map(item=>item.id)
+    for(const item of failed)inlineErrors.value[item.id]=item.message
+    publishGlobalFeedback({state:syncFailed.length?'ERROR':failed.length?'BLOCKED':'SUCCESS',
+      title:'批量确认发货：成功 '+shipped+' 条，未确认 '+failed.length+' 条',
+      message:[...failed.map(item=>item.label+'：'+item.message),...syncFailed.map(label=>label+'：ERP 已发货，官网同步任务登记失败，请核对。')].join('；')||'ERP 已登记真实发货，请查看实际官网同步状态。'})
+    router.reload({only:props.orderFields?['rows','viewCounts','orderFields']:['rows','viewCounts']})
+  }finally{
+    for(const {row} of ready)inlineBusy.value[row.order_id]=false
+    bulkBusy.value=false
+  }
+}
 const applyGridBatch = async (payload:{action:string;reason:string}) => {
   if (bulkBusy.value || !selectedBulkOrderIds.value.length
     || !bulkOptions.value.some(option=>option.value===payload.action)
     || (payload.action==='reject' && payload.reason.trim().length<3)) return
+  if (payload.action==='confirm-ship') { await confirmBatchShip(); return }
   if (payload.action==='sync-tracking') {
     const eligible=props.rows.data.filter(row=>selectedBulkOrderIds.value.includes(row.order_id)
       && eligibleForBatchTracking(row)).map(row=>row.order_id)
@@ -1195,10 +1250,10 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       </div>
       <div v-if="view!=='outsource' && (!globalGridPilotEnabled || (view==='stockout' && activeOperationId!==null) || (view!=='review' && view!=='stockout' && !isProviderWorkView(view) && (activeOperationId!==null || showBatchLegacyOperations)))" class="table-wrap orders">
         <table>
-          <thead><tr><th v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'">归档选择</th><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th v-if="view==='pending'">4PX API</th><th>Tracking</th><th>收件人</th><th>电话</th><th>收件税号</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
+          <thead><tr><th v-if="!globalGridPilotEnabled && ((canArchive && view!=='frozen') || (canOperate && view==='pending'))">批量选择</th><th v-if="canTrackingSync && view!=='stockout'">选择</th><th>#</th><th>{{ view==='stockout' ? '操作' : '审核' }}</th><th>ERP 订单</th><th>订单联络人</th><th>订单状态</th><th>所属分仓</th><th v-if="view==='review'">成交日期</th><th v-if="view==='review'">SKU</th><th v-if="view==='review'">数量</th><th v-if="view==='review'">金额</th><th>导出状态</th><th>物流商</th><th>服务</th><th v-if="view==='pending'">4PX API</th><th>Tracking</th><th>收件人</th><th>电话</th><th>收件税号</th><th>国家/地区</th><th v-if="view==='pending'">SKU</th><th v-if="view==='pending'">数量</th><th v-if="view==='pending'">金额</th><th v-if="view!=='review' && view!=='pending'">SKU / 数量</th><th>官网同步</th><th v-if="canTrackingSync && view!=='stockout'">操作</th><th v-if="view==='exceptions' && canOperate">操作</th></tr></thead>
           <tbody>
             <tr v-for="row in nativeOperationRows" :key="row.order_id">
-              <td v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'"><input v-model="selectedBulkOrderIds" type="checkbox" :value="row.order_id" :aria-label="'选择归档 '+(row.erp_order_id??row.order_id)" /></td>
+              <td v-if="!globalGridPilotEnabled && ((canArchive && view!=='frozen') || (canOperate && view==='pending'))"><input v-model="selectedBulkOrderIds" type="checkbox" :value="row.order_id" :aria-label="(view==='pending'?'选择订单 ':'选择归档 ')+(row.erp_order_id??row.order_id)" /></td>
               <td v-if="canTrackingSync && view!=='stockout'"><input v-if="eligibleForBatchTracking(row)" type="checkbox"
                 :aria-label="'选择同步 '+(row.erp_order_id??row.order_id)" :checked="trackingSelection.includes(row.order_id)"
                 @change="chooseTracking(row.order_id, ($event.target as HTMLInputElement).checked)" /></td>
@@ -1282,6 +1337,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
             <tr v-if="!rows.data.length"><td :colspan="(view==='review'?18:view==='pending'?18:15)+(canTrackingSync && view!=='stockout'?2:0)+(view==='exceptions' && canOperate?1:0)" class="empty">当前视图暂无订单</td></tr>
           </tbody>
         </table>
+        <button v-if="!globalGridPilotEnabled && canOperate && view==='pending'" type="button" class="secondary" :disabled="bulkBusy || !selectedBulkOrderIds.length" @click="applyGridBatch({action:'confirm-ship',reason:''})">批量确认发货（{{selectedBulkOrderIds.length}}）</button>
         <button v-if="!globalGridPilotEnabled && canArchive && view!=='frozen'" type="button" class="secondary" :disabled="bulkBusy || !selectedBulkOrderIds.length" @click="applyGridBatch({action:'archive',reason:''})">批量归档（{{selectedBulkOrderIds.length}}）</button>
       </div>
       <footer>共 {{ rows.total }} 条</footer>
