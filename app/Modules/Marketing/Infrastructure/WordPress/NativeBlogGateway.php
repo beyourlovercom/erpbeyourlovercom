@@ -229,20 +229,37 @@ final class NativeBlogGateway
 
     private function categoryId(string $name): int
     {
-        // WWW's stored entity-encoded category name does not match WP's decoded
-        // search. Read the verified canonical resource and check its identity.
-        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)
-            && in_array($this->titleKey($name), ['tips & advices', 'sex tips & advice'], true)) {
-            $row = $this->get('/wp/v2/categories/120', ['context' => 'edit', '_fields' => 'id,name,slug']);
-            if (($row['id'] ?? null) !== 120 || ($row['slug'] ?? null) !== 'sex-tips-advice'
-                || $this->titleKey((string) ($row['name'] ?? '')) !== 'sex tips & advice') {
-                throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
-            }
+        // BYL's editorial labels are not necessarily the actual WP term names.
+        // Resolve only verified site-scoped aliases and validate the term identity.
+        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)) {
+            $term = match ($this->titleKey($name)) {
+                'tips & advices', 'sex tips & advice' => [120, 'sex-tips-advice', 'sex tips & advice'],
+                'positions', 'sex positions' => [954, 'sex-positions', 'sex positions'],
+                default => null,
+            };
+            if ($term !== null) {
+                [$id, $slug, $title] = $term;
+                $row = $this->get('/wp/v2/categories/'.$id, ['context' => 'edit', '_fields' => 'id,name,slug']);
+                if (($row['id'] ?? null) !== $id || ($row['slug'] ?? null) !== $slug
+                    || $this->titleKey((string) ($row['name'] ?? '')) !== $title) {
+                    throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+                }
 
-            return 120;
+                return $id;
+            }
         }
 
         return $this->term('categories', $name);
+    }
+
+    private function categoryIds(string $names): array
+    {
+        $parts = array_map('trim', explode(',', $names));
+        if (count($parts) > 20 || in_array('', $parts, true)) {
+            throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+        }
+
+        return array_values(array_unique(array_map(fn (string $name): int => $this->categoryId($name), $parts)));
     }
 
     private function receiptPath(string $job): string
@@ -374,7 +391,7 @@ final class NativeBlogGateway
             if (! $due || $due < time() + 120) {
                 throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
             }
-            $categories = [$this->categoryId($input['category'])];
+            $categories = $this->categoryIds($input['category']);
             $tags = array_values(array_unique(array_map(fn ($tag) => $this->term('tags', $tag), $input['tags'])));
             $images = $this->prepareMedia($input);
             $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));

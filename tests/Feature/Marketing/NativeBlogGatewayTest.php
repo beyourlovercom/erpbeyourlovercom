@@ -94,6 +94,9 @@ final class NativeBlogGatewayTest extends TestCase
         if ($path === '/wp/v2/categories/120') {
             return Http::response(['id' => 120, 'name' => 'SEX TIPS &amp; ADVICE', 'slug' => $this->wrongCategory ? 'wrong-category' : 'sex-tips-advice']);
         }
+        if ($path === '/wp/v2/categories/954') {
+            return Http::response(['id' => 954, 'name' => 'SEX POSITIONS', 'slug' => 'sex-positions']);
+        }
         if ($path === '/wp/v2/categories' && $this->providerHost === 'www.beyourlover.com') {
             return Http::response([], 200, ['X-WP-TotalPages' => '0']);
         }
@@ -194,6 +197,45 @@ final class NativeBlogGatewayTest extends TestCase
         self::assertStringContainsString('https://img.beyourlover.com/uploads/401.png', $this->posts[91]['content']['raw']);
         self::assertSame('future', $gateway->status($input['job_key'], 91)['status']);
         Http::assertNotSent(fn (Request $r) => parse_url($r->url(), PHP_URL_HOST) === 'img.beyourlover.com');
+    }
+
+    public function test_www_multiple_verified_categories_are_resolved_and_deduplicated(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices, positions, SEX POSITIONS';
+        self::assertSame(91, $gateway->publish($input, 'www-multi-category')['post_id']);
+        self::assertSame([120, 954], $this->posts[91]['categories']);
+    }
+
+    public function test_unknown_second_category_blocks_all_writes(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices, unknown';
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        try {
+            $gateway->publish($input, 'unknown-second-category');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_empty_category_component_blocks_all_writes(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'Tips, ';
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        try {
+            $gateway->publish($input, 'empty-category');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
     }
 
     public function test_www_category_identity_drift_blocks_before_any_write(): void
