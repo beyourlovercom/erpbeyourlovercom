@@ -19,16 +19,16 @@ final class MailCenterSettingsGateway
         }
         $endpoint = (string) config('byl_mail_center.endpoint');
         $key = base64_decode((string) config('byl_mail_center.signing_key'), true);
-        // Initial pilot deliberately supports only a local private loopback endpoint.
-        if (! preg_match('~^http://127\.0\.0\.1:[1-9][0-9]{0,4}$~D', $endpoint)
-            || ! is_string($key) || strlen($key) !== 32) {
+        $transport = MailCenterPrivateTransport::options($endpoint, (string) config('byl_mail_center.transport', 'loopback'),
+            (string) config('byl_mail_center.private_peer', ''), (string) config('byl_mail_center.private_ca', ''));
+        if ($transport === null || ! is_string($key) || strlen($key) !== 32) {
             return ['status' => 503, 'data' => []];
         }
         try {
             require_once base_path('apps/byl-mail-center/erp_contract.php');
             $body = $method === 'POST' ? json_encode((object) $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : '';
             $headers = \bylMailCenterHeaders($key, $method, $path, 'erp-'.(string) $actor->getAuthIdentifier(), (string) time(), bin2hex(random_bytes(16)), $body);
-            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout(5)->withoutRedirecting()->withOptions(['proxy' => '']);
+            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout(5)->withoutRedirecting()->withOptions($transport);
             if ($method === 'POST') {
                 $client = $client->withBody($body, 'application/json');
             }

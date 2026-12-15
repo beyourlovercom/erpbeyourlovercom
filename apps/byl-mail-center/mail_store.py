@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes
 from cryptography.exceptions import InvalidTag
+from storage_security import assert_private
 
 MAX_MESSAGE = 10 * 1024 * 1024
 MAX_ATTACHMENT = 5 * 1024 * 1024
@@ -92,14 +93,14 @@ class Store:
     def __init__(self, root, key):
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("32-byte independent store key required")
+        if Path(root).exists():
+            assert_private(Path(root))
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.files = self.root / "attachments"
         self.files.mkdir(mode=0o700, exist_ok=True)
-        if self.files.is_symlink() or self.files.stat().st_mode & 0o077:
-            raise ValueError("private attachment directory required")
-        if self.root.stat().st_mode & 0o077:
-            raise ValueError("private data directory required")
+        assert_private(self.files)
+        assert_private(self.root)
         self.db = self.root / "mail-center.sqlite3"
         self.aead = AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
                                 info=b"BYL mail center encryption v2").derive(key))
@@ -107,8 +108,7 @@ class Store:
                               info=b"BYL mail center index v2").derive(key)
         # Fail closed on the old plaintext synthetic schema; no automatic migration.
         if self.db.exists():
-            if self.db.is_symlink() or self.db.stat().st_mode & 0o077:
-                raise ValueError("private database required")
+            assert_private(self.db)
             with closing(sqlite3.connect(str(self.db))) as c:
                 names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if names and "meta" not in names:
@@ -120,6 +120,7 @@ class Store:
         else:
             fd = os.open(str(self.db), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
+            assert_private(self.db)
         # SQLite schema bootstrap runs before accepting requests.
         with self.tx() as c:
             c.executescript(SCHEMA)
