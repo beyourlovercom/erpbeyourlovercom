@@ -57,7 +57,9 @@ final class MailboxSettingsController
                 'send' => ($g['send'] ?? false) === true, 'manage' => ($g['manage'] ?? false) === true,
             ])->values()->all()];
         })->values()->all() : [];
-        return ['online' => $result['status'] === 200, 'admin' => $admin, 'mailboxes' => $own, 'shared' => $shared];
+        return ['online' => $result['status'] === 200,
+            'access_state' => match ($result['status']) { 200 => 'online', 403 => 'unauthorized', default => 'unavailable' },
+            'admin' => $admin, 'mailboxes' => $own, 'shared' => $shared];
     }
 
     public function index(Request $request): Response
@@ -82,7 +84,9 @@ final class MailboxSettingsController
     {
         $ok = in_array($res['status'], [200, 201], true);
         $status = $ok ? 200 : (in_array($res['status'], [400, 403, 404, 409], true) ? $res['status'] : 503);
-        return response()->json(['ok' => $ok, 'message' => $ok ? '设置已保存；未触发收发邮件。' : '设置未确认，请核对权限、配置或服务状态。'], $status)
+        $message = $ok ? '设置已保存；未触发收发邮件。' : ($status === 403
+            ? '当前账户未获邮箱配置权限，或操作超出授权范围。' : '设置未确认，请核对权限、配置或服务状态。');
+        return response()->json(['ok' => $ok, 'message' => $message], $status)
             ->header('Cache-Control', 'no-store, private');
     }
 

@@ -24,7 +24,12 @@ final class MailCenterSettingsGateway
             && (string) config('byl_mail_center.production_actor', '') === 'erp-'.(string) $actor->getAuthIdentifier()
             && filter_var(config('byl_mail_center.production_address', ''), FILTER_VALIDATE_EMAIL) !== false;
         if (! $localPilot && ! $productionPilot) {
-            return ['status' => 503, 'data' => []];
+            $configuredActor = (string) config('byl_mail_center.production_actor', '');
+            $outsideScope = app()->environment('production')
+                && config('byl_mail_center.production_settings') === true
+                && preg_match('/^erp-[1-9][0-9]{0,18}$/D', $configuredActor)
+                && $configuredActor !== 'erp-'.(string) $actor->getAuthIdentifier();
+            return ['status' => $outsideScope ? 403 : 503, 'data' => []];
         }
         if ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';
