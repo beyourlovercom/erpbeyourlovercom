@@ -2,7 +2,7 @@
 import { ref, watch, onBeforeUnmount, computed } from 'vue'
 
 type Component = {component_type:string;amount:number;currency:string;source_sheet?:string|null;source_cells?:string|null;billable_weight?:number;weight_unit?:string}
-type RateRow = {warehouse_code:string;carrier:string|null;service:string|null;version_number?:number;version_id?:number;version_status?:string;status:string;reason:string|null;amount_cny:number|null;native_totals:Record<string,number>|null;extra_item_usd:number|null;components?:Component[];zone?:string|null}
+type RateRow = {warehouse_code:string;carrier:string|null;service:string|null;version_number?:number;version_id?:number;version_status?:string;book_key?:string;status:string;reason:string|null;amount_cny:number|null;native_totals:Record<string,number>|null;extra_item_usd:number|null;components?:Component[];zone?:string|null}
 type Result = {status:string;reason:string|null;country:string;as_of:string;measurement:{weight_kg:number;dimensions_cm:number[]|null;item_count:number;basis:string}|null;rows:RateRow[];warehouse_rows?:RateRow[];factory_default_reference?:RateRow|null}
 const props=defineProps<{orderId:number;revision:string;endpoint?:string;disabled?:boolean;embedded?:boolean;refreshKey?:number;warehouses:{code:string;name:string}[]}>()
 const data=ref<Result|null>(null)
@@ -11,7 +11,7 @@ const orderedRows=computed(()=>[...(data.value?.warehouse_rows??[])].filter(row=
 const error=ref(false)
 let controller:AbortController|null=null
 let sequence=0
-const names:Record<string,string>={ground_advantage:'USPS Ground Advantage',express:'GOFO Express',domestic:'DHL 本地',international:'DHL 国际',sd_standard_special:'SD标准-特货',sd_standard_battery:'SD标准挂号-带电',sd_standard_general:'SD标准挂号-普货',sd_economy_battery:'SD经济挂号-带电',sd_economy_general:'SD经济挂号-普货',sd_europe_tax_general:'SDZH欧洲含税-普货',sd_europe_tax_battery:'SDZH欧洲含税-带电',sd_europe_tax_cosmetic:'SDZH欧洲含税-化妆品',sd_island_general:'SD岛屿专线-普货',sd_small:'SD-S小包'}
+const names:Record<string,string>={priority:'USPS Priority',ground_advantage:'USPS Ground Advantage',express:'GOFO Express',domestic:'DHL 本地',international:'DHL 国际',sd_standard_special:'SD标准-特货',sd_standard_battery:'SD标准挂号-带电',sd_standard_general:'SD标准挂号-普货',sd_economy_battery:'SD经济挂号-带电',sd_economy_general:'SD经济挂号-普货',sd_europe_tax_general:'SDZH欧洲含税-普货',sd_europe_tax_battery:'SDZH欧洲含税-带电',sd_europe_tax_cosmetic:'SDZH欧洲含税-化妆品',sd_island_general:'SD岛屿专线-普货',sd_small:'SD-S小包'}
 const reasons:Record<string,string>={missing_destination:'缺少有效目的国',unresolved_product:'存在未确认实际商品或礼品',missing_packaging_standard:'缺少商品重量，暂无法估算',rate_scope_missing:'无对应仓库报价',cargo_or_route_unverified:'暂无已核实适用渠道',rate_version_ambiguous:'存在多个报价来源，需核实',eligibility_unconfirmed:'待核实渠道适用性',supplier_catalog_restriction:'原报价明确限制货物类型，渠道不适用',rule_unsupported:'计费规则待核实',postal_zone_missing_or_ambiguous:'邮编分区待核实',postal_code_invalid:'缺少有效邮编',postal_rate_excluded:'邮编不适用',weight_band_missing_or_ambiguous:'未匹配重量档',package_dimensions_outside_rule:'超尺寸或低于最小尺寸',package_weight_outside_rule:'超限重',rate_rule_unreviewed:'报价规则待审核',rate_coverage_unverified:'费用覆盖待审核'}
 function name(row:RateRow){return props.warehouses.find(w=>w.code===row.warehouse_code)?.name??row.warehouse_code}
 function key(row:RateRow){return [row.warehouse_code,row.carrier,row.service,row.version_id].join('|')}
@@ -47,7 +47,7 @@ onBeforeUnmount(()=>{sequence++;controller?.abort()})
         <article v-for="row in orderedRows" :key="key(row)" :data-warehouse="row.warehouse_code" class="rate-row">
           <div><b>{{name(row)}}</b><small v-if="row.service">{{names[row.service]??row.service}} · V{{row.version_number}}</small></div>
           <div class="rate-money"><b v-if="row.native_totals">{{amount(row)}}</b><small v-if="row.native_totals">{{native(row)}}</small><small v-if="row.zone">Zone {{row.zone}}</small>
-            <span v-if="row.status==='weight_only_reference'" class="draft">{{row.version_status==='draft'?'未审核 · ':''}}仅实重参考 · 未计体积重</span><span v-else-if="row.status==='draft_reference'" class="draft">未审核 · 基础运费参考</span><span v-else-if="row.status==='approved_reference'" class="reviewed">已审核费率 · 条件估算</span>
+            <span v-if="row.status==='weight_only_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · ':row.version_status==='draft'?'未审核 · ':''}}仅实重参考 · 未计体积重</span><span v-else-if="row.status==='draft_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · 非协议价':'未审核 · 基础运费参考'}}</span><span v-else-if="row.status==='approved_reference'" class="reviewed">已审核费率 · 条件估算</span>
             <span v-else class="unavailable">{{reasons[row.reason??'']??'暂不可估算'}}</span>
             <small v-if="row.extra_item_usd!==null&&row.extra_item_usd>0&&row.native_totals">额外件操作参考 USD {{row.extra_item_usd.toFixed(2)}}（未计入）</small>
             <button v-if="row.reason==='eligibility_unconfirmed'" type="button" @click="refresh(key(row))">已核实此渠道适用，试算</button>
