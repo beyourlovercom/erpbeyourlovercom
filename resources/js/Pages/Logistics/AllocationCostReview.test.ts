@@ -40,26 +40,40 @@ describe('Allocation cost review mutation controls', () => {
     await wrapper.get('[data-testid="open-review"]').trigger('click')
     await flushPromises()
   }
-  it.each(['approve', 'reject'] as const)('requires a note and submits exact %s route and fingerprint', async decision => {
+  it('approves directly without a reason field or note payload', async () => {
     await openReview()
     expect(request).toHaveBeenCalledWith('/logistics/allocation-cost-review/9/alternatives?fingerprint='+fingerprint, expect.anything())
     expect(wrapper.text()).toContain('预计节省 $20.67')
-    await wrapper.get('[data-testid="cost-review-'+decision+'"]').trigger('click')
-    expect(wrapper.text()).toContain('请填写审核原因')
-    expect(request).toHaveBeenCalledTimes(2)
-    await wrapper.get('[data-testid="cost-review-note"]').setValue('核实费用')
-    request.mockResolvedValueOnce(response({status:decision==='approve'?'submitted':'cost_review_rejected'}))
-    await wrapper.get('[data-testid="cost-review-'+decision+'"]').trigger('click')
+    expect(wrapper.find('[data-testid="cost-review-note"]').exists()).toBe(false)
+    request.mockResolvedValueOnce(response({status:'submitted'}))
+    await wrapper.get('[data-testid="cost-review-approve"]').trigger('click')
     await flushPromises()
     expect(request).toHaveBeenLastCalledWith('/logistics/allocation-cost-review/9/decide', expect.objectContaining({
-      method:'POST',body:JSON.stringify({decision,note:'核实费用',fingerprint,actual_usd:null}),
+      method:'POST',body:JSON.stringify({decision:'approve',fingerprint,actual_usd:null}),
+    }))
+    expect(router.reload).toHaveBeenCalled()
+  })
+  it('reveals rejection reason and requires nonblank text before submitting', async () => {
+    await openReview()
+    expect(wrapper.find('[data-testid="cost-review-note"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="cost-review-reject"]').trigger('click')
+    expect(wrapper.find('[data-testid="cost-review-note"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="cost-review-note"]').setValue('   ')
+    await wrapper.get('[data-testid="cost-review-reject"]').trigger('click')
+    expect(wrapper.text()).toContain('请填写驳回原因')
+    expect(request).toHaveBeenCalledTimes(2)
+    await wrapper.get('[data-testid="cost-review-note"]').setValue('核实费用')
+    request.mockResolvedValueOnce(response({status:'cost_review_rejected'}))
+    await wrapper.get('[data-testid="cost-review-reject"]').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/logistics/allocation-cost-review/9/decide', expect.objectContaining({
+      method:'POST',body:JSON.stringify({decision:'reject',note:'核实费用',fingerprint,actual_usd:null}),
     }))
     expect(router.reload).toHaveBeenCalled()
     expect(wrapper.find('[data-testid="cost-review-dialog"]').exists()).toBe(false)
   })
   it('keeps rejected request visible and does not reload on conflict', async () => {
     await openReview()
-    await wrapper.get('[data-testid="cost-review-note"]').setValue('核实费用')
     request.mockResolvedValueOnce(response({message:'报价已变化，请重新分仓'},false))
     await wrapper.get('[data-testid="cost-review-approve"]').trigger('click')
     await flushPromises()

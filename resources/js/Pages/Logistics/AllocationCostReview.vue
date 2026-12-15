@@ -27,6 +27,7 @@ const saving=ref(false)
 const feedback=ref('')
 const opened=ref<Row|null>(null)
 const note=ref('')
+const rejecting=ref(false)
 const actual=ref('')
 const deciding=ref(false)
 type AllocationProps=InstanceType<typeof FulfillmentAllocation>['$props']
@@ -86,7 +87,7 @@ function navigate(page=1,perPage=props.reviews.per_page,search=props.search??'')
 function openReview(id:number){
   const row=props.reviews.data.find(r=>r.id===id)
   if(!row)return
-  opened.value=row;note.value='';actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
+  opened.value=row;note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
   void loadContext(row)
   void compare(row)
 }
@@ -119,12 +120,15 @@ async function compare(row:Row){
 async function decide(decision:'approve'|'reject'){
   const row=opened.value
   if(deciding.value||!row?.review?.fingerprint||!context.value)return
-  if(!note.value.trim()){feedback.value='请填写审核原因';return}
+  if(decision==='reject'){
+    if(!rejecting.value){rejecting.value=true;feedback.value='';return}
+    if(!note.value.trim()){feedback.value='请填写驳回原因';return}
+  }
   deciding.value=true;feedback.value=''
   try{
     const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-      body:JSON.stringify({decision,note:note.value,fingerprint:row.review.fingerprint,actual_usd:actual.value||null}),
+      body:JSON.stringify({decision,...(decision==='reject'?{note:note.value.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actual.value||null}),
     })
     const result=await response.json()
     if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
@@ -217,7 +221,7 @@ async function save(){
               </div>
             </div>
           </div>
-          <label class="mt-3 block text-sm">审核原因（必填）<textarea v-model="note" data-testid="cost-review-note" maxlength="1000" class="mt-1 block w-full rounded border p-2" rows="2"/></label>
+          <label v-if="rejecting" class="mt-3 block text-sm">驳回原因（必填）<textarea v-model="note" data-testid="cost-review-note" maxlength="1000" class="mt-1 block w-full rounded border p-2" rows="2"/></label>
           <label class="mt-2 block text-sm">已核实费用 USD（可选）<input v-model="actual" type="number" min="0" step="0.01" class="ml-2 rounded border p-1"></label>
           <p v-if="feedback" role="alert" class="mt-2 text-sm text-red-700">{{ feedback }}</p>
 
@@ -225,7 +229,7 @@ async function save(){
       </template>
       <template #review-footer>
             <button type="button" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="closeReview">关闭</button>
-            <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">驳回重新分仓</button>
+            <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">{{ rejecting?'确认驳回':'驳回重新分仓' }}</button>
             <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding" @click="decide('approve')">通过审核</button>
       </template>
     </FulfillmentAllocation>
