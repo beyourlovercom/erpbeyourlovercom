@@ -94,23 +94,23 @@ final class CanadaInboundRestockTest extends TestCase
             throw new RuntimeException('Unexpected network request: '.$method);
         });
     }
-    public function test_print_test_download_is_admin_and_fixed_order_only():void
+    public function test_retired_print_test_route_unavailable_even_for_admin():void
     {
         $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
         $u=auth()->user();
         self::assertFalse($svc::authorized($u,4));
-        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertForbidden();
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertNotFound();
         $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Administrator->roleKey()],['label'=>'Administrator']);
         $u->roles()->attach($role);
         self::assertTrue($svc::authorized($u,4));
         self::assertFalse($svc::authorized($u,5));
-        $this->get('/logistics/independent-restock/5/ca-inbound/test-download/all')->assertForbidden();
-        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertStatus(409);
+        $this->get('/logistics/independent-restock/5/ca-inbound/test-download/all')->assertNotFound();
+        $this->get('/logistics/independent-restock/4/ca-inbound/test-download/all')->assertNotFound();
         self::assertFalse($svc::available($u,4));
         $this->assertDatabaseCount('ca_restock_inbounds',0);$this->assertDatabaseCount('ca_sku_registrations',0);
         self::assertSame([],$this->calls);
     }
-    public function test_named_dede_can_access_only_the_fixed_acceptance_order():void
+    public function test_retired_print_test_route_unavailable_even_for_named_acceptance_operator():void
     {
         $svc=app(\App\Modules\Logistics\Application\Wlwy\CanadaRestockPrintTest::class);
         $role=\App\Modules\Identity\Infrastructure\Models\Role::firstOrCreate(['key'=>\App\Modules\Identity\Application\RolePreset::Logistics->roleKey()],['label'=>'Logistics']);
@@ -120,8 +120,8 @@ final class CanadaInboundRestockTest extends TestCase
         self::assertTrue($svc::authorized($dede,4));
         self::assertFalse($svc::authorized($dede,5));
         self::assertFalse($svc::authorized($other,4));
-        $this->actingAs($other)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertForbidden();
-        $this->actingAs($dede)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertStatus(409);
+        $this->actingAs($other)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertNotFound();
+        $this->actingAs($dede)->get('/logistics/independent-restock/4/ca-inbound/test-download/factory')->assertNotFound();
         $dede->is_active=false;self::assertFalse($svc::authorized($dede,4));
         $dede->is_active=true;$dede->name='other';self::assertFalse($svc::authorized($dede,4));
         self::assertSame([],$this->calls);
