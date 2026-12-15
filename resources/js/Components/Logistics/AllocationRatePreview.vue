@@ -37,7 +37,7 @@ onBeforeUnmount(()=>{sequence++;controller?.abort()})
 </script>
 <template>
   <section class="rate-preview" :class="{embedded}" data-testid="allocation-rate-preview">
-    <header><strong :title="data ? '整单单仓参考；不代表库存或可寄送。草稿不参与自动分仓排名。费率日期 ' + data.as_of : '整单单仓参考'">各仓最低运费参考</strong><small v-if="data?.measurement">{{data.measurement.item_count}}件 · {{data.measurement.weight_kg}} kg · {{data.measurement.dimensions_cm?.join(' × ')??'尺寸未知'}} {{data.measurement.dimensions_cm?'cm':''}}</small><button v-if="!embedded" type="button" :disabled="loading||disabled" @click="refresh()">刷新</button></header>
+    <header><strong :title="data ? '整单单仓参考；不代表库存或可寄送。草稿不参与自动分仓排名。费率日期 ' + data.as_of : '整单单仓参考'">各仓最低运费参考</strong><small v-if="data?.measurement">{{data.measurement.item_count}}件 · {{data.measurement.weight_kg}} kg · {{data.measurement.dimensions_cm?.join(' × ')??'尺寸未知'}} {{data.measurement.dimensions_cm?'cm':''}}</small><small v-if="data?.measurement?.basis==='weight_only_reference'" class="shared-rate-note">仅实重参考</small><button v-if="!embedded" type="button" :disabled="loading||disabled" @click="refresh()">刷新</button></header>
     <p v-if="disabled">实际发货商品尚未确认或已选择替换商品；为防止按原 SKU 错算，暂不展示整单运费。</p>
     <p v-else-if="loading" role="status">正在计算运费…</p>
     <p v-else-if="error" role="status">运费预估暂不可用，请刷新。不影响正常分仓。</p>
@@ -47,12 +47,16 @@ onBeforeUnmount(()=>{sequence++;controller?.abort()})
         <article v-for="row in orderedRows" :key="key(row)" :data-warehouse="row.warehouse_code" class="rate-row">
           <div><b>{{name(row)}}</b><small v-if="row.service">{{names[row.service]??row.service}} · V{{row.version_number}}</small></div>
           <div class="rate-money"><b v-if="row.native_totals">{{amount(row)}}</b><small v-if="row.native_totals">{{native(row)}}</small><small v-if="row.zone">Zone {{row.zone}}</small>
-            <span v-if="row.status==='weight_only_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · ':row.version_status==='draft'?'未审核 · ':''}}仅实重参考 · 未计体积重</span><span v-else-if="row.status==='draft_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · 非协议价':'未审核 · 基础运费参考'}}</span><span v-else-if="row.status==='approved_reference'" class="reviewed">已审核费率 · 条件估算</span>
-            <span v-else class="unavailable">{{reasons[row.reason??'']??'暂不可估算'}}</span>
-            <small v-if="row.extra_item_usd!==null&&row.extra_item_usd>0&&row.native_totals">额外件操作参考 USD {{row.extra_item_usd.toFixed(2)}}（未计入）</small>
+            <span v-if="!row.native_totals" class="unavailable">{{reasons[row.reason??'']??'暂不可估算'}}</span>
             <button v-if="row.reason==='eligibility_unconfirmed'" type="button" @click="refresh(key(row))">已核实此渠道适用，试算</button>
           </div>
-          <details v-if="row.components?.length"><summary>计费明细</summary><div v-for="(c,i) in row.components" :key="i">{{c.component_type==='transport'?'运输费':c.component_type==='handling'?'操作费':'额外件操作费'}} {{c.currency}} {{Number(c.amount).toFixed(2)}}<span v-if="c.billable_weight!=null"> · {{Number(c.billable_weight).toFixed(3)}} {{c.weight_unit}}</span><small v-if="c.source_sheet">{{c.source_sheet}} · {{c.source_cells}}</small></div></details>
+          <details v-if="row.native_totals||row.components?.length"><summary>计费明细</summary>
+            <div class="rate-detail-notes">
+              <span v-if="row.status==='weight_only_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · ':row.version_status==='draft'?'未审核 · ':''}}仅实重参考 · 未计体积重<template v-if="row.book_key==='usps_public_20261004'">及尺寸附加费 · 非协议价</template></span>
+              <span v-else-if="row.status==='draft_reference'" class="draft">{{row.book_key==='usps_public_20261004'?'官方公开费率 · 非协议价':'未审核 · 基础运费参考'}}</span>
+              <span v-else-if="row.status==='approved_reference'" class="reviewed">已审核费率 · 条件估算</span>
+              <small v-if="row.extra_item_usd!==null&&row.extra_item_usd>0&&row.native_totals">额外件操作参考 USD {{row.extra_item_usd.toFixed(2)}}（未计入）</small>
+            </div><div v-for="(c,i) in row.components" :key="i">{{c.component_type==='transport'?'运输费':c.component_type==='handling'?'操作费':'额外件操作费'}} {{c.currency}} {{Number(c.amount).toFixed(2)}}<span v-if="c.billable_weight!=null"> · {{Number(c.billable_weight).toFixed(3)}} {{c.weight_unit}}</span><small v-if="c.source_sheet">{{c.source_sheet}} · {{c.source_cells}}</small></div></details>
         </article>
       </div>
       <details v-if="!embedded" class="rate-note"><summary>估算说明</summary><small>{{data.measurement?.basis==='weight_only_reference'?'缺少尺寸，仅按实重试算，实际费用可能更高。':data.measurement?.basis==='product_standard_estimate'?'按商品标准数据估算，非实际物流包装尺寸；裸重已增加20%。':data.measurement?.basis==='stacked_packaging_estimate'?'按现有物流包装尺寸及重量堆叠为一个假设包裹，未计新增外箱重量，实际合包需复测。':'使用现有已审核的单件物流包装实测重量及尺寸，实际仓库包装可能不同。'}} 每仓仅展示同等费用范围内最低可计算的渠道参考；不是当前拆单合计，不代表有货或可寄送。草稿不含未知费用，不参与自动分仓排名。费率日期 {{data.as_of}}。</small></details>
@@ -68,7 +72,7 @@ onBeforeUnmount(()=>{sequence++;controller?.abort()})
 .rate-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:5px}
 .rate-row small{display:block;font-size:11px;color:#64748b;overflow-wrap:anywhere}.rate-money{text-align:right}.rate-money b{font-size:14px}
 .draft{color:#92400e}.reviewed{color:#166534}.unavailable{color:#64748b}
-.rate-row details{grid-column:1/-1;color:#64748b;font-size:11px}.rate-row summary{cursor:pointer}
+.rate-row details{grid-column:1/-1;color:#64748b;font-size:11px}.rate-row summary{cursor:pointer}.rate-detail-notes{margin:3px 0}
 .rate-note{display:block;margin-top:7px;color:#64748b;font-size:11px}
 .rate-preview.embedded{margin:0;border:0;border-radius:0;padding:5px 0 0;border-top:1px solid #e2e8f0}
 .embedded header{margin-bottom:4px;gap:6px}
