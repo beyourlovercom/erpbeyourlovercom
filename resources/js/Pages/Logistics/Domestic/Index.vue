@@ -70,7 +70,7 @@ const props = withDefaults(defineProps<{
   view:string; rows:PageRows; viewCounts:Record<string,number>; canOperate:boolean; canReview:boolean; canLogisticsView?:boolean; canProcurementOperate?:boolean; canProcurementRelease?:boolean; canArchive?:boolean; canTrackingSync?:boolean
   trackingImportProvider:'4px'|'weship'|'generic'|null; trackingImportPreview:Preview|null; providerStatus:ProviderStatus
   carrierOptions:CarrierOption[]
-  speedaDispatch?:{enabled:boolean;label_enabled:boolean;readback_apply_enabled?:boolean;readback_poll_enabled?:boolean}
+  speedaDispatch?:{enabled:boolean;label_enabled:boolean;readback_apply_enabled?:boolean;readback_poll_enabled?:boolean;tracking_confirmation_enabled?:boolean}
   globalGridPilotAvailable?:boolean
   globalGridPilotEnabled?:boolean
   gridSearch?:string
@@ -133,7 +133,7 @@ const speedaStatusText=(status:string)=>({
   matched:'已查询到单号 · 账户身份待核对',not_confirmed:'速达暂未确认',waiting_tracking:'已查到订单 · 等待单号',
   tracking_conflict:'单号冲突 · 请核对',manual_review:'多个单号 · 请核对',blocked:'未满足待发货条件',
   reference_conflict:'订单号冲突',reference_invalid:'订单号无效',saved:'已回填 · 待发货',noop:'已有相同单号',
-  auto_shipped:'已核实交运',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
+  auto_shipped:'已核实交运',tracking_confirmed:'速达规则自动确认 · 官网待同步',awaiting_handoff:'已有回执 · 等待实际交运',handoff_identity_conflict:'交运身份冲突 · 请核对',handoff_contract_unverified:'交运凭据规则待核实',handoff_account_unverified:'账户订单待核实',handoff_blocked:'自动发货受阻 · 请核对',tracking_not_saved:'等待单号回填',tracking_unverified:'单号待核实',auto_saved:'自动回填 · 待发货',auto_already_applied:'已处理 · 不重复回填',auto_identity_unverified:'账户身份待核对',auto_blocked:'自动回填受阻 · 请核对',
 } as Record<string,string>)[status]??'结果待核对'
 const querySpeeda=async()=>{
   if(!props.canOperate||props.view!=='pending'||speedaBusy.value||!speedaScope.value.length)return
@@ -151,7 +151,7 @@ const querySpeeda=async()=>{
 }
 const applySpeeda=async(result:SpeedaReadbackRow)=>{
   if(!props.canOperate||!props.speedaDispatch?.readback_apply_enabled||props.view!=='pending'||speedaBusy.value||result.status!=='matched'||!result.review_token||!result.tracking_number)return
-  if(!window.confirm('请确认已在本公司速达账号中核对订单 '+speedaOrderLabel(result.order_id)+' 及单号 '+result.tracking_number+' 完全一致。本操作只保存单号，不确认发货。'))return
+  if(!window.confirm('请确认已在本公司速达账号中核对订单 '+speedaOrderLabel(result.order_id)+' 及单号 '+result.tracking_number+' 完全一致。'+(props.speedaDispatch?.tracking_confirmation_enabled?'按速达规则确认发货并加入官网同步，不代表已核实实物交运。':'本操作只保存单号，不确认发货。')))return
   speedaBusy.value=true
   try{
     const response=await axios.post('/logistics/china/orders/'+result.order_id+'/speeda-readback-apply',{review_token:result.review_token,verified_tracking:result.tracking_number,account_reviewed:true},{headers:{...currentCsrfHeaders(),Accept:'application/json'}})
@@ -1020,7 +1020,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
       <section v-if="view==='pending'" class="pending-batch-card">
         <div>
           <strong>待发货 · 批量登记</strong>
-          <small v-if="canOperate && speedaDispatch">速达人工下单 · {{ speedaDispatch.readback_poll_enabled?'每10分钟自动查询':'API 单号查询预览' }}；{{ speedaDispatch.readback_apply_enabled?'核对后回填单号，不确认发货。':'暂不自动回填或确认发货。' }}</small>
+          <small v-if="canOperate && speedaDispatch">速达人工下单 · {{ speedaDispatch.readback_poll_enabled?'每10分钟自动查询':'API 单号查询预览' }}；{{ speedaDispatch.readback_apply_enabled?(speedaDispatch.tracking_confirmation_enabled?'已核实的速达单号自动确认发货并同步官网。':'核对后回填单号，不确认发货。'):'暂不自动回填或确认发货。' }}</small>
         </div>
         <div class="actions">
           <button v-if="canOperate && speedaDispatch" type="button" class="secondary" data-testid="speeda-readback-query" :disabled="speedaBusy||!speedaScope.length" @click="querySpeeda">{{ speedaBusy?'查询中…':'查询速达单号' }}（{{ selectedBulkOrderIds.length?'已选':'本页' }} {{ speedaScope.length }} 单）</button>

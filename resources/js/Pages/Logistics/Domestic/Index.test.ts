@@ -992,6 +992,23 @@ describe('Speeda pending integration',()=>{
       expect(wrapper.get('[data-testid="speeda-readback-results"]').text()).toContain('已回填 · 待发货')
     }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
   })
+  it('shows policy confirmation and reuses the same verified readback action when enabled',async()=>{
+    const post=vi.spyOn(axios,'post').mockResolvedValueOnce({data:{preview:true,rows:[{order_id:1,status:'matched',tracking_number:'SYNTHETIC-123',review_token:'a'.repeat(64)}]}})
+      .mockResolvedValueOnce({data:{status:'tracking_confirmed',tracking_number:'SYNTHETIC-123',website_sync:'pending'}})
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    const rows={...baseProps.rows,data:[{...baseProps.rows.data[0],carrier:'4PX'}]}
+    const wrapper=mount(Index,{props:{...baseProps,rows,speedaDispatch:{enabled:false,label_enabled:false,readback_apply_enabled:true,readback_poll_enabled:true,tracking_confirmation_enabled:true},globalGridPilotEnabled:false}})
+    try{
+      expect(wrapper.text()).toContain('已核实的速达单号自动确认发货并同步官网')
+      await wrapper.get('[data-testid="speeda-readback-query"]').trigger('click')
+      await flushPromises()
+      await wrapper.findAll('button').find(b=>b.text()==='核对后回填')!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('不代表已核实实物交运'))
+      expect(post).toHaveBeenLastCalledWith('/logistics/china/orders/1/speeda-readback-apply',{review_token:'a'.repeat(64),verified_tracking:'SYNTHETIC-123',account_reviewed:true},expect.anything())
+      expect(wrapper.get('[data-testid="speeda-readback-results"]').text()).toContain('速达规则自动确认')
+    }finally{wrapper.unmount();post.mockRestore();confirm.mockRestore()}
+  })
   it('does not expose the pending action to readonly staff or other views',()=>{
     for(const props of [{...baseProps,canOperate:false},{...baseProps,view:'today'}]){
       const wrapper=mount(Index,{props:{...props,speedaDispatch:{enabled:true,label_enabled:true},globalGridPilotEnabled:false}})
