@@ -76,6 +76,34 @@ final class SpeedaReadbackApply
         ], JSON_THROW_ON_ERROR), (string) config('app.key'));
     }
 
+    /**
+     * Resolve the original persisted ERP identifier through the existing
+     * warehouse-reference contract. Include soft-deleted collision candidates.
+     */
+    public function hasUniqueWarehouseReference(Order $order, string $reference): bool
+    {
+        $resolver = app(WarehouseOrderReference::class);
+        if ($resolver->warehouse($order) !== $reference) {
+            return false;
+        }
+        $candidates = Order::withTrashed()->where(function ($q) use ($reference): void {
+            $q->whereRaw('LOWER(TRIM(erp_order_id)) = ?', [strtolower($reference)]);
+            if (preg_match('/^(C|KOL)([0-9]+)-007([A-Z](?:-(?:[2-9]|[1-9][0-9]))?)?$/D', $reference, $m)) {
+                $legacy = ($m[1] === 'KOL' ? 'k' : 'c').$m[2].strtolower($m[3] ?? '');
+                $q->orWhereRaw('LOWER(TRIM(erp_order_id)) LIKE ?', ['%-'.$legacy]);
+            }
+        })->get();
+        $matches = $candidates->filter(function (Order $candidate) use ($resolver, $reference): bool {
+            try {
+                return $resolver->warehouse($candidate) === $reference;
+            } catch (\DomainException) {
+                return false;
+            }
+        });
+
+        return $matches->count() === 1 && (int) $matches->first()->id === (int) $order->id;
+    }
+
     /** Compare persisted instants, not MySQL's session-rendered wall clock. */
     private function unchangedShipmentFacts(Shipment $shipment): array
     {
@@ -108,8 +136,7 @@ final class SpeedaReadbackApply
                     && ! $order->activeFulfillmentChildren()->exists()
                     && ! $order->externalReferences()->where('provider', 'historical_logistics')->exists(), 409, '订单已不属于可回填的4PX待发货范围');
                 $ref = app(WarehouseOrderReference::class)->warehouse($order);
-                abort_unless($ref === $row['reference'] && $order->erp_order_id === $ref
-                    && Order::withTrashed()->where('erp_order_id', $ref)->count() === 1
+                abort_unless($ref === $row['reference'] && $this->hasUniqueWarehouseReference($order, $ref)
                     && hash_equals($token, $preview->reviewToken($order, $ref, $row)), 409, '原单身份或履约信息已变化');
                 abort_if(DB::table('warehouse_dispatch_states')->where('shipment_id', $shipment->id)->exists(),
                     409, '本单有独立仓库提交记录，请使用原核对流程');
