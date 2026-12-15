@@ -1,4 +1,4 @@
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, realpath } from 'node:fs/promises';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -90,7 +90,10 @@ async function runFoundation() {
         assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
         const fixtureRoot=path.join(runRoot,'byl-mail-fixture-browser');
         await mkdir(fixtureRoot,{mode:0o700});
-        const signingKey=randomBytes(32).toString('base64');
+        const rawSigningKey=randomBytes(32);
+        const signingKey=rawSigningKey.toString('base64');
+        const signingKeyFile=path.join(await realpath(fixtureRoot),'erp-signing.key');
+        await writeFile(signingKeyFile,rawSigningKey,{mode:0o600,flag:'wx'});
         const admin=execFileSync('php',['-r',
             '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
             {env,encoding:'utf8'}).trim();
@@ -110,7 +113,7 @@ async function runFoundation() {
                 else resolve(result);
             });
         });
-        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:signingKey});
+        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:'',BYL_MAIL_CENTER_SIGNING_KEY_FILE:signingKeyFile});
     }
 
     if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'logistics-cost-control'].includes(suite)) {

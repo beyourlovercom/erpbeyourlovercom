@@ -26,6 +26,10 @@ final class MailboxServiceLoopbackTest extends TestCase
         $key=base64_encode(random_bytes(32));
         $fixtureRoot = sys_get_temp_dir().'/byl-mail-fixture-'.bin2hex(random_bytes(16));
         mkdir($fixtureRoot, 0700);
+        $fixtureRoot=realpath($fixtureRoot);
+        $keyFile=$fixtureRoot.'/erp-signing.key';
+        file_put_contents($keyFile, base64_decode($key, true));
+        chmod($keyFile, 0600);
         $process=new Process([$python,base_path('apps/byl-mail-center/tests/serve_fixture.py')],base_path(),[
             'BYL_FIXTURE_ROOT'=>$fixtureRoot,'BYL_FIXTURE_SIGNING_KEY'=>$key,'BYL_FIXTURE_ADMIN'=>'erp-'.$admin->id,'PYTHONDONTWRITEBYTECODE'=>'1',
         ]);
@@ -36,7 +40,7 @@ final class MailboxServiceLoopbackTest extends TestCase
             $this->assertTrue($ready);
             $port=(int)trim($process->getOutput());
             $this->assertGreaterThan(0,$port);
-            config(['byl_mail_center.pilot'=>true,'byl_mail_center.endpoint'=>'http://127.0.0.1:'.$port,'byl_mail_center.signing_key'=>$key]);
+            config(['byl_mail_center.pilot'=>true,'byl_mail_center.endpoint'=>'http://127.0.0.1:'.$port,'byl_mail_center.signing_key'=>'','byl_mail_center.signing_key_file'=>$keyFile]);
             $this->actingAs($staff)->postJson('/account/mailboxes/provision',[
                 'address'=>'employee@example.test','password'=>'fixture-only','kind'=>'personal','sync_days'=>30,
             ])->assertOk()->assertJsonPath('ok',true);

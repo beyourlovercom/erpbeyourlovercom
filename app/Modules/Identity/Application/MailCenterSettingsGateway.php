@@ -18,7 +18,8 @@ final class MailCenterSettingsGateway
             return ['status' => 503, 'data' => []];
         }
         $endpoint = (string) config('byl_mail_center.endpoint');
-        $key = base64_decode((string) config('byl_mail_center.signing_key'), true);
+        $key = MailCenterSigningKey::resolve((string) config('byl_mail_center.signing_key_file', ''),
+            (string) config('byl_mail_center.signing_key', ''));
         $transport = MailCenterPrivateTransport::options($endpoint, (string) config('byl_mail_center.transport', 'loopback'),
             (string) config('byl_mail_center.private_peer', ''), (string) config('byl_mail_center.private_ca', ''));
         if ($transport === null || ! is_string($key) || strlen($key) !== 32) {
