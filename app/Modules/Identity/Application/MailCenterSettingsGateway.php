@@ -14,11 +14,34 @@ final class MailCenterSettingsGateway
         if (! $actor->is_active || DealerAccountAccess::external($actor)) {
             return ['status' => 403, 'data' => []];
         }
-        if (! config('byl_mail_center.pilot') || ! app()->environment(['local', 'testing'])) {
+        $localPilot = config('byl_mail_center.pilot') && app()->environment(['local', 'testing']);
+        $productionPilot = app()->environment('production')
+            && config('byl_mail_center.production_settings') === true
+            && ! config('byl_mail_center.pilot')
+            && config('byl_mail_center.transport') === 'private_tls'
+            && (string) config('byl_mail_center.signing_key_file', '') !== ''
+            && (string) config('byl_mail_center.signing_key', '') === ''
+            && (string) config('byl_mail_center.production_actor', '') === 'erp-'.(string) $actor->getAuthIdentifier()
+            && filter_var(config('byl_mail_center.production_address', ''), FILTER_VALIDATE_EMAIL) !== false;
+        if (! $localPilot && ! $productionPilot) {
             return ['status' => 503, 'data' => []];
         }
+        if ($productionPilot) {
+            $allowed = $method === 'GET' && $path === '/v1/settings';
+            $allowed = $allowed || ($method === 'POST' && $path === '/v1/settings/provision'
+                && ($data['kind'] ?? null) === 'personal' && ($data['sync_days'] ?? null) === 30
+                && is_string($data['address'] ?? null)
+                && strcasecmp($data['address'], (string) config('byl_mail_center.production_address')) === 0);
+            $allowed = $allowed || ($method === 'POST'
+                && preg_match('~^/v1/mailboxes/[a-f0-9]{32}/(?:settings|test)$~D', $path)
+                && (str_ends_with($path, '/test') || ($data['days'] ?? null) === 30));
+            if (! $allowed) {
+                return ['status' => 403, 'data' => []];
+            }
+        }
         $endpoint = (string) config('byl_mail_center.endpoint');
-        $key = base64_decode((string) config('byl_mail_center.signing_key'), true);
+        $key = MailCenterSigningKey::resolve((string) config('byl_mail_center.signing_key_file', ''),
+            (string) config('byl_mail_center.signing_key', ''));
         $transport = MailCenterPrivateTransport::options($endpoint, (string) config('byl_mail_center.transport', 'loopback'),
             (string) config('byl_mail_center.private_peer', ''), (string) config('byl_mail_center.private_ca', ''));
         if ($transport === null || ! is_string($key) || strlen($key) !== 32) {

@@ -119,8 +119,13 @@ final class BlogPublicationService
 
     public function resolve(int $id, int $actor, string $action, ?string $review, ?string $slug, ?int $target): void
     {
-        if (! in_array($action, ['new', 'overwrite', 'abandon', 'refresh'], true)) {
+        if (! in_array($action, ['new', 'overwrite', 'abandon', 'refresh', 'cancel'], true)) {
             throw new RuntimeException('BLOG_DECISION_INVALID');
+        }
+        if ($action === 'cancel') {
+            $this->cancelScheduled($id, $actor, $review);
+
+            return;
         }
         if ($action === 'abandon') {
             DB::transaction(function () use ($id, $actor, $review): void {
@@ -190,11 +195,65 @@ final class BlogPublicationService
         });
     }
 
+    private function cancelScheduled(int $id, int $actor, ?string $review): void
+    {
+        // Stopping a confirmed future post must remain possible when new publishing is off.
+        if (! $this->gateway->configured() || $this->gateway->driver() !== 'native') {
+            throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        }
+        $job = DB::transaction(function () use ($id, $actor, $review): BlogPublication {
+            $job = BlogPublication::query()->lockForUpdate()->findOrFail($id);
+            $this->assertTarget($job);
+            if ($job->provider !== 'native' || $job->status !== 'scheduled' || $job->decision !== 'new'
+                || $job->review_hash !== $review || ! $job->wordpress_post_id) {
+                throw new RuntimeException('BLOG_CANCEL_REVIEW');
+            }
+            $due = strtotime((string) $job->scheduled_at_utc);
+            if (! $due || $due < time() + 120) {
+                throw new RuntimeException('BLOG_CANCEL_TOO_LATE');
+            }
+            $job->update(['status' => 'canceling', 'error_code' => null, 'decided_by' => $actor, 'decided_at' => now()]);
+            $this->auditDecision($actor, 'cancel-requested', $job, 'scheduled');
+
+            return $job;
+        });
+        try {
+            $result = $this->gateway->cancelScheduled($job->job_key, $job->wordpress_post_id, gmdate('Y-m-d H:i:s', strtotime((string) $job->scheduled_at_utc)));
+            if (($result['post_id'] ?? null) !== $job->wordpress_post_id || ($result['status'] ?? null) !== 'draft'
+                || ! $this->gateway->safePostUrl($result['url'] ?? null)) {
+                throw new RuntimeException('BLOG_CANCEL_UNKNOWN');
+            }
+            DB::transaction(function () use ($job, $actor, $result): void {
+                $current = BlogPublication::query()->lockForUpdate()->findOrFail($job->id);
+                if ($current->status !== 'canceling') {
+                    throw new RuntimeException('BLOG_CANCEL_UNKNOWN');
+                }
+                $current->update(['status' => 'cancelled', 'provider_status' => 'draft', 'wordpress_url' => $result['url'], 'error_code' => null]);
+                $this->auditDecision($actor, 'cancel-confirmed', $current, 'canceling');
+            });
+        } catch (\Throwable $e) {
+            $code = $this->safeCode($e);
+            $knownNoWrite = in_array($code, ['BLOG_CANCEL_REVIEW', 'BLOG_CANCEL_TOO_LATE', 'BLOG_BUSY', 'BLOG_AUTHOR_INVALID'], true);
+            DB::transaction(function () use ($job, $actor, $code, $knownNoWrite): void {
+                $current = BlogPublication::query()->lockForUpdate()->findOrFail($job->id);
+                if ($current->status !== 'canceling') {
+                    return;
+                }
+                $current->update(['status' => $knownNoWrite ? 'scheduled' : 'cancel_unknown',
+                    'error_code' => $knownNoWrite ? $code : 'BLOG_CANCEL_UNKNOWN']);
+                $this->auditDecision($actor, 'cancel-unconfirmed', $current, 'canceling');
+            });
+            throw new RuntimeException($knownNoWrite ? $code : 'BLOG_CANCEL_UNKNOWN');
+        }
+    }
+
     public function drain(): void
     {
         if (! $this->configured()) {
             return;
         }
+        BlogPublication::query()->where('status', 'canceling')->where('updated_at', '<', now()->subMinutes(10))
+            ->update(['status' => 'cancel_unknown', 'error_code' => 'BLOG_CANCEL_UNKNOWN']);
         BlogPublication::query()->where('status', 'importing')->where('updated_at', '<', now()->subMinutes(15))
             ->update(['status' => 'import_failed', 'error_code' => 'BLOG_IMPORT_FAILED']);
         BlogPublication::query()->where('status', 'submitting')->where('updated_at', '<', now()->subMinutes(10))

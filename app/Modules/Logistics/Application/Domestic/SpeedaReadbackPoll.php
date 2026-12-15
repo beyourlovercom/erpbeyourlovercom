@@ -20,20 +20,30 @@ final class SpeedaReadbackPoll
         return Cache::lock(self::PREFIX.'scan', 180)->get(function (): array {
             $cursor = (int) Cache::get(self::PREFIX.'cursor', 0);
             try {
-                $page = app(SpeedaReadbackPreview::class)->preview([], $cursor);
+                $preview = app(SpeedaReadbackPreview::class);
+                $apply = app(SpeedaReadbackApply::class);
+                // Tracking-only polling must not spend the bounded batch on already filled orders.
+                // Keep the exact enabled canary and separately enabled fulfillment checks intact.
+                $blankOnly = ! config('speeda_outbound.full_fulfillment_enabled');
+                $canaryId = (int) config('speeda_outbound.readback_auto_canary_order_id');
+                $canaryId = $apply->autoScope($canaryId) ? $canaryId : 0;
+                $page = $preview->preview([], $cursor, $blankOnly, $canaryId);
                 if ($page['rows'] === [] && $cursor !== 0) {
-                    $page = app(SpeedaReadbackPreview::class)->preview();
+                    $page = $preview->preview([], 0, $blankOnly, $canaryId);
                 }
                 foreach ($page['rows'] as &$row) {
-                    $apply = app(SpeedaReadbackApply::class);
                     if ($row['status'] === 'matched' && $apply->autoScope((int) $row['order_id'])) {
                         try {
                             $result = $apply->applyAutomatic((int) $row['order_id']);
                             $row['status'] = match ($result['status']) {
                                 'saved' => 'auto_saved',
+                                'tracking_confirmed' => 'tracking_confirmed',
                                 'noop', 'auto_already_applied' => 'auto_already_applied',
                                 default => 'auto_identity_unverified',
                             };
+                            if (isset($result['website_sync'])) {
+                                $row['website_sync'] = $result['website_sync'];
+                            }
                         } catch (HttpExceptionInterface|\RuntimeException $e) {
                             $row['status'] = 'auto_blocked';
                             Log::warning('speeda.readback.auto_blocked', ['order_id' => $row['order_id'], 'error_type' => $e::class]);

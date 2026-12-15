@@ -21,6 +21,7 @@ final class SpeedaFullFulfillment
     public function enabledFor(int $id): bool
     {
         return (bool) config('speeda_outbound.full_fulfillment_enabled')
+            && ! config('speeda_outbound.tracking_confirmation_enabled')
             && (bool) config('speeda_outbound.readback_poll_enabled')
             && preg_match('/^[1-9][0-9]*$/D', (string) config('speeda_outbound.customer_id')) === 1
             && $id > 0 && $id === (int) config('speeda_outbound.readback_auto_canary_order_id')

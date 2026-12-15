@@ -3,16 +3,19 @@ import imaplib
 import smtplib
 from protocols import IMAP_HOST, IMAP_PORT, SMTP_HOST, SMTP_PORT, tls_context, TIMEOUT, address
 
-def check_auth(credentials, imap_factory=None, smtp_factory=None, allow_network=False):
+def check_auth(credentials, imap_factory=None, smtp_factory=None, allow_network=False, guard=None):
     if (imap_factory is None or smtp_factory is None) and not allow_network:
         raise PermissionError("live authentication disabled")
     address(credentials["address"])
+    guard=guard or (lambda:None)
     imap_factory = imap_factory or imaplib.IMAP4_SSL
     smtp_factory = smtp_factory or smtplib.SMTP_SSL
     result = {"imap":"failed","smtp":"failed"}
     client=None
     try:
+        guard()
         client=imap_factory(IMAP_HOST,IMAP_PORT,ssl_context=tls_context(),timeout=TIMEOUT)
+        guard()
         status,_=client.login(credentials["address"],credentials["password"])
         if status=="OK":
             result["imap"]="authenticated"
@@ -24,8 +27,10 @@ def check_auth(credentials, imap_factory=None, smtp_factory=None, allow_network=
             except Exception: pass
     client=None
     try:
+        guard()
         client=smtp_factory(SMTP_HOST,SMTP_PORT,context=tls_context(),timeout=TIMEOUT)
         client.ehlo_or_helo_if_needed()
+        guard()
         code,_=client.login(credentials["address"],credentials["password"])
         if code==235:
             result["smtp"]="authenticated"

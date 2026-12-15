@@ -244,5 +244,11 @@
     "growth_bound": "Nullable existing replacement reference for a bounded refund-only claim; no new table.",
     "retention": "Preserve original refund evidence and claim identity.",
     "recovery": "Disable feature, forward repair; refuse down on refund-only records."
+  },
+  "2026_12_15_120000_create_logistics_cost_snapshots.php": {
+    "classification": "L1",
+    "growth_bound": "Manual monthly snapshots only: original XLSX <=16 MiB, normalized rows <= 5000 per sheet / 20000 per workbook, payload <= 16 MiB; at most 30 bill versions and 90 website observations per month. No background polling rows.",
+    "retention": "Retain original file hashes, private source bytes, normalized evidence, actor and published versions. No automatic purge or historical ledger rewrite.",
+    "recovery": "Disable new feature routes before recovery; restore verified database and private file backups together and reconcile SHA256. Refuse destructive migration rollback while snapshots exist."
   }
 }

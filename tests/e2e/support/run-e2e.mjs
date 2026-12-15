@@ -1,4 +1,4 @@
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, realpath } from 'node:fs/promises';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -85,13 +85,34 @@ async function runFoundation() {
     await runManagedChild('php', ['tests/e2e/support/provision-users.php'], { env, signal: abortController.signal });
     assertNotAborted(abortController.signal);
     const suite = process.env.BYL_E2E_SUITE ?? 'all';
-    if (suite === 'mailbox-pilot') {
+    if (suite === 'mailbox-pilot' && process.env.BYL_E2E_MAIL_PRIVATE_FIXTURE === '1') {
+        assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
+        const admin=execFileSync('php',['-r',
+            '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
+            {env,encoding:'utf8'}).trim();
+        if (admin !== '1') throw new Error('Expected fresh isolated administrator ID');
+        // Explicit bounded cross-device fixture, never the permanent service port.
+        const privateRoot=await realpath('/Users/a/AI/uat/byl-mail-center-w6-20261215');
+        Object.assign(env,{
+            BYL_MAIL_CENTER_PILOT:'true',
+            BYL_MAIL_CENTER_ENDPOINT:'https://100.99.21.57:18747',
+            BYL_MAIL_CENTER_TRANSPORT:'private_tls',
+            BYL_MAIL_CENTER_PRIVATE_PEER:'100.99.21.57',
+            BYL_MAIL_CENTER_PRIVATE_CA:path.join(privateRoot,'simple-private-ca.pem'),
+            BYL_MAIL_CENTER_SIGNING_KEY:'',
+            BYL_MAIL_CENTER_SIGNING_KEY_FILE:path.join(privateRoot,'api-signing.key'),
+        });
+        process.stdout.write('MAIL_PRIVATE_FIXTURE_ISOLATED_ADMIN_VERIFIED\n');
+    } else if (suite === 'mailbox-pilot') {
         const python = process.env.BYL_MAIL_TEST_PYTHON;
         if (!python || !path.isAbsolute(python)) throw new Error('Isolated Python test runtime required');
         assertRuntimeEnvironment(env,runRoot,{allowPopulatedDatabase:true});
         const fixtureRoot=path.join(runRoot,'byl-mail-fixture-browser');
         await mkdir(fixtureRoot,{mode:0o700});
-        const signingKey=randomBytes(32).toString('base64');
+        const rawSigningKey=randomBytes(32);
+        const signingKey=rawSigningKey.toString('base64');
+        const signingKeyFile=path.join(await realpath(fixtureRoot),'erp-signing.key');
+        await writeFile(signingKeyFile,rawSigningKey,{mode:0o600,flag:'wx'});
         const admin=execFileSync('php',['-r',
             '$db=new PDO("sqlite:".getenv("DB_DATABASE"));$s=$db->prepare("SELECT id FROM users WHERE name=?");$s->execute(["E2E Authorized"]);echo $s->fetchColumn();'],
             {env,encoding:'utf8'}).trim();
@@ -111,10 +132,10 @@ async function runFoundation() {
                 else resolve(result);
             });
         });
-        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:signingKey});
+        Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:'',BYL_MAIL_CENTER_SIGNING_KEY_FILE:signingKeyFile});
     }
 
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'ticket-os', 'ticket-os-claims'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'ticket-os', 'ticket-os-claims', 'logistics-cost-control'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -135,6 +156,8 @@ async function runFoundation() {
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-pilot.spec.ts','--project=chromium','--timeout=45000']
         : suite === 'mailbox-offline'
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-offline.spec.ts','--project=chromium','--timeout=45000']
+        : suite === 'logistics-cost-control'
+        ? [playwrightCli,'test','tests/e2e/shell/logistics-cost-control.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'blog-publishing'
         ? [playwrightCli,'test','tests/e2e/shell/blog-publishing.spec.ts','--project=chromium','--timeout=90000']
         : suite === 'product-tags'

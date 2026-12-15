@@ -94,6 +94,74 @@ final class MailboxSettingsTest extends TestCase
         Http::assertSent(fn ($r)=>str_ends_with($r->url(),'/settings') && $r->method()==='POST' && $r['days']===90 && !isset($r['enabled']) && !isset($r['address']));
     }
 
+    public function test_queued_authentication_is_not_reported_as_successful_login(): void
+    {
+        $this->pilot();
+        $owner=User::factory()->create(['is_active'=>true]);
+        Http::fake([
+            'http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[$this->mailbox([
+                'auth_state'=>'queued','auth_imap'=>false,'auth_smtp'=>false,'password'=>'fixture-secret',
+            ])],'shared'=>[]]),
+            'http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX.'/test'=>Http::response(['auth_state'=>'queued','job_id'=>str_repeat('f',32)]),
+        ]);
+        $this->actingAs($owner)->postJson('/account/mailboxes/'.self::MAILBOX.'/test',[])
+            ->assertStatus(202)->assertJsonPath('auth_state','queued')->assertJsonMissingPath('imap')->assertJsonMissingPath('job_id');
+        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('mailboxes.0.auth_state','queued')
+            ->assertJsonPath('mailboxes.0.auth_imap',false)->assertJsonPath('mailboxes.0.enabled',false)->assertDontSee('fixture-secret');
+    }
+
+    public function test_production_settings_pilot_requires_exact_operator_private_file_and_mailbox(): void
+    {
+        if (! function_exists('posix_geteuid')) $this->markTestSkipped('POSIX owner verification required');
+        $owner=User::factory()->create(['is_active'=>true]);
+        $other=User::factory()->create(['is_active'=>true]);
+        $dir=realpath(sys_get_temp_dir()).'/mail-production-pilot-'.bin2hex(random_bytes(12));
+        mkdir($dir,0700);
+        $key=$dir.'/key';$ca=$dir.'/ca.pem';
+        file_put_contents($key,random_bytes(32));chmod($key,0600);
+        file_put_contents($ca,'synthetic-fixture-ca');chmod($ca,0600);
+        $old=app()->environment();
+        try {
+            app()->instance('env','production');
+            config([
+                'byl_mail_center.pilot'=>false,
+                'byl_mail_center.production_settings'=>false,
+                'byl_mail_center.production_actor'=>'erp-'.$owner->id,
+                'byl_mail_center.production_address'=>'pilot@example.test',
+                'byl_mail_center.transport'=>'private_tls',
+                'byl_mail_center.endpoint'=>'https://100.99.21.57:18746',
+                'byl_mail_center.private_peer'=>'100.99.21.57',
+                'byl_mail_center.private_ca'=>$ca,
+                'byl_mail_center.signing_key'=>'',
+                'byl_mail_center.signing_key_file'=>$key,
+            ]);
+            Http::preventStrayRequests();
+            Http::fake([
+                'https://100.99.21.57:18746/v1/settings'=>Http::response(['admin'=>false,'mailboxes'=>[],'shared'=>[]]),
+                'https://100.99.21.57:18746/v1/settings/provision'=>Http::response(['enabled'=>false],201),
+            ]);
+            $data=['address'=>'pilot@example.test','password'=>'fixture-only','kind'=>'personal','sync_days'=>30];
+            $gateway=app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
+            $this->assertSame(503,$gateway->call($owner,'GET','/v1/settings')['status']);
+            $this->assertSame(503,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertNothingSent();
+            config(['byl_mail_center.production_settings'=>true]);
+            $this->assertSame(503,$gateway->call($other,'POST','/v1/settings/provision',$data)['status']);
+            $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['address'=>'other@example.test']))['status']);
+            $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['sync_days'=>90]))['status']);
+            $this->assertSame(200,$gateway->call($owner,'GET','/v1/settings')['status']);
+            $this->assertSame(201,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertSentCount(2);
+            Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$owner->id) && $r->hasHeader('X-BYL-Signature'));
+            config(['byl_mail_center.signing_key_file'=>'','byl_mail_center.signing_key'=>base64_encode(random_bytes(32))]);
+            $this->assertSame(503,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
+            Http::assertSentCount(2);
+        } finally {
+            app()->instance('env',$old);
+            unlink($key);unlink($ca);rmdir($dir);
+        }
+    }
+
     public function test_admin_grant_only_existing_active_internal_user(): void
     {
         $this->pilot();

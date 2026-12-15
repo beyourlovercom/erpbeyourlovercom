@@ -194,6 +194,23 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertDatabaseHas('shipments', ['order_id' => $o->id, 'tracking_number' => 'TEST001', 'carrier' => '4PX']);
     }
 
+    public function test_tracking_confirmation_policy_reuses_authorized_manual_readback_route(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['order_kind' => 'kol_fulfillment']);
+        $this->autoReadbackFixture($o);
+        config(['speeda_outbound.readback_apply_enabled' => true,
+            'speeda_outbound.tracking_confirmation_enabled' => true]);
+        $row = app(SpeedaReadbackPreview::class)->preview([$o->id])['rows'][0];
+        $url = '/logistics/china/orders/'.$o->id.'/speeda-readback-apply';
+        $body = ['review_token' => $row['review_token'], 'verified_tracking' => 'TEST001', 'account_reviewed' => true];
+        $this->actingAs($this->operator(false))->postJson($url, $body)->assertForbidden();
+        $this->actingAs($this->operator())->postJson($url, $body)->assertOk()
+            ->assertJsonPath('status', 'tracking_confirmed')->assertJsonPath('website_sync', 'not_required');
+        $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'speeda_tracking_policy_confirmed']);
+    }
+
     public function test_readback_apply_rejects_stale_carrier_and_existing_conflicting_tracking(): void
     {
         $o = $this->order('4PX', 90001);
@@ -236,6 +253,36 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertNull($poll->cached($other->id));
         $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
         Http::assertSentCount(1);
+    }
+
+    public function test_tracking_only_poll_prioritizes_blank_orders_without_changing_manual_lookup_scope(): void
+    {
+        $filled = $this->order('4PX', 90001);
+        $filled->shipment()->update(['tracking_number' => 'EXISTING001']);
+        $blank = $this->order('4PX', 90002);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_enabled' => false,
+            'speeda_outbound.full_fulfillment_enabled' => false]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => function ($request) {
+            $refs = explode(',', $request['documentCode']);
+
+            return Http::response(['success' => true, 'code' => 200, 'data' => array_map(fn ($ref) => [
+                'status' => '200', 'order_customerinvoicecode' => $ref,
+                'order_id' => $ref === 'C90001-007' ? '1234' : '1235',
+                'order_serveinvoicecode' => $ref === 'C90001-007' ? 'EXISTING001' : 'NEW002',
+            ], $refs)]);
+        }]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame(['status' => 'ok', 'count' => 1], $poll->run());
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90002-007');
+        $this->assertNull($poll->cached($filled->id));
+        $this->assertSame('matched', $poll->cached($blank->id)['status']);
+        $this->assertNull($blank->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('EXISTING001', $filled->shipment()->firstOrFail()->tracking_number);
+        $this->assertCount(2, app(SpeedaReadbackPreview::class)->preview()['rows']);
+        Http::assertSent(fn ($request) => $request['documentCode'] === 'C90001-007,C90002-007');
     }
 
     public function test_manual_readback_label_requires_matching_saved_tracking_and_permission(): void
@@ -282,6 +329,37 @@ final class SpeedaApiCandidateTest extends TestCase
                 ['status' => '200', 'order_customerinvoicecode' => $reference, 'order_id' => '1234', 'order_serveinvoicecode' => 'TEST001'],
             ],
         ])]);
+    }
+
+    public function test_tracking_confirmation_policy_automatically_confirms_verified_kol_without_physical_scan(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $o->update(['order_kind' => 'kol_fulfillment']);
+        $this->autoReadbackFixture($o);
+        config(['speeda_outbound.tracking_confirmation_enabled' => true]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('tracking_confirmed', $poll->cached($o->id)['status']);
+        $this->assertSame('not_required', $poll->cached($o->id)['website_sync']);
+        $this->assertSame('TEST001', $o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseHas('order_operational_markers', ['order_id' => $o->id, 'marker' => 'speeda_tracking_policy_confirmed']);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        $this->assertSame(0, $poll->run()['count']);
+    }
+
+    public function test_tracking_confirmation_policy_does_not_authorize_unverified_public_lookup(): void
+    {
+        $o = $this->order('4PX', 90001);
+        $this->autoReadbackFixture($o);
+        config(['speeda_outbound.tracking_confirmation_enabled' => true,
+            'speeda_outbound.readback_auto_canary_identity' => str_repeat('0', 64)]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame('auto_blocked', $poll->cached($o->id)['status']);
+        $this->assertNull($o->shipment()->firstOrFail()->tracking_number);
+        $this->assertSame('pending', $o->shipment()->firstOrFail()->shipment_status);
+        $this->assertDatabaseCount('sync_outbox', 0);
     }
 
     public function test_auto_readback_default_off_no_network_or_write(): void
@@ -497,6 +575,37 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->fullFulfillmentFixture($o, 'Carrier received parcel at origin hub');
         $f = app(SpeedaFullFulfillment::class);
         $this->assertSame(['status' => 'shipped', 'website_sync' => 'pending'], $f->apply($o->id));
+        $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.tracking_outbound',
+            'aggregate_id' => (string) $o->shipment()->firstOrFail()->id, 'status' => 'pending', 'attempts' => 0]);
+        $this->assertDatabaseHas('manual_syncs', ['order_id' => $o->id, 'website_sync_status' => 'pending']);
+    }
+
+    public function test_tracking_confirmation_policy_enqueues_paid_woo_tracking_with_existing_sync_os(): void
+    {
+        $gateway = \Mockery::mock(WooCommerceTrackingGateway::class);
+        $gateway->shouldReceive('descriptor')->andReturn(['configured' => true, 'connection_key' => 'shop-domestic']);
+        $gateway->shouldNotReceive('syncTracking');
+        $gateway->shouldNotReceive('syncOrderStatus');
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        $o = $this->order('4PX', 90001);
+        $o->update(['source_type' => 'woocommerce']);
+        $o->externalReferences()->create(['provider' => 'woocommerce', 'connection_key' => 'shop-domestic', 'reference' => '90001', 'provider_modified_at' => now()]);
+        $o->financials()->create(['currency' => 'USD', 'provider' => 'woocommerce', 'provider_reference' => '90001',
+            'provider_order_status' => 'processing', 'provider_modified_at' => now(), 'paid_at' => now(),
+            'provider_order_total' => '20.00', 'revenue_provenance' => 'provider_import', 'completeness_status' => 'INCOMPLETE']);
+        config(['services.woocommerce.order_sync_enabled' => true, 'services.woocommerce.connection_key' => 'shop-domestic']);
+        SyncRun::create([
+            'run_type' => 'woocommerce_order_incremental', 'provider_key' => 'woocommerce', 'connection_key' => 'shop-domestic',
+            'status' => 'completed', 'requested_items' => 1, 'processed_items' => 1, 'succeeded_items' => 1,
+            'failed_items' => 0, 'conflict_items' => 0, 'retrying_items' => 0, 'skipped_items' => 0,
+            'started_at' => now()->subMinutes(10), 'completed_at' => now()->subMinutes(9),
+        ]);
+        $this->autoReadbackFixture($o);
+        config(['speeda_outbound.tracking_confirmation_enabled' => true]);
+        $result = app(SpeedaReadbackApply::class)->applyAutomatic($o->id);
+        $this->assertSame('tracking_confirmed', $result['status']);
+        $this->assertSame('pending', $result['website_sync']);
+        $this->assertSame('shipped', $o->shipment()->firstOrFail()->shipment_status);
         $this->assertDatabaseHas('sync_outbox', ['operation' => 'woocommerce.tracking_outbound',
             'aggregate_id' => (string) $o->shipment()->firstOrFail()->id, 'status' => 'pending', 'attempts' => 0]);
         $this->assertDatabaseHas('manual_syncs', ['order_id' => $o->id, 'website_sync_status' => 'pending']);

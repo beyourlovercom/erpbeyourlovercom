@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Finance\Experience\Controllers\FxSettingsController;
+use App\Modules\Finance\Experience\Controllers\LogisticsCostController;
 use App\Modules\Finance\Experience\Controllers\OrderAnalysisController;
 use App\Modules\Finance\Experience\Controllers\ProfitDashboardController;
 use App\Modules\Finance\Experience\Controllers\WarehouseBillingController;
@@ -16,6 +17,15 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         Route::get('/original/{invoice}', [WarehouseBillingController::class, 'original'])->whereNumber('invoice');
         Route::post('/sync', [WarehouseBillingController::class, 'sync'])->middleware('throttle:2,1,warehouse-billing-sync');
         Route::post('/upload', [WarehouseBillingController::class, 'upload'])->middleware('throttle:10,1,warehouse-billing-upload');
+    });
+    Route::get('/accounting/logistics-cost', [LogisticsCostController::class, 'index'])->middleware('can:analysis.view')->name('accounting.logistics-cost');
+    Route::get('/accounting/logistics-cost/trend', [LogisticsCostController::class, 'trend'])->middleware(['can:analysis.view','throttle:6,1,logistics-cost-trend']);
+    Route::get('/logistics/cost-bill-upload', [LogisticsCostController::class, 'uploadPage'])->middleware('can:logistics.operate')->name('logistics.cost-bill-upload');
+    Route::post('/logistics/cost-bill-upload', [LogisticsCostController::class, 'upload'])->middleware('throttle:10,1,logistics-cost-upload');
+    Route::prefix('/accounting/logistics-cost')->middleware(['can:analysis.view','can:accounting.view'])->group(function (): void {
+        Route::get('/drafts', [LogisticsCostController::class, 'drafts']);
+        Route::post('/publish/{id}', [LogisticsCostController::class, 'publish'])->whereNumber('id');
+        Route::post('/refresh-sales', [LogisticsCostController::class, 'refreshSales'])->middleware('throttle:2,1,logistics-cost-sales');
     });
     Route::get('/accounting/order-costs', [OrderAnalysisController::class, 'index'])->middleware('can:analysis.view')->name('accounting.order-costs');
     Route::get('/accounting/order-costs/export', [OrderAnalysisController::class, 'export'])->middleware('can:analysis.view')->name('analysis.export');

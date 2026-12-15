@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Experience\Controllers;
 use App\Modules\Audit\Application\OrderOperationOutcome;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
+use App\Modules\Logistics\Application\Domestic\ChinaSmallPacketBarcode69Reader;
 use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewAccess;
@@ -202,7 +203,7 @@ final class DomesticLogisticsController
                 'blocked_count' => $preview['blocked_count'],
             ] : null,
             'speedaDispatch' => ['enabled' => app(SpeedaPendingDispatch::class)->enabled(),
-                'label_enabled' => (app()->environment('testing') || config('speeda_outbound.readback_label_enabled')) && config('speeda_outbound.label_enabled', false), 'readback_apply_enabled' => (bool) config('speeda_outbound.readback_apply_enabled'), 'readback_poll_enabled' => (bool) config('speeda_outbound.readback_poll_enabled')],
+                'label_enabled' => (app()->environment('testing') || config('speeda_outbound.readback_label_enabled')) && config('speeda_outbound.label_enabled', false), 'readback_apply_enabled' => (bool) config('speeda_outbound.readback_apply_enabled'), 'readback_poll_enabled' => (bool) config('speeda_outbound.readback_poll_enabled'), 'tracking_confirmation_enabled' => (bool) config('speeda_outbound.tracking_confirmation_enabled')],
             'providerStatus' => [
                 '4px' => ['export_ready' => true, 'return_ready' => true, 'label' => '速达'],
                 'weship' => ['export_ready' => true, 'return_ready' => true, 'label' => '纬狮', 'note' => '纬狮独立保留原 24 列模板 · XLSX 下载 · XLS/XLSX 回传'],
@@ -705,7 +706,7 @@ final class DomesticLogisticsController
         $conflict = $projection['code'] === 'progress_conflict';
         $businessDate = app(OrderBusinessDateResolver::class)->domesticReview($order);
         $amount = app(DomesticReviewAmountResolver::class)->resolve($order);
-        $barcodeReader = app(\App\Modules\Logistics\Application\Domestic\ChinaSmallPacketBarcode69Reader::class);
+        $barcodeReader = app(ChinaSmallPacketBarcode69Reader::class);
         $items = $order->items->map(function ($item) use ($metadata, $fallbackProducts, $barcodeReader, $shipment, $includeRecipientCustomsId): array {
             $product = $metadata->productForItem($item, $fallbackProducts);
 

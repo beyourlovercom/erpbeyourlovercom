@@ -8,9 +8,11 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipmentService;
+use App\Modules\Logistics\Application\ShipmentWebsiteSyncHandoff;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -123,7 +125,7 @@ final class SpeedaReadbackApply
     {
         $preview = app(SpeedaReadbackPreview::class);
 
-        return Cache::lock('speeda-readback-tracking:'.hash('sha256', strtoupper($verifiedTracking)), 30)->block(3,
+        $result = Cache::lock('speeda-readback-tracking:'.hash('sha256', strtoupper($verifiedTracking)), 30)->block(3,
             fn () => DB::transaction(function () use ($id, $token, $verifiedTracking, $actor, $preview, $row): array {
                 $order = app(OrderProgressQuery::class)->domesticReady(Order::query()->eligibleForOperations())
                     ->whereKey($id)->lockForUpdate()->firstOrFail();
@@ -183,7 +185,41 @@ final class SpeedaReadbackApply
                     reason: $actor ? 'operator_verified_speeda_account_order' : 'independently_verified_speeda_canary_identity'
                 );
 
+                // Owner-approved Speeda-only administrative confirmation policy.
+                // Keep identity, current route, payment, hold and stock checks.
+                if (config('speeda_outbound.tracking_confirmation_enabled')) {
+                    $confirmedAt = CarbonImmutable::now('UTC');
+                    $confirmed = $service->markShipped($saved, [
+                        'tracking_number' => $verifiedTracking,
+                        'shipped_at' => $confirmedAt,
+                        'logistics_note' => $saved->shipment->logistics_note,
+                    ], $actor);
+                    abort_unless($confirmed->shipment->only(array_keys($route)) === $route
+                        && $confirmed->shipment->shipment_status === 'shipped'
+                        && $confirmed->shipment->tracking_number === $verifiedTracking, 409, '速达规则确认结果不一致');
+                    $order->operationalMarkers()->create(['marker' => 'speeda_tracking_policy_confirmed', 'marked_at' => $confirmedAt]);
+                    app(AuditRecorder::class)->record(
+                        $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem),
+                        'speeda.fulfillment.tracking_policy_confirmed', get_class($shipment), $shipment->id,
+                        before: ['shipment_status' => 'pending'],
+                        after: ['shipment_status' => 'shipped', 'tracking_number' => $verifiedTracking,
+                            'provider_order_id' => $row['provider_order_id'], 'reference' => $ref,
+                            'confirmation_time_utc' => $confirmedAt->toIso8601String(),
+                            'physical_handoff_verified' => false, 'confirmation_basis' => 'owner_tracking_readback_policy'],
+                        reason: 'owner_tracking_readback_policy_not_physical_scan'
+                    );
+
+                    return ['status' => 'tracking_confirmed', 'tracking_number' => $verifiedTracking];
+                }
+
                 return ['status' => 'saved', 'tracking_number' => $verifiedTracking];
             }));
+        if ($result['status'] === 'tracking_confirmed') {
+            // Existing durable Sync OS, after committing the local transaction.
+            $result['website_sync'] = app(ShipmentWebsiteSyncHandoff::class)
+                ->afterShipmentSaved(Order::query()->findOrFail($id))['status'];
+        }
+
+        return $result;
     }
 }
