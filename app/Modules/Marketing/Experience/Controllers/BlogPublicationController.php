@@ -42,7 +42,7 @@ final class BlogPublicationController
     {
         abort_unless($blogPublication->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage'), 403);
         $data = $request->validate([
-            'action' => ['required', Rule::in(['new', 'overwrite', 'abandon', 'refresh'])],
+            'action' => ['required', Rule::in(['new', 'overwrite', 'abandon', 'refresh', 'cancel'])],
             'review_hash' => ['nullable', 'string', 'size:64'],
             'slug' => ['nullable', 'string', 'max:180', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D'],
             'target_post_id' => ['nullable', 'integer', 'min:1'],

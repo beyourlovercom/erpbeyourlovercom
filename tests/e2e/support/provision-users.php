@@ -201,6 +201,19 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         ]);
     }
 
+    if (getenv('BYL_E2E_SUITE') === 'blog-publishing') {
+        BlogPublication::create([
+            'job_key' => (string) Str::uuid(), 'submitted_by' => $authorized->id,
+            'source_url' => 'https://docs.google.com/document/d/syntheticBlogDoc123/edit?tab=t.0',
+            'target_host' => 'wp.test', 'provider' => 'native',
+            'title' => 'Synthetic Scheduled Native Blog', 'slug' => 'synthetic-scheduled-blog',
+            'status' => 'scheduled', 'decision' => 'new', 'review_hash' => str_repeat('d', 64),
+            'wordpress_post_id' => 91, 'provider_status' => 'future',
+            'scheduled_at_utc' => gmdate('Y-m-d\\TH:i:s\\Z', time() + 86400),
+            'wordpress_url' => 'https://wp.test/blog/synthetic-scheduled-blog/',
+        ]);
+    }
+
     // Only the module-RBAC suite provisions a migrated operations actor.
     if (getenv('BYL_E2E_SUITE') === 'module-rbac') {
         $operationsRole = Role::query()->create(['key' => RolePreset::Operations->roleKey(), 'label' => 'E2E Operations']);
