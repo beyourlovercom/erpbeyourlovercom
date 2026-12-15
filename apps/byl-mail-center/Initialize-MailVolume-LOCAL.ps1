@@ -16,9 +16,8 @@ if((Test-Path -LiteralPath 'M:\data') -or (Test-Path -LiteralPath 'M:\keys')){th
 Write-Host 'Only the dedicated empty BYL_MAIL_CENTER M: virtual disk will be encrypted.'
 Write-Host 'Before proceeding, have a separate approved recovery vault available. Never save a recovery key on C:, D:, E: or M:.'
 if((Read-Host 'Type BYL-MAIL-M to confirm local encryption') -ne 'BYL-MAIL-M'){throw 'Cancelled'}
-$pw=Read-Host 'Enter a new strong volume unlock password (hidden input; retain it in your recovery vault)' -AsSecureString
+$pw=Read-Host 'Enter a volume unlock password (Windows BitLocker policy applies; hidden input; retain it in your recovery vault)' -AsSecureString
 try{
-    if($pw.Length -lt 16){throw 'Use at least 16 characters'}
     Enable-BitLocker -MountPoint 'M:' -EncryptionMethod XtsAes256 -UsedSpaceOnly -PasswordProtector -Password $pw -ErrorAction Stop | Out-Null
     Add-BitLockerKeyProtector -MountPoint 'M:' -RecoveryPasswordProtector -ErrorAction Stop | Out-Null
 }finally{$pw.Dispose()}
