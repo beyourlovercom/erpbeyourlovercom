@@ -12,6 +12,8 @@ const rows = ref<Mailbox[]>([])
 const shared = ref<Mailbox[]>([])
 const employees = ref<Employee[]>([])
 const online = ref(false)
+const accessState = ref<'loading' | 'online' | 'unauthorized' | 'unavailable'>('loading')
+const serviceLabel = computed(() => ({ loading: '正在检查', online: '配置服务在线', unauthorized: '当前账户未获授权', unavailable: '服务不可用' }[accessState.value]))
 const admin = ref(false)
 const busy = ref(false)
 const feedback = ref('')
@@ -39,10 +41,11 @@ async function refresh() {
     try {
         const { data } = await axios.get(base + '/data', { headers: { Accept: 'application/json' } })
         online.value = data.online === true
+        accessState.value = online.value ? 'online' : data.access_state === 'unauthorized' ? 'unauthorized' : 'unavailable'
         admin.value = props.canAdmin && data.admin === true
         rows.value = data.mailboxes ?? []; shared.value = admin.value ? data.shared ?? [] : []; employees.value = admin.value ? data.employees ?? [] : []
         if (!admin.value) tab.value = 'mine'
-    } catch { online.value = false; rows.value = []; shared.value = []; employees.value = []; admin.value = false; tab.value = 'mine' }
+    } catch (e: unknown) { online.value = false; accessState.value = axios.isAxiosError(e) && e.response?.status === 403 ? 'unauthorized' : 'unavailable'; rows.value = []; shared.value = []; employees.value = []; admin.value = false; tab.value = 'mine' }
     finally { busy.value = false }
 }
 onMounted(refresh)
@@ -90,18 +93,20 @@ function saveGrant() {
       <div class="mvp-page-heading"><div><p class="mvp-kicker">企业沟通 · 腾讯企业邮箱</p><h2>邮箱配置</h2></div>
         <div class="mail-actions"><button class="mvp-button" disabled title="邮件工作台将在 M4 开放">进入邮件中心（M4）</button><button class="mvp-button mvp-button-primary" :disabled="!online || busy" @click="openCreate()">＋ 配置邮箱</button></div>
       </div>
-      <p v-if="!online" class="mail-warning" role="status">Mail Center 尚未启用或暂时离线。不会影响 ERP 订单、物流与库存；当前不能提交邮箱配置。</p>
+      <p v-if="accessState === 'loading'" class="mail-notice" role="status">正在检查邮箱配置权限与服务状态…</p>
+      <p v-else-if="accessState === 'unauthorized'" class="mail-warning" role="status">当前 ERP 账户未获邮箱配置授权。请使用获授权的员工账号，或联系管理员；这不代表 Mail Center 离线。</p>
+      <p v-else-if="!online" class="mail-warning" role="status">Mail Center 尚未启用或暂时离线。不会影响 ERP 订单、物流与库存；当前不能提交邮箱配置。</p>
       <p v-else class="mail-notice">隔离配置试点：保存不会导入历史邮件或发送真实邮件，所有新邮箱默认停用。</p>
       <p v-if="feedback" :class="error ? 'mail-warning' : 'mail-notice'" role="status">{{ feedback }}</p>
       <div class="mail-tabs"><button class="mvp-button" :class="tab === 'mine' ? 'mvp-button-primary' : ''" @click="tab = 'mine'">我的邮箱</button>
         <button v-if="admin" class="mvp-button" :class="tab === 'shared' ? 'mvp-button-primary' : ''" @click="tab = 'shared'">共享邮箱管理（管理员）</button></div>
       <section v-if="tab === 'mine'" class="mail-panel">
-        <header><div><h3>已授权邮箱（{{ rows.length }}）</h3><span class="mvp-muted">个人工作邮箱与已授权共享邮箱统一显示</span></div><span>{{ online ? '配置服务在线' : '服务离线' }}</span></header>
+        <header><div><h3>已授权邮箱（{{ rows.length }}）</h3><span class="mvp-muted">个人工作邮箱与已授权共享邮箱统一显示</span></div><span>{{ serviceLabel }}</span></header>
         <div class="mail-scroll"><table><thead><tr><th>邮箱</th><th>类型 / 权限</th><th>连接状态</th><th>同步范围</th><th>默认发件邮箱</th><th>操作</th></tr></thead><tbody>
           <tr v-for="m in rows" :key="m.id"><td>{{ m.address }}</td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ connectionLabel(m) }}<small v-if="m.auth_state === 'passed' || m.auth_state === 'failed'">IMAP {{ m.auth_imap ? '通过' : '未通过' }} / SMTP {{ m.auth_smtp ? '通过' : '未通过' }}</small></td><td>{{ scopeLabel(m.sync_days) }}</td>
             <td><span v-if="m.default">默认</span><button v-else class="mvp-button" :disabled="!m.send || !m.enabled || busy" @click="mutate('/'+m.id+'/default',{})">设为默认</button></td>
             <td><div class="mail-actions" v-if="m.kind === 'personal' && m.manage"><button class="mvp-button" :disabled="busy || m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" :disabled="busy || m.auth_state === 'queued' || m.auth_state === 'running'" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div><span v-else class="mvp-muted">由管理员配置</span></td></tr>
-          <tr v-if="!rows.length"><td colspan="6" class="mvp-muted">{{ online ? '暂无获授权邮箱，请配置个人邮箱。' : '服务未连接，无法读取邮箱。' }}</td></tr>
+          <tr v-if="!rows.length"><td colspan="6" class="mvp-muted">{{ online ? '暂无获授权邮箱，请配置个人邮箱。' : accessState === 'unauthorized' ? '当前账户无邮箱配置权限。' : accessState === 'loading' ? '正在检查权限…' : '服务未连接，无法读取邮箱。' }}</td></tr>
         </tbody></table></div><footer>个人邮箱仅本人及明确授权人员可访问；授权密码不会回显。</footer>
       </section>
       <section v-if="tab === 'shared' && admin" class="mail-panel">
@@ -112,7 +117,7 @@ function saveGrant() {
           <tr v-if="!shared.length"><td colspan="5" class="mvp-muted">暂无共享邮箱。</td></tr></tbody></table></div><footer>读取、发送、管理分别授权；取消全部勾选可撤销授权。</footer>
       </section>
       <section class="mail-panel"><header><h3>默认发件设置</h3></header><div class="mail-body mvp-form-grid"><label>默认邮箱<select :disabled="busy || !defaultRows.length" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label><label>邮件签名（后续 M8）<input readonly value="由邮件中心模板与签名模块管理"></label></div></section>
-      <section class="mail-panel"><header><h3>服务状态</h3><button class="mvp-button" :disabled="busy" @click="refresh">刷新状态</button></header><div class="mail-body">{{ online ? '独立配置服务在线；真实收发未开放。' : '独立服务尚未启用或不可用。' }}</div></section>
+      <section class="mail-panel"><header><h3>服务状态</h3><button class="mvp-button" :disabled="busy" @click="refresh">刷新状态</button></header><div class="mail-body">{{ online ? '独立配置服务在线；真实收发未开放。' : accessState === 'unauthorized' ? '当前账户未获授权；服务运行状态未判定。' : accessState === 'loading' ? '正在检查…' : '独立服务尚未启用或不可用。' }}</div></section>
       <div v-if="modal" class="mail-overlay" @click.self="!busy && reset()"><section class="mail-dialog mail-panel" role="dialog" aria-modal="true" aria-labelledby="mail-title"><header><h3 id="mail-title">{{ modal === 'grant' ? '共享邮箱授权' : '配置邮箱' }}</h3><button class="mvp-button" :disabled="busy" @click="reset">关闭</button></header>
         <form v-if="modal !== 'grant'" class="mail-body mvp-form" @submit.prevent="save">
           <p v-if="error && feedback" class="mail-warning" role="alert">{{ feedback }}</p>

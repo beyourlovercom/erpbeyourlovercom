@@ -53,7 +53,7 @@ final class MailboxSettingsTest extends TestCase
         config(['byl_mail_center.pilot'=>false]);
         $u=User::factory()->create(['is_active'=>true]);
         $this->actingAs($u)->get('/account/mailboxes')->assertOk()->assertInertia(fn (Assert $p)=>$p->component('Identity/Account/Mailboxes')->where('canAdmin',false));
-        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('online',false)->assertJsonPath('mailboxes',[]);
+        $this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('online',false)->assertJsonPath('access_state','unavailable')->assertJsonPath('mailboxes',[]);
         $this->postJson('/account/mailboxes/provision',['address'=>'staff@example.test','password'=>'fixture','kind'=>'personal','sync_days'=>30])->assertStatus(503);
         Http::assertNothingSent();
     }
@@ -64,8 +64,18 @@ final class MailboxSettingsTest extends TestCase
         $u=User::factory()->create(['is_active'=>true]);
         Http::fake(['http://127.0.0.1:19876/v1/settings'=>Http::response(['admin'=>true,'mailboxes'=>[$this->mailbox(['password'=>'fixture-sensitive'])],'shared'=>[$this->mailbox(['kind'=>'shared'])]])]);
         $r=$this->actingAs($u)->getJson('/account/mailboxes/data?actor=erp-999');
-        $r->assertOk()->assertJsonPath('admin',false)->assertJsonPath('shared',[])->assertJsonPath('mailboxes.0.address','staff@example.test')->assertDontSee('fixture-sensitive');
+        $r->assertOk()->assertJsonPath('access_state','online')->assertJsonPath('admin',false)->assertJsonPath('shared',[])->assertJsonPath('mailboxes.0.address','staff@example.test')->assertDontSee('fixture-sensitive');
         Http::assertSent(fn ($request)=>$request->hasHeader('X-BYL-Actor','erp-'.$u->id) && $request->hasHeader('X-BYL-Signature'));
+    }
+
+    public function test_settings_access_denied_is_not_projected_as_service_offline(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        Http::fake(['http://127.0.0.1:19876/v1/settings'=>Http::response([],403)]);
+        $this->actingAs($u)->getJson('/account/mailboxes/data')
+            ->assertOk()->assertJsonPath('online',false)->assertJsonPath('access_state','unauthorized')
+            ->assertJsonPath('mailboxes',[])->assertJsonPath('shared',[]);
     }
 
     public function test_personal_provision_no_enable_or_impersonation(): void
@@ -146,7 +156,9 @@ final class MailboxSettingsTest extends TestCase
             $this->assertSame(503,$gateway->call($owner,'POST','/v1/settings/provision',$data)['status']);
             Http::assertNothingSent();
             config(['byl_mail_center.production_settings'=>true]);
-            $this->assertSame(503,$gateway->call($other,'POST','/v1/settings/provision',$data)['status']);
+            $this->assertSame(403,$gateway->call($other,'POST','/v1/settings/provision',$data)['status']);
+            $this->assertSame(403,$gateway->call($other,'GET','/v1/settings')['status']);
+            Http::assertNothingSent();
             $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['address'=>'other@example.test']))['status']);
             $this->assertSame(403,$gateway->call($owner,'POST','/v1/settings/provision',array_replace($data,['sync_days'=>90]))['status']);
             $this->assertSame(200,$gateway->call($owner,'GET','/v1/settings')['status']);
