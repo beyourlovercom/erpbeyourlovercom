@@ -82,6 +82,15 @@ final class AndyCoreBlogGateway
         return $this->request('publish', $input, $idempotencyKey);
     }
 
+    public function cancelScheduled(string $jobKey, int $postId, string $expectedDate): array
+    {
+        if ($this->driver() !== 'native') {
+            throw new RuntimeException('BLOG_CANCEL_REVIEW');
+        }
+
+        return $this->native->cancelScheduled($jobKey, $postId, $expectedDate);
+    }
+
     public function status(string $jobKey, int $postId): array
     {
         if ($this->driver() === 'native') {

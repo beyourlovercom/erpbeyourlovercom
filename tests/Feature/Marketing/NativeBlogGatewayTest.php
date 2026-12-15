@@ -33,6 +33,14 @@ final class NativeBlogGatewayTest extends TestCase
 
     private bool $isAdmin = false;
 
+    private string $providerHost = 'wp.test';
+
+    private ?string $mediaHost = null;
+
+    private bool $wrongCategory = false;
+
+    private bool $failCancel = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,7 +59,7 @@ final class NativeBlogGatewayTest extends TestCase
 
     private function respond(Request $r)
     {
-        self::assertSame('wp.test', parse_url($r->url(), PHP_URL_HOST));
+        self::assertSame($this->providerHost, parse_url($r->url(), PHP_URL_HOST));
         self::assertSame('Mozilla/5.0 BYL-ERP-Blog/1.0', $r->header('User-Agent')[0]);
         self::assertSame('Basic '.base64_encode('synthetic-editor:synthetic-only'), $r->header('Authorization')[0]);
         $path = str_replace('/wp-json', '', parse_url($r->url(), PHP_URL_PATH));
@@ -83,6 +91,12 @@ final class NativeBlogGatewayTest extends TestCase
 
             return Http::response(['slug' => true, 'schemas' => []]);
         }
+        if ($path === '/wp/v2/categories/120') {
+            return Http::response(['id' => 120, 'name' => 'SEX TIPS &amp; ADVICE', 'slug' => $this->wrongCategory ? 'wrong-category' : 'sex-tips-advice']);
+        }
+        if ($path === '/wp/v2/categories' && $this->providerHost === 'www.beyourlover.com') {
+            return Http::response([], 200, ['X-WP-TotalPages' => '0']);
+        }
         if ($path === '/wp/v2/categories' || $path === '/wp/v2/tags') {
             return Http::response([['id' => $path === '/wp/v2/categories' ? 120 : 720, 'name' => $query['search']]], 200, ['X-WP-TotalPages' => '1']);
         }
@@ -92,7 +106,7 @@ final class NativeBlogGatewayTest extends TestCase
             }
             $id = 400 + count($this->media);
             self::assertStringContainsString('filename=', $r->header('Content-Disposition')[0]);
-            $this->media[$id] = ['id' => $id, 'source_url' => 'https://wp.test/uploads/'.$id.'.png'];
+            $this->media[$id] = ['id' => $id, 'source_url' => 'https://'.($this->mediaHost ?? $this->providerHost).'/uploads/'.$id.'.png'];
 
             return Http::response($this->media[$id], 201);
         }
@@ -111,7 +125,7 @@ final class NativeBlogGatewayTest extends TestCase
         }
         if ($path === '/wp/v2/posts' && $r->method() === 'POST') {
             $id = 91;
-            $this->posts[$id] = [...$data, 'id' => $id, 'title' => ['raw' => $data['title']], 'content' => ['raw' => $data['content']], 'link' => 'https://wp.test/blog/'.$data['slug'].'/', 'modified_gmt' => '2026-12-11T00:00:00'];
+            $this->posts[$id] = [...$data, 'id' => $id, 'title' => ['raw' => $data['title']], 'content' => ['raw' => $data['content']], 'link' => 'https://'.$this->providerHost.'/blog/'.$data['slug'].'/', 'modified_gmt' => '2026-12-11T00:00:00'];
 
             return Http::response($this->posts[$id], 201);
         }
@@ -119,6 +133,9 @@ final class NativeBlogGatewayTest extends TestCase
             $id = (int) $m[1];
             if ($r->method() === 'POST') {
                 $this->posts[$id] = [...$this->posts[$id], ...$data];
+                if ($this->failCancel && ($data['status'] ?? '') === 'draft') {
+                    return Http::response(['code' => 'uncertain_cancel'], 503);
+                }
             }
 
             return Http::response($this->posts[$id]);
@@ -162,6 +179,118 @@ final class NativeBlogGatewayTest extends TestCase
         self::assertCount(1, $dup['matches']);
         self::assertTrue($dup['matches'][0]['title_match']);
         self::assertTrue($dup['matches'][0]['slug_match']);
+    }
+
+    public function test_www_cdn_media_and_verified_entity_encoded_category_publish(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        $this->mediaHost = 'img.beyourlover.com';
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices';
+        self::assertSame(91, $gateway->publish($input, 'www-compat')['post_id']);
+        self::assertSame([120], $this->posts[91]['categories']);
+        self::assertStringContainsString('https://img.beyourlover.com/uploads/401.png', $this->posts[91]['content']['raw']);
+        self::assertSame('future', $gateway->status($input['job_key'], 91)['status']);
+        Http::assertNotSent(fn (Request $r) => parse_url($r->url(), PHP_URL_HOST) === 'img.beyourlover.com');
+    }
+
+    public function test_www_category_identity_drift_blocks_before_any_write(): void
+    {
+        $this->providerHost = 'www.beyourlover.com';
+        $this->wrongCategory = true;
+        config(['blog_publishing.native_url' => 'https://'.$this->providerHost]);
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['category'] = 'tips & advices';
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        try {
+            $gateway->publish($input, 'wrong-category');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_media_cdn_exception_is_exact_and_never_applies_to_posts_or_other_sites(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $url = 'https://img.beyourlover.com/2026/12/11031327/synthetic.png';
+        self::assertFalse($gateway->safeMediaUrl($url));
+        config(['blog_publishing.native_url' => 'https://www.beyourlover.com']);
+        self::assertTrue($gateway->safeMediaUrl($url));
+        self::assertFalse($gateway->safePostUrl($url));
+        foreach ([
+            'https://img.beyourlover.com.evil.test/a.png',
+            'http://img.beyourlover.com/a.png',
+            'https://img.beyourlover.com:443/a.png',
+            'https://user@img.beyourlover.com/a.png',
+            'https://img.beyourlover.com/a.png?token=synthetic',
+            'https://img.beyourlover.com/a.png#part',
+            'https://img.beyourlover.com/a.php',
+            'https://img.beyourlover.com/%2e%2e/a.png',
+        ] as $bad) {
+            self::assertFalse($gateway->safeMediaUrl($bad), $bad);
+        }
+    }
+
+    public function test_native_cancellation_retains_draft_and_blocks_publication_replay(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $gateway->publish($input, 'cancel-test');
+        $date = gmdate('Y-m-d H:i:s', strtotime($input['scheduled_at']));
+        $before = $this->posts[91]['content'];
+        $result = $gateway->cancelScheduled($input['job_key'], 91, $date);
+        self::assertSame('draft', $result['status']);
+        self::assertSame(91, $result['post_id']);
+        self::assertSame($before, $this->posts[91]['content']);
+        self::assertSame('draft', $this->posts[91]['status']);
+        $count = count(Http::recorded());
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        try {
+            $gateway->publish($input, 'cancel-test');
+        } finally {
+            self::assertCount($count, Http::recorded());
+        }
+    }
+
+    public function test_native_cancel_never_changes_a_published_post(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $gateway->publish($input, 'already-published');
+        $this->posts[91]['status'] = 'publish';
+        $before = count(Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+        $this->expectExceptionMessage('BLOG_CANCEL_REVIEW');
+        try {
+            $gateway->cancelScheduled($input['job_key'], 91, gmdate('Y-m-d H:i:s', strtotime($input['scheduled_at'])));
+        } finally {
+            self::assertSame('publish', $this->posts[91]['status']);
+            self::assertCount($before, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+        }
+    }
+
+    public function test_uncertain_cancellation_never_sends_second_write(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $gateway->publish($input, 'cancel-uncertain');
+        $date = gmdate('Y-m-d H:i:s', strtotime($input['scheduled_at']));
+        $this->failCancel = true;
+        try {
+            $gateway->cancelScheduled($input['job_key'], 91, $date);
+            self::fail('Expected uncertain response');
+        } catch (RuntimeException $e) {
+            self::assertSame('BLOG_CANCEL_UNKNOWN', $e->getMessage());
+        }
+        $count = count(Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        try {
+            $gateway->cancelScheduled($input['job_key'], 91, $date);
+        } finally {
+            self::assertCount($count, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+        }
     }
 
     public function test_failed_seo_readback_stays_draft_and_never_replays(): void

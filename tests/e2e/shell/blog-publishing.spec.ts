@@ -70,3 +70,26 @@ test('API details open in the viewport for every asset and close without leaving
     await expect(dialog).toBeHidden();
     await expect(wp).toBeFocused();
 });
+
+
+test('Scheduled native cancellation requires explicit confirmation and fails closed without credentials', async ({page}) => {
+    await loginThroughUi(page, syntheticUsers().authorized);
+    await page.goto('/marketing/blog-publishing');
+    await expect(page.getByRole('button',{name:'检查并安排发布'})).toBeDisabled();
+    const job=page.locator('.blog-job').filter({hasText:'Synthetic Scheduled Native Blog'});
+    const button=job.getByRole('button',{name:'撤销定时发布',exact:true});
+    await expect(button).toBeVisible();
+    let posted=0;
+    page.on('request', request=>{if(request.method()==='POST'&&request.url().includes('/marketing/blog-publishing/')&&request.url().endsWith('/decision'))posted++;});
+    page.once('dialog', async dialog=>{expect(dialog.message()).toContain('保留为草稿');await dialog.dismiss();});
+    await button.click();
+    expect(posted).toBe(0);
+    page.once('dialog', async dialog=>{await dialog.accept();});
+    const response=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/decision'));
+    await button.click();
+    const result=await response;
+    expect(result.request().postDataJSON().action).toBe('cancel');
+    expect(posted).toBe(1);
+    await expect(job).toContainText('WordPress 已排期');
+    await expect(button).toBeVisible();
+});
