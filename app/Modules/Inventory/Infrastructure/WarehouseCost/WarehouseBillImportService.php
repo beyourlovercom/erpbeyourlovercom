@@ -68,6 +68,8 @@ final class WarehouseBillImportService
     /** @return array<string,mixed> */
     public function apply(string $path, Warehouse $warehouse, ?Authenticatable $actor, string $provider = 'moreplus', bool $strictInvoice = false): array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::warehouse($warehouse->code);
+
         $preview = $this->preview($path, $warehouse, $provider);
         if (app()->environment('production') && $preview['provider']==='tianyun-de' &&
             !filter_var(getenv('ERP_TIANYUN_DE_WAREHOUSE_BILL_IMPORT_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)) {

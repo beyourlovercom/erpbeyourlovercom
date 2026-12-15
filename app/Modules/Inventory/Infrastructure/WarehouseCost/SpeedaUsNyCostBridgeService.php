@@ -61,6 +61,8 @@ final class SpeedaUsNyCostBridgeService
     /** @return array<string,mixed> */
     public function apply(int $batchId): array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::batch($batchId);
+
         $preview = $this->preview($batchId);
 
         return DB::transaction(function () use ($batchId, $preview): array {

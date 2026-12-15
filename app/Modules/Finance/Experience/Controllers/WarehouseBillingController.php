@@ -26,6 +26,7 @@ final class WarehouseBillingController
 
     public function index(Request $r)
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         [$month,$invoiceMonth,$invoice,$run] = $this->filters($r);
         $w = $this->billing->warehouse();
         $report = $this->billing->month($w->id, $month, $run);
@@ -39,7 +40,7 @@ final class WarehouseBillingController
 
         return Inertia::render('Finance/WarehouseBilling', ['warehouse' => ['id' => $w->id, 'name' => $w->name, 'code' => $w->code],
             'report' => $report, 'invoiceMonth' => $invoiceMonth, 'invoices' => $this->billing->invoices($w->id, $invoiceMonth),
-            'comparison' => $comparison, 'selectedRun' => $run, 'runs' => DB::table('warehouse_api_cost_runs')->where('warehouse_id', $w->id)->latest('id')->limit(30)->get(['id', 'observed_at']), 'canWrite' => $r->user()->can('accounting.view'),
+            'comparison' => $comparison, 'selectedRun' => $run, 'runs' => DB::table('warehouse_api_cost_runs')->where('warehouse_id', $w->id)->latest('id')->limit(30)->get(['id', 'observed_at']), 'canWrite' => !config('billing_manager.enabled') && $r->user()->can('accounting.view'),
             'syncEnabled' => config('warehouse_billing.moreplus_sync_enabled')]);
     }
 
@@ -56,6 +57,7 @@ final class WarehouseBillingController
 
     public function upload(Request $r)
     {
+        abort_if(config('billing_manager.enabled'),409,'请使用统一账单管理中心。');
         abort_unless($r->user()->can('accounting.view'), 403);
         $r->validate(['bill' => 'required|file|mimes:xlsx|max:16384']);
         try {
@@ -67,6 +69,7 @@ final class WarehouseBillingController
 
     public function original(int $invoice)
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         $file = $this->billing->invoice($this->billing->warehouse()->id, $invoice);
         $disk = Storage::disk('local');
         abort_unless($disk->exists($file->storage_path) && hash_equals($file->source_hash, hash_file('sha256', $disk->path($file->storage_path))), 409);
@@ -76,6 +79,7 @@ final class WarehouseBillingController
 
     public function export(Request $r)
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         [$month,,$invoice,$run] = $this->filters($r);
         $w = $this->billing->warehouse();
         $report = $this->billing->month($w->id, $month, $run);

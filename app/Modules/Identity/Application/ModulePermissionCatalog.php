@@ -62,6 +62,7 @@ final class ModulePermissionCatalog
             'backup.view', 'backup.create', 'backup.download', 'backup.publish_github',
             'backup.delete', 'backup.restore', 'backup.manage',
             'prototype.view', 'architecture.foundation.view',
+            'billing.domestic', 'billing.overseas', 'billing.review', 'billing.monitor',
         ];
     }
 }

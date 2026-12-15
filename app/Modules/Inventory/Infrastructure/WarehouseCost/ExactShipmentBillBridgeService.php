@@ -78,6 +78,8 @@ final class ExactShipmentBillBridgeService
 
     public function applyExact(int $batchId,string $source,string $plan,?Authenticatable $actor=null,?array $selectedShipmentIds=null):array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::batch($batchId);
+
         if(!$this->applyEnabled())throw new RuntimeException('historical_exact_shipment_bridge_production_apply_disabled');
         return DB::transaction(function()use($batchId,$source,$plan,$actor,$selectedShipmentIds){
             $batch=WarehouseBillImportBatch::query()->lockForUpdate()->findOrFail($batchId);

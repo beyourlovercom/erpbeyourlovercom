@@ -142,6 +142,8 @@ final class HistoricalBillBatchReviewService
 
     public function applyShipments(Warehouse $warehouse,array $selected,Authenticatable $actor):array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::warehouse($warehouse->code);
+
         $fresh=$this->previewShipments($warehouse,$selected);
         $bridge=app(ExactShipmentBillBridgeService::class);$results=[];
         foreach($fresh['plans'] as $p){
@@ -187,6 +189,8 @@ final class HistoricalBillBatchReviewService
     /** Apply per order: a stale or conflicted order never stops an independent valid order. */
     public function apply(Warehouse $warehouse, array $selected, Authenticatable $actor): array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::warehouse($warehouse->code);
+
         if(!$this->applyEnabled()) throw new RuntimeException('historical_bill_production_apply_disabled');
         $fresh=$this->preview($warehouse,$selected);$plans=collect($fresh['rows'])->keyBy('order_id');$results=[];$processedRoots=[];
         foreach($selected as $item){

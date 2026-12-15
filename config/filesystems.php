@@ -38,6 +38,13 @@ return [
             'report' => false,
         ],
 
+        'billing_originals' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/billing-manager'),
+            'serve' => false,
+            'throw' => true,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

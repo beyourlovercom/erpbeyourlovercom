@@ -37,6 +37,8 @@ final class WarehouseBillReconciliationService
     /** @return array<string,mixed> */
     public function applyExact(Warehouse $warehouse, WarehouseBillImportBatch $batch, string $expectedSource, string $expectedPlan, ?\Illuminate\Contracts\Auth\Authenticatable $actor=null): array
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::warehouse($warehouse->code);
+
         $this->assertBatchWarehouse($warehouse, $batch);
         if (! $this->supports($batch)) throw new RuntimeException('warehouse_bill_reconciliation_provider_unsupported');
         if (app()->environment('production') && ! filter_var(getenv('ERP_WAREHOUSE_BILL_RECONCILIATION_WEB_APPLY_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)) {

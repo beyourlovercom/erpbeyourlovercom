@@ -44,6 +44,10 @@ enum AuthorizationKeys: string
     case GuidesView = 'guides.view';
     case GuidesManage = 'guides.manage';
     case AccountingView = 'accounting.view';
+    case BillingDomestic = 'billing.domestic';
+    case BillingOverseas = 'billing.overseas';
+    case BillingReview = 'billing.review';
+    case BillingMonitor = 'billing.monitor';
     case OrdersView = 'orders.view';
     case OrdersCreate = 'orders.create';
     case OrdersImport = 'orders.import';
