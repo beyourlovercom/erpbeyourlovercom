@@ -28,7 +28,11 @@ describe('Allocation rate preview',()=>{
     vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,json:async()=>({...result,rows:[row],warehouse_rows:[row]})}))
     const w=mount(AllocationRatePreview,{props});await flushPromises()
     expect(w.text()).toContain('USPS Priority');expect(w.text()).toContain('¥108.34');expect(w.text()).toContain('Zone 6')
-    expect(w.text()).toContain('官方公开费率 · 仅实重参考 · 未计体积重')
+    const detail=w.get('.rate-row details')
+    expect(detail.attributes('open')).toBeUndefined()
+    expect(w.get('.rate-money').text()).not.toContain('未计体积重')
+    expect(detail.text()).toContain('官方公开费率 · 仅实重参考 · 未计体积重')
+    expect(detail.text()).toContain('非协议价')
     expect(w.text()).not.toContain('已审核费率');expect(w.text()).not.toContain('暂不可估算');w.unmount()
   })
   it('cancels stale order response and reloads exact selected order',async()=>{
