@@ -46,6 +46,23 @@ final class NativeBlogGateway
             && ! isset($p['user']) && ! isset($p['pass']) && ! isset($p['port']);
     }
 
+    /** Attachment URLs may use the verified BYL CDN; API and post URLs remain origin-bound. */
+    public function safeMediaUrl(mixed $url): bool
+    {
+        if ($this->safePostUrl($url)) {
+            return true;
+        }
+        if (! is_string($url) || $this->host() !== 'www.beyourlover.com') {
+            return false;
+        }
+        $p = parse_url($url);
+
+        return is_array($p) && ($p['scheme'] ?? '') === 'https' && strtolower($p['host'] ?? '') === 'img.beyourlover.com'
+            && ! isset($p['user']) && ! isset($p['pass']) && ! isset($p['port']) && ! isset($p['query']) && ! isset($p['fragment'])
+            && ! empty($p['path']) && ! preg_match('#(?:^|/)[.]{1,2}(?:/|$)|[\\x00-\\x20\\x7f]|\\\\#', rawurldecode($p['path']))
+            && in_array(strtolower(pathinfo($p['path'], PATHINFO_EXTENSION)), ['png', 'jpg', 'jpeg', 'webp'], true);
+    }
+
     private function request(string $method, string $path, array $data = [], ?string $bytes = null, array $headers = []): Response
     {
         try {
@@ -105,6 +122,7 @@ final class NativeBlogGateway
     {
         $actor = $this->assertIdentity();
         $this->get('/wp/v2/posts', ['context' => 'edit', 'per_page' => 1, '_fields' => 'id,author']);
+
         return ['authenticated' => true, 'actor_id' => $actor, 'author_id' => (int) config('blog_publishing.author_id'),
             'seo_ready' => $this->seoAvailable(), 'write_performed' => false];
     }
@@ -209,6 +227,24 @@ final class NativeBlogGateway
         return $exact[0]['id'];
     }
 
+    private function categoryId(string $name): int
+    {
+        // WWW's stored entity-encoded category name does not match WP's decoded
+        // search. Read the verified canonical resource and check its identity.
+        if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true)
+            && in_array($this->titleKey($name), ['tips & advices', 'sex tips & advice'], true)) {
+            $row = $this->get('/wp/v2/categories/120', ['context' => 'edit', '_fields' => 'id,name,slug']);
+            if (($row['id'] ?? null) !== 120 || ($row['slug'] ?? null) !== 'sex-tips-advice'
+                || $this->titleKey((string) ($row['name'] ?? '')) !== 'sex tips & advice') {
+                throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+            }
+
+            return 120;
+        }
+
+        return $this->term('categories', $name);
+    }
+
     private function receiptPath(string $job): string
     {
         if (! Str::isUuid($job)) {
@@ -269,7 +305,7 @@ final class NativeBlogGateway
         $this->post('/wp/v2/media/'.$id, ['alt_text' => $image['alt'], 'title' => $image['alt']]);
         $read = $this->get('/wp/v2/media/'.$id, ['context' => 'edit']);
         if (($read['alt_text'] ?? null) !== $image['alt'] || ($read['title']['raw'] ?? null) !== $image['alt']
-            || ! $this->safePostUrl($read['source_url'] ?? null)) {
+            || ! $this->safeMediaUrl($read['source_url'] ?? null)) {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
 
@@ -338,11 +374,7 @@ final class NativeBlogGateway
             if (! $due || $due < time() + 120) {
                 throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
             }
-            $category = $input['category'];
-            if (in_array($this->host(), ['www.beyourlover.com', 'beyourlover.com'], true) && $this->titleKey($category) === 'tips & advices') {
-                $category = 'SEX TIPS &amp; ADVICE';
-            }
-            $categories = [$this->term('categories', $category)];
+            $categories = [$this->categoryId($input['category'])];
             $tags = array_values(array_unique(array_map(fn ($tag) => $this->term('tags', $tag), $input['tags'])));
             $images = $this->prepareMedia($input);
             $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));
@@ -401,6 +433,47 @@ final class NativeBlogGateway
             } catch (\Throwable) {
                 // A failed receipt is intentionally not reset or retried.
                 throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Cancel only the exact ERP-owned future post. Never retry an uncertain mutation. */
+    public function cancelScheduled(string $jobKey, int $postId, string $expectedDate): array
+    {
+        $lock = Cache::lock('erp-blog-native:'.$this->host(), 3600);
+        if (! $lock->get()) {
+            throw new RuntimeException('BLOG_BUSY');
+        }
+        try {
+            $this->assertIdentity();
+            $path = $this->receiptPath($jobKey);
+            $receipt = json_decode((string) Storage::disk('local')->get($path), true);
+            $state = $this->status($jobKey, $postId);
+            if ($postId < 1 || $state['post_id'] !== $postId || $state['status'] !== 'future'
+                || $state['date'] !== $expectedDate) {
+                throw new RuntimeException('BLOG_CANCEL_REVIEW');
+            }
+            if (strtotime($expectedDate.' UTC') < time() + 120) {
+                throw new RuntimeException('BLOG_CANCEL_TOO_LATE');
+            }
+            $receipt['stage'] = 'cancel_started';
+            $this->saveReceipt($path, $receipt);
+            try {
+                $this->post('/wp/v2/posts/'.$postId, ['status' => 'draft']);
+                $row = $this->get('/wp/v2/posts/'.$postId, ['context' => 'edit']);
+                if (($row['id'] ?? null) !== $postId || ($row['slug'] ?? null) !== $receipt['slug']
+                    || ($row['author'] ?? null) !== $receipt['author_id'] || ($row['status'] ?? null) !== 'draft'
+                    || ! $this->safePostUrl($row['link'] ?? null)) {
+                    throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+                $receipt['stage'] = 'cancelled';
+                $this->saveReceipt($path, $receipt);
+
+                return ['post_id' => $postId, 'status' => 'draft', 'url' => $row['link']];
+            } catch (\Throwable) {
+                throw new RuntimeException('BLOG_CANCEL_UNKNOWN');
             }
         } finally {
             $lock->release();

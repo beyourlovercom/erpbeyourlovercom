@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -193,6 +194,77 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertSame(90, $job->overwrite_post_id);
         $service->drain();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
+    private function scheduledNativeFixture(User $user, bool $uncertain = false): BlogPublication
+    {
+        config([
+            'blog_publishing.driver' => 'native',
+            'blog_publishing.native_url' => 'https://'.self::Host,
+            'blog_publishing.native_username' => 'synthetic-only',
+            'blog_publishing.native_application_password' => 'synthetic-only',
+            'blog_publishing.enabled' => false,
+        ]);
+        $due = gmdate('Y-m-d\\TH:i:s\\Z', time() + 86400);
+        $job = BlogPublication::create([
+            'job_key' => (string) Str::uuid(), 'submitted_by' => $user->id,
+            'source_url' => self::Source, 'target_host' => self::Host, 'provider' => 'native',
+            'title' => 'Synthetic title', 'slug' => 'sample-post', 'status' => 'scheduled', 'decision' => 'new',
+            'review_hash' => str_repeat('b', 64), 'scheduled_at_utc' => $due,
+            'wordpress_post_id' => 91, 'wordpress_url' => 'https://'.self::Host.'/blog/sample-post/', 'provider_status' => 'future',
+        ]);
+        $date = gmdate('Y-m-d H:i:s', strtotime($due));
+        Storage::disk('local')->put('blog-publications/'.$job->job_key.'/native-receipt.json', json_encode([
+            'stage' => 'verified', 'host' => self::Host, 'post_id' => 91, 'author_id' => 17,
+            'slug' => 'sample-post', 'date' => $date,
+        ], JSON_THROW_ON_ERROR));
+        $state = 'future';
+        Http::fake(function (Request $r) use (&$state, $date, $uncertain) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+            if ($path === '/wp-json/wp/v2/users/me') {
+                return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            }
+            self::assertSame('/wp-json/wp/v2/posts/91', $path);
+            if ($r->method() === 'POST') {
+                self::assertSame(['status' => 'draft'], $r->data());
+                $state = 'draft';
+                if ($uncertain) {
+                    return Http::response(['code' => 'uncertain'], 503);
+                }
+            }
+
+            return Http::response(['id' => 91, 'status' => $state, 'slug' => 'sample-post', 'author' => 17,
+                'link' => 'https://'.self::Host.'/blog/sample-post/', 'date_gmt' => str_replace(' ', 'T', $date)]);
+        });
+
+        return $job;
+    }
+
+    public function test_scheduled_native_cancel_is_scoped_and_works_when_new_publishing_is_off(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        $url = '/marketing/blog-publishing/'.$job->id.'/decision';
+        $payload = ['action' => 'cancel', 'review_hash' => $job->review_hash];
+        $this->actingAs($this->user())->post($url, $payload)->assertForbidden();
+        Http::assertNothingSent();
+        $this->actingAs($user)->post($url, $payload)->assertRedirect()->assertSessionHas('success');
+        self::assertSame('cancelled', $job->refresh()->status);
+        self::assertSame('draft', $job->provider_status);
+        $this->post($url, $payload)->assertRedirect()->assertSessionHas('error', 'BLOG_CANCEL_REVIEW');
+        Http::assertSentCount(4);
+    }
+
+    public function test_uncertain_native_cancel_is_explicit_and_never_replayed(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user, true);
+        $url = '/marketing/blog-publishing/'.$job->id.'/decision';
+        $payload = ['action' => 'cancel', 'review_hash' => $job->review_hash];
+        $this->actingAs($user)->post($url, $payload)->assertRedirect()->assertSessionHas('error', 'BLOG_CANCEL_UNKNOWN');
+        self::assertSame('cancel_unknown', $job->refresh()->status);
+        $this->post($url, $payload)->assertRedirect()->assertSessionHas('error', 'BLOG_CANCEL_REVIEW');
+        Http::assertSentCount(3);
     }
 
     public function test_verified_byl_editorial_category_alias_is_site_scoped(): void

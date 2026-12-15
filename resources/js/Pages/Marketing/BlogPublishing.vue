@@ -16,15 +16,16 @@ function choice(job:Job) { return choices[job.id] ?? (choices[job.id]={action:'n
 function submit() {
   form.post('/marketing/blog-publishing', {forceFormData:true, preserveScroll:true, onSuccess:()=>{form.reset();if(input.value)input.value.value=''}})
 }
-function decide(job:Job, action?:'refresh'|'abandon') {
+function decide(job:Job, action?:'refresh'|'abandon'|'cancel') {
   const c=choice(job); const selected=action??c.action
   if (selected==='overwrite'&&!c.target) return
   if (selected==='new'&&!c.slug.trim()) return
+  if (selected==='cancel'&&!window.confirm('确认撤销这篇尚未发布的 WordPress 定时文章？撤销后保留为草稿。')) return
   busy.value=job.id
   router.post('/marketing/blog-publishing/'+job.id+'/decision',{action:selected,review_hash:job.review_hash,slug:selected==='new'?c.slug:null,target_post_id:selected==='overwrite'?c.target:null},{preserveScroll:true,onFinish:()=>{busy.value=null;delete choices[job.id]}})
 }
-const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',abandoned:'已放弃',unknown:'结果待核验'}
-const errors:Record<string,string>={BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'文档中的标签不存在，请先核对 WordPress 标签。',BLOG_CATEGORY_UNKNOWN:'文档中的分类不存在，请先核对 WordPress 分类。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
+const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',abandoned:'已放弃',canceling:'撤销核验中',cancelled:'已撤销（草稿）',cancel_unknown:'撤销结果待核验',unknown:'结果待核验'}
+const errors:Record<string,string>={BLOG_CANCEL_REVIEW:'当前文章状态或身份已变化，请在 WordPress 核对后处理。',BLOG_CANCEL_TOO_LATE:'已接近发布时间，请直接在 WordPress 核对并撤销。',BLOG_CANCEL_UNKNOWN:'撤销结果未确认，请立即在 WordPress 核对文章状态，勿重复提交。',BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'文档中的标签不存在，请先核对 WordPress 标签。',BLOG_CATEGORY_UNKNOWN:'文档中的分类不存在，请先核对 WordPress 分类。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
 function date(value:string|null,zone:string) {
   if(!value) return '—'
   return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value))
@@ -49,7 +50,7 @@ function date(value:string|null,zone:string) {
       <section class="erp-form-card"><div class="job-header"><h2 class="erp-form-card-title">发布记录（{{jobs.total}}）</h2><button class="erp-btn erp-btn-secondary" @click="router.reload({only:['jobs']})">刷新状态</button></div>
         <p v-if="!jobs.data.length" class="mvp-empty">暂无发布记录。</p>
         <article v-for="job in jobs.data" :key="job.id" class="blog-job">
-          <div class="job-header"><div><strong>#{{job.id}} · {{job.title||'Google Docs 文档'}}</strong><div class="muted">{{job.target_host}} / {{job.slug||'—'}}</div></div><span class="job-status" :class="{warning:['unknown','needs_review','review_required','import_failed'].includes(job.status)}">{{statuses[job.status]||job.status}}</span></div>
+          <div class="job-header"><div><strong>#{{job.id}} · {{job.title||'Google Docs 文档'}}</strong><div class="muted">{{job.target_host}} / {{job.slug||'—'}}</div></div><span class="job-status" :class="{warning:['unknown','needs_review','review_required','import_failed','cancel_unknown','canceling'].includes(job.status)}">{{statuses[job.status]||job.status}}</span></div>
           <p><a :href="job.source_url" target="_blank" rel="noopener noreferrer">查看新文章原文</a><template v-if="job.wordpress_url">　<a :href="job.wordpress_url" target="_blank" rel="noopener noreferrer">查看 WordPress 文章</a></template></p>
           <p v-if="job.scheduled_at_utc" class="muted">加州：{{date(job.scheduled_at_utc,'America/Los_Angeles')}}　北京时间：{{date(job.scheduled_at_utc,'Asia/Shanghai')}}</p>
           <p v-if="job.error_code" class="warning">{{errors[job.error_code]||job.error_code}}</p>
@@ -71,6 +72,7 @@ function date(value:string|null,zone:string) {
               <div class="mvp-actions"><button class="erp-btn erp-btn-primary" :disabled="busy===job.id||(!configured&&choice(job).action!=='abandon')||(choice(job).action==='overwrite'&&!choice(job).target)" @click="decide(job)">确认处理方式</button><button class="erp-btn erp-btn-secondary" :disabled="busy===job.id||!configured" @click="decide(job,'refresh')">重新检查</button></div>
             </template>
           </div>
+          <button v-else-if="canOperate&&job.provider==='native'&&job.status==='scheduled'" class="erp-btn erp-btn-secondary" :disabled="busy===job.id" @click="decide(job,'cancel')">撤销定时发布</button>
           <button v-else-if="canOperate&&['ready','queued_overwrite','import_failed'].includes(job.status)" class="erp-btn erp-btn-secondary" :disabled="busy===job.id" @click="decide(job,'abandon')">放弃本次发布</button>
         </article>
         <nav class="mvp-actions" v-if="jobs.last_page>1"><Link v-if="jobs.prev_page_url" :href="jobs.prev_page_url" class="erp-btn erp-btn-secondary">上一页</Link><span>{{jobs.current_page}} / {{jobs.last_page}}</span><Link v-if="jobs.next_page_url" :href="jobs.next_page_url" class="erp-btn erp-btn-secondary">下一页</Link></nav>
