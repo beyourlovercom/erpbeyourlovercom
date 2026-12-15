@@ -33,7 +33,7 @@ final class LogisticsCostBillReader
             }
         });
         $book = $reader->load($path);
-        $result = ['sheets'=>[], 'rows'=>[], 'issues'=>[], 'warnings'=>[]];
+        $result = ['sheets'=>[], 'rows'=>[], 'issues'=>[], 'warnings'=>[], 'declared_months'=>[], 'declared_month_numbers'=>[]];
         try {
             foreach ($book->getWorksheetIterator() as $sheet) {
                 if ($sheet->getHighestDataRow() > 5000) throw new InvalidArgumentException('工作表行数超限。');
@@ -46,6 +46,13 @@ final class LogisticsCostBillReader
                         $grid[(int)$m[2]][$m[1]] = $cell->getOldCalculatedValue() ?? '[MISSING_FORMULA_CACHE]';
                     }
                 }
+                $title=trim((string)($grid[1]['A']??''));
+                if(preg_match('/(?:纳入月份[：:]\s*)?(20\d{2})[-年](0?[1-9]|1[0-2])(?:月|\b)/u',$title,$m)) {
+                    $result['declared_months'][]=sprintf('%s-%02d',$m[1],(int)$m[2]);
+                }
+                if(preg_match('/(?<!\d)(0?[1-9]|1[0-2])月份?/u',$title,$m)) {
+                    $result['declared_month_numbers'][]=(int)$m[1];
+                }
                 $parsed = $this->parseSheet($sheet->getTitle(), $grid);
                 $result['sheets'][] = $parsed['summary'];
                 array_push($result['rows'], ...$parsed['rows']);
@@ -53,6 +60,8 @@ final class LogisticsCostBillReader
                 array_push($result['warnings'], ...($parsed['warnings']??[]));
             }
         } finally { $book->disconnectWorksheets(); }
+        $result['declared_months']=array_values(array_unique($result['declared_months']));
+        $result['declared_month_numbers']=array_values(array_unique($result['declared_month_numbers']));
         if (count($result['rows'])>20000) throw new InvalidArgumentException('账单总记录数超限。');
         if ($result['rows'] === []) throw new InvalidArgumentException('没有可识别的费用记录。');
         return $result;

@@ -36,7 +36,7 @@ final class LogisticsCostWarehouseBillReader
             if($conflict||$duplicate)$issues[]=['id'=>$id,'code'=>$conflict?'WAREHOUSE_INVOICE_VERSION_CONFLICT':'WAREHOUSE_DUPLICATE_REVIEW'];
             if($fen===null&&!$conflict&&!$duplicate)$issues[]=['id'=>$id,'code'=>'WAREHOUSE_FX_REVIEW'];
             $fees[]=['id'=>$id,'type'=>$type,'kind'=>$kind,'channel'=>$code??'','amount_fen'=>$fen];
-            $details[]=['id'=>$id,'order'=>$number,'date'=>$r->charged_on?->toDateString(),'country'=>$country,'warehouse'=>$code,'channel'=>$code??'','type'=>$type,'kind'=>$kind,'amount_fen'=>$fen,'source'=>'warehouse_applied_bill','owner_id'=>$ownerId,'tracking'=>$r->tracking_number?[$r->tracking_number]:[],'native_amount'=>(string)$r->charge_amount,'currency'=>$b->currency,'invoice_number'=>$b->invoice_number];
+            $details[]=['id'=>$id,'order'=>$number,'date'=>$r->charged_on?->toDateString(),'country'=>$country,'warehouse'=>$code,'channel'=>$code??'','type'=>$type,'kind'=>$kind,'amount_fen'=>$fen,'source'=>'warehouse_applied_bill','owner_id'=>$ownerId,'tracking'=>$r->tracking_number?[$r->tracking_number]:[],'native_amount'=>(string)$r->charge_amount,'currency'=>$b->currency,'invoice_number'=>$b->invoice_number,'fee_type'=>$r->category==='parcel_outbound'?'handling':$r->category,'identity_verified'=>!$conflict&&!$duplicate];
             if($code)$covered[$code]=($covered[$code]??0)+1;
         }
         // Presence of a charge in the period is not proof that the warehouse's whole month was invoiced.

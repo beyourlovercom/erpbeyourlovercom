@@ -1,13 +1,13 @@
 <?php
 namespace App\Modules\Finance\Experience\Controllers;
 
-use App\Modules\Finance\Application\{LogisticsCostControl,LogisticsCostErpReader,LogisticsCostSnapshots,LogisticsCostWebsiteReader,LogisticsCostWarehouseBillReader};
+use App\Modules\Finance\Application\{LogisticsCostControl,LogisticsCostErpReader,LogisticsCostSnapshots,LogisticsCostWebsiteReader,LogisticsCostWarehouseBillReader,LogisticsCostChargeReconciliation};
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 final class LogisticsCostController
 {
-    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website,private readonly LogisticsCostWarehouseBillReader $warehouse){}
+    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website,private readonly LogisticsCostWarehouseBillReader $warehouse,private readonly LogisticsCostChargeReconciliation $reconciliation){}
 
     private function month(Request $r):string
     {
@@ -20,10 +20,15 @@ final class LogisticsCostController
         $b=$this->snapshots->billProjection($bill,$month);$warehouse=$this->warehouse->month($month);$rateFen=$this->erp->fen('1000000','USD');
         $rate=$rateFen===null?null:bcdiv((string)$rateFen,'100000000',8);
         $a=$this->cost->summarize($erp['fees'],$erp['lines'],$erp['known_sales_fen'],$rate,$erp['coverage']);
-        $br=$this->cost->summarize([...$b['fees'],...$warehouse['fees']],$erp['lines'],$sales['payload']['known_sales_fen']??null,$rate,['fees'=>false,'units'=>$erp['coverage']['units'],'sales'=>$sales['payload']['complete']??false]);
-        // A uses shipped date, B uses invoice settlement month. Differences are deliberately not confirmed.
+        $billRows=[...$b['details'],...$warehouse['details']];$billIssues=[...$b['issues'],...$warehouse['issues']];
+        $declaredMonth=$bill!==null&&($bill['payload']['declared_months']??[])===[$month];
+        $coverage=$this->reconciliation->coverage($erp['details'],$billRows,$month,$erp['coverage']['units'],$declaredMonth,$billIssues);
+        $br=$this->cost->summarize([...$b['fees'],...$warehouse['fees']],$erp['lines'],$sales['payload']['known_sales_fen']??null,$rate,['fees'=>$coverage['complete'],'units'=>$erp['coverage']['units'],'sales'=>$sales['payload']['complete']??false]);
+        // Monthly differences require the same fully reconciled physical and charge cohort,
+        // known amounts and both paid-cohort denominators.
+        $comparable=$coverage['complete']&&!in_array(null,$this->cost->compare($a,$br),true);
         return ['month'=>$month,'erp'=>$a,'bill'=>$br,'erpSalesKnown'=>$erp['known_sales_fen'],'erpSalesCount'=>$erp['sales_count'],'erpSalesMissing'=>$erp['sales_missing'],'dayProgress'=>now('Asia/Shanghai')->format('Y-m')===$month?['elapsed'=>now('Asia/Shanghai')->day,'days'=>now('Asia/Shanghai')->daysInMonth]:null,'site'=>$sales,'billVersion'=>$bill?array_diff_key($bill,['payload'=>true]):null,
-            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>false];
+            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>$comparable,'billCoverage'=>$coverage,'chargeReconciliation'=>$this->reconciliation->compare($erp['details'],$billRows)];
     }
 
     public function index(Request $r)

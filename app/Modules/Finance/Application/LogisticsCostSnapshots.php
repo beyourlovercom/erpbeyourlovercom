@@ -21,10 +21,13 @@ final class LogisticsCostSnapshots
     public function upload(string $month,UploadedFile $file,int $actor): array
     {
         $path=$file->getRealPath();$checksum=hash_file('sha256',$path);
+        if(DB::table('logistics_cost_snapshots')->where(['source'=>'bill','checksum'=>$checksum])->where('month','!=',$month)->exists())throw new InvalidArgumentException('同一原始账单已归档至其他结算月，请勿重复上传。');
         $existing=DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill','checksum'=>$checksum])->first();
         if($existing) return ['id'=>$existing->id,'state'=>$existing->state,'summary'=>$this->preview(json_decode($existing->payload,true,512,JSON_THROW_ON_ERROR))];
         if(DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill'])->count()>=30)throw new InvalidArgumentException('本月账单版本上限已到，请财务检查历史版本。');
         $parsed=$this->reader->read($path);
+        foreach($parsed['declared_months'] as $declared)if($declared!==$month)throw new InvalidArgumentException('原始账单注明的结算月份与所选月份不一致。');
+        foreach($parsed['declared_month_numbers'] as $declared)if($declared!==(int)substr($month,5,2))throw new InvalidArgumentException('原始账单表头月份与所选月份不一致。');
         $payload=json_encode($parsed,JSON_THROW_ON_ERROR);
         if(strlen($payload)>16*1024*1024)throw new InvalidArgumentException('账单明细容量超限。');
         $storage='finance/logistics-cost/'.$checksum.'.xlsx';
@@ -82,7 +85,9 @@ final class LogisticsCostSnapshots
             if(empty($r['tracking'])||empty($r['date'])){$issues[]=['id'=>$r['id'],'code'=>'MISSING_IDENTITY'];$r['source']='identity_review';}
             if($r['kind']==='fulfillment'){
                 $orders=Order::withTrashed()->where(fn($q)=>$q->where('erp_order_id',$r['order'])->orWhere('internal_order_number',$r['order'])->orWhere('external_order_number',$r['order']))->limit(2)->get();
-                $owner=$orders->count()===1?$this->erp->owner($orders->first()):null;
+                $matched=$orders->count()===1?$orders->first():null;
+                $owner=$this->erp->owner($matched);
+                $r['owner_id']=$owner==='kol'?$matched?->owner_id:null;
                 $r['type']=$owner??'unknown';
                 if(!$owner)$issues[]=['id'=>$r['id'],'code'=>'ORDER_MATCH_REQUIRED'];
             }

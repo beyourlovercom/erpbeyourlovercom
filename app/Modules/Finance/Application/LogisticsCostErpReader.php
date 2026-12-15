@@ -60,7 +60,7 @@ final class LogisticsCostErpReader
                 if ($kind==='handling' && !$bill) continue;
                 $fen=!$duplicate&&$bill&&filled($bill->data_source)?$this->fen($bill->actual_cost,$bill->currency):null;
                 $fees[]=['id'=>$s->id.':'.$kind,'type'=>$type??'unknown','kind'=>'fulfillment','channel'=>$channel,'amount_fen'=>$fen];
-                $details[]=['id'=>$s->id.':'.$kind,'order'=>$number,'date'=>$s->shipped_at?->toDateString(),'country'=>$country,'warehouse'=>$s->warehouse?->code,'channel'=>$channel,'type'=>$type??'unknown','kind'=>$kind,'amount_fen'=>$fen,'source'=>$bill?->data_source??'missing','owner_id'=>$ownerId];
+                $details[]=['id'=>$s->id.':'.$kind,'order'=>$number,'date'=>$s->shipped_at?->timezone('Asia/Shanghai')->toDateString(),'country'=>$country,'warehouse'=>$s->warehouse?->code,'channel'=>$channel,'type'=>$type??'unknown','kind'=>$kind,'amount_fen'=>$fen,'source'=>$bill?->data_source??'missing','owner_id'=>$ownerId,'tracking'=>$track!==''?[$track]:[],'fee_type'=>$kind,'identity_verified'=>!$duplicate];
             }
             if ($type && $order) {
                 // A physical child owns its own items. Never allocate a root with child shipments as well.
@@ -84,7 +84,7 @@ final class LogisticsCostErpReader
             $fen=!$duplicate&&is_array($bill)&&filled($bill['data_source']??null)?$this->fen(isset($bill['actual_cost'])?(string)$bill['actual_cost']:null,$bill['currency']??null):null;
             $id='attempt:'.$attempt->id;
             $fees[]=['id'=>$id,'type'=>$type??'unknown','kind'=>'fulfillment','channel'=>$channel,'amount_fen'=>$fen];
-            $details[]=['id'=>$id,'order'=>$attempt->order?->erp_order_id??$attempt->order?->internal_order_number,'date'=>$attempt->shipped_at?->toDateString(),'country'=>null,'warehouse'=>$attempt->warehouse?->code,'channel'=>$channel,'type'=>$type??'unknown','kind'=>'shipping','amount_fen'=>$fen,'source'=>'historical_attempt','owner_id'=>$attempt->order?->owner_id];
+            $details[]=['id'=>$id,'order'=>$attempt->order?->erp_order_id??$attempt->order?->internal_order_number,'date'=>$attempt->shipped_at?->timezone('Asia/Shanghai')->toDateString(),'country'=>null,'warehouse'=>$attempt->warehouse?->code,'channel'=>$channel,'type'=>$type??'unknown','kind'=>'shipping','amount_fen'=>$fen,'source'=>'historical_attempt','owner_id'=>$attempt->order?->owner_id,'tracking'=>$track!==''?[$track]:[],'fee_type'=>'shipping','identity_verified'=>!$duplicate];
             $issues[]=['code'=>$duplicate?'HISTORICAL_IDENTITY_REVIEW':'HISTORICAL_QUANTITY_REVIEW','id'=>$id];
             if($type)$lines[]=['id'=>$id,'type'=>$type,'units'=>null];
         }
