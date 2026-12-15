@@ -315,11 +315,9 @@ final class PendingFulfillmentReallocationService
                     && ($saved['cost_review']['stock_warnings'] ?? null) == $stockWarnings
                     && ($saved['cost_review']['target_warehouse_id'] ?? null) === (int) $warehouse->id,
                     409, '子单、库存或分仓方案已变化，请驳回后重新提交。');
-                foreach (['groups', 'total_cny', 'unknown_group_count', 'partial_group_count', 'factory_default_reference'] as $key) {
-                    abort_unless(($saved['cost_confirmation'][$key] ?? null) == ($snapshot[$key] ?? null), 409, '子单运费报价已变化，请驳回后重新提交。');
-                }
+                $saved['cost_review']['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($saved['cost_confirmation'] ?? [], $snapshot);
                 // Released only in the same transaction as the approved physical route change.
-                $reviewAllocation->forceFill(['status' => 'submitted'])->save();
+                $reviewAllocation->forceFill(['status' => 'submitted', 'plan_snapshot' => $saved])->save();
                 if ($sameWarehouse) {
                     return $child->fresh(['shipment.warehouse', 'fulfillmentAllocation']);
                 }
@@ -475,7 +473,10 @@ final class PendingFulfillmentReallocationService
                     (bool) ($before['stock_exception_acknowledged'] ?? false), $before['fingerprint']);
             }
         }
-        $plan['cost_review'] = [...$before, 'state' => $decision === 'approve' ? 'approved' : 'rejected',
+        if ($decision === 'approve') {
+            $plan = $allocation->fresh()->plan_snapshot;
+        }
+        $plan['cost_review'] = [...$plan['cost_review'], 'state' => $decision === 'approve' ? 'approved' : 'rejected',
             'reviewed_by' => $actor->getAuthIdentifier(), 'reviewed_at' => now('Asia/Shanghai')->toIso8601String(),
             'note' => $note, 'reported_actual_usd' => $actualUsd];
         $allocation->forceFill(['status' => $decision === 'approve' ? 'submitted' : AllocationCostReviewSettings::CHILD_RETURNED, 'plan_snapshot' => $plan])->save();
