@@ -51,7 +51,11 @@ final class OrderIdentityService
         if (! is_string($prefix) || preg_match('/^[A-Z]{2,8}$/D', $prefix) !== 1) {
             throw ValidationException::withMessages(['partner_id' => '该合作商尚未配置唯一的订单编号缩写。']);
         }
-        if (preg_match('/([0-9]{5,})(-[0-9]+)?$/D', trim($externalOrderNumber), $matches) !== 1) {
+        // Preserve the legacy terminal digit run (including standard Amazon
+        // three-segment IDs). Only a short terminal segment is an extra suffix.
+        $source = trim($externalOrderNumber);
+        if (preg_match('/([0-9]{5,})$/D', $source, $matches) !== 1
+            && preg_match('/([0-9]{5,})(-[0-9]{1,4})$/D', $source, $matches) !== 1) {
             throw ValidationException::withMessages(['external_order_number' => '合作订单来源号须包含至少5位连续数字，可带数字后缀（如-2）。']);
         }
 

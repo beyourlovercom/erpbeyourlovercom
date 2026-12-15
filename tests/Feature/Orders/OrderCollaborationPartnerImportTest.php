@@ -189,15 +189,17 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
         $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
         $data = ['import_type' => 'collaboration', 'partner_id' => $partner->id,
-            'file' => $this->xlsx('1111130553', '22222930553', '333336930553', '4444497004-2')];
+            'file' => $this->xlsx('1111130553', '22222930553', '333336930553', '4444497004-2', '111-1234567-0123456', '4444497004-12')];
         $preview = $this->actingAs($user)->postJson('/orders/oms/import/preview', $data)->assertOk()->json();
         $this->assertSame([], $preview['errors']);
         $this->postJson('/orders/oms/import/confirm', [...$data, 'token' => $preview['token'], 'confirm' => '1'])
-            ->assertOk()->assertJsonPath('created', 4)
+            ->assertOk()->assertJsonPath('created', 6)
             ->assertJsonPath('orders.0.erp_order_id', 'CY30553-007')
             ->assertJsonPath('orders.1.erp_order_id', 'CY930553-007')
             ->assertJsonPath('orders.2.erp_order_id', 'CY6930553-007')
-            ->assertJsonPath('orders.3.erp_order_id', 'CY97004-2-007');
+            ->assertJsonPath('orders.3.erp_order_id', 'CY97004-2-007')
+            ->assertJsonPath('orders.4.erp_order_id', 'CY23456-007')
+            ->assertJsonPath('orders.5.erp_order_id', 'CY97004-12-007');
         $this->assertDatabaseHas('orders', ['external_order_number' => '4444497004-2', 'erp_order_id' => 'CY97004-2-007']);
         $this->postJson('/orders/oms/import/preview', $data)
             ->assertOk()->assertJsonPath('valid_count', 0)->assertJsonPath('token', null);
