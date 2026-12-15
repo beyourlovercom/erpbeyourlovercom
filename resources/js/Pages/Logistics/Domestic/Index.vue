@@ -953,6 +953,7 @@ const previewLabel = computed(() => props.trackingImportProvider==='generic' ? '
         <template #actions>
           <div class="domestic-head-actions">
             <a class="secondary" href="/logistics/wait-stock">待分配 →</a>
+            <a v-if="canOperate" class="secondary" href="/logistics/cost-bill-upload">月度物流账单上传</a>
             <button v-if="globalGridPilotAvailable" type="button" class="secondary"
               data-testid="domestic-global-grid-toggle" @click="gridNavigation.toggle()">
               {{ globalGridPilotEnabled ? '返回原表' : '切换新版表' }}

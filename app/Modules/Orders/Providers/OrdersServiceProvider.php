@@ -20,6 +20,7 @@ final class OrdersServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(WooCommerceOrderGateway::class, HttpWooCommerceOrderGateway::class);
+        $this->app->bind(\App\Modules\Orders\Application\Contracts\WooCommerceOrderRefundGateway::class, HttpWooCommerceOrderGateway::class);
         $this->app->bind(WooCommerceFinancialEvidenceReader::class, EloquentWooCommerceFinancialEvidenceReader::class);
         $this->app->scoped(OrderWorkflowStatusDisplayCatalog::class);
         $this->app->scoped(\App\Modules\Orders\Application\OrderContactProjection::class);

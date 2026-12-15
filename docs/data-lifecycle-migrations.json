@@ -208,5 +208,11 @@
     "growth_bound": "At most one current rule per country/state/postal-prefix condition; operator-managed only, no order or polling rows.",
     "retention": "Retain current configuration until authorized change or deletion; use existing audit records for edits.",
     "recovery": "Verified pre-release backup and forward repair. Never drop populated rules without preserving them."
+  },
+  "2026_12_15_120000_create_logistics_cost_snapshots.php": {
+    "classification": "L1",
+    "growth_bound": "Manual monthly snapshots only: original XLSX <=16 MiB, normalized rows <= 5000 per sheet / 20000 per workbook, payload <= 16 MiB; at most 30 bill versions and 90 website observations per month. No background polling rows.",
+    "retention": "Retain original file hashes, private source bytes, normalized evidence, actor and published versions. No automatic purge or historical ledger rewrite.",
+    "recovery": "Disable new feature routes before recovery; restore verified database and private file backups together and reconcile SHA256. Refuse destructive migration rollback while snapshots exist."
   }
 }
