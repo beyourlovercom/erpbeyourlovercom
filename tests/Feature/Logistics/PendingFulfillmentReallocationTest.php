@@ -250,7 +250,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame($old, $b->shipment()->value('warehouse_id'));
         $fingerprint = $b->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
         $decide = '/logistics/allocation-cost-review/'.$b->id.'/decide';
-        $this->actingAs($admin)->postJson($decide, ['decision' => 'approve', 'note' => '同意原单改仓', 'fingerprint' => $fingerprint])
+        $this->actingAs($admin)->postJson($decide, ['decision' => 'approve', 'fingerprint' => $fingerprint])
             ->assertOk()->assertJsonPath('status', 'submitted');
         $this->assertSame($target->id, $b->shipment()->value('warehouse_id'));
         $this->assertSame($parent->id, $b->fresh()->fulfillment_parent_id);
