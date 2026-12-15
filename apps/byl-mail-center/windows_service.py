@@ -60,27 +60,43 @@ def verify_proof(proof,now):
         type(proof["checked_at"]) is not int or not 0<=now-proof["checked_at"]<=120):
         raise ValueError("fresh protected-volume proof required")
 
+class VolumePathError(Exception):
+    def __init__(self,point,exc):
+        self.point=point
+        self.winerror=getattr(exc,"winerror",None)
+        self.kind=type(exc).__name__
+        super().__init__("volume path verification failed")
+
 def actual_volume(path):
-    # Query the actual opened object's volume GUID with read-attributes access.
-    # No volume-management or backup privilege is requested.
-    h=win32file.CreateFile(str(path),0x80,
-        win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
-        None,win32con.OPEN_EXISTING,0x02000000,None)
+    # FILE_NAME_OPENED | VOLUME_NAME_GUID: identity of actual opened object.
+    # No backup privileges or access to volume device handles.
+    point="open"
     try:
-        final=win32file.GetFinalPathNameByHandle(h,1).lower()
-    finally:
-        h.Close()
-    prefix,sep,_=final.partition("}\\")
-    if not sep or not prefix.startswith("\\\\?\\volume{"):
-        raise ValueError("actual volume GUID unavailable")
-    return prefix+sep
+        h=win32file.CreateFile(str(path),0x80,
+            win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
+            None,win32con.OPEN_EXISTING,0x02000000,None)
+        try:
+            point="guid"
+            final=win32file.GetFinalPathNameByHandle(h,9).lower()
+        finally:
+            h.Close()
+        prefix,sep,_=final.partition("}\\")
+        if not sep or not prefix.startswith("\\\\?\\volume{"):
+            raise ValueError("actual volume GUID unavailable")
+        return prefix+sep
+    except Exception as exc:
+        raise VolumePathError(point,exc) from None
 
 def check_mount():
     expected=VOLUME.lower()
-    if actual_volume(MOUNT)!=expected or actual_volume(DATA_VOLUME)!=expected:
-        raise ValueError("expected mounted volume missing")
-    if actual_volume(ROOT)==expected:
-        raise ValueError("host volume fallback rejected")
+    for label,path,want in (("junction",MOUNT,True),("drive",DATA_VOLUME,True),("host",ROOT,False)):
+        try:
+            result=actual_volume(path)
+        except VolumePathError as exc:
+            exc.point=label+":"+exc.point
+            raise
+        if (result==expected)!=want:
+            raise ValueError("unexpected actual volume GUID")
 
 
 def validate_config(c):
@@ -100,9 +116,9 @@ def check_data(path):
 
 class GuardFailure(Exception):
     def __init__(self,point,exc):
-        self.point=point
+        self.point=point+":"+exc.point if isinstance(exc,VolumePathError) else point
         self.winerror=getattr(exc,"winerror",None)
-        self.kind=type(exc).__name__
+        self.kind=getattr(exc,"kind",type(exc).__name__)
         super().__init__("protected volume guard failed")
 
 def guard(sid):
