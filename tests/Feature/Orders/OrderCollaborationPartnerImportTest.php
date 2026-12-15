@@ -37,7 +37,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         return $user;
     }
 
-    private function xlsx(string $number): UploadedFile
+    private function xlsx(string $number, string ...$additional): UploadedFile
     {
         $row = array_fill_keys(OrderOmsBatchImport::FIELDS, '');
         $row['external_order_number'] = $number;
@@ -52,8 +52,14 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $row['quantity'] = '1';
         $row['unit_price'] = '60.00';
 
+        $rows = [array_values($row)];
+        foreach ($additional as $source) {
+            $row['external_order_number'] = $source;
+            $rows[] = array_values($row);
+        }
+
         return UploadedFile::fake()->createWithContent('synthetic.xlsx',
-            app(ProviderXlsxWriter::class)->write('订单', OrderOmsBatchImport::FIELDS, [array_values($row)]));
+            app(ProviderXlsxWriter::class)->write('订单', OrderOmsBatchImport::FIELDS, $rows));
     }
 
     public function test_admin_can_add_partner_dynamically_but_employee_cannot(): void
@@ -151,7 +157,7 @@ final class OrderCollaborationPartnerImportTest extends TestCase
             ->assertOk()->assertInertia(fn (Assert $page) => $page->component('Orders/Index')->where('orders.total', 0));
     }
 
-    public function test_collaboration_identity_preserves_zero_and_rejects_collision_before_creation(): void
+    public function test_collaboration_identity_preserves_zero_and_extends_collision(): void
     {
         $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
         Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
@@ -165,11 +171,59 @@ final class OrderCollaborationPartnerImportTest extends TestCase
         $this->postJson('/orders/oms/import/confirm', [...$data, 'token' => $preview['token'], 'confirm' => '1'])
             ->assertOk()->assertJsonPath('orders.0.erp_order_id', 'CY01265-007');
         $this->assertSame($before, $identities->setting()->next_customer_number);
-        $this->postJson('/orders/oms/import/preview', [...$data, 'file' => $this->xlsx('9999901265')])
+        $data['file'] = $this->xlsx('9999901265');
+        $preview = $this->postJson('/orders/oms/import/preview', $data)->assertOk()->json();
+        $this->assertSame([], $preview['errors']);
+        $this->postJson('/orders/oms/import/confirm', [...$data, 'token' => $preview['token'], 'confirm' => '1'])
+            ->assertOk()->assertJsonPath('orders.0.erp_order_id', 'CY901265-007');
+        $this->assertDatabaseCount('orders', 2);
+        $this->postJson('/orders/oms/import/preview', $data)
             ->assertOk()->assertJsonPath('valid_count', 0)->assertJsonPath('token', null);
-        $this->assertDatabaseCount('orders', 1);
         $jenny = OrderCollaborationPartner::query()->where('code', 'AMAZON_JENNY')->firstOrFail();
         $this->assertSame('AJ01265-007', $identities->previewCollaboration($jenny->id, '9999901265'));
+    }
+
+    public function test_collaboration_batch_preserves_numeric_suffix_and_extends_repeated_tail(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
+        Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
+        $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
+        $data = ['import_type' => 'collaboration', 'partner_id' => $partner->id,
+            'file' => $this->xlsx('1111130553', '22222930553', '333336930553', '4444497004-2')];
+        $preview = $this->actingAs($user)->postJson('/orders/oms/import/preview', $data)->assertOk()->json();
+        $this->assertSame([], $preview['errors']);
+        $this->postJson('/orders/oms/import/confirm', [...$data, 'token' => $preview['token'], 'confirm' => '1'])
+            ->assertOk()->assertJsonPath('created', 4)
+            ->assertJsonPath('orders.0.erp_order_id', 'CY30553-007')
+            ->assertJsonPath('orders.1.erp_order_id', 'CY930553-007')
+            ->assertJsonPath('orders.2.erp_order_id', 'CY6930553-007')
+            ->assertJsonPath('orders.3.erp_order_id', 'CY97004-2-007');
+        $this->assertDatabaseHas('orders', ['external_order_number' => '4444497004-2', 'erp_order_id' => 'CY97004-2-007']);
+        $this->postJson('/orders/oms/import/preview', $data)
+            ->assertOk()->assertJsonPath('valid_count', 0)->assertJsonPath('token', null);
+    }
+
+    public function test_stale_preview_reallocates_after_another_import_and_never_reuses_deleted_id(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.create', 'orders.import']);
+        Product::query()->create(['sku' => 'MF414A', 'name' => 'Product']);
+        $partner = OrderCollaborationPartner::query()->where('code', 'CHUNYI')->firstOrFail();
+        $base = ['import_type' => 'collaboration', 'partner_id' => $partner->id];
+        $first = [...$base, 'file' => $this->xlsx('111111111111130553')];
+        $second = [...$base, 'file' => $this->xlsx('222222222222930553')];
+        $a = $this->actingAs($user)->postJson('/orders/oms/import/preview', $first)->assertOk()->json();
+        $b = $this->postJson('/orders/oms/import/preview', $second)->assertOk()->json();
+        $this->assertSame([], $a['errors']);
+        $this->assertSame([], $b['errors']);
+        $this->postJson('/orders/oms/import/confirm', [...$first, 'token' => $a['token'], 'confirm' => '1'])
+            ->assertOk()->assertJsonPath('orders.0.erp_order_id', 'CY30553-007');
+        $old = Order::query()->where('erp_order_id', 'CY30553-007')->firstOrFail();
+        $old->delete();
+        $this->postJson('/orders/oms/import/confirm', [...$second, 'token' => $b['token'], 'confirm' => '1'])
+            ->assertOk()->assertJsonPath('orders.0.erp_order_id', 'CY930553-007');
+        $this->assertSame('CY30553-007', Order::withTrashed()->findOrFail($old->id)->erp_order_id);
+        $this->postJson('/orders/oms/import/preview', $first)
+            ->assertOk()->assertJsonPath('valid_count', 0)->assertJsonPath('token', null);
     }
 
     public function test_repair_requires_explicit_ids_and_count_and_preserves_source_and_audit(): void
