@@ -54,6 +54,7 @@ final class WarehouseStorageCostImportService
     public function apply(string $path,string $provider): array
     {
         $preview=$this->preview($path,$provider);
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::warehouse((string)Warehouse::findOrFail($preview['warehouse_id'])->code);
         if ($preview['already_applied']) return array_replace($preview,['mode'=>'apply']);
         return DB::transaction(function() use($preview):array {
             $dupe=WarehouseStorageCostImportBatch::query()->where('provider',$preview['provider'])->where('source_checksum',$preview['source_checksum'])->lockForUpdate()->first();

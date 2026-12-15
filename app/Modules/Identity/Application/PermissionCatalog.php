@@ -110,6 +110,10 @@ final class PermissionCatalog
                 'label' => '财务',
                 'permissions' => [
                     ['key' => 'accounting.view', 'label' => '查看财务'],
+                    ['key' => 'billing.domestic', 'label' => '国内月度账单原件（独立授权）'],
+                    ['key' => 'billing.overseas', 'label' => '海外五仓月度账单原件（独立授权）'],
+                    ['key' => 'billing.review', 'label' => '六仓账单审核及原件读取（独立授权）'],
+                    ['key' => 'billing.monitor', 'label' => '六仓账单状态只读（无原件权限）'],
                     ['key' => 'b2b.wallet.finance', 'label' => '代发预存款：财务确认与充值（独立授权）'],
                     ['key' => 'analysis.view', 'label' => '查看分析报表'],
                 ],

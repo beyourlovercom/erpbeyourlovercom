@@ -35,6 +35,6 @@ final class ProfitDashboardController
             })
             ->get();
 
-        return Inertia::render('Finance/ProfitDashboard', [...$this->dashboard->build($request, $orders), 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
+        return Inertia::render('Finance/ProfitDashboard', [...$this->dashboard->build($request, $orders), 'billingManagerEntry'=>config('billing_manager.enabled')&&app(\App\Modules\Finance\Application\BillingManagerScope::class)->codes($request->user())!==[], 'orderRegistryPilotEnabled' => \App\Modules\Orders\Application\OrderFieldRegistry::enabled()]);
     }
 }

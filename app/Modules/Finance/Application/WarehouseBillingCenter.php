@@ -131,6 +131,8 @@ final class WarehouseBillingCenter
     /** Independent archive, no calls to the existing bill apply/materialization path. */
     public function archive(UploadedFile $file, int $actor): int
     {
+        \App\Modules\Finance\Application\BillingManagerLegacyGuard::morePlus();
+
         $w = $this->warehouse();
         // Existing reader requires a .xlsx suffix. Store private bytes first.
         $hash = hash_file('sha256', $file->getRealPath());

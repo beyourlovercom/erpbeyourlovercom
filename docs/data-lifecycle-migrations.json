@@ -214,5 +214,11 @@
     "growth_bound": "Manual monthly snapshots only: original XLSX <=16 MiB, normalized rows <= 5000 per sheet / 20000 per workbook, payload <= 16 MiB; at most 30 bill versions and 90 website observations per month. No background polling rows.",
     "retention": "Retain original file hashes, private source bytes, normalized evidence, actor and published versions. No automatic purge or historical ledger rewrite.",
     "recovery": "Disable new feature routes before recovery; restore verified database and private file backups together and reconcile SHA256. Refuse destructive migration rollback while snapshots exist."
+  },
+  "2026_12_15_180000_create_warehouse_monthly_bills.php": {
+    "classification": "L1",
+    "growth_bound": "Six canonical warehouses, one slot per settlement month, maximum 30 versions per slot, private original maximum 16 MiB. No polling rows.",
+    "retention": "Preserve immutable originals, hashes, current pointer and approvals. Failed unreferenced objects isolated pending reconciliation. No automatic purge.",
+    "recovery": "Restore database and private originals from one verified cutoff; check each referenced SHA before read/write. Refuse populated rollback; feature remains disabled until old entry isolation and recovery acceptance."
   }
 }

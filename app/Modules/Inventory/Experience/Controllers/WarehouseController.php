@@ -66,6 +66,7 @@ final class WarehouseController
         if($warehouse!==$publicSlug) return redirect()->route('inventory.warehouse.show',$publicSlug);
         $latestRestockPlan=$this->restockPlans->latestForWarehouse($w);
         $moreplusPreviewVisible=strtoupper((string) $w->code)==='US-LA' && (bool) session()->pull('inventory.moreplus_preview_visible.'.$w->id,false);
+        $legacyBillingVisible=!config('billing_manager.enabled')||!in_array($w->code,config('billing_manager.codes'),true)||$request->user()->can('billing.review');
         $projection=null;
         $getProjection=function () use (&$projection,$w,$request): array {
             return $projection ??= $this->shipments->forWarehouse(
@@ -77,19 +78,21 @@ final class WarehouseController
             );
         };
         return Inertia::render('Inventory/WarehouseShow',[
-            'warehouse'=>$this->payload($w),
+            'warehouse'=>$legacyBillingVisible?$this->payload($w):array_replace($this->payload($w),['billing_markdown'=>null,'bill_import'=>null,'bill_import_onboarding'=>null]),
             'caApiStockEnabled'=>$w->code==='CA' && app()->environment('production') && config('wlwy.ca_inventory_apply_enabled'),
             'orderRegistryPilotEnabled'=>\App\Modules\Orders\Application\OrderFieldRegistry::enabled(),
             'moreplusInventoryPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_provider_preview.'.$w->id) : null,
             'moreplusFifoPreview'=>$moreplusPreviewVisible ? session('inventory.moreplus_fifo_preview.'.$w->id) : null,
             'clearanceProducts'=>$this->clearance->listForWarehouse($w),
             'clearanceCandidates'=>$this->clearance->candidatesForWarehouse($w),
-            'costCenter'=>$this->inventory->warehouseCostCenter($w),
-            'billImportPreview'=>data_get(session($this->billPreviewKey((int)$w->id)),'summary'),
-            'billReconciliationHistory'=>$this->reconciliation->history($w),
-            'domesticMonthlyBills'=>$this->reconciliation->domesticMonthlyHistory($w),
-            'billReconciliationDashboard'=>$this->reconciliation->dashboard($w),
-            'billReconciliationPreview'=>session($this->billReconciliationPreviewKey((int)$w->id)),
+            'billingManagerCore'=>config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true),
+            'billingManagerEntry'=>config('billing_manager.enabled')&&in_array($w->code,app(\App\Modules\Finance\Application\BillingManagerScope::class)->codes($request->user()),true),
+            'costCenter'=>$legacyBillingVisible?$this->inventory->warehouseCostCenter($w):['entries'=>[],'months'=>[]],
+            'billImportPreview'=>$legacyBillingVisible&&!config('billing_manager.enabled')?data_get(session($this->billPreviewKey((int)$w->id)),'summary') : null,
+            'billReconciliationHistory'=>$legacyBillingVisible?$this->reconciliation->history($w) : [],
+            'domesticMonthlyBills'=>$legacyBillingVisible?$this->reconciliation->domesticMonthlyHistory($w) : [],
+            'billReconciliationDashboard'=>$legacyBillingVisible?$this->reconciliation->dashboard($w) : null,
+            'billReconciliationPreview'=>$legacyBillingVisible&&!config('billing_manager.enabled')?session($this->billReconciliationPreviewKey((int)$w->id)) : null,
             'inboundProjection'=>$this->inbounds->forWarehouse($w),
             'restockProjection'=>fn () => $this->restock->forWarehouse($w),
             'restockGapEnabled'=>(bool)config('restock_gap.enabled') && ($publicSlug==='factory'||app(\App\Modules\Inventory\Application\WarehouseMasterRegistry::class)->isOverseasFulfillmentSlug($publicSlug)),
@@ -152,6 +155,7 @@ final class WarehouseController
     public function billing(Request $request,string $warehouse): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true)&&!$request->user()->can('billing.review'),403);
         $data=$request->validate(['billing_markdown'=>['nullable','string','max:200000']]);
         $this->inventory->updateBilling($w,$data['billing_markdown'] ?? null,$request->user());
         return back()->with('success','仓库计费表已保存');
@@ -166,6 +170,7 @@ final class WarehouseController
     public function addCost(Request $request,string $warehouse): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true)&&!$request->user()->can('billing.review'),403);
         $data=$request->validate([
             'cost_month'=>['required','date_format:Y-m'],
             'category'=>['required','in:shipping,parcel_outbound,storage,other'],
@@ -179,12 +184,14 @@ final class WarehouseController
     public function removeCost(Request $request,string $warehouse,int $cost): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true)&&!$request->user()->can('billing.review'),403);
         $this->inventory->removeWarehouseCost($w,$cost,$request->user());
         return back()->with('success','手工仓库费用已删除');
     }
     public function previewBillImport(Request $request,string $warehouse): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true)&&!$request->user()->can('billing.review'),403);
         $capability=$this->billImportCapability($w); abort_if($capability===null,404);
         $request->validate(['bill'=>['required','file','max:'.(int)$capability['max_kb']]]);
         $key=$this->billPreviewKey((int)$w->id);
@@ -201,7 +208,8 @@ final class WarehouseController
     }
     public function applyBillImport(Request $request,string $warehouse): RedirectResponse
     {
-        $w=$this->inventory->warehouse($warehouse);$capability=$this->billImportCapability($w); abort_if($capability===null,404);
+        $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true),409,'请使用统一账单管理中心。');$capability=$this->billImportCapability($w); abort_if($capability===null,404);
         if (app()->environment('production') && $capability['provider']==='speeda-us-ny'
             && !filter_var(getenv('ERP_US_NY_WAREHOUSE_BILL_IMPORT_PRODUCTION_APPLY_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)) {
             return back()->withErrors(['bill'=>'US-NY Production bill import apply is disabled.']);
@@ -220,6 +228,7 @@ final class WarehouseController
     public function previewBillReconciliation(Request $request,string $warehouse,int $batch): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true)&&!$request->user()->can('billing.review'),403);
         $b=WarehouseBillImportBatch::query()->findOrFail($batch);
         try { $preview=$this->reconciliation->preview($w,$b); }
         catch (Throwable $e) { return back()->withErrors(['reconciliation'=>$e->getMessage()]); }
@@ -237,6 +246,7 @@ final class WarehouseController
     public function applyBillReconciliation(Request $request,string $warehouse,int $batch): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
+        abort_if(config('billing_manager.enabled')&&in_array($w->code,config('billing_manager.codes'),true),409,'请使用统一账单管理中心。');
         $b=WarehouseBillImportBatch::query()->findOrFail($batch);
         $data=$request->validate([
             'expected_source_checksum'=>['required','string','regex:/^[a-f0-9]{64}$/i'],

@@ -172,6 +172,8 @@ final class DomesticLogisticsController
         $preview = $previewProvider ? session("domestic_tracking_preview_{$previewProvider}") : null;
 
         return Inertia::render('Logistics/Domestic/Index', [
+            'billingManagerEntry'=>config('billing_manager.enabled')&&$request->user()->can('billing.domestic'),
+            'billingManagerEnabled'=>(bool)config('billing_manager.enabled'),
             'orderFields' => $orderFields,
             'orderRegistryPilotEnabled' => OrderFieldRegistry::enabled(),
             'view' => $view,

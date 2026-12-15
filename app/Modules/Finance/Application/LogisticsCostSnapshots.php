@@ -20,6 +20,8 @@ final class LogisticsCostSnapshots
 
     public function upload(string $month,UploadedFile $file,int $actor): array
     {
+        BillingManagerLegacyGuard::domestic();
+
         $path=$file->getRealPath();$checksum=hash_file('sha256',$path);
         if(DB::table('logistics_cost_snapshots')->where(['source'=>'bill','checksum'=>$checksum])->where('month','!=',$month)->exists())throw new InvalidArgumentException('同一原始账单已归档至其他结算月，请勿重复上传。');
         $existing=DB::table('logistics_cost_snapshots')->where(['month'=>$month,'source'=>'bill','checksum'=>$checksum])->first();
@@ -43,6 +45,8 @@ final class LogisticsCostSnapshots
 
     public function publish(string $month,int $id,int $actor):void
     {
+        BillingManagerLegacyGuard::domestic();
+
         DB::transaction(function()use($month,$id,$actor){
             $row=DB::table('logistics_cost_snapshots')->where(['id'=>$id,'month'=>$month,'source'=>'bill'])->lockForUpdate()->first();
             abort_unless($row,404);

@@ -14,11 +14,13 @@ final class HistoricalBillReviewController
 
     public function index(string $warehouse): JsonResponse
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         return response()->json($this->review->queue($this->inventory->warehouse($warehouse)));
     }
 
     public function preview(Request $request,string $warehouse): JsonResponse
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         $data=$request->validate($this->rules(false));
         try{return response()->json($this->review->preview($this->inventory->warehouse($warehouse),$data['selected']));}
         catch(RuntimeException $e){return $this->error($e);}
@@ -26,6 +28,7 @@ final class HistoricalBillReviewController
 
     public function apply(Request $request,string $warehouse): JsonResponse
     {
+        abort_if(config('billing_manager.enabled'),409,'历史正式账务调整须独立授权。');
         $data=$request->validate($this->rules(true));
         try{return response()->json($this->review->apply($this->inventory->warehouse($warehouse),$data['selected'],$request->user()));}
         catch(RuntimeException $e){return $this->error($e);}
@@ -33,6 +36,7 @@ final class HistoricalBillReviewController
 
     public function shipmentPreview(Request $request,string $warehouse): JsonResponse
     {
+        abort_if(config('billing_manager.enabled')&&!request()->user()->can('billing.review'),403);
         $data=$request->validate($this->shipmentRules(false));
         try{return response()->json($this->review->previewShipments($this->inventory->warehouse($warehouse),$data['selected']));}
         catch(RuntimeException $e){return $this->error($e);}
@@ -40,6 +44,7 @@ final class HistoricalBillReviewController
 
     public function shipmentApply(Request $request,string $warehouse): JsonResponse
     {
+        abort_if(config('billing_manager.enabled'),409,'历史正式账务调整须独立授权。');
         $data=$request->validate($this->shipmentRules(true));
         try{return response()->json($this->review->applyShipments($this->inventory->warehouse($warehouse),$data['selected'],$request->user()));}
         catch(RuntimeException $e){return $this->error($e);}
