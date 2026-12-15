@@ -48,7 +48,8 @@ async function runFoundation() {
     const playwrightCli = resolveLocalPlaywrightCli();
     activeRun = await createDisposableRun();
     const { browserCache, databasePath, env, runRoot } = activeRun;
-    if(process.env.BYL_E2E_SUITE==='billing-manager-core') env.ERP_BILLING_MANAGER_ENABLED='true';
+    if(['billing-manager-core','billing-manager-finance'].includes(process.env.BYL_E2E_SUITE)) env.ERP_BILLING_MANAGER_ENABLED='true';
+    if(process.env.BYL_E2E_SUITE==='billing-manager-finance') env.ERP_BILLING_MANAGER_FINANCE_ENABLED='true';
     if (process.env.BYL_E2E_SUITE === 'mailbox-offline') env.BYL_MAIL_CENTER_PILOT = 'false';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
@@ -135,7 +136,7 @@ async function runFoundation() {
         Object.assign(env,{BYL_MAIL_CENTER_PILOT:'true',BYL_MAIL_CENTER_ENDPOINT:'http://127.0.0.1:'+port,BYL_MAIL_CENTER_SIGNING_KEY:'',BYL_MAIL_CENTER_SIGNING_KEY_FILE:signingKeyFile});
     }
 
-    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'logistics-cost-control', 'billing-manager-core'].includes(suite)) {
+    if (!['all', 'module-rbac', 'kol-role', 'kol-smart-local', 'tracking-ux', 'oms-import', 'orders-master', 'global-grid', 'rejection-visual', 'order-contact', 'workspace-performance', 'product-tags', 'blog-publishing', 'mailbox-offline', 'mailbox-pilot', 'logistics-cost-control', 'billing-manager-core','billing-manager-finance'].includes(suite)) {
         throw new Error('BYL_E2E_SUITE must be all, kol-role, tracking-ux, oms-import, orders-master, global-grid or rejection-visual.');
     }
     if (suite === 'global-grid' || suite === 'rejection-visual') {
@@ -148,7 +149,9 @@ async function runFoundation() {
             env, signal: abortController.signal,
         });
     }
-    const testArgs = suite === 'mailbox-pilot'
+    const testArgs = suite === 'billing-manager-finance'
+        ? [playwrightCli,'test','tests/e2e/shell/billing-manager-finance.spec.ts','--project=chromium','--timeout=90000']
+        : suite === 'mailbox-pilot'
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-pilot.spec.ts','--project=chromium','--timeout=45000']
         : suite === 'mailbox-offline'
         ? [playwrightCli,'test','tests/e2e/shell/mailbox-offline.spec.ts','--project=chromium','--timeout=45000']

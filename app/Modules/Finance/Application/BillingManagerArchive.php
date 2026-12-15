@@ -37,6 +37,7 @@ final class BillingManagerArchive
     public function upload(Warehouse $w,string $month,UploadedFile $file,array $data,Authenticatable $actor):array
     {
         $meta=$this->validator->inspect($file);
+        if(isset($data['expected_sha256']))abort_unless($meta['sha256']===$data['expected_sha256'],409,'Original fingerprint changed.');
         // Unpublished bytes receive a random immutable private path. Failed DB writes
         // leave isolated orphan objects for controlled reconciliation, never delete an ambiguous commit.
         $path='originals/'.Str::uuid().'.'.$meta['format'];
@@ -44,7 +45,11 @@ final class BillingManagerArchive
         try{if(!$disk->put($path,$stream))throw new RuntimeException('原件保存失败。');}finally{fclose($stream);}
         $this->verify((object)($meta+['storage_path'=>$path]));
         try{$result=DB::transaction(function()use($w,$month,$meta,$data,$actor,$path){
-            Warehouse::query()->whereKey($w->id)->lockForUpdate()->firstOrFail();
+            if(isset($data['legacy_batch_id'])){
+                abort_unless((int)$data['generation']===0&&$actor->can('billing.review')&&$actor->can('accounting.view')&&$actor->can('analysis.view'),403);
+                Warehouse::query()->whereIn('code',config('billing_manager.codes'))->orderBy('id')->lockForUpdate()->get(['id']);
+                abort_if($this->versions()->where('sha256',$meta['sha256'])->exists(),409,'Original already archived; migration cannot replace or restore.');
+            }else Warehouse::query()->whereKey($w->id)->lockForUpdate()->firstOrFail();
             $key=['warehouse_id'=>$w->id,'settlement_month'=>$month.'-01'];
             $this->slots()->insertOrIgnore($key+['generation'=>0,'created_at'=>now(),'updated_at'=>now()]);
             $slot=$this->slots()->where($key)->lockForUpdate()->first();
@@ -67,7 +72,7 @@ final class BillingManagerArchive
             $generation=(int)$slot->generation+1;
             $id=$this->versions()->insertGetId($meta+['bill_id'=>$slot->id,'version_no'=>$generation,'request_id'=>$data['request_id'],'storage_path'=>$path,'currency'=>$data['currency'],'declared_amount'=>$data['declared_amount']??null,'uploaded_by'=>$actor->getAuthIdentifier(),'created_at'=>now(),'restore_reason'=>$data['restore_reason']??null,'cross_month_ack'=>(bool)($data['ack_cross_month']??false)]);
             $this->slots()->where('id',$slot->id)->update(['current_version_id'=>$id,'generation'=>$generation,'updated_at'=>now()]);
-            $this->audit->record(AuditActor::user($actor,AuditSource::Web),'billing.version.uploaded','warehouse_monthly_bill',$slot->id,['version_id'=>$slot->current_version_id],['version_id'=>$id,'generation'=>$generation,'sha256'=>$meta['sha256'],'cross_month_ack'=>$cross,'restore_reason'=>$data['restore_reason']??null]);
+            $this->audit->record(AuditActor::user($actor,isset($data['legacy_batch_id'])?AuditSource::InternalSystem:AuditSource::Web),'billing.version.uploaded','warehouse_monthly_bill',$slot->id,['version_id'=>$slot->current_version_id],['version_id'=>$id,'generation'=>$generation,'sha256'=>$meta['sha256'],'cross_month_ack'=>$cross,'restore_reason'=>$data['restore_reason']??null,'legacy_batch_id'=>$data['legacy_batch_id']??null,'legacy_reason'=>$data['legacy_reason']??null]);
             return ['id'=>$id,'generation'=>$generation,'current'=>true,'replayed'=>false,'used'=>true];
         },3);}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){
             // A deliberate business rejection occurs before commit; this UUID is unused.

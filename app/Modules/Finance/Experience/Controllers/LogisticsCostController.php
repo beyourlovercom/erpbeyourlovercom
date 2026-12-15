@@ -7,7 +7,7 @@ use Inertia\Inertia;
 
 final class LogisticsCostController
 {
-    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website,private readonly LogisticsCostWarehouseBillReader $warehouse,private readonly LogisticsCostChargeReconciliation $reconciliation){}
+    public function __construct(private readonly LogisticsCostControl $cost,private readonly LogisticsCostErpReader $erp,private readonly LogisticsCostSnapshots $snapshots,private readonly LogisticsCostWebsiteReader $website,private readonly LogisticsCostWarehouseBillReader $warehouse,private readonly LogisticsCostChargeReconciliation $reconciliation,private readonly \App\Modules\Finance\Application\BillingManagerTrends $billingTrends){}
 
     private function month(Request $r):string
     {
@@ -17,6 +17,7 @@ final class LogisticsCostController
     private function report(string $month):array
     {
         $core=\App\Modules\Finance\Application\BillingManagerLegacyGuard::active();
+        $finance=$core&&config('billing_manager.finance_enabled');
         $erp=$this->erp->month($month);$bill=$core?null:$this->snapshots->latest($month,'bill');$sales=$this->snapshots->latest($month,'website');
         $b=$this->snapshots->billProjection($bill,$month);$warehouse=$core?['fees'=>[],'details'=>[],'issues'=>[['code'=>'BILLING_MANAGER_EVIDENCE_PENDING']],'covered'=>[]]:$this->warehouse->month($month);$rateFen=$this->erp->fen('1000000','USD');
         $rate=$rateFen===null?null:bcdiv((string)$rateFen,'100000000',8);
@@ -28,13 +29,25 @@ final class LogisticsCostController
         // Monthly differences require the same fully reconciled physical and charge cohort,
         // known amounts and both paid-cohort denominators.
         $comparable=$coverage['complete']&&!in_array(null,$this->cost->compare($a,$br),true);
+        if($finance){
+            $current=$this->billingTrends->company($month,$month,true)[$month];
+            $br=$current['summary'];$billRows=$current['details'];$billIssues=$current['issues'];
+            $warehouse['covered']=$current['covered'];$warehouse['details']=$billRows;$warehouse['issues']=$billIssues;
+            $b['known_total_fen']=$current['known_total_fen'];
+            $coverage=$this->reconciliation->coverage($erp['details'],$billRows,$month,$erp['coverage']['units'],$current['complete'],$billIssues);
+            $comparable=$coverage['complete']&&!in_array(null,$this->cost->compare($a,$br),true);
+        }
         return ['month'=>$month,'erp'=>$a,'bill'=>$br,'erpSalesKnown'=>$erp['known_sales_fen'],'erpSalesCount'=>$erp['sales_count'],'erpSalesMissing'=>$erp['sales_missing'],'dayProgress'=>now('Asia/Shanghai')->format('Y-m')===$month?['elapsed'=>now('Asia/Shanghai')->day,'days'=>now('Asia/Shanghai')->daysInMonth]:null,'site'=>$sales,'billVersion'=>$bill?array_diff_key($bill,['payload'=>true]):null,
-            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>$comparable,'billingManagerCore'=>$core,'billCoverage'=>$coverage,'chargeReconciliation'=>$this->reconciliation->compare($erp['details'],$billRows)];
+            'erpRows'=>$erp['details'],'billRows'=>[...$b['details'],...$warehouse['details']],'warehouseCoverage'=>$warehouse['covered'],'erpIssues'=>$erp['issues'],'billIssues'=>[...$b['issues'],...$warehouse['issues']],'crossMonthFen'=>$b['cross_month_fen'],'billKnownTotal'=>$b['known_total_fen'],'rate'=>$rate,'comparable'=>$comparable,'billingManagerCore'=>$core,'billingManagerFinance'=>$finance,'billCoverage'=>$coverage,'chargeReconciliation'=>$this->reconciliation->compare($erp['details'],$billRows)];
     }
 
     public function index(Request $r)
     {
-        return Inertia::render('Finance/LogisticsCostControl',['report'=>$this->report($this->month($r)),'uploadOnly'=>false,'canPublish'=>!config('billing_manager.enabled')&&$r->user()->can('accounting.view'),'canUpload'=>!config('billing_manager.enabled')&&($r->user()->can('logistics.operate')||$r->user()->can('accounting.view'))]);
+        $report=$this->report($this->month($r));
+        if(($report['billingManagerFinance']??false)&&!($r->user()->can('billing.review')&&$r->user()->can('accounting.view'))){
+            $report['billRows']=[];$report['chargeReconciliation']=['rows'=>[],'matched'=>0,'ambiguous'=>0,'conflicts'=>0];
+        }
+        return Inertia::render('Finance/LogisticsCostControl',['report'=>$report,'uploadOnly'=>false,'canPublish'=>!config('billing_manager.enabled')&&$r->user()->can('accounting.view'),'canUpload'=>!config('billing_manager.enabled')&&($r->user()->can('logistics.operate')||$r->user()->can('accounting.view'))]);
     }
 
     public function uploadPage(Request $r)
@@ -73,6 +86,11 @@ final class LogisticsCostController
         $source=$r->validate(['source'=>'required|in:erp,bill'])['source'];
         $start=\Carbon\CarbonImmutable::parse($month.'-01');
         $rows=[];
+        if($source==='bill'&&config('billing_manager.enabled')&&config('billing_manager.finance_enabled')){
+            $data=$this->billingTrends->company($start->subMonths(4)->format('Y-m'),$month);
+            foreach($data as $m=>$r){$summary=$r['summary'];$rows[]=['month'=>$m,'ratio'=>$summary['ratio_percent'],'sales_fen'=>$summary['sales_fen'],'customer_fen'=>$summary['customer']['total_fen'],'known_sales_fen'=>$summary['sales_fen']];}
+            return response()->json($rows);
+        }
         foreach(range(4,0) as $offset){
             $m=$start->subMonths($offset)->format('Y-m');
             $report=$this->report($m);$summary=$report[$source];

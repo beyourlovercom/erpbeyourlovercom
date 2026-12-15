@@ -2,6 +2,7 @@
 
 use App\Modules\Finance\Experience\Controllers\FxSettingsController;
 use App\Modules\Finance\Experience\Controllers\BillingManagerController;
+use App\Modules\Finance\Experience\Controllers\BillingManagerFinanceController;
 use App\Modules\Finance\Experience\Controllers\LogisticsCostController;
 use App\Modules\Finance\Experience\Controllers\OrderAnalysisController;
 use App\Modules\Finance\Experience\Controllers\ProfitDashboardController;
@@ -13,6 +14,11 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::put('/settings/fx', [FxSettingsController::class, 'update'])->middleware('can:system.permissions.manage')->name('settings.fx.update');
     Route::prefix('/accounting/billing-manager')->group(function (): void {
         Route::get('/',[BillingManagerController::class,'index'])->name('accounting.billing-manager');
+        Route::get('/warehouse-trends',[BillingManagerFinanceController::class,'index'])->name('accounting.billing-manager.trends');
+        Route::get('/warehouse-trends/export',[BillingManagerFinanceController::class,'export'])->name('accounting.billing-manager.trends.export');
+        Route::get('/{warehouse}/{month}/fee-preview',[BillingManagerFinanceController::class,'preview'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-fee-preview');
+        Route::post('/{warehouse}/{month}/verify-fees',[BillingManagerFinanceController::class,'verify'])->whereNumber('warehouse')->middleware('throttle:6,1,billing-fee-verify');
+
         Route::get('/{warehouse}/{month}',[BillingManagerController::class,'detail'])->whereNumber('warehouse');
         Route::post('/{warehouse}/{month}/upload',[BillingManagerController::class,'upload'])->whereNumber('warehouse')->middleware('throttle:10,1,billing-manager-upload');
         Route::post('/{warehouse}/{month}/approve',[BillingManagerController::class,'approve'])->whereNumber('warehouse');
