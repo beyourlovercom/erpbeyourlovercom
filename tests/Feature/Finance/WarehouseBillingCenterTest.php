@@ -179,4 +179,49 @@ final class WarehouseBillingCenterTest extends TestCase
             $this->assertDatabaseCount('order_cost_entries',0);
         }finally{if(is_file($path))unlink($path);}
     }
+    public function test_history_archive_replay_keeps_legacy_amounts_and_pending_version():void
+    {
+        Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>false]);
+        $w=app(WarehouseBillingCenter::class)->warehouse();
+        $reader=app(\App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillImportService::class);
+        $path=$this->invoiceFile();$dir=null;
+        try{
+            $result=$reader->apply($path,$w,null,'moreplus');
+            $b=\App\Modules\Inventory\Infrastructure\Models\WarehouseBillImportBatch::sole();
+            $dir=storage_path('app/private/warehouse-bill-originals/moreplus/'.$b->source_checksum);
+            if(!is_dir($dir))mkdir($dir,0700,true);
+            copy($path,$dir.'/'.$b->original_filename);
+            $tables=['warehouse_bill_import_batches','warehouse_bill_import_rows','warehouse_cost_entries','shipment_carrier_billing','order_cost_entries','logistics_cost_snapshots'];
+            $snapshot=fn()=>array_map(fn($t)=>hash('sha256',json_encode(\Illuminate\Support\Facades\DB::table($t)->orderBy('id')->get()->all(),JSON_THROW_ON_ERROR)),$tables);
+            $before=$snapshot();
+            config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+            $svc=app(\App\Modules\Finance\Application\BillingManagerHistoryMigration::class);
+            $finance=$this->userWith(['billing.review','analysis.view','accounting.view']);
+            $operator=$this->userWith(['billing.overseas']);
+            $plan=$svc->plan()[0];
+            self::assertSame('REVIEW_REQUIRED',$plan['state']);self::assertTrue($plan['row_hashes_match']);self::assertTrue($plan['plan_hash_matches']);self::assertSame('2026-11',$plan['suggested_month']);
+            $this->artisan('billing-manager:history')->assertExitCode(0);
+            $this->assertDatabaseCount('warehouse_monthly_bills',0);
+            $manifest=[['batch_id'=>$b->id,'sha256'=>$b->source_checksum,'month'=>'2026-11','reason'=>'Synthetic settlement reviewed']];
+            try{$svc->archiveApproved($manifest,$operator);self::fail('Unauthorized history write');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+            try{$svc->archiveApproved([array_replace($manifest[0],['month'=>'2026-12'])],$finance);self::fail('Wrong settlement accepted');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(409,$e->getStatusCode());}
+            self::assertSame('ARCHIVED_PENDING',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            self::assertSame('UNCHANGED',$svc->archiveApproved($manifest,$finance)[0]['state']);
+            $this->assertDatabaseCount('warehouse_monthly_bills',1);
+            $this->assertDatabaseCount('warehouse_monthly_bill_versions',1);
+            $this->assertDatabaseHas('warehouse_monthly_bill_versions',['sha256'=>$b->source_checksum,'approved_at'=>null]);
+            $this->assertDatabaseCount('warehouse_bill_fee_evidence',0);
+            self::assertSame($before,$snapshot());
+            $this->assertDatabaseHas('audit_records',['action'=>'billing.version.uploaded']);
+            $month=app(\App\Modules\Finance\Application\BillingManagerTrends::class)->year($w->id,2026,'actual')['rows'][10];
+            self::assertNull($month['fee_fen']);
+            self::assertSame('pending',$month['state']);
+            unlink($dir.'/'.$b->original_filename);
+            self::assertSame('ORIGINAL_MISSING',$svc->plan()[0]['state']);
+        }finally{
+            if($dir&&is_dir($dir)){foreach(glob($dir.'/*') as $f)if(is_file($f))unlink($f);rmdir($dir);}
+            if(is_file($path))unlink($path);
+        }
+    }
 }
