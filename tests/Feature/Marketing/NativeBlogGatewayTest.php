@@ -71,6 +71,11 @@ final class NativeBlogGatewayTest extends TestCase
         $path = str_replace('/wp-json', '', parse_url($r->url(), PHP_URL_PATH));
         parse_str(parse_url($r->url(), PHP_URL_QUERY) ?? '', $query);
         $data = $r->data();
+        if (preg_match('#^/wc/v3/products/(\d+)$#', $path, $match)) {
+            return (int) $match[1] === 123
+                ? Http::response(['id' => 123, 'status' => 'publish'])
+                : Http::response(['code' => 'woocommerce_rest_product_invalid_id'], 404);
+        }
         if ($path === '/wp/v2/users/me') {
             $caps = array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true);
             foreach ($this->deniedCaps as $cap) {
@@ -553,5 +558,35 @@ final class NativeBlogGatewayTest extends TestCase
         } finally {
             Http::assertNothingSent();
         }
+    }
+
+    public function test_native_shortcode_is_normalized_and_product_verified_before_writes(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['html'] .= '<p>[product_card id=&quot;123&quot;]</p>';
+        self::assertSame(91, $gateway->publish($input, 'product-card-valid')['post_id']);
+        self::assertStringContainsString('<!-- wp:shortcode -->'."\n".'[product_card id="123"]', $this->posts[91]['content']['raw']);
+        Http::assertSent(fn (Request $r) => $r->method() === 'GET' && str_contains($r->url(), '/wc/v3/products/123'));
+        $calls = Http::recorded()->map(fn ($pair) => [$pair[0]->method(), $pair[0]->url()])->all();
+        $check = array_search(true, array_map(fn ($call) => str_contains($call[1], '/wc/v3/products/123'), $calls), true);
+        $write = array_search(true, array_map(fn ($call) => $call[0] === 'POST', $calls), true);
+        self::assertLessThan($write, $check);
+    }
+
+    public function test_missing_product_card_stops_before_any_wordpress_write(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['html'] .= '<p>[product_card id=&quot;999&quot;]</p>';
+        try {
+            $gateway->publish($input, 'product-card-invalid');
+            self::fail('Invalid product accepted');
+        } catch (RuntimeException $e) {
+            self::assertSame('BLOG_PRODUCT_UNKNOWN', $e->getMessage());
+        }
+        Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        self::assertSame([], $this->posts);
+        self::assertSame([], $this->media);
     }
 }

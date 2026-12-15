@@ -366,4 +366,23 @@ final class BlogPublicationWorkflowTest extends TestCase
         app(BlogPublicationService::class)->drain();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
     }
+
+    public function test_global_grid_search_filters_and_pagination_preserve_owner_scope(): void
+    {
+        $this->fakeProviders();
+        $owner = $this->user();
+        $other = $this->user();
+        $base = $this->submit($owner);
+        $base->update(['title' => 'Older exact match 100%', 'slug' => 'older-exact-match', 'wordpress_post_id' => 321, 'status' => 'scheduled']);
+        for ($i = 0; $i < 25; $i++) {
+            $copy = $base->replicate();
+            $copy->fill(['job_key' => (string) Str::uuid(), 'title' => 'Other record '.$i, 'slug' => 'other-'.$i, 'wordpress_post_id' => null, 'status' => 'abandoned'])->save();
+        }
+        $copy = $base->replicate();
+        $copy->fill(['job_key' => (string) Str::uuid(), 'submitted_by' => $other->id, 'title' => 'Older exact match private'])->save();
+        $this->actingAs($owner)->get('/marketing/blog-publishing?per_page=20')->assertInertia(fn (Assert $page) => $page->where('jobs.total', 26)->has('jobs.data', 20)->where('jobs.per_page', 20)->where('counts.scheduled', 1));
+        $this->actingAs($owner)->get('/marketing/blog-publishing?search=Older%20exact%20match&status=scheduled&per_page=20')->assertInertia(fn (Assert $page) => $page->where('jobs.total', 1)->where('jobs.data.0.id', $base->id)->where('jobs.data.0.submitter.name', $owner->name));
+        $this->actingAs($owner)->get('/marketing/blog-publishing?search=WP%20%23321')->assertInertia(fn (Assert $page) => $page->where('jobs.total', 1)->where('jobs.data.0.wordpress_post_id', 321));
+        $this->actingAs($owner)->get('/marketing/blog-publishing?search=%25')->assertInertia(fn (Assert $page) => $page->where('jobs.total', 1)->where('jobs.data.0.id', $base->id));
+    }
 }
