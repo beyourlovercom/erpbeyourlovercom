@@ -18,9 +18,18 @@ final class BillingManagerTrends
         $rows=DB::table('warehouse_monthly_bills as b')->join('warehouse_monthly_bill_versions as v',fn($j)=>$j->on('v.id','=','b.current_version_id')->on('v.bill_id','=','b.id'))
             ->leftJoin('warehouse_bill_fee_evidence as e',fn($j)=>$j->on('e.version_id','=','v.id')->on('e.sha256','=','v.sha256')->whereIn('e.id',$latest))
             ->whereIn('b.warehouse_id',$warehouseIds)->whereBetween('b.settlement_month',[$start.'-01',$end.'-01'])
-            ->get(array_merge(['b.warehouse_id','b.settlement_month','b.generation','v.id as version_id','v.version_no','v.approved_at','v.sha256','v.currency','v.declared_amount','e.id as evidence_id','e.revision','e.customer_fen','e.kol_fen','e.independent_fen','e.customer_head_fen','e.kol_head_fen','e.fourpx_fen','e.summary'],$includeDetails?['e.payload']:[]));
+            ->get(array_merge(['b.id as slot_id','b.warehouse_id','b.settlement_month','b.generation','v.id as version_id','v.version_no','v.approved_at','v.sha256','v.currency','v.declared_amount','e.id as evidence_id','e.revision','e.customer_fen','e.kol_fen','e.independent_fen','e.customer_head_fen','e.kol_head_fen','e.fourpx_fen','e.summary'],$includeDetails?['e.payload']:[]));
         $salesLatest=DB::table('logistics_cost_snapshots')->where('source','website')->where('state','published')->whereBetween('month',[$start,$end])->selectRaw('MAX(id) as id')->groupBy('month');
         $sales=DB::table('logistics_cost_snapshots')->whereIn('id',$salesLatest)->get(['month','id','payload','published_at'])->keyBy('month');
+        $receipts=[];
+        if($rows->isNotEmpty()){
+            // Read only the newest receipt for each current slot, never use a replaced version.
+            $ids=DB::table('audit_records')->where('action','billing.current_approved_orders_synced')->where('entity_type','warehouse_monthly_bill')->whereIn('entity_id',$rows->pluck('slot_id')->map(fn($id)=>(string)$id))->selectRaw('MAX(id) as id')->groupBy('entity_id');
+            foreach(DB::table('audit_records')->whereIn('id',$ids)->get(['entity_id','after','created_at']) as $a){
+                $d=json_decode($a->after??'{}',true,512,JSON_THROW_ON_ERROR);
+                $receipts[$a->entity_id]=$d+['observed_at'=>$a->created_at];
+            }
+        }
         $out=[];
         foreach($rows as $row){
             $month=substr($row->settlement_month,0,7);$s=$sales->get($month);
@@ -29,7 +38,10 @@ final class BillingManagerTrends
             $salesFen=($sp['complete']??false)===true&&($sp['pagination_verified']??false)===true&&is_int($sp['known_sales_fen']??null)?$sp['known_sales_fen']:null;
             $e=$row->approved_at&&$row->evidence_id; $payload=$e?json_decode($row->summary,true,512,JSON_THROW_ON_ERROR):[];
             $detail=$e&&$includeDetails?json_decode($row->payload,true,512,JSON_THROW_ON_ERROR):[];
-            $out[$row->warehouse_id][$month]=['month'=>$month,'warehouse_id'=>(int)$row->warehouse_id,'version_id'=>(int)$row->version_id,'version_no'=>(int)$row->version_no,'currency'=>$row->currency,'native'=>$payload['native']??null,'evidence_id'=>$e?(int)$row->evidence_id:null,'revision'=>$e?(int)$row->revision:null,'state'=>!$row->approved_at?'pending':($e?'verified':'fee_pending'),
+            $receipt=$receipts[$row->slot_id]??null;
+            if(!$row->approved_at||!$receipt||(int)($receipt['version_id']??0)!==(int)$row->version_id||($receipt['source_checksum']??null)!==$row->sha256)$receipt=null;
+            $sync=$receipt?array_intersect_key($receipt,array_flip(['selected_shipments','matched_native','fulfillment_native','remaining_native','currency','observed_at'])):null;
+            $out[$row->warehouse_id][$month]=['month'=>$month,'warehouse_id'=>(int)$row->warehouse_id,'version_id'=>(int)$row->version_id,'version_no'=>(int)$row->version_no,'currency'=>$row->currency,'declared_amount'=>$row->declared_amount,'sync_receipt'=>$sync,'native'=>$payload['native']??null,'evidence_id'=>$e?(int)$row->evidence_id:null,'revision'=>$e?(int)$row->revision:null,'state'=>!$row->approved_at?'pending':($e?'verified':'fee_pending'),
                 'customer_fen'=>$e?(int)$row->customer_fen:null,'kol_fen'=>$e?(int)$row->kol_fen:null,'independent_fen'=>$e?(int)$row->independent_fen:null,'head_fen'=>$e&&$row->customer_head_fen!==null?(int)$row->customer_head_fen:null,'kol_head_fen'=>$e&&$row->kol_head_fen!==null?(int)$row->kol_head_fen:null,'fourpx_fen'=>$e&&$row->fourpx_fen!==null?(int)$row->fourpx_fen:null,'sales_fen'=>$salesFen,'sales_observed_at'=>$s?->published_at,'sales_snapshot_id'=>$s?->id,'fx'=>$payload['fx']??null,'independent_breakdown'=>$payload['cny_fen']??null,'shipment_bridge'=>$payload['shipment_bridge']??null,'customer_units'=>$payload['customer_units']??null,'kol_units'=>$payload['kol_units']??null,'matched_rows'=>$detail['physical_bridge']['matched_rows']??[]];
         }
         $salesMap=[];foreach($sales as $m=>$s){$p=json_decode($s->payload,true,512,JSON_THROW_ON_ERROR);$salesMap[$m]=['sales_fen'=>($p['complete']??false)===true&&($p['pagination_verified']??false)===true&&is_int($p['known_sales_fen']??null)?$p['known_sales_fen']:null,'sales_observed_at'=>$s->published_at,'sales_snapshot_id'=>$s->id];}
@@ -46,6 +58,15 @@ final class BillingManagerTrends
             $c=$r['customer_fen'];$k=$r['kol_fen'];$h=$r['head_fen'];
             $fee=match($mode){'actual'=>$c!==null&&$k!==null?$c+$k:null,'customer'=>$c,'assessment'=>$c!==null&&$h!==null?$c+$h:null};
             $ratio=$this->ratio($fee,$r['sales_fen']);
+            $r['ratio_reason']=match(true){
+                $r['state']==='empty'=>'bill_missing',
+                $r['state']==='pending'=>'bill_pending',
+                $r['state']==='fee_pending'=>'fee_pending',
+                $fee===null=>'head_pending',
+                $r['sales_fen']===null=>!empty($r['sales_snapshot_id'])?'sales_incomplete':'sales_missing',
+                $r['sales_fen']<=0=>'sales_nonpositive',
+                default=>null,
+            };
             $r+=['fee_fen'=>$fee,'ratio_percent'=>$ratio,'delta_fen'=>$fee!==null&&($prev['fee_fen']??null)!==null?$fee-$prev['fee_fen']:null,'delta_percent'=>$fee!==null&&($prev['fee_fen']??0)>0?$this->ratio($fee-$prev['fee_fen'],$prev['fee_fen']):null,'delta_pp'=>$ratio!==null&&($prev['ratio_percent']??null)!==null?round($ratio-$prev['ratio_percent'],2):null];
             $prev=$r;
             if($i===0)continue;
