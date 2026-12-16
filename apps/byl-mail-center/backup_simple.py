@@ -157,7 +157,7 @@ def run():
                 if c.execute("PRAGMA integrity_check").fetchone()[0]!="ok":raise ValueError("snapshot integrity")
                 if c.execute("SELECT 1 FROM meta WHERE name='restore-quarantine'").fetchone():raise ValueError("quarantined source")
                 items=c.execute("SELECT id,size FROM attachment ORDER BY id").fetchall()
-                tables=("mailbox","attachment","message","outbox","workspace_tag","workspace_mark","workspace_sync","folder_cursor","inbox_uid")
+                tables=("mailbox","attachment","message","outbox","workspace_tag","workspace_mark","workspace_sync","workspace_message_pending","folder_cursor","inbox_uid")
                 counts={t:c.execute("SELECT COUNT(*) FROM "+t).fetchone()[0] for t in tables
                         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(t,)).fetchone()}
             if len(items)>=MAX_FILES or sum(n+29 for _,n in items)+(stage/"mail-center.sqlite3").stat().st_size>MAX_BACKUP:

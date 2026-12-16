@@ -118,28 +118,28 @@ class TestProtocols(unittest.TestCase):
         with self.store.tx() as c:
             self.assertEqual(1,c.execute("SELECT COUNT(*) FROM audit_event WHERE action='imap_reported_size_mismatch'").fetchone()[0])
 
-    def test_incomplete_wrong_uid_and_actual_limit_do_not_advance(self):
+    def test_pending_mail_does_not_block_later_valid_messages(self):
         from protocols import SyncFailure, MAX_MESSAGE, BoundedIMAP
         class Provider(FakeIMAP):
             def uid(self, command, *args):
                 if command=="FETCH" and args[1]=="(UID BODY.PEEK[])":
-                    return "OK",self.response_parts
+                    if args[0]=="1": raise SyncFailure("imap_message_too_large")
+                    if args[0]=="2": return "OK",[(b"1 (UID 2 BODY[] {123}",b"broken"),b")"]
+                    if args[0]=="3":
+                        raw=self.messages[3]
+                        return "OK",[(f"1 (UID 999 BODY[] {{{len(raw)}}}".encode(),raw),b")"]
                 return super().uid(command,*args)
-        raw=mail()
-        fake=Provider({1:raw})
-        for response,code in [
-            ([(f"1 (UID 1 BODY[] {{{len(raw)+1}}}".encode(),raw),b")"],"imap_body_incomplete"),
-            ([(f"1 (UID 1 BODY[]<0> {{{len(raw)}}}".encode(),raw),b")"],"imap_body_incomplete"),
-            ([(f"1 (UID 2 BODY[] {{{len(raw)}}}".encode(),raw),b")"],"imap_body_uid"),
-            ([(b"ignored",b"x"*(MAX_MESSAGE+1)),b")"],"imap_message_too_large"),
-        ]:
-            with self.subTest(code=code):
-                fake.response_parts=response
-                with self.assertRaisesRegex(SyncFailure,code):
-                    sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)
-                with self.store.tx() as c:
-                    self.assertEqual((0,),c.execute("SELECT last_uid FROM folder_cursor WHERE mailbox_id='m1'").fetchone())
-                    self.assertEqual(0,c.execute("SELECT COUNT(*) FROM inbox_uid").fetchone()[0])
+        fake=Provider({k:mail() for k in range(1,5)})
+        first=sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)
+        self.assertEqual((0,True),(first["processed"],first["more"]))
+        second=sync_folder(self.store,"m1",factory=fake)
+        self.assertEqual((1,False),(second["processed"],second["more"]))
+        self.assertEqual(0,sync_folder(self.store,"m1",factory=fake)["processed"])
+        with self.store.tx() as c:
+            self.assertEqual([(1,"imap_message_too_large"),(2,"imap_body_incomplete"),(3,"imap_body_uid")],
+                c.execute("SELECT uid,reason FROM workspace_message_pending ORDER BY uid").fetchall())
+            self.assertEqual([(4,)],c.execute("SELECT uid FROM inbox_uid").fetchall())
+            self.assertEqual((4,),c.execute("SELECT last_uid FROM folder_cursor").fetchone())
         class Connection:
             stopped=False
             def shutdown(self): self.stopped=True
@@ -147,6 +147,19 @@ class TestProtocols(unittest.TestCase):
         with self.assertRaisesRegex(SyncFailure,"imap_message_too_large"):
             BoundedIMAP.read(connection,MAX_MESSAGE+1)
         self.assertTrue(connection.stopped)
+
+    def test_transient_provider_failure_does_not_mark_mail_pending(self):
+        from protocols import SyncFailure
+        class Offline(FakeIMAP):
+            def uid(self, command, *args):
+                if command=="FETCH" and args[1]=="(UID BODY.PEEK[])":raise TimeoutError()
+                return super().uid(command,*args)
+        with self.assertRaisesRegex(SyncFailure,"imap_fetch_body"):
+            sync_folder(self.store,"m1",since=date(2026,12,1),factory=Offline({1:mail()}))
+        with self.store.tx() as c:
+            self.assertEqual(0,c.execute("SELECT COUNT(*) FROM workspace_message_pending").fetchone()[0])
+            self.assertEqual((0,),c.execute("SELECT last_uid FROM folder_cursor").fetchone())
+        self.assertEqual(1,sync_folder(self.store,"m1",factory=FakeIMAP({1:mail()}))["processed"])
 
     def test_folder_sort_date_before_pagination_and_preserve_distinct_uid(self):
         from mailbox_workspace import folder_page
