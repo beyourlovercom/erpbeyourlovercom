@@ -3,6 +3,7 @@
 return [
     // Explicit isolated pilot only. Production remains disabled until M9.
     'pilot' => env('BYL_MAIL_CENTER_PILOT', false),
+    'workspace_pilot' => env('BYL_MAIL_CENTER_WORKSPACE_PILOT', false),
     'production_settings' => env('BYL_MAIL_CENTER_PRODUCTION_SETTINGS', false),
     'production_actor' => env('BYL_MAIL_CENTER_PRODUCTION_ACTOR', ''),
     'production_address' => env('BYL_MAIL_CENTER_PRODUCTION_ADDRESS', ''),

@@ -46,6 +46,19 @@ final class MailboxServiceLoopbackTest extends TestCase
             ])->assertOk()->assertJsonPath('ok',true);
             $response=$this->getJson('/account/mailboxes/data')->assertOk()->assertJsonPath('online',true)->assertJsonPath('mailboxes.0.address','employee@example.test')->assertDontSee('fixture-only');
             $mid=$response->json('mailboxes.0.id');
+            $workspace='/account/mailboxes/'.$mid.'/workspace';
+            $this->getJson($workspace.'/folders/inbox')->assertStatus(409);
+            config(['byl_mail_center.workspace_pilot'=>true]);
+            // The actual independent settings-only fixture must continue to
+            // reject workspace operations even when the ERP local UI flag is on.
+            $this->getJson($workspace.'/folders/inbox')->assertStatus(409);
+            $this->getJson($workspace.'/folders/inbox?before=1')->assertStatus(422);
+            $this->getJson($workspace.'/outbox')->assertStatus(409);
+            $this->postJson($workspace.'/sync/inbox',[])->assertStatus(409);
+            $this->postJson($workspace.'/outbox',['idempotency_key'=>'one','message'=>[
+                'to'=>['recipient@example.test'],'subject'=>'Fixture','body'=>'Fixture only',
+            ]])->assertStatus(409);
+
             $this->postJson('/account/mailboxes/'.$mid.'/settings',['password'=>'fixture-rotated','sync_days'=>90])->assertOk();
             $this->getJson('/account/mailboxes/data')->assertJsonPath('mailboxes.0.sync_days',90)->assertJsonPath('mailboxes.0.enabled',false);
             $this->actingAs($other)->getJson('/account/mailboxes/data')->assertJsonPath('mailboxes',[]);
