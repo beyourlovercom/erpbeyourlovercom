@@ -10,7 +10,8 @@ import time
 import uuid
 from contextlib import contextmanager, closing
 from email import policy
-from email.parser import BytesParser
+from email.parser import BytesParser, BytesHeaderParser
+from email.utils import parsedate_to_datetime
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes
@@ -44,6 +45,9 @@ CREATE TABLE IF NOT EXISTS message (
  UNIQUE(mailbox_id,fingerprint)
 );
 CREATE INDEX IF NOT EXISTS message_header_idx ON message(mailbox_id,header_id);
+CREATE TABLE IF NOT EXISTS message_order_time (
+ message_id TEXT PRIMARY KEY REFERENCES message(id), sort_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS inbox_uid (
  mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
  epoch INTEGER NOT NULL, uid INTEGER NOT NULL, digest TEXT NOT NULL,
@@ -85,6 +89,14 @@ def parse_message(raw):
         raise ValueError("invalid message size")
     return BytesParser(policy=policy.default).parsebytes(raw)
 
+def message_sort_time(headers):
+    try:
+        date = parsedate_to_datetime(str(headers.get("Date", "")))
+        # Unknown timezone remains unknown, not server-local time.
+        return int(date.timestamp()) if date.tzinfo is not None else -62135596801
+    except (AttributeError, ValueError, TypeError, OverflowError, OSError, UnicodeError):
+        return -62135596801
+
 def exact_mid(value):
     value = str(value or "").strip()
     return value if MID.fullmatch(value) and len(value) <= 998 else None
@@ -124,6 +136,12 @@ class Store:
         # SQLite schema bootstrap runs before accepting requests.
         with self.tx() as c:
             c.executescript(SCHEMA)
+            c.execute("BEGIN IMMEDIATE")
+            # Backfill only once per indexed message, including legacy stores.
+            for mid, mailbox, cipher in c.execute("""SELECT m.id,m.mailbox_id,m.raw FROM message m
+                LEFT JOIN message_order_time t ON t.message_id=m.id WHERE t.message_id IS NULL"""):
+                headers = BytesHeaderParser(policy=policy.default).parsebytes(self.open(cipher, "message", mailbox, mid))
+                c.execute("INSERT INTO message_order_time VALUES (?,?)", (mid,message_sort_time(headers)))
             c.execute("INSERT OR IGNORE INTO meta VALUES (?,?)",
                       ("key-check-v2", self.seal(b"BYL-v2", "meta", "key-check-v2")))
 
@@ -435,7 +453,7 @@ class Store:
             c.execute("INSERT OR REPLACE INTO folder_cursor VALUES (?,?,?,0,?)", (mailbox, folder, epoch, since_date))
             return 0, since_date
 
-    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False):
+    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False):
         if not folder or type(epoch) is not int or type(uid) is not int or epoch <= 0 or uid <= 0:
             raise ValueError("invalid UID identity")
         parsed = parse_message(raw)
@@ -477,7 +495,10 @@ class Store:
                         thread = next(iter(candidates))
                     c.execute("INSERT INTO message VALUES (?,?,?,?,?,?)",
                               (mid, mailbox, digest, header_id, thread, self.seal(raw, "message", mailbox, mid)))
+                c.execute("INSERT OR IGNORE INTO message_order_time VALUES (?,?)", (mid,message_sort_time(parsed)))
                 c.execute("INSERT INTO inbox_uid VALUES (?,?,?,?,?,?)", identity + (digest, mid))
+                if size_mismatch:
+                    self.audit(c, "system", mailbox, "imap_reported_size_mismatch", mid)
                 inserted = True
             if advance:
                 c.execute("UPDATE folder_cursor SET last_uid=MAX(last_uid,?) WHERE mailbox_id=? AND folder=? AND epoch=?",

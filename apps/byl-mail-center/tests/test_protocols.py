@@ -101,11 +101,76 @@ class TestProtocols(unittest.TestCase):
                     assert "UID" not in args
                 if command=="FETCH" and args[1]=="(UID BODY.PEEK[])":
                     raw=self.messages[int(args[0])]
-                    return "OK",[(b"1 (BODY[] {123}",raw),b" UID 1)"]
+                    return "OK",[(f"1 (BODY[] {{{len(raw)}}}".encode(),raw),b" UID 1)"]
                 return super().uid(command,*args)
         fake=Provider({1:mail()})
         self.assertEqual(1,sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)["processed"])
         self.assertEqual(0,sync_folder(self.store,"m1",factory=fake)["processed"])
+    def test_reported_size_difference_is_audited_but_imported(self):
+        class Provider(FakeIMAP):
+            def uid(self, command, *args):
+                if command == "FETCH" and args[1]=="(UID RFC822.SIZE)":
+                    return "OK",[b"1 (UID 1 RFC822.SIZE 123456789)"]
+                return super().uid(command,*args)
+        fake=Provider({1:mail()})
+        self.assertEqual(1,sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)["processed"])
+        self.assertEqual(0,sync_folder(self.store,"m1",factory=fake)["processed"])
+        with self.store.tx() as c:
+            self.assertEqual(1,c.execute("SELECT COUNT(*) FROM audit_event WHERE action='imap_reported_size_mismatch'").fetchone()[0])
+
+    def test_incomplete_wrong_uid_and_actual_limit_do_not_advance(self):
+        from protocols import SyncFailure, MAX_MESSAGE, BoundedIMAP
+        class Provider(FakeIMAP):
+            def uid(self, command, *args):
+                if command=="FETCH" and args[1]=="(UID BODY.PEEK[])":
+                    return "OK",self.response_parts
+                return super().uid(command,*args)
+        raw=mail()
+        fake=Provider({1:raw})
+        for response,code in [
+            ([(f"1 (UID 1 BODY[] {{{len(raw)+1}}}".encode(),raw),b")"],"imap_body_incomplete"),
+            ([(f"1 (UID 1 BODY[]<0> {{{len(raw)}}}".encode(),raw),b")"],"imap_body_incomplete"),
+            ([(f"1 (UID 2 BODY[] {{{len(raw)}}}".encode(),raw),b")"],"imap_body_uid"),
+            ([(b"ignored",b"x"*(MAX_MESSAGE+1)),b")"],"imap_message_too_large"),
+        ]:
+            with self.subTest(code=code):
+                fake.response_parts=response
+                with self.assertRaisesRegex(SyncFailure,code):
+                    sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)
+                with self.store.tx() as c:
+                    self.assertEqual((0,),c.execute("SELECT last_uid FROM folder_cursor WHERE mailbox_id='m1'").fetchone())
+                    self.assertEqual(0,c.execute("SELECT COUNT(*) FROM inbox_uid").fetchone()[0])
+        class Connection:
+            stopped=False
+            def shutdown(self): self.stopped=True
+        connection=Connection()
+        with self.assertRaisesRegex(SyncFailure,"imap_message_too_large"):
+            BoundedIMAP.read(connection,MAX_MESSAGE+1)
+        self.assertTrue(connection.stopped)
+
+    def test_folder_sort_date_before_pagination_and_preserve_distinct_uid(self):
+        from mailbox_workspace import folder_page
+        # UID 2 and UID 3 share a subject and time but remain distinct messages.
+        self.store.observe_epoch("m1","INBOX",7,"2026-12-01")
+        for uid,day in [(1,20),(2,10),(3,10),(4,15)]:
+            raw=(f"Subject: same\r\nDate: {day} Dec 2026 12:00:00 +0000\r\n\r\nnumber {uid}\r\n").encode()
+            self.store.ingest_uid("m1","INBOX",7,uid,raw,advance=True)
+        first=folder_page(self.store,"alice","m1","inbox",limit=2)
+        second=folder_page(self.store,"alice","m1","inbox",**first["next"],limit=2)
+        self.assertEqual([1,4],[item["uid"] for item in first["items"]])
+        self.assertEqual([3,2],[item["uid"] for item in second["items"]])
+        self.assertIsNone(second["next"])
+        from workspace_tags import tags
+        self.store.grant("admin","m1","alice",True,True,True)
+        tag=tags(self.store,"alice","m1",{"op":"save","name":"Fixture","color":"teal"})["tags"][0]["id"]
+        for item in first["items"]+second["items"]:
+            tags(self.store,"alice","m1",{"op":"assign","mid":item["id"],"ids":[tag]})
+        self.assertEqual(first["items"][0]["id"],tags(self.store,"alice","m1",{"op":"view","tag":tag,"page":0})["items"][0]["id"])
+        with self.store.tx() as c:
+            c.execute("DROP TABLE message_order_time")
+        restored=Store(self.store.root,self.store_key)
+        self.assertEqual([1,4],[item["uid"] for item in folder_page(restored,"alice","m1","inbox",limit=2)["items"]])
+
     def test_sent_special_use_and_html_only_inert_preview(self):
         class Sent(FakeIMAP):
             def list(self):
@@ -121,7 +186,8 @@ class TestProtocols(unittest.TestCase):
         self.assertEqual("Hello & welcome",message_preview(html.as_bytes())["text"])
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
-        self.store=Store(Path(self.tmp.name)/"store",os.urandom(32))
+        self.store_key=os.urandom(32)
+        self.store=Store(Path(self.tmp.name)/"store",self.store_key)
         self.store.grant("admin","m1","alice",True,True)
         self.store.grant("admin","m2","bob",True,True)
         self.store.configure("admin","m1","mailbox@example.test","test-only-value","personal",True,admin=True)

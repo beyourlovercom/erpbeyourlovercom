@@ -226,6 +226,16 @@ class SyncFailure(RuntimeError):
         self.stage = stage
 
 
+class BoundedIMAP(imaplib.IMAP4_SSL):
+    def read(self, size):
+        # imaplib uses read() for response literals. Stop before allocating
+        # an oversized literal even when RFC822.SIZE was understated.
+        if size > MAX_MESSAGE:
+            self.shutdown()
+            raise SyncFailure("imap_message_too_large")
+        return super().read(size)
+
+
 def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
@@ -242,7 +252,7 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
     guard()
     credentials = store.worker_credentials(mailbox)
     guard()
-    factory = factory or imaplib.IMAP4_SSL
+    factory = factory or BoundedIMAP
     client = factory(IMAP_HOST, IMAP_PORT, ssl_context=tls_context(), timeout=TIMEOUT)
     try:
         guard()
@@ -283,34 +293,34 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
             metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
             joined = b" ".join(x for x in metadata if isinstance(x, bytes))
             size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
-            check_uid = re.search(rb"\bUID\s+(\d+)", joined)
-            if not size or not check_uid or int(check_uid[1]) != uid or int(size[1]) > MAX_MESSAGE:
-                # Do not skip/advance beyond an oversized or unverifiable message.
-                raise ValueError("message metadata rejected")
+            size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
+            if not size or not size_uids or {int(value) for value in size_uids} != {uid}:
+                raise SyncFailure("imap_body_uid")
             guard()
             stage = "fetch_body"
             values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
-            bodies = [x for x in values if isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
+            bodies = [(i, x) for i, x in enumerate(values or ()) if isinstance(x, tuple)
+                      and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
             if len(bodies) != 1:
-                raise RuntimeError("unexpected message body count")
-            meta, raw = bodies[0]
-            # IMAP permits UID after a literal, in the closing FETCH fragment.
-            trailers = values[values.index(bodies[0])+1:]
-            if trailers and isinstance(trailers[0], bytes) and re.match(rb"^\s*UID ", trailers[0], re.I):
-                meta += b" " + trailers[0]
-            stage = "body_uid"
-            check_uid = re.search(rb"\bUID\s+(\d+)", meta, re.I)
-            if not check_uid or int(check_uid[1]) != uid:
-                raise RuntimeError("message identity mismatch")
-            stage = "body_size"
-            if len(raw) != int(size[1]):
-                raise RuntimeError("message identity/size mismatch")
+                raise SyncFailure("imap_body_incomplete")
+            index, (meta, raw) = bodies[0]
+            if len(raw) > MAX_MESSAGE:
+                raise SyncFailure("imap_message_too_large")
+            literal = re.search(rb"\bBODY\[\]\s+\{(\d+)\}$", meta, re.I)
+            tail = values[index+1] if index+1 < len(values) else None
+            if (not literal or len(raw) == 0 or len(raw) != int(literal[1])
+                or not isinstance(tail, bytes) or not re.fullmatch(rb"\s*(?:UID\s+\d+\s*)?\)", tail, re.I)):
+                raise SyncFailure("imap_body_incomplete")
+            body_uids = re.findall(rb"\bUID\s+(\d+)", meta + b" " + tail, re.I)
+            if not body_uids or {int(value) for value in body_uids} != {uid}:
+                raise SyncFailure("imap_body_uid")
+            size_mismatch = len(raw) != int(size[1])
             guard()
             stage = "persist"
-            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True)
+            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch)
             count += 1
         return {"epoch": epoch, "processed": count, "more": len(ids) > limit}
-    except (PermissionError, ValueError):
+    except (PermissionError, ValueError, SyncFailure):
         raise
     except Exception as exc:
         raise SyncFailure("imap_" + stage) from exc
