@@ -14,6 +14,11 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): voi
     Route::get('/marketing', [MarketingController::class, 'overview'])->name('shell.marketing');
     Route::get('/marketing/blog-publishing', [BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');
     Route::middleware('can:marketing.operate')->group(function (): void {
+        Route::get('/marketing/blog-publishing/categories', [BlogPublicationController::class, 'categories'])->name('marketing.blog-publishing.categories');
+        Route::get('/marketing/blog-publishing/{blogPublication}/categories', [BlogPublicationController::class, 'currentCategories'])->name('marketing.blog-publishing.categories.current');
+        Route::post('/marketing/blog-publishing/{blogPublication}/categories', [BlogPublicationController::class, 'updateCategories'])->name('marketing.blog-publishing.categories.update');
+        Route::post('/marketing/blog-publishing/reconcile-links-batch', [BlogPublicationController::class, 'reconcileLinksBatch'])->name('marketing.blog-publishing.reconcile-links.batch');
+        Route::post('/marketing/blog-publishing/{blogPublication}/reconcile-links', [BlogPublicationController::class, 'reconcileLinks'])->name('marketing.blog-publishing.reconcile-links');
         Route::post('/marketing/blog-publishing', [BlogPublicationController::class, 'store'])->name('marketing.blog-publishing.store');
         Route::post('/marketing/blog-publishing/{blogPublication}/decision', [BlogPublicationController::class, 'decide'])->name('marketing.blog-publishing.decide');
     });

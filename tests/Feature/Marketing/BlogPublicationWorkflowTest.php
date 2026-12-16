@@ -267,6 +267,129 @@ final class BlogPublicationWorkflowTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    public function test_native_category_edit_preserves_schedule_and_historical_link_reconciliation_is_read_only(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        $originalDate = $job->scheduled_at_utc;
+        $date = gmdate('Y-m-d\TH:i:s', strtotime($originalDate));
+        $categories = [4];
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $r) use (&$categories, $date) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+            if ($path === '/wp-json/wp/v2/categories') return Http::response([['id' => 4, 'name' => 'Old', 'slug' => 'old', 'parent' => 0], ['id' => 8, 'name' => 'New', 'slug' => 'new', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']);
+            if ($path === '/wp-json/wp/v2/users/me') return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            self::assertSame('/wp-json/wp/v2/posts/91', $path);
+            if ($r->method() === 'POST') {
+                self::assertSame(['categories' => [8]], $r->data());
+                $categories = [8];
+            }
+            return Http::response(['id' => 91, 'status' => 'future', 'slug' => 'sample-post', 'author' => 17, 'link' => 'https://'.self::Host.'/blog/sample-post/', 'date_gmt' => $date, 'categories' => $categories, 'content' => ['raw' => 'Original content'], 'title' => ['raw' => 'Original title'], 'excerpt' => ['raw' => 'Original excerpt']]);
+        });
+        $this->actingAs($user)->post('/marketing/blog-publishing/'.$job->id.'/categories', ['category_ids' => [8], 'expected_category_ids' => [4]])->assertSessionHas('success');
+        self::assertSame('scheduled', $job->refresh()->status);
+        self::assertSame($originalDate, $job->scheduled_at_utc);
+        $job->update(['wordpress_url' => null]);
+        $this->post('/marketing/blog-publishing/'.$job->id.'/reconcile-links')->assertSessionHas('success');
+        self::assertSame('https://'.self::Host.'/blog/sample-post/', $job->refresh()->wordpress_url);
+        self::assertSame($originalDate, $job->scheduled_at_utc);
+        self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+    }
+
+    public function test_current_categories_are_read_on_demand_and_stale_edits_are_refused(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        $date = gmdate('Y-m-d\TH:i:s', strtotime($job->scheduled_at_utc));
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) use ($date) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+            if ($path === '/wp-json/wp/v2/categories') return Http::response([['id' => 4, 'name' => 'Old', 'slug' => 'old', 'parent' => 0], ['id' => 8, 'name' => 'New', 'slug' => 'new', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']);
+            if ($path === '/wp-json/wp/v2/users/me') return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            return Http::response(['id' => 91, 'status' => 'future', 'slug' => 'sample-post', 'author' => 17, 'link' => 'https://'.self::Host.'/blog/sample-post/', 'date_gmt' => $date, 'categories' => [4], 'content' => [], 'title' => [], 'excerpt' => []]);
+        });
+        $url = '/marketing/blog-publishing/'.$job->id.'/categories';
+        $this->actingAs($this->user())->getJson($url)->assertForbidden();
+        $this->actingAs($user)->getJson($url)->assertOk()->assertJson(['category_ids' => [4]]);
+        self::assertCount(1, Http::recorded(fn (Request $r) => str_contains($r->url(), '/posts/91')));
+        $this->post($url, ['category_ids' => [8], 'expected_category_ids' => [8]])->assertSessionHas('error', 'BLOG_REVIEW_STALE');
+        self::assertSame('scheduled', $job->refresh()->status);
+        self::assertCount(0, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+    }
+
+    public function test_legacy_snapshot_requires_selection_and_correction_retains_ready_schedule(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        config(['blog_publishing.enabled' => true]);
+        $article = ['html' => '<p>Body</p>', 'seo' => [], 'category' => 'Unknown', 'tags' => [], 'media' => []];
+        $json = json_encode($article, JSON_THROW_ON_ERROR);
+        Storage::disk('local')->put('blog-publications/'.$job->job_key.'/snapshot.json', $json);
+        $job->update(['status' => 'ready', 'snapshot_hash' => hash('sha256', $json), 'attempt_key' => (string) Str::uuid(), 'wordpress_post_id' => null]);
+        $date = $job->scheduled_at_utc;
+        app(BlogPublicationService::class)->drain();
+        self::assertSame('BLOG_CATEGORY_SELECTION_REQUIRED', $job->refresh()->error_code);
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(fn () => Http::response([['id' => 8, 'name' => 'New', 'slug' => 'new', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']));
+        $this->actingAs($user)->post('/marketing/blog-publishing/'.$job->id.'/categories', ['category_ids' => [8]])->assertSessionHas('success');
+        self::assertSame('ready', $job->refresh()->status);
+        self::assertSame($date, $job->scheduled_at_utc);
+        self::assertSame('new', $job->decision);
+    }
+
+    public function test_published_category_edit_and_batch_link_reconciliation_are_verified_and_idempotent(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        $due = gmdate('Y-m-d\TH:i:s\Z', time() - 86400);
+        $job->update(['status' => 'published', 'provider_status' => 'publish', 'scheduled_at_utc' => $due, 'wordpress_url' => null]);
+        $path = 'blog-publications/'.$job->job_key.'/native-receipt.json';
+        $receipt = json_decode(Storage::disk('local')->get($path), true);
+        $receipt['date'] = gmdate('Y-m-d H:i:s', strtotime($due));
+        Storage::disk('local')->put($path, json_encode($receipt));
+        $categories = [4];
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) use (&$categories, $due) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+            if ($path === '/wp-json/wp/v2/categories') return Http::response([['id' => 4, 'name' => 'Old', 'slug' => 'old', 'parent' => 0], ['id' => 8, 'name' => 'New', 'slug' => 'new', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']);
+            if ($path === '/wp-json/wp/v2/users/me') return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            if ($r->method() === 'POST') $categories = $r['categories'];
+            return Http::response(['id' => 91, 'status' => 'publish', 'slug' => 'sample-post', 'author' => 17, 'link' => 'https://'.self::Host.'/blog/sample-post/', 'date_gmt' => gmdate('Y-m-d\TH:i:s', strtotime($due)), 'categories' => $categories, 'content' => [], 'title' => [], 'excerpt' => []]);
+        });
+        $this->actingAs($user)->getJson('/marketing/blog-publishing/'.$job->id.'/categories')->assertJson(['category_ids' => [4]]);
+        $this->post('/marketing/blog-publishing/'.$job->id.'/categories', ['category_ids' => [8], 'expected_category_ids' => [4]])->assertSessionHas('success');
+        self::assertSame('published', $job->refresh()->status);
+        self::assertSame($due, $job->scheduled_at_utc);
+        $batch = '/marketing/blog-publishing/reconcile-links-batch';
+        $this->postJson($batch, ['ids' => [$job->id]])->assertOk()->assertJsonPath('results.'.$job->id, 'verified');
+        $count = \DB::table('audit_records')->where('action', 'marketing.blog.links-reconciled')->count();
+        $this->postJson($batch, ['ids' => [$job->id]])->assertOk();
+        self::assertSame($count, \DB::table('audit_records')->where('action', 'marketing.blog.links-reconciled')->count());
+        self::assertSame(1, $count);
+    }
+
+    public function test_category_update_with_uncertain_write_is_not_replayed(): void
+    {
+        $user = $this->user();
+        $job = $this->scheduledNativeFixture($user);
+        $date = gmdate('Y-m-d\TH:i:s', strtotime($job->scheduled_at_utc));
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $r) use ($date) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+            if ($path === '/wp-json/wp/v2/categories') return Http::response([['id' => 8, 'name' => 'New', 'slug' => 'new', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']);
+            if ($path === '/wp-json/wp/v2/users/me') return Http::response(['id' => 17, 'capabilities' => array_fill_keys(['edit_posts', 'edit_others_posts', 'read_private_posts', 'publish_posts', 'upload_files', 'rank_math_onpage_general'], true)]);
+            if ($r->method() === 'POST') return Http::response(['error' => 'unknown'], 503);
+            return Http::response(['id' => 91, 'status' => 'future', 'slug' => 'sample-post', 'author' => 17, 'link' => 'https://'.self::Host.'/blog/sample-post/', 'date_gmt' => $date, 'categories' => [4], 'content' => ['raw' => 'body'], 'title' => ['raw' => 'title'], 'excerpt' => ['raw' => '']]);
+        });
+        $url = '/marketing/blog-publishing/'.$job->id.'/categories';
+        $this->actingAs($user)->post($url, ['category_ids' => [8], 'expected_category_ids' => [4]])->assertSessionHas('error', 'BLOG_CATEGORY_UPDATE_UNKNOWN');
+        self::assertSame('category_unknown', $job->refresh()->status);
+        $this->post($url, ['category_ids' => [8], 'expected_category_ids' => [4]])->assertSessionHas('error');
+        self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+    }
+
     public function test_verified_byl_editorial_category_alias_is_site_scoped(): void
     {
         $gateway = app(AndyCoreBlogGateway::class);
