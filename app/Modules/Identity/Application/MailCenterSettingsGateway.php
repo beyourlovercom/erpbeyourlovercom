@@ -8,6 +8,18 @@ use Throwable;
 
 final class MailCenterSettingsGateway
 {
+    public function workspaceEnabled(User $actor, ?string $mailbox = null): bool
+    {
+        if (app()->environment(['local','testing'])) {
+            return config('byl_mail_center.pilot') === true && config('byl_mail_center.workspace_pilot') === true;
+        }
+        $approved = (string) config('byl_mail_center.workspace_mailbox');
+        return app()->environment('production') && config('byl_mail_center.production_settings') === true
+            && !config('byl_mail_center.pilot') && !config('byl_mail_center.workspace_pilot')
+            && config('byl_mail_center.production_actor') === 'erp-'.$actor->getAuthIdentifier()
+            && preg_match('/^[a-f0-9]{32}$/D', $approved) && ($mailbox === null || $mailbox === $approved);
+    }
+
     /** No external mailbox calls from ERP. Only a signed private service request. */
     public function call(User $actor, string $method, string $path, array $data = []): array
     {
@@ -35,6 +47,14 @@ final class MailCenterSettingsGateway
             $allowed = $allowed || ($method === 'POST'
                 && preg_match('~^/v1/mailboxes/[a-f0-9]{32}/(?:settings|test)$~D', $path)
                 && (str_ends_with($path, '/test') || ($data['days'] ?? null) === 30));
+            if ($this->workspaceEnabled($actor)) {
+                $prefix = '/v1/mailboxes/'.config('byl_mail_center.workspace_mailbox').'/';
+                $allowed = ($method === 'GET' && $path === '/v1/settings') ||
+                    (str_starts_with($path, $prefix) && preg_match($method === 'GET'
+                        ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
+                        : '~^(?:tags|sync/(?:inbox|sent)|outbox)$~D', substr($path, strlen($prefix)))
+                        && in_array($method, ['GET','POST'], true));
+            }
             if (! $allowed) {
                 return ['status' => 403, 'data' => []];
             }

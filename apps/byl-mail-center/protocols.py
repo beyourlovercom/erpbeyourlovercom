@@ -218,7 +218,19 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         guard()
         ok(client.login(credentials["address"], credentials["password"]))
         guard()
-        ok(client.select('"' + folder + '"', readonly=True))
+        remote = folder
+        if folder == "Sent" and hasattr(client, "list"):
+            status, lines = client.list()
+            if status == "OK":
+                for line in lines:
+                    if not isinstance(line,bytes):
+                        continue
+                    match = re.fullmatch(rb'\(([^)]*)\) (?:"[^"]*"|NIL) "?([a-zA-Z0-9 &+,._/-]{1,120})"?',line)
+                    if match and b"\\sent" in match[1].lower().split():
+                        remote = match[2].decode("ascii")
+                        break
+            guard()
+        ok(client.select('"' + remote + '"', readonly=True))
         tag, values = client.response("UIDVALIDITY")
         if tag != "UIDVALIDITY" or not values or not isinstance(values[-1], bytes) or not values[-1].isdigit():
             raise RuntimeError("missing UIDVALIDITY")
@@ -274,6 +286,31 @@ def message_preview(raw):
             text = ""
     if not isinstance(text, str):
         text = ""
+    if not text.strip():
+        html = parsed.get_body(preferencelist=("html",))
+        if html:
+            try:
+                from html.parser import HTMLParser
+                chunks = []
+                class BodyText(HTMLParser):
+                    hidden = False
+                    def handle_starttag(self, tag, attrs):
+                        if tag in ("script", "style", "head"):
+                            self.hidden = True
+                        elif tag in ("p", "br", "li", "div", "tr"):
+                            chunks.append("\n")
+                    def handle_endtag(self, tag):
+                        if tag in ("script", "style", "head"):
+                            self.hidden = False
+                    def handle_data(self, data):
+                        if not self.hidden:
+                            chunks.append(data)
+                parser = BodyText()
+                parser.feed(html.get_content()[:500000])
+                parser.close()
+                text = "".join(chunks).strip()
+            except (ValueError, LookupError, UnicodeError, AssertionError):
+                text = ""
     attachments = []
     for i, part in enumerate(parsed.walk()):
         if part.get_content_disposition() == "attachment" or part.get_filename():
@@ -281,7 +318,7 @@ def message_preview(raw):
             # Names are display metadata only, never filesystem paths.
             name = str(name).replace("\\", "/").split("/")[-1][:200]
             attachments.append({"part": i, "name": name or "attachment", "type": part.get_content_type()})
-    return {"subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
+    return {"date_header":str(parsed.get("Date",""))[:128], "subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
             "to": str(parsed.get("To", ""))[:2000], "message_id": exact_mid(parsed.get("Message-ID")),
             "text": text[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
             "attachments": attachments}
@@ -294,5 +331,5 @@ def attachment_part(raw, index):
             data = part.get_payload(decode=True)
             if not isinstance(data, bytes) or len(data) > MAX_ATTACHMENT:
                 raise ValueError("attachment unavailable")
-            return {"content_type": "application/octet-stream", "data": base64.b64encode(data).decode("ascii")}
+            return {"name":str(part.get_filename() or "attachment").replace(chr(92),"/").split("/")[-1][:200], "content_type": "application/octet-stream", "data": base64.b64encode(data).decode("ascii")}
     raise KeyError("attachment not found")

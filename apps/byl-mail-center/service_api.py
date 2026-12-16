@@ -111,6 +111,9 @@ class Service:
                 grant = self.store.grant_shared if self.settings_only else self.store.grant
                 grant(actor, mailbox, data["actor"], data["read"], data["send"], data["manage"])
                 return 200, {"updated": True}
+            if action=="tags" and len(parts)==5 and method in ("GET","POST"):
+                from workspace_tags import tags
+                return 200,tags(self.store,actor,mailbox,data if method=="POST" else None)
             if action=="sync" and len(parts)==6 and method in ("GET","POST"):
                 if self.sync_jobs is None:return 409,{"error":"workspace_sync_not_enabled"}
                 if method=="POST":

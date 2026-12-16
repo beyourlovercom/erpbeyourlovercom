@@ -9,6 +9,23 @@ from mail_store import Store, canonical
 from service_api import Service, make_server, signature
 
 class TestService(unittest.TestCase):
+    def test_tag_scope_and_persistence(self):
+        from test_protocols import mail
+        path='/v1/mailboxes/m1/tags'
+        def post(**data):
+            return self.call('POST',path,data=data)
+        self.store.observe_epoch('m1','INBOX',1,'2026-11-15')
+        self.store.ingest_uid('m1','INBOX',1,1,mail('<tags@example.test>'),advance=True)
+        mid=self.call('GET','/v1/mailboxes/m1/folders/inbox')[1]['items'][0]['id']
+        self.assertEqual(200,post(op='save',name=' Case ',color='blue')[0])
+        self.assertEqual(400,post(op='save',name='case',color='red')[0])
+        ids=[x['id'] for x in post(op='save',name='二',color='red')[1]['tags']]
+        self.assertEqual(1,post(op='assign',mid=mid,ids=ids+ids)[1]['total'])
+        self.assertEqual(403,self.call('GET',path,'bob')[0])
+        self.assertEqual(1,len(post(op='view',tag='all',page=0)[1]['items']))
+        self.assertEqual(1,post(op='delete',id=ids[0])[1]['total'])
+        self.assertEqual(0,post(op='delete',id=ids[1])[1]['total'])
+        self.assertEqual(200,self.call('GET','/v1/mailboxes/m1/messages/'+mid)[0])
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)/"store"
@@ -113,7 +130,8 @@ class TestService(unittest.TestCase):
         self.assertEqual(20,len(first["items"]))
         self.assertEqual(23,first["items"][0]["uid"])
         self.assertEqual("Fixture",first["items"][0]["subject"])
-        self.assertNotIn("fixture text",json.dumps(first))
+        self.assertEqual("fixture text",first["items"][0]["snippet"].strip())
+        self.assertNotIn("text",first["items"][0])
         n=first["next"]
         code,second=self.call("GET",path+"/"+str(n["epoch"])+"/"+str(n["before"]))
         self.assertEqual(200,code);self.assertEqual(2,len(second["items"]))

@@ -24,6 +24,38 @@ class AuthSMTP:
     def close(self):self.calls.append("close")
 
 class TestFirstMailbox(unittest.TestCase):
+    def test_runtime_requires_current_auth_and_preserves_config(self):
+        from workspace_runtime import WorkspaceRuntime
+        from service_api import signature
+        import time
+        key=os.urandom(32)
+        config=dict(actor=self.actor,mailbox=self.mid,approved_address=self.address)
+        r=WorkspaceRuntime(self.store,key,config,lambda:None,imap=FakeIMAP({1:mail()}),smtp=FakeSMTP('ok'))
+        a=self.auth()
+        with self.assertRaises(PermissionError):r.activate()
+        a.run(self.mid,a.request(self.mid),imap_factory=AuthIMAP(),smtp_factory=AuthSMTP())
+        r.start()
+        try:
+            def get(path):
+                stamp=str(int(time.time()))
+                nonce=os.urandom(16).hex()
+                headers={'X-BYL-Actor':self.actor,'X-BYL-Timestamp':stamp,'X-BYL-Nonce':nonce,
+                    'X-BYL-Signature':signature(key,'GET',path,self.actor,stamp,nonce,b'')}
+                return r.request('GET',path,headers,b'')
+            self.assertTrue(get('/v1/settings')[1]['mailboxes'][0]['enabled'])
+            self.assertEqual(401,get('/v1/mailboxes/other/tags')[0])
+            self.assertEqual(200,get('/v1/mailboxes/'+self.mid+'/tags')[0])
+            self.assertTrue(r.healthy())
+            r.sync_jobs.request(self.actor,self.mid,'inbox')
+            job=self.queue('fixture')
+            for _ in range(60):
+                if self.store.state(self.actor,self.mid,job)=='accepted' and r.sync_jobs.status(self.actor,self.mid,'inbox')['message_count']==1:
+                    break
+                time.sleep(.05)
+            else:self.fail('worker failed to process queue and inbox')
+        finally:r.stop()
+        self.assertFalse(self.store.settings(self.actor)['mailboxes'][0]['enabled'])
+        self.assertEqual('passed',a.latest(self.mid)['state'])
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.store=Store(Path(self.tmp.name)/"store",os.urandom(32))

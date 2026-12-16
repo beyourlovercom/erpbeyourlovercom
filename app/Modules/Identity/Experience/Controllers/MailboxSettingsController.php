@@ -65,6 +65,7 @@ final class MailboxSettingsController
         $user = $this->actor($request);
         return Inertia::render('Identity/Account/Mailboxes', [
             'canAdmin' => $this->administrator($user),
+            'workspace' => $this->gateway->workspaceEnabled($user),
         ]);
     }
 

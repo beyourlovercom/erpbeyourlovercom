@@ -12,14 +12,46 @@ use Symfony\Component\HttpFoundation\Response;
 final class MailboxWorkspaceController
 {
     public function __construct(private readonly MailCenterSettingsGateway $gateway) {}
+    public function index(Request $request, string $mailbox): \Inertia\Response
+    {
+        $this->actor($request);
+        $result = $this->gateway->call($request->user(), 'GET', '/v1/settings');
+        abort_unless($result['status'] === 200, 503);
+        $row = collect($result['data']['mailboxes'] ?? [])->firstWhere('id', $mailbox);
+        abort_unless(($row['read'] ?? false) === true, 403);
+        return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
+            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled'])),
+            'canOrders' => $request->user()->can('orders.view'),
+        ]);
+    }
+
+    public function tags(Request $request, string $mailbox): JsonResponse
+    {
+        return $this->respond($this->call($request, $mailbox, $request->method(), 'tags',
+            $request->isMethod('POST') ? $request->only(['op','name','color','id','mid','ids','page','tag']) : []));
+    }
+
+    public function orders(Request $request, string $mailbox, string $message, \App\Modules\Orders\Application\MailOrderLinks $links): JsonResponse
+    {
+        $actor = $this->actor($request);
+        abort_unless($actor->can('orders.view'), 403);
+        $input = $request->validate([
+            'op' => 'required|in:list,search,add,remove',
+            'query' => 'required_if:op,search|string|max:100',
+            'ids' => 'required_if:op,add,remove|array|min:1|max:20',
+            'ids.*' => 'required|integer|distinct|min:1',
+        ]);
+        $read = $this->call($request, $mailbox, 'GET', 'messages/'.$message);
+        if ($read['status'] !== 200) return $this->respond($read);
+        return $this->respond(['status'=>200, 'data'=>['orders'=>$links->run($actor,$mailbox,$message,$input)]]);
+    }
+
 
     private function actor(Request $request): User
     {
         $user = $request->user();
         abort_unless($user instanceof User && $user->is_active && ! DealerAccountAccess::external($user), 403);
-        // Workspace candidate only. Existing production settings/auth scope is unchanged.
-        abort_unless(app()->environment(['local', 'testing']) && config('byl_mail_center.pilot') === true
-            && config('byl_mail_center.workspace_pilot') === true, 409, '邮件工作台尚未启用');
+        abort_unless($this->gateway->workspaceEnabled($user, $request->route('mailbox')), 409, '邮件工作台尚未启用');
         return $user;
     }
 
@@ -78,7 +110,7 @@ final class MailboxWorkspaceController
         abort_if($bytes===false || strlen($bytes)>5242880,502);
         return response($bytes,200,[
             'Content-Type'=>'application/octet-stream',
-            'Content-Disposition'=>'attachment; filename="attachment.bin"',
+            'Content-Disposition'=>\Symfony\Component\HttpFoundation\HeaderUtils::makeDisposition('attachment', preg_replace('~[[:cntrl:]/\\\\]~u', '_', (string)($result['data']['name']??'attachment.bin')) ?: 'attachment.bin', 'attachment.bin'),
             'Cache-Control'=>'no-store, private',
             'X-Content-Type-Options'=>'nosniff',
         ]);

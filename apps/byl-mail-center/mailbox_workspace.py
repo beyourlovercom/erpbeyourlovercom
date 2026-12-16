@@ -1,4 +1,5 @@
 """Scoped local mailbox workspace projections. No network or provider mutations."""
+from protocols import message_preview
 from email import policy
 from email.parser import BytesHeaderParser
 import re
@@ -32,13 +33,14 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         for mid,uid in rows[:limit]:
             item=c.execute("SELECT raw,thread_id FROM message WHERE id=? AND mailbox_id=?",(mid,mailbox)).fetchone()
             if item is None:raise RuntimeError("folder reference missing")
-            # Header-only parsing; never return MIME HTML or remote content in a list.
+            # Only inert text is projected, under the same read ACL as detail.
             raw=store.open(item[0],"message",mailbox,mid)
             headers=BytesHeaderParser(policy=policy.default).parsebytes(raw)
             def value(name,n):
                 try:return str(headers.get(name,""))[:n]
                 except (ValueError,TypeError,UnicodeError):return ""
-            items.append({"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
+            preview=message_preview(raw)
+            items.append({"snippet":preview["text"][:100],"files":len(preview["attachments"]),"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
                 "from":value("From",1000),"to":value("To",1000),"date_header":value("Date",128)})
         next_page={"epoch":current,"before":rows[limit-1][1]} if len(rows)>limit else None
         return {"folder":folder,"items":items,"next":next_page,

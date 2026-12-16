@@ -15,6 +15,40 @@ final class MailboxSettingsTest extends TestCase
     use RefreshDatabase;
 
     private const MAILBOX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    public function test_workspace_orders_require_both_scopes_and_preserve_history(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $actor=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $mid=str_repeat('b',32);
+        $url='/account/mailboxes/'.self::MAILBOX.'/workspace/messages/'.$mid.'/orders';
+        Http::fake(['*/messages/'.$mid=>Http::response(['text'=>'not-for-erp']),
+            '*/messages/'.str_repeat('c',32)=>Http::response([],403)]);
+        $this->actingAs($actor)->postJson($url,['op'=>'list'])->assertForbidden();
+        $actor->customPermissions()->attach(Permission::firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $this->actingAs($actor->fresh());
+        $db=\Illuminate\Support\Facades\DB::class;
+        $customer=$db::table('customers')->insertGetId(['name'=>'Synthetic buyer']);
+        $ids=[];
+        foreach ([1,2] as $i) {
+            $ids[]=$db::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-'.$i,
+                'external_order_number'=>'STORE-'.$i,'source_type'=>'manual','order_kind'=>'customer',
+                'order_date'=>'2026-12-15','order_status'=>'completed']);
+        }
+        $this->postJson(str_replace($mid,str_repeat('c',32),$url),['op'=>'add','ids'=>$ids])->assertForbidden();
+        $this->postJson($url,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(2,'orders')
+            ->assertDontSee('PRIVATE')->assertDontSee('not-for-erp');
+        $this->postJson($url,['op'=>'add','ids'=>[$ids[0],999999]])->assertForbidden();
+        $this->assertDatabaseCount('mail_business_links',0);
+        foreach (['add','add','list'] as $op) {
+            $this->postJson($url,compact('op','ids'))->assertOk()->assertJsonCount(2,'orders');
+        }
+        $this->postJson($url,['op'=>'remove','ids'=>[$ids[0]]])->assertOk()->assertJsonCount(1,'orders');
+        $this->assertDatabaseCount('mail_business_links',2);
+        $this->assertDatabaseHas('mail_business_links',['message'=>$mid,'object_id'=>$ids[0],'removed_by'=>$actor->id]);
+        $this->assertDatabaseHas('orders',['id'=>$ids[0],'order_status'=>'completed']);
+    }
+
 
     private function pilot(): void
     {
