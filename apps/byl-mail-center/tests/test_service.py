@@ -9,6 +9,23 @@ from mail_store import Store, canonical
 from service_api import Service, make_server, signature
 
 class TestService(unittest.TestCase):
+    def test_tag_scope_and_persistence(self):
+        from test_protocols import mail
+        path='/v1/mailboxes/m1/tags'
+        def post(**data):
+            return self.call('POST',path,data=data)
+        self.store.observe_epoch('m1','INBOX',1,'2026-11-15')
+        self.store.ingest_uid('m1','INBOX',1,1,mail('<tags@example.test>'),advance=True)
+        mid=self.call('GET','/v1/mailboxes/m1/folders/inbox')[1]['items'][0]['id']
+        self.assertEqual(200,post(op='save',name=' Case ',color='blue')[0])
+        self.assertEqual(400,post(op='save',name='case',color='red')[0])
+        ids=[x['id'] for x in post(op='save',name='二',color='red')[1]['tags']]
+        self.assertEqual(1,post(op='assign',mid=mid,ids=ids+ids)[1]['total'])
+        self.assertEqual(403,self.call('GET',path,'bob')[0])
+        self.assertEqual(1,len(post(op='view',tag='all',page=0)[1]['items']))
+        self.assertEqual(1,post(op='delete',id=ids[0])[1]['total'])
+        self.assertEqual(0,post(op='delete',id=ids[1])[1]['total'])
+        self.assertEqual(200,self.call('GET','/v1/mailboxes/m1/messages/'+mid)[0])
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)/"store"
@@ -98,3 +115,39 @@ class TestService(unittest.TestCase):
             server.shutdown()
             server.server_close()
             t.join(5)
+
+    def test_workspace_folder_pages_and_scoped_outbox(self):
+        from test_protocols import mail
+        from protocols import prepare
+        path="/v1/mailboxes/m1/folders/inbox"
+        self.assertEqual("not_started",self.call("GET",path)[1]["sync"]["state"])
+        self.store.observe_epoch("m1","INBOX",1,"2026-11-15")
+        for i in range(1,23):
+            self.store.ingest_uid("m1","INBOX",1,i,mail("<fixture-"+str(i)+"@example.test>"),advance=True)
+        self.store.ingest_uid("m1","INBOX",1,23,mail("<fixture-1@example.test>"),advance=True)
+        code,first=self.call("GET",path)
+        self.assertEqual(200,code)
+        self.assertEqual(20,len(first["items"]))
+        self.assertEqual(23,first["items"][0]["uid"])
+        self.assertEqual("Fixture",first["items"][0]["subject"])
+        self.assertEqual("fixture text",first["items"][0]["snippet"].strip())
+        self.assertNotIn("text",first["items"][0])
+        n=first["next"]
+        code,second=self.call("GET",path+"/"+str(n["epoch"])+"/"+str(n["before"]))
+        self.assertEqual(200,code);self.assertEqual(2,len(second["items"]))
+        self.assertFalse(set(x["id"] for x in first["items"])&set(x["id"] for x in second["items"]))
+        self.assertEqual(403,self.call("GET",path,"bob")[0])
+        self.store.observe_epoch("m1","INBOX",2,None)
+        self.assertEqual(400,self.call("GET",path+"/1/3")[0])
+        self.assertEqual([],self.call("GET",path)[1]["items"])
+        payload=prepare({"to":["recipient@example.test"],"subject":"fixture","body":"fixture"})
+        job=self.store.enqueue("alice","m1","one",payload,configured_only=True)
+        self.assertEqual({"items":[{"id":job,"state":"queued"}]},self.call("GET","/v1/mailboxes/m1/outbox")[1])
+        self.assertEqual(403,self.call("GET","/v1/mailboxes/m1/outbox","bob")[0])
+        self.assertEqual(409,self.call("POST","/v1/mailboxes/m1/sync/inbox",data={})[0])
+
+    def test_settings_mode_never_exposes_workspace(self):
+        self.service=Service(self.store,self.api_key,settings_only=True,clock=lambda:self.now)
+        for method,path,data in (("GET","folders/inbox",None),("GET","outbox",None),
+                                 ("POST","sync/inbox",{}),("GET","messages",None)):
+            self.assertEqual(409,self.call(method,"/v1/mailboxes/m1/"+path,data=data)[0])

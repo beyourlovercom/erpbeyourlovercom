@@ -1,5 +1,6 @@
 """V1.2 ordinary-directory Windows service, health-only until ERP acceptance."""
 import ipaddress
+import re
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,10 @@ def validate_config(c):
     base={"storage","bind","peer","port"}
     if set(c)==base:
         pass
+    elif set(c)==base|{"mode","actor","approved_address","mailbox"} and c["mode"]=="workspace":
+        validate_scope(c["actor"],c["approved_address"])
+        if not re.fullmatch("[a-f0-9]{32}",c["mailbox"]):
+            raise ValueError("invalid workspace mailbox")
     elif set(c)==base|{"mode","actor","approved_address"} and c["mode"] in ("settings_pilot","auth_pilot"):
         validate_scope(c["actor"],c["approved_address"])
     else:
@@ -195,7 +200,7 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
             stage="listener"
             pilot=c.get("mode") in ("settings_pilot","auth_pilot")
             jobs=None
-            if c.get("mode")=="auth_pilot":
+            if c.get("mode") in ("auth_pilot","workspace"):
                 stage="auth_dispatcher"
                 jobs=AuthJob(store,c["actor"],c["approved_address"])
                 def approved():
@@ -204,13 +209,21 @@ class MailCenterWindowsService(win32serviceutil.ServiceFramework):
                     guard(sid)
                     if validate_config(trusted_read(CFG,sid))!=c:
                         raise PermissionError("approval changed")
-                dispatcher=AuthDispatcher(jobs,approved,allow_network=True)
-                dispatcher.start()
+                if c["mode"]=="workspace":
+                    from workspace_runtime import WorkspaceRuntime
+                    workspace=WorkspaceRuntime(store,sign,c,approved,live=True)
+                else:
+                    dispatcher=AuthDispatcher(jobs,approved,allow_network=True)
+                    dispatcher.start()
             stage="listener"
             handler=ScopedSettings(store,sign,sid,c,auth_jobs=jobs) if pilot else HealthOnly(store,sign,sid)
+            if c.get("mode")=="workspace":handler=workspace
             server=make_server(handler,c["port"],factory=factory(c,ctx))
             server.timeout=.5
-            record_startup("auth_pilot_ready" if jobs else "settings_pilot_ready" if pilot else "health_only_ready")
+            if c.get("mode")=="workspace":
+                workspace.start()
+                dispatcher=workspace
+            record_startup("workspace_ready" if c.get("mode")=="workspace" else "auth_pilot_ready" if jobs else "settings_pilot_ready" if pilot else "health_only_ready")
             servicemanager.LogInfoMsg("BYL_MAIL_CENTER_RESTRICTED_SERVICE_READY")
             while win32event.WaitForSingleObject(self.stop_event,0)==win32event.WAIT_TIMEOUT:
                 stage="continuous_directory_guard"

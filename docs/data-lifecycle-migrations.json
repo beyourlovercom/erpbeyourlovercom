@@ -226,5 +226,11 @@
     "growth_bound": "At most 30 audited fee revisions per original version; bounded normalized evidence; no periodic rows.",
     "retention": "Keep immutable original-linked revisions and actor; never post ledger; only current approved version latest evidence selected.",
     "recovery": "Restore original storage plus database, check original SHA; populated rollback forbidden."
+  },
+  "2026_12_16_180000_create_mail_business_links.php": {
+    "classification": "L1",
+    "growth_bound": "One manual association per active mailbox/message/object tuple. Up to 20 per request. Re-link after removal appends history. No polling rows or mail content.",
+    "retention": "Retain actor, link and removal times with the business record. No automatic deletion.",
+    "recovery": "Disable workspace writes and preserve populated tables. Restore verified ERP and Mail Center snapshots at a common cutoff and reconcile stable references before reopening."
   }
 }

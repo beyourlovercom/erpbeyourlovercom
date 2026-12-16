@@ -7,7 +7,7 @@ import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 type Grant = { actor: string; read: boolean; send: boolean; manage: boolean }
 type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; sync_days: number; auth_state?: string | null; auth_imap?: boolean; auth_smtp?: boolean; grants?: Grant[] }
 type Employee = { id: number; name: string }
-const props = defineProps<{ canAdmin: boolean }>()
+const props = defineProps<{ canAdmin: boolean; workspace?: boolean }>()
 const rows = ref<Mailbox[]>([])
 const shared = ref<Mailbox[]>([])
 const employees = ref<Employee[]>([])
@@ -88,7 +88,7 @@ function saveGrant() {
   <AuthenticatedLayout title="邮箱配置" :breadcrumbs="['BYL ERP', '账户设置', '我的邮箱']">
     <section class="mvp-page mailbox-page">
       <div class="mvp-page-heading"><div><p class="mvp-kicker">企业沟通 · 腾讯企业邮箱</p><h2>邮箱配置</h2></div>
-        <div class="mail-actions"><button class="mvp-button" disabled title="邮件工作台将在 M4 开放">进入邮件中心（M4）</button><button class="mvp-button mvp-button-primary" :disabled="!online || busy" @click="openCreate()">＋ 配置邮箱</button></div>
+        <div class="mail-actions"><button class="mvp-button mvp-button-primary" :disabled="!online || busy" @click="openCreate()">＋ 配置邮箱</button></div>
       </div>
       <p v-if="!online" class="mail-warning" role="status">Mail Center 尚未启用或暂时离线。不会影响 ERP 订单、物流与库存；当前不能提交邮箱配置。</p>
       <p v-else class="mail-notice">隔离配置试点：保存不会导入历史邮件或发送真实邮件，所有新邮箱默认停用。</p>
@@ -98,7 +98,7 @@ function saveGrant() {
       <section v-if="tab === 'mine'" class="mail-panel">
         <header><div><h3>已授权邮箱（{{ rows.length }}）</h3><span class="mvp-muted">个人工作邮箱与已授权共享邮箱统一显示</span></div><span>{{ online ? '配置服务在线' : '服务离线' }}</span></header>
         <div class="mail-scroll"><table><thead><tr><th>邮箱</th><th>类型 / 权限</th><th>连接状态</th><th>同步范围</th><th>默认发件邮箱</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="m in rows" :key="m.id"><td>{{ m.address }}</td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ connectionLabel(m) }}<small v-if="m.auth_state === 'passed' || m.auth_state === 'failed'">IMAP {{ m.auth_imap ? '通过' : '未通过' }} / SMTP {{ m.auth_smtp ? '通过' : '未通过' }}</small></td><td>{{ scopeLabel(m.sync_days) }}</td>
+          <tr v-for="m in rows" :key="m.id"><td>{{ m.address }} <a v-if="workspace && m.read" :href="base+'/'+m.id+'/workspace'">邮件中心</a></td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ connectionLabel(m) }}<small v-if="m.auth_state === 'passed' || m.auth_state === 'failed'">IMAP {{ m.auth_imap ? '通过' : '未通过' }} / SMTP {{ m.auth_smtp ? '通过' : '未通过' }}</small></td><td>{{ scopeLabel(m.sync_days) }}</td>
             <td><span v-if="m.default">默认</span><button v-else class="mvp-button" :disabled="!m.send || !m.enabled || busy" @click="mutate('/'+m.id+'/default',{})">设为默认</button></td>
             <td><div class="mail-actions" v-if="m.kind === 'personal' && m.manage"><button class="mvp-button" :disabled="busy || m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" :disabled="busy || m.auth_state === 'queued' || m.auth_state === 'running'" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div><span v-else class="mvp-muted">由管理员配置</span></td></tr>
           <tr v-if="!rows.length"><td colspan="6" class="mvp-muted">{{ online ? '暂无获授权邮箱，请配置个人邮箱。' : '服务未连接，无法读取邮箱。' }}</td></tr>

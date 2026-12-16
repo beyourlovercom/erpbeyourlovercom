@@ -35,7 +35,8 @@ jobs:
           coverage: none
       - name: Install isolated pinned test dependencies
         working-directory: apps/byl-mail-center
-        run: python -m pip install --only-binary=:all: -r requirements-dev.txt
+        run: |
+          python -m pip install --only-binary=:all: -r requirements-dev.txt
       - name: Synthetic storage, signed loopback HTTP and simulated provider contracts
         working-directory: apps/byl-mail-center
         env:
@@ -49,3 +50,29 @@ jobs:
         run: |
           export BYL_MAIL_TEST_PYTHON="$(command -v python)"
           vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php --no-coverage
+
+  windows-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolate candidate files and run Windows contracts without live accounts
+        working-directory: apps/byl-mail-center
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: -r requirements-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $candidate = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $candidate | Out-Null
+          $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls $candidate /inheritance:r /grant:r "*${userSid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item *.py,tests -Recurse -Destination $candidate
+          Set-Location $candidate
+          $env:TEMP = $env:TMP = $candidate
+          python -m unittest discover -s tests -p "test_windows*.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_first_mailbox_worker.py" -v

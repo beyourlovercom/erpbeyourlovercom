@@ -15,6 +15,40 @@ final class MailboxSettingsTest extends TestCase
     use RefreshDatabase;
 
     private const MAILBOX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    public function test_workspace_orders_require_both_scopes_and_preserve_history(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $actor=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $mid=str_repeat('b',32);
+        $url='/account/mailboxes/'.self::MAILBOX.'/workspace/messages/'.$mid.'/orders';
+        Http::fake(['*/messages/'.$mid=>Http::response(['text'=>'not-for-erp']),
+            '*/messages/'.str_repeat('c',32)=>Http::response([],403)]);
+        $this->actingAs($actor)->postJson($url,['op'=>'list'])->assertForbidden();
+        $actor->customPermissions()->attach(Permission::firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $this->actingAs($actor->fresh());
+        $db=\Illuminate\Support\Facades\DB::class;
+        $customer=$db::table('customers')->insertGetId(['name'=>'Synthetic buyer']);
+        $ids=[];
+        foreach ([1,2] as $i) {
+            $ids[]=$db::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-'.$i,
+                'external_order_number'=>'STORE-'.$i,'source_type'=>'manual','order_kind'=>'customer',
+                'order_date'=>'2026-12-15','order_status'=>'completed']);
+        }
+        $this->postJson(str_replace($mid,str_repeat('c',32),$url),['op'=>'add','ids'=>$ids])->assertForbidden();
+        $this->postJson($url,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(2,'orders')
+            ->assertDontSee('PRIVATE')->assertDontSee('not-for-erp');
+        $this->postJson($url,['op'=>'add','ids'=>[$ids[0],999999]])->assertForbidden();
+        $this->assertDatabaseCount('mail_business_links',0);
+        foreach (['add','add','list'] as $op) {
+            $this->postJson($url,compact('op','ids'))->assertOk()->assertJsonCount(2,'orders');
+        }
+        $this->postJson($url,['op'=>'remove','ids'=>[$ids[0]]])->assertOk()->assertJsonCount(1,'orders');
+        $this->assertDatabaseCount('mail_business_links',2);
+        $this->assertDatabaseHas('mail_business_links',['message'=>$mid,'object_id'=>$ids[0],'removed_by'=>$actor->id]);
+        $this->assertDatabaseHas('orders',['id'=>$ids[0],'order_status'=>'completed']);
+    }
+
 
     private function pilot(): void
     {
@@ -160,6 +194,47 @@ final class MailboxSettingsTest extends TestCase
             app()->instance('env',$old);
             unlink($key);unlink($ca);rmdir($dir);
         }
+    }
+
+    public function test_workspace_read_projection_and_cursor_validation(): void
+    {
+        $this->pilot();
+        $u=User::factory()->create(['is_active'=>true]);
+        $base='http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX;
+        Http::fake([
+            $base.'/folders/inbox/5/20'=>Http::response(['items'=>[['id'=>str_repeat('c',32),'subject'=>'Fixture']],'next'=>null]),
+            $base.'/messages/'.str_repeat('c',32)=>Http::response(['subject'=>'Fixture','text'=>'Plain text','attachments'=>[]]),
+            $base.'/messages/'.str_repeat('c',32).'/attachments/1'=>Http::response(['content_type'=>'application/octet-stream','data'=>base64_encode('fixture bytes')]),
+        ]);
+        $path='/account/mailboxes/'.self::MAILBOX.'/workspace';
+        $this->actingAs($u)->getJson($path.'/folders/inbox?epoch=5&before=20')->assertStatus(409);
+        Http::assertNothingSent();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $this->getJson($path.'/folders/inbox?epoch=5&before=20')->assertOk()->assertJsonPath('items.0.subject','Fixture');
+        $this->getJson($path.'/folders/inbox?epoch=5')->assertStatus(422);
+        $this->getJson($path.'/messages/'.str_repeat('c',32))->assertOk()->assertJsonPath('text','Plain text');
+        $this->get($path.'/messages/'.str_repeat('c',32).'/attachments/1')->assertOk()
+            ->assertHeader('Content-Type','application/octet-stream')->assertSee('fixture bytes');
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$u->id) && $r->hasHeader('X-BYL-Signature'));
+    }
+
+    public function test_workspace_send_uses_canonical_actor_and_reports_queued_not_sent(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $u=User::factory()->create(['is_active'=>true]);
+        $path='/v1/mailboxes/'.self::MAILBOX.'/outbox';
+        Http::fake(['http://127.0.0.1:19876'.$path=>Http::response(['id'=>str_repeat('b',32),'status'=>'queued'],202)]);
+        $url='/account/mailboxes/'.self::MAILBOX.'/workspace/outbox';
+        $this->actingAs($u)->postJson($url,['actor'=>'erp-999','idempotency_key'=>'fixture-one',
+            'message'=>['to'=>['recipient@example.test'],'subject'=>'Fixture','body'=>'Fixture only']])
+            ->assertStatus(202)->assertJsonPath('status','queued');
+        Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$u->id) && $r->hasHeader('X-BYL-Signature')
+            && $r['idempotency_key']==='fixture-one' && !isset($r['actor']) && !isset($r['message']['from']));
+        $this->postJson($url,['idempotency_key'=>'fixture-two','message'=>['to'=>['recipient@example.test'],
+            'subject'=>'Fixture','body'=>'Fixture only','from'=>'other@example.test']])->assertStatus(422);
+        Http::assertSentCount(1);
     }
 
     public function test_admin_grant_only_existing_active_internal_user(): void

@@ -8,6 +8,7 @@ import socket
 import time
 from mail_store import canonical, checked_id, parse_message
 from protocols import prepare, message_preview, attachment_part, strict_fields
+from mailbox_workspace import folder_page, outbox_page
 
 MAX_REQUEST = 8 * 1024 * 1024
 WINDOW = 60
@@ -20,13 +21,16 @@ def signature(key, method, path, actor, timestamp, nonce, body):
                                    hashlib.sha256(body).hexdigest()]), hashlib.sha256).hexdigest()
 
 class Service:
-    def __init__(self, store, service_key, admins=(), clock=time.time, settings_only=False, connection_probe=None):
+    def __init__(self, store, service_key, admins=(), clock=time.time, settings_only=False, connection_probe=None, sync_jobs=None):
         if not isinstance(service_key, bytes) or len(service_key) < 32:
             raise ValueError("independent API key required")
         self.store, self.key, self.clock = store, service_key, clock
         self.admins = frozenset(checked_id(x) for x in admins)
         self.settings_only = settings_only
         self.connection_probe = connection_probe
+        if sync_jobs is not None and (settings_only or sync_jobs.store is not store):
+            raise ValueError("invalid workspace sync service")
+        self.sync_jobs=sync_jobs
 
     def verify(self, method, path, headers, body):
         actor = headers.get("X-BYL-Actor", "")
@@ -107,6 +111,25 @@ class Service:
                 grant = self.store.grant_shared if self.settings_only else self.store.grant
                 grant(actor, mailbox, data["actor"], data["read"], data["send"], data["manage"])
                 return 200, {"updated": True}
+            if action=="tags" and len(parts)==5 and method in ("GET","POST"):
+                from workspace_tags import tags
+                return 200,tags(self.store,actor,mailbox,data if method=="POST" else None)
+            if action=="sync" and len(parts)==6 and method in ("GET","POST"):
+                if self.sync_jobs is None:return 409,{"error":"workspace_sync_not_enabled"}
+                if method=="POST":
+                    strict_fields(data,())
+                    return 202,self.sync_jobs.request(actor,mailbox,parts[5])
+                return 200,self.sync_jobs.status(actor,mailbox,parts[5])
+            if method == "GET" and action == "folders" and len(parts) in (6,8):
+                if parts[5] not in ("inbox","sent"):
+                    raise ValueError("invalid folder")
+                if len(parts)==8:
+                    if not all(re.fullmatch(r"[1-9][0-9]{0,9}",x) for x in parts[6:]):
+                        raise ValueError("invalid page cursor")
+                    return 200, folder_page(self.store,actor,mailbox,parts[5],int(parts[6]),int(parts[7]))
+                return 200, folder_page(self.store,actor,mailbox,parts[5])
+            if len(parts) == 5 and method == "GET" and action == "outbox":
+                return 200, outbox_page(self.store,actor,mailbox)
             if len(parts) == 5 and method == "POST" and action == "outbox":
                 strict_fields(data, ("idempotency_key", "message"), ("reply_to",))
                 parent = None

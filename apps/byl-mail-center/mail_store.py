@@ -414,7 +414,7 @@ class Store:
     def state(self, actor, mailbox, job):
         with self.tx() as c:
             self.require(c, actor, mailbox, "can_read")
-            row = c.execute("SELECT state FROM outbox WHERE id=? AND mailbox_id=?", (job, mailbox)).fetchone()
+            row = c.execute("SELECT state FROM outbox WHERE id=? AND mailbox_id=? AND actor=?", (job, mailbox, actor)).fetchone()
             if not row:
                 raise KeyError("not found")
             return row[0]
