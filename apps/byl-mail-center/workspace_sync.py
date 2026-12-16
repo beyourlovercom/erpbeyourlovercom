@@ -4,6 +4,7 @@ the sole worker, calls step(), and recovers interrupted work after exclusive sto
 """
 import time
 from mailbox_workspace import FOLDERS
+from protocols import SyncFailure
 
 class WorkspaceSync:
     def __init__(self,worker,clock=time.time,interval=120):
@@ -69,7 +70,8 @@ class WorkspaceSync:
         try:
             result=self.worker.sync_page(FOLDERS[folder],limit=20,today=today)
         except Exception as exc:
-            code=("scope_changed" if isinstance(exc,PermissionError) else
+            code=(exc.stage if isinstance(exc,SyncFailure) else
+                  "scope_changed" if isinstance(exc,PermissionError) else
                   "message_or_scope_invalid" if isinstance(exc,ValueError) else
                   "provider_or_transport_error")
             with self.store.tx() as c:
