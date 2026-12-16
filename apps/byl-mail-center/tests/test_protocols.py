@@ -90,6 +90,19 @@ class FakeIMAP:
         pass
 
 class TestProtocols(unittest.TestCase):
+    def test_sent_special_use_and_html_only_inert_preview(self):
+        class Sent(FakeIMAP):
+            def list(self):
+                return "OK",[rb'(\HasNoChildren \Sent) "/" "&XfJT0ZAB-"']
+            def select(self, folder, readonly=False):
+                self.selected = folder
+                return super().select(folder,readonly)
+        fake=Sent({1:mail()})
+        sync_folder(self.store,"m1",folder="Sent",since=date(2026,12,1),factory=fake)
+        self.assertEqual('"&XfJT0ZAB-"',fake.selected)
+        html = EmailMessage(policy=policy.SMTP)
+        html.set_content('<style>foo</style><p>Hello &amp; welcome</p><script>secret()</script><img src="https://example.test/">',subtype='html')
+        self.assertEqual("Hello & welcome",message_preview(html.as_bytes())["text"])
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.store=Store(Path(self.tmp.name)/"store",os.urandom(32))
