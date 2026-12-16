@@ -21,7 +21,7 @@ final class BlogPublicationController
 
         $filters = $request->validate([
             'search' => ['nullable', 'string', 'max:200'],
-            'status' => ['nullable', Rule::in(['importing', 'import_failed', 'needs_review', 'review_required', 'ready', 'queued_overwrite', 'submitting', 'scheduled', 'published', 'abandoned', 'canceling', 'cancelled', 'cancel_unknown', 'unknown'])],
+            'status' => ['nullable', Rule::in(['importing', 'import_failed', 'needs_review', 'review_required', 'ready', 'queued_overwrite', 'submitting', 'scheduled', 'published', 'abandoned', 'canceling', 'cancelled', 'cancel_unknown', 'category_updating', 'category_unknown', 'unknown'])],
             'per_page' => ['nullable', 'integer', Rule::in([20, 50, 100])],
         ]);
         $search = trim($filters['search'] ?? '');
@@ -43,25 +43,90 @@ final class BlogPublicationController
             $query->where('status', $status);
         }
 
+        $jobs = $query->with('submitter:id,name')->latest('id')->paginate((int) ($filters['per_page'] ?? 50), ['id', 'job_key', 'snapshot_hash', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'wordpress_post_id', 'error_code', 'created_at', 'submitted_by', 'decided_by', 'decided_at'])->withQueryString();
+        $jobs->getCollection()->each(function ($job) use ($service): void {
+            $job->setAttribute('category_selection', $service->categorySelection($job));
+            $job->makeHidden(['job_key', 'snapshot_hash']);
+        });
+
         return Inertia::render('Marketing/BlogPublishing', [
+            'native' => $service->native(),
             'configured' => $service->configured(),
             'canOperate' => $request->user()->can('marketing.operate'),
             'filters' => ['search' => $search, 'status' => $status],
             'counts' => $counts,
-            'jobs' => $query->with('submitter:id,name')->latest('id')->paginate((int) ($filters['per_page'] ?? 50), ['id', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'wordpress_post_id', 'error_code', 'created_at', 'submitted_by', 'decided_by', 'decided_at'])->withQueryString(),
+            'jobs' => $jobs,
         ]);
     }
 
     public function store(Request $request, BlogPublicationService $service): RedirectResponse
     {
-        $data = $request->validate(['source_url' => ['required', 'string', 'max:512'], 'cover' => ['required', 'file', 'mimes:jpg,jpeg,png,webp', 'max:3072']]);
+        $data = $request->validate(['source_url' => ['required', 'string', 'max:512'], 'cover' => ['required', 'file', 'mimes:jpg,jpeg,png,webp', 'max:3072'], 'category_ids' => ['nullable', 'array', 'max:100'], 'category_ids.*' => ['integer', 'min:1', 'distinct']]);
         try {
-            $job = $service->submit((int) $request->user()->id, $data['source_url'], (string) file_get_contents($request->file('cover')->getRealPath()));
+            $job = $service->submit((int) $request->user()->id, $data['source_url'], (string) file_get_contents($request->file('cover')->getRealPath()), isset($data['category_ids']) ? array_map('intval', $data['category_ids']) : null);
 
             return back()->with('success', 'Blog job #'.$job->id.' recorded: '.$job->status);
         } catch (\Throwable) {
             return back()->with('error', 'BLOG_SUBMISSION_INVALID');
         }
+    }
+
+    public function categories(BlogPublicationService $service): \Illuminate\Http\JsonResponse
+    {
+        try {
+            return response()->json(['categories' => $service->categories()]);
+        } catch (\Throwable) {
+            return response()->json(['error' => 'BLOG_CATEGORY_LOOKUP_FAILED'], 503);
+        }
+    }
+
+    public function currentCategories(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): \Illuminate\Http\JsonResponse
+    {
+        abort_unless($blogPublication->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage'), 403);
+        try {
+            return response()->json(['category_ids' => $service->currentCategories($blogPublication)]);
+        } catch (\Throwable) {
+            return response()->json(['error' => 'BLOG_REVIEW_STALE'], 409);
+        }
+    }
+
+    public function updateCategories(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): RedirectResponse
+    {
+        abort_unless($blogPublication->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage'), 403);
+        $data = $request->validate(['category_ids' => ['required', 'array', 'min:1', 'max:100'], 'category_ids.*' => ['required', 'integer', 'min:1', 'distinct'], 'expected_category_ids' => ['nullable', 'array', 'min:1', 'max:100'], 'expected_category_ids.*' => ['integer', 'min:1', 'distinct']]);
+        try {
+            $service->updateCategories($blogPublication->id, (int) $request->user()->id, array_map('intval', $data['category_ids']), isset($data['expected_category_ids']) ? array_map('intval', $data['expected_category_ids']) : null);
+            return back()->with('success', '分类已更新，原定发布时间保持不变。');
+        } catch (\Throwable $e) {
+            return back()->with('error', preg_match('/^[A-Z][A-Z0-9_]{2,79}$/D', $e->getMessage()) ? $e->getMessage() : 'BLOG_CATEGORY_LOOKUP_FAILED');
+        }
+    }
+
+    public function reconcileLinks(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): RedirectResponse
+    {
+        abort_unless($blogPublication->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage'), 403);
+        try {
+            $service->reconcileLinks($blogPublication->id, (int) $request->user()->id);
+            return back()->with('success', '文章链接已回读核验。');
+        } catch (\Throwable $e) {
+            return back()->with('error', preg_match('/^[A-Z][A-Z0-9_]{2,79}$/D', $e->getMessage()) ? $e->getMessage() : 'BLOG_PROVIDER_UNKNOWN');
+        }
+    }
+
+    public function reconcileLinksBatch(Request $request, BlogPublicationService $service): \Illuminate\Http\JsonResponse
+    {
+        $data = $request->validate(['ids' => ['required', 'array', 'min:1', 'max:20'], 'ids.*' => ['required', 'integer', 'distinct']]);
+        $jobs = BlogPublication::query()->whereIn('id', $data['ids'])->get()->keyBy('id');
+        foreach ($data['ids'] as $id) {
+            $job = $jobs->get($id);
+            abort_unless($job && ($job->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage')), 403);
+        }
+        $results = [];
+        foreach ($data['ids'] as $id) {
+            try { $service->reconcileLinks((int) $id, (int) $request->user()->id); $results[$id] = 'verified'; }
+            catch (\Throwable) { $results[$id] = 'not_verified'; }
+        }
+        return response()->json(['results' => $results]);
     }
 
     public function decide(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): RedirectResponse

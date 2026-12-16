@@ -63,6 +63,30 @@ final class NativeBlogGatewayTest extends TestCase
         Http::fake(fn (Request $r) => $this->respond($r));
     }
 
+    public function test_category_selection_reads_all_pages_and_rejects_unknown_ids(): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $request) {
+            $page = (int) ($request->data()['page'] ?? 1);
+            return Http::response($page === 1
+                ? [['id' => 120, 'name' => 'Tips', 'slug' => 'tips', 'parent' => 0]]
+                : [['id' => 954, 'name' => 'Positions', 'slug' => 'positions', 'parent' => 0]], 200, ['X-WP-TotalPages' => '2']);
+        });
+        $gateway = app(NativeBlogGateway::class);
+        self::assertSame([120, 954], array_column($gateway->categories(), 'id'));
+        self::assertSame([954, 120], $gateway->validateCategoryIds([954, 120]));
+        $this->expectExceptionMessage('BLOG_CATEGORY_UNKNOWN');
+        $gateway->validateCategoryIds([120, 999]);
+    }
+
+    public function test_category_selection_fails_closed_on_incomplete_pagination(): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(fn () => Http::response([], 200));
+        $this->expectExceptionMessage('BLOG_PROVIDER_UNKNOWN');
+        app(NativeBlogGateway::class)->categories();
+    }
+
     private function respond(Request $r)
     {
         self::assertSame($this->providerHost, parse_url($r->url(), PHP_URL_HOST));
@@ -108,6 +132,7 @@ final class NativeBlogGatewayTest extends TestCase
         if ($path === '/wp/v2/categories/954') {
             return Http::response(['id' => 954, 'name' => 'SEX POSITIONS', 'slug' => 'sex-positions']);
         }
+        if ($path === '/wp/v2/categories' && ! isset($query['search'])) return Http::response([['id' => 120, 'name' => 'Tips', 'slug' => 'tips', 'parent' => 0], ['id' => 954, 'name' => 'Positions', 'slug' => 'positions', 'parent' => 0]], 200, ['X-WP-TotalPages' => '1']);
         if ($path === '/wp/v2/categories' && $this->providerHost === 'www.beyourlover.com') {
             return Http::response([], 200, ['X-WP-TotalPages' => '0']);
         }
@@ -196,6 +221,20 @@ final class NativeBlogGatewayTest extends TestCase
             'media' => ['cover' => self::Png, 'image-1' => self::Png],
             'seo' => ['seo_title' => 'Search title', 'meta_description' => 'Search description', 'focus_keyword' => 'Search keyword'],
             'category' => 'Tips', 'tags' => ['tag'], 'author_id' => (int) config('blog_publishing.author_id'), 'overwrite_post_id' => 0];
+    }
+
+    public function test_explicit_multiple_categories_override_missing_or_mismatched_document_category(): void
+    {
+        foreach (['Unrelated category', ''] as $category) {
+            $this->posts = [];
+            $gateway = app(NativeBlogGateway::class);
+            $input = $this->input($gateway);
+            if ($category === '') unset($input['category']);
+            else $input['category'] = $category;
+            $input['category_ids'] = [120, 954];
+            $gateway->publish($input, 'explicit-'.$input['job_key']);
+            self::assertSame([120, 954], $this->posts[91]['categories']);
+        }
     }
 
     public function test_native_draft_media_seo_readback_schedule_and_idempotent_receipt(): void

@@ -167,7 +167,7 @@ final class GoogleDocsArticleParser
         if ($list !== null) {
             $parts[] = '</'.$list.'>';
         }
-        foreach (['seo_title', 'slug', 'category', 'tags'] as $required) {
+        foreach (['seo_title', 'slug', 'tags'] as $required) {
             if (empty($metadata[$required])) {
                 throw new RuntimeException('Missing document header: '.$required);
             }
@@ -182,6 +182,6 @@ final class GoogleDocsArticleParser
             throw new RuntimeException('Invalid tag count.');
         }
 
-        return ['title' => $title, 'slug' => $slug, 'category' => $metadata['category'], 'tags' => $tags, 'seo' => array_intersect_key($metadata, array_flip(['seo_title', 'meta_description', 'focus_keyword'])), 'html' => $html, 'images' => $images];
+        return ['title' => $title, 'slug' => $slug, 'category' => $metadata['category'] ?? '', 'tags' => $tags, 'seo' => array_intersect_key($metadata, array_flip(['seo_title', 'meta_description', 'focus_keyword'])), 'html' => $html, 'images' => $images];
     }
 }

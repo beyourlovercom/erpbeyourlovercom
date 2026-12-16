@@ -164,6 +164,39 @@ final class NativeBlogGateway
         throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
     }
 
+    /** Complete, site-scoped category list; incomplete reads must never imply absence. */
+    public function categories(): array
+    {
+        $rows = $this->collection('/wp/v2/categories', ['hide_empty' => false, '_fields' => 'id,name,slug,parent']);
+        $ids = [];
+        foreach ($rows as $row) {
+            if (! is_int($row['id'] ?? null) || $row['id'] < 1 || ! is_string($row['name'] ?? null)
+                || ! is_string($row['slug'] ?? null) || ! is_int($row['parent'] ?? null) || isset($ids[$row['id']])) {
+                throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            $ids[$row['id']] = true;
+        }
+
+        return $rows;
+    }
+
+    public function validateCategoryIds(array $ids): array
+    {
+        if (! $ids || count($ids) > 100 || count(array_unique($ids)) !== count($ids)) {
+            throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+        }
+        foreach ($ids as $id) {
+            if (! is_int($id) || $id < 1) {
+                throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+            }
+        }
+        if (array_diff($ids, array_column($this->categories(), 'id'))) {
+            throw new RuntimeException('BLOG_CATEGORY_UNKNOWN');
+        }
+
+        return array_values($ids);
+    }
+
     private function titleKey(string $title): string
     {
         return mb_strtolower(trim(html_entity_decode($title, ENT_QUOTES | ENT_HTML5, 'UTF-8')));
@@ -495,7 +528,9 @@ final class NativeBlogGateway
             if (! $due || $due < time() + 120) {
                 throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
             }
-            $categories = $this->categoryIds($input['category']);
+            $categories = array_key_exists('category_ids', $input)
+                ? $this->validateCategoryIds($input['category_ids'])
+                : $this->categoryIds($input['category']);
             $tagPlan = $this->tagPlan($input['tags']);
             $images = $this->prepareMedia($input);
             $serializer = new GutenbergArticleSerializer;
@@ -555,6 +590,7 @@ final class NativeBlogGateway
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
                 $receipt['stage'] = 'verified';
+                $receipt['category_ids'] = $categories;
                 $receipt['date'] = gmdate('Y-m-d H:i:s', $due);
                 $receipt['slug'] = $payload['slug'];
                 $this->saveReceipt($path, $receipt);
@@ -610,6 +646,51 @@ final class NativeBlogGateway
         }
     }
 
+    /** Only mutate categories on a receipt-verified post; an uncertain write is never replayed. */
+    public function updateCategories(string $jobKey, int $postId, string $expectedDate, string $expectedStatus, array $ids, array $expectedIds): array
+    {
+        $lock = Cache::lock('erp-blog-native:'.$this->host(), 3600);
+        if (! $lock->get()) throw new RuntimeException('BLOG_BUSY');
+        try {
+            $this->assertIdentity();
+            $ids = $this->validateCategoryIds($ids);
+            $state = $this->status($jobKey, $postId);
+            if ($state['date'] !== $expectedDate || $state['status'] !== $expectedStatus || ! in_array($expectedStatus, ['future', 'publish'], true)) {
+                throw new RuntimeException('BLOG_REVIEW_STALE');
+            }
+            if (! is_array($state['category_ids']) || count($state['category_ids']) !== count($expectedIds) || array_diff($state['category_ids'], $expectedIds) || array_diff($expectedIds, $state['category_ids'])) throw new RuntimeException('BLOG_REVIEW_STALE');
+            $before = $this->get('/wp/v2/posts/'.$postId, ['context' => 'edit']);
+            $path = $this->receiptPath($jobKey);
+            $receipt = json_decode((string) Storage::disk('local')->get($path), true, flags: JSON_THROW_ON_ERROR);
+            foreach (['id', 'slug', 'author', 'status', 'date_gmt', 'link', 'content', 'title', 'excerpt'] as $field) {
+                if (! array_key_exists($field, $before)) throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+            }
+            if (! is_array($before['categories'] ?? null) || count($before['categories']) !== count($expectedIds) || array_diff($before['categories'], $expectedIds) || array_diff($expectedIds, $before['categories'])) throw new RuntimeException('BLOG_REVIEW_STALE');
+            if (($before['id'] ?? null) !== $postId || ($before['slug'] ?? null) !== ($receipt['slug'] ?? null)
+                || ($before['author'] ?? null) !== ($receipt['author_id'] ?? null) || ! $this->safePostUrl($before['link'] ?? null) || ($before['status'] ?? null) !== $expectedStatus
+                || str_replace('T', ' ', (string) $before['date_gmt']) !== $expectedDate) throw new RuntimeException('BLOG_REVIEW_STALE');
+            $receipt['stage'] = 'category_started';
+            $this->saveReceipt($path, $receipt);
+            try {
+                $this->post('/wp/v2/posts/'.$postId, ['categories' => $ids]);
+                $after = $this->get('/wp/v2/posts/'.$postId, ['context' => 'edit']);
+                foreach (['id', 'slug', 'author', 'status', 'date_gmt', 'link', 'content', 'title', 'excerpt'] as $field) {
+                    if (! array_key_exists($field, $after) || $after[$field] !== $before[$field]) throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                }
+                $actual = $after['categories'] ?? null;
+                if (! is_array($actual) || count($actual) !== count($ids) || array_diff($actual, $ids) || array_diff($ids, $actual)) throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+                $receipt['stage'] = 'verified';
+                $receipt['category_ids'] = $ids;
+                $this->saveReceipt($path, $receipt);
+                return ['category_ids' => $ids];
+            } catch (\Throwable) {
+                throw new RuntimeException('BLOG_CATEGORY_UPDATE_UNKNOWN');
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
     public function status(string $jobKey, int $postId): array
     {
         $path = $this->receiptPath($jobKey);
@@ -626,6 +707,6 @@ final class NativeBlogGateway
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
 
-        return ['post_id' => $id, 'status' => $row['status'], 'url' => $row['link'], 'date' => $receipt['date']];
+        return ['post_id' => $id, 'status' => $row['status'], 'url' => $row['link'], 'date' => $receipt['date'], 'category_ids' => $row['categories'] ?? null];
     }
 }

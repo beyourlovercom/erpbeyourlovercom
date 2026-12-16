@@ -80,13 +80,27 @@ test('API details open in the viewport for every asset and close without leaving
 
 test('Scheduled native cancellation requires explicit confirmation and fails closed without credentials', async ({page}) => {
     await loginThroughUi(page, syntheticUsers().authorized);
+    await page.route('**/marketing/blog-publishing/categories', route=>route.fulfill({json:{categories:[{id:8,name:'Synthetic category',slug:'synthetic',parent:0}]}}));
+    await page.route('**/marketing/blog-publishing/*/categories', route=>route.fulfill({json:{category_ids:[8]}}));
     await page.goto('/marketing/blog-publishing');
     await expect(page.getByRole('button',{name:'检查并安排发布'})).toBeDisabled();
     const grid=page.getByTestId('erp-global-grid-v1');
     await page.getByPlaceholder('搜索文章标题、Slug、WordPress ID...').fill('Synthetic Scheduled Native Blog');
     await expect(page).toHaveURL(/search=Synthetic(?:%20|\+)Scheduled(?:%20|\+)Native(?:%20|\+)Blog/);
     await expect(grid.getByText('Synthetic Scheduled Native Blog',{exact:true})).toBeVisible();
+    await grid.getByRole('button',{name:'⚙ 列设置'}).click();
+    await page.getByRole('checkbox',{name:'显示后台编辑'}).check();
+    await page.getByRole('checkbox',{name:'显示前台查看 / 预览'}).check();
+    await page.getByRole('button',{name:'完成',exact:true}).click();
+    await expect(grid.getByRole('link',{name:'编辑',exact:true})).toHaveAttribute('href','https://wp.test/wp-admin/post.php?post=91&action=edit');
+    await expect(grid.getByRole('link',{name:'预览',exact:true})).toHaveAttribute('href','https://wp.test/?p=91&preview=true');
     await grid.getByRole('button',{name:'操作',exact:true}).click();
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByRole('checkbox',{name:'Synthetic category (synthetic)'})).toBeChecked();
+    await expect(dialog.getByRole('button',{name:'保存分类'})).toBeEnabled();
+    await expect(dialog.getByRole('link',{name:'WordPress 编辑'})).toHaveAttribute('href','https://wp.test/wp-admin/post.php?post=91&action=edit');
+    await expect(dialog.getByRole('link',{name:'查看 WordPress 文章 / 预览'})).toHaveAttribute('href','https://wp.test/?p=91&preview=true');
+    await expect(dialog.getByRole('button',{name:'回读核验文章链接'})).toBeVisible();
     const button=page.getByRole('button',{name:'撤销定时发布',exact:true});
     await expect(button).toBeVisible();
     let posted=0;
