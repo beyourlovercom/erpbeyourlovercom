@@ -24,6 +24,9 @@ return new class extends Migration {
 
     public function down(): void
     {
+        if (Schema::hasTable('mail_business_links') && \Illuminate\Support\Facades\DB::table('mail_business_links')->exists()) {
+            throw new RuntimeException('Preserve mail association history before rollback.');
+        }
         Schema::dropIfExists('mail_business_links');
     }
 };
