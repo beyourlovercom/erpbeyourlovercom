@@ -287,34 +287,47 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
             raise RuntimeError("invalid UID search")
         ids = sorted(set(int(x) for x in data[0].split() if x.isdigit() and int(x) > last))
         count = 0
-        for uid in ids[:limit]:
+        for offset, uid in enumerate(ids[:limit]):
             guard()
             stage = "fetch_size"
             metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
             joined = b" ".join(x for x in metadata if isinstance(x, bytes))
             size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
             size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
-            if not size or not size_uids or {int(value) for value in size_uids} != {uid}:
-                raise SyncFailure("imap_body_uid")
+            if not size:
+                raise RuntimeError("missing size metadata")
             guard()
-            stage = "fetch_body"
-            values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
-            bodies = [(i, x) for i, x in enumerate(values or ()) if isinstance(x, tuple)
-                      and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
-            if len(bodies) != 1:
-                raise SyncFailure("imap_body_incomplete")
-            index, (meta, raw) = bodies[0]
-            if len(raw) > MAX_MESSAGE:
-                raise SyncFailure("imap_message_too_large")
-            literal = re.search(rb"\bBODY\[\]\s+\{(\d+)\}$", meta, re.I)
-            tail = values[index+1] if index+1 < len(values) else None
-            if (not literal or len(raw) == 0 or len(raw) != int(literal[1])
-                or not isinstance(tail, bytes) or not re.fullmatch(rb"\s*(?:UID\s+\d+\s*)?\)", tail, re.I)):
-                raise SyncFailure("imap_body_incomplete")
-            body_uids = re.findall(rb"\bUID\s+(\d+)", meta + b" " + tail, re.I)
-            if not body_uids or {int(value) for value in body_uids} != {uid}:
-                raise SyncFailure("imap_body_uid")
-            size_mismatch = len(raw) != int(size[1])
+            try:
+                if not size_uids or {int(value) for value in size_uids} != {uid}:
+                    raise SyncFailure("imap_body_uid")
+                stage = "fetch_body"
+                values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
+                bodies = [(i, x) for i, x in enumerate(values or ()) if isinstance(x, tuple)
+                          and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
+                if len(bodies) != 1:
+                    raise SyncFailure("imap_body_incomplete")
+                index, (meta, raw) = bodies[0]
+                if len(raw) > MAX_MESSAGE:
+                    raise SyncFailure("imap_message_too_large")
+                literal = re.search(rb"\bBODY\[\]\s+\{(\d+)\}$", meta, re.I)
+                tail = values[index+1] if index+1 < len(values) else None
+                if (not literal or len(raw) == 0 or len(raw) != int(literal[1])
+                    or not isinstance(tail, bytes) or not re.fullmatch(rb"\s*(?:UID\s+\d+\s*)?\)", tail, re.I)):
+                    raise SyncFailure("imap_body_incomplete")
+                body_uids = re.findall(rb"\bUID\s+(\d+)", meta + b" " + tail, re.I)
+                if not body_uids or {int(value) for value in body_uids} != {uid}:
+                    raise SyncFailure("imap_body_uid")
+                size_mismatch = len(raw) != int(size[1])
+            except SyncFailure as exc:
+                if exc.stage not in ("imap_body_incomplete","imap_body_uid","imap_message_too_large"):
+                    raise
+                guard()
+                store.defer_uid(mailbox, folder, epoch, uid, exc.stage)
+                if exc.stage == "imap_message_too_large":
+                    # The size fence may have closed the socket. Start a fresh
+                    # session on the next worker step before fetching another UID.
+                    return {"epoch": epoch, "processed": count, "more": offset+1 < len(ids)}
+                continue
             guard()
             stage = "persist"
             store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch)

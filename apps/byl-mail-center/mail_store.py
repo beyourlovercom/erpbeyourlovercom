@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS inbox_uid (
  message_id TEXT NOT NULL REFERENCES message(id),
  PRIMARY KEY(mailbox_id,folder,epoch,uid)
 );
+CREATE TABLE IF NOT EXISTS workspace_message_pending (
+ mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
+ epoch INTEGER NOT NULL, uid INTEGER NOT NULL,
+ reason TEXT NOT NULL CHECK(reason IN ('imap_body_incomplete','imap_body_uid','imap_message_too_large')),
+ first_seen INTEGER NOT NULL, PRIMARY KEY(mailbox_id,folder,epoch,uid)
+);
 CREATE TABLE IF NOT EXISTS folder_cursor (
  mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
  epoch INTEGER NOT NULL, last_uid INTEGER NOT NULL, since_date TEXT NOT NULL,
@@ -452,6 +458,24 @@ class Store:
                 raise ValueError("initial sync requires explicit date")
             c.execute("INSERT OR REPLACE INTO folder_cursor VALUES (?,?,?,0,?)", (mailbox, folder, epoch, since_date))
             return 0, since_date
+
+    def defer_uid(self, mailbox, folder, epoch, uid, reason):
+        """Retain a pending record and advance only together, never ingest content."""
+        if (folder not in ("INBOX", "Sent") or type(epoch) is not int or not 1 <= epoch <= 4294967295
+            or type(uid) is not int or not 1 <= uid <= 4294967295
+            or reason not in ("imap_body_incomplete", "imap_body_uid", "imap_message_too_large")):
+            raise ValueError("invalid pending message identity")
+        with self.tx() as c:
+            cursor = c.execute("SELECT epoch,last_uid FROM folder_cursor WHERE mailbox_id=? AND folder=?",
+                               (mailbox,folder)).fetchone()
+            if not cursor or cursor[0] != epoch or uid < cursor[1]:
+                raise ValueError("stale pending message identity")
+            identity = (mailbox,folder,epoch,uid)
+            if c.execute("SELECT 1 FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=? AND uid=?",identity).fetchone():
+                raise ValueError("message already imported")
+            c.execute("INSERT OR IGNORE INTO workspace_message_pending VALUES (?,?,?,?,?,?)",identity+(reason,int(time.time())))
+            c.execute("UPDATE folder_cursor SET last_uid=? WHERE mailbox_id=? AND folder=? AND epoch=?",
+                      (uid,mailbox,folder,epoch))
 
     def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False):
         if not folder or type(epoch) is not int or type(uid) is not int or epoch <= 0 or uid <= 0:

@@ -18,7 +18,14 @@ type Row = {
 type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type Cursor = { epoch: number; before: number } | number
-type Sync = { state: string; message_count: number; completed: number; error?: string | null }
+type Sync = {
+    state: string
+    message_count: number
+    completed: number
+    error?: string | null
+    pending_count?: number
+    pending?: { uid: number; reason: string }[]
+}
 const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
     canOrders: boolean
@@ -383,6 +390,13 @@ async function send() {
                             <div v-if="sync[key]?.state === 'failed'" role="status">
                                 {{ syncError(sync[key]?.error) }}
                             </div>
+                            <details v-if="(sync[key]?.pending_count ?? 0) > 0">
+                                <summary>待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
+                                <p>原邮件保留在腾讯邮箱，正常邮件继续同步。这里只显示最近 20 条。</p>
+                                <div v-for="item in sync[key]?.pending" :key="item.uid">
+                                    UID {{ item.uid }} · {{ syncError(item.reason) }}
+                                </div>
+                            </details>
                             <div v-if="sync[key]?.completed">
                                 {{ new Date(sync[key].completed * 1000).toLocaleString() }}
                             </div>

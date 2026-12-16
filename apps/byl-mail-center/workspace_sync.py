@@ -45,10 +45,18 @@ class WorkspaceSync:
             row=c.execute("SELECT state,requested,completed,error,pages FROM workspace_sync WHERE mailbox_id=? AND folder=? AND actor=?",(mailbox,folder,actor)).fetchone()
             cursor=c.execute("SELECT epoch,last_uid,since_date FROM folder_cursor WHERE mailbox_id=? AND folder=?",(mailbox,FOLDERS[folder])).fetchone()
             count=0 if cursor is None else c.execute("SELECT COUNT(DISTINCT message_id) FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=?",(mailbox,FOLDERS[folder],cursor[0])).fetchone()[0]
+            pending, pending_count = [], 0
+            if cursor is not None:
+                key = (mailbox,FOLDERS[folder],cursor[0])
+                pending_count=c.execute("""SELECT COUNT(*) FROM workspace_message_pending
+                    WHERE mailbox_id=? AND folder=? AND epoch=?""",key).fetchone()[0]
+                pending=[{"uid":uid,"reason":reason} for uid,reason in c.execute(
+                    """SELECT uid,reason FROM workspace_message_pending
+                       WHERE mailbox_id=? AND folder=? AND epoch=? ORDER BY uid DESC LIMIT 20""",key)]
             return {"folder":folder,"state":row[0] if row else "not_started",
                     "requested":row[1] if row else None,"completed":row[2] if row else None,
                     "error":row[3] if row else None,"pages":row[4] if row else 0,
-                    "message_count":count,"since_date":cursor[2] if cursor else None,
+                    "message_count":count,"pending_count":pending_count,"pending":pending,"since_date":cursor[2] if cursor else None,
                     "last_uid":cursor[1] if cursor else None}
 
     def recover_after_exclusive_stop(self):

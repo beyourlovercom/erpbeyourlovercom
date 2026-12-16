@@ -182,6 +182,28 @@ class TestFirstMailbox(unittest.TestCase):
         self.assertEqual(1,sync.recover_after_exclusive_stop())
         self.assertEqual("interrupted",sync.status(self.actor,self.mid,"inbox")["state"])
 
+    def test_workspace_counts_pending_separately_after_reconnect(self):
+        from protocols import SyncFailure
+        from workspace_sync import WorkspaceSync
+        self.enable()
+        class LargeFirst(FakeIMAP):
+            def uid(self,command,*args):
+                if command=="FETCH" and args[0]=="1" and "BODY.PEEK" in args[1]:
+                    raise SyncFailure("imap_message_too_large")
+                return super().uid(command,*args)
+        worker=self.worker(imap_factory=LargeFirst({1:mail(),2:mail("<normal@example.test>")}))
+        sync=WorkspaceSync(worker,clock=lambda:self.now)
+        sync.request(self.actor,self.mid,"inbox")
+        self.assertEqual("queued",sync.step("inbox",today=date(2026,12,15))["state"])
+        self.assertEqual("idle",sync.step("inbox",today=date(2026,12,15))["state"])
+        out=sync.status(self.actor,self.mid,"inbox")
+        self.assertEqual(1,out["message_count"])
+        self.assertEqual(1,out["pending_count"])
+        self.assertEqual([{"uid":1,"reason":"imap_message_too_large"}],out["pending"])
+        self.assertEqual(0,sync.status(self.actor,self.mid,"sent")["pending_count"])
+        with self.assertRaises(PermissionError):
+            sync.status("erp-99",self.mid,"inbox")
+
     def test_workspace_guard_stops_after_scope_revocation(self):
         self.enable()
         owner=self
