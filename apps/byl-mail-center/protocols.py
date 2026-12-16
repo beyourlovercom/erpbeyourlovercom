@@ -196,6 +196,36 @@ def ok(response):
         raise RuntimeError("IMAP operation rejected")
     return data
 
+def sent_folder(lines):
+    # Some providers expose a localized mailbox without a SPECIAL-USE flag.
+    known = {"Sent", "Sent Messages", "Sent Items", "Sent Mail", "&XfJT0ZAB-",
+             "&XfJT0ZABkK5O9g-", "&XfJT0ZCuTvY-", "&XfJT0ZABdoSQrk72-"}
+    candidates = set()
+    for line in lines or ():
+        if not isinstance(line, bytes):
+            continue
+        match = re.fullmatch(rb'\(([^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?:"([^"]+)"|([^ ]+))', line.strip())
+        if not match:
+            continue
+        flags = match[1].lower().split()
+        name = match[2] or match[3]
+        if b"\\noselect" in flags or not re.fullmatch(rb"[a-zA-Z0-9 &+,._/-]{1,120}", name):
+            continue
+        name = name.decode("ascii")
+        if b"\\sent" in flags:
+            return name
+        if name in known:
+            candidates.add(name)
+    return next(iter(candidates)) if len(candidates) == 1 else "Sent"
+
+
+class SyncFailure(RuntimeError):
+    """Only fixed stage codes cross the service boundary."""
+    def __init__(self, stage):
+        super().__init__(stage)
+        self.stage = stage
+
+
 def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
@@ -216,21 +246,19 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
     client = factory(IMAP_HOST, IMAP_PORT, ssl_context=tls_context(), timeout=TIMEOUT)
     try:
         guard()
+        stage = "login"
         ok(client.login(credentials["address"], credentials["password"]))
         guard()
+        stage = "list"
         remote = folder
         if folder == "Sent" and hasattr(client, "list"):
             status, lines = client.list()
             if status == "OK":
-                for line in lines:
-                    if not isinstance(line,bytes):
-                        continue
-                    match = re.fullmatch(rb'\(([^)]*)\) (?:"[^"]*"|NIL) "?([a-zA-Z0-9 &+,._/-]{1,120})"?',line)
-                    if match and b"\\sent" in match[1].lower().split():
-                        remote = match[2].decode("ascii")
-                        break
+                remote = sent_folder(lines)
             guard()
+        stage = "select_" + ("mapped" if remote != folder else "default")
         ok(client.select('"' + remote + '"', readonly=True))
+        stage = "uidvalidity"
         tag, values = client.response("UIDVALIDITY")
         if tag != "UIDVALIDITY" or not values or not isinstance(values[-1], bytes) or not values[-1].isdigit():
             raise RuntimeError("missing UIDVALIDITY")
@@ -239,7 +267,10 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         last, floor = store.observe_epoch(mailbox, folder, epoch, since.isoformat() if since else None)
         floor = date.fromisoformat(floor)
         month = ("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")[floor.month-1]
-        criteria = ["UID", str(last+1) + ":*", "SINCE", f"{floor.day:02d}-{month}-{floor.year}"]
+        # Use the provider-supported date predicate and apply the local UID
+        # boundary before fetching. Never request unrestricted history.
+        stage = "search"
+        criteria = ["SINCE", f"{floor.day:02d}-{month}-{floor.year}"]
         guard()
         data = ok(client.uid("SEARCH", None, *criteria))
         if not data or not isinstance(data[0], bytes):
@@ -248,6 +279,7 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         count = 0
         for uid in ids[:limit]:
             guard()
+            stage = "fetch_size"
             metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
             joined = b" ".join(x for x in metadata if isinstance(x, bytes))
             size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
@@ -256,18 +288,32 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
                 # Do not skip/advance beyond an oversized or unverifiable message.
                 raise ValueError("message metadata rejected")
             guard()
+            stage = "fetch_body"
             values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
             bodies = [x for x in values if isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], bytes) and isinstance(x[1], bytes)]
             if len(bodies) != 1:
                 raise RuntimeError("unexpected message body count")
             meta, raw = bodies[0]
-            check_uid = re.search(rb"\bUID\s+(\d+)", meta)
-            if not check_uid or int(check_uid[1]) != uid or len(raw) != int(size[1]):
+            # IMAP permits UID after a literal, in the closing FETCH fragment.
+            trailers = values[values.index(bodies[0])+1:]
+            if trailers and isinstance(trailers[0], bytes) and re.match(rb"^\s*UID ", trailers[0], re.I):
+                meta += b" " + trailers[0]
+            stage = "body_uid"
+            check_uid = re.search(rb"\bUID\s+(\d+)", meta, re.I)
+            if not check_uid or int(check_uid[1]) != uid:
+                raise RuntimeError("message identity mismatch")
+            stage = "body_size"
+            if len(raw) != int(size[1]):
                 raise RuntimeError("message identity/size mismatch")
             guard()
+            stage = "persist"
             store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True)
             count += 1
         return {"epoch": epoch, "processed": count, "more": len(ids) > limit}
+    except (PermissionError, ValueError):
+        raise
+    except Exception as exc:
+        raise SyncFailure("imap_" + stage) from exc
     finally:
         try:
             client.logout()

@@ -90,6 +90,22 @@ class FakeIMAP:
         pass
 
 class TestProtocols(unittest.TestCase):
+    def test_localized_sent_and_post_literal_uid(self):
+        from protocols import sent_folder
+        self.assertEqual('&XfJT0ZAB-',sent_folder([rb'(\HasNoChildren) "/" "&XfJT0ZAB-"']))
+        self.assertEqual('Sent',sent_folder([rb'(\Noselect) "/" "&XfJT0ZAB-"']))
+        class Provider(FakeIMAP):
+            def uid(self, command, *args):
+                if command=="SEARCH":
+                    self.criteria=args
+                    assert "UID" not in args
+                if command=="FETCH" and args[1]=="(UID BODY.PEEK[])":
+                    raw=self.messages[int(args[0])]
+                    return "OK",[(b"1 (BODY[] {123}",raw),b" UID 1)"]
+                return super().uid(command,*args)
+        fake=Provider({1:mail()})
+        self.assertEqual(1,sync_folder(self.store,"m1",since=date(2026,12,1),factory=fake)["processed"])
+        self.assertEqual(0,sync_folder(self.store,"m1",factory=fake)["processed"])
     def test_sent_special_use_and_html_only_inert_preview(self):
         class Sent(FakeIMAP):
             def list(self):
