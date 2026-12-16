@@ -25,9 +25,10 @@ def tags(store, actor, mailbox, data=None):
                 tag, page = data['tag'], data['page']
                 if type(page) is not int or not 0 <= page <= 100000 or (tag != 'all' and not exists(tag)):
                     raise ValueError()
-                rows = c.execute("""SELECT id,raw FROM message WHERE mailbox_id=? AND id IN
+                rows = c.execute("""SELECT m.id,m.raw FROM message m JOIN message_order_time t ON t.message_id=m.id
+                    WHERE m.mailbox_id=? AND m.id IN
                     (SELECT mid FROM workspace_mark WHERE mailbox=? AND (?='all' OR tag=?))
-                    ORDER BY rowid DESC LIMIT 21 OFFSET ?""",(mailbox,mailbox,tag,tag,page*20)).fetchall()
+                    ORDER BY t.sort_at DESC, m.rowid DESC LIMIT 21 OFFSET ?""",(mailbox,mailbox,tag,tag,page*20)).fetchall()
                 items = []
                 for mid, raw in rows[:20]:
                     p = message_preview(store.open(raw,'message',mailbox,mid))

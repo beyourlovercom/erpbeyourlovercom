@@ -25,10 +25,19 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         if epoch is not None and epoch!=current:raise ValueError("folder cursor changed; refresh")
         # Group identical copies before applying the page boundary. Only current
         # UIDVALIDITY is visible, so an epoch change cannot mix stale folders.
-        rows=c.execute("""SELECT message_id,MAX(uid) AS folder_uid FROM inbox_uid
-            WHERE mailbox_id=? AND folder=? AND epoch=?
-            GROUP BY message_id HAVING MAX(uid)<? ORDER BY folder_uid DESC LIMIT ?""",
-            (mailbox,FOLDERS[folder],current,before if before is not None else 4294967296,limit+1)).fetchall()
+        args=(mailbox,FOLDERS[folder],current)
+        grouped="""WITH grouped AS (SELECT message_id,MAX(uid) AS folder_uid
+            FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=? GROUP BY message_id) """
+        boundary=""
+        if before is not None:
+            anchor=c.execute(grouped + """SELECT t.sort_at FROM grouped g
+                JOIN message_order_time t ON t.message_id=g.message_id WHERE g.folder_uid=?""",args+(before,)).fetchone()
+            if anchor is None:raise ValueError("folder cursor changed; refresh")
+            boundary="WHERE (t.sort_at,g.folder_uid)<(?,?)"
+            args+=(anchor[0],before)
+        rows=c.execute(grouped + """SELECT g.message_id,g.folder_uid FROM grouped g
+            JOIN message_order_time t ON t.message_id=g.message_id """ + boundary +
+            " ORDER BY t.sort_at DESC,g.folder_uid DESC LIMIT ?",args+(limit+1,)).fetchall()
         items=[]
         for mid,uid in rows[:limit]:
             item=c.execute("SELECT raw,thread_id FROM message WHERE id=? AND mailbox_id=?",(mid,mailbox)).fetchone()

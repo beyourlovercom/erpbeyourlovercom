@@ -18,7 +18,7 @@ type Row = {
 type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type Cursor = { epoch: number; before: number } | number
-type Sync = { state: string; message_count: number; completed: number }
+type Sync = { state: string; message_count: number; completed: number; error?: string | null }
 const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
     canOrders: boolean
@@ -36,6 +36,17 @@ const states: Record<string, string> = {
     sending: '发送中',
     accepted: 'SMTP 已接受，待确认收件',
     submitted: '已提交',
+}
+const syncErrors: Record<string, string> = {
+    imap_body_incomplete: '邮件未完整返回，未保存',
+    imap_body_uid: '邮件 UID 校验失败，未保存',
+    imap_message_too_large: '邮件超过 10 MiB 上限，未保存',
+    imap_body_size: '邮件大小校验失败，未保存',
+    imap_login: '邮箱认证失败',
+    imap_search: '无法读取邮箱中的邮件列表',
+}
+function syncError(error?: string | null) {
+    return (error && syncErrors[error]) || '同步未完成，未通过的邮件未保存'
 }
 const tags = ref<Tag[]>([]),
     total = ref(0),
@@ -369,6 +380,9 @@ async function send() {
                         同步状态
                         <div v-for="key in ['inbox', 'sent']" :key="key">
                             {{ folders[key] }} · {{ states[sync[key]?.state] || '暂无状态' }}
+                            <div v-if="sync[key]?.state === 'failed'" role="status">
+                                {{ syncError(sync[key]?.error) }}
+                            </div>
                             <div v-if="sync[key]?.completed">
                                 {{ new Date(sync[key].completed * 1000).toLocaleString() }}
                             </div>
