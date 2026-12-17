@@ -11,7 +11,8 @@ ID=re.compile(r"[a-f0-9]{32}")
 ACTOR=re.compile(r"erp-[1-9][0-9]{0,18}")
 
 class PilotWorker:
-    def __init__(self,store,actor,mailbox,approved_address,*,imap_factory=None,smtp_factory=None,allow_network=False,guard=None):
+    def __init__(self,store,actor,mailbox,approved_address,*,imap_factory=None,smtp_factory=None,allow_network=False,guard=None,observe_seen=False):
+        self.observe_seen=observe_seen
         if not ACTOR.fullmatch(actor) or not ID.fullmatch(mailbox):
             raise ValueError("explicit pilot mailbox and actor required")
         self.store,self.actor,self.mailbox=store,actor,mailbox
@@ -70,4 +71,4 @@ class PilotWorker:
         with self.store.tx() as c:
             old=c.execute("SELECT since_date FROM folder_cursor WHERE mailbox_id=? AND folder=?",(self.mailbox,folder)).fetchone()
         floor=None if old else (today or date.today())-timedelta(days=30)
-        return sync_folder(self.store,self.mailbox,folder=folder,since=floor,limit=limit,factory=self.imap,allow_network=self.live,guard=checked)
+        return sync_folder(self.store,self.mailbox,folder=folder,since=floor,limit=limit,factory=self.imap,allow_network=self.live,guard=checked,observe_seen=self.observe_seen)

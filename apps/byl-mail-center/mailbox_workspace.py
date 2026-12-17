@@ -49,7 +49,10 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
                 try:return str(headers.get(name,""))[:n]
                 except (ValueError,TypeError,UnicodeError):return ""
             preview=message_preview(raw)
-            items.append({"snippet":preview["text"][:100],"files":len(preview["attachments"]),"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
+            flags = c.execute("""SELECT seen,observed_at FROM imap_uid_seen
+                WHERE mailbox_id=? AND folder=? AND epoch=? AND uid=?""",(mailbox,FOLDERS[folder],current,uid)).fetchone()
+            extra = {"unread": not bool(flags[0]), "seen_observed_at": flags[1]} if flags and folder=="inbox" else {}
+            items.append({**extra,"snippet":preview["text"][:100],"files":len(preview["attachments"]),"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
                 "from":value("From",1000),"to":value("To",1000),"date_header":value("Date",128)})
         next_page={"epoch":current,"before":rows[limit-1][1]} if len(rows)>limit else None
         return {"folder":folder,"items":items,"next":next_page,
