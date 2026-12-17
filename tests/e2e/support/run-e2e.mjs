@@ -52,6 +52,7 @@ async function runFoundation() {
     if(process.env.BYL_E2E_SUITE==='billing-manager-finance') env.ERP_BILLING_MANAGER_FINANCE_ENABLED='true';
     if (process.env.BYL_E2E_SUITE === 'mailbox-offline') env.BYL_MAIL_CENTER_PILOT = 'false';
     if (['ticket-os','ticket-os-claims'].includes(process.env.BYL_E2E_SUITE)) env.ERP_TICKET_OS_ENABLED = 'true';
+    if (['ticket-os','ticket-os-claims'].includes(process.env.BYL_E2E_SUITE)) env.ERP_TICKET_OS_EXTENDED_ENABLED = 'true';
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
     }

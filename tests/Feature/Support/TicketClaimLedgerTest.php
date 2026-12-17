@@ -24,7 +24,7 @@ final class TicketClaimLedgerTest extends TestCase
     {
         parent::setUp();
         $this->withoutVite();
-        config(['ticket_os.enabled'=>true]);
+        config(['ticket_os.enabled'=>true,'ticket_os.extended'=>true]);
     }
 
     private function user(array $keys):User
