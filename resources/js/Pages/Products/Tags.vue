@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, Link, router, useForm } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -45,6 +46,7 @@ function applyBatch(){
   batch.product_ids=[...editIds.value]
   batch.transform(data=>tagAction.value?{product_ids:data.product_ids,action:data.action,tag_ids:data.tag_ids}:{product_ids:data.product_ids,action:data.action,value:data.value}).post('/products/tags/bulk',{preserveScroll:true,onSuccess:()=>{editOpen.value=false;selection.value=[]}})
 }
+const rowActions = useGridActions(() => [historical('view_product','详情'),...(props.canOperate?[historical('retry_tag_sync','重试')]:[])])
 const columns=computed<ColDef<Row>[]>(()=>[
   {colId:'sku',field:'sku',headerName:'SKU',width:155,sortable:false,filter:false,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:Row)=>'/products/'+r.id}},
   {colId:'name',field:'name',headerName:'产品名称',width:230,sortable:false,filter:false,tooltipField:'name'},
@@ -54,7 +56,7 @@ const columns=computed<ColDef<Row>[]>(()=>[
   {colId:'stock_labels',field:'stock_label',headerName:'库存状态',width:180,sortable:false,filter:false,tooltipField:'stock_label'},
   {colId:'woo_sale_state',field:'woo_sale_state',headerName:'官网状态',width:230,sortable:false,filter:false,tooltipField:'woo_sale_state'},
   {colId:'woo_checked_at',field:'woo_checked_at',headerName:'最近核实',width:190,sortable:false,filter:false,initialHide:true},
-  {colId:'actions',headerName:'操作',width:110,sortable:false,filter:false,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:Row)=>[{label:'详情',href:'/products/'+r.id},...(props.canOperate&&r.woo_sync_status==='failed'?[{label:'重试',onClick:()=>router.post('/products/'+r.id+'/tags/retry-sale-sync',{}, {preserveScroll:true})}]:[])]}},
+  {colId:'actions',headerName:'操作',width:110,sortable:false,filter:false,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(r:Row)=>[{id:'view_product',label:'详情',href:'/products/'+r.id},...(props.canOperate&&r.woo_sync_status==='failed'?[{id:'retry_tag_sync',label:'重试',onClick:()=>router.post('/products/'+r.id+'/tags/retry-sale-sync',{}, {preserveScroll:true})}]:[])]}},
 ])
 const selectedDefinition=ref<number|null>(null)
 const definition=useForm({name:'',color:'#64748b',sequence:0,is_active:true})
@@ -87,7 +89,7 @@ function saveDefinition(){
           <p v-for="(error,key) in definition.errors" :key="key" role="alert">{{error}}</p>
         </form>
       </details>
-      <GlobalGrid :key="gridEpoch" namespace="grid.products.tags.v1" title="产品标签" :rows="gridRows" :columns="columns" :required-column-ids="requiredColumns" :page="pager"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" :key="gridEpoch" namespace="grid.products.tags.v1" title="产品标签" :rows="gridRows" :columns="columns" :required-column-ids="requiredColumns" :page="pager"
         :search="filters.search" search-placeholder="搜索 SKU / 产品名称 / 69码" :enable-selection="canOperate" page-local-selection :default-pinned-right="0"
         @selection-change="selectRows" @search-change="value=>{filters.search=value;filter()}" @page-change="filter" @page-size-change="size=>{if(size!=='all'){filters.per_page=size;filter()}}">
         <template #actions>

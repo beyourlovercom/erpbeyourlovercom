@@ -21,6 +21,21 @@ const params = () => ({
 
 describe('G-P1 compact cumulative Speeda history actions', () => {
   afterEach(() => { document.querySelectorAll('.domestic-pending-compact-menu,.domestic-pending-popover').forEach(n => n.remove()) })
+  it('applies saved order and visibility only to eligible actions in both layouts', async () => {
+    const defs = ['fill_logistics','confirm_shipment','reopen_review','reject','sync_tracking'].map(id=>({id,label:id,legacyVisible:true}))
+    const choices = [{id:'reject',visible:true},{id:'fill_logistics',visible:true},{id:'confirm_shipment',visible:false},{id:'reopen_review',visible:false},{id:'sync_tracking',visible:true}]
+    for (const compactActions of [false,true]) {
+      const p={...params(),compactActions,actionDefinitions:defs,getActionChoices:()=>choices}
+      const view=mount(Cell,{props:{params:p},attachTo:document.body})
+      if(compactActions) await view.get('button[aria-label="操作"]').trigger('click')
+      const buttons=compactActions?[...document.querySelectorAll('.domestic-pending-compact-menu button')].map(b=>b.textContent):view.findAll('button').map(b=>b.text())
+      expect(buttons).toEqual(['驳回','填写物流'])
+      view.unmount()
+    }
+    const denied=mount(Cell,{props:{params:{...params(),compactActions:false,canOperate:false,canReview:false,actionDefinitions:defs,getActionChoices:()=>choices}}})
+    expect(denied.findAll('button')).toHaveLength(0)
+    denied.unmount()
+  })
   it('saves horizontal space and reuses the guarded inline shipment editor', async () => {
     const p = params()
     const view = mount(Cell, { props: { params: p }, attachTo: document.body })

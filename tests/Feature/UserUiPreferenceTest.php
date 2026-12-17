@@ -109,4 +109,39 @@ final class UserUiPreferenceTest extends TestCase
         $this->putJson($url,['value'=>$changed,'baseRevision'=>$saved])->assertOk()->assertJsonPath('value.fixedLeftIds',[]);
         $this->actingAs(User::factory()->create())->getJson($url)->assertOk()->assertJsonPath('value',null);
     }
+    public function test_empty_action_preferences_remain_empty_for_the_same_view_and_actor(): void
+    {
+        $owner=User::factory()->create();
+        $another=User::factory()->create();
+        $pending='/ui/preferences/grid.logistics.domestic.pending.global.v1';
+        $all='/ui/preferences/grid.logistics.domestic.all.global.v1';
+        $state=['version'=>1,'columns'=>[['colId'=>'order','hide'=>false,'width'=>184],['colId'=>'actions','hide'=>false,'width'=>205]],
+            'fixedLeftIds'=>['order'],'fixedRightIds'=>['actions'],'pinnedLeft'=>1,'pinnedRight'=>1,'pageSize'=>50];
+        $rev=$this->actingAs($owner)->getJson($pending)->assertOk()->json('revision');
+        $updated=$this->putJson($pending,['value'=>$state+['actionChoices'=>[]],'baseRevision'=>$rev])->assertOk()->json('revision');
+        $this->putJson($pending,['value'=>$state,'baseRevision'=>$rev])->assertConflict();
+        $this->putJson($pending,['value'=>$state,'baseRevision'=>$updated])->assertOk()->assertJsonPath('value.actionChoices',[])
+            ->assertJsonPath('value.fixedLeftIds',['order'])->assertJsonPath('value.fixedRightIds',['actions']);
+        $this->getJson($all)->assertOk()->assertJsonPath('value',null);
+        $this->actingAs($another)->getJson($pending)->assertOk()->assertJsonPath('value',null);
+    }
+
+    public function test_action_choices_are_revision_protected_and_compact_validated(): void
+    {
+        $user=User::factory()->create();
+        $url='/ui/preferences/grid.actions.test';
+        $revision=$this->actingAs($user)->getJson($url)->json('revision');
+        $layout=['version'=>1,'compactColumns'=>array_map(fn ($i)=>['field'.str_repeat('x',50).$i,0,100,null],range(1,1200)),
+            'fixedLeftIds'=>['field1'],'fixedRightIds'=>[],'pinnedLeft'=>1,'pinnedRight'=>0,
+            'actionChoices'=>[['id'=>'fill_logistics','visible'=>true],['id'=>'reject','visible'=>false]]];
+        $saved=$this->putJson($url,['value'=>$layout,'baseRevision'=>$revision])->assertOk()->json('revision');
+        $old=$layout; unset($old['actionChoices']);
+        $this->putJson($url,['value'=>$old,'baseRevision'=>$saved])->assertOk()->assertJsonPath('value.actionChoices.1.id','reject');
+        $changed=$layout; $changed['actionChoices'][1]['visible']=true;
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$revision])->assertConflict();
+        $this->putJson($url,['value'=>$changed,'baseRevision'=>$saved])->assertOk()->assertJsonPath('value.actionChoices.1.visible',true);
+        $changed['actionChoices'][]=['id'=>'reject','visible'=>true];
+        $this->putJson($url,['value'=>$changed])->assertUnprocessable();
+    }
+
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -106,6 +107,7 @@ const rows=computed<GridListRow[]>(()=>props.reviews.data.map(row=>({
   known_subtotal:row.cost?.known_subtotal_cny??null,kind:row.decision_source==='child_reallocation'?'子单变更':row.decision_source==='automatic'?'自动分仓':'人工提交',
   order_url:'/customers/orders/'+(row.parent_order_id||row.order_id),
 })))
+const rowActions = useGridActions(() => [historical('open_review','审核')])
 const columns:ColDef<GridListRow>[]=[
   gridColumn({colId:'order_number',field:'order_number',headerName:'订单号',width:160,pinned:'left',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
   gridColumn({field:'sku',headerName:'SKU',width:180}),
@@ -128,7 +130,7 @@ const columns:ColDef<GridListRow>[]=[
   gridColumn({field:'contact',headerName:'订单联络人',width:135,hide:true}),
   gridColumn({field:'submitter',headerName:'提交人',width:130}),
   gridColumn({field:'submitted_at',headerName:'提交时间（北京时间）',width:195}),
-  gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>[{label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
+  gridColumn({colId:'actions',headerName:'操作',width:110,pinned:'right',cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(r:GridListRow)=>[{id:'open_review',label:'审核',onClick:()=>openReview(Number(r.id))}]}}),
 ]
 function navigate(page=1,perPage=props.reviews.per_page,search=props.search??''){
   if(batchBusy.value)return
@@ -218,7 +220,7 @@ async function save(){
         <button type="button" class="erp-btn erp-btn-primary" data-testid="cost-review-save" :disabled="saving||batchBusy" @click="save">保存</button>
       </header>
       <p v-if="feedback&&!opened" role="alert" class="text-sm text-red-700">{{ feedback }}</p>
-      <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="orderFields?2:1"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="orderFields?2:1"
         :field-groups="{'订单信息':['order_number','original_number','order_date','order_kind','source_type','sku','material_full_name','quantity','amount','country','recipient','contact'],'费用审核':['warehouse','channel','estimated_usd','known_subtotal','reasons','cost_detail','kind','submitter','submitted_at'],'操作':['actions']}"
         namespace="grid.logistics.allocation-cost-review.v1" title="分仓费用审核" :rows="rows" :columns="columns"
         :required-column-ids="['order_number','estimated_usd','actions']" :page="reviews" :search="search??''"

@@ -10,6 +10,7 @@ import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
+import {resolveGridActionChoices,type GridActionChoice} from '../../Components/DataGrid/gridActionPreference'
 import OrderWarehouseRouteGridCell from '../../Components/Orders/OrderWarehouseRouteGridCell.vue'
 import OrderWorkflowGridCell from '../../Components/Orders/OrderWorkflowGridCell.vue'
 import { gridColumn, useGlobalGridListAdapter, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
@@ -26,6 +27,8 @@ type TingonRow = {
 }
 type Pager={data:TingonRow[];current_page:number;last_page:number;per_page:number;total:number}
 const props=defineProps<{orderFields?:OrderFieldRegistryProjection|null; orders:Pager;view:string;search:string;canOperate:boolean;carrierOptions:{value:string;label:string}[];canEditWarehouseRoute?:boolean;warehouseRouteOptions?:{code:string;name:string}[];canEditWorkflowStatus?:boolean;workflowStatusOptions?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]}>()
+const actionDefinitions=computed(()=>props.canOperate?[{id:'edit_shipment',label:'编辑 / 确认发货',legacyVisible:true}]:[])
+const actionChoices=ref<GridActionChoice[]>(resolveGridActionChoices(actionDefinitions.value))
 const tabs=[
   {key:'pending',label:'待 Tingon 发货'},
   {key:'brand',label:'Tingon 品牌订单'},
@@ -115,10 +118,11 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'status',field:'status',headerName:'发货状态',width:115}),
   gridColumn({colId:'actions',field:'order_id',headerName:'操作',width:165,minWidth:165,
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',compactActions:false,
+      actionDefinitions:actionDefinitions.value,getActionChoices:()=>actionChoices.value,
       actionsFor:(row:GridListRow)=>{
         const original=props.orders.data.find(x=>x.id===row.id)
         return original?.can_edit&&props.canOperate
-          ? [{label:'编辑 / 确认发货',onClick:()=>open(original)}]
+          ? [{id:'edit_shipment',label:'编辑 / 确认发货',onClick:()=>open(original)}]
           : []
       },
     },
@@ -138,6 +142,7 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
           @click="changeView(t.key)">{{t.label}}</button>
       </div>
       <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="2" :field-groups="{'订单信息':['contact','order','recipient','country','sku','workflow_status','route'],'物流信息':['warehouse','carrier','tracking','status'],'操作':['actions']}" namespace="grid.logistics.tingon.v1" title="Tingon发货" :columns="columns"
+        :action-definitions="actionDefinitions" @action-choices-change="actionChoices=$event"
         :rows="rows" :page="props.orders" :search="props.search"
         :required-column-ids="['order','workflow_status','route']" row-identity-key="id"
         :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterContactColumn"

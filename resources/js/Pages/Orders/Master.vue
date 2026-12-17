@@ -7,6 +7,7 @@ import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import type { ColDef } from 'ag-grid-community'
 import { computed, defineAsyncComponent, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
+import {resolveGridActionChoices,type GridActionChoice} from '../../Components/DataGrid/gridActionPreference'
 import OrderOmsTransfer from '../../Components/Orders/OrderOmsTransfer.vue'
 import OrderWorkflowGridCell from '../../Components/Orders/OrderWorkflowGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
@@ -39,6 +40,8 @@ const props = defineProps<{
   canImportOmsOrders: boolean
   canConfirmOmsOrders: boolean
 }>()
+const actionDefinitions=computed(()=>[...(props.canResolveException?[{id:'resolve_exception',label:'解除异常',legacyVisible:true}]:[]),{id:'view_order',label:'查看订单',legacyVisible:true}])
+const actionChoices=ref<GridActionChoice[]>(resolveGridActionChoices(actionDefinitions.value))
 
 const search = ref(props.filters.search ?? '')
 const kind = ref(props.filters.kind ?? 'all')
@@ -155,7 +158,8 @@ const columns: ColDef<GridListRow>[] = [
   gridColumn({ colId: 'owner', field: 'owner', headerName: '负责人', width: 120 }),
   gridColumn({ colId: 'actions', field: 'id', headerName: '操作', width: 185, pinned: 'right',
     cellRenderer: GlobalGridCell, cellRendererParams: { mode: 'actions',
-      actionsFor: (row: GridListRow) => {const order=props.orders.data.find(o=>o.id===Number(row.id));return [...(order&&props.canResolveException&&view.value==='exception'&&order.archive_state==='normal'?[{label:'解除异常',onClick:()=>void resolveException(order)}]:[]),{ label: row.archive_state === '回收站' ? '回收站' : '查看', href: String(row.order_url) }]}  } }),
+      actionDefinitions:actionDefinitions.value,getActionChoices:()=>actionChoices.value,
+      actionsFor: (row: GridListRow) => {const order=props.orders.data.find(o=>o.id===Number(row.id));return [...(order&&props.canResolveException&&view.value==='exception'&&order.archive_state==='normal'?[{id:'resolve_exception',label:'解除异常',onClick:()=>void resolveException(order)}]:[]),{ id:'view_order',label: row.archive_state === '回收站' ? '回收站' : '查看', href: String(row.order_url) }]}  } }),
 ]
 const fieldGroups = { '订单基本信息':['order_number','contact','external_number','kind','collaboration_partner','source','owner'], '状态及时间':['status','workflow_status','archive_state','date'], '仓库及商品':['warehouse','sku','material_full_name'], '收件信息':['recipient','email'], '操作':['actions'] }
 const filterColumns = computed(()=>['order_number', 'contact', 'external_number', 'recipient', 'sku', 'warehouse', 'status', 'date', 'source',...(props.registryQueryColumns??[])])
@@ -187,6 +191,7 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
       </form>
       <Suspense>
         <GlobalGrid :order-fields="orderFields" :registry-query-columns="registryQueryColumns"
+          :action-definitions="actionDefinitions" @action-choices-change="actionChoices=$event"
           namespace="grid.orders.master.v1" :column-settings-version="2" :field-groups="fieldGroups" :cell-text-selection="true" title="订单总表" :rows="rows" :columns="columns" :required-column-ids="['order_number']"
           :page="orders" :show-search="false" :enable-selection="false"
           :sort="{ colId: props.filters.sort ?? 'date', direction: props.filters.direction === 'asc' ? 'asc' : 'desc' }"

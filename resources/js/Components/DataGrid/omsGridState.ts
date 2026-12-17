@@ -1,4 +1,5 @@
 import type { ColumnState } from 'ag-grid-community'
+import { resolveGridActionChoices, type GridActionChoice } from './gridActionPreference'
 
 export type OmsDensity = 'compact' | 'standard'
 export type OmsGridPreference = {
@@ -9,6 +10,7 @@ export type OmsGridPreference = {
   fixedLeftIds?: string[]
   fixedRightIds?: string[]
   defaultHiddenIds?: string[]
+  actionChoices?: GridActionChoice[]
   density: OmsDensity
   pageSize: number | 'all'
 }
@@ -118,12 +120,12 @@ export function resizeFixedSide(fixed: {left:string[];right:string[]}, side:'lef
   return {...fixed,[side]:[...selected,...extra,...unavailable]}
 }
 
-export function restoreSavedGridColumns(saved: ColumnState[], current: ColumnState[], fixed: {left: string[]; right: string[]}, required: ReadonlySet<string>) {
+export function restoreSavedGridColumns(saved: ColumnState[], current: ColumnState[], fixed: {left: string[]; right: string[]}, required: ReadonlySet<string>, hideableFixed: ReadonlySet<string> = new Set()) {
   const known = new Set(current.map(c => c.colId))
   const savedIds = new Set(saved.map(c => c.colId))
   const left = new Set(fixed.left), right = new Set(fixed.right)
   const columns = [...saved.filter(c => known.has(c.colId)), ...current.filter(c => !savedIds.has(c.colId)).map(c => ({...c, hide: true}))].map(c => ({
-    ...c, hide: required.has(c.colId) || left.has(c.colId) || right.has(c.colId) ? false : !!c.hide,
+    ...c, hide: required.has(c.colId) || ((left.has(c.colId) || right.has(c.colId)) && !hideableFixed.has(c.colId)) ? false : !!c.hide,
     pinned: left.has(c.colId) ? 'left' as const : right.has(c.colId) ? 'right' as const : null,
   }))
   const byId = new Map(columns.map(c => [c.colId,c]))
@@ -196,6 +198,7 @@ export function sanitizeOmsGridPreference(
   return {
     version: 1,
     columns,
+    ...(Array.isArray(value.actionChoices) ? {actionChoices: resolveGridActionChoices([], value.actionChoices)} : {}),
     ...(fixedLeftIds !== undefined && fixedRightIds !== undefined ? {fixedLeftIds, fixedRightIds} : {}),
     ...(defaultHiddenIds?.length ? {defaultHiddenIds} : {}),
     pinnedLeft: count(value.pinnedLeft),

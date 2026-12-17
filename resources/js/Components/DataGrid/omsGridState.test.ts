@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { clampPinnedCounts, pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, sanitizeOmsGridPreference, sanitizeLegacyNativeGridPreference, serializeOmsGridPreference } from './omsGridState'
 
 describe('OMS Grid preference normalization', () => {
+  it('retains action choices and fixed identities across compact serialization and restore', () => {
+    const columns=Array.from({length:400},(_,i)=>({colId:`field${i}`,hide:false}))
+    const value={version:1 as const,columns,pinnedLeft:1,pinnedRight:1,fixedLeftIds:['field0'],fixedRightIds:['field399'],density:'compact' as const,pageSize:50,actionChoices:[{id:'hidden_permission',visible:true},{id:'reject',visible:false}]}
+    const restored=retainOmsGridPreference(serializeOmsGridPreference(value),columns.map(c=>c.colId))!
+    expect(restored.actionChoices).toEqual(value.actionChoices)
+    expect(restored.fixedLeftIds).toEqual(value.fixedLeftIds)
+    expect(restored.fixedRightIds).toEqual(value.fixedRightIds)
+  })
   it('reserves a scrollable middle column and clamps invalid pin counts', () => {
     expect(clampPinnedCounts(6, 2, 1)).toEqual({ left: 2, right: 1 })
     expect(clampPinnedCounts(3, 9, 9)).toEqual({ left: 2, right: 0 })
@@ -174,4 +182,15 @@ it('preserves metadata for temporarily unauthorized fields without rendering the
  const restored=restoreSavedGridColumns(edited,[{colId:'a'},{colId:'restricted'},{colId:'c'}],fixed,new Set())
  expect(restored.map(c=>[c.colId,c.pinned])).toEqual([['restricted','left'],['a','left'],['c','right']])
  expect(restored[0].width).toBe(203)
+})
+
+
+it('hides an optional pinned action column without moving its saved right identity',()=>{
+  const columns = [{colId:'order',hide:true,width:160},{colId:'status',hide:false,width:110},{colId:'actions',hide:true,width:170}]
+  const fixed = {left:['order'],right:['actions']}
+  const result=restoreSavedGridColumns(columns,columns,fixed,new Set(),new Set(['actions']))
+  expect(result.map(c=>[c.colId,c.hide,c.pinned,c.width])).toEqual([
+    ['order',false,'left',160],['status',false,null,110],['actions',true,'right',170],
+  ])
+  expect(restoreSavedGridColumns(columns,columns,fixed,new Set(['actions']),new Set(['actions'])).at(-1)?.hide).toBe(false)
 })

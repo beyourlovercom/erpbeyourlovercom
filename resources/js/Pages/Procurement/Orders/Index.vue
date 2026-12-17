@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../../Components/DataGrid/useGridActions'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -94,6 +95,7 @@ const globalRows = computed<GridRow[]>(() => visibleOrders.value.map(order => ({
   display_logistics:[order.carrier,order.tracking_number].filter(Boolean).join(' · ') || '—',
   display_updated:order.updated_at ? new Date(order.updated_at).toLocaleString('zh-CN') : '—',
 })))
+const rowActions = useGridActions(() => [historical('view_purchase','查看'),...(props.orderFields?[historical('view_source_order','源订单')]:[])])
 const globalColumns: ColDef<GridRow>[] = [
   {colId:'procurement',field:'procurement_number',headerName:'采购单',width:194,
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/purchase/orders/'+r.id}},
@@ -107,7 +109,7 @@ const globalColumns: ColDef<GridRow>[] = [
   {colId:'updated',field:'display_updated',headerName:'更新',width:185},
   {colId:'actions',field:'id',headerName:'操作',width:155,
     cellRenderer:GlobalGridCell,cellRendererParams:{
-      mode:'actions',actionsFor:(r:GridRow)=>[{label:'查看',href:'/purchase/orders/'+r.id},...(props.orderFields&&r.source_order_erp_id?[{label:'源订单',href:'/orders/'+r.source_order_id}]:[])],
+      mode:'actions',...rowActions.renderer,actionsFor:(r:GridRow)=>[{id:'view_purchase',label:'查看',href:'/purchase/orders/'+r.id},...(props.orderFields&&r.source_order_erp_id?[{id:'view_source_order',label:'源订单',href:'/orders/'+r.source_order_id}]:[])],
     }},
 ]
 const gridPager = computed(() => props.gridOrders ? ({
@@ -158,7 +160,7 @@ const logistics = (order: ProcurementRow) => {
       </form>
 
       <div v-if="globalGridPilotEnabled" class="desktop-list">
-        <GlobalGrid namespace="grid.procurement.orders.global.v1" title="采购订单 · Global Grid V1"
+        <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" namespace="grid.procurement.orders.global.v1" title="采购订单 · Global Grid V1"
           :columns="globalColumns" :rows="globalRows" :page="gridPager"
           :order-fields="orderFields" order-field-row-key="source_order_id" :column-settings-version="orderRegistryPilotEnabled?2:1"
           :search="filters.search ?? ''" search-placeholder="搜索全部采购单 / 订单号 / SKU / 商品..."

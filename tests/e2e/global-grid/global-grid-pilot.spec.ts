@@ -2425,3 +2425,69 @@ test('Domestic barcode69 optional product field copies exact value and preserves
   expect(await pins()).toEqual(before)
   console.log('DOMESTIC_BARCODE69_DEFAULT_HIDDEN_COPY_PERSIST_FIXED_PINS_PASS')
 })
+
+
+test('Grid V2.1 domestic preferences survive a fresh session and preserve pinned identities',async({page,browser})=>{
+  const route='/logistics/china?view=pending&global_grid=1'
+  const pref='/ui/preferences/grid.logistics.domestic.pending.global.v1'
+  await page.setViewportSize({width:1440,height:900})
+  await loginThroughUi(page,syntheticUsers().logisticsOperator)
+  const seed=await page.evaluate(async path=>{
+    const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+    const before=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+    const value={version:1,columns:['line','order','status','warehouse_route','sku','quantity','actions'].map(colId=>({colId,hide:false,width:175,sort:null})),pinnedLeft:1,pinnedRight:1,fixedLeftIds:['line'],fixedRightIds:['actions'],density:'compact',pageSize:50}
+    const r=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:before.revision})})
+    return r.status
+  },pref)
+  expect(seed).toBe(200)
+  const open=async (p:typeof page)=>{
+    await p.goto(route,{waitUntil:'domcontentloaded'})
+    const grid=p.getByTestId('erp-global-grid-v1')
+    await expect(grid.locator('.oms-ag-grid')).toHaveCSS('visibility','visible',{timeout:20000})
+    await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+    const dialog=p.getByTestId('grid-v2-settings')
+    await expect(dialog).toBeVisible()
+    return {dialog,grid}
+  }
+  const read=async(p:typeof page)=>p.evaluate(async path=>(await(await fetch(path,{headers:{Accept:'application/json'}})).json()).value,pref)
+  const {dialog,grid}=await open(page)
+  const choice=dialog.getByRole('checkbox',{name:'填写物流',exact:true})
+  await expect(choice).toBeChecked()
+  await choice.uncheck()
+  await dialog.getByRole('button',{name:'保存设置'}).click()
+  await expect.poll(async()=> (await read(page))?.actionChoices?.find((x:{id:string;visible:boolean})=>x.id==='fill_logistics')?.visible).toBe(false)
+  expect((await read(page)).fixedLeftIds).toEqual(['line'])
+  expect((await read(page)).fixedRightIds).toEqual(['actions'])
+  const cells=grid.locator('.ag-cell[col-id="actions"]')
+  await expect(cells.first()).toBeVisible()
+  const menu=cells.getByRole('button',{name:'操作',exact:true}).first()
+  if(await menu.count()){
+    await menu.click()
+    await expect(page.getByRole('button',{name:'填写物流',exact:true})).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }else await expect(cells.getByRole('button',{name:'填写物流',exact:true})).toHaveCount(0)
+  await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+  await dialog.getByRole('checkbox',{name:'操作',exact:true}).uncheck()
+  await expect(dialog.getByRole('checkbox',{name:'填写物流',exact:true})).toBeDisabled()
+  await dialog.getByRole('button',{name:'保存设置'}).click()
+  await expect.poll(async()=> (await read(page))?.columns?.find((x:{colId:string;hide:boolean})=>x.colId==='actions')?.hide).toBe(true)
+  await expect(grid.locator('.ag-header-cell[col-id="actions"]')).toHaveCount(0)
+  expect((await read(page)).fixedRightIds).toEqual(['actions'])
+  await grid.getByRole('button',{name:'⚙ 列设置'}).click()
+  await dialog.getByRole('checkbox',{name:'操作',exact:true}).check()
+  await expect(dialog.getByRole('checkbox',{name:'填写物流',exact:true})).not.toBeChecked()
+  await dialog.getByRole('button',{name:'保存设置'}).click()
+  await expect.poll(async()=> (await read(page))?.columns?.find((x:{colId:string;hide:boolean})=>x.colId==='actions')?.hide).toBe(false)
+  const peer=await browser.newContext({viewport:{width:680,height:900}})
+  try{
+    const same=await peer.newPage()
+    await loginThroughUi(same,syntheticUsers().logisticsOperator)
+    const fresh=await open(same)
+    await expect(fresh.dialog.getByRole('checkbox',{name:'填写物流',exact:true})).not.toBeChecked()
+    expect((await read(same)).fixedRightIds).toEqual(['actions'])
+    await fresh.dialog.getByRole('checkbox',{name:'填写物流',exact:true}).check()
+    await fresh.dialog.locator('footer').getByRole('button',{name:'取消',exact:true}).click()
+    expect((await read(same)).actionChoices.find((x:{id:string;visible:boolean})=>x.id==='fill_logistics')?.visible).toBe(false)
+  }finally{await peer.close()}
+  console.log('GRID_V21_DOMESTIC_REAL_BROWSER_ACTION_PIN_AND_SESSION_PASS')
+})

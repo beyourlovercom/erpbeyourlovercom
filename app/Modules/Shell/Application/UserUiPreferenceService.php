@@ -44,6 +44,11 @@ final class UserUiPreferenceService
                 || ($protected && (! $incoming || $baseRevision === null))) {
                 return ['conflict'=>true, 'value'=>$current, 'revision'=>$revision];
             }
+            // A current-revision write from an older client may update the layout,
+            // but cannot erase action settings it does not understand.
+            if (array_key_exists('actionChoices', $current ?? []) && ! array_key_exists('actionChoices', $value)) {
+                $value['actionChoices'] = $current['actionChoices'];
+            }
             $saved = $this->put($user, $namespace, $value);
             return ['conflict'=>false, 'value'=>$saved, 'revision'=>$this->revision($user, $namespace, $saved)];
         }, 3);

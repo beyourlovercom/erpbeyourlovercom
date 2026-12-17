@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { router } from '@inertiajs/vue3'
 import {orderRegistryColumns,orderRegistryGroups,registryAliases,encodeRegistrySelection,type OrderFieldRegistryProjection} from './orderFieldRegistry'
 import OmsGrid from './OmsGrid.vue'
+import type { GridActionChoice, GridActionDefinition } from './gridActionPreference'
 import type { FieldGroups } from './gridFieldCatalog'
 
 type Row = Record<string, unknown>
@@ -11,6 +12,7 @@ type Pager = { current_page: number; last_page: number; per_page: number; total:
 const props = withDefaults(defineProps<{
   namespace: string
   columnSettingsVersion?: 1 | 2
+  actionDefinitions?: GridActionDefinition[]
   fieldGroups?: FieldGroups
   legacyPreferenceNamespaces?: string[]
   title: string
@@ -73,6 +75,7 @@ function requestVisibleOrderFields(ids:string[]){
 const effectiveGroups=computed(()=>orderRegistryGroups(props.fieldGroups,props.orderFields,aliases.value))
 const effectiveRequired=computed(()=>props.orderFields?props.requiredColumnIds.filter(id=>id==='actions'||id==='line'):props.requiredColumnIds)
 const emit = defineEmits<{
+  (event: 'action-choices-change', choices: GridActionChoice[]): void
   (event: 'page-change', page: number): void
   (event: 'page-size-change', size: number | 'all'): void
   (event: 'sort-change', sort: { colId: string; direction: 'asc' | 'desc' | null }): void
@@ -84,7 +87,8 @@ const emit = defineEmits<{
 
 <template>
   <div data-testid="erp-global-grid-v1" class="erp-global-grid-v1">
-    <OmsGrid
+    <OmsGrid :key="namespace"
+      :action-definitions="actionDefinitions" @action-choices-change="emit('action-choices-change', $event)"
       :namespace="namespace" :column-settings-version="columnSettingsVersion" :field-groups="effectiveGroups"
       :legacy-preference-namespaces="legacyPreferenceNamespaces" :column-preference-aliases="aliases"
       :title="title"

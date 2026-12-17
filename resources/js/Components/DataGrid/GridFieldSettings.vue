@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,onBeforeUnmount,nextTick} from 'vue';
 import type {ColumnState} from 'ag-grid-community';
+import {resolveGridActionChoices,type GridActionChoice,type GridActionDefinition} from './gridActionPreference';
 import {changeDraftVisibility,makeColumnDraft,moveDraft,type GridFieldMeta} from './gridFieldCatalog';
-const props=defineProps<{catalog:GridFieldMeta[];state:ColumnState[];requiredIds:string[];left:number;right:number;defaultLeft:number;defaultRight:number;defaultWidths?:Record<string,number|undefined>;defaultOrder?:string[]}>();
-const emit=defineEmits<{(e:'cancel'):void;(e:'save',value:{columns:ColumnState[];left:number;right:number}):void}>();
+const props=defineProps<{catalog:GridFieldMeta[];state:ColumnState[];requiredIds:string[];left:number;right:number;defaultLeft:number;defaultRight:number;defaultWidths?:Record<string,number|undefined>;defaultOrder?:string[];actionDefinitions?:GridActionDefinition[];actionChoices?:GridActionChoice[]}>();
+const emit=defineEmits<{(e:'cancel'):void;(e:'save',value:{columns:ColumnState[];left:number;right:number;actionChoices:GridActionChoice[]}):void}>();
 const draft=ref(makeColumnDraft(props.state,props.catalog,props.requiredIds));
+const actions=ref(resolveGridActionChoices(props.actionDefinitions??[],props.actionChoices));
+const actionMap=computed(()=>new Map((props.actionDefinitions??[]).map(a=>[a.id,a])));
+const knownActions=computed(()=>actions.value.filter(a=>actionMap.value.has(a.id)));
+function toggleAction(id:string,visible:boolean){actions.value=actions.value.map(a=>a.id===id?{...a,visible}:a)}
+function toggleAllActions(visible:boolean){actions.value=actions.value.map(a=>actionMap.value.has(a.id)?{...a,visible}:a)}
+let draggedAction='';
+function dropAction(e:DragEvent,id:string){e.preventDefault();const from=draggedAction||e.dataTransfer?.getData('text/plain');draggedAction='';const a=actions.value.findIndex(x=>x.id===from),b=actions.value.findIndex(x=>x.id===id);if(a<0||b<0)return;const next=[...actions.value];next.splice(b,0,next.splice(a,1)[0]);actions.value=next}
+function moveAction(id:string,delta:number){const i=knownActions.value.findIndex(a=>a.id===id),target=knownActions.value[i+delta];if(!target)return;const next=[...actions.value],from=next.findIndex(a=>a.id===id),to=next.findIndex(a=>a.id===target.id);next.splice(to,0,next.splice(from,1)[0]);actions.value=next}
 const left=ref(props.left),right=ref(props.right),query=ref('');
 const fields=computed(()=>new Map(props.catalog.map(f=>[f.id,f])));
 const groups=computed(()=>{const out=new Map<string,GridFieldMeta[]>();const q=query.value.trim().toLowerCase();for(const f of props.catalog){if(!draft.value.some(c=>c.colId===f.id)||!(f.label+' '+f.id+' '+f.category).toLowerCase().includes(q))continue;const a=out.get(f.category)||[];a.push(f);out.set(f.category,a);}return [...out.entries()];});
@@ -19,8 +28,8 @@ let dragged='';
 function start(e:DragEvent,id:string){dragged=id;e.dataTransfer?.setData('text/plain',id);if(e.dataTransfer)e.dataTransfer.effectAllowed='move';}
 function drop(e:DragEvent,target:string){e.preventDefault();const from=dragged||e.dataTransfer?.getData('text/plain');dragged='';if(from)draft.value=moveDraft(draft.value,from,target);}
 function move(id:string,delta:number){const a=selected.value.findIndex(c=>c.colId===id),target=selected.value[a+delta];if(target)draft.value=moveDraft(draft.value,id,target.colId);}
-function reset(){const fixed=new Map(props.state.filter(c=>c.pinned==='left'||c.pinned==='right').map(c=>[c.colId,c]));draft.value=(props.defaultOrder??props.catalog.map(f=>f.id)).map(id=>props.catalog.find(f=>f.id===id)).filter((f):f is GridFieldMeta=>!!f).map(f=>({colId:f.id,hide:props.requiredIds.includes(f.id)||fixed.has(f.id)?false:!f.defaultVisible,width:fixed.get(f.id)?.width??props.defaultWidths?.[f.id]}));}
-function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,right:Number(right.value)||0});}
+function reset(){const unavailable=actions.value.filter(a=>!actionMap.value.has(a.id));actions.value=[...resolveGridActionChoices(props.actionDefinitions??[]),...unavailable];const fixed=new Map(props.state.filter(c=>c.pinned==='left'||c.pinned==='right').map(c=>[c.colId,c]));draft.value=(props.defaultOrder??props.catalog.map(f=>f.id)).map(id=>props.catalog.find(f=>f.id===id)).filter((f):f is GridFieldMeta=>!!f).map(f=>({colId:f.id,hide:props.requiredIds.includes(f.id)||fixed.has(f.id)?false:!f.defaultVisible,width:fixed.get(f.id)?.width??props.defaultWidths?.[f.id]}));}
+function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,right:Number(right.value)||0,actionChoices:actions.value});}
 </script>
 <template>
  <Teleport to="body"><div class="grid-v2-backdrop" @click.self="emit('cancel')">
@@ -29,7 +38,10 @@ function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,righ
   <div class="grid-v2-body">
    <section class="grid-v2-panel"><h3>可选字段</h3><input v-model="query" class="grid-v2-search" placeholder="搜索字段名称或分类" aria-label="搜索字段"/>
     <div class="grid-v2-scroll"><div v-for="[category,items] in groups" :key="category" class="grid-v2-group"><div class="grid-v2-group-head"><strong>{{category}}</strong><span><button type="button" @click="toggleGroup(items,true)">全选</button><button type="button" @click="toggleGroup(items,false)">取消</button></span></div>
-    <div class="grid-v2-fields"><label v-for="f in items" :key="f.id" class="grid-v2-field"><input type="checkbox" :checked="checked(f.id)" :disabled="requiredIds.includes(f.id)" @change="toggle(f.id,($event.target as HTMLInputElement).checked)"/><span class="grid-v2-field-name" :title="f.label">{{f.label}}</span><small v-if="requiredIds.includes(f.id)">必选</small></label></div></div><p v-if="!groups.length">没有匹配字段</p></div>
+    <div class="grid-v2-fields"><label v-for="f in items" :key="f.id" class="grid-v2-field"><input type="checkbox" :checked="checked(f.id)" :disabled="requiredIds.includes(f.id)" @change="toggle(f.id,($event.target as HTMLInputElement).checked)"/><span class="grid-v2-field-name" :title="f.label">{{f.label}}</span><small v-if="requiredIds.includes(f.id)">必选</small></label></div><fieldset v-if="items.some(f=>f.id==='actions') && knownActions.length" class="grid-v2-action-children" :disabled="!checked('actions')">
+      <label><input type="checkbox" :checked="knownActions.every(a=>a.visible)" :indeterminate="knownActions.some(a=>a.visible) && !knownActions.every(a=>a.visible)" @change="toggleAllActions(($event.target as HTMLInputElement).checked)"/> 操作项</label>
+      <div v-for="(action,index) in knownActions" :key="action.id" :draggable="checked('actions')" @dragstart="draggedAction=action.id; $event.dataTransfer?.setData('text/plain',action.id)" @dragover.prevent @drop="dropAction($event,action.id)"><span class="grid-v2-grip">⋮⋮</span> <label><input type="checkbox" :checked="action.visible" @change="toggleAction(action.id,($event.target as HTMLInputElement).checked)"/> {{actionMap.get(action.id)?.label}}</label><button type="button" :aria-label="'上移 '+actionMap.get(action.id)?.label" :disabled="index===0" @click="moveAction(action.id,-1)">↑</button><button type="button" :aria-label="'下移 '+actionMap.get(action.id)?.label" :disabled="index===knownActions.length-1" @click="moveAction(action.id,1)">↓</button></div>
+    </fieldset></div><p v-if="!groups.length">没有匹配字段</p></div>
    </section>
    <section class="grid-v2-panel"><h3>已选字段（{{selected.length}}）</h3><small>拖动排序，或使用上下箭头</small><div class="grid-v2-scroll">
     <div v-for="c in selected" :key="c.colId" class="grid-v2-selected" draggable="true" @dragstart="start($event,c.colId)" @dragover.prevent @drop="drop($event,c.colId)"><span class="grid-v2-grip">⋮⋮</span><span class="grid-v2-name" :title="fields.get(c.colId)?.label">{{fields.get(c.colId)?.label}}</span><button type="button" aria-label="上移" @click="move(c.colId,-1)">↑</button><button type="button" aria-label="下移" @click="move(c.colId,1)">↓</button><button type="button" :disabled="requiredIds.includes(c.colId)" aria-label="移除字段" @click="toggle(c.colId,false)">×</button></div>
@@ -51,6 +63,7 @@ function save(){emit('save',{columns:draft.value,left:Number(left.value)||0,righ
 .grid-v2-group{margin-bottom:6px}.grid-v2-group-head{display:flex;justify-content:space-between;align-items:center;background:#eef2f7;color:#243653;padding:3px 8px;border-radius:3px;font-size:13px;gap:6px}.grid-v2-group-head span{display:flex;flex-shrink:0;gap:4px}
 .grid-v2-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,156px),1fr));gap:0 4px;padding:3px 0}
 .grid-v2-field{display:flex;align-items:center;gap:6px;min-height:28px;min-width:0;padding:3px 6px;color:#172033;cursor:pointer;font-size:13px;border-radius:3px}.grid-v2-field:hover{background:#f1f5f9}.grid-v2-field input{width:14px;height:14px;margin:0;accent-color:#4f46e5;flex-shrink:0}.grid-v2-field-name{min-width:0;overflow-wrap:anywhere}.grid-v2-field small{color:#64748b;font-size:10px;flex-shrink:0}
+.grid-v2-action-children{margin:2px 0 6px 24px;padding:0;border:0;display:grid;gap:4px;min-width:0}.grid-v2-action-children input{accent-color:#4f46e5}
 .grid-v2-selected{display:flex;gap:4px;align-items:center;min-height:28px;padding:3px 4px;border-bottom:1px solid #e2e8f0;background:#fff;color:#172033;font-size:12px}.grid-v2-selected:hover{background:#f1f5f9}.grid-v2-grip{cursor:grab;color:#64748b;font-weight:700;flex-shrink:0}.grid-v2-name{flex:1;min-width:0;overflow-wrap:anywhere}
 .grid-v2-pins{display:flex;gap:8px;color:#172033;font-size:12px;flex-wrap:wrap}.grid-v2-pins label{display:flex;align-items:center;gap:4px;white-space:nowrap}.grid-v2-pins input{width:44px;border:1px solid #94a3b8;border-radius:4px;padding:4px;background:#fff;color:#172033}
 .grid-v2-dialog button{border:1px solid #94a3b8;border-radius:4px;padding:4px 8px;background:#fff;color:#243653;font-size:12px;cursor:pointer}.grid-v2-dialog button:hover:not(:disabled){background:#edf2f7}.grid-v2-dialog button:disabled{opacity:.5;cursor:not-allowed}.grid-v2-dialog button:focus-visible,.grid-v2-dialog input:focus-visible{outline:2px solid #4f46e5;outline-offset:2px}

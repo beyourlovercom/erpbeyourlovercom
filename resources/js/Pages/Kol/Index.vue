@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
@@ -199,6 +200,7 @@ const gridRows = computed<GridListRow[]>(() => props.kols.data.map(kol => ({
   audience_tier: kol.is_100k_plus ? '100K+' : '—',
   is_100k_plus: kol.is_100k_plus,
 })))
+const rowActions = useGridActions(() => [historical('view_influencer','查看'),...(props.canOperate?[historical('edit_influencer','编辑')]:[])])
 const gridColumns: ColDef<GridListRow>[] = [
   gridColumn({ colId:'name',field:'name',headerName:'红人名称',width:210,sortable:true,
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(row:GridListRow)=>String(row.detail_url)} }),
@@ -226,9 +228,9 @@ const gridColumns: ColDef<GridListRow>[] = [
   gridColumn({ colId:'joined_at',field:'joined_at',headerName:'加入日期',width:150,sortable:true,hide:true }),
   gridColumn({ colId:'internal_contact',field:'internal_contact',headerName:'内部对接人',width:140,hide:true }),
   gridColumn({ colId:'actions',field:'detail_url',headerName:'操作',width:112,
-    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(row:GridListRow)=>[
-      {label:'查看',href:String(row.detail_url)},
-      ...(props.canOperate ? [{label:'编辑',href:String(row.detail_url)+'/edit'}] : []),
+    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(row:GridListRow)=>[
+      {id:'view_influencer',label:'查看',href:String(row.detail_url)},
+      ...(props.canOperate ? [{id:'edit_influencer',label:'编辑',href:String(row.detail_url)+'/edit'}] : []),
     ],compactActions:true} }),
 ]
 const gridPager = computed(() => ({
@@ -397,7 +399,7 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, '网红', '红人
       </form>
 
       <!-- Global Grid V1: default, server-paginated; no client-side full-data claims. -->
-      <GlobalGrid v-if="!legacyTable"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" v-if="!legacyTable"
         namespace="grid.kol.library.global.v1" title="网红档案"
         :rows="gridRows" :columns="gridColumns" :page="gridPager"
         :required-column-ids="['name','actions']" :default-pinned-right="1"

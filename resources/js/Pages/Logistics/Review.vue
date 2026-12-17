@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
@@ -47,6 +48,7 @@ const reviewGridRows = computed<GridListRow[]>(()=>props.reviews.data.map(row=>(
   trigger_label:row.trigger==='redispatch'?'重新派件':row.trigger,
   time:row.requested_at?.replace('T',' ').slice(0,16)??'—',
 })))
+const rowActions = useGridActions(() => props.canOperate ? [historical('enter_review','填写复核')] : [])
 const reviewGridColumns: ColDef<GridListRow>[] = [
   gridColumn({colId:'order',field:'order_number',headerName:'订单号',width:180,
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>r.order_url}}),
@@ -58,8 +60,8 @@ const reviewGridColumns: ColDef<GridListRow>[] = [
   gridColumn({colId:'time',field:'time',headerName:'提交时间',width:170}),
   gridColumn({colId:'reason',field:'reason',headerName:'原因',width:240}),
   gridColumn({colId:'actions',field:'order_id',headerName:'操作',width:130,
-    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>
-      props.canOperate ? [{label:'填写复核',onClick:()=>{selectedReviewOrderId.value=Number(r.order_id)}}] : []
+    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(r:GridListRow)=>
+      props.canOperate ? [{id:'enter_review',label:'填写复核',onClick:()=>{selectedReviewOrderId.value=Number(r.order_id)}}] : []
     }}),
 ]
 const reviewPager = computed(()=>({current_page:props.reviews.current_page,last_page:props.reviews.last_page,per_page:props.reviews.per_page??50,total:props.reviews.total}))
@@ -77,7 +79,7 @@ const decide = (row:Row) => { if (!props.canOperate) return; const value=form(ro
       <StatusBar :statuses="props.statusBar"/><div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics Review</p><h2>复核单</h2><p>复核中的订单会阻断正常履约操作。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div></div><div v-if="globalGridPilotAvailable" style="margin:8px 0">
   <button type="button" class="mvp-button" data-testid="review-global-grid-toggle" @click="gridNavigation.toggle()">{{ globalGridPilotEnabled?'返回原表':'体验 Global Grid V1' }}</button>
 </div>
-<GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" v-if="globalGridPilotEnabled" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','sku'],'物流信息':['logistics','tracking'],'复核信息':['trigger','time','reason','actions']}" namespace="grid.logistics.review.global.v1"
+<GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" :order-fields="orderFields" order-field-row-key="order_id" v-if="globalGridPilotEnabled" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','sku'],'物流信息':['logistics','tracking'],'复核信息':['trigger','time','reason','actions']}" namespace="grid.logistics.review.global.v1"
   title="物流复核" :rows="reviewGridRows" :columns="reviewGridColumns"
   :required-column-ids="['order']" :page="reviewPager" :search="gridSearch??''"
   :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterContactColumn"
