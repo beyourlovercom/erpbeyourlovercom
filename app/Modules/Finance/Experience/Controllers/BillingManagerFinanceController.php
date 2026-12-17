@@ -1,7 +1,7 @@
 <?php
 namespace App\Modules\Finance\Experience\Controllers;
 
-use App\Modules\Finance\Application\{BillingManagerArchive,BillingManagerFeeEvidence,BillingManagerFeePreview,BillingManagerScope,BillingManagerTrends,BillingManagerShipmentBridge};
+use App\Modules\Finance\Application\{BillingManagerArchive,BillingManagerFeeEvidence,BillingManagerFeePreview,BillingManagerScope,BillingManagerTrends,BillingManagerShipmentBridge,HistoricalBillManagementObservation};
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -68,10 +68,10 @@ final class BillingManagerFinanceController
         $w=$this->scope->warehouse($r->user(),$id,'finance-review');
         return [$warehouses,$w,(int)($d['year']??now('Asia/Shanghai')->year),$d['mode']??'actual'];
     }
-    public function index(Request $r)
+    public function index(Request $r, HistoricalBillManagementObservation $observation)
     {
         [$warehouses,$w,$year,$mode]=$this->selection($r);
-        return Inertia::render('Finance/BillingManagerTrends',['warehouses'=>$warehouses,'warehouse'=>$w->only(['id','code','name']),'report'=>$this->trends->year($w->id,$year,$mode)]);
+        return Inertia::render('Finance/BillingManagerTrends',['warehouses'=>$warehouses,'warehouse'=>$w->only(['id','code','name']),'report'=>$this->trends->year($w->id,$year,$mode),'historicalObservation'=>$observation->year($w,$year)]);
     }
     public function refreshDomestic(Request $r)
     {
