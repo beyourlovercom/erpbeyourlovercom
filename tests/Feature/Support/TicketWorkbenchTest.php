@@ -42,6 +42,26 @@ final class TicketWorkbenchTest extends TestCase
         ], $extra));
     }
 
+    public function test_legacy_and_workbench_share_ticket_identity_without_duplicate_or_rewrite(): void
+    {
+        $reader = $this->user(['customers.view', 'orders.view']);
+        $customer = Customer::query()->create(['name' => 'Legacy fixture']);
+        $other = Customer::query()->create(['name' => 'Other fixture']);
+        $ticket = SupportTicket::query()->create(['customer_id' => $customer->id,
+            'subject' => 'Original subject', 'status' => 'waiting_customer',
+            'priority' => 'normal', 'source_type' => 'manual']);
+        $before = $ticket->fresh()->getRawOriginal();
+        config(['ticket_os.enabled' => false]);
+        $legacy = route('customers.support-tickets.show', [$customer, $ticket]);
+        $this->actingAs($reader)->get($legacy)->assertOk()->assertInertia(fn ($page) => $page->where('ticket.id', $ticket->id));
+        $this->get(route('customers.support-tickets.show', [$other, $ticket]))->assertNotFound();
+        config(['ticket_os.enabled' => true]);
+        $this->get(route('ticket-os.show', $ticket))->assertOk()->assertInertia(fn ($page) => $page->where('ticket.id', $ticket->id));
+        $this->get($legacy)->assertOk()->assertInertia(fn ($page) => $page->where('ticket.id', $ticket->id));
+        $this->assertDatabaseCount('support_tickets', 1);
+        self::assertSame($before, $ticket->fresh()->getRawOriginal());
+    }
+
     public function test_default_off_and_permission_scope(): void
     {
         $reader = $this->user(['customers.view', 'orders.view']);
