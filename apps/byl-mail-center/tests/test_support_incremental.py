@@ -1,3 +1,4 @@
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -73,7 +74,7 @@ class SupportIncremental(unittest.TestCase):
             Provider.epoch = 11
             with self.assertRaises(SyncFailure):
                 run_once(store,BOX,"erp-18",state,guard,receiver,factory=Provider)
-            with sqlite3.connect(store.db) as db:
+            with closing(sqlite3.connect(store.db)) as db:
                 self.assertEqual(db.execute("SELECT epoch,last_uid FROM folder_cursor").fetchone(),(10,103))
                 self.assertEqual(db.execute("SELECT uid FROM workspace_message_pending").fetchall(),[(101,)])
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM message").fetchone(),(2,))
