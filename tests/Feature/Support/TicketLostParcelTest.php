@@ -1,0 +1,103 @@
+<?php
+
+namespace Tests\Feature\Support;
+
+use App\Modules\Identity\Infrastructure\Models\Permission;
+use App\Modules\Identity\Infrastructure\Models\Role;
+use App\Modules\Identity\Infrastructure\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use Tests\TestCase;
+
+final class TicketLostParcelTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const URL = '/ticket-os/lost-parcels';
+
+    private function actor(array $keys, ?string $roleKey = null): User
+    {
+        $role = Role::query()->firstOrCreate(['key' => $roleKey ?? 't6-'.uniqid()], ['label' => 'Synthetic']);
+        $user = User::factory()->create(['is_active' => true]);
+        $user->roles()->attach($role);
+        foreach ($keys as $key) $role->permissions()->syncWithoutDetaching([Permission::query()->firstOrCreate(['key' => $key], ['label' => $key])->id]);
+        return $user;
+    }
+
+    private function fixture(User $actor, string $n, string $tracking): array
+    {
+        $c = DB::table('customers')->insertGetId(['name' => 'Synthetic no-export '.$n]);
+        $o = DB::table('orders')->insertGetId(['customer_id'=>$c,'internal_order_number'=>'DO-NOT-SEND-'.$n,
+            'external_order_number'=>'=WEB-'.$n,'source_type'=>'manual','order_kind'=>'customer',
+            'order_date'=>'2026-12-17','order_status'=>'shipped']);
+        $t = DB::table('support_tickets')->insertGetId(['customer_id'=>$c,'subject'=>'Internal '.$n,'status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$t,'order_id'=>$o,'linked_by'=>$actor->id]);
+        $w = DB::table('warehouses')->insertGetId(['slug'=>'t6-'.$n,'code'=>'T6-'.$n,'name'=>'Synthetic warehouse '.$n]);
+        $s = DB::table('shipments')->insertGetId(['order_id'=>$o,'warehouse_id'=>$w,'tracking_number'=>$tracking,'shipment_status'=>'shipped','shipped_at'=>now()]);
+        return ['payload'=>['ticket_id'=>$t,'order_number'=>'=WEB-'.$n,'tracking_number'=>$tracking],
+            'warehouse'=>$w,'order'=>$o,'shipment'=>$s];
+    }
+
+    public function test_registration_export_and_manual_close_are_scoped_and_idempotent(): void
+    {
+        $this->withoutVite();
+        config(['ticket_os.enabled'=>true]);
+        $all = ['logistics.view','orders.view','customers.view','customers.operate'];
+        $owner = $this->actor($all);
+        $read = $this->actor(['logistics.view','orders.view','customers.view']);
+        $denied = $this->actor(['orders.view','customers.view','customers.operate']);
+        $external = $this->actor($all, 'dealer_external');
+        $this->actingAs($owner)->get(self::URL)->assertNotFound();
+        config(['ticket_os.simple_operations_enabled'=>true]);
+        $this->actingAs($denied)->get(self::URL)->assertForbidden();
+        $this->actingAs($external)->get(self::URL)->assertForbidden();
+        $this->actingAs($denied)->get(self::URL.'/export?warehouse_id=1')->assertForbidden();
+        $this->actingAs($owner)->get(self::URL)->assertOk();
+        $one = $this->fixture($owner,'A','=001-TRACK');
+        $two = $this->fixture($owner,'B','00002');
+        $this->actingAs($read)->postJson(self::URL,$one['payload'])->assertForbidden();
+        $this->actingAs($owner)->postJson(self::URL,array_replace($one['payload'],['order_number'=>'DO-NOT-SEND-A']))->assertUnprocessable();
+        $this->postJson(self::URL,array_replace($one['payload'],['tracking_number'=>'00002']))->assertUnprocessable();
+        $this->postJson(self::URL,array_replace($one['payload'],['ticket_id'=>$two['payload']['ticket_id']]))->assertUnprocessable();
+        $this->post(self::URL,$one['payload'])->assertStatus(303);
+        $this->post(self::URL,$one['payload'])->assertStatus(303);
+        $this->post(self::URL,$two['payload'])->assertStatus(303);
+        $this->assertDatabaseCount('ticket_os_lost_parcels',2);
+        $this->getJson(self::URL.'/export')->assertUnprocessable();
+        $third = $this->fixture($owner,'C','=001 track');
+        $this->postJson(self::URL,$third['payload'])->assertConflict();
+        $this->assertDatabaseCount('ticket_os_lost_parcels',2);
+
+        $response = $this->get(self::URL.'/export?warehouse_id='.$one['warehouse'])->assertOk()
+            ->assertHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $file = tempnam(sys_get_temp_dir(),'lost-xlsx-');
+        try {
+            file_put_contents($file, $response->streamedContent());
+            $book = IOFactory::createReader('Xlsx')->load($file);
+            $sheet = $book->getActiveSheet();
+            self::assertSame(2, $sheet->getHighestDataRow());
+            self::assertSame('B', $sheet->getHighestDataColumn());
+            self::assertSame('=WEB-A', $sheet->getCell('A2')->getValue());
+            self::assertSame('=001-TRACK', $sheet->getCell('B2')->getValue());
+            self::assertSame(DataType::TYPE_STRING, $sheet->getCell('A2')->getDataType());
+            self::assertSame(DataType::TYPE_STRING, $sheet->getCell('B2')->getDataType());
+            $book->disconnectWorksheets();
+        } finally { unlink($file); }
+
+        $id = DB::table('ticket_os_lost_parcels')->where('order_id',$one['order'])->value('id');
+        $close = self::URL.'/'.$id.'/complete';
+        $this->actingAs($read)->patchJson($close,['confirm_compensated'=>true])->assertForbidden();
+        $this->actingAs($owner)->patchJson($close,['confirm_compensated'=>false])->assertUnprocessable();
+        $this->patch($close,['confirm_compensated'=>true])->assertStatus(303);
+        $this->assertDatabaseHas('ticket_os_lost_parcels',['id'=>$id,'status'=>'completed','completed_by'=>$owner->id]);
+        $before = DB::table('ticket_os_lost_parcels')->where('id',$id)->first();
+        $this->travel(1)->minute();
+        $this->patch($close,['confirm_compensated'=>true])->assertStatus(303);
+        self::assertEquals($before, DB::table('ticket_os_lost_parcels')->where('id',$id)->first());
+        $this->get(self::URL.'/export?warehouse_id='.$one['warehouse'])->assertNotFound();
+        $this->assertDatabaseHas('shipments',['id'=>$one['shipment'],'shipment_status'=>'shipped','tracking_number'=>'=001-TRACK']);
+        $this->assertDatabaseHas('orders',['id'=>$one['order'],'order_status'=>'shipped']);
+    }
+}
