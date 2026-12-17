@@ -47,8 +47,10 @@ final class BlogPublicationService
 
     private function lockCalendar(string $host): void
     {
-        DB::table('marketing_blog_calendar_locks')->insertOrIgnore(['target_host' => $host]);
-        DB::table('marketing_blog_calendar_locks')->where('target_host', $host)->lockForUpdate()->first();
+        // An upsert takes a write lock directly, avoiding duplicate-insert shared-lock upgrades.
+        DB::table('marketing_blog_calendar_locks')->upsert(
+            [['target_host' => $host]], ['target_host'], ['target_host']
+        );
     }
 
     public function submit(int $actor, string $url, string $cover, ?array $categoryIds = null): BlogPublication
