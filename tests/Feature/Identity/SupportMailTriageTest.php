@@ -89,11 +89,15 @@ final class SupportMailTriageTest extends TestCase
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.view'],['label'=>'Customers']));
         $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->actingAs($vita->fresh());
-        if (DB::connection()->getDriverName() === 'sqlite') {
+        if (!Schema::hasTable('support_ticket_order_links')) {
             $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
             $this->createTicketOrderFixtureTable();
         }
-        DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order]);
+        $relation = ['support_ticket_id' => $ticket, 'order_id' => $order];
+        if (Schema::hasColumn('support_ticket_order_links', 'linked_by')) {
+            $relation += ['linked_by' => $vita->id, 'created_at' => now(), 'updated_at' => now()];
+        }
+        DB::table('support_ticket_order_links')->insert($relation);
         $unrelated = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Other ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(0,'tickets');
         $this->postJson($tickets,['op'=>'search','query'=>'STORE'])->assertOk()->assertJsonCount(0,'tickets');
