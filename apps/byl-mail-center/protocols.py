@@ -345,7 +345,7 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
 
 def readable_mail_text(text, html_source=False):
     """Normalize only derived display; never rewrite source MIME."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text[:250000].replace("\r\n", "\n").replace("\r", "\n")
     # Some providers put escaped HTML whitespace and quote markers in a
     # text/plain part. Require repeated line-position evidence, not a lone
     # literal &nbsp; or &gt; in genuine plain text / code.

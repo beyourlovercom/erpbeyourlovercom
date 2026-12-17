@@ -21,3 +21,8 @@ class MailDisplayTextTest(unittest.TestCase):
     def test_html_projection_is_inert_with_paragraphs(self):
         text = "<p>First&nbsp;line</p><div><br><br></div><p>Second</p><script>omit me</script><p>&lt;b&gt;literal&lt;/b&gt;</p>"
         self.assertEqual(self.project(text, "html"), "First line\n\nSecond\n<b>literal</b>")
+
+    def test_projection_bounds_input_before_entity_detection(self):
+        prefix = "Literal &nbsp; example. " + "x" * 260000
+        displayed = self.project(prefix + "\n&nbsp;\n&nbsp;\n&gt; beyond preview\n")
+        self.assertEqual(displayed, prefix[:250000])
