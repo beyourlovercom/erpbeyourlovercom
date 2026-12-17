@@ -54,7 +54,9 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
     await page.getByLabel('右侧处理工单').selectOption({label:await page.getByLabel('右侧处理工单').locator('option').filter({hasText:'UI8 preview A'}).textContent()??''})
     await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeVisible()
     await expect(pane.locator('.ticket-mail-panel')).toHaveCount(0)
-    for (const path of ['/ticket-os?view=mail','/ticket-os?view=settings','/ticket-os/claims','/ticket-os/reports']) expect((await context.request.get(path)).status()).toBe(404)
+    const dark = ['/ticket-os?view=mail','/ticket-os?view=settings','/ticket-os/claims']
+    if (process.env.BYL_E2E_TICKET_SIMPLE !== '1') dark.push('/ticket-os/reports','/ticket-os/lost-parcels')
+    for (const path of dark) expect((await context.request.get(path)).status()).toBe(404)
     await guard.assertClean()
 })
 
@@ -65,3 +67,24 @@ test('Ticket OS rejects an unauthorized active account', async ({ context, page 
     expect((await context.request.get('/ticket-os/quality')).status()).toBe(403);
     await guard.assertClean();
 });
+
+test('T5–T7 uses the existing ERP workspace and keeps external send and finance out', async ({ context,page }) => {
+    test.skip(process.env.BYL_E2E_TICKET_SIMPLE !== '1','Opt-in operational pages only.')
+    const guard=await installBrowserGuards(context,page)
+    await loginThroughUi(page,syntheticUsers().authorized)
+    await page.goto('/ticket-os')
+    await page.getByRole('button',{name:'新建工单',exact:true}).click()
+    await page.getByLabel('主题',{exact:true}).fill('T57 browser fixture')
+    await page.getByRole('button',{name:'保存工单',exact:true}).click()
+    await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
+    await expect(page.getByRole('heading',{name:'中国工厂补产品',exact:true})).toBeVisible()
+    await page.getByRole('link',{name:'打开物流丢件登记',exact:true}).click()
+    await expect(page.getByRole('heading',{name:'物流丢件登记',exact:true})).toBeVisible()
+    await page.goto('/ticket-os/reports')
+    await expect(page.getByRole('heading',{name:'工单月度统计',exact:true})).toBeVisible()
+    await expect(page.getByText('T57 browser fixture')).toHaveCount(0)
+    await authenticateUnauthorizedThroughFortify(context,syntheticUsers().unauthorized)
+    expect((await context.request.get('/ticket-os/lost-parcels')).status()).toBe(403)
+    expect((await context.request.get('/ticket-os/reports')).status()).toBe(403)
+    await guard.assertClean()
+})
