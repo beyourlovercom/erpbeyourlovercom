@@ -4,10 +4,31 @@ use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 final class SupportMailTriageTest extends TestCase
 {
-    use RefreshDatabase;
+    use RefreshDatabase {
+        beginDatabaseTransaction as private startLaravelTestTransaction;
+    }
+
+    public function beginDatabaseTransaction(): void
+    {
+        // MySQL DDL auto-commits; create this test-only relation before any test transaction.
+        if (DB::connection()->getDriverName() === 'mysql' && !Schema::hasTable('support_ticket_order_links')) {
+            $this->createTicketOrderFixtureTable();
+        }
+
+        $this->startLaravelTestTransaction();
+    }
+
+    private function createTicketOrderFixtureTable(): void
+    {
+        Schema::create('support_ticket_order_links', function ($table) {
+            $table->unsignedBigInteger('support_ticket_id');
+            $table->unsignedBigInteger('order_id');
+        });
+    }
 
     public function test_route_is_disabled_and_exact_binding_rejects_other_actors(): void
     {
@@ -67,12 +88,11 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($tickets,['op'=>'list'])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.view'],['label'=>'Customers']));
         $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
-        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
-        // Model the canonical Ticket OS relation without creating any production dependency here.
-        \Illuminate\Support\Facades\Schema::create('support_ticket_order_links', function ($table) {
-            $table->unsignedBigInteger('support_ticket_id');
-            $table->unsignedBigInteger('order_id');
-        });
+        $this->actingAs($vita->fresh());
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
+            $this->createTicketOrderFixtureTable();
+        }
         DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order]);
         $unrelated = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Other ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(0,'tickets');
