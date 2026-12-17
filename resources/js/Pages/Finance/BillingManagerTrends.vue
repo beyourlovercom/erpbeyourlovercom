@@ -6,7 +6,10 @@ import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 type DomesticObservation={total_fen:number;customer_fen:number;kol_fen:number;unassigned_fen:number;independent_fen:number;fourpx_fen:number;source_customer_fen:number;source_kol_fen:number;matched_rows:number;source_coded_rows:number;unassigned_rows:number;duplicate_excluded_fen:number;issues:Record<string,number>;warnings:Record<string,number>;complete:boolean;observed_customer_ratio:number|null;observed_at:string}
 type Row={domestic_observation?:DomesticObservation|null;month:string;state:string;version_id:number|null;version_no?:number;currency?:string;declared_amount?:string|null;sync_receipt?:{selected_shipments?:number;matched_native?:string;remaining_native?:string;currency?:string;observed_at?:string}|null;ratio_reason?:string|null;native?:Record<string,string>|null;customer_fen:number|null;kol_fen:number|null;head_fen:number|null;independent_fen:number|null;fee_fen:number|null;sales_fen:number|null;ratio_percent:number|null;delta_fen:number|null;delta_percent:number|null;delta_pp:number|null;sales_observed_at?:string|null}
 type Warehouse={id:number;code:string;name:string}
-const p=defineProps<{warehouses:Warehouse[];warehouse:Warehouse;report:{year:number;mode:string;rows:Row[];summary:{known_fee_fen:number|null;fee_months:number;ratio_months:number;weighted_ratio:number|null;comparable_sales_fen:number|null}}}>()
+type HistoricalMonth={month:string;period_from:string;period_to:string;customer_shipping:number;customer_operation:number;kol_shipping:number;kol_operation:number;storage:number;other:number;invoice_total:number;default_rows:number;default_usd:number;original_approved:boolean}
+type HistoricalObservation={months:HistoricalMonth[];covered:number;expected:number}
+
+const p=defineProps<{warehouses:Warehouse[];warehouse:Warehouse;historicalObservation?:HistoricalObservation|null;report:{year:number;mode:string;rows:Row[];summary:{known_fee_fen:number|null;fee_months:number;ratio_months:number;weighted_ratio:number|null;comparable_sales_fen:number|null}}}>()
 const base='/accounting/billing-manager/warehouse-trends',warehouse=ref(p.warehouse.id),year=ref(p.report.year),mode=ref(p.report.mode),refreshMonth=ref(p.report.year+'-01'),busy=ref(false),message=ref('')
 function go(){router.get(base,{warehouse:warehouse.value,year:year.value,mode:mode.value})}
 const query=computed(()=>new URLSearchParams({warehouse:String(p.warehouse.id),year:String(p.report.year),mode:p.report.mode}).toString())
@@ -22,6 +25,16 @@ const moneyScale=computed(()=>scale(amountValues.value)),ratioScale=computed(()=
 const y=(v:number,s:{hi:number;lo:number})=>18+(s.hi-v)/(s.hi-s.lo)*140
 const x=(i:number)=>48+i*53
 async function refresh(){if(busy.value)return;busy.value=true;message.value='';try{const {data}=await axios.post('/accounting/logistics-cost/refresh-sales',{month:refreshMonth.value});message.value=data.complete?'官网净销售额已核实':'已保存读取结果，销售额完整性待核实';router.reload({only:['report']})}catch(e:any){message.value=e?.response?.data?.message??'官网读取失败，未确认新快照。'}finally{busy.value=false}}
+const historicalByMonth=computed(()=>new Map((p.historicalObservation?.months??[]).map(r=>[r.month,r])))
+const historicalSeries=[{key:'customer',name:'客户',color:'#4e5ccc'},{key:'kol',name:'网红',color:'#267b62'}] as const
+const usd4=(n:number|null)=>n===null?'—':(n/10000).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4})
+const historicalPoint=(month:string,key:'customer'|'kol')=>{
+ const r=historicalByMonth.value.get(month)
+ return !r?null:key==='customer'?r.customer_shipping+r.customer_operation:r.kol_shipping+r.kol_operation
+}
+const historicalScale=computed(()=>scale((p.historicalObservation?.months??[]).flatMap(r=>[r.customer_shipping+r.customer_operation,r.kol_shipping+r.kol_operation])))
+function historicalPeriod(r:HistoricalMonth|undefined){if(!r)return '';const start=r.period_from.slice(0,7),end=r.period_to.slice(0,7);return start===end?end:start+' 至 '+end}
+function historicAxis(month:string,i:number){const r=historicalByMonth.value.get(month);if(!r||r.period_from.slice(0,7)===r.period_to.slice(0,7))return (i+1)+'月';return Number(r.period_from.slice(5,7))+'–'+Number(r.period_to.slice(5,7))+'月'}
 const domesticRows=computed(()=>p.report.rows.filter(r=>r.domestic_observation))
 const domesticTotal=computed(()=>domesticRows.value.reduce((sum,r)=>sum+(r.domestic_observation?.total_fen??0),0))
 const domesticScale=computed(()=>scale(domesticRows.value.map(r=>r.domestic_observation!.total_fen)))
@@ -32,6 +45,34 @@ async function refreshDomestic(){if(busy.value)return;busy.value=true;message.va
 <div class="mvp-page-heading"><div><p class="mvp-kicker">FINANCE / WAREHOUSE COST TRENDS</p><h2>仓库费用趋势</h2><p>单仓结算月实际履约费 / 同月全站真实净销售额</p></div><div class="filters"><Link href="/guides/help/billing-manager-finance-v13" class="mvp-button">财务操作指南</Link><Link href="/accounting/billing-manager" class="mvp-button">返回账单管理</Link></div></div>
 <div class="mvp-card panel filters"><label>仓库 <select v-model="warehouse" @change="go"><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>年份 <input type="number" min="2001" max="2099" v-model="year"/></label><label>费用口径 <select v-model="mode" @change="go"><option value="actual">实际物流费用（客户＋网红）</option><option value="customer">客户实际物流费用</option><option value="assessment">客户考核费用（含标准头程）</option></select></label><button class="mvp-button" @click="go">查询</button><a :href="base+'/export?'+query" class="mvp-button">导出 CSV</a></div>
 <div class="mvp-card panel filters"><label>官网销售额快照 <input type="month" v-model="refreshMonth"/></label><button class="mvp-button" :disabled="busy" @click="refresh">核实官网净销售额</button><span>{{message}}</span></div>
+<div v-if="historicalObservation" class="mvp-card panel historical-observation" data-testid="historical-billing-observation">
+  <h3>美东纽约仓 · 历史账单归类（USD）</h3>
+  <p class="note">此图按原件账期和已确认的历史归类绘制。账单中无法辨识客户／网红的履约费已按确认归入客户；仓租与其他费用单列，不计入客户或网红履约费。此图不代表财务审核、正式费用率或入账。</p>
+  <p v-if="historicalObservation.covered<historicalObservation.expected" class="note">部分当前原件已换版，已隐藏旧归类。显示 {{historicalObservation.covered}} / {{historicalObservation.expected}} 份。</p>
+  <template v-if="historicalObservation.months.length">
+    <p class="historical-legend"><span class="history-customer">● 客户履约（运费＋操作费）</span><span class="history-kol">● 网红履约（运费＋操作费）</span></p>
+    <svg viewBox="0 0 680 195" role="img" aria-label="美东纽约仓历史账单客户与网红履约费用曲线">
+      <line x1="25" x2="665" :y1="y(0,historicalScale)" :y2="y(0,historicalScale)" stroke="#d4d8df"/>
+      <g v-for="(slot,i) in report.rows" :key="slot.month">
+        <template v-for="series in historicalSeries" :key="series.key">
+          <line v-if="i>0 && historicalPoint(report.rows[i-1].month,series.key)!==null && historicalPoint(slot.month,series.key)!==null"
+            :x1="x(i-1)" :x2="x(i)" :y1="y(historicalPoint(report.rows[i-1].month,series.key)!,historicalScale)"
+            :y2="y(historicalPoint(slot.month,series.key)!,historicalScale)" :stroke="series.color" stroke-width="2.5"/>
+          <circle v-if="historicalPoint(slot.month,series.key)!==null" :cx="x(i)" :cy="y(historicalPoint(slot.month,series.key)!,historicalScale)" r="4" :fill="series.color">
+            <title>{{ historicalPeriod(historicalByMonth.get(slot.month)) }} {{series.name}} USD {{usd4(historicalPoint(slot.month,series.key))}}</title>
+          </circle>
+        </template>
+        <text :x="x(i)" y="183" text-anchor="middle" font-size="12" fill="#657187">{{historicAxis(slot.month,i)}}</text>
+      </g>
+    </svg>
+    <div class="scroll"><table><thead><tr><th>原件账期</th><th>客户运费</th><th>客户操作费</th><th>网红运费</th><th>网红操作费</th><th>仓租</th><th>其他</th><th>账单合计</th><th>划入客户</th><th>原件状态</th></tr></thead>
+      <tbody><tr v-for="r in historicalObservation.months" :key="r.month">
+        <td>{{historicalPeriod(r)}}</td><td>{{usd4(r.customer_shipping)}}</td><td>{{usd4(r.customer_operation)}}</td>
+        <td>{{usd4(r.kol_shipping)}}</td><td>{{usd4(r.kol_operation)}}</td><td>{{usd4(r.storage)}}</td><td>{{usd4(r.other)}}</td><td>{{usd4(r.invoice_total)}}</td>
+        <td>{{usd4(r.default_usd)}}<small class="block note">{{r.default_rows}} 条</small></td><td>{{r.original_approved?'已审核':'待审核'}}</td>
+      </tr></tbody></table></div>
+  </template>
+</div>
 <div v-if="p.warehouse.code==='FACTORY'" class="mvp-card panel">
 <div class="filters"><h3>国内007 · 已审核账单费用分类</h3><button class="mvp-button" :disabled="busy" @click="refreshDomestic">刷新国内账单分类</button></div>
 <p class="note">按已审核当前账单结算月展示。客户/网红按 ERP 类型或明确 C/K/KOL 编号归类；编号归类不代表具体订单已匹配。独立费用不纳入客户物流考核，未归属不计入客户或网红。以下为管理观察值，不代替财务核实、正式费用率或实际出库件数。</p>
@@ -48,5 +89,5 @@ async function refreshDomestic(){if(busy.value)return;busy.value=true;message.va
 </section></AuthenticatedLayout>
 </template>
 <style scoped>
-.trend{display:grid;gap:14px;color:#172238}.panel{padding:16px}.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px}.filters input,.filters select{padding:7px;border:1px solid #dfe3e9;border-radius:6px;color:#172238;background:white}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.tiles h2{font-size:24px;margin:6px 0}.tiles small,.note{font-size:12px;color:#657187}.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.panel h3{font-weight:650;font-size:16px;margin-bottom:12px}.scroll{overflow:auto}table{width:100%;min-width:1200px;border-collapse:collapse;font-size:12px}th,td{padding:10px 8px;text-align:left;border-bottom:1px solid #e5e8ed}th{background:#f6f7fa}a{color:#6854c8}@media(max-width:900px){.charts,.tiles{grid-template-columns:1fr}}
-</style>
+.trend{display:grid;grid-template-columns:minmax(0,1fr);width:100%;max-width:100%;min-width:0;gap:14px;color:#172238}.panel{padding:16px}.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px}.filters input,.filters select{padding:7px;border:1px solid #dfe3e9;border-radius:6px;color:#172238;background:white}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.tiles h2{font-size:24px;margin:6px 0}.tiles small,.note{font-size:12px;color:#657187}.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.panel h3{font-weight:650;font-size:16px;margin-bottom:12px}.scroll{overflow:auto}table{width:100%;min-width:1200px;border-collapse:collapse;font-size:12px}th,td{padding:10px 8px;text-align:left;border-bottom:1px solid #e5e8ed}th{background:#f6f7fa}a{color:#6854c8}@media(max-width:900px){.charts,.tiles{grid-template-columns:1fr}}
+.historical-legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px}.history-customer{color:#4e5ccc}.history-kol{color:#267b62}.historical-observation{min-width:0;max-width:100%}.historical-observation svg{width:100%;max-height:260px}</style>

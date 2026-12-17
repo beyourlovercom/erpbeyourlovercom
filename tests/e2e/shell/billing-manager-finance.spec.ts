@@ -51,3 +51,25 @@ test('reviewed original, verified fees, trend, CSV and replacement invalidate ol
   expect(errors).toEqual([]);
  }finally{for(const c of contexts)await c.close()}
 });
+
+test('NY history reuses the trend UI but leaves formal finance unverified',async({browser})=>{
+ const users=syntheticUsers(),run=(process.env.BYL_E2E_RUN_ID??'').replace(/[^a-z0-9]/gi,'');
+ const {execFileSync}=await import('node:child_process');
+ const id=execFileSync('php',['tests/e2e/support/provision-ny-historical-observation.php'],{encoding:'utf8'}).trim();
+ expect(id).toMatch(/^\d+$/);
+ const c=await browser.newContext({baseURL:process.env.BYL_E2E_BASE_URL});const p=await c.newPage();
+ try{
+  await loginThroughUi(p,{email:'billing-reviewer-'+run+'@byl-e2e.invalid',password:users.authorized.password});
+  await p.goto('/accounting/billing-manager/warehouse-trends?warehouse='+id+'&year=2026&mode=actual');
+  const region=p.getByTestId('historical-billing-observation');
+  await expect(region.getByRole('heading',{name:/美东纽约仓.*历史账单归类/})).toBeVisible();
+  await expect(region.locator('tbody tr')).toHaveCount(9);
+  await expect(region.locator('tbody tr').first()).toContainText('2026-01 至 2026-02');
+  await expect(region.locator('tbody tr').first()).toContainText('待审核');
+  await expect(region.locator('svg circle')).toHaveCount(18);
+  await expect(p.locator('.tiles')).toContainText('0 / 12 月');
+  await p.setViewportSize({width:390,height:844});
+  await expect(region).toBeVisible();
+  expect(await region.locator('.scroll').evaluate(el=>el.clientWidth<=390)).toBe(true);
+ }finally{await c.close()}
+});
