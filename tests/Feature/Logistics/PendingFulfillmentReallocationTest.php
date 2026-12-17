@@ -100,6 +100,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->actingAs($user)->patchJson('/orders/'.$replacement->id.'/workflow-status', [
             'workflow_status' => 'pending_allocation', 'expected_workflow_revision' => 0,
         ])->assertOk();
+        $parent->forceFill(['source_type' => 'website', 'order_kind' => 'customer'])->save();
         config(['allocation_cost_review.integration_ready' => true]);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
         Http::fake();
@@ -206,6 +207,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         [$parent, $a, $b, $target] = $this->splitScenario();
+        $parent->forceFill(['source_type' => 'website', 'order_kind' => 'customer'])->save();
         config(['allocation_cost_review.integration_ready' => true]);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
         $url = '/logistics/orders/'.$b->id.'/transfer-unsubmitted-fulfillment';
@@ -238,6 +240,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         [$parent, $a, $b, $target] = $this->splitScenario();
+        $parent->forceFill(['source_type' => 'website', 'order_kind' => 'customer'])->save();
         config(['allocation_cost_review.integration_ready' => true]);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
         Http::fake();
@@ -267,6 +270,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         [$parent,$a,$b,$target] = $this->splitScenario();
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        $parent->forceFill(['source_type' => 'website', 'order_kind' => 'customer'])->save();
         config(['allocation_cost_review.integration_ready' => true]);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
         $old = $b->shipment()->value('warehouse_id');
@@ -328,6 +332,22 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame($aBefore, UsNyStockClock::utc(fn () => $a->shipment()->firstOrFail()->getAttributes()));
         $this->assertSame('US-NY', $parent->fresh()->fulfillmentAllocation->plan_snapshot['segments'][1]['source_code']);
         $this->postJson($decide, ['decision' => 'approve', 'note' => '重复', 'fingerprint' => $newFingerprint])->assertStatus(409);
+    }
+
+    public function test_excluded_root_child_uses_full_reallocation_without_new_cost_hold(): void
+    {
+        $user = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
+        [$parent, $shipped, $pending, $target] = $this->splitScenario();
+        $parent->forceFill(['source_type' => 'collaboration', 'collaboration_partner_id' =>
+            \App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail()->id])->save();
+        config(['allocation_cost_review.integration_ready' => true]);
+        DB::table('allocation_cost_review_settings')->where('id', 1)->update(['enabled' => true]);
+        $before = $shipped->shipment()->value('warehouse_id');
+        $this->actingAs($user)->postJson('/logistics/orders/'.$pending->id.'/reallocate-pending-fulfillment',
+            ['warehouse_id' => $target->id, 'stock_exception_acknowledged' => true])->assertOk();
+        $this->assertSame($target->id, $pending->shipment()->value('warehouse_id'));
+        $this->assertSame($before, $shipped->shipment()->value('warehouse_id'));
+        $this->assertDatabaseMissing('fulfillment_allocations', ['order_id' => $pending->id, 'status' => 'cost_review_pending']);
     }
 
     public function test_reallocation_to_factory_clears_overseas_carrier_and_service(): void
@@ -655,6 +675,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $admin = $this->userWith(['orders.view', 'orders.edit', 'logistics.operate']);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         [$parent, $a, $ny, $wh] = $this->cancelledOnlyChildFixture();
+        $parent->forceFill(['source_type' => 'website', 'order_kind' => 'customer'])->save();
         config(['allocation_cost_review.integration_ready' => true]);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', ['enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0])->assertOk();
         $oldWarehouse = $a->shipment->warehouse_id;

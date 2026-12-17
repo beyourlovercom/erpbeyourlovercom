@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/vue3'
 import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fetchAllocationCost } from '../../lib/allocationCostConfirmation'
 import FulfillmentAllocation from './FulfillmentAllocation.vue'
 
 
@@ -592,6 +593,13 @@ describe('Vita Fulfillment Allocation V1.1', () => {
   })
 
   it('keeps manual stock advisory and confirms known cost without duplicate stock acknowledgement', async () => {
+    vi.mocked(fetchAllocationCost).mockResolvedValueOnce({
+      confirmation_token:'a'.repeat(64), requires_confirmation:true, known_subtotal_cny:150, total_cny:null,
+      known_group_count:1, unknown_group_count:0, partial_group_count:1,
+      groups:[{warehouse_code:'US-LA',warehouse_name:'US-LA',carrier:'USPS',service:'Priority Mail',
+        status:'partial_reference',reason:'public_usps_weight_only_reference',amount_cny:150,native_totals:{USD:20},
+        measurement:{weight_kg:1,basis:'weight_only_reference',dimensions_cm:null}}],
+    })
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ can_submit: true, issues: [] }) })
       .mockResolvedValueOnce({
@@ -612,6 +620,8 @@ describe('Vita Fulfillment Allocation V1.1', () => {
     await flushPromises()
     await vi.waitFor(()=>expect(document.body.textContent).toContain('确认费用并分仓'), { timeout: 5000, interval: 50 })
     const submit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent === '确认费用并分仓') as HTMLButtonElement
+    expect(document.body.textContent).toContain('仅实重参考，未计体积重及尺寸附加费')
+    expect(document.body.textContent).toContain('已知费用小计')
     submit.click()
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(2)

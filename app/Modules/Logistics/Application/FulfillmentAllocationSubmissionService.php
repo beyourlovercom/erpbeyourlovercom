@@ -159,7 +159,7 @@ final class FulfillmentAllocationSubmissionService
         $snapshot['confirmed_at'] = null;
         $fx = app(FxReferenceSettingsService::class)->convertToCny([['currency' => 'USD', 'revenue' => 1]]);
         $rate = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
-        $assessment = app(AllocationCostReviewPolicy::class)->assess(true, $configuration['threshold_usd'], $snapshot, $rate);
+        $assessment = app(AllocationCostReviewPolicy::class)->assessSubmission($order, $configuration['threshold_usd'], $snapshot, $rate);
         $plan['cost_confirmation'] = $snapshot;
         $auditActor = $actor ? AuditActor::user($actor, AuditSource::Web) : AuditActor::system(AuditSource::InternalSystem);
         if (! $assessment['requires_review']) {
@@ -535,9 +535,17 @@ final class FulfillmentAllocationSubmissionService
                 ['currency' => 'USD', 'revenue' => 1],
             ]);
             $usdToCny = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
-            $assessment = app(AllocationCostReviewPolicy::class)->assess(true, $configuration['threshold_usd'], $attributes['plan_snapshot']['cost_confirmation'], $usdToCny);
-            if ($assessment['requires_review']) {
+            $assessment = app(AllocationCostReviewPolicy::class)->assessSubmission($order, $configuration['threshold_usd'], $attributes['plan_snapshot']['cost_confirmation'], $usdToCny);
+            // A warning replaces only the cost decision, never the original fulfillment guards.
+            if ($assessment['requires_review'] || ! empty($assessment['warnings'])) {
                 $this->assertCostReviewRoot($order, $attributes['plan_snapshot']['staff_root_transfer'] ?? null);
+            }
+            if (! empty($assessment['warnings'])) {
+                abort_if(in_array($order->workflow_status, OrderManualHoldStatus::CODES, true)
+                    || $order->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists(),
+                    409, '请先处理员工主动设置的冻结或异常状态。');
+            }
+            if ($assessment['requires_review']) {
                 if (isset($attributes['plan_snapshot']['staff_root_transfer'])) {
                     $attributes['plan_snapshot']['staff_root_transfer']['prior_allocation'] = $order->fulfillmentAllocation?->only([
                         'status', 'decision_source', 'selected_plan_key', 'recommended_plan_key', 'plan_snapshot',
