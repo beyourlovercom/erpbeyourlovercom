@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
@@ -54,6 +55,6 @@ class OneMailTest(unittest.TestCase):
             self.assertEqual(received[0],received[1])
             self.assertEqual(received[0]['subject'],MARKER)
             self.assertNotIn('SYNTHETIC-NOT-FOR-ERP',repr(received))
-            with sqlite3.connect(store.db) as db:
+            with closing(sqlite3.connect(store.db)) as db:
                 self.assertEqual(db.execute("SELECT last_uid FROM folder_cursor").fetchone(),(10,))
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM message").fetchone(),(2,))
