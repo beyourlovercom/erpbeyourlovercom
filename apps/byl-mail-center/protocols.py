@@ -236,7 +236,7 @@ class BoundedIMAP(imaplib.IMAP4_SSL):
         return super().read(size)
 
 
-def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None):
+def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None, activation=None):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
     """
@@ -274,6 +274,8 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
             raise RuntimeError("missing UIDVALIDITY")
         epoch = int(values[-1])
         guard()
+        if activation is not None and epoch != activation.epoch:
+            raise SyncFailure("imap_activation_epoch_changed")
         last, floor = store.observe_epoch(mailbox, folder, epoch, since.isoformat() if since else None)
         floor = date.fromisoformat(floor)
         month = ("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")[floor.month-1]
@@ -281,11 +283,25 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         # boundary before fetching. Never request unrestricted history.
         stage = "search"
         criteria = ["SINCE", f"{floor.day:02d}-{month}-{floor.year}"]
+        if activation is not None:
+            bound = max(last, activation.floor)
+            if bound >= 4294967295:
+                return {"epoch": epoch, "processed": 0, "more": False}
+            criteria = ["UID", f"{bound + 1}:*"]
         guard()
         data = ok(client.uid("SEARCH", None, *criteria))
         if not data or not isinstance(data[0], bytes):
             raise RuntimeError("invalid UID search")
-        ids = sorted(set(int(x) for x in data[0].split() if x.isdigit() and int(x) > last))
+        if activation is not None:
+            tokens = data[0].split()
+            if any(not token.isdigit() for token in tokens):
+                raise SyncFailure("imap_activation_bad_uid")
+            ids = activation.new_uids(epoch, last, [int(token) for token in tokens], 50)
+            # A full page may have successors; one harmless extra poll is safe.
+            saturation = len(ids) == 50
+        else:
+            ids = sorted(set(int(x) for x in data[0].split() if x.isdigit() and int(x) > last))
+            saturation = False
         count = 0
         for offset, uid in enumerate(ids[:limit]):
             guard()
@@ -295,7 +311,11 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
             size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
             size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
             if not size:
-                raise RuntimeError("missing size metadata")
+                if activation is None:
+                    raise RuntimeError("missing size metadata")
+                guard()
+                store.defer_uid(mailbox, folder, epoch, uid, "imap_body_incomplete")
+                continue
             guard()
             try:
                 if not size_uids or {int(value) for value in size_uids} != {uid}:
@@ -326,13 +346,13 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
                 if exc.stage == "imap_message_too_large":
                     # The size fence may have closed the socket. Start a fresh
                     # session on the next worker step before fetching another UID.
-                    return {"epoch": epoch, "processed": count, "more": offset+1 < len(ids)}
+                    return {"epoch": epoch, "processed": count, "more": saturation or offset+1 < len(ids)}
                 continue
             guard()
             stage = "persist"
             store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch)
             count += 1
-        return {"epoch": epoch, "processed": count, "more": len(ids) > limit}
+        return {"epoch": epoch, "processed": count, "more": saturation or len(ids) > limit}
     except (PermissionError, ValueError, SyncFailure):
         raise
     except Exception as exc:
