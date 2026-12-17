@@ -297,6 +297,30 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
     }
 
+    public function test_category_display_decodes_entities_and_never_changes_native_ids(): void
+    {
+        $user = $this->user();
+        config([
+            'blog_publishing.driver'=>'native',
+            'blog_publishing.enabled'=>true,
+            'blog_publishing.native_url'=>'https://'.self::Host,
+            'blog_publishing.native_username'=>'synthetic-only',
+            'blog_publishing.native_application_password'=>'synthetic-only',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(fn () => Http::response([
+            ['id'=>8,'name'=>'Tips &amp; Advice','slug'=>'%e6%96%87','parent'=>0],
+            ['id'=>12,'name'=>"\u{FFFD}",'slug'=>'lossy','parent'=>0],
+        ], 200, ['X-WP-TotalPages'=>'1']));
+        $this->actingAs($user)->getJson('/marketing/blog-publishing/categories')->assertOk()
+            ->assertJsonPath('categories.0.id',8)
+            ->assertJsonPath('categories.0.name','Tips &amp; Advice')
+            ->assertJsonPath('categories.0.label','Tips & Advice')
+            ->assertJsonPath('categories.0.slug','%e6%96%87')
+            ->assertJsonPath('categories.1.label','分类 #12');
+        Http::assertSent(fn (Request $request) => $request->method()==='GET');
+    }
+
     public function test_current_categories_are_read_on_demand_and_stale_edits_are_refused(): void
     {
         $user = $this->user();

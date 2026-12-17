@@ -80,7 +80,7 @@ test('API details open in the viewport for every asset and close without leaving
 
 test('Scheduled native cancellation requires explicit confirmation and fails closed without credentials', async ({page}) => {
     await loginThroughUi(page, syntheticUsers().authorized);
-    await page.route('**/marketing/blog-publishing/categories', route=>route.fulfill({json:{categories:[{id:8,name:'Synthetic category',slug:'synthetic',parent:0}]}}));
+    await page.route('**/marketing/blog-publishing/categories', route=>route.fulfill({json:{categories:[{id:8,name:'Tips &amp; Advice',label:'Tips & Advice',slug:'%e6%96%87',parent:0},{id:12,name:'WordPress fixture with a reasonably long category name to verify wrapping',label:'WordPress fixture with a reasonably long category name to verify wrapping',slug:'long-fixture',parent:0}]}}));
     await page.route('**/marketing/blog-publishing/*/categories', route=>route.fulfill({json:{category_ids:[8]}}));
     await page.goto('/marketing/blog-publishing');
     await expect(page.getByRole('button',{name:'检查并安排发布'})).toBeDisabled();
@@ -96,7 +96,18 @@ test('Scheduled native cancellation requires explicit confirmation and fails clo
     await expect(grid.getByRole('link',{name:'预览',exact:true})).toHaveAttribute('href','https://wp.test/?p=91&preview=true');
     await grid.getByRole('button',{name:'操作',exact:true}).click();
     const dialog=page.getByRole('dialog');
-    await expect(dialog.getByRole('checkbox',{name:'Synthetic category (synthetic)'})).toBeChecked();
+    const checkbox=dialog.getByRole('checkbox',{name:'Tips & Advice',exact:true});
+    await expect(checkbox).toBeChecked();
+    await expect(dialog.getByText('%e6%96%87',{exact:false})).toHaveCount(0);
+    await expect(dialog.getByText('&amp;',{exact:false})).toHaveCount(0);
+    for(const width of [1440,390]){
+        await page.setViewportSize({width,height:900});
+        const size=await checkbox.boundingBox();
+        expect(size?.width).toBe(16);
+        expect(size?.height).toBe(16);
+        expect(await dialog.locator('.blog-category-options').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);
+    }
+    await page.setViewportSize({width:1440,height:900});
     await expect(dialog.getByRole('button',{name:'保存分类'})).toBeEnabled();
     await expect(dialog.getByRole('link',{name:'WordPress 编辑'})).toHaveAttribute('href','https://wp.test/wp-admin/post.php?post=91&action=edit');
     await expect(dialog.getByRole('link',{name:'查看 WordPress 文章 / 预览'})).toHaveAttribute('href','https://wp.test/?p=91&preview=true');
