@@ -232,5 +232,11 @@
     "growth_bound": "One manual association per active mailbox/message/object tuple. Up to 20 per request. Re-link after removal appends history. No polling rows or mail content.",
     "retention": "Retain actor, link and removal times with the business record. No automatic deletion.",
     "recovery": "Disable workspace writes and preserve populated tables. Restore verified ERP and Mail Center snapshots at a common cutoff and reconcile stable references before reopening."
+  },
+  "2026_12_17_030000_create_exmail_staff_bindings.php": {
+    "classification": "L1",
+    "growth_bound": "At most one current grant per existing ERP employee and allowed Exmail entry, no more than seven per employee. No mail, credentials, polling rows or copied grants per mailbox.",
+    "retention": "Retain active grants until administrator revocation or employee deletion; no age-based cleanup. Keep auth audit independently. Revocation does not touch archived mail.",
+    "recovery": "Disable Exmail route activation before restore. Reconcile restored grants against active existing ERP employees and approved entry scopes; never silently revive revoked grants. Keep the additive table on application rollback once populated."
   }
 }
