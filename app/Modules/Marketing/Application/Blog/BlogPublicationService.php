@@ -10,6 +10,7 @@ use App\Modules\Marketing\Infrastructure\GoogleDocs\GoogleDocsBlogImporter;
 use App\Modules\Marketing\Infrastructure\Models\BlogPublication;
 use App\Modules\Marketing\Infrastructure\WordPress\NativeBlogGateway;
 use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -19,7 +20,7 @@ final class BlogPublicationService
 {
     private const ReviewStates = ['needs_review', 'review_required'];
 
-    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_CATEGORY_SELECTION_REQUIRED', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_CONTENT_INVALID', 'BLOG_PRODUCT_UNKNOWN', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID', 'BLOG_NATIVE_OVERWRITE_REVIEW'];
+    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_CATEGORY_SELECTION_REQUIRED', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_CONTENT_INVALID', 'BLOG_PRODUCT_UNKNOWN', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID', 'BLOG_NATIVE_OVERWRITE_REVIEW', 'BLOG_CALENDAR_UNAVAILABLE', 'BLOG_CALENDAR_CONFLICT'];
 
     public function __construct(private AndyCoreBlogGateway $gateway, private GoogleDocsBlogImporter $importer, private AuditRecorder $audit, private NativeBlogGateway $native) {}
 
@@ -44,6 +45,12 @@ final class BlogPublicationService
         return 'blog-publications/'.$job->job_key.'/snapshot.json';
     }
 
+    private function lockCalendar(string $host): void
+    {
+        DB::table('marketing_blog_calendar_locks')->insertOrIgnore(['target_host' => $host]);
+        DB::table('marketing_blog_calendar_locks')->where('target_host', $host)->lockForUpdate()->first();
+    }
+
     public function submit(int $actor, string $url, string $cover, ?array $categoryIds = null): BlogPublication
     {
         if (! $this->configured()) {
@@ -54,9 +61,11 @@ final class BlogPublicationService
         }
         $source = GoogleDocsArticleParser::source($url);
         $job = DB::transaction(function () use ($actor, $source): BlogPublication {
+            $host = $this->gateway->host();
+            $this->lockCalendar($host);
             $job = BlogPublication::create([
                 'job_key' => (string) Str::uuid(), 'submitted_by' => $actor, 'source_url' => $source['url'],
-                'target_host' => $this->gateway->host(), 'provider' => $this->gateway->driver(), 'status' => 'importing',
+                'target_host' => $host, 'provider' => $this->gateway->driver(), 'status' => 'importing',
             ]);
             $this->auditDecision($actor, 'submitted', $job, null);
 
@@ -79,18 +88,25 @@ final class BlogPublicationService
         }
         try {
             $preview = $this->gateway->preview($job->title, $job->slug);
-            $this->savePreview($job, $preview, $job->slug);
-            if (! $preview['seo_ready']) {
-                $job->update(['status' => 'review_required', 'error_code' => 'BLOG_SEO_UNAVAILABLE']);
-            } elseif ($preview['matches'] === []) {
-                DB::transaction(function () use ($job, $actor): void {
-                    $job->update(['status' => 'ready', 'decision' => 'new', 'decided_by' => $actor, 'decided_at' => now(),
-                        'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now'))]);
-                    $this->auditDecision($actor, 'auto-new', $job, 'needs_review');
-                });
-            }
+            DB::transaction(function () use ($job, $actor, $preview): void {
+                $this->lockCalendar($job->target_host);
+                $current = BlogPublication::query()->lockForUpdate()->findOrFail($job->id);
+                if ($current->status !== 'importing') {
+                    return;
+                }
+                // Never expose the temporary "needs_review" state for automatically eligible jobs.
+                $this->savePreview($current, $preview, $current->slug);
+                if (! $preview['seo_ready']) {
+                    $current->update(['status' => 'review_required', 'error_code' => 'BLOG_SEO_UNAVAILABLE']);
+                } elseif ($preview['matches'] === []) {
+                    $current->update(['status' => 'ready', 'decision' => 'new', 'decided_by' => $actor, 'decided_at' => now(),
+                        'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => null]);
+                    $this->auditDecision($actor, 'auto-new', $current, 'needs_review');
+                }
+            });
         } catch (\Throwable $e) {
-            $job->update(['status' => 'review_required', 'error_code' => $this->safeCode($e)]);
+            BlogPublication::query()->whereKey($job->id)->where('status', 'importing')
+                ->update(['status' => 'review_required', 'error_code' => $this->safeCode($e)]);
         }
 
         return $job->refresh();
@@ -288,7 +304,9 @@ final class BlogPublicationService
             throw new RuntimeException('BLOG_SLUG_INVALID');
         }
         $preview = $this->gateway->preview($job->title, $candidateSlug);
-        DB::transaction(function () use ($id, $actor, $action, $review, $candidateSlug, $target, $preview): void {
+        DB::transaction(function () use ($id, $actor, $action, $review, $candidateSlug, $target, $preview, $job): void {
+            // Eligibility changes and allocations have one site-wide order.
+            $this->lockCalendar($job->target_host);
             $current = BlogPublication::query()->lockForUpdate()->findOrFail($id);
             if (! in_array($current->status, self::ReviewStates, true) || $current->review_hash !== $review) {
                 throw new RuntimeException('BLOG_REVIEW_STALE');
@@ -321,7 +339,7 @@ final class BlogPublicationService
             $current->update(['status' => $selected && $selected['status'] === 'publish' ? 'queued_overwrite' : 'ready',
                 'slug' => $candidateSlug, 'matches' => $preview['matches'], 'review_hash' => $preview['review_hash'],
                 'decision' => $action, 'overwrite_post_id' => $selected['post_id'] ?? null, 'decided_by' => $actor, 'decided_at' => now(),
-                'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now')), 'error_code' => null]);
+                'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => $action === 'new' ? null : BlogPublishingTime::nextSlot(new DateTimeImmutable('now')), 'error_code' => null]);
             $this->auditDecision($actor, $action, $current, $before);
         });
     }
@@ -405,10 +423,59 @@ final class BlogPublicationService
 
     private function process(int $id): void
     {
-        $job = DB::transaction(function () use ($id) {
+        $candidate = BlogPublication::query()->findOrFail($id);
+        $newSlot = $candidate->status === 'ready' && $candidate->decision === 'new' && $candidate->scheduled_at_utc === null;
+        $remoteDays = [];
+        if ($newSlot) {
+            try {
+                $this->assertTarget($candidate);
+                if ($candidate->provider === 'native') {
+                    $remoteDays = $this->native->occupiedCalendarDays(new DateTimeImmutable('now'));
+                }
+            } catch (\Throwable $e) {
+                $changes = $this->safeCode($e) === 'BLOG_TARGET_CHANGED'
+                    ? ['status' => 'review_required', 'error_code' => 'BLOG_TARGET_CHANGED']
+                    : ['error_code' => 'BLOG_CALENDAR_UNAVAILABLE'];
+                BlogPublication::query()->whereKey($id)->where('status', 'ready')->whereNull('scheduled_at_utc')->update($changes);
+
+                return;
+            }
+        }
+
+        $job = DB::transaction(function () use ($id, $candidate, $newSlot, $remoteDays) {
+            if ($newSlot) {
+                // Serialize allocations across web/worker instances. No provider I/O while locked.
+                $this->lockCalendar($candidate->target_host);
+            }
             $job = BlogPublication::query()->lockForUpdate()->findOrFail($id);
             if (! in_array($job->status, ['ready', 'queued_overwrite'], true)) {
                 return null;
+            }
+            if ($newSlot && ($job->status !== 'ready' || $job->decision !== 'new' || $job->scheduled_at_utc !== null)) {
+                return null;
+            }
+            if ($newSlot) {
+                // Do not jump an earlier eligible submission, including imports still in progress.
+                // Jobs blocked on human review are not eligible; existing explicit dates never move.
+                $earlier = BlogPublication::query()->where('target_host', $job->target_host)->where('provider', $job->provider)
+                    ->where('id', '<', $id)->whereNull('scheduled_at_utc')
+                    ->where(fn ($q) => $q->where('status', 'importing')
+                        ->orWhere(fn ($q) => $q->where('status', 'ready')->where('decision', 'new')))->exists();
+                if ($earlier) {
+                    return null;
+                }
+                $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+                $dates = BlogPublication::query()->where('target_host', $job->target_host)
+                    ->where('scheduled_at_utc', '>=', $now->modify('-1 day')->format('Y-m-d\TH:i:s\Z'))
+                    ->whereNotIn('status', ['cancelled', 'abandoned', 'import_failed'])
+                    ->pluck('scheduled_at_utc')->map(fn ($date) => BlogPublishingTime::localDay($date))->all();
+                try {
+                    $job->scheduled_at_utc = BlogPublishingTime::nextAvailable($now, [...$dates, ...$remoteDays]);
+                } catch (RuntimeException $e) {
+                    $job->update(['error_code' => $e->getMessage()]);
+
+                    return null;
+                }
             }
             $due = strtotime((string) $job->scheduled_at_utc);
             $overwriteLive = $job->status === 'queued_overwrite';
@@ -420,7 +487,7 @@ final class BlogPublicationService
 
                 return null;
             }
-            $job->update(['status' => 'submitting']);
+            $job->update(['status' => 'submitting', 'error_code' => null]);
 
             return $job;
         });
@@ -439,6 +506,7 @@ final class BlogPublicationService
                 'scheduled_at' => $job->scheduled_at_utc, 'html' => $article['html'], 'seo' => $article['seo'],
                 'category' => $article['category'] ?? '', 'tags' => $article['tags'], 'author_id' => (int) config('blog_publishing.author_id'), 'media' => $article['media']];
             if ($job->provider === 'native') {
+                $input['daily_calendar'] = $newSlot;
                 if (empty($article['category_ids']) || ! is_array($article['category_ids'])) throw new RuntimeException('BLOG_CATEGORY_SELECTION_REQUIRED');
                 $input['category_ids'] = $article['category_ids'];
             }

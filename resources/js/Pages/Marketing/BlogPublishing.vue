@@ -44,6 +44,8 @@ function decide(job:Job, action?:'refresh'|'abandon'|'cancel') {
 }
 const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',category_updating:'分类核验中',category_unknown:'分类结果待核验',abandoned:'已放弃',canceling:'撤销核验中',cancelled:'已撤销（草稿）',cancel_unknown:'撤销结果待核验',unknown:'结果待核验'}
 const errors:Record<string,string>={BLOG_PRODUCT_UNKNOWN:'产品 ID 无法确认有效或商品未发布，请核对原文；没有创建文章或媒体。',BLOG_CONTENT_INVALID:'文档内容结构或产品短代码不兼容，请校对原文后重新检查。',BLOG_CANCEL_REVIEW:'当前文章状态或身份已变化，请在 WordPress 核对后处理。',BLOG_CANCEL_TOO_LATE:'已接近发布时间，请直接在 WordPress 核对并撤销。',BLOG_CANCEL_UNKNOWN:'撤销结果未确认，请立即在 WordPress 核对文章状态，勿重复提交。',BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'标签格式、匹配结果或创建能力无法确认，请核对后重新检查。',BLOG_CATEGORY_UNKNOWN:'所选分类无效或已变化，请重新选择 WordPress 分类。',BLOG_CATEGORY_SELECTION_REQUIRED:'请人工选择 WordPress 分类后继续。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
+errors.BLOG_CALENDAR_UNAVAILABLE='暂时无法核实网站排期，已保留队列位置，稍后自动再检查。'
+errors.BLOG_CALENDAR_CONFLICT='网站已有当天的文章，未覆盖或移动已有排期；请核对后重新提交排期。'
 errors.BLOG_CATEGORY_UPDATE_UNKNOWN='分类修改结果未确认，请在 WordPress 核对，勿重复提交。'
 function date(value:string|null,zone:string) {
   if(!value) return '—'
@@ -120,7 +122,7 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
   <Head v-if="!inPilotHost" title="博客发布 · BYL ERP"/>
   <PageLayout title="博客发布" :breadcrumbs="['BYL ERP','营销','博客发布']">
     <div class="erp-form-page"><div class="erp-form-content">
-      <header class="erp-form-header-row"><div><p class="mvp-kicker">BLOG PUBLISHING</p><h1 class="erp-form-title">博客发布</h1><p class="erp-form-subtitle">提交 Google Docs 文档与封面，自动解析文章并安排美国加州时间最近一个下午 6 点发布。</p></div><Link href="/marketing" class="erp-btn erp-btn-secondary">返回营销</Link></header>
+      <header class="erp-form-header-row"><div><p class="mvp-kicker">BLOG PUBLISHING</p><h1 class="erp-form-title">博客发布</h1><p class="erp-form-subtitle">提交 Google Docs 文档与封面。审核就绪的新文章从下一个空位起，按提交顺序每天加州时间 18:00 发布一篇；已有排期不变。</p></div><Link href="/marketing" class="erp-btn erp-btn-secondary">返回营销</Link></header>
       <section v-if="canOperate" class="erp-form-card blog-submit">
         <h2 class="erp-form-card-title">提交文章</h2>
         <p v-if="!configured" class="warning">发布连接未配置或尚未启用；当前不可提交，不会向网站写入数据。</p>

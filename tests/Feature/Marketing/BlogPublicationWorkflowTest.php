@@ -182,6 +182,69 @@ final class BlogPublicationWorkflowTest extends TestCase
         self::assertCount(1, Http::recorded(fn (Request $r) => str_ends_with($r->url(), '/blog/publish')));
     }
 
+    public function test_ten_new_articles_keep_fifo_and_skip_the_existing_site_day_without_moving_it(): void
+    {
+        $this->fakeProviders(false);
+        $user = $this->user();
+        $service = app(BlogPublicationService::class);
+        $now = new \DateTimeImmutable('now');
+        $first = \App\Modules\Marketing\Application\Blog\BlogPublishingTime::nextAvailable($now, []);
+        $occupied = BlogPublication::create([
+            'job_key' => (string) Str::uuid(), 'submitted_by' => $user->id, 'source_url' => self::Source,
+            'target_host' => self::Host, 'provider' => 'native', 'status' => 'scheduled',
+            'scheduled_at_utc' => $first, 'wordpress_post_id' => 90,
+        ]);
+        $jobs = [];
+        for ($i = 0; $i < 10; $i++) {
+            $jobs[] = $this->submit($user);
+            self::assertSame('ready', $jobs[$i]->status);
+            self::assertNull($jobs[$i]->scheduled_at_utc);
+        }
+        // A later import finishing first must not jump an earlier still-running import.
+        $jobs[0]->update(['status' => 'importing']);
+        $service->drain();
+        foreach ($jobs as $job) {
+            self::assertNull($job->refresh()->scheduled_at_utc);
+        }
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+        $jobs[0]->update(['status' => 'ready']);
+        for ($round = 0; $round < 4; $round++) {
+            $service->drain();
+        }
+        $previous = (new \DateTimeImmutable($first))->setTimezone(new \DateTimeZone('America/Los_Angeles'));
+        foreach ($jobs as $job) {
+            self::assertSame('scheduled', $job->refresh()->status, $job->error_code ?? '');
+            $previous = $previous->modify('+1 day');
+            self::assertSame($previous->format(DATE_ATOM), (new \DateTimeImmutable($job->scheduled_at_utc))
+                ->setTimezone(new \DateTimeZone('America/Los_Angeles'))->format(DATE_ATOM));
+        }
+        self::assertSame($first, $occupied->refresh()->scheduled_at_utc);
+        self::assertCount(10, Http::recorded(fn (Request $r) => str_ends_with($r->url(), '/blog/publish')));
+        $service->drain();
+        self::assertCount(10, Http::recorded(fn (Request $r) => str_ends_with($r->url(), '/blog/publish')));
+    }
+
+    public function test_manual_review_does_not_block_or_retroactively_reorder_confirmed_dates(): void
+    {
+        $this->fakeProviders(false);
+        $user = $this->user();
+        $service = app(BlogPublicationService::class);
+        $earlier = $this->submit($user);
+        $later = $this->submit($user);
+        $earlier->update(['status' => 'needs_review', 'decision' => null, 'attempt_key' => null]);
+        $service->drain();
+        self::assertSame('needs_review', $earlier->refresh()->status);
+        self::assertSame('scheduled', $later->refresh()->status);
+        $laterDate = $later->scheduled_at_utc;
+
+        $service->resolve($earlier->id, $user->id, 'new', $earlier->review_hash, null, null);
+        self::assertNull($earlier->refresh()->scheduled_at_utc);
+        $service->drain();
+        self::assertSame('scheduled', $earlier->refresh()->status);
+        self::assertGreaterThan($laterDate, $earlier->scheduled_at_utc);
+        self::assertSame($laterDate, $later->refresh()->scheduled_at_utc);
+    }
+
     public function test_existing_public_post_remains_unchanged_before_scheduled_overwrite(): void
     {
         $this->fakeProviders();
