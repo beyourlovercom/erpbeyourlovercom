@@ -8,11 +8,11 @@ use Illuminate\Support\Facades\DB;
 
 final class MailOrderLinks
 {
-    public function run(User $user, string $mailbox, string $message, array $input): array
+    public function run(User $user, string $mailbox, string $message, array $input, bool $customerOnly = false): array
     {
         abort_unless($user->can('orders.view'), 403);
         $orders = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
-            ->whereIn('order_kind', [OrderKind::Customer->value, OrderKind::KolFulfillment->value])
+            ->whereIn('order_kind', $customerOnly ? [OrderKind::Customer->value] : [OrderKind::Customer->value, OrderKind::KolFulfillment->value])
             ->whereNotNull('external_order_number')->where('external_order_number', '<>', '')
             ->where(KolOrderAccessScope::scopeFilters($user, []))->with('customer:id,name');
         $scope = compact('mailbox', 'message') + ['object_type' => 'order'];

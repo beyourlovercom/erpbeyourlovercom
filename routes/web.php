@@ -101,3 +101,14 @@ if (app()->environment(['local','testing'])) {
     Route::post('/_scm-read-worker/finish', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'finishInbound'])
         ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class])->middleware('throttle:30,1');
 }
+
+Route::post('/integration/support-mail/index', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'ingest'])
+    ->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class)
+    ->middleware('throttle:30,1,support-mail-push');
+Route::middleware('auth')->prefix('/exmail/support-triage')->group(function (): void {
+    Route::get('/', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'index']);
+    Route::post('/{message}/orders', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'order'])
+        ->where('message', '[a-f0-9]{32}')->middleware('throttle:60,1,support-mail-links');
+    Route::post('/{message}/tickets', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'ticket'])
+        ->where('message', '[a-f0-9]{32}')->middleware('throttle:60,1,support-mail-links');
+});

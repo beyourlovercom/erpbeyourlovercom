@@ -1,0 +1,105 @@
+<?php
+namespace App\Modules\Identity\Experience\Controllers;
+
+use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Orders\Application\MailOrderLinks;
+use App\Modules\Support\Application\SupportMailTicketLinks;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+final class SupportMailTriageController
+{
+    private function mailbox(): string
+    {
+        $id = (string) config('support_triage.mailbox');
+        abort_unless(config('support_triage.enabled') && preg_match('/^[a-f0-9]{32}$/D', $id), 404);
+        return $id;
+    }
+
+    public function ingest(Request $request)
+    {
+        $this->mailbox();
+        $key = (string) config('support_triage.push_key');
+        abort_unless(strlen($key) >= 32 && hash_equals($key, (string) $request->bearerToken()), 403);
+        abort_if(strlen($request->getContent()) > 65000, 413);
+        $payload = $request->validate([
+            'rows' => 'required|array|min:1|max:50',
+            'rows.*' => 'required|array:id,received_at,direction,subject',
+            'rows.*.id' => ['required','string','distinct','regex:/^[a-f0-9]{32}$/D'],
+            'rows.*.received_at' => 'required|integer|min:0|max:253402300799',
+            'rows.*.direction' => 'required|in:inbox,sent',
+            'rows.*.subject' => 'present|nullable|string|max:240',
+        ]);
+        $rows = array_map(fn ($row) => [
+            'id' => $row['id'], 'received_at' => (int) $row['received_at'],
+            'direction' => $row['direction'], 'subject' => $row['subject'] ?? '',
+        ], $payload['rows']);
+        // Replays never rewrite projected fields, revisions, or links.
+        DB::transaction(fn () => DB::table('support_mail_index')->insertOrIgnore($rows));
+        return response()->json(['accepted' => array_column($rows, 'id')])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function vita(Request $request): User
+    {
+        $this->mailbox();
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->is_active && !DealerAccountAccess::external($user)
+            && (int) $user->id === config('support_triage.vita_actor_id'), 403);
+        return $user;
+    }
+
+    public function index(Request $request)
+    {
+        $this->vita($request);
+        $all = $request->query('view') === 'all';
+        $mailbox = $this->mailbox();
+        $query = DB::table('support_mail_index');
+        if (!$all) {
+            $query->whereNotExists(fn ($links) => $links->selectRaw('1')->from('mail_business_links')
+                ->whereColumn('message', 'support_mail_index.id')->where('mailbox', $mailbox)
+                ->whereIn('object_type', ['order', 'support_ticket'])->whereNull('removed_at'));
+        }
+        $index = $query->orderByDesc('received_at')->orderByDesc('id')->paginate(30)->withQueryString();
+        return response()->view('support-mail-triage', compact('index', 'all'))
+            ->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
+    }
+
+    public function order(Request $request, string $message, MailOrderLinks $orders)
+    {
+        return $this->associate($request, $message, 'orders',
+            fn ($actor, $mailbox, $input) => $orders->run($actor, $mailbox, $message, $input, true));
+    }
+
+    public function ticket(Request $request, string $message, SupportMailTicketLinks $tickets)
+    {
+        return $this->associate($request, $message, 'tickets',
+            fn ($actor, $mailbox, $input) => $tickets->run($actor, $mailbox, $message, $input));
+    }
+
+    private function associate(Request $request, string $message, string $field, callable $link)
+    {
+        $actor = $this->vita($request);
+        $input = $request->validate([
+            'op' => 'required|in:list,search,add,remove',
+            'query' => 'required_if:op,search|string|max:100',
+            'ids' => 'required_if:op,add,remove|array|min:1|max:20',
+            'ids.*' => 'required|integer|distinct|min:1',
+            'revision' => 'required_if:op,add,remove|integer|min:0',
+        ]);
+        $result = DB::transaction(function () use ($actor, $input, $message, $field, $link) {
+            $query = DB::table('support_mail_index')->where('id', $message);
+            $row = (clone $query)->lockForUpdate()->first();
+            abort_unless($row, 404);
+            $rev = (int) $row->revision;
+            $change = in_array($input['op'], ['add', 'remove'], true);
+            abort_if($change && (int) $input['revision'] !== $rev, 409, '邮件关联已变更，请刷新。');
+            $result = $link($actor, $this->mailbox(), $input);
+            if ($change) {
+                $query->update(['revision' => ++$rev]);
+            }
+            return [$field => $result, 'revision' => $rev];
+        });
+        return response()->json($result)->header('Cache-Control', 'private, no-store');
+    }
+}

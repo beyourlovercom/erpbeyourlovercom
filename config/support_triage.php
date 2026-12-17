@@ -1,0 +1,7 @@
+<?php
+return [
+    'enabled' => env('SUPPORT_TRIAGE_ENABLED', false),
+    'vita_actor_id' => (int) env('SUPPORT_TRIAGE_VITA_ID', 0),
+    'mailbox' => env('SUPPORT_TRIAGE_MAILBOX_ID', ''),
+    'push_key' => env('SUPPORT_TRIAGE_PUSH_KEY', ''),
+];
