@@ -34,9 +34,11 @@ final class BillingManagerArchive
         }
         return null;
     }
-    public function upload(Warehouse $w,string $month,UploadedFile $file,array $data,Authenticatable $actor):array
+    public function upload(Warehouse $w,string $month,UploadedFile $file,array $data,Authenticatable $actor,bool $manualArchive=false):array
     {
-        $meta=$this->validator->inspect($file);
+        // Only the permission-checked manual upload endpoint can archive workbook references.
+        // Original bytes stay private, and the fee reader validates again before opening XLSX.
+        $meta=$this->validator->inspect($file, allowWorkbookReferencesForArchive: $manualArchive);
         if(isset($data['expected_sha256']))abort_unless($meta['sha256']===$data['expected_sha256'],409,'Original fingerprint changed.');
         // Unpublished bytes receive a random immutable private path. Failed DB writes
         // leave isolated orphan objects for controlled reconciliation, never delete an ambiguous commit.

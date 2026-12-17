@@ -9,7 +9,7 @@ use ZipArchive;
 final class BillingOriginalValidator
 {
     private function reject():never {throw ValidationException::withMessages(['bill'=>'原件格式、内容或容量不符合安全归档要求。']);}
-    public function inspect(UploadedFile $file):array
+    public function inspect(UploadedFile $file, bool $allowWorkbookReferencesForArchive = false):array
     {
         $p=$file->getRealPath();$n=$file->getSize();$ext=strtolower($file->getClientOriginalExtension());
         if(!$file->isValid()||!$p||$n<1||$n>16*1024*1024)$this->reject();
@@ -28,7 +28,7 @@ final class BillingOriginalValidator
                         $ops=0;$attr=0;$z->getExternalAttributesIndex($i,$ops,$attr);
                         if((($attr>>16)&0170000)===0120000||$total>96*1024*1024||preg_match('/\.(zip|7z|rar|xlsm|exe|dll|js|bat|cmd|ps1|html|svg)$/i',$name))$this->reject();
                         if($ext==='zip'&&!str_ends_with($name,'/')&&!preg_match('/\.(xlsx|xls|csv|pdf|png|jpg|jpeg|webp)$/i',$name))$this->reject();
-                        if($ext==='xlsx'&&(str_contains($key,'vbaproject')||str_contains($key,'externallinks/')))$this->reject();
+                        if($ext==='xlsx'&&(str_contains($key,'vbaproject')||(!$allowWorkbookReferencesForArchive&&str_contains($key,'externallinks/'))))$this->reject();
                     }
                     if($ext==='xlsx'&&(!isset($names['[content_types].xml'],$names['xl/workbook.xml'])))$this->reject();
                 }finally{$z->close();}
