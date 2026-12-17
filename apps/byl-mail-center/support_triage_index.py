@@ -40,6 +40,13 @@ def run_batch(store, mailbox, actor, checkpoint, send):
         rows = []
         uri = store.db.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as source:
+            configs = source.execute("SELECT id,kind,config,enabled FROM mailbox ORDER BY id LIMIT 2").fetchall()
+            if len(configs) != 1 or (configs[0][0], configs[0][1], configs[0][3]) != (mailbox, "personal", 1):
+                raise PermissionError("not the isolated Support archive")
+            if configs[0][2] is None or json.loads(store.open(configs[0][2], "config", mailbox)).get("address") != "support@beyourlover.com":
+                raise PermissionError("not the approved Support account")
+            if source.execute("SELECT 1 FROM meta WHERE name='restore-quarantine'").fetchone():
+                raise PermissionError("Support archive restore quarantine")
             store.require(source, actor, mailbox, "can_read")
             cursor = source.execute("""
                 SELECT m.id, t.sort_at,

@@ -27,10 +27,14 @@ class SupportIndexTest(unittest.TestCase):
             store = FixtureStore(db)
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.executescript('''
+                CREATE TABLE mailbox (id TEXT,kind TEXT,config BLOB,enabled INTEGER);
+                CREATE TABLE meta (name TEXT);
                 CREATE TABLE message (id TEXT, raw BLOB, mailbox_id TEXT);
                 CREATE TABLE message_order_time (message_id TEXT,sort_at INTEGER);
                 CREATE TABLE inbox_uid (mailbox_id TEXT,message_id TEXT,folder TEXT);
                 ''')
+                conn.execute('INSERT INTO mailbox VALUES(?,?,?,?)',
+                             ('a'*32,'personal','{"address":"support@beyourlover.com"}',1))
                 for n, mailbox, folder in [(1, 'a'*32, 'INBOX'), (2, 'a'*32, 'Sent'), (3, 'b'*32, 'INBOX')]:
                     ident = str(n)*32
                     conn.execute('INSERT INTO message VALUES(?,?,?)', (ident, b'Subject: fixture\r\n\r\nBODY_SECRET', mailbox))
@@ -51,6 +55,7 @@ class SupportIndexTest(unittest.TestCase):
                 run_batch(store, 'a'*32, 'erp-18', ack, lost_receipt)
             self.assertEqual(2, run_batch(FixtureStore(db), 'a'*32, 'erp-18', ack, receive))
             self.assertEqual(0, run_batch(FixtureStore(db), 'a'*32, 'erp-18', ack, receive))
+            self.assertTrue(all(type(row['received_at']) is int for row in remote.values()))
             self.assertEqual(['inbox', 'sent'], [r['direction'] for r in remote.values()])
             self.assertEqual({'id', 'received_at', 'direction', 'subject'}, set(remote['1'*32]))
             self.assertNotIn('BODY_SECRET', str(remote))
