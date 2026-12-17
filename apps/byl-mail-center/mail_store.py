@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS inbox_uid (
  message_id TEXT NOT NULL REFERENCES message(id),
  PRIMARY KEY(mailbox_id,folder,epoch,uid)
 );
+CREATE TABLE IF NOT EXISTS imap_uid_seen (
+ mailbox_id TEXT NOT NULL, folder TEXT NOT NULL, epoch INTEGER NOT NULL, uid INTEGER NOT NULL,
+ seen INTEGER NOT NULL CHECK(seen IN (0,1)), observed_at INTEGER NOT NULL,
+ PRIMARY KEY(mailbox_id,folder,epoch,uid),
+ FOREIGN KEY(mailbox_id,folder,epoch,uid) REFERENCES inbox_uid(mailbox_id,folder,epoch,uid)
+);
 CREATE TABLE IF NOT EXISTS workspace_message_pending (
  mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
  epoch INTEGER NOT NULL, uid INTEGER NOT NULL,
@@ -477,7 +483,9 @@ class Store:
             c.execute("UPDATE folder_cursor SET last_uid=? WHERE mailbox_id=? AND folder=? AND epoch=?",
                       (uid,mailbox,folder,epoch))
 
-    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False):
+    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False, seen=None):
+        if seen is not None and type(seen) is not bool:
+            raise ValueError("invalid Seen observation")
         if not folder or type(epoch) is not int or type(uid) is not int or epoch <= 0 or uid <= 0:
             raise ValueError("invalid UID identity")
         parsed = parse_message(raw)
@@ -524,6 +532,10 @@ class Store:
                 if size_mismatch:
                     self.audit(c, "system", mailbox, "imap_reported_size_mismatch", mid)
                 inserted = True
+            if seen is not None:
+                c.execute("""INSERT INTO imap_uid_seen VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(mailbox_id,folder,epoch,uid) DO UPDATE SET seen=excluded.seen,observed_at=excluded.observed_at""",
+                          identity + (int(seen), int(time.time())))
             if advance:
                 c.execute("UPDATE folder_cursor SET last_uid=MAX(last_uid,?) WHERE mailbox_id=? AND folder=? AND epoch=?",
                           (uid, mailbox, folder, epoch))
@@ -538,6 +550,16 @@ class Store:
             rows = c.execute("SELECT id,thread_id FROM message WHERE mailbox_id=? AND id<? ORDER BY id DESC LIMIT ?",
                              (mailbox, before or "z", limit)).fetchall()
             return [{"id": mid, "thread_id": thread} for mid, thread in rows]
+
+    def inbox_seen_observation(self, actor, mailbox, mid):
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            flags = c.execute("""SELECT f.seen,f.observed_at FROM inbox_uid u
+                JOIN folder_cursor cursor ON cursor.mailbox_id=u.mailbox_id AND cursor.folder=u.folder AND cursor.epoch=u.epoch
+                LEFT JOIN imap_uid_seen f ON f.mailbox_id=u.mailbox_id AND f.folder=u.folder AND f.epoch=u.epoch AND f.uid=u.uid
+                WHERE u.mailbox_id=? AND u.message_id=? AND u.folder='INBOX'
+                ORDER BY u.uid DESC LIMIT 1""",(mailbox,mid)).fetchone()
+            return {"unread":not bool(flags[0]),"seen_observed_at":flags[1]} if flags and flags[0] is not None else {}
 
     def message_raw(self, actor, mailbox, mid):
         with self.tx() as c:

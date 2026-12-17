@@ -236,7 +236,23 @@ class BoundedIMAP(imaplib.IMAP4_SSL):
         return super().read(size)
 
 
-def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None):
+def observed_seen(metadata, uid):
+    """Return None for noncanonical, ambiguous, stale or absent UID metadata."""
+    if len(metadata) != 1 or not isinstance(metadata[0], bytes):
+        return None
+    entry = metadata[0]
+    if re.findall(rb"\bUID\s+(\d+)", entry, re.I) != [str(uid).encode()]:
+        return None
+    flags = re.findall(rb"\bFLAGS\s+\(([^()]*)\)", entry, re.I)
+    if len(flags) != 1:
+        return None
+    values = flags[0].lower().split()
+    if any(not re.fullmatch(rb"(?:\\[a-z]+|[a-z0-9$_.-]+)", v) for v in values):
+        return None
+    return rb"\seen" in values
+
+
+def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None, observe_seen=False):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
     """
@@ -290,7 +306,8 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         for offset, uid in enumerate(ids[:limit]):
             guard()
             stage = "fetch_size"
-            metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
+            metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE FLAGS)" if observe_seen else "(UID RFC822.SIZE)"))
+            seen = observed_seen(metadata, uid) if observe_seen else None
             joined = b" ".join(x for x in metadata if isinstance(x, bytes))
             size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
             size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
@@ -330,7 +347,7 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
                 continue
             guard()
             stage = "persist"
-            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch)
+            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch, seen=seen)
             count += 1
         return {"epoch": epoch, "processed": count, "more": len(ids) > limit}
     except (PermissionError, ValueError, SyncFailure):
