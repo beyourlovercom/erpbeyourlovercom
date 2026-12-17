@@ -239,7 +239,7 @@
     "retention": "Retain minimal references for order and ticket audit links. No automatic purge, body or attachment replication.",
     "recovery": "Disable ingestion and stop only the dedicated index runner. Never roll back a populated table. Recover encrypted canonical archive and ERP backup, then reconcile immutable IDs and replay without changing links."
   },
-  "2026_12_14_190000_create_ticket_os_foundation_tables.php": {
+  "2026_12_14_190000_create_ticket_os_core_tables.php": {
     "classification": "L2",
     "growth_bound": "One link per ticket/order plus technician-authored diagnosis and notes; no polling or mail/thread records.",
     "retention": "Preserve source ticket, author and business evidence without purge.",
