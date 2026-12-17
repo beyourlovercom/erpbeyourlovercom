@@ -2,6 +2,15 @@
 
 return [
     // Independent deployment gate. Never inherit enablement from authentication.
+    // Exmail read adapter is separate from the legacy pilot; disabled until server ACL/TLS UAT.
+    'exmail_read_enabled' => env('BYL_EXMAIL_READ_ENABLED', false),
+    'exmail_sources' => [
+        'andy' => ['mailbox' => env('BYL_EXMAIL_ANDY_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_ANDY_READ_ACTOR', '')],
+        'hiko' => ['mailbox' => env('BYL_EXMAIL_HIKO_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_HIKO_READ_ACTOR', '')],
+        'pr' => ['mailbox' => env('BYL_EXMAIL_PR_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_PR_READ_ACTOR', '')],
+        'support' => ['mailbox' => env('BYL_EXMAIL_SUPPORT_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_SUPPORT_READ_ACTOR', '')],
+        'newsletter' => ['mailbox' => env('BYL_EXMAIL_NEWSLETTER_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_NEWSLETTER_READ_ACTOR', '')],
+    ],
     'workspace_mailbox' => env('BYL_MAIL_CENTER_WORKSPACE_MAILBOX', ''),
     'pilot' => env('BYL_MAIL_CENTER_PILOT', false),
     'workspace_pilot' => env('BYL_MAIL_CENTER_WORKSPACE_PILOT', false),

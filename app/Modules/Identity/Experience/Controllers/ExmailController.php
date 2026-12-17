@@ -3,6 +3,7 @@
 namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\ExmailAccess;
+use App\Modules\Identity\Application\ExmailInboxGateway;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +12,7 @@ use Inertia\Inertia;
 
 final class ExmailController
 {
-    public function __construct(private ExmailAccess $access) {}
+    public function __construct(private ExmailAccess $access, private ExmailInboxGateway $inbox) {}
 
     private function page(Request $request, array $props)
     {
@@ -36,9 +37,11 @@ final class ExmailController
 
     public function data(Request $request, string $entry)
     {
-        $this->access->sourceFor($request->user(), $entry);
+        $source = $this->access->sourceFor($request->user(), $entry);
+        $inbox = $this->inbox->read($source);
 
-        return response()->json(['message' => '邮箱尚未接入。'], 503)->header('Cache-Control', 'private, no-store');
+        return response()->json($inbox ?? ['message' => '邮箱尚未接入或暂时不可用。'], $inbox === null ? 503 : 200)
+            ->header('Cache-Control', 'private, no-store');
     }
 
     public function settings(Request $request)
