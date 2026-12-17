@@ -42,7 +42,7 @@ jobs:
           npm ci --no-audit --no-fund
       - name: Install isolated bundled Chromium
         run: |
-          browser_path="${RUNNER_TEMP}/ticket-core-playwright"
+          browser_path="${RUNNER_TEMP}/ticket-core-playwright/1.62.1"
           mkdir -p "$browser_path"
           echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
           PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
