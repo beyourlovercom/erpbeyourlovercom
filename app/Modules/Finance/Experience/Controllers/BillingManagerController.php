@@ -47,7 +47,7 @@ final class BillingManagerController
     {
         $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'upload');
         $data=$r->validate(['bill'=>'required|file|max:16384','generation'=>'required|integer|min:0','request_id'=>'required|uuid','currency'=>'required|in:CNY,USD,EUR,CAD,GBP,JPY,AUD','declared_amount'=>['nullable','regex:/^-?\d{1,14}(?:\.\d{1,4})?$/D'],'ack_cross_month'=>'nullable|boolean','restore_reason'=>'nullable|string|max:500']);
-        return response()->json($this->archive->upload($w,$month,$r->file('bill'),$data,$r->user()));
+        return response()->json($this->archive->upload($w,$month,$r->file('bill'),$data,$r->user(),manualArchive:true));
     }
     public function approve(Request $r,int $warehouse,string $month)
     {

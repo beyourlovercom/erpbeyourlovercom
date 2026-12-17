@@ -69,6 +69,44 @@ final class BillingManagerCoreTest extends TestCase
         Storage::disk('billing_originals')->put($v->storage_path,'corrupt');
         $this->getJson($base.'/original/'.$b)->assertConflict();
     }
+    public function test_manual_original_with_external_workbook_references_is_archived_but_never_parsed():void
+    {
+        Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $w=$this->warehouse('FACTORY');
+        $operator=$this->employee(['billing.domestic']);
+        $finance=$this->employee(['billing.review','accounting.view','analysis.view']);
+        $base='/accounting/billing-manager/'.$w->id.'/2026-11';
+        $path=tempnam(sys_get_temp_dir(),'bill-external-reference-');
+        try {
+            $book=new \PhpOffice\PhpSpreadsheet\Spreadsheet;
+            $book->getActiveSheet()->setCellValue('A1','Monthly warehouse bill');
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $zip=new \ZipArchive;
+            self::assertTrue($zip->open($path));
+            $zip->addFromString('xl/externalLinks/externalLink1.xml','<externalLink/>');
+            $zip->close();
+            $upload=static fn()=>new UploadedFile($path,'monthly-fixture.xlsx',null,null,true);
+            $sha=hash_file('sha256',$path);
+            try{
+                app(\App\Modules\Finance\Application\BillingOriginalValidator::class)->inspect($upload());
+                self::fail('Automated inspection accepted workbook references');
+            }catch(\Illuminate\Validation\ValidationException $e){
+                self::assertArrayHasKey('bill',$e->errors());
+            }
+            $id=$this->actingAs($operator)->postJson($base.'/upload',array_replace($this->input(0),['bill'=>$upload()]))->assertOk()->assertJsonPath('generation',1)->json('id');
+            $version=DB::table('warehouse_monthly_bill_versions')->where('id',$id)->sole();
+            self::assertSame($sha,$version->sha256);
+            self::assertSame(file_get_contents($path),Storage::disk('billing_originals')->get($version->storage_path));
+            self::assertNull($version->approved_at);
+            $this->actingAs($finance)->getJson($base.'/fee-preview')->assertOk()
+                ->assertJsonPath('preview.status','manual')->assertJsonPath('preview.reason','WORKBOOK_REQUIRES_MANUAL_REVIEW');
+            $this->assertDatabaseCount('warehouse_bill_import_batches',0);
+            $this->assertDatabaseCount('shipment_carrier_billing',0);
+        } finally {
+            unlink($path);
+        }
+    }
     public function test_invalid_file_and_cross_month_do_not_replace():void{
         Storage::fake('billing_originals');config(['billing_manager.enabled'=>true]);
         $w=$this->warehouse('FACTORY');$u=$this->employee(['billing.domestic']);$base='/accounting/billing-manager/'.$w->id;

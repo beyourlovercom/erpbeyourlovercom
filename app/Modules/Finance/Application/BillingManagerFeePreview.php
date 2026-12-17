@@ -3,18 +3,25 @@ namespace App\Modules\Finance\Application;
 
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\WarehouseCost\WarehouseBillProviderRegistry;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 /** Read-only parser views, never apply. Unknown/archive-only formats stay unverified. */
 final class BillingManagerFeePreview
 {
-    public function __construct(private readonly BillingManagerArchive $archive,private readonly LogisticsCostBillReader $domestic,private readonly WarehouseBillProviderRegistry $providers,private readonly WarehouseBillingCenter $morePlus){}
+    public function __construct(private readonly BillingManagerArchive $archive,private readonly LogisticsCostBillReader $domestic,private readonly WarehouseBillProviderRegistry $providers,private readonly WarehouseBillingCenter $morePlus,private readonly BillingOriginalValidator $validator){}
     public function read(Warehouse $w,object $version,string $month):array
     {
         $this->archive->verify($version);
         $base=['sha256'=>$version->sha256,'version_id'=>$version->id,'month'=>$month];
         if($version->format!=='xlsx')return $base+['status'=>'manual','reason'=>'FORMAT_REQUIRES_MANUAL_REVIEW'];
         $path=Storage::disk('billing_originals')->path($version->storage_path);
+        try{
+            $this->validator->inspect(new UploadedFile($path,'archived.xlsx',null,null,true));
+        }catch(ValidationException){
+            return $base+['status'=>'manual','reason'=>'WORKBOOK_REQUIRES_MANUAL_REVIEW'];
+        }
         if($w->code==='FACTORY'){
             $data=$this->domestic->read($path);
             $issues=$data['issues'];
