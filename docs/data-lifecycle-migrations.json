@@ -250,5 +250,17 @@
     "growth_bound": "One optional integer per existing diagnosis, existing 100-per-ticket cap.",
     "retention": "Keep immutable historical observations; missing stays unknown.",
     "recovery": "Disable feature, forward repair; refuse down when verified quantities exist."
+  },
+  "2026_12_17_220500_create_ticket_os_factory_cases.php": {
+    "classification": "L2",
+    "growth_bound": "One record per verified factory diagnosis, with one bounded private evidence file and one append-only order note.",
+    "retention": "Preserve confirmed business evidence and author with source ticket; no automatic purge.",
+    "recovery": "Disable simple operations and preserve records and the private evidence store. Do not roll back populated migrations."
+  },
+  "2026_12_17_220600_create_ticket_os_lost_parcels.php": {
+    "classification": "L2",
+    "growth_bound": "One record per original shipment and tracking identity; at most one manually recorded completion.",
+    "retention": "Preserve loss and completion actor and time; exports are generated on demand.",
+    "recovery": "Disable simple operations. Preserve populated records and original shipments; forward repair only."
   }
 }
