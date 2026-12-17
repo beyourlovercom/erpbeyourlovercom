@@ -12,6 +12,12 @@ describe('grid action preference foundation', () => {
     expect(orderGridActions([{id:'edit'},{id:'ship'},{id:'other'}],definitions,choices)).toEqual([{id:'ship'},{id:'other'}])
     expect(orderGridActions([{id:'edit'}],definitions,choices)).toEqual([])
   })
+  it('never reorders unregistered slots, even with old saved IDs', () => {
+    const actions = [{id:'native_first'},{id:'edit'},{id:'native_middle'},{id:'ship'}]
+    const choices = resolveGridActionChoices(definitions,[{id:'ship',visible:true},{id:'native_middle',visible:true},{id:'edit',visible:true}])
+    expect(orderGridActions(actions,definitions,choices).map(a=>a.id)).toEqual(['native_first','ship','native_middle','edit'])
+    expect(orderGridActions(actions,[],choices)).toEqual(actions)
+  })
   it('retains unavailable reservations and removes malformed duplicates', () => {
     expect(resolveGridActionChoices(definitions,[{id:'temporarily_unavailable',visible:true},{id:'temporarily_unavailable',visible:false}])).toEqual([{id:'temporarily_unavailable',visible:true},{id:'edit',visible:true},{id:'ship',visible:true},{id:'new',visible:false}])
   })

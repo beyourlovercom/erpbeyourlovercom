@@ -24,8 +24,13 @@ export function resolveGridActionChoices(definitions: GridActionDefinition[], sa
 export function orderGridActions<T extends {id?: string}>(actions: T[], definitions: GridActionDefinition[], choices: GridActionChoice[]): T[] {
   const registered = new Set(definitions.map(action => action.id))
   const selected = new Map(choices.map((choice, index) => [choice.id, {index, visible:choice.visible}]))
-  return actions.map((action, index) => ({action, index}))
-    .filter(({action}) => !action.id || !registered.has(action.id) || selected.get(action.id)?.visible === true)
-    .sort((a,b) => ((a.action.id ? selected.get(a.action.id)?.index : undefined) ?? choices.length + a.index) - ((b.action.id ? selected.get(b.action.id)?.index : undefined) ?? choices.length + b.index))
-    .map(({action}) => action)
+  const isRegistered = (action: T) => !!action.id && registered.has(action.id)
+  const visible = actions.filter(action => !isRegistered(action) || selected.get(action.id!)?.visible === true)
+  if (!registered.size) return visible
+  // Unregistered callbacks must keep their placement and order. Sort only
+  // the slots occupied by the explicitly registered, visible actions.
+  const ordered = visible.filter(isRegistered).sort((a,b) =>
+    selected.get(a.id!)!.index - selected.get(b.id!)!.index)
+  let next = 0
+  return visible.map(action => isRegistered(action) ? ordered[next++] : action)
 }
