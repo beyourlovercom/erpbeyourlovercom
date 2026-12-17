@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileDropInput from '../../../Components/Uploads/FileDropInput.vue'
 import axios from 'axios'
 import { computed, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -14,7 +15,7 @@ const asRow=(r:TemplateRow)=>r as unknown as Row
 const ready=computed(()=>rows.value.filter(r=>r.status==='ready'&&selected.value.includes(r.id)))
 const labels:Record<string,string>={ready:'可导入',already_applied:'已导入',duplicate:'重复原件',review:'待核对',applied:'已导入',noop:'已存在'}
 const cols:ColDef<TemplateRow>[]=[{colId:'select',headerName:'选择',width:68,sortable:false,filter:false},{field:'name',headerName:'原始文件',width:245},{field:'invoice',headerName:'账单编号',width:190},{field:'currency',headerName:'币种',width:80},{field:'total',headerName:'应付金额',width:115},{field:'shipping',headerName:'运费',width:100},{field:'handling',headerName:'操作费',width:100},{field:'storage',headerName:'仓租',width:100},{field:'other',headerName:'其他',width:100},{colId:'status',headerName:'状态',width:160},{field:'reason',headerName:'原因',width:240}]
-function pick(e:Event){files.value=Array.from((e.target as HTMLInputElement).files||[]);rows.value=[];selected.value=[];confirmed.value=false;error.value=files.value.length>12?'一次最多选择12份原始账单。':''}
+function pick(chosen:File[]){files.value=chosen;rows.value=[];selected.value=[];confirmed.value=false;error.value=''}
 function msg(e:unknown){if(axios.isAxiosError(e)){const d=e.response?.data;return [d?.message||'操作未完成，请重试。',d?.code].filter(Boolean).join(' · ')}return '操作未完成，请重试。'}
 async function preview(){if(!files.value.length||files.value.length>12)return;busy.value=true;error.value='';confirmed.value=false;try{const body=new FormData;files.value.forEach(f=>body.append('bills[]',f));const {data}=await axios.post(base.value+'/preview',body);rows.value=data.rows;enabled.value=data.apply_enabled;selected.value=rows.value.filter(r=>r.status==='ready').map(r=>r.id)}catch(e){error.value=msg(e)}finally{busy.value=false}}
 function toggle(r:Row,checked:boolean){if(busy.value||r.status!=='ready')return;confirmed.value=false;selected.value=checked?[...new Set([...selected.value,r.id])]:selected.value.filter(x=>x!==r.id)}
@@ -23,7 +24,7 @@ async function apply(){if(!confirmed.value||!enabled.value||!ready.value.length)
 <template>
  <details class="batch-bill" :open="expanded||undefined">
   <summary v-if="!expanded"><strong>批量导入原始结算账单</strong> <small>最多12份 · 逐文件校验</small></summary><summary v-else class="expanded-summary">选择原始 Excel（最多12份 XLSX）</summary>
-  <div class="bill-controls"><input type="file" accept=".xlsx" multiple :disabled="busy" @change="pick"><button type="button" class="mvp-button" :disabled="busy||!files.length||files.length>12" @click="preview">生成批量预览（{{files.length}}）</button><span v-if="busy">处理中</span></div>
+  <div class="bill-controls"><FileDropInput :files="files" accept=".xlsx" multiple :max-files="12" :disabled="busy" @select="pick"/><button type="button" class="mvp-button" :disabled="busy||!files.length||files.length>12" @click="preview">生成批量预览（{{files.length}}）</button><span v-if="busy">处理中</span></div>
   <p v-if="error" class="bill-error" role="alert">{{error}}</p>
   <GlobalGridTemplates v-if="rows.length" :namespace="'grid.inventory.warehouse.batch-bill.v1.'+warehouseCode.toLowerCase()" title="原始账单预览" :rows="rows" :columns="cols" :required-column-ids="['select','name','status']" row-identity-key="id" cell-text-selection>
    <template #cell-select="{row}"><input type="checkbox" :aria-label="'选择 '+asRow(row).name" :checked="selected.includes(asRow(row).id)" :disabled="busy||asRow(row).status!=='ready'" @change="toggle(asRow(row),($event.target as HTMLInputElement).checked)"></template>
