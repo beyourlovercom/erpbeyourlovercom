@@ -3,8 +3,12 @@
 namespace App\Modules\Support\Application;
 
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Orders\Application\KolOrderAccessScope;
+use App\Modules\Orders\Application\OrderKind;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /** Associates projected Support mail without editing or exposing email on tickets. */
 final class SupportMailTicketLinks
@@ -17,19 +21,26 @@ final class SupportMailTicketLinks
         $scope = compact('mailbox', 'message') + ['object_type' => 'support_ticket'];
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
-        if ($op === 'search') {
-            $term = trim($input['query']);
-            if ($term === '') {
+        if (in_array($op, ['search', 'add'], true)) {
+            abort_unless($user->can('orders.view'), 403);
+            $term = trim($input['query'] ?? '');
+            abort_if($term === '', 422, '请输入完整订单号。');
+            abort_unless(Schema::hasTable('support_ticket_order_links'), 503, '订单与工单的关联尚未启用。');
+            $matches = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
+                ->where('order_kind', OrderKind::Customer->value)->where('external_order_number', $term)
+                ->where(KolOrderAccessScope::scopeFilters($user, []))->limit(2)->get();
+            abort_if($matches->count() > 1, 422, '订单号不唯一，请核对原订单。');
+            if ($matches->isEmpty()) {
+                abort_if($op === 'add', 404);
                 return [];
             }
-            $number = preg_match('/^(?:TKT-)?([0-9]{1,14})$/iD', $term, $match) ? (int) $match[1] : null;
-            $like = '%'.$term.'%';
-            $targets->where(function ($query) use ($number, $like) {
-                if ($number !== null) {
-                    $query->whereKey($number);
-                }
-                $query->orWhereHas('customer', fn ($customer) => $customer->where('name', 'like', $like));
-            })->limit(20);
+            $order = $matches->first();
+            KolOrderAccessScope::authorize($user, $order);
+            $targets->where('customer_id', $order->customer_id)->whereIn('id', DB::table('support_ticket_order_links')
+                ->where('order_id', $order->id)->select('support_ticket_id'));
+        }
+        if ($op === 'search') {
+            $targets->limit(20);
         } else {
             if (in_array($op, ['add', 'remove'], true)) {
                 abort_unless($user->hasPermission('customers.operate'), 403);
