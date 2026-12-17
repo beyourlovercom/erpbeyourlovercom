@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileDropInput from '../../Components/Uploads/FileDropInput.vue'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import CountrySelect from '../../Components/CountrySelect.vue';
 
@@ -224,7 +225,7 @@ const shipmentStatusLabel=(status:string)=>({pending:'待发货',shipped:'已发
 const shipmentItemsLabel=(row:ShipmentProjectionRow)=>row.items.map(i=>`${i.sku_display||i.sku||'无SKU'} × ${i.quantity}`).join(' / ')||'—'
 const shipmentCostLabel=(row:ShipmentProjectionRow)=>[row.last_mile_cost?`尾程 ${row.last_mile_cost.currency} ${row.last_mile_cost.amount}`:null,row.handling_cost?`Handling ${row.handling_cost.currency} ${row.handling_cost.amount}`:null].filter(Boolean).join(' · ')||'—'
 const billPeriod=(category:string)=>{const p=props.billImportPreview?.periods?.[category];return p?(p.start===p.end?p.start:`${p.start} → ${p.end}`):'—'}
-const selectBill=(event:Event)=>{bill.bill=(event.target as HTMLInputElement).files?.[0]||null;bill.clearErrors()}
+const selectBill=(files:File[])=>{bill.bill=files[0]??null;bill.clearErrors()}
 const previewBill=()=>bill.post(`${warehousePath}/costs/import/preview`,{forceFormData:true,preserveScroll:true})
 const applyBill=()=>billApply.post(`${warehousePath}/costs/import/apply`,{preserveScroll:true})
 const previewReconciliation=(batch:BillHistory)=>useForm({}).post(`${warehousePath}/costs/reconciliation/${batch.id}/preview`,{preserveScroll:true})
@@ -653,7 +654,7 @@ const setShipmentGridPageSize=(size:number|'all')=>{if(size!==20&&size!==50&&siz
   <details v-if="!billingManagerCore && canManage && warehouse.bill_import" class="cost-import-panel">
     <summary><div><strong>导入 {{warehouse.bill_import?.label}} 仓库账单</strong><small>一次性操作 · {{warehouse.bill_import?.format_label}} → 预览 → 确认导入</small></div><span>展开</span></summary>
     <div class="cost-import-body">
-      <form class="bill-upload" @submit.prevent="previewBill"><label>{{warehouse.bill_import?.label}} {{warehouse.bill_import?.format_label}}<input type="file" :accept="warehouse.bill_import?.accept" @change="selectBill"></label><button class="button ghost" :disabled="!bill.bill||bill.processing">生成预览</button></form>
+      <form class="bill-upload" @submit.prevent="previewBill"><div><span>{{warehouse.bill_import?.label}} {{warehouse.bill_import?.format_label}}</span><FileDropInput :files="bill.bill?[bill.bill]:[]" :accept="warehouse.bill_import?.accept" :disabled="bill.processing" @select="selectBill"/></div><button class="button ghost" :disabled="!bill.bill||bill.processing">生成预览</button></form>
       <p v-if="bill.errors.bill" class="import-error">{{bill.errors.bill}}</p>
       <div v-if="billImportPreview" class="bill-preview">
         <div class="bill-preview-head"><div><span>Invoice</span><strong>{{billImportPreview.invoice_number||billImportPreview.original_filename}}</strong><small>{{billImportPreview.invoice_date||'—'}} · {{billImportPreview.currency}}</small></div><div><span>账单总额</span><strong>{{billImportPreview.invoice_total}}</strong><small>{{billImportPreview.counts.total}} 条费用证据</small></div></div>

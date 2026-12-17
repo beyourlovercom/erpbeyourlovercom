@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileDropInput from '../../Components/Uploads/FileDropInput.vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, ref } from 'vue'
 import axios from 'axios'
@@ -49,7 +50,7 @@ async function upload(){if(!file.value||busy.value)return;busy.value=true;error.
     <div class="wb-filters">
      <label>已归档账单<select v-model="invoice" @change="load()"><option value="">选择 {{invoiceMonth}} 出账原件</option><option v-if="comparison&&!invoices.some(i=>i.id===comparison?.invoice.id)" :value="String(comparison.invoice.id)">{{comparison.invoice.number}}（{{comparison.invoice.date}}）</option><option v-for="i in invoices" :key="i.id" :value="String(i.id)">{{i.invoice_number}} · {{i.invoice_date}} · {{i.source_hash.slice(0,8)}}</option></select></label>
      <a v-if="comparison" class="mvp-button" :href="base+'/original/'+comparison.invoice.id">下载仓库原件</a>
-     <template v-if="canWrite"><label>上传独立对账原件<input type="file" accept=".xlsx" @change="file=($event.target as HTMLInputElement).files?.[0]??null"/></label><button class="mvp-button" :disabled="!file||busy" @click="upload">校验并归档</button></template>
+     <template v-if="canWrite"><FileDropInput :files="file?[file]:[]" label="选择独立对账原件" accept=".xlsx" :disabled="busy" @select="files=>file=files[0]??null"/><button class="mvp-button" :disabled="!file||busy" @click="upload">校验并归档</button></template>
     </div>
     <p>上传只建立对账原件，不触发成本入账、付款或冲正。原有正式仓库账单导入流程不变。</p>
     <template v-if="comparison"><p><strong>{{comparison.invoice.number}}</strong> · 出账 {{comparison.invoice.date}} · 正式账单 USD {{money(comparison.totals.total)}}</p><p>Shipping {{money(comparison.totals.shipping)}} · Parcel Outbound {{money(comparison.totals.parcel_outbound)}} · Storage {{money(comparison.totals.storage)}}</p><p v-if="comparison.invoice.conflicting_versions" class="wb-error">同一账单号存在不同版本，请核对原件哈希。</p><p class="wb-small">各类别真实费用日期：{{JSON.stringify(comparison.periods)}}</p></template>

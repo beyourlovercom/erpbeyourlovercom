@@ -1,0 +1,70 @@
+import {mount} from '@vue/test-utils'
+import {describe, expect, it} from 'vitest'
+import FileDropInput from './FileDropInput.vue'
+
+const pdf=(name='bill.PDF')=>new File(['sample'],name,{type:'application/pdf'})
+const xlsx=(name='bill.xlsx')=>new File(['sample'],name)
+const transfer=(files:File[],types=['Files'],items:unknown[]=[])=>({files,types,items,dropEffect:'none'})
+describe('FileDropInput',()=>{
+    it('routes a valid single picker selection through the same event as a drop',async()=>{
+        const w=mount(FileDropInput,{props:{accept:'.pdf,.xlsx'}})
+        const f=pdf()
+        const input=w.get('input').element
+        Object.defineProperty(input,'files',{configurable:true,value:[f]})
+        await w.get('input').trigger('change')
+        await w.trigger('drop',{dataTransfer:transfer([f])})
+        expect(w.emitted('select')).toEqual([[[f]],[[f]]])
+        expect(w.emitted('submit')).toBeUndefined()
+        expect(w.get('button').attributes('type')).toBe('button')
+    })
+    it('rejects multiple files in single mode, rather than silently choosing one',async()=>{
+        const w=mount(FileDropInput)
+        await w.trigger('drop',{dataTransfer:transfer([pdf(),xlsx()])})
+        expect(w.get('[role=alert]').text()).toContain('一次只能选择一个')
+        expect(w.emitted('select')).toEqual([[[]]])
+    })
+    it('accepts up to 12 files in batch mode, not 13',async()=>{
+        const w=mount(FileDropInput,{props:{multiple:true,maxFiles:12,accept:'.xlsx'}})
+        const files=Array.from({length:12},(_,i)=>xlsx(i+'.xlsx'))
+        await w.trigger('drop',{dataTransfer:transfer(files)})
+        expect(w.emitted('select')?.[0]).toEqual([files])
+        await w.trigger('drop',{dataTransfer:transfer([...files,xlsx('13.xlsx')])})
+        expect(w.get('[role=alert]').text()).toContain('12')
+        expect(w.emitted('select')?.[1]).toEqual([[]])
+    })
+    it('reports unsupported types and oversized files; removes a stale selection',async()=>{
+        const w=mount(FileDropInput,{props:{files:[pdf()],accept:'.pdf',maxBytes:1048576}})
+        await w.trigger('drop',{dataTransfer:transfer([xlsx()])})
+        expect(w.get('[role=alert]').text()).toContain('不支持')
+        const large=new File([new Uint8Array(1048577)],'huge.pdf')
+        await w.trigger('drop',{dataTransfer:transfer([large])})
+        expect(w.get('[role=alert]').text()).toContain('1 MiB')
+        expect(w.emitted('select')).toEqual([[[]],[[]]])
+    })
+    it('does not select anything while disabled or for non-file drags',async()=>{
+        const w=mount(FileDropInput,{props:{disabled:true}})
+        await w.trigger('drop',{dataTransfer:transfer([pdf()])})
+        await w.setProps({disabled:false})
+        await w.trigger('drop',{dataTransfer:transfer([],['text/plain'])})
+        expect(w.emitted('select')).toBeUndefined()
+    })
+    it('rejects directories and allows clearing an existing file',async()=>{
+        const w=mount(FileDropInput,{props:{files:[pdf()]}})
+        expect(w.get('ul').text()).toBe('bill.PDF')
+        await w.trigger('drop',{dataTransfer:transfer([],['Files'],[{webkitGetAsEntry:()=>({isDirectory:true})}])})
+        expect(w.get('[role=alert]').text()).toContain('文件夹')
+        await w.findAll('button')[1].trigger('click')
+        expect(w.find('[role=alert]').exists()).toBe(false)
+        expect(w.emitted('select')).toEqual([[[]],[[]]])
+    })
+    it('shows a drag target without getting stuck on nested drag events',async()=>{
+        const w=mount(FileDropInput)
+        const dataTransfer=transfer([pdf()])
+        await w.trigger('dragenter',{dataTransfer})
+        await w.get('button').trigger('dragenter',{dataTransfer})
+        await w.get('button').trigger('dragleave',{dataTransfer})
+        expect(w.classes()).toContain('file-drop--active')
+        await w.trigger('drop',{dataTransfer})
+        expect(w.classes()).not.toContain('file-drop--active')
+    })
+})
