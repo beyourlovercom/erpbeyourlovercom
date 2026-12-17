@@ -1,0 +1,113 @@
+<?php
+
+namespace Tests\Feature\Support;
+
+use App\Modules\Identity\Infrastructure\Models\Permission;
+use App\Modules\Identity\Infrastructure\Models\Role;
+use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Support\Experience\Controllers\TicketFactoryCaseController;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+final class TicketFactoryCaseTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+        Storage::fake('local');
+        config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
+        // Allows this slice to run locally before the aggregate branch wires its production routes.
+        if (!Route::has('ticket-os.factory-cases.index')) {
+            Route::middleware(['web','auth'])->prefix('/ticket-os/{ticket}/factory-cases')->group(function () {
+                Route::get('/',[TicketFactoryCaseController::class,'index'])->name('ticket-os.factory-cases.index');
+                Route::post('/',[TicketFactoryCaseController::class,'store']);
+                Route::get('/{case}/evidence',[TicketFactoryCaseController::class,'evidence'])->whereNumber('case');
+            });
+        }
+    }
+
+    private function actor(bool $write, bool $read = true): User
+    {
+        $roles = Role::query()->create(['key'=>'t5-fixture-'.uniqid(),'label'=>'T5 synthetic']);
+        foreach (array_merge($read?['customers.view','orders.view']:[], $write?['customers.operate']:[]) as $key) {
+            $roles->permissions()->attach(Permission::query()->firstOrCreate(['key'=>$key],['label'=>$key]));
+        }
+        $user = User::factory()->create(['is_active'=>true]);
+        $user->roles()->attach($roles);
+        return $user;
+    }
+
+    private function fixture(User $actor): array
+    {
+        $customer = DB::table('customers')->insertGetId(['name'=>'T5 synthetic']);
+        $order = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-T5-'.uniqid(),
+            'external_order_number'=>'BYL-FRONT-1','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        $item = DB::table('order_items')->insertGetId(['order_id'=>$order,'sku'=>'T5-SKU','product_summary'=>'Fixture item','quantity'=>2,'unit_price'=>12,'line_revenue'=>24]);
+        $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'T5 fixture','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order,'linked_by'=>$actor->id,'created_at'=>now(),'updated_at'=>now()]);
+        $diag = DB::table('support_ticket_diagnoses')->insertGetId(['support_ticket_id'=>$ticket,'order_item_id'=>$item,
+            'category'=>'function','symptom'=>'不开机','root_cause'=>'开关损坏','responsibility'=>'factory','verified_defective_units'=>1,'recorded_by'=>$actor->id,'created_at'=>now(),'updated_at'=>now()]);
+        return [$ticket,$order,$diag,$customer];
+    }
+
+    private function upload(string $extra = ''): UploadedFile
+    {
+        return UploadedFile::fake()->createWithContent('issue.pdf',"%PDF-1.4\nProblem fixture\n".$extra);
+    }
+
+    public function test_factory_records_sku_and_reason_appends_once_and_protects_evidence(): void
+    {
+        $actor=$this->actor(true);
+        [$ticket,$order,$diag,$customer]=$this->fixture($actor);
+        $prior=DB::table('order_note_entries')->insertGetId(['order_id'=>$order,'author_name'=>'Previous agent','body'=>'Keep this note','created_at'=>now(),'updated_at'=>now()]);
+        $url='/ticket-os/'.$ticket.'/factory-cases';
+        $post=['diagnosis_id'=>$diag,'replacement_quantity'=>1];
+        $this->getJson($url)->assertUnauthorized();
+        $this->actingAs($this->actor(false))->postJson($url,$post+['evidence'=>$this->upload()])->assertForbidden();
+        $this->actingAs($actor)->postJson($url,$post+['evidence'=>$this->upload()])->assertCreated()->assertJsonPath('created',true);
+        $case=DB::table('support_ticket_factory_cases')->first();
+        $this->assertSame('BYL-FRONT-1',$case->external_order_number);
+        $this->assertSame('T5-SKU',$case->sku);
+        $this->assertSame('开关损坏',$case->issue_reason);
+        Storage::disk('local')->assertExists($case->evidence_path);
+        $this->assertDatabaseHas('order_note_entries',['id'=>$prior,'body'=>'Keep this note']);
+        $this->assertStringContainsString('开关损坏',DB::table('order_note_entries')->where('id',$case->order_note_entry_id)->value('body'));
+        $this->postJson($url,$post+['evidence'=>$this->upload()])->assertOk()->assertJsonPath('created',false);
+        $this->postJson($url,$post+['evidence'=>$this->upload('different')])->assertConflict();
+        $this->assertDatabaseCount('order_note_entries',2);
+        $this->assertDatabaseCount('support_ticket_factory_cases',1);
+        $download=$url.'/'.$case->id.'/evidence';
+        $this->getJson($url)->assertOk()->assertJsonPath('cases.0.id',$case->id)->assertJsonMissingPath('cases.0.evidence_path');
+        $this->get($download)->assertOk()->assertDownload('issue.pdf')->assertHeader('X-Content-Type-Options','nosniff');
+        $this->actingAs($this->actor(false,false))->get($download)->assertForbidden();
+        $other=DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Unlinked ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $this->actingAs($actor)->get('/ticket-os/'.$other.'/factory-cases/'.$case->id.'/evidence')->assertNotFound();
+        DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
+        $this->getJson($url)->assertOk()->assertJsonCount(0,'cases');
+        $this->get($download)->assertNotFound();
+    }
+
+    public function test_feature_off_wrong_quantity_and_unlinked_item_fail_before_writes(): void
+    {
+        $actor=$this->actor(true);
+        [$ticket,,$diag]=$this->fixture($actor);
+        $url='/ticket-os/'.$ticket.'/factory-cases';
+        $this->actingAs($actor);
+        config(['ticket_os.simple_operations_enabled'=>false]);
+        $this->getJson($url)->assertNotFound();
+        config(['ticket_os.simple_operations_enabled'=>true]);
+        $this->postJson($url,['diagnosis_id'=>$diag,'replacement_quantity'=>2,'evidence'=>$this->upload()])->assertUnprocessable();
+        DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
+        $this->postJson($url,['diagnosis_id'=>$diag,'replacement_quantity'=>1,'evidence'=>$this->upload()])->assertNotFound();
+        $this->assertDatabaseCount('order_note_entries',0);
+        $this->assertDatabaseCount('support_ticket_factory_cases',0);
+        $this->assertSame([],Storage::disk('local')->allFiles('ticket-os/factory-evidence'));
+    }
+}

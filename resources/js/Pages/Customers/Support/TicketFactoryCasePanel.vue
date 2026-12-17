@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
+
+type Diagnosis={id:number;order_item_id:number|null;category:string;responsibility:string;symptom:string;root_cause:string|null}
+type FactoryCase={id:number;diagnosis_id:number;external_order_number:string;sku:string;issue_reason:string;replacement_quantity:number;evidence_name:string}
+const props=defineProps<{ticketId:number;diagnoses:Diagnosis[];canOperate:boolean}>()
+const url=computed(()=>'/ticket-os/'+props.ticketId+'/factory-cases')
+const cases=ref<FactoryCase[]>([])
+const choices=computed(()=>props.diagnoses.filter(d=>d.order_item_id && ['charging','function','structure','appearance','packaging','other'].includes(d.category)
+  && ['factory','unconfirmed'].includes(d.responsibility) && !cases.value.some(c=>c.diagnosis_id===d.id)))
+const diagnosis=ref<number|''>('')
+const quantity=ref(1)
+const evidence=ref<File|null>(null)
+const uploader=ref<HTMLInputElement|null>(null)
+const busy=ref(false)
+const loading=ref(false)
+const error=ref('')
+const notice=ref('')
+function reset(){diagnosis.value='';quantity.value=1;evidence.value=null;if(uploader.value)uploader.value.value=''}
+async function load(){
+  const target=url.value
+  loading.value=true
+  error.value=''
+  try{
+    const r=await fetch(target,{credentials:'same-origin',redirect:'error',headers:{Accept:'application/json'}})
+    if(!r.ok)throw new Error('无法读取补产品记录，请刷新后重试。')
+    const data=await r.json()
+    if(url.value===target)cases.value=data.cases
+  }catch(e){if(url.value===target)error.value=(e as Error).message}
+  finally{if(url.value===target)loading.value=false}
+}
+watch(url,()=>{cases.value=[];notice.value='';busy.value=false;reset();void load()},{immediate:true})
+async function submit(){
+  if(!evidence.value || !diagnosis.value || busy.value)return
+  const target=url.value
+  const body=new FormData()
+  body.append('diagnosis_id',String(diagnosis.value))
+  body.append('replacement_quantity',String(quantity.value))
+  body.append('evidence',evidence.value)
+  busy.value=true;error.value='';notice.value=''
+  try{
+    const r=await fetch(target,{method:'POST',body,credentials:'same-origin',redirect:'error',
+      headers:{Accept:'application/json',...currentCsrfHeaders()}})
+    const data=await r.json()
+    if(!r.ok)throw new Error((Object.values(data.errors??{}).flat()[0] as string | undefined)??data.message??'保存失败。')
+    if(url.value===target){reset();await load();notice.value=data.created?'已登记，问题原因已追加到订单备注。':'这笔之前已登记，没有重复追加备注。'}
+  }catch(e){if(url.value===target)error.value=(e as Error).message||'保存失败。'}
+  finally{if(url.value===target)busy.value=false}
+}
+</script>
+
+<template>
+<article class="erp-form-card">
+  <h2 class="erp-form-card-title">中国工厂补产品</h2>
+  <p>登记补产品，不记赔偿金额。订单号、SKU 和问题原因取自关联订单和工单诊断。</p>
+  <form v-if="canOperate && choices.length" class="factory-fields" @submit.prevent="submit">
+    <label>问题记录
+      <select v-model="diagnosis" required class="erp-select">
+        <option disabled value="">选择已绑定商品的工单诊断</option>
+        <option v-for="d in choices" :key="d.id" :value="d.id">{{ d.root_cause || d.symptom }}</option>
+      </select>
+    </label>
+    <label>补产品数量 <input v-model.number="quantity" class="erp-input" type="number" min="1" step="1" required></label>
+    <label>问题证据（最多 10 MiB） <input ref="uploader" class="erp-input" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov" required @change="evidence=($event.target as HTMLInputElement).files?.[0]??null"></label>
+    <div><button class="erp-btn erp-btn-primary" :disabled="busy || loading">{{busy?'保存中…':'登记工厂补产品'}}</button></div>
+  </form>
+  <p v-else-if="canOperate && !loading && !cases.length">请先登记一条关联原始订单商品的问题诊断。</p>
+  <p v-if="loading">读取中…</p>
+  <p v-if="error" role="alert" class="erp-field-error">{{error}}</p>
+  <p v-if="notice" role="status">{{notice}}</p>
+  <div v-for="row in cases" :key="row.id" class="factory-case">
+    <strong>{{row.external_order_number}} · {{row.sku}} × {{row.replacement_quantity}}</strong>
+    <p>{{row.issue_reason}}</p>
+    <a :href="url+'/'+row.id+'/evidence'">下载证据：{{row.evidence_name}}</a>
+  </div>
+</article>
+</template>
+
+<style scoped>
+.factory-fields,.factory-fields label{display:grid;gap:6px}.factory-fields{margin-bottom:12px}.factory-case{border-top:1px solid #dfe5e7;padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
+</style>
