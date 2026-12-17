@@ -1,0 +1,122 @@
+<?php
+
+namespace Tests\Feature\Identity;
+
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use App\Modules\Shell\Application\ErpShellNavigation;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+final class PersonalMailNavigationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    private const B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    private const C = 'cccccccccccccccccccccccccccccccc';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutVite();
+        config([
+            'byl_mail_center.pilot' => true,
+            'byl_mail_center.workspace_pilot' => true,
+            'byl_mail_center.endpoint' => 'http://127.0.0.1:19876',
+            'byl_mail_center.signing_key' => base64_encode(str_repeat('x', 32)),
+        ]);
+        Http::preventStrayRequests();
+    }
+
+    private function mailbox(string $id, bool $read = true): array
+    {
+        return ['id' => $id, 'address' => $id[0].'@example.test', 'read' => $read, 'enabled' => true, 'auth_secret' => 'fixture-only'];
+    }
+
+    public function test_same_entry_opens_only_the_signed_in_employees_mailbox(): void
+    {
+        $a = User::factory()->create(['is_active' => true]);
+        $b = User::factory()->create(['is_active' => true]);
+        Http::fake(['*/v1/settings' => fn ($request) => Http::response([
+            'mailboxes' => $request->hasHeader('X-BYL-Actor', 'erp-'.$a->id)
+                ? [$this->mailbox(self::A), $this->mailbox(self::C, false)]
+                : ($request->hasHeader('X-BYL-Actor', 'erp-'.$b->id) ? [$this->mailbox(self::B)] : []),
+        ])]);
+        $this->actingAs($a)->get('/mail/workspace?actor=erp-'.$b->id.'&mailbox='.self::B)
+            ->assertRedirect('/mail/workspace/'.self::A)->assertHeaderContains('Cache-Control', 'no-store');
+        $this->get('/mail/workspace/'.self::A)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
+            ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspace')
+                ->where('account.address', 'a@example.test')->missing('account.auth_secret'));
+        $this->get('/mail/workspace/'.self::B)->assertForbidden();
+        $this->get('/mail/workspace/'.self::C)->assertForbidden();
+        $this->actingAs($b)->get('/mail/workspace')->assertRedirect('/mail/workspace/'.self::B);
+        $this->get('/mail/workspace/'.self::A)->assertForbidden();
+        $this->get('/account/mailboxes/'.self::B.'/workspace')->assertOk();
+        $this->get('/mail/settings')->assertOk()->assertInertia(fn (Assert $page) => $page->component('Identity/Account/Mailboxes'));
+    }
+
+    public function test_multiple_mailboxes_list_only_readable_rows_and_no_secret(): void
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        Http::fake(['*/v1/settings' => Http::response(['mailboxes' => [
+            $this->mailbox(self::A), $this->mailbox(self::B, false), $this->mailbox(self::C),
+        ], 'shared' => [$this->mailbox(self::B)]])]);
+        $this->actingAs($user)->get('/mail/workspace')->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
+            ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspaceHome')
+                ->where('state', 'ready')->where('mailboxes', [['id' => self::A, 'address' => 'a@example.test'], ['id' => self::C, 'address' => 'c@example.test']]));
+    }
+
+    public function test_empty_offline_and_disabled_workspaces_do_not_choose_someone_elses_mailbox(): void
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        Http::fake(['*/v1/settings' => Http::sequence()->push(['mailboxes' => []])->push([], 503)]);
+        $this->actingAs($user)->get('/mail/workspace')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'ready')->has('mailboxes', 0));
+        $this->get('/mail/workspace')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'offline')->has('mailboxes', 0));
+        config(['byl_mail_center.workspace_pilot' => false]);
+        $this->get('/mail/workspace')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'unavailable')->has('mailboxes', 0));
+        Http::assertSentCount(2);
+    }
+
+    public function test_production_does_not_open_an_employee_outside_the_existing_pilot(): void
+    {
+        $pilot = User::factory()->create(['is_active' => true]);
+        $employee = User::factory()->create(['is_active' => true]);
+        $this->app->instance('env', 'production');
+        config([
+            'byl_mail_center.pilot' => false,
+            'byl_mail_center.workspace_pilot' => false,
+            'byl_mail_center.production_settings' => true,
+            'byl_mail_center.production_actor' => 'erp-'.$pilot->id,
+            'byl_mail_center.workspace_mailbox' => self::A,
+        ]);
+        Http::fake();
+        $this->actingAs($employee)->get('/mail/workspace')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'unavailable')->has('mailboxes', 0));
+        $this->get('/mail/workspace/'.self::A)->assertStatus(409);
+        Http::assertNothingSent();
+    }
+
+    public function test_employee_menu_contains_only_two_entries_and_external_users_are_blocked(): void
+    {
+        $this->get('/mail/workspace')->assertRedirect('/login');
+        $employee = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        foreach (['marketing.view', 'marketing.emails.view'] as $key) {
+            $employee->customPermissions()->attach(Permission::firstOrCreate(['key' => $key], ['label' => $key]));
+        }
+        $nav = collect(app(ErpShellNavigation::class)->for($employee->fresh()))->keyBy('key');
+        $this->assertSame(['邮件工作台', '邮箱配置'], array_column($nav['mail']['children'], 'label'));
+        $this->assertSame('网站邮件设置', collect($nav['marketing']['children'])->firstWhere('key', 'marketing-emails')['label']);
+        $external = User::factory()->create(['is_active' => true]);
+        $external->roles()->attach(Role::firstOrCreate(['key' => 'dealer_external'], ['label' => 'Dealer']));
+        $this->assertNotContains('mail', array_column(app(ErpShellNavigation::class)->for($external), 'key'));
+        $this->actingAs($external)->get('/mail/workspace')->assertForbidden();
+        $this->get('/mail/settings')->assertForbidden();
+    }
+}

@@ -2,6 +2,8 @@
 
 namespace App\Modules\Shell\Application;
 
+use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Inventory\Application\Contracts\InventoryRepository;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Gate;
@@ -54,6 +56,9 @@ final class ErpShellNavigation
 
     private function allowed(Authenticatable $user, array $item): bool
     {
+        if (($item['internal_only'] ?? false) && (! $user instanceof User || ! $user->is_active || DealerAccountAccess::external($user))) {
+            return false;
+        }
         $permissionsAny = array_values(array_filter([
             $item['permission'] ?? null,
             ...($item['permissions_any'] ?? []),

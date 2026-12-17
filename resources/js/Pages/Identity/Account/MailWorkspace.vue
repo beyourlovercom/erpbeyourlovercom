@@ -313,19 +313,19 @@ async function send() {
 }
 </script>
 <template>
-    <Head title="邮件中心 · BYL ERP" />
-    <AuthenticatedLayout title="邮件中心" :breadcrumbs="['BYL ERP', '企业沟通', '邮件中心']">
+    <Head title="邮件工作台 · BYL ERP" />
+    <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
         <section class="page mvp-page">
             <div class="heading">
                 <div>
-                    <h1>邮件中心</h1>
+                    <h1>邮件工作台</h1>
                     <small
                         >{{ account.address }} ·
                         {{ account.sync_days ? '最近' + account.sync_days + '天' : '全部' }}</small
                     >
                 </div>
                 <div class="actions">
-                    <a class="mvp-button" href="/account/mailboxes">邮箱配置</a
+                    <a class="mvp-button" href="/mail/settings">邮箱配置</a
                     ><button :disabled="busy || !account.enabled" @click="run(() => poll(true))">同步邮件</button
                     ><button
                         class="primary"

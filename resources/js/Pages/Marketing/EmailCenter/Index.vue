@@ -58,10 +58,10 @@ const sendTest=async()=>{if(!selected.value||!recipient.value||!window.confirm('
 const refresh=()=>router.reload({only:['woo']})
 </script>
 <template>
-<Head v-if="!inPilotHost" title="邮件中心 · BYL ERP"/>
-<PageLayout title="邮件中心" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'邮件中心']">
+<Head v-if="!inPilotHost" title="网站邮件设置 · BYL ERP"/>
+<PageLayout title="网站邮件设置" :breadcrumbs="[{label:'BYL ERP',href:'/dashboard'},{label:'营销',href:'/marketing'},'网站邮件设置']">
 <section class="mvp-page">
- <div class="mvp-page-heading"><div class="mvp-actions"><h2>邮件中心</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),...(canManageWoo!==false?[{id:'appearance',name:'邮件外观'}]:[])]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
+ <div class="mvp-page-heading"><div class="mvp-actions"><h2>网站邮件设置</h2><button v-for="t in [{id:'all',name:'全部邮件'},{id:'woo',name:'WooCommerce'},...(affiliate?[{id:'affiliate',name:'Affiliate Email'},{id:'records',name:'发送记录'}]:[]),...(canManageWoo!==false?[{id:'appearance',name:'邮件外观'}]:[])]" :key="t.id" class="mvp-button" :class="{'mvp-button-primary':tab===t.id}" @click="switchTab(t.id)">{{t.name}}</button></div><button class="mvp-button" @click="refresh">同步官网配置</button></div>
  <AffiliatePanel v-if="affiliate&&(manageAffiliate||tab==='records')" :key="tab==='records'?'records':'settings'" v-bind="affiliate" :initial-tab="tab==='records'?'records':'settings'"/>
  <div v-else-if="selected||tab==='appearance'" class="mvp-card field-panel">
   <div class="mvp-actions"><h3>{{selected?.label??'邮件外观'}}</h3><button v-if="selected" class="mvp-button" @click="selected=null">返回列表</button><button v-else class="mvp-button" :disabled="busy" @click="openAppearance">重新读取</button></div>

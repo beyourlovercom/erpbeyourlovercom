@@ -65,6 +65,8 @@ class AppShellNavigationTest extends TestCase
             })
             ->unique()->values()->all();
         $user = $this->userWith($permissions, 'navigation-query-budget');
+        // Inertia already resolves the actor's dealer/staff classification before projecting the menu.
+        $user->load('roles');
 
         $queryCount = 0;
         DB::listen(function () use (&$queryCount): void {
@@ -98,7 +100,7 @@ class AppShellNavigationTest extends TestCase
 
         $unprivileged = $this->userWith(['dashboard.view'], 'archive-menu-unprivileged');
         $this->actingAs($unprivileged)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation', 1)->where('shellNavigation.0.key', 'dashboard'));
+            ->has('shellNavigation', 2)->where('shellNavigation.0.key', 'dashboard')->where('shellNavigation.1.key', 'mail'));
         $this->actingAs($unprivileged)->get('/orders/archive')->assertForbidden();
     }
 
@@ -112,7 +114,7 @@ class AppShellNavigationTest extends TestCase
             ->where('auth.user.email', $user->email)
             ->missing('auth.user.password')
             ->missing('auth.user.remember_token')
-            ->has('shellNavigation', 2)
+            ->has('shellNavigation', 3)
             ->where('shellNavigation.0.key', 'dashboard')
             ->where('shellNavigation.1.key', 'sync'));
     }
@@ -124,7 +126,7 @@ class AppShellNavigationTest extends TestCase
         $response->assertInertia(fn (Assert $page) => $page
             ->where('shellNavigation.0.label', '仪表盘')
             ->where('shellNavigation.1.label', '物流')
-            ->missing('shellNavigation.2'));
+            ->where('shellNavigation.2.key', 'mail')->missing('shellNavigation.3'));
         $this->actingAs($user)->get('/sync')->assertForbidden();
         $this->actingAs($user)->get('/settings')->assertForbidden();
     }
@@ -215,7 +217,7 @@ class AppShellNavigationTest extends TestCase
         $user = $this->userWith(['dashboard.view', 'inventory.packaging.submit'], 'factory-packaging-menu');
 
         $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation', 2)
+            ->has('shellNavigation', 3)
             ->where('shellNavigation.1.key', 'products')
             ->has('shellNavigation.1.children', 1)
             ->where('shellNavigation.1.children.0.key', 'products-parameter-center')
@@ -227,7 +229,7 @@ class AppShellNavigationTest extends TestCase
     {
         $factory = $this->userWith(['dashboard.view', 'products.parameters.submit'], 'factory-parameters-only');
         $this->actingAs($factory)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation', 2)
+            ->has('shellNavigation', 3)
             ->where('shellNavigation.1.key', 'products')
             ->has('shellNavigation.1.children', 1)
             ->where('shellNavigation.1.children.0.key', 'products-parameter-center')
@@ -375,7 +377,7 @@ class AppShellNavigationTest extends TestCase
     {
         $user = $this->userWith([], 'super_admin');
         $this->actingAs($user)->get('/settings')->assertOk();
-        $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page->has('shellNavigation', 14));
+        $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page->has('shellNavigation', 15));
     }
 
     public function test_root_contract_and_legacy_prototype_access_remain_unchanged(): void

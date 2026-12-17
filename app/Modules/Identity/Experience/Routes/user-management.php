@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Identity\Experience\Controllers\AccountController;
+use App\Modules\Identity\Experience\Controllers\MailboxSettingsController;
 use App\Modules\Identity\Experience\Controllers\MailboxWorkspaceController;
 use App\Modules\Identity\Experience\Controllers\OriginalErpIdentityController;
 use App\Modules\Identity\Experience\Controllers\RolePermissionsController;
@@ -13,6 +14,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     // No arbitrary user selector or Production business/order read API.
     Route::get('/_erp2/identity', OriginalErpIdentityController::class)
         ->name('erp2.original.identity');
+
+    Route::get('/mail', fn () => redirect()->route('mail.workspace'))->name('mail.index');
+    Route::get('/mail/workspace', [MailboxWorkspaceController::class, 'home'])->middleware('throttle:30,1,mail-index')->name('mail.workspace');
+    Route::get('/mail/workspace/{mailbox}', [MailboxWorkspaceController::class, 'index'])
+        ->where('mailbox', '[a-f0-9]{32}')->middleware('throttle:30,1,mail-index')->name('mail.workspace.show');
+    Route::get('/mail/settings', [MailboxSettingsController::class, 'index'])->name('mail.settings');
 
     Route::prefix('/account/mailboxes')->name('account.mailboxes.')->group(function (): void {
         Route::get('/', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'index'])->name('index');
