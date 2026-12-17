@@ -11,6 +11,7 @@ ERP's separate feature flag defaults off. Set `SUPPORT_TRIAGE_VITA_ID` and `SUPP
 Candidate acceptance on isolated US Mac (synthetic SQLite/PHP and real Chrome):
 - 12 Laravel tests / 142 assertions, including existing MailboxSettings regression.
 - Python disconnect-after-ERP-commit, restart, duplicate suppression, integer timestamp, INBOX/Sent, canonical Support-only, and no body payload.
+- Native 007 Windows Python, three isolated OS processes: first fake receiver stored 2 and lost its ACK, second ACKed 2 with only 2 distinct rows retained, third sent 0 with 2 distinct rows retained. Worker SHA-256: `596852bc0d6a6958de65c52ddc638502e356179ebb093990a9875d1bf9e112c4`. No network or genuine archive used.
 - Real Chrome 1440/390: native logins, index ingress, pending/all transition, customer-order confirm/revoke, ticket confirm/revoke, and 403 for a second actor with equal underlying permissions.
 
 Production still needs a separately staged, monitored Support archiver plus outbound runner invocation and independent 007-to-ERP closed-loop UAT. No production flag, migration, secrets, route, scheduler or real-mail transfer was activated by these tests. Back out via flag off and stopping only the Support projection runner, preserving the table and link history; never drop populated data as rollback.
