@@ -74,6 +74,88 @@ final class GutenbergArticleSerializer
         return $this->block('image', '<figure class="wp-block-image size-full">'.$img.'</figure>', $attrs);
     }
 
+    private function standaloneVideoUrl(DOMElement $paragraph): ?string
+    {
+        $node = $paragraph;
+        while (true) {
+            $children = [];
+            foreach ($node->childNodes as $child) {
+                if (($child->nodeType === XML_TEXT_NODE && preg_match('/^[\s\p{Z}]*$/uD', $child->textContent))
+                    || ($child instanceof DOMElement && $child->tagName === 'br')) {
+                    continue;
+                }
+                $children[] = $child;
+            }
+            if (count($children) !== 1) {
+                return null;
+            }
+            $content = $children[0];
+            if ($content instanceof DOMElement && in_array($content->tagName, ['strong', 'em', 'u', 's'], true)) {
+                $node = $content;
+
+                continue;
+            }
+            if ($content instanceof DOMElement && $content->tagName === 'a') {
+                if ($content->getElementsByTagName('img')->length !== 0) {
+                    return null;
+                }
+                $candidate = $content->getAttribute('href');
+            } elseif ($content->nodeType === XML_TEXT_NODE) {
+                $candidate = preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $content->textContent) ?? '';
+            } else {
+                return null;
+            }
+
+            return $this->canonicalYouTubeUrl($candidate);
+        }
+    }
+
+    private function canonicalYouTubeUrl(string $input): ?string
+    {
+        if (strlen($input) > 2048 || preg_match('/[\s\p{Cc}]/u', $input) !== 0) {
+            return null;
+        }
+        $url = parse_url($input);
+        if (! is_array($url) || ! in_array(strtolower($url['scheme'] ?? ''), ['http', 'https'], true)
+            || isset($url['user']) || isset($url['pass']) || isset($url['port'])) {
+            return null;
+        }
+
+        $host = strtolower($url['host'] ?? '');
+        $path = $url['path'] ?? '';
+        $query = [];
+        parse_str($url['query'] ?? '', $query);
+        if ($host === 'youtu.be' && preg_match('~^/([A-Za-z0-9_-]{11})/?$~D', $path, $match)) {
+            $videoId = $match[1];
+        } elseif (in_array($host, ['youtube.com','www.youtube.com','m.youtube.com'], true)) {
+            $videoId = match (true) {
+                $path === '/watch' => $query['v'] ?? null,
+                preg_match('~^/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})/?$~D', $path, $match) === 1 => $match[1],
+                default => null,
+            };
+        } else {
+            return null;
+        }
+
+        if (! is_string($videoId) || ! preg_match('/^[A-Za-z0-9_-]{11}$/D', $videoId)) {
+            return null;
+        }
+        $canonical = 'https://www.youtube.com/watch?v='.$videoId;
+        $start = $query['t'] ?? $query['start'] ?? null;
+        if (is_string($start) && preg_match('/^(?:[1-9][0-9]{0,4}|(?=[0-9])(?:[0-9]{1,2}h)?(?:[0-9]{1,3}m)?(?:[0-9]{1,5}s)?)$/D', $start)) {
+            $canonical .= '&t='.$start;
+        }
+
+        return $canonical;
+    }
+
+    private function youtubeEmbed(string $url): string
+    {
+        $escape = htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return $this->block('embed', '<figure class="wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube"><div class="wp-block-embed__wrapper">'."\n".$escape."\n".'</div></figure>',
+            ['url'=>$url,'type'=>'video','providerNameSlug'=>'youtube','responsive'=>true]);
+    }
+
     public function serialize(string $html, array $mediaIds = []): string
     {
         $dom = new DOMDocument;
@@ -110,6 +192,12 @@ final class GutenbergArticleSerializer
                 continue;
             }
             if ($node->tagName === 'p') {
+                if (($video = $this->standaloneVideoUrl($node)) !== null) {
+                    $blocks[] = $this->youtubeEmbed($video);
+                    $blocks[] = $this->block('paragraph', '<p>&nbsp;</p>');
+
+                    continue;
+                }
                 $inline = '';
                 foreach ($node->childNodes as $child) {
                     if ($child instanceof DOMElement && $child->tagName === 'img') {

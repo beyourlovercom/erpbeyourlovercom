@@ -74,7 +74,13 @@ final class BlogPublicationController
     public function categories(BlogPublicationService $service): \Illuminate\Http\JsonResponse
     {
         try {
-            return response()->json(['categories' => $service->categories()]);
+            $categories = array_map(static function (array $category): array {
+                $name = html_entity_decode($category['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $label = trim(preg_replace('/[\p{Cc}\x{FFFD}]+/u', ' ', $name) ?? '');
+                return $category + ['label' => $label !== '' ? $label : '分类 #'.$category['id']];
+            }, $service->categories());
+
+            return response()->json(['categories' => $categories]);
         } catch (\Throwable) {
             return response()->json(['error' => 'BLOG_CATEGORY_LOOKUP_FAILED'], 503);
         }

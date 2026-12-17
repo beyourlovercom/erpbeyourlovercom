@@ -14,7 +14,7 @@ type Match = { post_id: number; title: string; slug: string; url: string; status
 type Job = { category_selection?:{category_ids?:number[];category_hint?:string}; id: number; source_url: string; target_host: string; provider: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null; wordpress_post_id:number|null; created_at:string; submitted_by:number; submitter?:{id:number;name:string}|null }
 const props = defineProps<{ configured:boolean; canOperate:boolean; native:boolean; jobs:{data:Job[]; current_page:number; last_page:number; prev_page_url:string|null; next_page_url:string|null; total:number; per_page:number}; filters:{search:string;status:string}; counts:Record<string,number> }>()
 const form = useForm<{source_url:string;cover:File|null;category_ids:number[]}>({source_url:'',cover:null,category_ids:[]})
-const categories=ref<{id:number;name:string;slug:string;parent:number}[]>([])
+const categories=ref<{id:number;name:string;label?:string;slug:string;parent:number}[]>([])
 const categoryError=ref('')
 const editCategories=ref<number[]>([])
 const expectedCategories=ref<number[]|null>(null)
@@ -129,7 +129,16 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
           <p v-if="form.errors.source_url" class="warning">{{form.errors.source_url}}</p>
           <label>封面图片（JPEG / PNG / WebP，最大 3 MB）<input ref="input" type="file" accept="image/jpeg,image/png,image/webp" required :disabled="!configured" @change="form.cover=($event.target as HTMLInputElement).files?.[0]??null"/></label>
           <p v-if="form.errors.cover" class="warning">{{form.errors.cover}}</p>
-          <fieldset v-if="native"><legend>WordPress 分类（可多选）</legend><p v-if="categoryError" class="warning">{{categoryError}} <button type="button" @click="loadCategories">重试</button></p><label v-for="category in categories" :key="category.id"><input v-model="form.category_ids" type="checkbox" :value="category.id"/> {{category.name}} ({{category.slug}})</label></fieldset>
+          <fieldset v-if="native" class="blog-category-picker">
+            <legend>WordPress 分类（可多选）</legend>
+            <p v-if="categoryError" class="warning">{{categoryError}} <button type="button" @click="loadCategories">重试</button></p>
+            <div class="blog-category-options">
+              <label v-for="category in categories" :key="category.id" class="blog-category-option">
+                <input v-model="form.category_ids" type="checkbox" :value="category.id"/>
+                <span>{{category.label ?? category.name}}</span>
+              </label>
+            </div>
+          </fieldset>
           <p v-if="form.errors.category_ids" class="warning">{{form.errors.category_ids}}</p>
           <button type="submit" class="erp-btn erp-btn-primary" :disabled="!configured||form.processing||!form.cover||(native&&!form.category_ids.length)">检查并安排发布</button>
         </form>
@@ -143,9 +152,17 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
         <dialog ref="reviewDialog" class="blog-review-dialog" @close="reviewId=null">
           <header class="job-header"><strong>{{reviewJob?.title||'发布任务处理'}}</strong><button class="erp-btn erp-btn-secondary" @click="closeReview">关闭</button></header>
           <section v-if="reviewJob && canOperate && reviewJob.provider==='native' && ['ready','needs_review','review_required','scheduled','published'].includes(reviewJob.status)" class="review">
-            <h3>修改分类</h3><p>文档分类提示：{{reviewJob.category_selection?.category_hint || '无'}}</p>
+            <h3>修改分类</h3><p>文档分类提示：{{(reviewJob.category_selection?.category_hint || '').replace(/\uFFFD/g,'').trim() || '无'}}</p>
             <p v-if="categoryError" class="warning">{{categoryError}} <button type="button" @click="loadCategories">重试</button></p>
-            <p v-if="selectionLoading">正在核验当前分类…</p><p v-if="selectionError" class="warning">{{selectionError}}</p><p v-if="selectionUnavailable" class="warning">当前选择包含已不可用的分类，请重新读取分类后核对。</p><fieldset :disabled="selectionLoading || !!selectionError"><legend>选择 WordPress 分类（可多选）</legend><label v-for="category in categories" :key="category.id"><input v-model="editCategories" type="checkbox" :value="category.id"/> {{category.name}} ({{category.slug}})</label></fieldset>
+            <p v-if="selectionLoading">正在核验当前分类…</p><p v-if="selectionError" class="warning">{{selectionError}}</p><p v-if="selectionUnavailable" class="warning">当前选择包含已不可用的分类，请重新读取分类后核对。</p><fieldset class="blog-category-picker" :disabled="selectionLoading || !!selectionError">
+              <legend>选择 WordPress 分类（可多选）</legend>
+              <div class="blog-category-options">
+                <label v-for="category in categories" :key="category.id" class="blog-category-option">
+                  <input v-model="editCategories" type="checkbox" :value="category.id"/>
+                  <span>{{category.label ?? category.name}}</span>
+                </label>
+              </div>
+            </fieldset>
             <button type="button" class="erp-btn erp-btn-secondary" :disabled="selectionLoading || !!selectionError || selectionUnavailable || !editCategories.length || !categories.length || (['scheduled','published'].includes(reviewJob.status) && !expectedCategories)" @click="saveCategories(reviewJob)">保存分类</button>
           </section>
           <div v-if="reviewJob" class="blog-dialog-actions">
@@ -180,5 +197,12 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
   </PageLayout>
 </template>
 <style scoped>
-.erp-form-content{max-width:none}.blog-counts{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}.blog-counts span{border:1px solid #e1e7ea;border-radius:6px;padding:8px 14px}.blog-counts strong{margin-left:8px}.blog-review-dialog{width:min(720px,92vw);max-height:85vh;overflow:auto;border:1px solid #d8e0e3;border-radius:10px;padding:20px}.blog-dialog-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.blog-review-dialog::backdrop{background:#0f172a66}.blog-submit{margin-bottom:20px}.blog-submit form,.review{display:grid;gap:12px}.blog-submit label,.review>label{display:grid;gap:6px}.blog-submit input,.review input[type=text],.review select{min-height:38px;border:1px solid #d8e0e3;border-radius:6px;padding:8px;max-width:100%}.blog-submit button{justify-self:start}.job-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.blog-job{padding:16px 0;border-top:1px solid #e6ecee;overflow-wrap:anywhere}.blog-job p{margin:8px 0}.muted{color:#66777e;font-size:13px}.job-status{font-size:13px;font-weight:600}.warning{color:#a14d16}.review{background:#f8fafb;border:1px solid #e1e7ea;border-radius:8px;padding:16px;margin-top:12px}.review h3{margin:0}.candidate{padding:10px;background:white;border:1px solid #e1e7ea;border-radius:6px}.review fieldset{display:grid;gap:8px;border:0;padding:0}.review fieldset label{display:flex;gap:8px;align-items:center}.review legend{font-weight:600;margin-bottom:8px}.blog-job a{text-decoration:underline;color:#2563a6}
+.erp-form-content{max-width:none}.blog-counts{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}.blog-counts span{border:1px solid #e1e7ea;border-radius:6px;padding:8px 14px}.blog-counts strong{margin-left:8px}.blog-review-dialog{width:min(720px,92vw);max-height:85vh;overflow:auto;border:1px solid #d8e0e3;border-radius:10px;padding:20px}.blog-dialog-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.blog-review-dialog::backdrop{background:#0f172a66}.blog-submit{margin-bottom:20px}.blog-submit form,.review{display:grid;gap:12px}.blog-submit label,.review>label{display:grid;gap:6px}.blog-submit input:not([type=checkbox]),.review input[type=text],.review select{min-height:38px;border:1px solid #d8e0e3;border-radius:6px;padding:8px;max-width:100%}.blog-submit button{justify-self:start}.job-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.blog-job{padding:16px 0;border-top:1px solid #e6ecee;overflow-wrap:anywhere}.blog-job p{margin:8px 0}.muted{color:#66777e;font-size:13px}.job-status{font-size:13px;font-weight:600}.warning{color:#a14d16}.review{background:#f8fafb;border:1px solid #e1e7ea;border-radius:8px;padding:16px;margin-top:12px}.review h3{margin:0}.candidate{padding:10px;background:white;border:1px solid #e1e7ea;border-radius:6px}.review fieldset{display:grid;gap:8px;border:0;padding:0}.review fieldset label{display:flex;gap:8px;align-items:center}.review legend{font-weight:600;margin-bottom:8px}.blog-job a{text-decoration:underline;color:#2563a6}
+ .blog-category-picker{min-width:0;padding:0;border:0;margin:0}
+.blog-category-picker legend{padding:0;margin:0 0 8px;font-weight:600}
+.blog-category-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:6px 16px}
+.blog-category-options .blog-category-option{display:grid;grid-template-columns:1rem minmax(0,1fr);align-items:center;min-height:32px;gap:8px;cursor:pointer}
+.blog-category-option input{inline-size:1rem;block-size:1rem;padding:0;margin:0}
+.blog-category-option span{min-width:0;overflow-wrap:anywhere}
+.blog-category-picker:disabled .blog-category-option{cursor:default}
 </style>

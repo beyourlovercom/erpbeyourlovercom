@@ -33,6 +33,39 @@ final class GutenbergArticleSerializerTest extends TestCase
         self::assertStringContainsString('<em>Two</em>', $result);
     }
 
+    public function test_standalone_youtube_links_become_editable_embed_with_one_blank_line(): void
+    {
+        $src = '<p><a href="https://www.youtube.com/watch?v=abc123DEF45&amp;pp=tracking">https://www.youtube.com/watch?v=abc123DEF45&amp;pp=tracking</a></p>'
+            .'<p><strong><a href="https://youtu.be/abc123DEF45?t=1m30s&amp;si=x">Watch the clip</a></strong></p><p>&nbsp;</p>'
+            .'<p>https://m.youtube.com/shorts/abc123DEF45</p><h2>Continue here</h2>';
+        $result = (new GutenbergArticleSerializer)->serialize($src);
+        self::assertSame(3, substr_count($result, '<!-- wp:embed '));
+        self::assertSame(3, substr_count($result, "<!-- /wp:embed -->\n\n<!-- wp:paragraph -->\n<p>&nbsp;</p>\n<!-- /wp:paragraph -->"));
+        self::assertStringContainsString('"type":"video","providerNameSlug":"youtube","responsive":true', $result);
+        self::assertStringContainsString('https://www.youtube.com/watch?v=abc123DEF45&amp;t=1m30s', $result);
+        self::assertStringContainsString('<h2 class="wp-block-heading">Continue here</h2>', $result);
+        self::assertStringNotContainsString('pp=tracking', $result);
+        self::assertStringNotContainsString('<iframe', $result);
+    }
+
+    public function test_inline_and_non_video_links_are_not_rewritten(): void
+    {
+        $items = [
+            '<p>Read <a href="https://www.youtube.com/watch?v=abc123DEF45">this example</a> first.</p>',
+            '<p><a href="https://youtube.com.example.test/watch?v=abc123DEF45">Other site</a></p>',
+            '<p><a href="https://www.youtube.com@notyoutube.test/watch?v=abc123DEF45">Wrong host</a></p>',
+            '<p>https://www.youtube.com/playlist?list=abc123DEF45</p>',
+            '<p>https://www.youtube.com/watch?v[]=abc123DEF45</p>',
+            '<p><a href="https://www.youtube.com/watch?v=abc123DEF45"><img src="https://example.test/p.png"></a></p>',
+        ];
+        $last = array_pop($items);
+        $result = (new GutenbergArticleSerializer)->serialize(implode('', $items));
+        self::assertStringNotContainsString('wp:embed', $result);
+        self::assertSame(5, substr_count($result, '<!-- wp:paragraph -->'));
+        $this->expectExceptionMessage('BLOG_CONTENT_INVALID');
+        (new GutenbergArticleSerializer)->serialize($last);
+    }
+
     public function test_unsupported_product_shortcode_fails_closed(): void
     {
         $this->expectExceptionMessage('BLOG_CONTENT_INVALID');
