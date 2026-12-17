@@ -136,7 +136,8 @@ describe('KOL library default shared AG Grid V1 contracts', () => {
   const page = readFileSync('resources/js/Pages/Kol/Index.vue', 'utf8')
   it('uses default new AG Grid, scoped server rows and a real legacy fallback switch', () => {
     expect(page).toContain('const legacyTable = ref(props.filters.legacy_grid')
-    expect(page).toContain('<GlobalGrid v-if="!legacyTable"')
+    expect(page).toMatch(/<GlobalGrid\b[^>]*\bv-if="!legacyTable"/)
+    expect(page).toContain(':action-definitions="rowActions.definitions.value"')
     expect(page).toContain('v-else class="kol-grid-shell"')
     expect(page).toContain('data-testid="kol-grid-switch"')
     expect(page).toContain('namespace="grid.kol.library.global.v1"')
@@ -157,8 +158,9 @@ describe('KOL library default shared AG Grid V1 contracts', () => {
     expect(page).toContain("[20, 30, 50, 100].includes(size)")
   })
   it('respects KOL edit permissions and does not invent bulk write actions', () => {
-    expect(page).toContain('...(props.canOperate ?')
-    expect(page).toContain("{label:'查看',href:String(row.detail_url)}")
+    expect(page).toContain("{id:'view_influencer',label:'查看',href:String(row.detail_url)}")
+    expect(page).toContain("...(props.canOperate ? [{id:'edit_influencer',label:'编辑',href:String(row.detail_url)+'/edit'}] : [])")
+    expect(page).toContain("...(props.canOperate?[historical('edit_influencer','编辑')]:[])")
     expect(page).toContain(':enable-selection="false"')
     expect(page).not.toContain("router.post('/kol/bulk-archive'")
   })
