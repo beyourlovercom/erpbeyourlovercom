@@ -69,6 +69,10 @@ final class SupportMailTriageTest extends TestCase
         $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()
             ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
+        $ticketNumber = 'TKT-'.str_pad((string) $ticket, 8, '0', STR_PAD_LEFT);
+        $this->postJson($tickets,['op'=>'search','query'=>$ticketNumber])->assertOk()
+            ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
+
         $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>7])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.operate'],['label'=>'Operate customers']));
         $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','ids'=>[999999],'revision'=>7])->assertNotFound();

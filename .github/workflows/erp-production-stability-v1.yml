@@ -131,6 +131,16 @@ jobs:
           DB_PASSWORD: root
           ERP_LOCAL_ADMIN_BYPASS: 'false'
         run: php artisan test tests/Feature/GlobalGridPilotReleaseGateTest.php tests/Feature/Orders/OrderMasterTest.php tests/Feature/UserUiPreferenceTest.php tests/Feature/Auth/AuthHomeContractTest.php tests/Feature/Products/ProductParameterFactoryWorkflowTest.php tests/Feature/Finance/ProfitDashboardTest.php tests/Feature/Finance/WarehouseBillingCenterTest.php
+      - name: Support Vita mail triage on MySQL
+        env:
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_stability_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
+        run: php artisan test tests/Feature/Identity/SupportMailTriageTest.php
       - name: Historical warehouse bill MySQL evidence gate
         env:
           DB_CONNECTION: mysql
