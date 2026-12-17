@@ -2,7 +2,10 @@
 
 namespace App\Modules\Marketing\Infrastructure\WordPress;
 
+use App\Modules\Marketing\Application\Blog\BlogPublishingTime;
 use App\Modules\Marketing\Application\Blog\GutenbergArticleSerializer;
+use DateTimeImmutable;
+use DateTimeZone;
 use DOMDocument;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
@@ -162,6 +165,82 @@ final class NativeBlogGateway
         }
 
         throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
+    }
+
+    /** Read-only WordPress post calendar, including other authors and native editor entries. */
+    public function occupiedCalendarDays(DateTimeImmutable $now, bool $verifyActor = true): array
+    {
+        try {
+            if ($verifyActor) {
+                $this->assertIdentity();
+            }
+            $utc = $now->setTimezone(new DateTimeZone('UTC'));
+            // post_date filtering can use the site's wall clock; use a 48h overlap, then group by date_gmt.
+            $after = $utc->modify('-2 days')->format('Y-m-d\TH:i:s');
+            $today = BlogPublishingTime::localDay($utc->format(DATE_ATOM));
+            $days = [];
+            $seen = [];
+            foreach (['future' => [], 'publish' => ['after' => $after]] as $state => $filters) {
+                $total = null;
+                $pages = null;
+                $count = 0;
+                $last = 0;
+                for ($page = 1; $page <= 5; $page++) {
+                    $response = $this->request('GET', '/wp/v2/posts', [
+                        'context' => 'edit', 'status' => $state, '_fields' => 'id,status,date_gmt',
+                        'orderby' => 'id', 'order' => 'asc', 'per_page' => 100, 'page' => $page, ...$filters,
+                    ]);
+                    $rows = $response->json();
+                    $nextTotal = filter_var($response->header('X-WP-Total'), FILTER_VALIDATE_INT);
+                    $nextPages = filter_var($response->header('X-WP-TotalPages'), FILTER_VALIDATE_INT);
+                    if (! array_is_list($rows) || $nextTotal === false || $nextTotal < 0 || $nextTotal > 500
+                        || $nextPages !== (int) ceil($nextTotal / 100)
+                        || ($total !== null && ($nextTotal !== $total || $nextPages !== $pages))
+                        || count($rows) !== min(100, max(0, $nextTotal - (($page - 1) * 100)))) {
+                        throw new RuntimeException('BLOG_CALENDAR_UNAVAILABLE');
+                    }
+                    $total = $nextTotal;
+                    $pages = $nextPages;
+                    $count += count($rows);
+                    foreach ($rows as $row) {
+                        $id = $row['id'] ?? null;
+                        $value = $row['date_gmt'] ?? null;
+                        if (! is_int($id) || $id <= $last || isset($seen[$id]) || ($row['status'] ?? null) !== $state
+                            || ! is_string($value) || ! preg_match('/^2\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/D', $value)) {
+                            throw new RuntimeException('BLOG_CALENDAR_UNAVAILABLE');
+                        }
+                        $date = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s', $value, new DateTimeZone('UTC'));
+                        if (! $date || $date->format('Y-m-d\TH:i:s') !== $value) {
+                            throw new RuntimeException('BLOG_CALENDAR_UNAVAILABLE');
+                        }
+                        $day = BlogPublishingTime::localDay($value.'Z');
+                        if ($day >= $today) {
+                            $days[$day] = true;
+                        }
+                        $seen[$id] = true;
+                        $last = $id;
+                    }
+                    if ($page >= $pages && $count === $total) {
+                        break;
+                    }
+                    if ($page === 5) {
+                        throw new RuntimeException('BLOG_CALENDAR_UNAVAILABLE');
+                    }
+                }
+            }
+
+            return array_keys($days);
+        } catch (\Throwable) {
+            throw new RuntimeException('BLOG_CALENDAR_UNAVAILABLE');
+        }
+    }
+
+    private function assertCalendarVacant(array $input): void
+    {
+        if (($input['daily_calendar'] ?? false) === true
+            && in_array(BlogPublishingTime::localDay($input['scheduled_at']), $this->occupiedCalendarDays(new DateTimeImmutable('now'), false), true)) {
+            throw new RuntimeException('BLOG_CALENDAR_CONFLICT');
+        }
     }
 
     /** Complete, site-scoped category list; incomplete reads must never imply absence. */
@@ -539,6 +618,7 @@ final class NativeBlogGateway
             if (! isset($seo['seo_title']) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
                 throw new RuntimeException('BLOG_INVALID');
             }
+            $this->assertCalendarVacant($input);
             // Persist irreversible-attempt marker before any remote write. No automatic replay.
             $receipt = ['stage' => 'started', 'host' => $this->host(), 'attempt' => hash('sha256', $idempotencyKey), 'author_id' => (int) $input['author_id'], 'media_ids' => [], 'tag_ids' => []];
             $this->saveReceipt($path, $receipt);
@@ -582,6 +662,9 @@ final class NativeBlogGateway
                 if ($recheck['review_hash'] !== $input['review_hash'] || ! $recheck['seo_ready'] || $due < time() + 120) {
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
+                // Recheck after creating the draft, before making it scheduled. A concurrent
+                // native WP edit cannot be locked by the ERP; never move a reservation when a collision occurs.
+                $this->assertCalendarVacant($input);
                 $this->post('/wp/v2/posts/'.$id, ['status' => 'future', 'date_gmt' => gmdate('Y-m-d\TH:i:s', $due)]);
                 $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
                 $this->verifyPost($row, $payload, $id, 'future');

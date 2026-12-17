@@ -63,6 +63,120 @@ final class NativeBlogGatewayTest extends TestCase
         Http::fake(fn (Request $r) => $this->respond($r));
     }
 
+    public function test_calendar_reads_all_authors_and_uses_la_day_for_future_and_recent_public_posts(): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) {
+            self::assertSame('GET', $r->method());
+            if (str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/users/me')) {
+                return $this->respond($r);
+            }
+            self::assertSame('edit', $r['context']);
+            self::assertArrayNotHasKey('author', $r->data());
+            $isFuture = $r['status'] === 'future';
+            $rows = $isFuture
+                ? [['id' => 88, 'status' => 'future', 'date_gmt' => '2026-12-18T05:00:00'], ['id' => 89, 'status' => 'future', 'date_gmt' => '2026-12-18T17:00:00']]
+                : [['id' => 77, 'status' => 'publish', 'date_gmt' => '2026-12-17T16:00:00']];
+            return Http::response($rows, 200, ['X-WP-Total' => (string) count($rows), 'X-WP-TotalPages' => '1']);
+        });
+        self::assertSame(['2026-12-17', '2026-12-18'], app(NativeBlogGateway::class)
+            ->occupiedCalendarDays(new DateTimeImmutable('2026-12-17T20:00:00Z')));
+        Http::assertSentCount(3);
+    }
+
+    public function test_calendar_examines_second_page_and_never_accepts_nonmonotonic_ids(): void
+    {
+        $bad = false;
+        $gateway = app(NativeBlogGateway::class);
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) use (&$bad) {
+            if (str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/users/me')) {
+                return $this->respond($r);
+            }
+            if ($r['status'] !== 'future') {
+                return Http::response([], 200, ['X-WP-Total' => '0', 'X-WP-TotalPages' => '0']);
+            }
+            $rows = (int) $r['page'] === 1
+                ? array_map(fn ($id) => ['id' => $id, 'status' => 'future', 'date_gmt' => '2026-12-19T02:00:00'], range(2, 101))
+                : [['id' => $bad ? 1 : 102, 'status' => 'future', 'date_gmt' => '2026-12-20T02:00:00']];
+            return Http::response($rows, 200, ['X-WP-Total' => '101', 'X-WP-TotalPages' => '2']);
+        });
+        $now = new DateTimeImmutable('2026-12-17T20:00:00Z');
+        self::assertSame(['2026-12-18', '2026-12-19'], $gateway->occupiedCalendarDays($now));
+        $bad = true;
+        $this->expectExceptionMessage('BLOG_CALENDAR_UNAVAILABLE');
+        $gateway->occupiedCalendarDays($now);
+    }
+
+    public function test_calendar_fails_closed_when_provider_returns_partial_list(): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(fn (Request $r) => str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/users/me')
+            ? $this->respond($r)
+            : Http::response([], 200, ['X-WP-Total' => '1', 'X-WP-TotalPages' => '1']));
+        $this->expectExceptionMessage('BLOG_CALENDAR_UNAVAILABLE');
+        app(NativeBlogGateway::class)->occupiedCalendarDays(new DateTimeImmutable('2026-12-17T20:00:00Z'));
+    }
+
+    public function test_fresh_calendar_conflict_blocks_any_remote_mutation(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['daily_calendar'] = true;
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) use ($input) {
+            parse_str(parse_url($r->url(), PHP_URL_QUERY) ?? '', $query);
+            if (($query['status'] ?? null) === 'future' && str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/wp/v2/posts')) {
+                return Http::response([['id' => 719, 'status' => 'future', 'date_gmt' => substr($input['scheduled_at'], 0, 19)]],
+                    200, ['X-WP-Total' => '1', 'X-WP-TotalPages' => '1']);
+            }
+            if (($query['status'] ?? null) === 'publish' && str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/wp/v2/posts')) {
+                return Http::response([], 200, ['X-WP-Total' => '0', 'X-WP-TotalPages' => '0']);
+            }
+            return $this->respond($r);
+        });
+        $this->expectExceptionMessage('BLOG_CALENDAR_CONFLICT');
+        try {
+            $gateway->publish($input, 'native-calendar-conflict-synthetic');
+        } finally {
+            Http::assertNotSent(fn (Request $r) => $r->method() === 'POST');
+        }
+    }
+
+    public function test_conflict_after_creating_draft_never_promotes_it_or_replays(): void
+    {
+        $gateway = app(NativeBlogGateway::class);
+        $input = $this->input($gateway);
+        $input['daily_calendar'] = true;
+        $futureReads = 0;
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $r) use ($input, &$futureReads) {
+            parse_str(parse_url($r->url(), PHP_URL_QUERY) ?? '', $query);
+            if (str_ends_with(parse_url($r->url(), PHP_URL_PATH), '/wp/v2/posts') && isset($query['status'])) {
+                if ($query['status'] === 'future' && ++$futureReads > 1) {
+                    return Http::response([['id' => 719, 'status' => 'future', 'date_gmt' => substr($input['scheduled_at'], 0, 19)]],
+                        200, ['X-WP-Total' => '1', 'X-WP-TotalPages' => '1']);
+                }
+                if (in_array($query['status'], ['future', 'publish'], true)) {
+                    return Http::response([], 200, ['X-WP-Total' => '0', 'X-WP-TotalPages' => '0']);
+                }
+            }
+            return $this->respond($r);
+        });
+        for ($i = 0; $i < 2; $i++) {
+            try {
+                $gateway->publish($input, 'late-conflict');
+                self::fail('Expected a conflict');
+            } catch (RuntimeException $e) {
+                self::assertSame('BLOG_PROVIDER_UNKNOWN', $e->getMessage());
+            }
+        }
+        self::assertSame(2, $futureReads);
+        self::assertSame('draft', $this->posts[91]['status']);
+        Http::assertNotSent(fn (Request $r) => $r->method() === 'POST' && ($r->data()['status'] ?? null) === 'future');
+        self::assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST' && ($r->data()['status'] ?? null) === 'draft'));
+    }
+
     public function test_category_selection_reads_all_pages_and_rejects_unknown_ids(): void
     {
         Http::swap(new \Illuminate\Http\Client\Factory);

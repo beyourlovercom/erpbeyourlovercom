@@ -232,5 +232,11 @@
     "growth_bound": "One manual association per active mailbox/message/object tuple. Up to 20 per request. Re-link after removal appends history. No polling rows or mail content.",
     "retention": "Retain actor, link and removal times with the business record. No automatic deletion.",
     "recovery": "Disable workspace writes and preserve populated tables. Restore verified ERP and Mail Center snapshots at a common cutoff and reconcile stable references before reopening."
+  },
+  "2026_12_17_081700_create_marketing_blog_calendar_locks.php": {
+    "classification": "L1",
+    "growth_bound": "One transaction lock row per operator-approved WordPress host and one index over existing publication rows; no new per-job or polling records.",
+    "retention": "Keep host lock rows while publishing is configured; reservations, originals and audit evidence remain in their existing storage.",
+    "recovery": "Quiesce and drain the blog worker before release switches. Preserve publication rows and verified or uncertain receipts. Leave the additive schema in place during app rollback; do not start a legacy worker against unscheduled new rows. Reconcile WordPress state before resuming."
   }
 }

@@ -17,6 +17,16 @@ final class BlogPublishingRulesTest extends TestCase
         self::assertSame('2026-07-12T01:00:00Z', BlogPublishingTime::nextSlot(new DateTimeImmutable('2026-07-11T12:00:00Z')));
     }
 
+    public function test_daily_slots_skip_occupied_local_days_and_do_not_backfill_a_quiet_week(): void
+    {
+        $now = new DateTimeImmutable('2026-03-07T18:00:00Z');
+        $first = BlogPublishingTime::nextAvailable($now, ['2026-02-28']);
+        self::assertSame('2026-03-08T02:00:00Z', $first);
+        self::assertSame('2026-03-09T01:00:00Z', BlogPublishingTime::nextAvailable($now, [BlogPublishingTime::localDay($first)]));
+        self::assertSame('2026-03-10T01:00:00Z', BlogPublishingTime::nextAvailable(
+            new DateTimeImmutable('2026-03-09T00:59:00Z'), ['2026-03-01']));
+    }
+
     public function test_parses_metadata_links_and_inline_image(): void
     {
         $p = static fn ($text, $type = 'NORMAL_TEXT') => ['paragraph' => ['paragraphStyle' => ['namedStyleType' => $type], 'elements' => [['textRun' => ['content' => $text]]]]];
