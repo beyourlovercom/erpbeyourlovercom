@@ -79,7 +79,7 @@ class ApprovedMenuBaselineTest extends TestCase
         $levelTwo = collect($items)->where('level', 2)->values();
 
         $this->assertCount(14, $levelOne, self::MISMATCH.': level-1 count');
-        $this->assertCount(74, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
+        $this->assertCount(71, $levelTwo, self::MISMATCH.': owner-approved level-2 count including the read-only Orders master');
         $this->assertSame(['settings-backup'], $levelTwo->where('code', 'settings-backup')->pluck('code')->all(), self::MISMATCH.': backup child approval');
         $this->assertSame(['settings-fx'], $levelTwo->where('code', 'settings-fx')->pluck('code')->all(), self::MISMATCH.': FX child approval');
         $this->assertSame(
@@ -100,20 +100,18 @@ class ApprovedMenuBaselineTest extends TestCase
     }
 
     /** @throws JsonException */
-    public function test_logistics_rate_center_is_approved_as_the_ninth_logistics_child(): void
+    public function test_logistics_has_seven_approved_children(): void
     {
         $items = collect($this->baseline()['items'])->where('parent_code', 'logistics')->sortBy('sort')->values();
         $this->assertSame([
-            'logistics-wait-stock', 'logistics-china', 'logistics-oversea', 'logistics-tingon',
-            'logistics-awaiting-tracking', 'logistics-in-transit', 'logistics-exceptions',
-            'logistics-carriers', 'logistics-rates', 'logistics-restock',
+            'logistics-wait-stock', 'logistics-china', 'logistics-oversea',
+            'logistics-awaiting-tracking', 'logistics-carriers', 'logistics-billing', 'logistics-restock',
         ], $items->pluck('code')->all());
-        $rate = $items->firstWhere('code', 'logistics-rates');
+        $this->assertSame(['待分仓','国内发货','海外发货','订单进度','承运商信息','物流账单','备货'], $items->pluck('label_zh')->all());
+        $this->assertSame('/accounting/billing-manager', $items[5]['url']);
+        $this->assertSame('accounting.billing-manager', $items[5]['route']);
+        $this->assertSame('logistics.view', $items[5]['permission']);
         $this->assertSame('/logistics/restock', $items->last()['url']);
-        $this->assertSame('运费测算', $rate['label_zh']);
-        $this->assertSame('/logistics/rates', $rate['url']);
-        $this->assertSame('logistics.rates', $rate['route']);
-        $this->assertSame('logistics.view', $rate['permission']);
     }
 
     public function test_orders_master_and_archive_appear_under_orders_without_duplicate_tab_navigation(): void

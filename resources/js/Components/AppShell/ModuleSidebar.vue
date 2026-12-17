@@ -4,10 +4,15 @@ import { useWorkspaceNavigation } from '../../lib/workspaceNavigation'
 const {warm,cancelWarm,cachedClick}=useWorkspaceNavigation()
 import type { ShellNavigationItem } from '../../types/navigation'
 
-const isActive = (child: ShellNavigationItem, path: string) =>
-  path === child.path || (child.key === 'mail-workspace' && path.startsWith(child.path + '/'))
+import { logisticsSelection } from '../../lib/logisticsNavigation'
 
-defineProps<{ item?: ShellNavigationItem; currentPath: string; collapsed: boolean }>()
+const props = defineProps<{ item?: ShellNavigationItem; currentPath: string; collapsed: boolean }>()
+const isActive = (child: ShellNavigationItem, path: string) => {
+  const current = logisticsSelection(path, !!props.item?.children.some(item => item.key === 'logistics-billing'))
+  if (child.key === 'logistics-billing') return current === '/logistics/billing'
+  return current === child.path || ((child.key === 'mail-workspace' || child.key === 'logistics-oversea')
+    && current.startsWith(child.path + '/'))
+}
 </script>
 
 <template>

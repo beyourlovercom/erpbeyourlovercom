@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrderProgressNav from '../../Components/Logistics/OrderProgressNav.vue'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
@@ -65,6 +66,7 @@ const goToPage = (page: number) => router.get('/logistics/exceptions', { ...curr
 <template>
   <Head v-if="!inPilotHost" title="异常订单 · BYL ERP" />
   <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '异常订单']">
+    <OrderProgressNav active="/logistics/exceptions" />
     <section class="mvp-page">
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics OS V1</p><h2>异常订单</h2><p>物流状态异常的待处理订单。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div>

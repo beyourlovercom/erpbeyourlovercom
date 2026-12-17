@@ -58,7 +58,7 @@ jobs:
           DB_URL: ''
           ERP_LOCAL_ADMIN_BYPASS: 'false'
       - name: Owner-approved Logistics menu item
-        run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter=test_logistics_rate_center_is_approved_as_the_ninth_logistics_child
+        run: vendor/bin/phpunit tests/Feature/ApprovedMenuBaselineTest.php --filter=test_logistics_has_seven_approved_children
         env:
           APP_ENV: testing
           DB_CONNECTION: sqlite

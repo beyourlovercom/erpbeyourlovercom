@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrderProgressNav from '../../Components/Logistics/OrderProgressNav.vue'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
@@ -79,6 +80,7 @@ const goToPage = (page: number) => router.get('/logistics/in-transit', { ...curr
 <template>
   <Head v-if="!inPilotHost" title="运输中 · BYL ERP" />
   <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '运输中']">
+    <OrderProgressNav active="/logistics/in-transit" />
     <section class="mvp-page">
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics OS V1</p><h2>运输中</h2><p>已有追踪号、正在运输的物流单。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div>

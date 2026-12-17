@@ -29,7 +29,7 @@ final class TingonCooperationTest extends TestCase
         $runtime=collect(config('erp_shell_navigation'));
         foreach ([
             ['orders','orders-collaboration','合作订单','/orders/collaboration'],
-            ['logistics','logistics-tingon','Tingon发货','/logistics/tingon'],
+            ['logistics','logistics-awaiting-tracking','订单进度','/logistics/awaiting-tracking'],
         ] as [$parent,$code,$label,$path]) {
             $runtimeEntry=collect($runtime->firstWhere('key',$parent)['children'])->firstWhere('key',$code);
             self::assertSame($label,$runtimeEntry['label']);

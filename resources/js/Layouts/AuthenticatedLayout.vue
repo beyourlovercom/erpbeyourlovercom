@@ -136,7 +136,10 @@ onMounted(() => {
     narrowScreenQuery.addEventListener('change', updateNarrowScreen)
 })
 onBeforeUnmount(() => narrowScreenQuery?.removeEventListener('change', updateNarrowScreen))
-const currentPath = computed(() => page.url.split('?')[0])
+import { logisticsSelection } from '../lib/logisticsNavigation'
+const currentPath = computed(() => logisticsSelection(page.url, page.props.shellNavigation.some(
+    item => item.key === 'logistics' && item.children.some(child => child.key === 'logistics-billing'),
+)))
 </script>
 
 <template>

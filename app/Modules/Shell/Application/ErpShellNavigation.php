@@ -59,6 +59,12 @@ final class ErpShellNavigation
         if (($item['internal_only'] ?? false) && (! $user instanceof User || ! $user->is_active || DealerAccountAccess::external($user))) {
             return false;
         }
+        if (($item['key'] ?? null) === 'logistics-billing'
+            && (! config('billing_manager.enabled') || ! $user->is_active
+                || app(\App\Modules\Finance\Application\BillingManagerScope::class)->codes($user) === [])) {
+            return false;
+        }
+
         $permissionsAny = array_values(array_filter([
             $item['permission'] ?? null,
             ...($item['permissions_any'] ?? []),

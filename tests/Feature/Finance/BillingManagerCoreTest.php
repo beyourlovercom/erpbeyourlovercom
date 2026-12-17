@@ -29,7 +29,9 @@ final class BillingManagerCoreTest extends TestCase
         $this->actingAs($user)->getJson('/accounting/billing-manager')->assertNotFound();
         config(['billing_manager.enabled'=>true]);
         foreach(config('billing_manager.codes') as $code)$this->warehouse($code);
-        $this->get('/accounting/billing-manager?month=2026-11')->assertOk()->assertInertia(fn(Assert $p)=>$p->component('Finance/BillingManager')->has('warehouses',1)->where('warehouses.0.code','FACTORY')->has('warehouses.0.cells',12));
+        $this->get('/accounting/billing-manager?month=2026-11')->assertOk()->assertInertia(fn(Assert $p)=>$p->component('Finance/BillingManager')->where('canViewRates',false)->has('warehouses',1)->where('warehouses.0.code','FACTORY')->has('warehouses.0.cells',12));
+        $both=$this->employee(['billing.domestic','logistics.view']);
+        $this->actingAs($both)->get('/accounting/billing-manager')->assertOk()->assertInertia(fn(Assert $p)=>$p->where('canViewRates',true)->has('warehouses',1));
         $over=$this->employee(['billing.overseas']);
         $this->actingAs($over)->get('/accounting/billing-manager?month=2026-11')->assertOk()->assertInertia(fn(Assert $p)=>$p->has('warehouses',5));
         $review=$this->employee(['billing.review']);
