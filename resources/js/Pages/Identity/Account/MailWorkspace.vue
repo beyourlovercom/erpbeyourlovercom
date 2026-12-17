@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
 import axios from 'axios'
-import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
+import { computed, nextTick, onDeactivated, onMounted, ref, onBeforeUnmount } from 'vue'
+import { appendMailQuote, makeMailQuote, mailSnippet } from './mailWorkspacePresentation'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 
 type Tag = { id: string; name: string; color: string; count: number }
@@ -14,6 +15,7 @@ type Row = {
     snippet: string
     files: number
     state?: string
+    unread?: boolean
 }
 type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
@@ -29,8 +31,10 @@ type Sync = {
 const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
     canOrders: boolean
+    workspaceBase?: string
+    directoryUrl?: string
 }>()
-const base = '/account/mailboxes/' + props.account.id + '/workspace'
+const base = props.workspaceBase || '/account/mailboxes/' + props.account.id + '/workspace'
 const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', outbox: '发送记录' }
 const states: Record<string, string> = {
     not_started: '未开始',
@@ -54,6 +58,50 @@ const syncErrors: Record<string, string> = {
 }
 function syncError(error?: string | null) {
     return (error && syncErrors[error]) || '同步未完成，未通过的邮件未保存'
+}
+const maximized = ref(false)
+const rowsPane = ref<HTMLElement>()
+const bodyPane = ref<HTMLElement>()
+const maximizeButton = ref<HTMLButtonElement>()
+const mobileReading = ref(false)
+let rememberedListTop = 0
+async function backToList() {
+    mobileReading.value = false
+    await nextTick()
+    if (rowsPane.value) rowsPane.value.scrollTop = rememberedListTop
+}
+let originalOverflow: string | undefined
+async function setMaximized(value: boolean) {
+    if (maximized.value === value) return
+    const listTop = rowsPane.value?.scrollTop ?? 0
+    const bodyTop = bodyPane.value?.scrollTop ?? 0
+    if (value) {
+        originalOverflow = document.body.style.overflow
+        document.body.style.overflow = 'hidden'
+    } else {
+        restoreOverflow()
+    }
+    maximized.value = value
+    await nextTick()
+    if (rowsPane.value) rowsPane.value.scrollTop = listTop
+    if (bodyPane.value) bodyPane.value.scrollTop = bodyTop
+    maximizeButton.value?.focus({ preventScroll: true })
+}
+function restoreOverflow() {
+    if (originalOverflow !== undefined) document.body.style.overflow = originalOverflow
+    originalOverflow = undefined
+}
+function onEscape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && maximized.value && !panel.value && !event.defaultPrevented) {
+        event.preventDefault()
+        void setMaximized(false)
+    }
+}
+function listDate(value: string) {
+    const date = new Date(value)
+    return Number.isNaN(date.getTime()) ? value?.slice(0, 22) : date.toLocaleString(undefined, {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    })
 }
 const tags = ref<Tag[]>([]),
     total = ref(0),
@@ -93,6 +141,28 @@ const filtered = computed(() =>
             .includes(q.value.toLowerCase()),
     ),
 )
+const groupedRows = computed(() => {
+    let previous = ''
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const yesterday = new Date(today)
+    yesterday.setDate(yesterday.getDate() - 1)
+    return filtered.value.map((row) => {
+        if (row.state) return { row, heading: '' }
+        const date = new Date(row.date_header)
+        let key = '日期未知'
+        let label = key
+        if (!Number.isNaN(date.getTime())) {
+            date.setHours(0, 0, 0, 0)
+            key = String(date.getTime())
+            label = date.getTime() === today.getTime() ? '今天' : date.getTime() === yesterday.getTime()
+                ? '昨天' : date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })
+        }
+        const heading = previous === key ? '' : label
+        previous = key
+        return { row, heading }
+    })
+})
 const title = computed(
     () => folders[view.value] || tags.value.find((t) => t.id === view.value)?.name || '全部标签',
 )
@@ -112,6 +182,7 @@ async function run(fn: () => Promise<void>) {
         const status = axios.isAxiosError(e) ? e.response?.status : 0
         if (status === 403) {
             selected.value = undefined
+            mobileReading.value = false
             rows.value = []
             orders.value = []
             tags.value = []
@@ -145,6 +216,9 @@ async function refreshTags() {
 }
 async function load(key: string, cursors: Cursor[] = []) {
     view.value = key
+    mobileReading.value = false
+    rememberedListTop = 0
+    if (rowsPane.value) rowsPane.value.scrollTop = 0
     selected.value = undefined
     orders.value = []
     q.value = ''
@@ -161,9 +235,16 @@ async function load(key: string, cursors: Cursor[] = []) {
 }
 async function read(row: Row) {
     if (row.state) return
-    selected.value = undefined
+    const previousListTop = rowsPane.value?.scrollTop ?? 0
+    rememberedListTop = previousListTop
+    const detail = (await axios.get(base + '/messages/' + row.id)).data
     orders.value = []
-    selected.value = { ...row, ...(await axios.get(base + '/messages/' + row.id)).data }
+    selected.value = { ...row, ...detail }
+    mobileReading.value = true
+    if (typeof detail.unread === 'boolean') row.unread = detail.unread
+    await nextTick()
+    if (bodyPane.value) bodyPane.value.scrollTop = 0
+    if (rowsPane.value) rowsPane.value.scrollTop = previousListTop
     if (props.canOrders) orders.value = (await link('list')).orders
 }
 async function poll(start = false) {
@@ -189,12 +270,21 @@ onMounted(() => {
         await load('inbox')
         if (props.account.enabled) await poll()
     })
+    window.addEventListener('keydown', onEscape)
     timer = window.setInterval(() => {
         if (!busy.value && !panel.value && !document.hidden && props.account.enabled)
             poll().catch(() => (sync.value = {}))
     }, 15000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onDeactivated(() => {
+    maximized.value = false
+    restoreOverflow()
+})
+onBeforeUnmount(() => {
+    clearInterval(timer)
+    window.removeEventListener('keydown', onEscape)
+    restoreOverflow()
+})
 function open(p: string) {
     panel.value = p
     error.value = ''
@@ -240,6 +330,8 @@ const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     files = ref<File[]>([]),
     include = ref<number[]>([]),
     uncertain = ref(false)
+const replyQuote = ref('')
+const includeQuote = ref(true)
 function compose(mode: string, sample = false) {
     open(mode)
     files.value = []
@@ -248,6 +340,8 @@ function compose(mode: string, sample = false) {
     const m = selected.value,
         reply = mode === '回复',
         forward = mode === '转发'
+    replyQuote.value = reply && m ? makeMailQuote(m.from, m.date_header, m.text) : ''
+    includeQuote.value = true
     const recipient = m ? (view.value === 'sent' ? m.to : m.from) : ''
     draft.value = {
         key: crypto.randomUUID(),
@@ -291,7 +385,7 @@ async function send() {
         cc: addresses(d.cc),
         bcc: addresses(d.bcc),
         subject: d.subject,
-        body: d.body,
+        body: appendMailQuote(d.body, panel.value === '回复' && includeQuote.value ? replyQuote.value : ''),
         attachments,
     }
     if (!confirm('确认向 ' + [...message.to, ...message.cc, ...message.bcc].join('、') + ' 提交发送？')) return
@@ -315,7 +409,7 @@ async function send() {
 <template>
     <Head title="邮件工作台 · BYL ERP" />
     <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
-        <section class="page mvp-page">
+        <section class="page mvp-page mail-workspace-page" :class="{ maximized }">
             <div class="heading">
                 <div>
                     <h1>邮件工作台</h1>
@@ -325,7 +419,12 @@ async function send() {
                     >
                 </div>
                 <div class="actions">
-                    <a class="mvp-button" href="/mail/settings">邮箱配置</a
+                                <button ref="maximizeButton" type="button" :aria-pressed="maximized"
+                                    :aria-label="maximized ? '退出全屏' : '邮件全屏'"
+                                    @click="setMaximized(!maximized)">
+                                    {{ maximized ? '⤢ 退出全屏' : '⛶ 全屏' }}
+                                </button>
+                    <a class="mvp-button" :href="directoryUrl || '/mail/settings'">{{ directoryUrl ? '邮箱总览' : '邮箱配置' }}</a
                     ><button :disabled="busy || !account.enabled" @click="run(() => poll(true))">同步邮件</button
                     ><button
                         class="primary"
@@ -338,7 +437,7 @@ async function send() {
             </div>
             <p v-if="!account.enabled">邮箱未启用，无法同步或发送</p>
             <p v-if="!panel" role="status">{{ error || notice || (busy ? '正在加载…' : '') }}</p>
-            <div class="work" :inert="busy || !!panel">
+            <div class="work" :class="{ 'mobile-reading': mobileReading }" :inert="busy || !!panel">
                 <aside class="sidebar">
                     <div class="account">
                         <small>当前邮箱</small><strong>{{ account.address }}</strong>
@@ -407,7 +506,9 @@ async function send() {
                     <div class="listtop">
                         <div class="listtitle">
                             <h2>{{ title }}</h2>
-                            <small>本页 {{ filtered.length }} 封</small>
+                            <div class="actions">
+                                <small>本页 {{ filtered.length }} 封</small>
+                            </div>
                         </div>
                         <div class="search">
                             <input v-model="q" placeholder="搜索当前页" type="search" /><button @click="q = ''">
@@ -415,39 +516,38 @@ async function send() {
                             </button>
                         </div>
                     </div>
-                    <div class="rows">
+                    <div v-if="view !== 'outbox'" class="list-columns" aria-hidden="true">
+                        <span>{{ view === 'sent' ? '收件人' : '发件人' }}</span>
+                        <span>主题 · 摘要</span>
+                        <span>时间</span>
+                    </div>
+                    <div ref="rowsPane" class="rows" tabindex="0" aria-label="邮件列表">
+                        <template v-for="{ row: r, heading } in groupedRows" :key="r.id">
+                            <h3 v-if="heading" class="date-group">{{ heading }}</h3>
                         <button
-                            v-for="r in filtered"
-                            :key="r.id"
                             class="mailrow"
-                            :class="{ selected: r.id === selected?.id }"
+                            :class="{ selected: r.id === selected?.id, unread: r.unread === true, receipt: !!r.state }"
+                            :aria-current="r.id === selected?.id ? 'true' : undefined"
+                            :disabled="!!r.state"
                             @click="run(() => read(r))"
                         >
-                            <template v-if="r.state"
-                                >{{ states[r.state] || r.state }}
-                                <div class="snippet">{{ r.id }}</div></template
-                            >
-                            <template v-else
-                                ><div class="rowtop">
-                                    <b>{{ view === 'sent' ? r.to : r.from }}</b
-                                    ><small>{{ r.date_header?.slice(0, 22) }}</small>
-                                </div>
-                                <div class="subjectline">
-                                    <b>{{ r.subject || '（无主题）' }}</b
-                                    ><small v-if="r.files">附件 {{ r.files }}</small>
-                                </div>
-                                <div class="snippet">{{ r.snippet }}</div>
-                                <div class="rowtags">
-                                    <span
-                                        class="tag-chip"
-                                        v-for="t in labels(r.id)"
-                                        :key="t.id"
-                                        :style="{ color: colors[t.color] }"
-                                        >{{ t.name }}</span
-                                    >
-                                </div></template
-                            >
+                            <template v-if="r.state">
+                                <span>{{ states[r.state] || r.state }}</span><span class="snippet">{{ r.id }}</span>
+                            </template>
+                            <template v-else>
+                                <span class="row-sender" :title="view === 'sent' ? r.to : r.from">
+                                    <span v-if="r.unread === true" class="unread-dot" aria-label="未读"></span>
+                                    {{ view === 'sent' ? r.to : r.from }}
+                                </span>
+                                <span class="row-content">
+                                    <span class="row-subject" :title="r.subject">{{ r.subject || '（无主题）' }}</span>
+                                    <span v-if="r.files" class="snippet" :title="'附件 ' + r.files" aria-label="有附件">⌕</span>
+                                    <span v-if="r.snippet" class="snippet">· {{ mailSnippet(r.snippet) }}</span>
+                                </span>
+                                <time class="row-date" :title="r.date_header">{{ listDate(r.date_header) }}</time>
+                            </template>
                         </button>
+                        </template>
                         <div v-if="!busy && !filtered.length" class="empty">
                             {{ error ? '加载失败' : '暂无匹配记录' }}
                         </div>
@@ -462,68 +562,48 @@ async function send() {
                     </div>
                 </section>
                 <article class="detail">
-                    <template v-if="selected"
-                        ><div class="detailhead">
-                            <div class="detail-actions">
-                                <button
-                                    :disabled="!account.send || !account.enabled || !selected.message_id"
-                                    @click="compose('回复')"
-                                >
-                                    ↶ 回复</button
-                                ><button :disabled="!account.send || !account.enabled" @click="compose('转发')">
-                                    ↗ 转发
-                                </button>
-                                <button :disabled="!account.manage" @click="open('标注')">标注</button
-                                ><button @click="open('转为工单')">转为工单</button
-                                ><button :disabled="!canOrders" @click="open('关联订单')">关联订单</button
-                                ><button @click="open('AI回复')">AI回复</button>
+                    <template v-if="selected">
+                        <div class="detailhead">
+                            <div class="detail-actions" role="group" aria-label="邮件操作">
+                                <button class="mobile-back" type="button" @click="backToList">返回列表</button>
+                                <button :disabled="!account.send || !account.enabled || !selected.message_id" @click="compose('回复')">↶ 回复</button>
+                                <button :disabled="!account.send || !account.enabled" @click="compose('转发')">↗ 转发</button>
+                                <button :disabled="!account.manage" @click="open('标注')">标注</button>
+                                <details class="more-actions" :key="selected.id">
+                                    <summary>更多操作</summary>
+                                    <div>
+                                        <button @click="open('转为工单')">转为工单</button>
+                                        <button :disabled="!canOrders" @click="open('关联订单')">关联订单</button>
+                                        <button @click="open('AI回复')">AI回复</button>
+                                    </div>
+                                </details>
                             </div>
-                            <h2>{{ selected.subject || '（无主题）' }}</h2>
-                            <div class="meta">
-                                <strong>发件人</strong> {{ selected.from }}<br />收件人 {{ selected.to }} ·
-                                {{ selected.date_header }}
-                            </div>
-                            <div class="business">
-                                <strong>标签</strong>
-                                <div class="business-items">
-                                    <span
-                                        v-for="t in labels(selected.id)"
-                                        :key="t.id"
-                                        class="tag-chip"
-                                        :style="{ color: colors[t.color] }"
-                                        >{{ t.name }}</span
-                                    ><small v-if="!labels(selected.id).length">未标注</small>
-                                </div>
-                                <strong>工单</strong><small>未关联 · Ticket OS 预留</small> <strong>订单</strong>
-                                <div class="business-items">
-                                    <small v-if="!orders.length">{{
-                                        canOrders ? '暂无可见关联' : '无订单权限'
-                                    }}</small
-                                    ><span v-for="o in orders" :key="o.id" class="order-chip"
-                                        ><a :href="o.url">{{ o.number }}</a
-                                        >{{ o.status
-                                        }}<button
-                                            aria-label="解除关联"
-                                            @click="run(() => change('remove', [o.id]))"
-                                        >
-                                            ×
-                                        </button></span
-                                    >
+                            <div class="detail-title-line">
+                                <h2>{{ selected.subject || '（无主题）' }}</h2>
+                                <div class="detail-meta-compact">
+                                    <span :title="selected.from">{{ selected.from }}</span>
+                                    <time :title="selected.date_header">{{ listDate(selected.date_header) }}</time>
+                                    <span v-for="t in labels(selected.id)" :key="t.id" class="tag-chip"
+                                        :style="{ color: colors[t.color] }" :title="t.name">{{ t.name }}</span>
                                 </div>
                             </div>
                         </div>
-                        <div class="detailbody">{{ selected.text || '无可显示的文本正文' }}</div>
-                        <div v-if="selected.attachments.length" class="attach">
-                            <a
-                                v-for="a in selected.attachments"
-                                :key="a.part"
-                                class="file"
-                                :href="attachment(a.part)"
-                                :download="a.name"
-                                >{{ a.name }}</a
-                            >
-                        </div></template
-                    >
+                        <div ref="bodyPane" class="detail-scroll" tabindex="0" aria-label="邮件正文">
+                            <small v-if="selected.to" class="detail-recipient">收件人 {{ selected.to }}</small>
+                            <div class="detailbody">{{ selected.text || '无可显示的文本正文' }}</div>
+                            <div v-if="selected.attachments.length" class="attach">
+                                <a v-for="a in selected.attachments" :key="a.part" class="file"
+                                    :href="attachment(a.part)" :download="a.name">{{ a.name }}</a>
+                            </div>
+                            <div v-if="orders.length" class="attach business-items">
+                                <strong>关联订单</strong>
+                                <span v-for="o in orders" :key="o.id" class="order-chip">
+                                    <a :href="o.url">{{ o.number }}</a>{{ o.status }}
+                                    <button aria-label="解除关联" @click="run(() => change('remove', [o.id]))">×</button>
+                                </span>
+                            </div>
+                        </div>
+                    </template>
                     <div v-else class="empty">
                         {{
                             view === 'outbox'
@@ -646,6 +726,13 @@ async function send() {
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
+                            <div v-if="panel === '回复' && replyQuote" class="reply-quote">
+                                <details>
+                                    <summary aria-label="显示或收起原邮件文字">…</summary>
+                                    <pre>{{ replyQuote }}</pre>
+                                </details>
+                                <label><input v-model="includeQuote" type="checkbox" /> 附上原邮件文字</label>
+                            </div>
                             <template v-if="panel === '转发'"
                                 ><label v-for="a in selected?.attachments" :key="a.part"
                                     ><input v-model="include" type="checkbox" :value="a.part" />附带
@@ -1543,5 +1630,56 @@ input[type='checkbox'] {
 .sidebar .nav {
     display: flex;
     flex-direction: column;
+}
+
+/* A compact Exmail reading surface; keep the page itself still. */
+.page { max-width: none; height: calc(100dvh - 146px); min-height: 0; display: flex; flex-direction: column; overflow: hidden }
+:global(.shell-content:has(.mail-workspace-page)) { min-height: 0; overflow: hidden }
+.page.maximized { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 10000; padding: 10px }
+.page > p, .heading { flex-shrink: 0 }
+.work { min-height: 0; height: auto; flex: 1; grid-template-columns: minmax(145px, 175px) minmax(215px, 1fr) minmax(255px, 1.25fr) }
+.list, .detail, .sidebar { min-height: 0 }
+.sidebar { overflow: auto; overscroll-behavior: contain }
+.detail { overflow: hidden }
+.listtop, .list-columns, .listfoot, .detailhead { flex: 0 0 auto }
+.listtop { padding: 6px 9px; gap: 6px }
+.list-columns, .mailrow { display: grid; grid-template-columns: minmax(57px, .75fr) minmax(0, 2fr) minmax(46px, auto); align-items: center; gap: 6px }
+.list-columns { padding: 4px 7px; color: var(--muted); background: #edf2f4; font-size: 11px }
+.list-columns > :last-child { text-align: right }
+.date-group { margin: 0; border-bottom: 1px solid var(--line); background: #f3f7f7; color: var(--accent-dark); padding: 5px 7px; font-size: 11px }
+.mailrow { padding: 3px 6px; min-height: 33px; font-size: 12px; border-radius: 0; border: 0; border-bottom: 1px solid var(--line); border-left: 2px solid transparent }
+.mailrow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.mailrow.receipt { opacity: 1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) }
+.row-content { display: flex; gap: 4px; white-space: nowrap; min-width: 0 }
+.row-subject, .row-sender, .row-date, .row-content .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.row-subject { font-weight: 450; flex: 0 1 auto; max-width: 75% }
+.mailrow.unread .row-subject, .mailrow.unread .row-sender { font-weight: 750 }
+.row-date { text-align: right; font-size: 10px; color: var(--muted) }
+.unread-dot { display: inline-block; vertical-align: 1px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent) }
+.rows, .detail-scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.detailhead { padding: 6px 9px }
+.detail-actions { gap: 4px }
+.detail-actions button, .more-actions summary { font-size: 11px; min-height: 26px; padding: 3px 7px }
+.more-actions { position: relative }
+.more-actions summary { cursor: pointer; border: 1px solid var(--line); border-radius: 4px; display: inline-flex; align-items: center }
+.more-actions[open] > div { position: absolute; top: 100%; right: 0; z-index: 2; background: #fff; border: 1px solid var(--line); display: grid; min-width: max-content; gap: 3px; padding: 4px }
+.detail-title-line, .detail-meta-compact { display: flex; gap: 6px; align-items: center; min-width: 0 }
+.detail-title-line h2 { flex: 1 }
+.detail-meta-compact { justify-content: flex-end; white-space: nowrap; max-width: 56%; font-size: 11px; color: var(--muted); overflow: auto }
+.detail-meta-compact > span:first-child { overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto }
+.detail-meta-compact > time, .detail-meta-compact > .tag-chip { flex-shrink: 0 }
+.detail-recipient { display: block; padding: 8px 14px 0 }
+.detailbody { overflow: visible; padding: 10px 14px }
+.reply-quote summary { background: var(--light); border-radius: 8px; display: inline-block; padding: 0 9px; cursor: pointer; font-size: 18px; line-height: 1.2 }
+.reply-quote pre { border-left: 2px solid var(--line); padding-left: 10px; max-height: 190px; overflow: auto; font: inherit; white-space: pre-wrap }
+.mobile-back { display: none }
+.page.maximized .dialog { z-index: 10001 }
+@media (max-width: 950px) {
+    .page { height: calc(100dvh - 145px); padding: 8px }
+    .work { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
+    .sidebar { max-height: 112px; border-bottom: 1px solid var(--line) }
+    .work:not(.mobile-reading) .detail, .work.mobile-reading .list { display: none }
+    .rows { max-height: none }
+    .detail-actions .mobile-back { display: inline-block }
 }
 </style>

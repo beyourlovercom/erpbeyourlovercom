@@ -1,0 +1,4 @@
+# Read-only Seen observations (candidate)
+- Optional and default-off at runtime; no Windows SCM wiring. An opted-in worker includes FLAGS in the existing read-only size fetch. BODY.PEEK and 10 MiB/cursor safeguards unchanged; no IMAP STORE.
+- A canonical matching UID and explicit flags are required. New successful ingest stores an observation by mailbox/folder/UIDVALIDITY/UID, atomically with ingest and cursor. Additive table only; original MIME and UIDs unchanged. Missing/malformed flags, older rows, and prior epochs stay unknown.
+- Inbox list and detail expose optional unread and seen_observed_at (Unix seconds). This is the provider snapshot as of observation, not real-time. Sent/tag lists remain neutral. Runtime enablement, refresh/expiry and historical reconciliation need separate acceptance before presenting old observations as current.

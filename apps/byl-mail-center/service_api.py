@@ -144,7 +144,9 @@ class Service:
             if len(parts) == 5 and method == "GET" and action == "messages":
                 return 200, {"messages": self.store.list_messages(actor, mailbox)}
             if len(parts) == 6 and method == "GET" and action == "messages":
-                return 200, message_preview(self.store.message_raw(actor, mailbox, checked_id(parts[5])))
+                mid = checked_id(parts[5])
+                message = message_preview(self.store.message_raw(actor, mailbox, mid))
+                return 200, {**message, **self.store.inbox_seen_observation(actor, mailbox, mid)}
             if len(parts) == 8 and method == "GET" and action == "messages" and parts[6] == "attachments":
                 if not re.fullmatch(r"\d{1,6}", parts[7]):
                     raise ValueError("invalid part")

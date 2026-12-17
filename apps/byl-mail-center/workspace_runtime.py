@@ -8,11 +8,11 @@ from workspace_sync import WorkspaceSync
 
 
 class WorkspaceRuntime(Service):
-    def __init__(self, store, key, config, guard, *, live=False, imap=None, smtp=None):
+    def __init__(self, store, key, config, guard, *, live=False, imap=None, smtp=None, observe_seen=False):
         self.guard = guard
         guard()
         self.worker = w = PilotWorker(store, config['actor'], config['mailbox'], config['approved_address'],
-                                      guard=guard, allow_network=live, imap_factory=imap, smtp_factory=smtp)
+                                      guard=guard, allow_network=live, imap_factory=imap, smtp_factory=smtp, observe_seen=observe_seen)
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self.loop, name='workspace')
         super().__init__(store, key, sync_jobs=WorkspaceSync(w))
