@@ -238,7 +238,7 @@ class ApprovedMenuBaselineTest extends TestCase
                 'slug' => basename(trim($item['path'], '/')),
                 'url' => $item['path'],
                 'route' => $item['route'],
-                'permission' => $item['permission'],
+                'permission' => $item['permission'] ?? null,
                 'emoji' => $item['emoji'] ?? null,
                 'status' => $item['status'] ?? null,
                 'progress' => $item['progress'] ?? null,
