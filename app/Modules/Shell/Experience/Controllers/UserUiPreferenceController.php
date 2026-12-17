@@ -22,7 +22,7 @@ final class UserUiPreferenceController
     private function isBoundedCompactGridLayout(string $namespace, mixed $value): bool
     {
         if (! str_starts_with($namespace, 'grid.') || ! is_array($value) || ($value['version'] ?? null) !== 1) return false;
-        if (array_diff(array_keys($value), ['version','compactColumns','pinnedLeft','pinnedRight','fixedLeftIds','fixedRightIds','defaultHiddenIds','density','pageSize'])) return false;
+        if (array_diff(array_keys($value), ['version','compactColumns','pinnedLeft','pinnedRight','fixedLeftIds','fixedRightIds','defaultHiddenIds','actionChoices','density','pageSize'])) return false;
         $columns = $value['compactColumns'] ?? null;
         if (! is_array($columns) || ! array_is_list($columns) || count($columns) < 400 || count($columns) > 4096) return false;
         foreach ($columns as $column) {
@@ -46,6 +46,7 @@ final class UserUiPreferenceController
             }
         }
         if (array_key_exists('defaultHiddenIds',$value) && ! $this->validDefaultHiddenIds($value['defaultHiddenIds'])) return false;
+        if (array_key_exists('actionChoices', $value) && ! $this->validActionChoices($value['actionChoices'])) return false;
         if (isset($value['density']) && ! in_array($value['density'],['compact','standard'],true)) return false;
         if (isset($value['pageSize']) && $value['pageSize'] !== 'all' && (! is_int($value['pageSize']) || $value['pageSize'] < 1 || $value['pageSize'] > 10000)) return false;
         return true;
@@ -58,6 +59,19 @@ final class UserUiPreferenceController
         foreach ($ids as $id) {
             if (! is_string($id) || strlen($id)>200 || ! preg_match('/^[A-Za-z0-9_.:-]+$/D',$id) || isset($seen[$id])) return false;
             $seen[$id]=true;
+        }
+        return true;
+    }
+
+    private function validActionChoices(mixed $choices): bool
+    {
+        if (! is_array($choices) || ! array_is_list($choices) || count($choices) > 4096) return false;
+        $seen = [];
+        foreach ($choices as $choice) {
+            if (! is_array($choice) || count($choice) !== 2 || ! isset($choice['id']) || ! array_key_exists('visible', $choice)) return false;
+            $id = $choice['id'];
+            if (! is_string($id) || strlen($id) > 200 || ! preg_match('/^[A-Za-z0-9_.:-]+$/D', $id) || isset($seen[$id]) || ! is_bool($choice['visible'])) return false;
+            $seen[$id] = true;
         }
         return true;
     }
@@ -79,6 +93,7 @@ final class UserUiPreferenceController
             ],
         ]);
         $value = $validated['value'];
+        if (str_starts_with($namespace,'grid.') && array_key_exists('actionChoices',$value)) abort_unless($this->validActionChoices($value['actionChoices']),422);
         if (str_starts_with($namespace,'grid.') && array_key_exists('defaultHiddenIds',$value)) abort_unless($this->validDefaultHiddenIds($value['defaultHiddenIds']),422);
         if (str_starts_with($namespace, 'grid.') && (array_key_exists('fixedLeftIds', $value) || array_key_exists('fixedRightIds', $value))) {
             $fixed = [];

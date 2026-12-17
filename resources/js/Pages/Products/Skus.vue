@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -213,12 +214,13 @@ const matrixColumns=computed<ColDef<GridRow>[]>(()=>[
     cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridRow)=>'/products/sku-aliases?search='+encodeURIComponent(String(r.sku??''))}},
 ])
 const unboundRows=computed<GridRow[]>(()=>props.unmappedMaterials.map(m=>({...m,material:m})))
+const rowActions = useGridActions(() => props.canOperate?[historical('edit_material_link','核实关联')]:[])
 const unboundColumns:ColDef<GridRow>[]=[
   {colId:'material_code',field:'material_code',headerName:'库存代码',width:210},
   {colId:'material_name',field:'material_name',headerName:'库存名称',width:420,tooltipField:'material_name'},
   {colId:'factory_physical_qty',field:'factory_physical_qty',headerName:'原表工厂数量',width:150},
   {colId:'actions',headerName:'操作',width:110,sortable:false,filter:false,cellRenderer:GlobalGridCell,
-    cellRendererParams:{mode:'actions',actionsFor:(r:GridRow)=>props.canOperate?[{label:'核实关联',onClick:()=>editMaterial(null,r.material as Material)}]:[]}},
+    cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(r:GridRow)=>props.canOperate?[{id:'edit_material_link',label:'核实关联',onClick:()=>editMaterial(null,r.material as Material)}]:[]}},
 ]
 </script>
 
@@ -260,7 +262,7 @@ const unboundColumns:ColDef<GridRow>[]=[
           </div>
         </template>
       </GlobalGrid>
-      <GlobalGrid v-else namespace="grid.products.sku-unbound.v1" title="待绑定工厂物料（当前搜索前 50 条）"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" v-else namespace="grid.products.sku-unbound.v1" title="待绑定工厂物料（当前搜索前 50 条）"
         :rows="unboundRows" :columns="unboundColumns" :required-column-ids="['material_code']" :show-search="false" cell-text-selection>
         <template #actions><form class="flex gap-2" @submit.prevent="applySearch"><input v-model="search" type="search" placeholder="搜索库存代码、名称" class="mvp-search-input"/><button class="mvp-button">搜索</button></form></template>
       </GlobalGrid>

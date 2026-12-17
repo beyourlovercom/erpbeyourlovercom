@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import { Head } from '@inertiajs/vue3'
 import type { ColDef } from 'ag-grid-community'
@@ -91,6 +92,7 @@ const catalogColumns:ColDef<Record<string,unknown>>[] = [
   {colId:'usd',field:'usd',headerName:'美元参考成本 $',width:165},
   {colId:'source',field:'source',headerName:'原始来源行',minWidth:205},
 ]
+const rowActions = useGridActions(() => [historical('open_cost_editor','快速确认')])
 const columns:ColDef<Record<string,unknown>>[] = [
   {colId:'month',field:'month',headerName:'月份',width:112},
   {colId:'base_sku',field:'base_sku',headerName:'基础 SKU',width:160,pinned:'left'},
@@ -101,7 +103,7 @@ const columns:ColDef<Record<string,unknown>>[] = [
   {colId:'status_label',field:'status_label',headerName:'预检',width:108,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'badge'}},
   {colId:'blockers',field:'blockers',headerName:'待确认原因',width:260},
   {colId:'actions',field:'id',headerName:'操作',width:130,pinned:'right',cellRenderer:GlobalGridCell,
-    cellRendererParams:{mode:'actions',actionsFor:(row:Record<string,unknown>)=>[{label:'快速确认',onClick:()=>openEditor(String(row.id))}]}},
+    cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(row:Record<string,unknown>)=>[{id:'open_cost_editor',label:'快速确认',onClick:()=>openEditor(String(row.id))}]}},
 ]
 const blockerLabels:Record<string,string> = {
   source_price_conflict:'同一个 SKU 当月存在不同成本',
@@ -259,7 +261,7 @@ async function confirm() {
             <button v-for="t in [{key:'all',label:'全部'},{key:'ready',label:'可导入'},{key:'blocked',label:'待处理'},{key:'conflict',label:'成本冲突'},{key:'unmatched',label:'待匹配'},{key:'confirm',label:'待确认'}]"
               :key="t.key" :class="{active:filter===t.key}" @click="filter=t.key as typeof filter">{{t.label}}</button></div></div>
 
-        <GlobalGrid namespace="grid.products.monthly_cost.v1" title="月度成本 · Global Grid VI"
+        <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" namespace="grid.products.monthly_cost.v1" title="月度成本 · Global Grid VI"
           :rows="gridRows" :columns="columns" :required-column-ids="['base_sku','month']"
           row-identity-key="id" :show-search="false" :default-pinned-right="1" />
 

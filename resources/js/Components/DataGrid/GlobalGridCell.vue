@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import {orderGridActions,resolveGridActionChoices,type GridActionChoice,type GridActionDefinition} from './gridActionPreference'
 
 type Row = Record<string, unknown>
-export type GlobalGridAction = { label: string; href?: string; onClick?: () => void; danger?: boolean; disabled?: boolean }
+export type GlobalGridAction = { id?: string; label: string; href?: string; onClick?: () => void; danger?: boolean; disabled?: boolean }
 export type GlobalGridCellParams = {
   value?: unknown
   data?: Row
@@ -11,6 +12,9 @@ export type GlobalGridCellParams = {
   labelFor?: (row: Row) => string
   actionsFor?: (row: Row) => GlobalGridAction[]
   compactActions?: boolean
+  actionDefinitions?: GridActionDefinition[]
+  getActionDefinitions?: () => GridActionDefinition[]
+  getActionChoices?: () => GridActionChoice[]
   imageAltFor?: (row: Row) => string
 }
 const props = defineProps<{ params: GlobalGridCellParams }>()
@@ -25,8 +29,11 @@ const safeUrl = (raw: string | null | undefined): string | null => {
   return null
 }
 const href = computed(() => safeUrl(props.params.hrefFor?.(row.value)))
-const actions = computed(() => (props.params.actionsFor?.(row.value) ?? [])
-  .map(action => ({ ...action, href: safeUrl(action.href) })))
+const actions = computed(() => {
+  const supplied=(props.params.actionsFor?.(row.value) ?? []).map(action=>({ ...action, href: safeUrl(action.href) }))
+  const definitions=props.params.getActionDefinitions?.() ?? props.params.actionDefinitions ?? []
+  return orderGridActions(supplied,definitions,props.params.getActionChoices?.() ?? resolveGridActionChoices(definitions))
+})
 const urlIsExternal = (url: string | null | undefined) => !!url?.startsWith('https://')
 const compactOpen = ref(false)
 const compactTrigger = ref<HTMLButtonElement | null>(null)

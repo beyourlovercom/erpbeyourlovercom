@@ -10,6 +10,7 @@ import OmsServerOnlyFilter from './OmsServerOnlyFilter.vue'
 import TrackingNumber from './TrackingNumber.vue'
 import { trackingColumn } from '../../lib/trackingLinks'
 import GridFieldSettings from './GridFieldSettings.vue'
+import { resolveGridActionChoices, type GridActionChoice, type GridActionDefinition } from './gridActionPreference'
 import { existingFieldCatalog,makeColumnDraft,type FieldGroups } from './gridFieldCatalog'
 import {
   ClientSideRowModelModule, ColumnApiModule, RowApiModule, RenderApiModule,
@@ -24,13 +25,14 @@ import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnId
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
 // Tracking in the overseas workbench uses the native text editor.
-ModuleRegistry.registerModules([
+const gridModules = [
   ClientSideRowModelModule, ColumnApiModule, RowApiModule, RenderApiModule,
   PaginationModule, RowSelectionModule, TextFilterModule, NumberFilterModule, CustomFilterModule,
   QuickFilterModule, CsvExportModule, TooltipModule, ColumnAutoSizeModule,
   GridStateModule, EventApiModule, CellApiModule, DragAndDropModule,
   CellStyleModule, LocaleModule, TextEditorModule,
-])
+]
+ModuleRegistry.registerModules(gridModules)
 type GridRow = Record<string, unknown>
 type GridColumn = ColDef<GridRow> | ColGroupDef<GridRow>
 type ServerPagination = { current_page: number; last_page: number; per_page: number; total: number; page_size_mode?: number | 'all' }
@@ -39,6 +41,7 @@ const props = withDefaults(defineProps<{
   namespace: string
   columnSettingsVersion?: 1 | 2
   fieldGroups?: FieldGroups
+  actionDefinitions?: GridActionDefinition[]
   columns: GridColumn[]
   rows: GridRow[]
   title?: string
@@ -73,6 +76,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  (event: 'action-choices-change', choices: GridActionChoice[]): void
   (event: 'visible-columns-change', ids: string[]): void
   (event: 'selection-change', rows: GridRow[]): void
   (event: 'page-change', page: number): void
@@ -135,6 +139,10 @@ const renderColumns = computed(() => leafColumns.value.map(({hide,pinned,...col}
 const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value.map(c=>newOptionalIds.value.has(c.colId??c.field??'')?{...c,hide:true,initialHide:true}:c), props.fieldGroups ?? {}, props.requiredColumnIds))
 const settingsRequired = computed(() => fieldCatalog.value.filter(f=>f.required).map(f=>f.id))
 const settingsWidths = computed(() => Object.fromEntries(leafColumns.value.map(c=>[c.colId??c.field??'',c.width])))
+const actionPreferencePresent = ref(false)
+const actionChoices = ref<GridActionChoice[]>(resolveGridActionChoices(props.actionDefinitions ?? []))
+watch(actionChoices, choices => { emit('action-choices-change', choices); api.value?.refreshCells?.({columns:['actions'],force:true}) }, {immediate:true, deep:true})
+watch(() => props.actionDefinitions, definitions => { actionChoices.value = resolveGridActionChoices(definitions ?? [], actionChoices.value) }, {deep:true})
 const maximized = ref(false)
 const density = ref<OmsDensity>('compact')
 const pageSize = ref<number | 'all'>(50)
@@ -293,6 +301,7 @@ const snapshot = (): OmsGridPreference => ({
   version: 1, columns: mergeUnavailableGridColumns((api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),lastLayout?.columns??[],new Set(ids.value)),
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
+  ...(props.actionDefinitions?.length || lastLayout?.actionChoices ? {actionChoices: actionChoices.value} : {}),
   ...(fixedIds ? {fixedLeftIds: [...fixedIds.left], fixedRightIds: [...fixedIds.right]} : {}),
   ...(newOptionalIds.value.size ? {defaultHiddenIds:[...newOptionalIds.value]} : {}),
 })
@@ -396,6 +405,9 @@ const lockedPins = () => ({
   left: leafColumns.value.filter(c => c.lockPinned && c.pinned === 'left').map(c => c.colId ?? c.field ?? ''),
   right: leafColumns.value.filter(c => c.lockPinned && c.pinned === 'right').map(c => c.colId ?? c.field ?? ''),
 })
+// Hide the optional parent action column without dropping its saved pin or
+// affecting the V2.0 rule for other pinned and required columns.
+const hideableFixedActions = () => new Set(props.actionDefinitions?.length || actionPreferencePresent.value ? ['actions'] : [])
 const applyPins = (explicit = false) => {
   if (!api.value) return
   const raw = api.value.getColumnState()
@@ -408,7 +420,7 @@ const applyPins = (explicit = false) => {
   }
   pinnedLeft.value = fixedIds.left.length
   pinnedRight.value = fixedIds.right.length
-  api.value.applyColumnState({ state: restoreSavedGridColumns(state,state,fixedIds,required.value), applyOrder: true })
+  api.value.applyColumnState({ state: restoreSavedGridColumns(state,state,fixedIds,required.value,hideableFixedActions()), applyOrder: true })
   refresh()
 }
 const onColumnPinned = (event: {source?:string}) => {
@@ -438,6 +450,8 @@ const changePins = (side: 'left'|'right') => {
 const restore = (value: OmsGridPreference) => {
   if (!api.value) return
   restoring = true
+  actionPreferencePresent.value = value.actionChoices !== undefined
+  actionChoices.value = resolveGridActionChoices(props.actionDefinitions ?? [], value.actionChoices)
   density.value = value.density
   if (!props.serverPagination) pageSize.value = value.pageSize
   pinnedLeft.value = value.pinnedLeft
@@ -448,7 +462,7 @@ const restore = (value: OmsGridPreference) => {
   const savedIds = new Set(value.columns.map(c=>c.colId))
   newOptionalIds.value = new Set([...newOptionalIds.value,...(value.defaultHiddenIds??[]),...ids.value.filter(id=>!savedIds.has(id) && !required.value.has(id))])
   fixedIds = resolveFixedColumnIds(value, lockedPins())
-  const state = restoreColumnWidths(restoreSavedGridColumns(value.columns, api.value.getColumnState().filter(c => ids.value.includes(c.colId)), fixedIds, required.value), limits).map(col => ({
+  const state = restoreColumnWidths(restoreSavedGridColumns(value.columns, api.value.getColumnState().filter(c => ids.value.includes(c.colId)), fixedIds, required.value,hideableFixedActions()), limits).map(col => ({
     ...col,
     hide: required.value.has(col.colId) ? false : col.hide,
     sort: props.serverPagination
@@ -663,7 +677,7 @@ const dropColumn = (event: DragEvent, target: string) => {
   restoring = false
   scheduleSave()
 }
-const saveFieldSettings = (value:{columns:ColumnState[];left:number;right:number}) => {
+const saveFieldSettings = (value:{columns:ColumnState[];left:number;right:number;actionChoices:GridActionChoice[]}) => {
   if(!api.value||!layoutReady.value)return
   const current=new Map(api.value.getColumnState().map(c=>[c.colId,c]))
   const columns=makeColumnDraft(value.columns,fieldCatalog.value,settingsRequired.value).map(c=>({...current.get(c.colId),colId:c.colId,hide:c.hide,width:c.width??current.get(c.colId)?.width}))
@@ -671,7 +685,7 @@ const saveFieldSettings = (value:{columns:ColumnState[];left:number;right:number
   let pins = fixedIds ?? resolveFixedColumnIds(previous,lockedPins())
   if (value.left !== previous.pinnedLeft) pins = resizeFixedSide(pins,'left',value.left,columns,lockedPins())
   if (value.right !== previous.pinnedRight) pins = resizeFixedSide(pins,'right',value.right,columns,lockedPins())
-  restore({...previous,columns:mergeUnavailableGridColumns(columns,previous.columns,new Set(ids.value)),pinnedLeft:pins.left.length,pinnedRight:pins.right.length,fixedLeftIds:pins.left,fixedRightIds:pins.right})
+  restore({...previous,...(props.actionDefinitions?.length || previous.actionChoices ? {actionChoices:value.actionChoices} : {}),columns:mergeUnavailableGridColumns(columns,previous.columns,new Set(ids.value)),pinnedLeft:pins.left.length,pinnedRight:pins.right.length,fixedLeftIds:pins.left,fixedRightIds:pins.right})
   scheduleSave();settingsOpen.value=false
 }
 const resetGrid = () => {
@@ -829,6 +843,7 @@ onBeforeUnmount(() => {
           :style="{visibility:layoutReady ? 'visible' : 'hidden'}"
           :dom-layout="autoHeight ? 'autoHeight' : 'normal'"
           :theme="theme"
+          :modules="gridModules"
           :row-data="rows"
           :enable-cell-text-selection="cellTextSelection"
           :ensure-dom-order="cellTextSelection"
@@ -871,8 +886,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <GridFieldSettings v-if="settingsOpen && columnSettingsVersion === 2" :catalog="fieldCatalog" :state="orderedColumns" :required-ids="settingsRequired" :left="pinnedLeft" :right="pinnedRight" :default-left="defaultPinnedLeft" :default-right="defaultPinnedRight" :default-widths="settingsWidths" :default-order="ids" @cancel="settingsOpen=false" @save="saveFieldSettings" />
-      <aside v-if="settingsOpen && columnSettingsVersion !== 2" class="oms-side" aria-label="列设置">
+      <GridFieldSettings v-if="settingsOpen && (columnSettingsVersion === 2 || actionDefinitions?.length)" :catalog="fieldCatalog" :state="orderedColumns" :required-ids="settingsRequired" :left="pinnedLeft" :right="pinnedRight" :default-left="defaultPinnedLeft" :default-right="defaultPinnedRight" :default-widths="settingsWidths" :default-order="ids" :action-definitions="actionDefinitions" :action-choices="actionChoices" @cancel="settingsOpen=false" @save="saveFieldSettings" />
+      <aside v-if="settingsOpen && columnSettingsVersion !== 2 && !actionDefinitions?.length" class="oms-side" aria-label="列设置">
         <div class="oms-side-head"><strong>列设置</strong><button type="button" aria-label="关闭列设置" @click="settingsOpen = false">×</button></div>
         <p class="oms-side-help">拖拽调整顺序；取消勾选隐藏列。</p>
         <div class="oms-pin-settings">

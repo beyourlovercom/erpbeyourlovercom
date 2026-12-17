@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../../Components/DataGrid/useGridActions'
 import TrackingNumber from "../../../Components/DataGrid/TrackingNumber.vue"
 import { requestWorkspaceNavigation } from '../../../lib/workspaceNavigation'
 import type {OrderFieldRegistryProjection} from '../../../Components/DataGrid/orderFieldRegistry'
@@ -1737,6 +1738,29 @@ const overseaGridRows = computed<GridListRow[]>(()=>visibleRows.value.map(row=>(
   oms_order:row.xlwms?.oms_order_no??row.shipout_production?.provider_order_id??'—',
   shipped_at:row.shipped_at??'—',
 })))
+const overseaRowActions = useGridActions(()=>{
+  if(['pending','issued'].includes(props.view))return [
+    ...(props.canOperate?[historical('fill_logistics','填写物流'),historical('confirm_shipment','确认发货')]:[]),
+    ...(props.canReview?[historical('reopen_review','重新审核')]:[]),
+    ...(props.canTrackingSync?[historical('sync_tracking','同步官网物流')]:[]),
+  ]
+  if(props.view==='exceptions')return [
+    ...((props.canResolveException??props.canOperate)?[
+      historical('confirm_takeover_ship','点击发货'),
+      ...(props.shipoutProductionOperatorAllowed?[historical('retry_shipout','API 重推')]:[]),
+      historical('transfer_unsubmitted','原单改仓'),historical('resolve_exception','解除异常'),
+      historical('manual_takeover','人工接管'),
+      ...(props.warehouseKey==='us-la'?[historical('transfer_cancelled','核验转美东')]:[]),
+    ]:[]),
+    ...(props.canOperate?[historical('native_operation','原操作')]:[]),
+  ]
+  if(props.view==='review')return [
+    ...(props.canReview?[historical('approve','通过'),historical('stockout','缺货'),historical('reject','驳回')]:[]),
+    ...(props.canOperate?[historical('native_operation','原操作')]:[]),
+  ]
+  if(props.view==='stockout')return props.canReview?[historical('restock','已到货-可发货')]:[]
+  return props.canOperate?[historical('native_operation','原操作')]:[]
+})
 const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
   gridColumn({colId:'order',field:'order_number',headerName:'订单号',width:194,minWidth:165,
     pinned:'left',lockPinned:true,lockVisible:true,suppressMovable:true,
@@ -1803,6 +1827,7 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
     pinned:'right',
     cellRenderer:['pending','issued'].includes(props.view)?DomesticGridPendingCell:DomesticGridActionCell,
     cellRendererParams:{
+      ...overseaRowActions.renderer,
       ...(['pending','issued'].includes(props.view)?{
         source:pendingSource,carrierOptions:props.carrierOptions,
         carrierBusy:(id:number)=>!!inlineSaveBusy[id],trackingBusy:(id:number)=>!!inlineSaveBusy[id],
@@ -2035,7 +2060,7 @@ const compactPages = computed<(number|string)[]>(() => {
           </div>
         </div>
       <div v-if="gridEnabled" class="oversea-grid-main" data-testid="oversea-global-grid-workbench">
-        <GlobalGrid :order-fields="orderFields" :key="'oversea-grid-'+warehouseKey+'-'+view"
+        <GlobalGrid :action-definitions="overseaRowActions.definitions.value" @action-choices-change="overseaRowActions.setChoices" :order-fields="orderFields" :key="'oversea-grid-'+warehouseKey+'-'+view"
           :namespace="'grid.logistics.oversea.'+view+'.global.v1'"
           :column-settings-version="2" :field-groups="{'订单信息':['order','contact','line','order_date','status','route','review','reviewer','reviewed_at'],'仓库与发货':['warehouse','shipment','dispatch','oms_order','carrier','service','tracking','shipped_at','sync'],'商品信息':['sku','material_full_name','quantity'],'收件信息':['recipient','country'],'备注与操作':['note','actions']}"
           :title="pageTitle" :columns="overseaGridColumns" :rows="overseaGridRows"

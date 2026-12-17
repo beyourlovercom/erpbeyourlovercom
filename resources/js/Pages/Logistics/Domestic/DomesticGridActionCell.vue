@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import {orderGridActions,resolveGridActionChoices,type GridActionChoice,type GridActionDefinition} from '../../../Components/DataGrid/gridActionPreference'
 
 type Row = { id:number; review_status:string; shipment_status?:string; tracking_sync_code?:string; tracking_sync_reason?:string }
 type Params = {
   data: Row
+  actionDefinitions?:GridActionDefinition[]
+  getActionDefinitions?:()=>GridActionDefinition[]
+  getActionChoices?:()=>GridActionChoice[]
   view: string
   canReview: boolean
   canOperate: boolean
@@ -36,7 +40,7 @@ type Params = {
   approve: (row:Row) => void
   stockout: (row:Row) => void
   restock: (row:Row) => void
-  returnAllocation: (row:Row) => void
+  returnAllocation?: (row:Row) => void
   reopen: (row:Row) => void
   reject: (row:Row,reason:string) => void
 }
@@ -112,57 +116,51 @@ const submitReject = () => {
   closeReason()
   props.params.reject(target,value)
 }
+type Action={id:string;label:string;kind?:string;disabled?:boolean;run:()=>void}
+const actions=computed(()=>{
+  const p=props.params,r=row.value,a:Action[]=[]
+  const add=(id:string,label:string,run:()=>void,disabled=false,kind='')=>a.push({id,label,run,disabled,kind})
+  if(p.view==='exceptions' && p.canResolveException && p.canConfirmTakeoverShip?.(r.id)){
+    add('confirm_takeover_ship','点击发货',()=>p.confirmTakeoverShip?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canRetryShipOut?.(r.id))add('retry_shipout','API 重推',()=>p.retryShipOut?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canTransferCancelledMorePlus?.(r.id))add('transfer_cancelled','核验转美东',()=>p.transferCancelledMorePlus?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canOperate)add('native_operation','原操作',()=>p.native(r),false,'native')
+  }else if(p.view==='exceptions' && p.canPrepareCancelledRetry?.(r.id)){
+    add('manual_takeover','人工接管',()=>p.prepareCancelledRetry?.(r.id),!!p.cancelledRetryBusy?.(r.id),'approve')
+    if(p.canResolveException && p.canTransferCancelledMorePlus?.(r.id))add('transfer_cancelled','核验转美东',()=>p.transferCancelledMorePlus?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canOperate)add('native_operation','原操作',()=>p.native(r),false,'native')
+  }else if(p.view==='exceptions' && p.canResolveException && p.resolveException){
+    if(p.canTransferUnsubmitted?.(r.id))add('transfer_unsubmitted','原单改仓',()=>p.transferUnsubmitted?.(r.id),!!p.exceptionBusy?.(),'approve')
+    add('resolve_exception','解除异常',()=>p.resolveException?.(r),!!p.exceptionBusy?.(),'approve')
+    if(p.canManualTakeover?.(r.id))add('manual_takeover','人工接管',()=>p.manualTakeover?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canTransferCancelledMorePlus?.(r.id))add('transfer_cancelled','核验转美东',()=>p.transferCancelledMorePlus?.(r.id),!!p.exceptionBusy?.(),'approve')
+    if(p.canOperate)add('native_operation','原操作',()=>p.native(r),false,'native')
+  }else if(p.view==='frozen'){
+    if(p.canResumeHold?.(r.id))add('resume_hold','恢复待发货',()=>p.resumeHold?.(r.id),!!p.holdBusy?.())
+  }else if(review.value){
+    add('approve','通过',()=>p.approve(r),p.busy,'approve')
+    if(r.review_status!=='缺货')add('stockout','缺货',()=>p.stockout(r),p.busy,'stockout')
+    add('reject','驳回',()=>rejectOpen.value?closeReason():revealReason(),p.busy,'reject')
+  }else if(stockout.value){
+    add('restock','已到货-可发货',()=>p.restock(r),p.busy,'approve')
+    if(p.returnAllocation)add('return_allocation','进待分仓',()=>p.returnAllocation?.(r),p.busy)
+    if(p.canRiskTracking?.(r.id))add('record_tracking','录入真实物流',()=>p.native(r),false,'native')
+  }else if(p.view==='stockout' && p.canRiskTracking?.(r.id))add('record_tracking','录入真实物流',()=>p.native(r),false,'native')
+  else if(reopened.value)add('reopen_review','重新审核',()=>p.reopen(r),p.busy)
+  else if(dailyProvider.value){
+    if(todayReopen.value)add('reopen_review','重新审核',()=>p.reopen(r),p.busy)
+    if(todaySync.value)add('sync_tracking',todayRetry.value?'重新同步':'同步官网物流',()=>p.syncTracking?.(r.id),!!p.syncBusy?.(),'native')
+  }else if(p.view!=='stockout' && p.canOperate)add('native_operation','原操作',()=>p.native(r),false,'native')
+  const defs=p.getActionDefinitions?.()??p.actionDefinitions??[]
+  return orderGridActions(a,defs,p.getActionChoices?.()??resolveGridActionChoices(defs))
+})
 onBeforeUnmount(removeListeners)
 </script>
 <template>
   <div class="domestic-grid-cell-actions">
     <div class="domestic-grid-cell-main">
-      <template v-if="params.view==='exceptions' && params.canResolveException && params.canConfirmTakeoverShip?.(row.id)">
-        <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.confirmTakeoverShip?.(row.id)">点击发货</button>
-        <button v-if="params.canRetryShipOut?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.retryShipOut?.(row.id)">API 重推</button>
-        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
-        <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
-      </template>
-      <template v-else-if="params.view==='exceptions' && params.canPrepareCancelledRetry?.(row.id)">
-        <button type="button" class="approve" :disabled="params.cancelledRetryBusy?.(row.id)" @click.stop="params.prepareCancelledRetry?.(row.id)">人工接管</button>
-        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
-        <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
-      </template>
-      <template v-else-if="params.view==='exceptions' && params.canResolveException && params.resolveException">
-        <button v-if="params.canTransferUnsubmitted?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferUnsubmitted?.(row.id)">原单改仓</button>
-        <button type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.resolveException(row)">解除异常</button>
-        <button v-if="params.canManualTakeover?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.manualTakeover?.(row.id)">人工接管</button>
-        <button v-if="params.canResolveException && params.canTransferCancelledMorePlus?.(row.id)" type="button" class="approve" :disabled="params.exceptionBusy?.()" @click.stop="params.transferCancelledMorePlus?.(row.id)">核验转美东</button>
-        <button v-if="params.canOperate" type="button" class="native" @click.stop="params.native(row)">原操作</button>
-      </template>
-      <template v-else-if="params.view==='frozen'">
-        <button v-if="params.canResumeHold?.(row.id)" type="button" :disabled="params.holdBusy?.()" @click.stop="params.resumeHold?.(row.id)">恢复待发货</button>
-        <span v-else>—</span>
-      </template>
-      <template v-else-if="review">
-        <button type="button" class="approve" :disabled="params.busy" @click.stop="params.approve(row)">通过</button>
-        <button v-if="row.review_status!=='缺货'" type="button" class="stockout"
-          :disabled="params.busy" @click.stop="params.stockout(row)">缺货</button>
-        <button ref="rejectTrigger" type="button" class="reject" :disabled="params.busy"
-          :aria-expanded="rejectOpen" @click.stop="rejectOpen ? closeReason() : revealReason()">驳回</button>
-      </template>
-      <template v-else-if="stockout">
-        <button type="button" class="approve" :disabled="params.busy" @click.stop="params.restock(row)">已到货-可发货</button>
-        <button type="button" :disabled="params.busy" @click.stop="params.returnAllocation(row)">进待分仓</button>
-        <button v-if="params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
-      </template>
-      <button v-else-if="params.view==='stockout' && params.canRiskTracking?.(row.id)" type="button" class="native" @click.stop="params.native(row)">录入真实物流</button>
-      <button v-else-if="reopened" type="button" :disabled="params.busy" @click.stop="params.reopen(row)">重新审核</button>
-      <template v-else-if="dailyProvider">
-        <button v-if="todayReopen" type="button" :disabled="params.busy"
-          @click.stop="params.reopen(row)">重新审核</button>
-        <button v-if="todaySync" type="button" class="native"
-          :disabled="params.syncBusy?.()" @click.stop="params.syncTracking?.(row.id)">{{ todayRetry?'重新同步':'同步官网物流' }}</button>
-        <span v-if="!todayReopen && !todaySync">—</span>
-      </template>
-      <button v-else-if="params.view!=='stockout' && params.canOperate" type="button" class="native"
-        @click.stop="params.native(row)">原操作</button>
-      <span v-else>—</span>
+      <button v-for="action in actions" :key="action.id" :ref="el => { if(action.id==='reject') rejectTrigger=el as HTMLButtonElement | null }" type="button" :class="action.kind" :disabled="action.disabled" :aria-expanded="action.id==='reject'?rejectOpen:undefined" @click.stop="action.run()">{{action.label}}</button>
+      <span v-if="!actions.length">—</span>
     </div>
     <Teleport to="body">
       <div v-if="review && rejectOpen" ref="popover" class="domestic-grid-reject-popover"

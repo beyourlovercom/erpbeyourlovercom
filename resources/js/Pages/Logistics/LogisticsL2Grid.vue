@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -44,6 +45,15 @@ const rows = computed<GridListRow[]>(()=>props.shipments.data.map(row=>({
   tracking:row.tracking_number??'—',
   note_summary:[row.paused?'已暂停':null,row.logistics_note].filter(Boolean).join(' · ')||'—',
 })))
+const exceptionActions=[
+  ['pause','暂停订单'],['redispatch','重新派件'],['reship','重新发货'],
+  ['contact-user','联系用户'],['cancel-exception','取消订单（不退款）'],
+] as const
+const rowActions = useGridActions(()=>{
+  if(props.mode==='awaiting') return props.canOperate?[historical('fill_tracking','填写 Tracking')]:[]
+  if(props.mode==='transit') return [historical('copy_tracking','复制追踪'),...(props.canOperate?[historical('flag_exception','标记异常')]:[])]
+  return props.canOperate?[...exceptionActions.map(([id,label])=>historical(id,label)),historical('resolve_exception','解除异常')]:[]
+})
 const columns = computed<ColDef<GridListRow>[]>(()=>{
   const base:ColDef<GridListRow>[]=[
     gridColumn({colId:'order',field:'order_number',headerName:'订单号',width:185,
@@ -63,25 +73,21 @@ const columns = computed<ColDef<GridListRow>[]>(()=>{
   base.push(gridColumn({colId:'actions',field:'order_id',headerName:'操作',
     width:actionWidth,minWidth:actionWidth,
     cellRenderer:GlobalGridCell,
-    cellRendererParams:{mode:'actions',compactActions:false,
+    cellRendererParams:{mode:'actions',compactActions:false,...rowActions.renderer,
       actionsFor:(row:GridListRow)=>{
         const origin=props.shipments.data.find(x=>x.shipment_id===Number(row.shipment_id))
         if(!origin)return []
-        if(props.mode==='awaiting')return props.canOperate?[{label:'填写 Tracking',onClick:()=>emit('open',origin)}]:[]
+        if(props.mode==='awaiting')return props.canOperate?[{id:'fill_tracking',label:'填写 Tracking',onClick:()=>emit('open',origin)}]:[]
         if(props.mode==='transit')return [
-          {label:'复制追踪',onClick:()=>emit('copy',origin)},
-          ...(props.canOperate?[{label:'标记异常',onClick:()=>emit('open',origin)}]:[]),
+          {id:'copy_tracking',label:'复制追踪',onClick:()=>emit('copy',origin)},
+          ...(props.canOperate?[{id:'flag_exception',label:'标记异常',onClick:()=>emit('open',origin)}]:[]),
         ]
         if(!props.canOperate)return []
-        const actions=[
-          ['pause','暂停订单'],['redispatch','重新派件'],['reship','重新发货'],
-          ['contact-user','联系用户'],['cancel-exception','取消订单（不退款）'],
-        ] as const
         return [
-          ...actions.map(([path,label])=>({
-            label,onClick:()=>emit('choose-action',origin,path,label),
+          ...exceptionActions.map(([path,label])=>({
+            id:path,label,onClick:()=>emit('choose-action',origin,path,label),
           })),
-          {label:'解除异常',onClick:()=>emit('resolve',origin)},
+          {id:'resolve_exception',label:'解除异常',onClick:()=>emit('resolve',origin)},
         ]
       },
     },
@@ -104,7 +110,7 @@ const filterColumn = (filter:{colId:string;value:string}) => {
 }
 </script>
 <template>
-  <GlobalGrid :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','recipient','country'],'物流信息':['warehouse','carrier','tracking_number','shipped_at'],'异常与操作':['reason','actions']}" :namespace="'grid.logistics.l2.'+mode+'.global.v1'"
+  <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" :order-fields="orderFields" order-field-row-key="order_id" :column-settings-version="2" :field-groups="{'订单信息':['order','contact','recipient','country'],'物流信息':['warehouse','carrier','tracking_number','shipped_at'],'异常与操作':['reason','actions']}" :namespace="'grid.logistics.l2.'+mode+'.global.v1'"
     :title="title" :columns="columns" :rows="rows" :required-column-ids="['order']"
     :row-identity-key="'shipment_id'" :page="shipments" :search="props.search??''"
     :sort="orderSort" :filter-columns="['contact']" :filter-values="{contact:contactSearch}" @column-search-change="filterColumn" search-placeholder="搜索全部订单号 / 收件人 / Tracking / 物流商..."

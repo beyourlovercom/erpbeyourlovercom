@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {orderGridActions, resolveGridActionChoices, type GridActionChoice, type GridActionDefinition} from '../../../Components/DataGrid/gridActionPreference'
 import {computed,nextTick,onBeforeUnmount,ref} from 'vue'
 
 type Row={id:number;order_number:string;review_status:string;shipment_status?:string}
@@ -10,6 +11,9 @@ type Params={
   getCarrierOptions?:()=>Carrier[]
   openCarrierCreate?:(onCreated:(carrier:Carrier)=>void)=>void
   compactActions?:boolean
+  actionDefinitions?:GridActionDefinition[]
+  getActionDefinitions?:()=>GridActionDefinition[]
+  getActionChoices?:()=>GridActionChoice[]
   isHeld?:(id:number)=>boolean
   canRiskTracking?:(id:number)=>boolean
   view?:string
@@ -23,7 +27,7 @@ type Params={
   confirmShip:(id:number,tracking:string,outboundReference?:string)=>void
   requiresOutboundReference?:(id:number)=>boolean
   reopenPending:(id:number)=>void
-  rejectPending:(id:number)=>void
+  rejectPending?:(id:number)=>void
   reviewBusy?:()=>boolean
   canTrackingSync:boolean
   syncEligible:(id:number)=>boolean
@@ -35,13 +39,20 @@ const id=computed(()=>Number(props.params.data.id))
 const source=computed(()=>props.params.source(id.value))
 const canShip=computed(()=>!props.params.isHeld?.(id.value) && !!props.params.canOperate && (['approved','pending'].includes(source.value?.review_status??'') || props.params.canRiskTracking?.(id.value)===true) && source.value?.shipment_status==='pending')
 const canReopen=computed(()=>!props.params.isHeld?.(id.value) && !!props.params.canReview && source.value?.review_status==='approved' && source.value.shipment_status==='pending')
-const canReject=computed(()=>!props.params.isHeld?.(id.value) && props.params.view==='pending' && !!props.params.canReview && ['pending','approved'].includes(source.value?.review_status??'') && source.value?.shipment_status==='pending')
+const canReject=computed(()=>!props.params.isHeld?.(id.value) && props.params.view==='pending' && !!props.params.canReview && !!props.params.rejectPending && ['pending','approved'].includes(source.value?.review_status??'') && source.value?.shipment_status==='pending')
 const carrierConfirmed=computed(()=>source.value?.carrier_ready===true)
 const busy=computed(()=>props.params.carrierBusy(id.value)||props.params.trackingBusy(id.value)||!!props.params.reviewBusy?.())
 const compactOpen=ref(false)
 const compactEl=ref<HTMLElement|null>(null)
 const compactXY=ref({top:0,left:0})
-const hasActions=computed(()=>canShip.value||canReopen.value||canReject.value||(props.params.canTrackingSync&&props.params.syncEligible(id.value)))
+const availableActions=computed(()=>orderGridActions([
+  ...(props.params.speedaLabelUrl?.(id.value)?[{id:'download_label'}]:[]),
+  ...(canShip.value?[{id:'fill_logistics'},{id:'confirm_shipment'}]:[]),
+  ...(canReopen.value?[{id:'reopen_review'}]:[]),
+  ...(canReject.value?[{id:'reject'}]:[]),
+  ...(props.params.canTrackingSync&&props.params.syncEligible(id.value)?[{id:'sync_tracking'}]:[]),
+],props.params.getActionDefinitions?.()??props.params.actionDefinitions??[],props.params.getActionChoices?.()??resolveGridActionChoices(props.params.getActionDefinitions?.()??props.params.actionDefinitions??[])))
+const hasActions=computed(()=>availableActions.value.length>0)
 const open=ref(false)
 const trigger=ref<HTMLButtonElement|null>(null)
 const floating=ref<HTMLElement|null>(null)
@@ -152,7 +163,6 @@ onBeforeUnmount(remove)
 
 <template>
   <div class="domestic-pending-actions">
-    <a v-if="params.speedaLabelUrl?.(id)" :href="params.speedaLabelUrl(id)??undefined" class="pending-edit" @click.stop>下载面单</a>
     <template v-if="params.compactActions">
       <button v-if="hasActions" ref="trigger" type="button" class="pending-compact-trigger"
         aria-label="操作" :aria-expanded="compactOpen" @click.stop="toggleCompact">操作 ▾</button>
@@ -160,32 +170,27 @@ onBeforeUnmount(remove)
       <Teleport to="body">
         <div v-if="compactOpen" ref="compactEl" class="domestic-pending-compact-menu" role="group"
           aria-label="订单操作" :style="{top:compactXY.top+'px',left:compactXY.left+'px'}" @pointerdown.stop>
-          <button v-if="canShip" type="button" :disabled="busy" @click.stop="reveal">填写物流</button>
-          <button v-if="canShip" type="button" :disabled="needsOutbound||!carrierConfirmed||!(source?.tracking_number??'').trim()||busy"
-            @click.stop="close();params.confirmShip(id,(source?.tracking_number??'').trim())">确认发货</button>
-          <button v-if="canReopen" type="button" :disabled="busy"
-            @click.stop="close();params.reopenPending(id)">重新审核</button>
-          <button v-if="canReject" type="button" class="pending-reject" :disabled="busy"
-            @click.stop="close();params.rejectPending(id)">驳回</button>
-          <button v-if="params.canTrackingSync&&params.syncEligible(id)" type="button" :disabled="params.syncBusy()"
-            @click.stop="close();params.syncTracking(id)">同步官网物流</button>
+          <template v-for="action in availableActions" :key="action.id">
+            <a v-if="action.id==='download_label'" :href="params.speedaLabelUrl?.(id)??undefined" @click.stop>下载面单</a>
+            <button v-else-if="action.id==='fill_logistics'" type="button" :disabled="busy" @click.stop="reveal">填写物流</button>
+            <button v-else-if="action.id==='confirm_shipment'" type="button" :disabled="needsOutbound||!carrierConfirmed||!(source?.tracking_number??'').trim()||busy" @click.stop="close();params.confirmShip(id,(source?.tracking_number??'').trim())">确认发货</button>
+            <button v-else-if="action.id==='reopen_review'" type="button" :disabled="busy" @click.stop="close();params.reopenPending(id)">重新审核</button>
+            <button v-else-if="action.id==='reject'" type="button" class="pending-reject" :disabled="busy" @click.stop="close();params.rejectPending?.(id)">驳回</button>
+            <button v-else-if="action.id==='sync_tracking'" type="button" :disabled="params.syncBusy()" @click.stop="close();params.syncTracking(id)">同步官网物流</button>
+          </template>
         </div>
       </Teleport>
     </template>
     <template v-else>
-    <template v-if="canShip">
-      <button ref="trigger" type="button" class="pending-edit" :disabled="busy" :aria-expanded="open"
-        @click.stop="open?close():reveal()">填写物流</button>
-      <button type="button" class="pending-confirm" :disabled="needsOutbound||!carrierConfirmed||!(source?.tracking_number??'').trim()||busy"
-        @click.stop="params.confirmShip(id,(source?.tracking_number??'').trim())">确认发货</button>
+    <template v-for="action in availableActions" :key="action.id">
+      <a v-if="action.id==='download_label'" :href="params.speedaLabelUrl?.(id)??undefined" class="pending-edit" @click.stop>下载面单</a>
+      <button v-else-if="action.id==='fill_logistics'" :ref="el => { trigger = el as HTMLButtonElement | null }" type="button" class="pending-edit" :disabled="busy" :aria-expanded="open" @click.stop="open?close():reveal()">填写物流</button>
+      <button v-else-if="action.id==='confirm_shipment'" type="button" class="pending-confirm" :disabled="needsOutbound||!carrierConfirmed||!(source?.tracking_number??'').trim()||busy" @click.stop="params.confirmShip(id,(source?.tracking_number??'').trim())">确认发货</button>
+      <button v-else-if="action.id==='reopen_review'" type="button" class="pending-reopen" :disabled="busy" @click.stop="params.reopenPending(id)">重新审核</button>
+      <button v-else-if="action.id==='reject'" type="button" class="pending-reject" :disabled="busy" @click.stop="params.rejectPending?.(id)">驳回</button>
+      <button v-else-if="action.id==='sync_tracking'" type="button" :disabled="params.syncBusy()" @click.stop="params.syncTracking(id)">同步官网物流</button>
     </template>
-    <button v-if="canReopen" type="button" class="pending-reopen" :disabled="busy"
-      @click.stop="params.reopenPending(id)">重新审核</button>
-    <button v-if="canReject" type="button" class="pending-reject" :disabled="busy"
-      @click.stop="params.rejectPending(id)">驳回</button>
-    <button v-if="params.canTrackingSync&&params.syncEligible(id)" type="button"
-      :disabled="params.syncBusy()" @click.stop="params.syncTracking(id)">同步官网物流</button>
-    <span v-if="!canShip&&!canReopen&&!canReject&&!(params.canTrackingSync&&params.syncEligible(id))">—</span>
+    <span v-if="!hasActions">—</span>
     </template>
     <Teleport to="body">
       <div v-if="open&&canShip" ref="floating" class="domestic-pending-popover"

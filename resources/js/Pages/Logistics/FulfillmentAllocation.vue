@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { withManualBusinessRisk, ManualBusinessRiskChallenge } from '../../lib/withManualBusinessRisk'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderSkuLabel } from '../../lib/orderSkuLabel'
@@ -298,6 +299,7 @@ const allocationGridRows = computed<GridListRow[]>(() => filteredOrders.value.ma
 })))
 // Shared account-level column preferences: all available fields are configurable,
 // while only the high-value daily allocation columns appear on first load.
+const rowActions = useGridActions(() => [historical('open_allocation_plan','查看方案／记录')])
 const allocationGridColumns: ColDef<GridListRow>[] = [
   gridColumn({colId:'line',field:'line',headerName:'#',width:66}),
   gridColumn({colId:'order_number',field:'order_number',headerName:'订单号',width:185,
@@ -344,9 +346,9 @@ const allocationGridColumns: ColDef<GridListRow>[] = [
   gridColumn({colId:'owner',field:'owner',headerName:'负责人',width:160,hide:true}),
   gridColumn({colId:'actions',field:'id',headerName:'操作',width:132,
     pinned:'right',
-    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',actionsFor:(r:GridListRow)=>{
+    cellRenderer:GlobalGridCell,cellRendererParams:{mode:'actions',...rowActions.renderer,actionsFor:(r:GridListRow)=>{
       const order=props.orders.data.find(item=>item.id===r.id)
-      return order ? [{label:order.replacement_manual_route?'补发分仓':processed(order)?'查看记录':'查看方案',onClick:()=>openPlan(order)}] : []
+      return order ? [{id:'open_allocation_plan',label:order.replacement_manual_route?'补发分仓':processed(order)?'查看记录':'查看方案',onClick:()=>openPlan(order)}] : []
     }}}),
 ]
 // Keep the visual warning across normal and pinned cells without changing
@@ -1034,7 +1036,7 @@ async function submitPrimary(){ const order=selectedOrder.value; if(!order||repl
         <button type="button" @click="changeTab('rejected')">查看驳回订单</button>
         <button type="button" class="alert-close" aria-label="知道了，不再重复提醒" @click="dismissRejectionNotice">×</button>
       </div>
-      <GlobalGrid v-if="globalGridPilotEnabled" :order-fields="orderFields" :column-settings-version="orderFields?2:1"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" v-if="globalGridPilotEnabled" :order-fields="orderFields" :column-settings-version="orderFields?2:1"
         :key="'allocation-grid-'+activeTab"
         namespace="grid.logistics.allocation.global.v1" title="待分仓"
         :rows="allocationGridRows" :columns="allocationGridColumns" :required-column-ids="['order_number','workflow_status','warehouse_route']"

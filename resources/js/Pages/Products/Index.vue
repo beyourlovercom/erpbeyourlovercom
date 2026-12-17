@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, router } from '@inertiajs/vue3'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { ColDef } from 'ag-grid-community'
@@ -235,6 +236,7 @@ const globalProductRows = computed<GridRow[]>(() => props.products.data.map(prod
   display_source: cellValue(product, 'source'),
   display_liquid: cellValue(product, 'has_liquid'),
 })))
+const rowActions = useGridActions(() => [historical('view_product','查看'),...(props.canOperate?[historical('edit_product','编辑'),historical('delete_product','删除')]:[])])
 const globalProductColumns = computed<ColDef<GridRow>[]>(() => [
   ...definitions.map(def => {
     const key = def.key
@@ -265,11 +267,11 @@ const globalProductColumns = computed<ColDef<GridRow>[]>(() => [
   {
     colId:'actions', field:'id', headerName:'操作', width:170, filter:false, sortable:false,
     cellRenderer:GlobalGridCell,
-    cellRendererParams:{ mode:'actions', actionsFor:(row:GridRow)=>[
-      {label:'查看',href:'/products/'+row.id},
+    cellRendererParams:{ mode:'actions', ...rowActions.renderer,actionsFor:(row:GridRow)=>[
+      {id:'view_product',label:'查看',href:'/products/'+row.id},
       ...(props.canOperate ? [
-        {label:'编辑',href:'/products/'+row.id+'/edit'},
-        {label:'删除',danger:true,onClick:()=>{confirmDeleteId.value=Number(row.id)}},
+        {id:'edit_product',label:'编辑',href:'/products/'+row.id+'/edit'},
+        {id:'delete_product',label:'删除',danger:true,onClick:()=>{confirmDeleteId.value=Number(row.id)}},
       ] : []),
     ]},
   },
@@ -391,7 +393,7 @@ const doDelete = () => {
         </div>
       </div>
 
-      <GlobalGrid v-if="globalGridPilotEnabled && currentView==='standard'"
+      <GlobalGrid :action-definitions="rowActions.definitions.value" @action-choices-change="rowActions.setChoices" v-if="globalGridPilotEnabled && currentView==='standard'"
         namespace="grid.products.global.v1" title="产品总表 · Global Grid V1" :rows="globalProductRows"
         :search="filters.search ?? ''" search-placeholder="搜索全部 SKU / 产品名称 / GTIN..."
         :columns="globalProductColumns" :required-column-ids="['sku','name']"

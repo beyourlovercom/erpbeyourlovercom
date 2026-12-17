@@ -6,6 +6,22 @@ const catalog=existingFieldCatalog([{colId:'order',headerName:'订单号'},{colI
 const props={catalog,state:[{colId:'order',hide:false,width:123},{colId:'sku',hide:false},{colId:'actions',hide:false}],requiredIds:['order','actions'],left:1,right:1,defaultLeft:1,defaultRight:1,defaultWidths:{order:210},defaultOrder:['order','sku','actions']}
 const mountDialog=()=>mount(GridFieldSettings,{props,global:{stubs:{Teleport:true}}})
 describe('Unified Grid V2 settings draft',()=>{
+ it('keeps unavailable action choices when restoring defaults',async()=>{
+  const w=mount(GridFieldSettings,{props:{...props,actionDefinitions:[{id:'one',label:'一',legacyVisible:true},{id:'new',label:'新',legacyVisible:false}],actionChoices:[{id:'missing',visible:false},{id:'one',visible:false}]},global:{stubs:{Teleport:true}}})
+  await w.find('.grid-v2-dialog footer>button').trigger('click');await w.find('.grid-v2-primary').trigger('click')
+  expect((w.emitted('save')?.[0]?.[0] as {actionChoices:unknown}).actionChoices).toEqual([{id:'one',visible:true},{id:'new',visible:false},{id:'missing',visible:false}]);w.unmount()
+ })
+ it('edits nested action visibility and drag order without losing unavailable IDs',async()=>{
+  const actionDefinitions=[{id:'one',label:'一',legacyVisible:true},{id:'two',label:'二',legacyVisible:true}]
+  const w=mount(GridFieldSettings,{props:{...props,actionDefinitions,actionChoices:[{id:'one',visible:true},{id:'missing',visible:true},{id:'two',visible:true}]},global:{stubs:{Teleport:true}}})
+  const children=w.findAll('.grid-v2-action-children div')
+  await children[1].trigger('dragstart');await children[0].trigger('drop')
+  await w.findAll('.grid-v2-action-children div input')[0].setValue(false)
+  await w.find('.grid-v2-primary').trigger('click')
+  const value=w.emitted('save')?.[0]?.[0] as {actionChoices:{id:string;visible:boolean}[]}
+  expect(value.actionChoices).toEqual([{id:'two',visible:false},{id:'one',visible:true},{id:'missing',visible:true}])
+  w.unmount()
+ })
  it('uses only supplied permission-filtered fields and keeps required fields visible',()=>{
   const result=makeColumnDraft([{colId:'secret',hide:false},{colId:'order',hide:true},{colId:'order',hide:true}],catalog,['order'])
   expect(result.map(c=>c.colId)).toEqual(['order','sku','actions']);expect(result[0].hide).toBe(false)
