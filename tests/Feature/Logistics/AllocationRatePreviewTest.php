@@ -83,6 +83,7 @@ final class AllocationRatePreviewTest extends TestCase
             'xlwms.de_authoritative_auto_apply_enabled'=>false]);
         app(FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8],['USD'=>false,'EUR'=>false],null);
         $o=$this->order($u,'DE');
+        $o->forceFill(['source_type' => 'website', 'workflow_status' => 'pending_allocation'])->save();
         $de=Warehouse::where('code','DE')->firstOrFail();
         $de->serviceRegions()->firstOrCreate(['country_code'=>'DE'],['priority'=>1]);
         \App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch::create(['warehouse_id'=>$de->id,'source_type'=>'xlsx','sync_mode'=>'full','status'=>'confirmed','confirmed_at'=>now()]);
@@ -114,6 +115,7 @@ final class AllocationRatePreviewTest extends TestCase
         config(['allocation_cost_review.integration_ready'=>true,'inventory_sku_gate.enabled'=>true,'xlwms.de_authoritative_auto_apply_enabled'=>false]);
         app(FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8],['USD'=>false,'EUR'=>false],null);
         $o=$this->order($u,'DE');
+        $o->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         $de=Warehouse::where('code','DE')->firstOrFail();
         foreach($o->items as $item){
             $p=Product::findOrFail($item->product_id);
@@ -232,10 +234,8 @@ final class AllocationRatePreviewTest extends TestCase
         $this->assertDatabaseCount('fulfillment_allocations', 0);
     }
 
-    public function test_public_usps_postage_is_reused_for_each_warehouse_in_allocation_preview_without_extra_item_markup(): void
+    private function publicUspsRates(User $u): array
     {
-        $u = $this->actor(['logistics.view', 'logistics.operate']);
-        $o = $this->order($u);
         $v = $this->version($u, 'usps_public_20261004');
         DB::table('logistics_rate_versions')->where('id', $v)->update([
             'effective_from' => '2026-10-04', 'effective_until' => '2027-01-16',
@@ -264,6 +264,117 @@ final class AllocationRatePreviewTest extends TestCase
         $this->rateComponent($v, 'USPS-PUBLIC', 'US', 'USPS', 'priority', 'transport', 10, null, false, '2');
         $this->rateComponent($v, 'USPS-PUBLIC', 'US', 'USPS', 'priority', 'transport', 16, null, false, '8');
         app(FxReferenceSettingsService::class)->save(['USD' => 7.5], ['USD' => false], null);
+
+        return $origins;
+    }
+
+    public function test_cost_scope_rejects_unclassified_and_derived_identity(): void
+    {
+        $policy = app(\App\Modules\Logistics\Application\AllocationCostReviewPolicy::class);
+        foreach (['unknown', null, 'manual_other', 'manual', 'collaboration'] as $source) {
+            $order = (new Order)->setRawAttributes(['source_type' => $source, 'order_kind' => 'customer']);
+            $this->assertFalse($policy->includesRoot($order));
+        }
+        $derived = (new Order)->setRawAttributes(['source_type' => 'woocommerce', 'order_kind' => 'customer', 'fulfillment_parent_id' => 1]);
+        $this->assertFalse($policy->includesRoot($derived));
+        $legacy = $this->order($this->actor(['logistics.view']));
+        $this->assertFalse($policy->includesRoot($legacy));
+        $legacy->externalReferences()->create(['provider' => 'woocommerce', 'reference' => '1234567']);
+        $this->assertTrue($policy->includesRoot($legacy));
+    }
+
+    public function test_cost_review_usps_reference_is_advisory_only_on_verified_weight_and_price(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 10));
+        $u = $this->actor(['logistics.view', 'logistics.operate']);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        config(['allocation_cost_review.integration_ready' => true]);
+        $this->publicUspsRates($u);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', [
+            'enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0,
+        ])->assertOk();
+        foreach ([
+            ['woocommerce', 20, true, 'submitted'],
+            ['kol', 19.99, true, 'submitted'],
+            ['website', 10, true, 'submitted'],
+            ['kol', 20.01, true, 'cost_review_pending'],
+            ['website', 10, false, 'cost_review_pending'],
+            ['manual', 21, true, 'cost_review_pending'],
+            ['collaboration', 10, true, 'submitted'],
+            ['collaboration', 25, false, 'submitted'],
+            ['manual_other', 25, false, 'submitted'],
+        ] as [$source, $price, $verified, $expected]) {
+            $o = $this->order($u, 'US', false);
+            $o->forceFill(['source_type' => $source, 'order_kind' => in_array($source, ['kol', 'manual'], true) ? 'kol_fulfillment' : 'customer',
+                'collaboration_partner_id' => $source === 'collaboration'
+                    ? \App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner::where('code', 'CHUNYI')->firstOrFail()->id : null,
+                'workflow_status' => 'pending_allocation'])->save();
+            if ($source === 'woocommerce') {
+                $o->financials()->create(['currency' => 'USD', 'provider_order_total' => '20.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
+            }
+            foreach ($o->items as $item) {
+                $product = Product::findOrFail($item->product_id);
+                $product->forceFill(['weight_kg' => 0.5])->save();
+                if ($verified) {
+                    $e = ProductWeightEvidence::create(['product_id' => $product->id, 'weight_kind' => 'shipping_reference_weight',
+                        'observed_weight_kg' => 0.5, 'raw_sku' => $product->sku, 'source_type' => 'manual_entry',
+                        'source_reference' => 'synthetic', 'status' => 'adopted', 'reviewed_at' => now()]);
+                    $product->forceFill(['shipping_weight_kg' => 0.5, 'shipping_weight_evidence_id' => $e->id])->save();
+                }
+            }
+            DB::table('logistics_rate_bands')->whereIn('component_id', DB::table('logistics_rate_components')
+                ->where('warehouse_code', 'USPS-PUBLIC')->pluck('id'))->update(['fixed_amount' => $price]);
+            $url = '/logistics/orders/'.$o->id.'/fulfillment-allocation';
+            $assignments = $o->items->map(fn ($item) => ['order_item_id' => $item->id, 'source_code' => 'US-NY',
+                'carrier' => 'USPS', 'service' => 'Priority Mail'])->all();
+            $quote = $this->actingAs($u)->postJson($url.'/cost-preview', ['mode' => 'manual', 'assignments' => $assignments])
+                ->assertOk()->assertJsonPath('groups.0.reason', 'public_usps_weight_only_reference')->json();
+            $this->assertEquals($price, $quote['groups'][0]['native_totals']['USD']);
+            if ($source === 'woocommerce') {
+                $policy = app(\App\Modules\Logistics\Application\AllocationCostReviewPolicy::class);
+                $result = $policy->assessSubmission($o, 20, $quote, 7.5);
+                $this->assertSame(['public_usps_weight_only_reference'], $result['warnings']);
+                $this->assertNull($result['estimated_total_usd']);
+                $this->assertTrue($policy->assessSubmission($o, 19.99, $quote, 7.5)['requires_review']);
+                $this->assertTrue($policy->assessSubmission($o, 20, $quote, null)['requires_review']);
+                foreach (['rate.carrier' => 'GOFO', 'native_totals.USD' => null, 'native_totals.EUR' => 1,
+                    'measurement.weight_kg' => null, 'measurement_evidence.0.weight_source' => 'missing',
+                    'amount_cny' => null, 'fx.stale' => true, 'rate.reason' => 'dimensions_unavailable'] as $key => $value) {
+                    $bad = $quote;
+                    data_set($bad, 'groups.0.'.$key, $value);
+                    $this->assertTrue($policy->assessSubmission($o, 20, $bad, 7.5)['requires_review'], $key);
+                }
+                foreach ([0, -1, INF, NAN, '20 USD'] as $invalid) {
+                    $bad = $quote;
+                    $bad['groups'][0]['native_totals']['USD'] = $bad['groups'][0]['rate']['native_totals']['USD'] = $invalid;
+                    $this->assertTrue($policy->assessSubmission($o, 20, $bad, 7.5)['requires_review']);
+                }
+                $multi = $quote;
+                $multi['groups'][] = [...$quote['groups'][0], 'warehouse_code' => 'US-LA'];
+                $this->assertContains('multiple_warehouses', $policy->assessSubmission($o, 20, $multi, 7.5)['reasons']);
+            }
+            $this->postJson($url.'/manual', ['assignments' => $assignments, 'cost_confirmation' => $quote['confirmation_token']])
+                ->assertOk()->assertJsonPath('status', $expected);
+            $saved = $o->fresh()->fulfillmentAllocation->plan_snapshot;
+            $this->assertSame('partial_reference', $saved['cost_confirmation']['groups'][0]['status']);
+            $this->assertNull($saved['cost_confirmation']['total_cny']);
+            if ($expected === 'cost_review_pending') {
+                $this->assertSame(['incomplete_cost'], $saved['cost_review']['reasons']);
+                if ($price > 20) {
+                    $this->assertTrue(app(\App\Modules\Logistics\Application\AllocationCostReviewPolicy::class)
+                        ->assessSubmission($o, 30, $quote, 7.5)['requires_review']);
+                }
+            }
+        }
+        $this->assertDatabaseCount('order_cost_entries', 0);
+    }
+
+    public function test_public_usps_postage_is_reused_for_each_warehouse_in_allocation_preview_without_extra_item_markup(): void
+    {
+        $u = $this->actor(['logistics.view', 'logistics.operate']);
+        $o = $this->order($u);
+        $origins = $this->publicUspsRates($u);
 
         $url = '/logistics/orders/'.$o->id.'/fulfillment-allocation/rate-preview';
         $result = $this->actingAs($u)->getJson($url)->assertOk()

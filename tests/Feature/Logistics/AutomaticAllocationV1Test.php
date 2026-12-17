@@ -79,9 +79,25 @@ final class AutomaticAllocationV1Test extends TestCase
         $this->assertSame(2, $inventory->quantity_reserved);
     }
 
+    public function test_excluded_automatic_order_keeps_unknown_quote_without_duplicate_reservations(): void
+    {
+        [, $order, $product, $warehouse] = $this->scenario('DE', 'DE');
+        $this->authoritative($warehouse, $product, 'DE', 5);
+        $this->configure(true, false);
+        config(['allocation_cost_review.integration_ready' => true]);
+        \Illuminate\Support\Facades\DB::table('allocation_cost_review_settings')->where('id', 1)->update(['enabled' => true]);
+        $service = app(AutomaticAllocationService::class);
+        $this->assertSame('ALREADY_RESERVED', $service->allocate($order)['state']);
+        $this->assertFalse($service->allocate($order->fresh())['mutated']);
+        $this->assertDatabaseCount('inventory_reservations', 1);
+        $this->assertDatabaseCount('fulfillment_allocations', 0);
+        $this->assertDatabaseHas('audit_records', ['action' => 'order.automatic_allocation_cost_checked']);
+    }
+
     public function test_cost_review_automatic_unknown_stages_system_proposal_once_and_admin_can_release(): void
     {
         [, $order, $product, $warehouse] = $this->scenario('DE','DE');
+        $order->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         $this->authoritative($warehouse,$product,'DE',5);
         $this->configure(true,false);
         config(['allocation_cost_review.integration_ready'=>true]);

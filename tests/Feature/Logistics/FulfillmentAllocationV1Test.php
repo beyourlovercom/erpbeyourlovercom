@@ -961,6 +961,8 @@ final class FulfillmentAllocationV1Test extends TestCase
     public function test_confirmed_root_transfer_cost_review_preserves_source_until_approved_or_rejected(): void
     {
         [$actor, $root] = $this->scenario(1);
+        $root->forceFill(['source_type' => 'woocommerce'])->save();
+        $root->financials()->create(['currency' => 'USD', 'provider_order_total' => '20.00', 'paid_at' => now(), 'provider_order_status' => 'processing']);
         $factory = Warehouse::where('code', 'FACTORY')->firstOrFail();
         $ny = Warehouse::where('code', 'US-NY')->firstOrFail();
         $base = '/logistics/orders/'.$root->id.'/fulfillment-allocation';
@@ -1149,6 +1151,51 @@ final class FulfillmentAllocationV1Test extends TestCase
         $this->assertTrue(ParentFulfillmentReallocationService::requiresFreshIdentity($root));
     }
 
+    public function test_cost_scope_exclusion_preserves_staff_hold_on_transfer(): void
+    {
+        [$operator, $order] = $this->scenario(1);
+        $base = '/logistics/orders/'.$order->id;
+        config(['allocation_cost_review.integration_ready' => true]);
+        \Illuminate\Support\Facades\DB::table('allocation_cost_review_settings')->where('id', 1)->update(['enabled' => true]);
+        $this->actingAs($operator)->postJson($base.'/fulfillment-allocation/manual', [
+            'assignments' => [['order_item_id' => $order->items[0]->id, 'source_code' => 'FACTORY']],
+        ])->assertOk()->assertJsonPath('status', 'submitted');
+        $order->refresh()->forceFill(['workflow_status' => 'exception'])->save();
+        $this->postJson($base.'/transfer-unsubmitted-fulfillment', [
+            'warehouse_id' => Warehouse::where('code', 'US-NY')->firstOrFail()->id,
+            'expected_workflow_revision' => $order->workflow_revision, 'expected_routing_revision' => $order->routing_revision,
+            'confirmed' => true, 'note' => 'Synthetic transfer',
+        ])->assertConflict();
+        $this->assertSame('exception', $order->fresh()->workflow_status);
+        $this->assertSame('FACTORY', $order->fresh()->shipment->warehouse->code);
+    }
+
+    public function test_cost_scope_cannot_bypass_unpaid_woo_or_release_existing_manual_order_review(): void
+    {
+        config(['allocation_cost_review.integration_ready' => true]);
+        $admin = User::factory()->create(['is_active' => true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings', [
+            'enabled' => true, 'threshold_usd' => 20, 'expected_revision' => 0,
+        ])->assertOk();
+        [$operator, $order] = $this->scenario(1);
+        $url = '/logistics/orders/'.$order->id.'/fulfillment-allocation/manual';
+        $body = ['assignments' => [['order_item_id' => $order->items[0]->id, 'source_code' => 'FACTORY']]];
+        $order->forceFill(['source_type' => 'woocommerce'])->save();
+        $this->actingAs($operator)->postJson($url, $body)->assertConflict();
+        $this->assertDatabaseMissing('fulfillment_allocations', ['order_id' => $order->id]);
+        $order->forceFill(['source_type' => 'manual', 'workflow_status' => 'exception'])->save();
+        $this->postJson($url, $body)->assertConflict();
+        $this->assertDatabaseMissing('fulfillment_allocations', ['order_id' => $order->id]);
+        $order->forceFill(['workflow_status' => 'pending_allocation'])->save();
+        $prior = $order->fulfillmentAllocation()->create(['status' => 'cost_review_pending', 'decision_source' => 'manual',
+            'selected_plan_key' => 'legacy', 'plan_snapshot' => ['cost_review' => ['state' => 'pending', 'fingerprint' => 'original']]]);
+        $this->postJson($url, $body)->assertConflict();
+        $this->assertSame('cost_review_pending', $prior->fresh()->status);
+        $this->assertSame($prior->plan_snapshot, $prior->fresh()->plan_snapshot);
+        $this->assertDatabaseMissing('shipments', ['order_id' => $order->id]);
+    }
+
     public function test_cost_review_configuration_is_admin_only_and_fenced_before_release(): void
     {
         [$operator] = $this->scenario(1);
@@ -1167,6 +1214,7 @@ final class FulfillmentAllocationV1Test extends TestCase
     public function test_cost_review_split_is_held_until_admin_approval_then_materialized_once(): void
     {
         [$operator,$order] = $this->scenario(2);
+        $order->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         config(['allocation_cost_review.integration_ready' => true]);
@@ -1240,6 +1288,7 @@ final class FulfillmentAllocationV1Test extends TestCase
     public function test_cost_review_reject_returns_order_and_old_fingerprint_cannot_decide_new_plan(): void
     {
         [$operator,$order] = $this->scenario(1);
+        $order->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         config(['allocation_cost_review.integration_ready' => true]);
@@ -1271,7 +1320,9 @@ final class FulfillmentAllocationV1Test extends TestCase
     public function test_cost_review_quick_batch_and_legacy_draft_cannot_bypass_pending_review(): void
     {
         [$operator,$quick] = $this->scenario(1);
+        $quick->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         [, $batch] = $this->scenario(1);
+        $batch->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
         $admin = User::factory()->create(['is_active' => true]);
         $admin->roles()->attach(Role::query()->firstOrCreate(['key' => 'role_preset_administrator'], ['label' => '管理员']));
         config(['allocation_cost_review.integration_ready' => true]);

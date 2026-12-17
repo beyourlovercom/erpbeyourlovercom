@@ -271,13 +271,26 @@ final class PendingFulfillmentReallocationService
             $carrier = trim((string) ($route['carrier'] ?? ''));
             $service = trim((string) ($route['service'] ?? ''));
 
+            // A new excluded-source transfer still passes the complete child routing checks.
+            // Existing reviews always follow their original fingerprint and approval path.
+            $excluded = $configuration['enabled'] && $approvedReviewFingerprint === null
+                && ! app(AllocationCostReviewPolicy::class)->includesRoot($parent);
+            if ($excluded) {
+                foreach ([$parent, $child] as $member) {
+                    abort_if(in_array($member->workflow_status, OrderManualHoldStatus::CODES, true)
+                        || $member->operationalMarkers()->whereIn('marker', OrderManualHoldStatus::HOLD_MARKERS)->exists(),
+                        409, '请先处理员工主动设置的冻结或异常状态。');
+                }
+            }
             if ($configuration['enabled']) {
                 $plan = $this->reviewPlan($child, $warehouse, $carrier ?: null, $service ?: null);
                 $snapshot = app(AllocationPlanCostConfirmation::class)->quote($child, $plan, $actor);
                 unset($snapshot['confirmation_token']);
-                $snapshot['confirmation_status'] = 'awaiting_administrator';
+                $snapshot['confirmation_status'] = $excluded ? 'system_estimated' : 'awaiting_administrator';
                 $snapshot['confirmed_by'] = null;
                 $snapshot['confirmed_at'] = null;
+            }
+            if ($configuration['enabled'] && ! $excluded) {
                 $fx = app(FxReferenceSettingsService::class)->convertToCny([['currency' => 'USD', 'revenue' => 1]]);
                 $rate = ($fx['available'] ?? false) && ! ($fx['stale'] ?? false) ? (float) $fx['amount_cny'] : null;
                 $assessment = app(AllocationCostReviewPolicy::class)->assess(true, $configuration['threshold_usd'], $snapshot, $rate);
@@ -336,7 +349,7 @@ final class PendingFulfillmentReallocationService
                 'service' => $service !== '' ? $service : null,
                 'carrier_selection_source' => $carrier !== '' ? 'automatic' : null,
                 'logistics_note' => trim((string) $note) !== '' ? trim((string) $note) : $child->shipment?->logistics_note,
-            ], $actor, allowUnreservedAllocation: true, canonicalAllocation: $approvedReviewFingerprint !== null);
+            ], $actor, allowUnreservedAllocation: true, canonicalAllocation: $approvedReviewFingerprint !== null || $excluded);
 
             foreach ($child->items as $item) {
                 $mapped = $this->finalSkus->expected((int) $item->product_id, (int) $warehouse->getKey());
@@ -373,6 +386,7 @@ final class PendingFulfillmentReallocationService
                     'carrier' => $carrier !== '' ? $carrier : null,
                     'service' => $service !== '' ? $service : null,
                     'parent_order_id' => (int) $parent->getKey(),
+                    ...($excluded ? ['cost_confirmation' => $snapshot, 'cost_review_scope' => 'excluded_source'] : []),
                     'suffix' => $child->fulfillment_suffix,
                     'operator_note' => trim((string) $note) !== '' ? trim((string) $note) : null,
                     'stock_exception_acknowledged' => $stockWarnings !== [],

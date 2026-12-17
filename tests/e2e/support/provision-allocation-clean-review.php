@@ -43,7 +43,7 @@ config(['allocation_cost_review.integration_ready'=>true]);
 app(AllocationCostReviewSettings::class)->update($admin,true,20,0);
 app(FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8],['USD'=>false,'EUR'=>false],null);
 $p=Product::create(['sku'=>'E2E-CLEAN-SKU','name'=>'Synthetic Review Product','source_type'=>'manual','product_type'=>'simple','is_active'=>true,'weight_kg'=>0.561]);
-$o=Order::create(['internal_order_number'=>'E2E-CLEAN-REVIEW','erp_order_id'=>'E2E-CLEAN-REVIEW','source_type'=>'manual','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'pending_shipment','currency'=>'USD','owner_id'=>$actor->id]);
+$o=Order::create(['internal_order_number'=>'E2E-CLEAN-REVIEW','erp_order_id'=>'E2E-CLEAN-REVIEW','source_type'=>'website','workflow_status'=>'pending_allocation','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'pending_shipment','currency'=>'USD','owner_id'=>$actor->id]);
 $o->address()->create(['recipient_name'=>'Synthetic Review','country'=>'US','province_state'=>'NY','city'=>'New York','postal_code'=>'10001','address_line_1'=>'Synthetic Road','phone'=>'10000000000']);
 $i=$o->items()->create(['product_id'=>$p->id,'sku'=>$p->sku,'product_summary'=>$p->name,'quantity'=>1,'unit_price'=>50,'line_revenue'=>50]);
 $book=DB::table('logistics_rate_books')->insertGetId(['key'=>'synthetic-clean-review','supplier_name'=>'Synthetic','display_name'=>'Synthetic']);
