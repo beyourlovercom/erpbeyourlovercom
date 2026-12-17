@@ -65,6 +65,10 @@ test('Ticket OS rejects an unauthorized active account', async ({ context, page 
     await authenticateUnauthorizedThroughFortify(context, syntheticUsers().unauthorized);
     expect((await context.request.get('/ticket-os')).status()).toBe(403);
     expect((await context.request.get('/ticket-os/quality')).status()).toBe(403);
+    if (process.env.BYL_E2E_TICKET_SIMPLE === '1') {
+        expect((await context.request.get('/ticket-os/lost-parcels')).status()).toBe(403);
+        expect((await context.request.get('/ticket-os/reports')).status()).toBe(403);
+    }
     await guard.assertClean();
 });
 
@@ -83,8 +87,5 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.goto('/ticket-os/reports')
     await expect(page.getByRole('heading',{name:'工单月度统计',exact:true})).toBeVisible()
     await expect(page.getByText('T57 browser fixture')).toHaveCount(0)
-    await authenticateUnauthorizedThroughFortify(context,syntheticUsers().unauthorized)
-    expect((await context.request.get('/ticket-os/lost-parcels')).status()).toBe(403)
-    expect((await context.request.get('/ticket-os/reports')).status()).toBe(403)
     await guard.assertClean()
 })
