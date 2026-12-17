@@ -1,0 +1,81 @@
+<?php
+namespace Tests\Feature\Identity;
+use App\Models\Permission;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+final class SupportMailTriageTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_route_is_disabled_and_exact_binding_rejects_other_actors(): void
+    {
+        $this->withoutVite();
+        $mailbox = str_repeat('b',32);
+        $id = str_repeat('a',32);
+        $key = str_repeat('K',40);
+        $url = '/integration/support-mail/index';
+        $row = ['id'=>$id,'received_at'=>100,'direction'=>'inbox','subject'=>'<script>fixture mail</script>'];
+        $this->postJson($url, ['rows'=>[$row]], ['Authorization'=>'Bearer '.$key])->assertNotFound();
+        $vita = User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $other = User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$mailbox,
+            'support_triage.push_key'=>$key,'support_triage.vita_actor_id'=>$vita->id]);
+        $this->postJson($url,['rows'=>[$row]])->assertForbidden();
+        $headers = ['Authorization'=>'Bearer '.$key];
+        $this->postJson($url,['rows'=>[$row+['body'=>'must not store']]],$headers)->assertUnprocessable();
+        config(['support_triage.pilot_subject'=>'Support ERP pilot TEST-ONLY']);
+        $this->postJson($url,['rows'=>[$row]],$headers)->assertForbidden();
+        $pilot = array_replace($row, ['subject'=>'Support ERP pilot TEST-ONLY']);
+        $this->postJson($url,['rows'=>[$pilot, array_replace($pilot,['id'=>str_repeat('c',32)])]],$headers)->assertForbidden();
+        $this->postJson($url,['rows'=>[array_replace($pilot,['direction'=>'sent'])]],$headers)->assertForbidden();
+        $this->assertDatabaseCount('support_mail_index',0);
+        config(['support_triage.pilot_subject'=>'']);
+
+        $this->postJson($url,['rows'=>[$row]],$headers)->assertOk()->assertExactJson(['accepted'=>[$id]]);
+        DB::table('support_mail_index')->where('id',$id)->update(['revision'=>4]);
+        $this->postJson($url,['rows'=>[array_replace($row,['subject'=>'replay'])]],$headers)->assertOk();
+        $this->assertDatabaseCount('support_mail_index',1);
+        $this->assertDatabaseHas('support_mail_index',['id'=>$id,'subject'=>$row['subject'],'revision'=>4]);
+        $this->actingAs($other)->get('/exmail/support-triage')->assertForbidden();
+        $this->actingAs($other)->postJson('/exmail/support-triage/'.$id.'/orders',['op'=>'list'])->assertForbidden();
+        $this->actingAs($vita)->get('/exmail/support-triage')->assertOk()->assertSee($row['subject']);
+        $this->actingAs($vita)->postJson('/exmail/support-triage/'.$id.'/orders',['op'=>'list'])->assertForbidden();
+        $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $link = '/exmail/support-triage/'.$id.'/orders';
+        $this->actingAs($vita->fresh())->postJson($link,['op'=>'list'])->assertOk()->assertJsonPath('revision',4);
+        $this->postJson($link,['op'=>'add','ids'=>[1],'revision'=>3])->assertConflict();
+        $customer = DB::table('customers')->insertGetId(['name'=>'Synthetic buyer']);
+        $order = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-1',
+            'external_order_number'=>'STORE-1','source_type'=>'manual','order_kind'=>'customer',
+            'order_date'=>'2026-12-15','order_status'=>'completed']);
+        $kol = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-2',
+            'external_order_number'=>'STORE-2','source_type'=>'manual','order_kind'=>'kol_fulfillment',
+            'order_date'=>'2026-12-15','order_status'=>'completed']);
+        $this->postJson($link,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(1,'orders')
+            ->assertJsonPath('orders.0.id',$order)->assertDontSee('PRIVATE');
+        $this->postJson($link,['op'=>'add','ids'=>[$kol],'revision'=>4])->assertForbidden();
+        $this->postJson($link,['op'=>'add','ids'=>[$order],'revision'=>4])->assertOk()->assertJsonPath('revision',5);
+        $this->postJson($link,['op'=>'add','ids'=>[$order],'revision'=>5])->assertOk()->assertJsonCount(1,'orders');
+        $this->postJson($link,['op'=>'remove','ids'=>[$order],'revision'=>6])->assertOk()->assertJsonCount(0,'orders');
+        $this->postJson($link,['op'=>'add','ids'=>[$order],'revision'=>6])->assertConflict();
+        $this->assertDatabaseCount('mail_business_links',1);
+        $this->assertDatabaseHas('mail_business_links',['message'=>$id,'object_id'=>$order,'removed_by'=>$vita->id]);
+        $this->assertDatabaseHas('orders',['id'=>$order,'order_status'=>'completed']);
+        $tickets = '/exmail/support-triage/'.$id.'/tickets';
+        $this->postJson($tickets,['op'=>'list'])->assertForbidden();
+        $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.view'],['label'=>'Customers']));
+        $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()
+            ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
+        $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>7])->assertForbidden();
+        $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.operate'],['label'=>'Operate customers']));
+        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','ids'=>[999999],'revision'=>7])->assertNotFound();
+        $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>7])->assertOk()->assertJsonCount(1,'tickets');
+        $this->postJson($tickets,['op'=>'remove','ids'=>[$ticket],'revision'=>8])->assertOk()->assertJsonCount(0,'tickets');
+        $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>8])->assertConflict();
+        $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $this->assertDatabaseHas('mail_business_links',['object_type'=>'support_ticket','object_id'=>$ticket,'removed_by'=>$vita->id]);
+    }
+}

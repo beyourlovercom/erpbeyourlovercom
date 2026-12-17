@@ -268,5 +268,11 @@
     "growth_bound": "One manual association per active mailbox/message/object tuple. Up to 20 per request. Re-link after removal appends history. No polling rows or mail content.",
     "retention": "Retain actor, link and removal times with the business record. No automatic deletion.",
     "recovery": "Disable workspace writes and preserve populated tables. Restore verified ERP and Mail Center snapshots at a common cutoff and reconcile stable references before reopening."
+  },
+  "2026_12_17_200000_create_support_mail_index.php": {
+    "classification": "L2",
+    "growth_bound": "One row per distinct approved Support archive message ID; 240-character subject, timestamp and direction only. Ingress at most 50 per batch; retries append nothing.",
+    "retention": "Retain minimal references for order and ticket audit links. No automatic purge, body or attachment replication.",
+    "recovery": "Disable ingestion and stop only the dedicated index runner. Never roll back a populated table. Recover encrypted canonical archive and ERP backup, then reconcile immutable IDs and replay without changing links."
   }
 }
