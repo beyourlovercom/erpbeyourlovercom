@@ -35,6 +35,8 @@ final class SupportMailTriageController
             'id' => $row['id'], 'received_at' => (int) $row['received_at'],
             'direction' => $row['direction'], 'subject' => $row['subject'] ?? '',
         ], $payload['rows']);
+        // Support ERP closure projects incoming mail only. Sent mail stays in Exmail.
+        abort_unless(collect($rows)->every(fn (array $row): bool => $row['direction'] === 'inbox'), 403);
         $pilot = (string) config('support_triage.pilot_subject');
         if ($pilot !== '') {
             abort_unless(count($rows) === 1 && $rows[0]['direction'] === 'inbox'
