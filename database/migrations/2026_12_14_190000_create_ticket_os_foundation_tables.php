@@ -37,26 +37,15 @@ return new class extends Migration {
             $table->timestamps();
             $table->index(['support_ticket_id', 'created_at'], 'ticket_os_notes_period');
         });
-        Schema::create('support_ticket_mail_links', function (Blueprint $table): void {
-            $table->id();
-            $table->foreignId('support_ticket_id')->constrained('support_tickets')->restrictOnDelete();
-            $table->string('mailbox_ref', 128);
-            $table->string('thread_ref', 128);
-            $table->string('audience', 24);
-            $table->foreignId('linked_by')->constrained('users')->restrictOnDelete();
-            $table->timestamps();
-            $table->unique(['support_ticket_id', 'mailbox_ref', 'thread_ref'], 'ticket_os_mail_unique');
-        });
     }
 
     public function down(): void
     {
-        foreach (['support_ticket_mail_links', 'support_ticket_notes', 'support_ticket_diagnoses', 'support_ticket_order_links'] as $name) {
+        foreach (['support_ticket_notes', 'support_ticket_diagnoses', 'support_ticket_order_links'] as $name) {
             if (DB::table($name)->exists()) {
                 throw new \RuntimeException('Ticket OS contains business evidence; use forward recovery.');
             }
         }
-        Schema::dropIfExists('support_ticket_mail_links');
         Schema::dropIfExists('support_ticket_notes');
         Schema::dropIfExists('support_ticket_diagnoses');
         Schema::dropIfExists('support_ticket_order_links');

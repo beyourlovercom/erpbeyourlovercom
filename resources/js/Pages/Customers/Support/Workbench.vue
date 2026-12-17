@@ -6,13 +6,11 @@ import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn,type GridListRow } from '../../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import TicketDetailBody from './TicketDetailBody.vue'
-import TicketMailInbox from './TicketMailInbox.vue'
-import TicketSettings from './TicketSettings.vue'
 import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
 type Ticket={id:number;number:string;subject:string;customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
-const props=defineProps<{extended?:boolean;tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;guideUrl?:string|null;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
+const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
 const q=ref(props.filters.q??'')
 const status=ref(props.filters.status??'')
 const assignee=ref(props.filters.assignee??'')
@@ -22,7 +20,6 @@ const priority=ref(props.filters.priority??'')
 const category=ref(props.filters.category??'')
 const unbound=ref(!!props.filters.unbound)
 const checked=ref<GridListRow[]>([])
-const view=computed(()=>props.filters.view??'tickets')
 const total=computed(()=>Object.values(props.counts).reduce((a,b)=>a+Number(b),0))
 const activeTab=computed(()=>unbound.value?'unbound':String(assignee.value)===String(props.actorId)?'mine':status.value||'all')
 const tabs=computed(()=>[{key:'all',name:'全部'},{key:'mine',name:'我的工单'},...statuses.map(s=>({key:s,name:label(s)})),{key:'unbound',name:'未绑定订单 ('+props.unboundCount+')'}])
@@ -45,9 +42,9 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
 </script>
 <template>
   <Head title="工单中心 · BYL ERP"/>
-  <AuthenticatedLayout :title="view==='mail'?'邮件收件箱':view==='settings'?'工单设置':'工单中心'" :breadcrumbs="['BYL ERP','工单中心',view==='mail'?'邮件收件箱':view==='settings'?'工单设置':'全部工单']">
-    <div class="erp-form-page"><div class="erp-form-content ticket-content"><TicketMailInbox v-if="view==='mail'"/><TicketSettings v-else-if="view==='settings'"/><template v-else>
-      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="guideUrl" :href="guideUrl" class="erp-btn erp-btn-secondary">操作教程</Link><Link v-if="extended" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">周/月报表</Link><Link v-if="extended" href="/ticket-os?view=mail" class="erp-btn erp-btn-secondary">邮件收件箱</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
+  <AuthenticatedLayout title="工单中心" :breadcrumbs="['BYL ERP','工单中心','全部工单']">
+    <div class="erp-form-page"><div class="erp-form-content ticket-content">
+      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
       <article v-if="orderContext" class="erp-form-card"><strong>当前关联订单：{{ orderContext.number }}</strong> · <Link href="/ticket-os">查看全部工单</Link></article>
       <div class="ticket-stats"><button type="button" class="erp-form-card stat" :class="{active:activeTab==='all'}" @click="selectTab('all')"><span>工单总数</span><strong>{{total}}</strong><small>全部工单</small></button><button v-for="s in statuses" :key="s" type="button" class="erp-form-card stat" :class="{active:activeTab===s}" @click="selectTab(s)"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong><small>点击查看明细</small></button></div>
       <article v-if="creating && canOperate" class="erp-form-card" aria-label="新建手工工单">
@@ -72,7 +69,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
         </form>
         <div class="workspace"><div class="listpane"><div class="list-tools"><span>共 {{tickets.total}} 条 · 已选 {{checked.length}} 条</span><button type="button" class="erp-btn erp-btn-secondary" disabled title="批量写入尚未接入">批量处理（待接入）</button></div><GlobalGrid namespace="grid.ticket-os.all.v1" :column-settings-version="2" title="全部工单" :rows="rows" :columns="columns" :required-column-ids="['number']" :default-pinned-right="0" :page="tickets" :show-search="false" :cell-text-selection="true" :enable-selection="true" :page-local-selection="true" @selection-change="selection" @page-change="filter" @page-size-change="pageSize"/><label class="preview-picker">右侧处理工单<select aria-label="右侧处理工单" class="erp-select" :value="preview?.ticket.id??''" @change="selectPreview(Number(($event.target as HTMLSelectElement).value))"><option value="" disabled>选择本页工单</option><option v-for="t in tickets.data" :key="t.id" :value="t.id">{{t.number}} · {{t.subject}}</option></select></label></div><div class="detailpane" data-testid="ticket-detail-pane"><TicketDetailBody v-if="preview" :key="preview.ticket.id" v-bind="preview" compact/><div v-else class="empty">请选择本页工单</div></div></div>
       </article>
-    </template></div></div>
+    </div></div>
   </AuthenticatedLayout>
 </template>
 <style scoped>

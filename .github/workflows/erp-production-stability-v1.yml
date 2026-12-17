@@ -42,8 +42,8 @@ jobs:
         run: composer install --no-interaction --prefer-dist --no-progress
       - name: Help Center canonical import, image integrity and RBAC gate
         run: php vendor/bin/phpunit tests/Feature/Guides/GuidesKnowledgeBaseTest.php
-      - name: Ticket OS ledger, report, permission and evidence gate (SQLite)
-        run: php vendor/bin/phpunit tests/Feature/Support tests/Unit/Support
+      - name: Ticket OS core permission and evidence gate (SQLite)
+        run: php vendor/bin/phpunit tests/Feature/Support
       - name: Static MySQL dialect gate
         run: php artisan test tests/Architecture/MySqlProductionCompatibilityTest.php
       - name: ShipOut R9-R10 exact-head tests and Pint gate
@@ -101,7 +101,7 @@ jobs:
           ERP_LOCAL_ADMIN_BYPASS: 'false'
         run: php artisan test tests/Feature/ProductionStability/MySql8ProductionCompatibilityTest.php tests/Feature/Finance/AccountingContinuousDeltaTest.php
 
-      - name: Ticket OS ledger, report, permission and evidence gate (MySQL 8)
+      - name: Ticket OS core permission and evidence gate (MySQL 8)
         env:
           DB_CONNECTION: mysql
           DB_HOST: 127.0.0.1
@@ -110,7 +110,7 @@ jobs:
           DB_USERNAME: root
           DB_PASSWORD: root
           ERP_LOCAL_ADMIN_BYPASS: 'false'
-        run: php vendor/bin/phpunit tests/Feature/Support tests/Unit/Support
+        run: php vendor/bin/phpunit tests/Feature/Support
 
       - name: ERP1 R5.3 registry exact-source and large layout persistence (MySQL 8)
         env:

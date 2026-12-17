@@ -7,7 +7,6 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\SupportTicketService;
 use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
-use App\Modules\Support\Application\TicketOS\ClaimLedger;
 use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
@@ -62,14 +61,7 @@ final class TicketWorkbenchController
             'unbound' => ['nullable', 'boolean'],
             'preview' => ['nullable', 'integer', 'min:1'],
         ]);
-        if(in_array($f['view']??'',['mail','settings'],true)){
-            abort_unless(config('ticket_os.extended'), 404);
-            return Inertia::render('Customers/Support/Workbench',[
-                'tickets'=>['data'=>[],'per_page'=>20,'total'=>0,'current_page'=>1,'last_page'=>1],
-                'filters'=>['view'=>$f['view']],'preview'=>null,'actorId'=>$actor->id,'categories'=>[],'unboundCount'=>0,
-                'counts'=>[],'users'=>[],'canOperate'=>$actor->can('customers.operate'),'orderContext'=>null,'guideUrl'=>null,
-            ]);
-        }
+        abort_if(in_array($f['view'] ?? '', ['mail', 'settings'], true), 404);
         $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
         $query = SupportTicket::query()->with(['customer:id,name', 'assignee:id,name']);
         if ($order) {
@@ -110,8 +102,7 @@ final class TicketWorkbenchController
             if($selected)$preview=$this->detailData($actor,$selected);
         }
         return Inertia::render('Customers/Support/Workbench', [
-            'guideUrl'=>\App\Modules\Guides\Infrastructure\Models\GuideArticle::query()->published()->where('slug','ticket-os-v1')->exists()?route('guides.contextual',['slug'=>'ticket-os-v1']):null,
-            'extended' => (bool) config('ticket_os.extended'), 'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
+            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
@@ -143,13 +134,6 @@ final class TicketWorkbenchController
             'diagnoses' => $diagnoses,
             'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
             'categories' => TicketDiagnosisService::CATEGORIES, 'responsibilities' => TicketDiagnosisService::RESPONSIBILITIES,
-            'extended' => (bool) config('ticket_os.extended'),
-            'canViewClaims' => (config('ticket_os.extended') && ClaimLedger::allows($actor)),
-            'canManageClaims' => (config('ticket_os.extended') && ClaimLedger::allows($actor,true)),
-            'claimLinks' => (config('ticket_os.extended') && ClaimLedger::allows($actor)) ? DB::table('support_claims as c')->join('orders as o','o.id','=','c.root_order_id')
-                ->where('c.support_ticket_id',$ticket->id)->where('o.order_kind','customer')->whereNull('o.deleted_at')
-                ->when(!$actor->can('system.permissions.manage'),fn($q)=>$q->whereNull('o.archived_at'))
-                ->orderByDesc('c.id')->get(['c.id','c.kind','c.state','c.counterparty_name']) : [],
 
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
@@ -236,6 +220,6 @@ final class TicketWorkbenchController
                 ->orWhere(fn ($x) => $x->whereNotNull('o.fulfillment_parent_id')->where('root.order_kind', 'customer')->whereNull('root.deleted_at')))
             ->when(! $actor->can('system.permissions.manage'), fn ($q) => $q->whereNull('o.archived_at')->whereNull('root.archived_at'))
             ->selectRaw('i.sku, d.category, d.responsibility, count(*) as total')->groupBy('i.sku', 'd.category', 'd.responsibility')->orderByDesc('total')->limit(200)->get();
-        return Inertia::render('Customers/Support/WorkbenchQuality', ['extended' => (bool) config('ticket_os.extended'), 'rows' => $rows, 'productRows' => $productRows]);
+        return Inertia::render('Customers/Support/WorkbenchQuality', ['rows' => $rows, 'productRows' => $productRows]);
     }
 }

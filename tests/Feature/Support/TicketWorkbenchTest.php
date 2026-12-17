@@ -84,8 +84,7 @@ final class TicketWorkbenchTest extends TestCase
         $customer = Customer::query()->create(['name' => 'Synthetic customer', 'source_type' => 'manual']);
         $ticket = SupportTicket::query()->create(['customer_id' => $customer->id, 'subject' => 'Legacy ticket',
             'status' => 'open', 'priority' => 'normal', 'source_type' => 'manual']);
-        config(['ticket_os.extended' => false]);
-        $this->actingAs($actor)->get('/ticket-os')->assertOk()->assertInertia(fn ($p) => $p->where('extended', false));
+        $this->actingAs($actor)->get('/ticket-os')->assertOk();
         foreach (['/ticket-os?view=mail', '/ticket-os?view=settings', '/ticket-os/claims',
             '/ticket-os/reports', '/ticket-os/reports/export'] as $path) {
             $this->get($path)->assertNotFound();
@@ -93,30 +92,12 @@ final class TicketWorkbenchTest extends TestCase
         $this->post('/ticket-os/reports/freeze')->assertNotFound();
         $this->post('/ticket-os/'.$ticket->id.'/claims')->assertNotFound();
         $this->get('/ticket-os/'.$ticket->id)->assertOk()
-            ->assertInertia(fn ($p) => $p->where('canViewClaims', false)->has('claimLinks', 0));
+            ->assertInertia(fn ($p) => $p->missing('claimLinks'));
         $keys = collect(collect(app(ErpShellNavigation::class)->for($actor))->firstWhere('key', 'ticket-os')['children'])->pluck('key')->all();
         self::assertSame(['ticket-os-all', 'ticket-os-quality'], $keys);
         config(['ticket_os.enabled' => false]);
         $this->get(route('customers.support-tickets.show', [$customer, $ticket]))->assertOk()
             ->assertInertia(fn ($p) => $p->where('ticket.id', $ticket->id));
-    }
-
-    public function test_guide_import_dry_run_publication_context_and_no_overwrite():void
-    {
-        $manager=$this->user(['guides.manage','customers.view','orders.view']);
-        $reader=$this->user(['customers.view','orders.view']);
-        $denied=$this->user(['customers.view']);
-        $args=['--actor-id'=>$manager->id];
-        $this->artisan('guides:import-ticket-os-manual',$args)->assertSuccessful();
-        self::assertSame(0,DB::table('guide_articles')->where('slug','ticket-os-v1')->count());
-        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertSuccessful();
-        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertSuccessful();
-        $this->actingAs($reader)->get('/guides/help/ticket-os-v1')->assertOk()->assertInertia(fn($p)=>$p->component('Guides/Show')->where('guide.slug','ticket-os-v1'));
-        $this->get('/ticket-os')->assertOk()->assertInertia(fn($p)=>$p->where('guideUrl',route('guides.contextual',['slug'=>'ticket-os-v1'])));
-        $this->actingAs($denied)->get('/guides/help/ticket-os-v1')->assertForbidden();
-        DB::table('guide_articles')->where('slug','ticket-os-v1')->update(['markdown_body'=>'Manual edit']);
-        $this->artisan('guides:import-ticket-os-manual',$args+['--apply'=>true])->assertFailed();
-        self::assertSame('Manual edit',DB::table('guide_articles')->where('slug','ticket-os-v1')->value('markdown_body'));
     }
 
     public function test_frozen_workspace_filters_and_preview_reuse_existing_authorized_projection():void
@@ -132,11 +113,8 @@ final class TicketWorkbenchTest extends TestCase
         $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->has('preview.orders',1)->has('preview.diagnoses',1));
         $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$unbound->id));
         $this->get('/ticket-os?unbound=1&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
-        config(['ticket_os.extended' => true]);
-        foreach(['mail','settings'] as $view)$this->get('/ticket-os?view='.$view)->assertOk()->assertInertia(fn($p)=>$p->where('filters.view',$view)->has('tickets.data',0)->where('preview',null)->has('users',0));
-        $this->get('/ticket-os?view=mail&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
+        foreach (['mail','settings'] as $view) $this->get('/ticket-os?view='.$view)->assertNotFound();
         self::assertSame(2,SupportTicket::query()->count());
-        self::assertSame(0,DB::table('support_ticket_mail_links')->count());
     }
 
     public function test_create_update_order_link_notes_and_diagnosis(): void
@@ -183,22 +161,6 @@ final class TicketWorkbenchTest extends TestCase
         $this->postJson($url,['order_number'=>$otherOrder->erp_order_id,'confirmed_customer_id'=>$other->id,'identity_evidence'=>'Wrong'])->assertStatus(422);
         self::assertSame(1,DB::table('support_ticket_order_links')->count());
         self::assertSame(1,DB::table('audit_records')->where('action','support_ticket.customer_verified')->count());
-    }
-
-    public function test_operations_report_bounded_synthetic_volume():void
-    {
-        $actor=$this->user(['customers.view','orders.view']);
-        $now=now();$rows=[];
-        for($i=0;$i<1000;$i++)$rows[]=['subject'=>'Synthetic scale '.$i,'status'=>'open','priority'=>'normal','source_type'=>'manual','opened_at'=>$now,'created_at'=>$now,'updated_at'=>$now];
-        foreach(array_chunk($rows,100) as $chunk)DB::table('support_tickets')->insert($chunk);
-        $period=\App\Modules\Support\Application\TicketOS\TicketReportPeriod::from(['mode'=>'month']);
-        $start=microtime(true);
-        $data=app(\App\Modules\Support\Application\TicketOS\TicketReportService::class)->operations($actor,$period);
-        self::assertSame(1000,$data['summary']['new']);
-        $book=app(\App\Modules\Support\Application\TicketOS\TicketReportWorkbook::class)->operations($data);
-        self::assertSame(1001,$book->getSheetByName('新增工单')->getHighestDataRow());
-        $book->disconnectWorksheets();
-        fwrite(STDOUT,sprintf("SYNTHETIC_1000_REPORT_SECONDS=%.3f PEAK_MB=%.1f\n",microtime(true)-$start,memory_get_peak_usage(true)/1048576));
     }
 
     public function test_cross_customer_and_unlinked_sku_and_unverified_responsibility_rejected(): void
