@@ -13,7 +13,7 @@ final class SupportMailTicketLinks
     public function run(User $user, string $mailbox, string $message, array $input): array
     {
         abort_unless($user->hasPermission('customers.view'), 403);
-        $targets = SupportTicket::query()->whereHas('customer')->with('customer:id,name,customer_number');
+        $targets = SupportTicket::query()->whereHas('customer')->with('customer:id,name');
         $scope = compact('mailbox', 'message') + ['object_type' => 'support_ticket'];
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
@@ -28,8 +28,7 @@ final class SupportMailTicketLinks
                 if ($number !== null) {
                     $query->whereKey($number);
                 }
-                $query->orWhereHas('customer', fn ($customer) => $customer->where('name', 'like', $like)
-                    ->orWhere('customer_number', 'like', $like));
+                $query->orWhereHas('customer', fn ($customer) => $customer->where('name', 'like', $like));
             })->limit(20);
         } else {
             if (in_array($op, ['add', 'remove'], true)) {
