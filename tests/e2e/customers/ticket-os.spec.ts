@@ -53,6 +53,14 @@ test('V1.2 workspace preview, filters, audience drafts, mailbox demo and setting
     await expect(pane.getByRole('heading',{name:'UI8 preview B',exact:true})).toBeVisible()
     await page.getByLabel('右侧处理工单').selectOption({label:await page.getByLabel('右侧处理工单').locator('option').filter({hasText:'UI8 preview A'}).textContent()??''})
     await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeVisible()
+    if (process.env.BYL_TICKET_CORE_ONLY === '1') {
+      await expect(pane.locator('.ticket-mail-panel')).toHaveCount(0)
+      for (const path of ['/ticket-os?view=mail','/ticket-os?view=settings','/ticket-os/claims','/ticket-os/reports']) {
+        expect((await context.request.get(path)).status()).toBe(404)
+      }
+      await guard.assertClean()
+      return
+    }
     const mail=pane.locator('.ticket-mail-panel')
     await mail.getByLabel('邮件回复草稿').fill('Customer local draft')
     await mail.getByRole('button',{name:'工厂邮件',exact:true}).click()
