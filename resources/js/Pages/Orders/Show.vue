@@ -3,7 +3,7 @@ import TrackingTimeline, { type TrackingParcel } from "../../Components/Orders/T
 import TrackingNumber from "../../Components/DataGrid/TrackingNumber.vue"
 import CountrySelect from '../../Components/CountrySelect.vue';
 
-import { Head, router, useForm, usePage } from '@inertiajs/vue3'
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
 import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
@@ -161,6 +161,7 @@ type Order = {
 const props = withDefaults(defineProps<{
   order: Order
   deliveryTracking?: TrackingParcel[]
+  ticketWorkbenchUrl?: string | null
   orderNavigation?: { previous_url: string | null; next_url: string | null }
   inventoryAvailability?: Record<number, Availability[]>
   packagingReferences?: Record<number, PackagingReference>
@@ -1247,6 +1248,7 @@ onBeforeUnmount(() => {
             <p v-if="editMode" class="erp-form-subtitle">{{ isDerivedOrder ? (canEditReplacementItems ? '可调整未提交仓库的补发商品及收件地址；不改变原订单及销售金额。' : '子订单仅编辑收件与地址；SKU、金额及履约信息保持不变。') : '人工确认后可直接保存商品变更。' }}</p>
           </div>
           <div class="erp-form-header-actions page-header-actions">
+            <Link v-if="ticketWorkbenchUrl" :href="ticketWorkbenchUrl" class="erp-btn erp-btn-secondary">关联工单</Link>
             <div class="ord-adjacent-navigation" role="group" aria-label="订单快速切换">
               <button type="button" class="erp-btn erp-btn-secondary ord-nav-icon-btn" data-testid="order-previous"
                 :disabled="!orderNavigation?.previous_url || editMode || adjacentNavigationPending"

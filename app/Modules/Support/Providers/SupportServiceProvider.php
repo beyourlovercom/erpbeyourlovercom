@@ -8,6 +8,7 @@ final class SupportServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(\App\Modules\Support\Application\TicketOS\MailThreadReader::class, \App\Modules\Support\Application\TicketOS\OfflineMailThreadReader::class);
         $this->app->singleton(\App\Modules\Support\Application\SupportTicketService::class);
         $this->app->singleton(\App\Modules\Support\Application\CustomerSupportProjection::class);
     }
