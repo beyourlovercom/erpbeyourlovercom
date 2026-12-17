@@ -3,6 +3,9 @@
 return [
     // Independent deployment gate. Never inherit enablement from authentication.
     // Exmail read adapter is separate from the legacy pilot; disabled until server ACL/TLS UAT.
+    // Isolated acceptance only; never set on or for the production runtime.
+    'exmail_uat_andy_aliases' => env('BYL_EXMAIL_UAT_ANDY_ALIASES', false),
+    'exmail_uat_andy_user_id' => env('BYL_EXMAIL_UAT_ANDY_USER_ID'),
     'exmail_read_enabled' => env('BYL_EXMAIL_READ_ENABLED', false),
     'exmail_sources' => [
         'andy' => ['mailbox' => env('BYL_EXMAIL_ANDY_MAILBOX', ''), 'actor' => env('BYL_EXMAIL_ANDY_READ_ACTOR', '')],

@@ -26,13 +26,26 @@ final class ExmailAccess
     public function entriesFor(User $user): array
     {
         abort_unless($this->isStaff($user), 403);
-        if ($this->isAdmin($user)) {
-            return self::ENTRIES;
+        $entries = $this->isAdmin($user) ? self::ENTRIES : array_intersect_key(
+            self::ENTRIES,
+            array_fill_keys(DB::table('exmail_staff_bindings')->where('user_id', $user->getKey())->pluck('entry')->all(), true)
+        );
+
+        // Temporary isolated R5 pilot. Hard-disabled in production, and assigned
+        // by an exact existing ERP ID, never by route, address, or browser input.
+        $uatUser = config('byl_mail_center.exmail_uat_andy_user_id');
+        if (app()->environment(['local', 'testing'])
+            && config('byl_mail_center.exmail_uat_andy_aliases') === true
+            && (is_int($uatUser) || is_string($uatUser))
+            && preg_match('/^[1-9][0-9]*$/D', (string) $uatUser)
+            && (string) $user->getKey() === (string) $uatUser
+            && isset($entries['andy'])) {
+            foreach (['vita', 'greta'] as $alias) {
+                $entries[$alias] = 'andy';
+            }
         }
 
-        $entries = DB::table('exmail_staff_bindings')->where('user_id', $user->getKey())->pluck('entry')->all();
-
-        return array_intersect_key(self::ENTRIES, array_fill_keys($entries, true));
+        return $entries;
     }
 
     public function sourceFor(User $user, string $entry): string
