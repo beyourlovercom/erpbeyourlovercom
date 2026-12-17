@@ -53,6 +53,9 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($url,['rows'=>[array_replace($pilot,['direction'=>'sent'])]],$headers)->assertForbidden();
         $this->assertDatabaseCount('support_mail_index',0);
         config(['support_triage.pilot_subject'=>'']);
+        $this->postJson($url,['rows'=>[array_replace($row,['direction'=>'sent'])]],$headers)->assertForbidden();
+        $this->postJson($url,['rows'=>[$row, array_replace($row,['id'=>str_repeat('d',32),'direction'=>'sent'])]],$headers)->assertForbidden();
+        $this->assertDatabaseCount('support_mail_index',0);
 
         $this->postJson($url,['rows'=>[$row]],$headers)->assertOk()->assertExactJson(['accepted'=>[$id]]);
         DB::table('support_mail_index')->where('id',$id)->update(['revision'=>4]);
