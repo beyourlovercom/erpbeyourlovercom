@@ -80,31 +80,45 @@ final class TicketOperationsReportTest extends TestCase
             DB::table('support_ticket_diagnoses')->insert(['support_ticket_id' => $ticket, 'category' => 'lost',
                 'symptom' => 'synthetic symptom', 'recorded_by' => $actor->id, 'created_at' => '2026-12-01 00:00:00']);
         }
-        $withTempTables = DB::getDriverName() === 'sqlite'
-            && !Schema::hasTable('support_ticket_factory_cases') && !Schema::hasTable('ticket_os_lost_parcels');
-        if ($withTempTables) {
-            DB::statement('CREATE TABLE support_ticket_factory_cases (support_ticket_id INTEGER, order_id INTEGER, replacement_quantity INTEGER, created_at DATETIME)');
-            DB::statement('CREATE TABLE ticket_os_lost_parcels (support_ticket_id INTEGER, order_id INTEGER, status TEXT, completed_at DATETIME, created_at DATETIME)');
-        }
+        $withCases = Schema::hasTable('support_ticket_factory_cases') && Schema::hasTable('ticket_os_lost_parcels');
         try {
-            if ($withTempTables) {
-                DB::table('support_ticket_factory_cases')->insert([
-                    ['support_ticket_id'=>$boundary,'order_id'=>$normalOrder,'replacement_quantity'=>2,'created_at'=>'2026-12-01 00:00:00'],
-                    ['support_ticket_id'=>$archived,'order_id'=>$archivedOrder,'replacement_quantity'=>8,'created_at'=>'2026-12-01 00:00:00'],
-                ]);
-                DB::table('ticket_os_lost_parcels')->insert([
-                    ['support_ticket_id'=>$outsideMonth,'order_id'=>$normalOrder,'status'=>'completed','completed_at'=>'2026-12-02 10:00:00','created_at'=>'2026-11-30 15:00:00'],
-                    ['support_ticket_id'=>$boundary,'order_id'=>$normalOrder,'status'=>'open','completed_at'=>null,'created_at'=>'2026-12-01 01:00:00'],
-                    ['support_ticket_id'=>$archived,'order_id'=>$archivedOrder,'status'=>'open','completed_at'=>null,'created_at'=>'2026-12-01 01:00:00'],
-                ]);
+            if ($withCases) {
+                foreach ([[$boundary,$normalOrder,2],[$archived,$archivedOrder,8]] as [$ticket,$order,$units]) {
+                    $item = DB::table('order_items')->insertGetId(['order_id'=>$order,'product_summary'=>'Synthetic SKU',
+                        'sku'=>'SYN-F','quantity'=>9,'unit_price'=>1,'line_revenue'=>9]);
+                    $note = DB::table('order_note_entries')->insertGetId(['order_id'=>$order,'author_user_id'=>$actor->id,
+                        'author_name'=>'Synthetic', 'body'=>'Synthetic issue']);
+                    $diagnosis = DB::table('support_ticket_diagnoses')->where('support_ticket_id',$ticket)->value('id');
+                    DB::table('support_ticket_factory_cases')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order,
+                        'order_item_id'=>$item,'diagnosis_id'=>$diagnosis,'external_order_number'=>'SYN-'.$order,'sku'=>'SYN-F',
+                        'issue_reason'=>'Synthetic', 'replacement_quantity'=>$units,'evidence_path'=>'test-only/file',
+                        'evidence_name'=>'test.png','evidence_sha256'=>str_repeat('1',64),
+                        'order_note_entry_id'=>$note,'created_by'=>$actor->id,'created_at'=>'2026-12-01 00:00:00']);
+                }
+                // One original parcel was registered in November and completed in December;
+                // another distinct original shipment remains open at the December cutoff.
+                $openOrder = $this->order($customer, 'SYN-ALLOW-SECOND', null);
+                DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$boundary,'order_id'=>$openOrder,'linked_by'=>$actor->id]);
+                $warehouse = DB::table('warehouses')->insertGetId(['slug'=>'t7-test','code'=>'t7-test','name'=>'Synthetic warehouse']);
+                foreach ([[$outsideMonth,$normalOrder,'completed','2026-12-02 10:00:00','2026-11-30 15:00:00'],
+                    [$boundary,$openOrder,'open',null,'2026-12-01 01:00:00'],
+                    [$archived,$archivedOrder,'open',null,'2026-12-01 01:00:00']] as [$ticket,$order,$status,$completed,$created]) {
+                    $tracking = 'SYN-'.$order;
+                    $shipment = DB::table('shipments')->insertGetId(['order_id'=>$order,'tracking_number'=>$tracking]);
+                    DB::table('ticket_os_lost_parcels')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order,
+                        'shipment_id'=>$shipment,'warehouse_id'=>$warehouse,'order_number'=>'SYN-'.$order,
+                        'tracking_number'=>$tracking,'tracking_key'=>hash('sha256',$tracking),'status'=>$status,
+                        'recorded_by'=>$actor->id,'completed_by'=>$completed ? $actor->id : null,'completed_at'=>$completed,'created_at'=>$created]);
+                }
             }
             $response = $this->actingAs($actor)->get('/ticket-operations-report-test?month=2026-12')->assertOk();
-            $response->assertInertia(function ($page) use ($withTempTables): void {
+            $response->assertInertia(function ($page) use ($withCases): void {
                 $page->component('Customers/Support/TicketOperationsReport')
                     ->where('report.month', '2026-12')->where('report.partial_month', true)
                     ->where('report.tickets_opened', 1)->where('report.diagnoses_recorded', 2);
-                if ($withTempTables) $page->where('report.factory.records', 1)->where('report.factory.registered_units', 2)
+                if ($withCases) $page->where('report.factory.records', 1)->where('report.factory.registered_units', 2)
                     ->where('report.loss.recorded', 1)->where('report.loss.completed', 1)->where('report.loss.remaining_at_cutoff', 1);
+                else $page->where('report.factory', null)->where('report.loss', null);
             });
             $xlsx = $this->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->assertDownload('ticket-operations-2026-12.xlsx');
             $file = tempnam(sys_get_temp_dir(), 'ticket-stats-');
@@ -118,10 +132,6 @@ final class TicketOperationsReportTest extends TestCase
                 unlink($file);
             }
         } finally {
-            if ($withTempTables) {
-                DB::statement('DROP TABLE support_ticket_factory_cases');
-                DB::statement('DROP TABLE ticket_os_lost_parcels');
-            }
             $this->travelBack();
         }
     }
