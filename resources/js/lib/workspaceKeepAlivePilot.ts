@@ -58,7 +58,7 @@ Object.assign(pilotCatalogue,{
   '/purchase/external':{component:'Logistics/Domestic/Index',title:'外采单'},
   '/sync/warehouses':{component:'Sync/Warehouses',title:'同步仓库'},
   '/sync/orders':{component:'Sync/Orders',title:'同步订单'},
-  '/marketing/emails':{component:'Marketing/EmailCenter/Index',title:'邮件中心'},
+  '/marketing/emails':{component:'Marketing/EmailCenter/Index',title:'网站邮件设置'},
   '/orders/archive':{component:'Orders/Archive',title:'归档清单'},
   '/products':{component:'Products/Dashboard',title:'产品管理'},
   '/products/sku-aliases':{component:'Products/SkuAliases',title:'SKU 别名'},

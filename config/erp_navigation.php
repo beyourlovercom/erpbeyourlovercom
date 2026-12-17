@@ -33,7 +33,7 @@ return [
         'sku-aliases' => ['label' => 'SKU别名', 'path' => '/products/sku-aliases'],
     ]],
     'marketing' => ['icon' => '📣', 'label' => '营销', 'children' => [
-        'emails' => ['label' => '邮件中心', 'path' => '/marketing/emails'],
+        'emails' => ['label' => '网站邮件设置', 'path' => '/marketing/emails'],
     ]],
     'guides' => ['icon' => '📖', 'label' => '指南', 'children' => [
         'index' => ['label' => '全部教程', 'path' => '/guides'],

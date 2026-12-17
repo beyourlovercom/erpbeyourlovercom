@@ -12,7 +12,35 @@ use Symfony\Component\HttpFoundation\Response;
 final class MailboxWorkspaceController
 {
     public function __construct(private readonly MailCenterSettingsGateway $gateway) {}
-    public function index(Request $request, string $mailbox): \Inertia\Response
+    public function home(Request $request): \Symfony\Component\HttpFoundation\Response
+    {
+        $user = $this->internalUser($request);
+        $state = 'unavailable';
+        $mailboxes = [];
+        if ($this->gateway->workspaceEnabled($user)) {
+            $result = $this->gateway->call($user, 'GET', '/v1/settings');
+            $state = $result['status'] === 200 ? 'ready' : 'offline';
+            if ($state === 'ready') {
+                $mailboxes = collect($result['data']['mailboxes'] ?? [])
+                    ->filter(fn ($row) => is_array($row)
+                        && ($row['read'] ?? false) === true
+                        && is_string($row['id'] ?? null)
+                        && preg_match('/^[a-f0-9]{32}$/D', $row['id'])
+                        && $this->gateway->workspaceEnabled($user, $row['id']))
+                    ->unique('id')
+                    ->map(fn ($row) => ['id' => $row['id'], 'address' => (string) ($row['address'] ?? '')])
+                    ->values()->all();
+                if (count($mailboxes) === 1) {
+                    return redirect()->route('mail.workspace.show', ['mailbox' => $mailboxes[0]['id']])
+                        ->header('Cache-Control', 'no-store, private');
+                }
+            }
+        }
+        return \Inertia\Inertia::render('Identity/Account/MailWorkspaceHome', compact('state', 'mailboxes'))
+            ->toResponse($request)->header('Cache-Control', 'no-store, private');
+    }
+
+    public function index(Request $request, string $mailbox): \Symfony\Component\HttpFoundation\Response
     {
         $this->actor($request);
         $result = $this->gateway->call($request->user(), 'GET', '/v1/settings');
@@ -22,7 +50,7 @@ final class MailboxWorkspaceController
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled'])),
             'canOrders' => $request->user()->can('orders.view'),
-        ]);
+        ])->toResponse($request)->header('Cache-Control', 'no-store, private');
     }
 
     public function tags(Request $request, string $mailbox): JsonResponse
@@ -47,10 +75,16 @@ final class MailboxWorkspaceController
     }
 
 
-    private function actor(Request $request): User
+    private function internalUser(Request $request): User
     {
         $user = $request->user();
         abort_unless($user instanceof User && $user->is_active && ! DealerAccountAccess::external($user), 403);
+        return $user;
+    }
+
+    private function actor(Request $request): User
+    {
+        $user = $this->internalUser($request);
         abort_unless($this->gateway->workspaceEnabled($user, $request->route('mailbox')), 409, '邮件工作台尚未启用');
         return $user;
     }
