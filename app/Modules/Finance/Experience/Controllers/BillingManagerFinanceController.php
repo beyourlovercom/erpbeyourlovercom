@@ -17,7 +17,7 @@ final class BillingManagerFinanceController
     private function month(string $month):string{abort_unless(preg_match('/^20\d{2}-(0[1-9]|1[0-2])$/D',$month),404);return $month;}
     public function preview(Request $r,int $warehouse,string $month)
     {
-        $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'review');
+        $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'finance-review');
         $s=$this->archive->slot($w->id,$month);abort_unless($s&&$s->current_version_id,404);
         $v=$this->archive->version($s,(int)$s->current_version_id);
         try{$p=$this->preview->read($w,$v,$month);$bridge=$this->bridge->assess($w,$month,$p);}
@@ -26,7 +26,7 @@ final class BillingManagerFinanceController
     }
     public function verify(Request $r,int $warehouse,string $month)
     {
-        $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'review');
+        $this->gate($r);$month=$this->month($month);$w=$this->scope->warehouse($r->user(),$warehouse,'finance-review');
         $money=['required','regex:/^-?\d{1,10}(?:\.\d{1,4})?$/D'];
         $rules=['version_id'=>'required|integer|min:1','generation'=>'required|integer|min:1','expected_revision'=>'required|integer|min:0','original_total'=>$money,'amounts'=>'required|array:customer,kol,storage,inbound,sea,air,other','reference'=>'required|string|min:8|max:2000','confirmed'=>'accepted','fourpx_native'=>['nullable','regex:/^-?\d{1,10}(?:\.\d{1,4})?$/D']];
         foreach(BillingManagerFeeEvidence::CATEGORIES as $key)$rules['amounts.'.$key]=$money;
@@ -44,7 +44,7 @@ final class BillingManagerFinanceController
     }
     private function syncOrders(Request $r,int $warehouse,string $month,bool $apply)
     {
-        $this->gate($r);$w=$this->scope->warehouse($r->user(),$warehouse,'review');$month=$this->month($month);
+        $this->gate($r);$w=$this->scope->warehouse($r->user(),$warehouse,'finance-review');$month=$this->month($month);
         $d=$apply?$r->validate(['version_id'=>'required|integer|min:1','plan_checksum'=>'required|regex:/^[a-f0-9]{64}$/D']):[];
         try{return response()->json(app(\App\Modules\Finance\Application\BillingManagerApprovedOrderSync::class)->run($w->code,$month,$r->user(),$apply,isset($d['version_id'])?(int)$d['version_id']:null,$d['plan_checksum']??null));}
         catch(\RuntimeException $e){
@@ -62,10 +62,10 @@ final class BillingManagerFinanceController
     {
         $this->gate($r);
         $d=$r->validate(['warehouse'=>'nullable|integer|min:1','year'=>'nullable|integer|between:2001,2099','mode'=>'nullable|in:actual,customer,assessment']);
-        $warehouses=Warehouse::query()->whereIn('code',$this->scope->codes($r->user()))->get(['id','code','name'])->sortBy(fn($w)=>array_search($w->code,config('billing_manager.codes'),true))->values();
+        $warehouses=Warehouse::query()->whereIn('code',$this->scope->financeCodes($r->user()))->get(['id','code','name'])->sortBy(fn($w)=>array_search($w->code,config('billing_manager.codes'),true))->values();
         abort_if($warehouses->isEmpty(),404);
         $id=(int)($d['warehouse']??$warehouses->first()->id);
-        $w=$this->scope->warehouse($r->user(),$id,'review');
+        $w=$this->scope->warehouse($r->user(),$id,'finance-review');
         return [$warehouses,$w,(int)($d['year']??now('Asia/Shanghai')->year),$d['mode']??'actual'];
     }
     public function index(Request $r)
@@ -78,7 +78,7 @@ final class BillingManagerFinanceController
         $this->gate($r);
         $d=$r->validate(['year'=>'required|integer|between:2001,2099']);
         $w=Warehouse::query()->where('code','FACTORY')->sole();
-        $this->scope->warehouse($r->user(),$w->id,'review');
+        $this->scope->warehouse($r->user(),$w->id,'finance-review');
         $rows=app(\App\Modules\Finance\Application\DomesticBillClassificationSnapshot::class)->refresh($w,(int)$d['year'],$r->user(),true);
         return response()->json(['months'=>count($rows)]);
     }
