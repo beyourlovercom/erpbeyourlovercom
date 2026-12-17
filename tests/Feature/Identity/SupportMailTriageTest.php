@@ -25,6 +25,14 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($url,['rows'=>[$row]])->assertForbidden();
         $headers = ['Authorization'=>'Bearer '.$key];
         $this->postJson($url,['rows'=>[$row+['body'=>'must not store']]],$headers)->assertUnprocessable();
+        config(['support_triage.pilot_subject'=>'Support ERP pilot TEST-ONLY']);
+        $this->postJson($url,['rows'=>[$row]],$headers)->assertForbidden();
+        $pilot = array_replace($row, ['subject'=>'Support ERP pilot TEST-ONLY']);
+        $this->postJson($url,['rows'=>[$pilot, array_replace($pilot,['id'=>str_repeat('c',32)])]],$headers)->assertForbidden();
+        $this->postJson($url,['rows'=>[array_replace($pilot,['direction'=>'sent'])]],$headers)->assertForbidden();
+        $this->assertDatabaseCount('support_mail_index',0);
+        config(['support_triage.pilot_subject'=>'']);
+
         $this->postJson($url,['rows'=>[$row]],$headers)->assertOk()->assertExactJson(['accepted'=>[$id]]);
         DB::table('support_mail_index')->where('id',$id)->update(['revision'=>4]);
         $this->postJson($url,['rows'=>[array_replace($row,['subject'=>'replay'])]],$headers)->assertOk();

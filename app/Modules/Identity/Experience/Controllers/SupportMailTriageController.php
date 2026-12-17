@@ -35,6 +35,11 @@ final class SupportMailTriageController
             'id' => $row['id'], 'received_at' => (int) $row['received_at'],
             'direction' => $row['direction'], 'subject' => $row['subject'] ?? '',
         ], $payload['rows']);
+        $pilot = (string) config('support_triage.pilot_subject');
+        if ($pilot !== '') {
+            abort_unless(count($rows) === 1 && $rows[0]['direction'] === 'inbox'
+                && hash_equals($pilot, $rows[0]['subject']), 403);
+        }
         // Replays never rewrite projected fields, revisions, or links.
         DB::transaction(fn () => DB::table('support_mail_index')->insertOrIgnore($rows));
         return response()->json(['accepted' => array_column($rows, 'id')])->header('Cache-Control', 'private, no-store');
