@@ -663,7 +663,7 @@ final class NativeBlogGateway
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
                 // Recheck after creating the draft, before making it scheduled. A concurrent
-                // native WP edit cannot be locked by the ERP; never move the reservation on conflict.
+                // native WP edit cannot be locked by the ERP; never move a reservation when a collision occurs.
                 $this->assertCalendarVacant($input);
                 $this->post('/wp/v2/posts/'.$id, ['status' => 'future', 'date_gmt' => gmdate('Y-m-d\TH:i:s', $due)]);
                 $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
