@@ -16,7 +16,11 @@ final class ErpShellNavigation
     {
         $items = collect(config('erp_shell_navigation'));
         if (config('ticket_os.enabled')) {
-            $items->push(config('ticket_os.navigation'));
+            $ticket = config('ticket_os.navigation');
+            if (config('ticket_os.simple_operations_enabled')) {
+                $ticket['children'] = [...$ticket['children'], ...config('ticket_os.simple_navigation', [])];
+            }
+            $items->push($ticket);
         }
         return $items
             ->filter(fn (array $item) => $this->allowed($user, $item))

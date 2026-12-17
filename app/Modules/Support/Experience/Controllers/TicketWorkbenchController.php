@@ -132,6 +132,8 @@ final class TicketWorkbenchController
                 'items' => $o->items->map(fn ($i) => ['id' => $i->id, 'sku' => $i->sku, 'name' => $i->product_summary, 'quantity' => $i->quantity])->values(),
             ])->values(),
             'diagnoses' => $diagnoses,
+            'simpleOperationsEnabled' => (bool) config('ticket_os.simple_operations_enabled'),
+            'canRegisterLostParcel' => (bool) config('ticket_os.simple_operations_enabled') && $actor->can('logistics.view'),
             'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
             'categories' => TicketDiagnosisService::CATEGORIES, 'responsibilities' => TicketDiagnosisService::RESPONSIBILITIES,
 
