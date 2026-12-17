@@ -47,7 +47,7 @@ final class TicketOperationsReport
             }
 
             $loss = null;
-            if (Schema::hasTable('ticket_os_lost_parcels')) {
+            if ($actor->can('logistics.view') && Schema::hasTable('ticket_os_lost_parcels')) {
                 $lossCases = $this->cases('ticket_os_lost_parcels', $actor, $tickets);
                 $loss = [
                     'recorded' => $this->between(clone $lossCases, 'c.created_at', $start, $end)->count(),

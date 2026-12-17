@@ -2,6 +2,7 @@
 
 namespace App\Modules\Support\Experience\Controllers;
 
+use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Support\Application\TicketOS\TicketOperationsReport;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
@@ -20,7 +21,7 @@ final class TicketOperationsReportController
     {
         abort_unless(config('ticket_os.enabled') && config('ticket_os.simple_operations_enabled'), 404);
         $user = $request->user();
-        abort_unless($user instanceof User && TicketWorkbenchAccess::allows($user) && $user->can('analysis.view'), 403);
+        abort_unless($user instanceof User && ! DealerAccountAccess::external($user) && TicketWorkbenchAccess::allows($user) && $user->can('analysis.view'), 403);
         $month = $request->validate(['month' => ['sometimes', 'required', 'date_format:Y-m']])['month'] ?? $report::currentMonth();
         if ($month < '2000-01' || $month > $report::currentMonth()) {
             throw ValidationException::withMessages(['month' => '请选择当前月或历史月份。']);
@@ -44,9 +45,9 @@ final class TicketOperationsReportController
             ['新开工单', $data['tickets_opened']], ['诊断记录', $data['diagnoses_recorded']],
             ['工厂补产品登记', $data['factory']['records'] ?? '数据源未启用'],
             ['登记需补件数（不代表已补）', $data['factory']['registered_units'] ?? '数据源未启用'],
-            ['新登记丢件', $data['loss']['recorded'] ?? '数据源未启用'],
-            ['本期标记已完结', $data['loss']['completed'] ?? '数据源未启用'],
-            ['截止仍未完结', $data['loss']['remaining_at_cutoff'] ?? '数据源未启用'],
+            ['新登记丢件', $data['loss']['recorded'] ?? '未启用或无权限'],
+            ['本期标记已完结', $data['loss']['completed'] ?? '未启用或无权限'],
+            ['截止仍未完结', $data['loss']['remaining_at_cutoff'] ?? '未启用或无权限'],
             ['范围', '仅统计 ERP 当前权限内已登记记录，不代表历史全量。0 表示无可见登记，不代表没有发生。'],
         ];
         foreach ($rows as $i => [$label, $value]) {

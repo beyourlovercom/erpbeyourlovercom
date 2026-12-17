@@ -68,7 +68,7 @@ final class TicketOperationsReportTest extends TestCase
         $this->wire();
         config(['ticket_os.enabled' => true, 'ticket_os.simple_operations_enabled' => true]);
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-23 08:30:00', 'UTC'));
-        $actor = $this->actor(['customers.view','orders.view','analysis.view']);
+        $actor = $this->actor(['customers.view','orders.view','analysis.view','logistics.view']);
         $customer = DB::table('customers')->insertGetId(['name' => 'SYNTHETIC']);
         $outsideMonth = $this->ticket($customer, '2026-11-30 15:59:59');
         $boundary = $this->ticket($customer, '2026-11-30 16:00:00');
@@ -120,7 +120,10 @@ final class TicketOperationsReportTest extends TestCase
                     ->where('report.loss.recorded', 1)->where('report.loss.completed', 1)->where('report.loss.remaining_at_cutoff', 1);
                 else $page->where('report.factory', null)->where('report.loss', null);
             });
-            $xlsx = $this->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->assertDownload('ticket-operations-2026-12.xlsx');
+            $reportsOnly = $this->actor(['customers.view','orders.view','analysis.view']);
+            $this->actingAs($reportsOnly)->get('/ticket-operations-report-test?month=2026-12')->assertOk()
+                ->assertInertia(fn ($page) => $page->where('report.loss', null));
+            $xlsx = $this->actingAs($actor)->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->assertDownload('ticket-operations-2026-12.xlsx');
             $file = tempnam(sys_get_temp_dir(), 'ticket-stats-');
             try {
                 file_put_contents($file, $xlsx->streamedContent());

@@ -45,7 +45,7 @@ const refresh = () => router.get('/ticket-os/reports',{month:selectedMonth.value
         <article class="erp-form-card">
           <h2 class="erp-form-card-title">物流丢件</h2>
           <dl v-if="report.loss"><dt>本期新增</dt><dd>{{report.loss.recorded}}</dd><dt>本期标记已完结（含以前登记）</dt><dd>{{report.loss.completed}}</dd><dt>截至本期仍未完结</dt><dd>{{report.loss.remaining_at_cutoff}}</dd></dl>
-          <p v-else>数据源未启用。</p>
+          <p v-else>丢件数据源未启用，或当前账号没有物流查看权限。</p>
         </article>
       </div>
     </div></div>
