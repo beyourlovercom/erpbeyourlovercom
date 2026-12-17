@@ -9,6 +9,9 @@ on:
       - 'public/assets/guides/**'
       - 'tests/Feature/Guides/**'
       - 'tests/Feature/Support/**'
+      - 'config/ticket_os.php'
+      - 'resources/js/Pages/Customers/Support/**'
+      - 'tests/e2e/customers/ticket-os.spec.ts'
       - 'tests/Unit/Support/**'
       - 'database/migrations/**'
       - 'tests/Architecture/MySqlProductionCompatibilityTest.php'
@@ -43,6 +46,11 @@ jobs:
       - name: Help Center canonical import, image integrity and RBAC gate
         run: php vendor/bin/phpunit tests/Feature/Guides/GuidesKnowledgeBaseTest.php
       - name: Ticket OS core permission and evidence gate (SQLite)
+        env:
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
         run: php vendor/bin/phpunit tests/Feature/Support
       - name: Static MySQL dialect gate
         run: php artisan test tests/Architecture/MySqlProductionCompatibilityTest.php
@@ -104,6 +112,7 @@ jobs:
       - name: Ticket OS core permission and evidence gate (MySQL 8)
         env:
           DB_CONNECTION: mysql
+          DB_URL: ''
           DB_HOST: 127.0.0.1
           DB_PORT: '3306'
           DB_DATABASE: erp_stability_test

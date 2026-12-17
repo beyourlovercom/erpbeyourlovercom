@@ -1,0 +1,63 @@
+name: ERP Ticket OS T0–T4 disposable browser
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Support/**'
+      - 'app/Modules/Shell/Application/ErpShellNavigation.php'
+      - 'app/Modules/Orders/Experience/Controllers/OrderController.php'
+      - 'config/ticket_os.php'
+      - 'database/migrations/*ticket_os_core*'
+      - 'database/migrations/*ticket_diagnoses*'
+      - 'resources/js/Pages/Customers/Support/**'
+      - 'resources/js/Pages/Orders/Show.vue'
+      - 'tests/e2e/customers/ticket-os.spec.ts'
+      - 'tests/e2e/support/**'
+      - 'composer.lock'
+      - 'package-lock.json'
+      - '.github/workflows/ticket-os-core-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ticket-core-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3, zip
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Locked dependencies
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          npm ci --no-audit --no-fund
+      - name: Install isolated bundled Chromium
+        run: |
+          browser_path="${RUNNER_TEMP}/ticket-core-playwright"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Vue and browser test type contracts
+        run: |
+          npm run typecheck
+          npm run typecheck:e2e
+          npm run test:e2e:contracts
+      - name: Canonical workbench and role isolation
+        env:
+          BYL_E2E_BROWSER: ''
+          BYL_E2E_SUITE: ticket-os
+        run: npm run test:e2e
+      - name: Verify the checkout retained no test database or environment
+        if: always()
+        run: |
+          test ! -e .env
+          test ! -e database/e2e.sqlite
