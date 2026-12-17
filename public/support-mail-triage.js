@@ -17,10 +17,10 @@ document.querySelectorAll('details[data-message]').forEach(panel => {
           'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content},
         body: JSON.stringify({op, revision, ...input})
       });
-      if (!response.ok) throw new Error(response.status === 409 ? '关联已变更，请点「已关联」刷新。' : '操作未完成，请检查权限或输入。');
+      if (!response.ok) throw new Error(response.status === 409 ? '关联已变更，请点「已关联」刷新。' : response.status === 503 && target === 'tickets' ? '订单与工单的关联尚未启用。' : '操作未完成，请检查权限或输入。');
       const data = await response.json();
       revision = data.revision;
-      feedback.textContent = ['add', 'remove'].includes(op) ? '已保存。' : '';
+      feedback.textContent = ['add', 'remove'].includes(op) ? '已保存。' : op === 'search' && !data[target].length ? '未找到已匹配的记录。' : '';
       results.replaceChildren();
       data[target].forEach(order => {
         const li = document.createElement('li');
@@ -28,7 +28,7 @@ document.querySelectorAll('details[data-message]').forEach(panel => {
         const button = document.createElement('button');
         const action = op === 'search' ? 'add' : 'remove';
         button.textContent = action === 'add' ? '确认关联' : '撤回';
-        button.addEventListener('click', () => { if (kind.value === target) call(action, {ids: [order.id]}); });
+        button.addEventListener('click', () => { if (kind.value === target) call(action, {ids: [order.id], ...(action === 'add' && target === 'tickets' ? {query: input.query} : {})}); });
         li.append(button);
         results.append(li);
       });
@@ -38,7 +38,12 @@ document.querySelectorAll('details[data-message]').forEach(panel => {
       busy = false;
     }
   }
-  kind.onchange = () => results.replaceChildren();
+  kind.onchange = () => {
+    search.value = '';
+    search.placeholder = kind.value === 'tickets' ? '请输入完整订单号' : '订单编号或客户姓名';
+    results.replaceChildren();
+    feedback.textContent = '';
+  };
   panel.querySelector('[data-op=search]').onclick = () => call('search', {query: search.value.trim()});
   panel.querySelector('[data-op=list]').onclick = () => call('list');
 });

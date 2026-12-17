@@ -4,10 +4,31 @@ use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 final class SupportMailTriageTest extends TestCase
 {
-    use RefreshDatabase;
+    use RefreshDatabase {
+        beginDatabaseTransaction as private startLaravelTestTransaction;
+    }
+
+    public function beginDatabaseTransaction(): void
+    {
+        // MySQL DDL auto-commits; create this test-only relation before any test transaction.
+        if (DB::connection()->getDriverName() === 'mysql' && !Schema::hasTable('support_ticket_order_links')) {
+            $this->createTicketOrderFixtureTable();
+        }
+
+        $this->startLaravelTestTransaction();
+    }
+
+    private function createTicketOrderFixtureTable(): void
+    {
+        Schema::create('support_ticket_order_links', function ($table) {
+            $table->unsignedBigInteger('support_ticket_id');
+            $table->unsignedBigInteger('order_id');
+        });
+    }
 
     public function test_route_is_disabled_and_exact_binding_rejects_other_actors(): void
     {
@@ -67,16 +88,22 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($tickets,['op'=>'list'])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.view'],['label'=>'Customers']));
         $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
-        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()
+        $this->actingAs($vita->fresh());
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
+            $this->createTicketOrderFixtureTable();
+        }
+        DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$ticket,'order_id'=>$order]);
+        $unrelated = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Other ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $this->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(0,'tickets');
+        $this->postJson($tickets,['op'=>'search','query'=>'STORE'])->assertOk()->assertJsonCount(0,'tickets');
+        $this->postJson($tickets,['op'=>'search','query'=>'STORE-2'])->assertOk()->assertJsonCount(0,'tickets');
+        $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertOk()
             ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
-        $ticketNumber = 'TKT-'.str_pad((string) $ticket, 8, '0', STR_PAD_LEFT);
-        $this->postJson($tickets,['op'=>'search','query'=>$ticketNumber])->assertOk()
-            ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
-
-        $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>7])->assertForbidden();
+        $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>7])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.operate'],['label'=>'Operate customers']));
-        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','ids'=>[999999],'revision'=>7])->assertNotFound();
-        $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>7])->assertOk()->assertJsonCount(1,'tickets');
+        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$unrelated],'revision'=>7])->assertNotFound();
+        $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>7])->assertOk()->assertJsonCount(1,'tickets');
         $this->postJson($tickets,['op'=>'remove','ids'=>[$ticket],'revision'=>8])->assertOk()->assertJsonCount(0,'tickets');
         $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>8])->assertConflict();
         $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);

@@ -5,7 +5,7 @@
 @forelse ($index as $mail)
 <details data-message="{{ $mail->id }}"><summary>{{ $mail->subject ?: '（无主题）' }} · {{ $mail->direction === 'inbox' ? '收到' : '已发送' }} · {{ gmdate('Y-m-d H:i', $mail->received_at) }} UTC</summary>
 <label>关联类型 <select><option value="orders">客户订单</option><option value="tickets">客服工单</option></select></label>
-<label>搜索 <input type="search" maxlength="100" placeholder="订单／工单编号或客户姓名"></label>
+<label>搜索 <input type="search" maxlength="100" placeholder="订单编号或客户姓名"></label>
 <button type="button" data-op="search">搜索</button><button type="button" data-op="list">已关联</button>
 <p aria-live="polite" data-feedback></p><ul data-results></ul>
 </details>
