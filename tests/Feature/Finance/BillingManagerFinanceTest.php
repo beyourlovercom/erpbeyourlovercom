@@ -153,4 +153,53 @@ final class BillingManagerFinanceTest extends TestCase
             ->where('historicalObservation.expected',9)->where('historicalObservation.months.0.month','2026-03'));
         $this->assertDatabaseHas('audit_records',['action'=>\App\Modules\Finance\Application\HistoricalBillManagementObservation::ACTION,'actor_id'=>null,'source'=>'system']);
     }
+    public function test_moreplus_historical_chart_preserves_original_and_observation_boundaries():void
+    {
+        $this->withoutVite();
+        Storage::fake('billing_originals');
+        config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $w=$this->warehouse('US-LA'); $other=$this->warehouse('US-NY');
+        $u=$this->employee(['billing.overseas']);
+        $f=$this->employee(['billing.review','accounting.view','analysis.view']);
+        $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+        $obs=app(\App\Modules\Finance\Application\HistoricalBillManagementObservation::class);
+        $rows=[];
+        foreach(range(1,10) as $i) {
+            $month=sprintf('2026-%02d',$i);
+            $id=$archive->upload($w,$month,UploadedFile::fake()->createWithContent('invoice.csv',"fee,amount\nshipping,$i"),
+                ['generation'=>0,'request_id'=>(string)Str::uuid(),'currency'=>'USD'],$u)['id'];
+            $v=$archive->version($archive->slot($w->id,$month),$id);
+            $rows[$month]=['version_id'=>(int)$id,'sha256'=>$v->sha256,'period_from'=>$month.'-01',
+                'period_to'=>$month.'-28','customer_shipping'=>350000,'customer_operation'=>25000,'kol_shipping'=>50000,
+                'kol_operation'=>5000,'storage'=>15000,'other'=>-5000,'invoice_total'=>440000,'default_rows'=>2,'default_usd'=>12000];
+            if ($i===2) $archive->approve($w,$month,(int)$id,1,$f);
+        }
+
+        try {
+            $obs->recordOwnerApprovedBatch($w,2026,array_slice($rows,1,null,true),'TEST-LA-WRONG-SCOPE');
+            self::fail('Missing January did not fail closed');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Unexpected historical billing periods',$e->getMessage());
+        }
+        self::assertTrue($obs->recordOwnerApprovedBatch($w,2026,$rows,'TEST-LA-APPROVAL-001'));
+        self::assertFalse($obs->recordOwnerApprovedBatch($w,2026,$rows,'TEST-LA-APPROVAL-001'));
+        self::assertNull($obs->year($other,2026));
+        self::assertNull($obs->year($w,2025));
+        $link='/accounting/billing-manager/warehouse-trends?warehouse='.$w->id.'&year=2026&mode=actual';
+        $this->actingAs($u)->get($link)->assertForbidden();
+        $this->actingAs($f)->get($link)->assertOk()->assertInertia(fn(Assert $p)=>$p
+            ->where('warehouse.code','US-LA')->where('historicalObservation.covered',10)->where('historicalObservation.expected',10)
+            ->where('historicalObservation.months.0.month','2026-01')->where('historicalObservation.months.0.original_approved',false)
+            ->where('historicalObservation.months.1.original_approved',true)->where('historicalObservation.months.0.other',-5000)
+            ->where('report.rows.10.fee_fen',null)->where('report.rows.11.fee_fen',null)->where('report.summary.fee_months',0));
+        $this->assertDatabaseCount('warehouse_bill_fee_evidence',0);
+        $this->assertDatabaseCount('order_cost_entries',0);
+        $this->assertDatabaseCount('shipment_carrier_billing',0);
+        self::assertSame(1,DB::table('warehouse_monthly_bill_versions')->whereNotNull('approved_at')->count());
+        $archive->upload($w,'2026-01',UploadedFile::fake()->createWithContent('revision.csv',"fee,amount\nshipping,99"),
+            ['generation'=>1,'request_id'=>(string)Str::uuid(),'currency'=>'USD'],$u);
+        $this->get($link)->assertOk()->assertInertia(fn(Assert $p)=>$p
+            ->where('historicalObservation.covered',9)->where('historicalObservation.months.0.month','2026-02'));
+    }
+
 }

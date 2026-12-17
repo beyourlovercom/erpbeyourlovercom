@@ -46,12 +46,13 @@ async function refreshDomestic(){if(busy.value)return;busy.value=true;message.va
 <div class="mvp-card panel filters"><label>仓库 <select v-model="warehouse" @change="go"><option v-for="w in warehouses" :key="w.id" :value="w.id">{{w.name}}</option></select></label><label>年份 <input type="number" min="2001" max="2099" v-model="year"/></label><label>费用口径 <select v-model="mode" @change="go"><option value="actual">实际物流费用（客户＋网红）</option><option value="customer">客户实际物流费用</option><option value="assessment">客户考核费用（含标准头程）</option></select></label><button class="mvp-button" @click="go">查询</button><a :href="base+'/export?'+query" class="mvp-button">导出 CSV</a></div>
 <div class="mvp-card panel filters"><label>官网销售额快照 <input type="month" v-model="refreshMonth"/></label><button class="mvp-button" :disabled="busy" @click="refresh">核实官网净销售额</button><span>{{message}}</span></div>
 <div v-if="historicalObservation" class="mvp-card panel historical-observation" data-testid="historical-billing-observation">
-  <h3>美东纽约仓 · 历史账单归类（USD）</h3>
+  <h3>{{p.warehouse.name}} · 历史账单归类（USD）</h3>
   <p class="note">此图按原件账期和已确认的历史归类绘制。账单中无法辨识客户／网红的履约费已按确认归入客户；仓租与其他费用单列，不计入客户或网红履约费。此图不代表财务审核、正式费用率或入账。</p>
+  <p v-if="p.warehouse.code==='US-LA'" class="note">按账单结算月绘制，次月开票或记账不移月。未上传月份不计为 0。</p>
   <p v-if="historicalObservation.covered<historicalObservation.expected" class="note">部分当前原件已换版，已隐藏旧归类。显示 {{historicalObservation.covered}} / {{historicalObservation.expected}} 份。</p>
   <template v-if="historicalObservation.months.length">
     <p class="historical-legend"><span class="history-customer">● 客户履约（运费＋操作费）</span><span class="history-kol">● 网红履约（运费＋操作费）</span></p>
-    <svg viewBox="0 0 680 195" role="img" aria-label="美东纽约仓历史账单客户与网红履约费用曲线">
+    <svg viewBox="0 0 680 195" role="img" :aria-label="p.warehouse.name + '历史账单客户与网红履约费用曲线'">
       <line x1="25" x2="665" :y1="y(0,historicalScale)" :y2="y(0,historicalScale)" stroke="#d4d8df"/>
       <g v-for="(slot,i) in report.rows" :key="slot.month">
         <template v-for="series in historicalSeries" :key="series.key">

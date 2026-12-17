@@ -11,6 +11,7 @@ final class HistoricalBillManagementObservation
 {
     public const ACTION = 'billing.historical_management.observed';
     public const SCHEMA = 'native-usd-1e4-v1';
+    private const SUPPORTED_PERIODS = ['US-NY'=>[2,10], 'US-LA'=>[1,10]];
 
     public function __construct(private readonly BillingManagerArchive $archive, private readonly AuditService $audit) {}
 
@@ -43,7 +44,7 @@ final class HistoricalBillManagementObservation
 
     public function year(Warehouse $w, int $year): ?array
     {
-        if ($w->code !== 'US-NY' || $year !== 2026 || ! ($record = $this->latest($w, $year))) return null;
+        if (! isset(self::SUPPORTED_PERIODS[$w->code]) || $year !== 2026 || ! ($record = $this->latest($w, $year))) return null;
         $current = $this->current($w, $year);
         $result = [];
         foreach ($record['payload']['months'] as $month => $row) {
@@ -80,12 +81,13 @@ final class HistoricalBillManagementObservation
     /** This entry point is for a controlled owner-authorized import, not an HTTP action. */
     public function recordOwnerApprovedBatch(Warehouse $w, int $year, array $rows, string $approvalReference): bool
     {
-        if ($w->code !== 'US-NY' || $year !== 2026 || count($rows) !== 9
+        $supported = self::SUPPORTED_PERIODS[$w->code] ?? null;
+        if (! $supported || $year !== 2026
             || ! preg_match('/^[A-Z0-9-]{12,80}$/D', $approvalReference)) {
             throw new \InvalidArgumentException('Unsupported historical observation scope');
         }
         ksort($rows,SORT_STRING);
-        if (array_keys($rows) !== array_map(fn ($i) => sprintf('2026-%02d',$i), range(2,10))) {
+        if (array_keys($rows) !== array_map(fn ($i) => sprintf('2026-%02d',$i), range(...$supported))) {
             throw new \InvalidArgumentException('Unexpected historical billing periods');
         }
         foreach ($rows as $month => $row) {
