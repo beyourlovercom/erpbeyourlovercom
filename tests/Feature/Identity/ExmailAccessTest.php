@@ -108,6 +108,74 @@ class ExmailAccessTest extends TestCase
         }
     }
 
+    public function test_r5_separate_alias_pages_read_one_andy_source_only_for_existing_andy_session(): void
+    {
+        $this->withoutVite();
+        Http::preventStrayRequests();
+        $andy = User::factory()->create(['is_active' => true]);
+        $other = User::factory()->create(['is_active' => true]);
+        DB::table('exmail_staff_bindings')->insert([
+            'user_id' => $andy->id, 'entry' => 'andy', 'granted_by' => $andy->id,
+        ]);
+        $id = str_repeat('d', 32);
+        $path = '/v1/mailboxes/'.$id.'/folders/inbox';
+        $endpoint = 'https://100.64.0.7:8443';
+        Http::fake([$endpoint.$path => Http::response([
+            'folder' => 'inbox', 'items' => [[
+                'id' => str_repeat('c', 32), 'from' => 'Synthetic', 'subject' => 'R5 fixture',
+                'date_header' => '', 'snippet' => 'Plain text',
+            ]],
+        ])]);
+        $dir = realpath(sys_get_temp_dir()).'/exmail-'.bin2hex(random_bytes(10));
+        mkdir($dir, 0700);
+        file_put_contents($dir.'/key', str_repeat('y', 32));
+        chmod($dir.'/key', 0600);
+        file_put_contents($dir.'/ca.pem', 'Synthetic transport fixture; HTTP is faked.');
+        try {
+            config([
+                'byl_mail_center.transport' => 'private_tls',
+                'byl_mail_center.endpoint' => $endpoint,
+                'byl_mail_center.private_peer' => '100.64.0.7',
+                'byl_mail_center.private_ca' => $dir.'/ca.pem',
+                'byl_mail_center.signing_key' => '',
+                'byl_mail_center.signing_key_file' => $dir.'/key',
+                'byl_mail_center.exmail_sources.andy' => ['mailbox' => $id, 'actor' => 'exmail-read-andy'],
+                'byl_mail_center.exmail_read_enabled' => true,
+                'byl_mail_center.exmail_uat_andy_aliases' => false,
+                'byl_mail_center.exmail_uat_andy_user_id' => $andy->id,
+            ]);
+            $this->actingAs($andy)->getJson('/exmail/greta/data')->assertForbidden();
+            config(['byl_mail_center.exmail_uat_andy_aliases' => true]);
+            foreach (['andy', 'vita', 'greta'] as $entry) {
+                $this->actingAs($other)->get('/exmail/'.$entry)->assertForbidden();
+                $this->getJson('/exmail/'.$entry.'/data')->assertForbidden();
+            }
+            Http::assertNothingSent();
+
+            foreach (['andy', 'vita', 'greta'] as $entry) {
+                $this->actingAs($andy)->get('/exmail/'.$entry)->assertOk()
+                    ->assertInertia(fn (AssertableInertia $page) => $page->where('entry', $entry)->where('source', 'andy'));
+                $this->getJson('/exmail/'.$entry.'/data')->assertOk()->assertJsonPath('items.0.subject', 'R5 fixture');
+            }
+            Http::assertSentCount(3);
+            foreach (Http::recorded() as [$request]) {
+                $this->assertSame('GET', $request->method());
+                $this->assertSame($endpoint.$path, $request->url());
+                $this->assertSame(['exmail-read-andy'], $request->header('X-BYL-Actor'));
+            }
+            $this->app->instance('env', 'production');
+            $this->getJson('/exmail/vita/data')->assertForbidden();
+            $this->getJson('/exmail/greta/data')->assertForbidden();
+            Http::assertSentCount(3);
+            $this->assertDatabaseCount('exmail_staff_bindings', 1);
+        } finally {
+            $this->app->instance('env', 'testing');
+            unlink($dir.'/ca.pem');
+            unlink($dir.'/key');
+            rmdir($dir);
+        }
+    }
+
     public function test_unknown_entries_and_inactive_workers_cannot_be_bound(): void
     {
         $admin = User::factory()->create(['is_active' => true]);
