@@ -30,9 +30,11 @@ def https_sender(origin, bearer):
     return send
 
 
-def run_batch(store, mailbox, actor, checkpoint, send):
+def run_batch(store, mailbox, actor, checkpoint, send, only_id=None):
     if not re.fullmatch("[a-f0-9]{32}", mailbox) or actor != "erp-18":
         raise ValueError("invalid Support binding")
+    if only_id is not None and not re.fullmatch("[a-f0-9]{32}", only_id):
+        raise ValueError("invalid pilot archive ID")
     with closing(sqlite3.connect(str(checkpoint), timeout=20)) as state, state:
         state.execute("CREATE TABLE IF NOT EXISTS support_index_ack (mailbox TEXT,id TEXT,PRIMARY KEY(mailbox,id))")
         # Serialize local runners, retain selected snapshot until ERP confirms exact set.
@@ -56,8 +58,8 @@ def run_batch(store, mailbox, actor, checkpoint, send):
                 FROM message m JOIN message_order_time t ON t.message_id=m.id
                 WHERE m.mailbox_id=? AND EXISTS (
                     SELECT 1 FROM inbox_uid u WHERE u.mailbox_id=m.mailbox_id AND u.message_id=m.id
-                       AND u.folder IN ('INBOX','Sent')) ORDER BY m.id
-            """, (mailbox,))
+                       AND u.folder IN ('INBOX','Sent')) AND (? IS NULL OR m.id=?) ORDER BY m.id
+            """, (mailbox, only_id, only_id))
             for ident, when, direction in cursor:
                 if state.execute("SELECT 1 FROM support_index_ack WHERE mailbox=? AND id=?",
                                  (mailbox, ident)).fetchone():
