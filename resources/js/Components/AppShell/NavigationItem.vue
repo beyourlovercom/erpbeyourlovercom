@@ -8,6 +8,7 @@ defineProps<{ item: ShellNavigationItem; currentPath: string; collapsed: boolean
 
 const isActive = (item: ShellNavigationItem, currentPath: string): boolean => {
     if (item.group) return false
+    if (item.key === 'logistics-billing') return currentPath === '/logistics/billing'
     return item.path === '/dashboard'
         ? currentPath === '/dashboard'
         : currentPath === item.path || currentPath.startsWith(`${item.path}/`)

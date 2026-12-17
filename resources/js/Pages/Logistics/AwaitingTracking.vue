@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrderProgressNav from '../../Components/Logistics/OrderProgressNav.vue'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { orderCountryLabel } from '../../lib/countryStandard'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
@@ -64,6 +65,7 @@ const goToPage = (page: number) => router.get('/logistics/awaiting-tracking', { 
 <template>
   <Head v-if="!inPilotHost" title="已发待单号 · BYL ERP" />
   <PageLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '已发待单号']">
+    <OrderProgressNav active="/logistics/awaiting-tracking" />
     <section class="mvp-page">
       <StatusBar :statuses="props.statusBar ?? []" />
       <div class="mvp-page-heading"><div><p class="mvp-kicker">Logistics OS V1</p><h2>已发待单号</h2><p>已确认发货但追踪号尚未填入的物流单。<strong v-if="!props.canOperate"> 当前角色为只读模式。</strong></p></div>

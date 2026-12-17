@@ -131,41 +131,25 @@ class AppShellNavigationTest extends TestCase
         $this->actingAs($user)->get('/settings')->assertForbidden();
     }
 
-    public function test_restored_legacy_children_are_emitted_and_gated_by_their_own_permission(): void
+    public function test_logistics_bill_requires_both_logistics_and_enabled_warehouse_scope(): void
     {
-        $user = $this->userWith(['dashboard.view', 'logistics.view'], 'operator-without-prototype');
-        $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation.1.children', 10)
-            ->where('shellNavigation.1.children.0.label', '待分仓')
-            ->where('shellNavigation.1.children.1.label', '国内发货')
-            ->where('shellNavigation.1.children.1.path', '/logistics/china')
-            ->where('shellNavigation.1.children.2.label', '海外仓发货')
-            ->where('shellNavigation.1.children.3.label', 'Tingon发货')
-            ->where('shellNavigation.1.children.3.path', '/logistics/tingon')
-            ->where('shellNavigation.1.children.4.label', '已发待单号')
-            ->where('shellNavigation.1.children.5.label', '运输中')
-            ->where('shellNavigation.1.children.6.label', '异常订单')
-            ->where('shellNavigation.1.children.7.label', '物流商')
-            ->where('shellNavigation.1.children.8.label', '运费测算')
-            ->where('shellNavigation.1.children.8.path', '/logistics/rates')
-            ->where('shellNavigation.1.children.9.label', '备货')
-            ->where('shellNavigation.1.children.9.path', '/logistics/restock'));
-
-        $withPrototype = $this->userWith(['dashboard.view', 'logistics.view', 'prototype.view'], 'operator-with-prototype');
-        $this->actingAs($withPrototype)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
-            ->has('shellNavigation.1.children', 10)
-            ->where('shellNavigation.1.children.0.label', '待分仓')
-            ->where('shellNavigation.1.children.1.label', '国内发货')
-            ->where('shellNavigation.1.children.2.label', '海外仓发货')
-            ->where('shellNavigation.1.children.3.label', 'Tingon发货')
-            ->where('shellNavigation.1.children.4.label', '已发待单号')
-            ->where('shellNavigation.1.children.5.label', '运输中')
-            ->where('shellNavigation.1.children.6.label', '异常订单')
-            ->where('shellNavigation.1.children.7.label', '物流商')
-            ->where('shellNavigation.1.children.8.label', '运费测算')
-            ->where('shellNavigation.1.children.8.path', '/logistics/rates')
-            ->where('shellNavigation.1.children.9.label', '备货')
-            ->where('shellNavigation.1.children.9.path', '/logistics/restock'));
+        config(['billing_manager.enabled' => true]);
+        $regular = ['待分仓', '国内发货', '海外发货', '订单进度', '承运商信息', '备货'];
+        foreach ([[], ['prototype.view'], ['billing.domestic']] as $index => $extra) {
+            $user = $this->userWith(['dashboard.view', 'logistics.view', ...$extra], 'nav-'.$index);
+            $expected = $regular;
+            if ($index === 2) {
+                array_splice($expected, 5, 0, ['物流账单']);
+            }
+            $this->actingAs($user)->get('/dashboard')->assertInertia(fn (Assert $page) => $page
+                ->where('shellNavigation.1.children.3.path', '/logistics/awaiting-tracking')
+                ->where('shellNavigation.1.children', fn ($items) => collect($items)->pluck('label')->all() === $expected));
+        }
+        config(['billing_manager.enabled' => false]);
+        $this->assertCount(6, collect(app(ErpShellNavigation::class)->for($user))->firstWhere('key', 'logistics')['children']);
+        config(['billing_manager.enabled' => true]);
+        $finance = $this->userWith(['billing.domestic'], 'nav-finance');
+        $this->assertNull(collect(app(ErpShellNavigation::class)->for($finance))->firstWhere('key', 'logistics'));
     }
 
     public function test_owner_approved_kol_logistics_entry_is_visible_only_with_kol_permission(): void

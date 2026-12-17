@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrderProgressNav from '../../Components/Logistics/OrderProgressNav.vue'
 import type {OrderFieldRegistryProjection} from '../../Components/DataGrid/orderFieldRegistry'
 import { currentContactQuery } from '../../Components/Orders/orderContactQuery'
 import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
@@ -128,6 +129,7 @@ const columns=computed<ColDef<GridListRow>[]>(()=>[
 <template>
   <Head v-if="!inPilotHost" title="Tingon发货 · BYL ERP" />
   <PageLayout title="Tingon发货" :breadcrumbs="['物流','Tingon发货']">
+    <OrderProgressNav active="/logistics/tingon" />
     <section class="space-y-3 px-3 pb-4 pt-2">
       <div class="flex flex-wrap items-center gap-2">
         <button v-for="t in tabs" :key="t.key" type="button"

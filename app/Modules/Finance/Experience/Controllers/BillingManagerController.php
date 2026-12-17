@@ -34,7 +34,7 @@ final class BillingManagerController
             }
             $rows[]=['id'=>$w->id,'code'=>$code,'name'=>$w->name,'canUpload'=>$upload,'canOriginal'=>$original,'cells'=>$cells];
         }
-        return Inertia::render('Finance/BillingManager',['month'=>$month,'warehouses'=>$rows,'canReview'=>$r->user()->can('billing.review'),'canFinance'=>$r->user()->can('analysis.view')&&$r->user()->can('accounting.view'),'canTrends'=>config('billing_manager.finance_enabled')&&$r->user()->can('billing.review')&&$r->user()->can('analysis.view')&&$r->user()->can('accounting.view')]);
+        return Inertia::render('Finance/BillingManager',['month'=>$month,'warehouses'=>$rows,'canViewRates'=>$r->user()->can('logistics.view'),'canReview'=>$r->user()->can('billing.review'),'canFinance'=>$r->user()->can('analysis.view')&&$r->user()->can('accounting.view'),'canTrends'=>config('billing_manager.finance_enabled')&&$r->user()->can('billing.review')&&$r->user()->can('analysis.view')&&$r->user()->can('accounting.view')]);
     }
     public function detail(Request $r,int $warehouse,string $month)
     {

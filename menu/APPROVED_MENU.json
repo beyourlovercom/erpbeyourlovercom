@@ -177,7 +177,7 @@
       "code": "logistics-oversea",
       "parent_code": "logistics",
       "level": 2,
-      "label_zh": "海外仓发货",
+      "label_zh": "海外发货",
       "slug": "oversea",
       "url": "/logistics/oversea",
       "route": "logistics.oversea",
@@ -189,70 +189,25 @@
       "sort": 30
     },
     {
-      "code": "logistics-tingon",
-      "parent_code": "logistics",
-      "level": 2,
-      "label_zh": "Tingon发货",
-      "slug": "tingon",
-      "url": "/logistics/tingon",
-      "route": "logistics.tingon",
-      "permission": "logistics.view",
-      "emoji": null,
-      "function_zh": "Tingon合作代发工作台及Tingon品牌全部订单筛选，Vita人工发货和追踪号回填。",
-      "status": "implemented",
-      "progress": 100,
-      "sort": 40
-    },
-    {
       "code": "logistics-awaiting-tracking",
       "parent_code": "logistics",
       "level": 2,
-      "label_zh": "已发待单号",
+      "label_zh": "订单进度",
       "slug": "awaiting-tracking",
       "url": "/logistics/awaiting-tracking",
       "route": "logistics.awaiting-tracking",
       "permission": "logistics.view",
       "emoji": null,
-      "function_zh": "管理已发货但物流单号尚未回填的订单。",
+      "function_zh": "已发待单号、运输中、异常订单及 Tingon 发货工作台，保留各自视图。",
       "status": "implemented",
       "progress": 100,
-      "sort": 50
-    },
-    {
-      "code": "logistics-in-transit",
-      "parent_code": "logistics",
-      "level": 2,
-      "label_zh": "运输中",
-      "slug": "in-transit",
-      "url": "/logistics/in-transit",
-      "route": "logistics.in-transit",
-      "permission": "logistics.view",
-      "emoji": null,
-      "function_zh": "查看运输中的物流订单状态。",
-      "status": "implemented",
-      "progress": 100,
-      "sort": 60
-    },
-    {
-      "code": "logistics-exceptions",
-      "parent_code": "logistics",
-      "level": 2,
-      "label_zh": "异常订单",
-      "slug": "exceptions",
-      "url": "/logistics/exceptions",
-      "route": "logistics.exceptions",
-      "permission": "logistics.view",
-      "emoji": null,
-      "function_zh": "处理物流异常订单。",
-      "status": "implemented",
-      "progress": 100,
-      "sort": 70
+      "sort": 40
     },
     {
       "code": "logistics-carriers",
       "parent_code": "logistics",
       "level": 2,
-      "label_zh": "承运商",
+      "label_zh": "承运商信息",
       "slug": "carriers",
       "url": "/logistics/carriers",
       "route": "logistics.carriers",
@@ -261,22 +216,22 @@
       "function_zh": "按承运商汇总 canonical Shipment 发货历史、计费重量、实际物流费用与原始账单凭证。",
       "status": "implemented",
       "progress": 100,
-      "sort": 80
+      "sort": 50
     },
     {
-      "code": "logistics-rates",
+      "code": "logistics-billing",
       "parent_code": "logistics",
       "level": 2,
-      "label_zh": "运费测算",
-      "slug": "rates",
-      "url": "/logistics/rates",
-      "route": "logistics.rates",
+      "label_zh": "物流账单",
+      "slug": "billing-manager",
+      "url": "/accounting/billing-manager",
+      "route": "accounting.billing-manager",
       "permission": "logistics.view",
       "emoji": null,
-      "function_zh": "统一维护承运商运输费率、仓库邮编分区及官方/供应商报价文件；支持受控运费试算。新上传版本先保存待审核草稿，未经审核不得参与自动分仓或实际成本入账。",
+      "function_zh": "在授权仓库范围查看账单管理中心，按权限访问物流费率。",
       "status": "implemented",
       "progress": 100,
-      "sort": 90
+      "sort": 60
     },
     {
       "code": "logistics-restock",
@@ -291,7 +246,7 @@
       "function_zh": "运输记录、海外仓只读核验、SKU数量校对及人工结案；库存由现有仓库同步独立维护。",
       "status": "implemented",
       "progress": 100,
-      "sort": 100
+      "sort": 70
     },
     {
       "code": "sync",
