@@ -3,10 +3,11 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction } from './components/exmailWorkspaceTypes'
 
 type Mail = { id: string; subject: string | null; receivedAt: number; direction: string }
-type Result = { id: number; number: string; customer?: string }
+type Result = { id: number; number: string; customer?: string; url?: string }
 type Kind = 'orders' | 'tickets'
 const props = defineProps<{
     messages: { data: Mail[]; total: number; prev_page_url: string | null; next_page_url: string | null }
@@ -52,6 +53,8 @@ async function markupAction(action: ExmailAction) {
     if ((action.kind !== 'order' && action.kind !== 'ticket') || !props.canLink || !active.value
         || action.messageId !== active.value.id || (action.kind === 'ticket' && !props.ticketLinksEnabled)) return
     kind.value = action.kind === 'ticket' ? 'tickets' : 'orders'
+    if (action.kind === 'order' && await request('list', undefined, true)) return
+    if (active.value?.id !== action.messageId) return
     panel.value = true
     await nextTick()
     searchInput.value?.focus()
@@ -66,7 +69,7 @@ function reset() {
 }
 watch([selected, kind], reset, { flush: 'sync' })
 watch(() => props.messages, () => { selected.value = ''; filter.value = ''; panel.value = false; reset() })
-async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
+async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, navigateOrder = false) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
     const ticket = kind.value
@@ -91,6 +94,13 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
         if (!Array.isArray(data[ticket]) || !Number.isInteger(data.revision)) throw new Error('未能读取关联状态，请刷新后再试。')
         revision = data.revision
         results.value = data[ticket]
+        if (navigateOrder && ticket === 'orders' && op === 'list') {
+            const destination = onlyLinkedOrderPath(results.value, window.location.origin)
+            if (destination) {
+                router.visit(destination)
+                return true
+            }
+        }
         mode.value = op
         matchedQuery = op === 'search' ? term : ''
         feedback.value = op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
@@ -104,6 +114,7 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
         if (stamp === scope) busy.value = false
     }
 }
+function orderPath(row: Result) { return orderDetailPath(row, window.location.origin) }
 </script>
 
 <template>
@@ -143,7 +154,8 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
             </form>
             <p v-if="feedback" role="status">{{ feedback }}</p>
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
-              <span>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</span>
+              <span><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
+                <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</span>
               <button type="button" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button>
             </li></ul>
           </section>

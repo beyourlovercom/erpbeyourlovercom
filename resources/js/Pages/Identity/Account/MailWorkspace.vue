@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Head, Link } from '@inertiajs/vue3'
+import { Head, Link, router } from '@inertiajs/vue3'
 import axios from 'axios'
 import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import { onlyLinkedOrderPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 
@@ -169,7 +170,15 @@ function toolbarAction(action: ExmailAction) {
     if (action.kind === 'reply' && methods.value.reply) compose('回复')
     if (action.kind === 'forward' && methods.value.forward) compose('转发')
     if (action.kind === 'tag' && methods.value.tag) open('标注')
-    if (action.kind === 'order' && methods.value.order) open('关联订单')
+    if (action.kind === 'order' && methods.value.order) return run(async () => {
+        const messageId = selected.value?.id
+        const data = await link('list')
+        if (!Array.isArray(data.orders) || selected.value?.id !== messageId) return
+        orders.value = data.orders
+        const destination = onlyLinkedOrderPath(orders.value, window.location.origin)
+        if (destination) router.visit(destination)
+        else open('关联订单')
+    })
 }
 function page(dir: 'previous'|'next') {
     if (dir === 'previous' && history.value.length) return run(() => load(view.value, history.value.slice(0,-1)))
