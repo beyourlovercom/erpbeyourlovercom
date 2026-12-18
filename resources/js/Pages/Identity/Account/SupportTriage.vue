@@ -11,7 +11,7 @@ import { mailAssociationLabel, safeTicketUrl } from './components/supportMailAss
 import type { AssociationStage } from './components/supportMailAssociation'
 
 type Mail = { id: string; subject: string | null; receivedAt: number; direction: string; associationStage?: AssociationStage }
-type Result = { id: number; number: string; customer?: string; subject?: string; status?: string; url?: string; mailCount?: number }
+type Result = { id: number; number: string; customer?: string; subject?: string; status?: string; url?: string; mailCount?: number; orderNumber?: string }
 type Kind = 'orders' | 'tickets'
 const props = defineProps<{
     messages: { data: Mail[]; total: number; prev_page_url: string | null; next_page_url: string | null }
@@ -41,7 +41,6 @@ function cancelOrder(row: Result) {
 const sortDirection = ref<'asc' | 'desc'>('desc')
 let revision = 0
 let needsRefresh = false
-let matchedQuery = ''
 let scope = 0
 const rows = computed(() => props.messages.data.filter(m =>
     !filter.value.trim() || (m.subject ?? '').toLowerCase().includes(filter.value.trim().toLowerCase()))
@@ -93,14 +92,14 @@ function page(direction: 'previous' | 'next') {
 function reset() {
     quickOrder.value = undefined
     scope++; revision = 0; results.value = []; feedback.value = ''; mode.value = 'list'
-    query.value = ''; matchedQuery = ''; busy.value = false; replacingRevision.value = null
+    query.value = ''; busy.value = false; replacingRevision.value = null
 }
 watch([selected, kind], reset, { flush: 'sync' })
 watch(() => props.messages, () => { selected.value = ''; filter.value = ''; panel.value = false; reset() })
 async function startReplace() {
     if (busy.value || mode.value === 'search' || !results.value.length) return
     replacingRevision.value = revision
-    query.value = ''; matchedQuery = ''; results.value = []; feedback.value = ''
+    query.value = ''; results.value = []; feedback.value = ''
     await nextTick()
     searchInput.value?.focus()
 }
@@ -110,8 +109,10 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
     const ticket = kind.value
     if (op === 'list') replacingRevision.value = null
     if (op === 'replace' && (ticket !== 'tickets' || replacingRevision.value !== revision)) return
-    const term = op === 'search' ? query.value.trim() : matchedQuery
-    if (op === 'search' && !term) { feedback.value = '请输入完整订单号。'; return }
+    const ticketWrite = ticket === 'tickets' && (op === 'add' || op === 'replace')
+    const term = op === 'search' ? query.value.trim() : results.value.find(row => row.id === id)?.orderNumber
+    if (op === 'search' && !term) { feedback.value = '请输入订单号，可输入部分号码。'; return }
+    if (ticketWrite && !term) { feedback.value = '未能确认候选订单，请重新搜索。'; return }
     const stamp = scope
     busy.value = true
     feedback.value = ''
@@ -139,7 +140,6 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
         revision = data.revision
         results.value = data[ticket]
         mode.value = op
-        matchedQuery = op === 'search' ? term : ''
         feedback.value = op === 'replace' ? '已改派。' : op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
             : results.value.length ? '' : op === 'search' ? '没有匹配的记录。' : '暂无已关联记录。'
     } catch (e) {
@@ -186,7 +186,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
             <header><h2 id="support-link-title">{{ kind === 'tickets' ? (replacingRevision === null ? '关联工单' : '改派工单') : '关联订单' }}</h2>
               <button type="button" :disabled="busy" @click="closePanel">关闭</button></header>
             <form @submit.prevent="request('search')">
-              <label>完整订单号<input ref="searchInput" v-model="query" type="search" maxlength="100" placeholder="输入完整订单号" /></label>
+              <label>订单号<input ref="searchInput" v-model="query" type="search" maxlength="100" placeholder="可输入部分订单号，如 435" /></label>
               <button type="submit" class="primary" :disabled="busy">搜索</button>
               <button type="button" :disabled="busy" @click="request('list')">已关联</button>
             </form>
@@ -196,6 +196,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
               <div class="support-result">
                 <strong>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</strong>
+                <small v-if="kind === 'tickets' && row.orderNumber">订单 {{ row.orderNumber }}</small>
                 <span v-if="kind === 'tickets' && row.subject">{{ row.subject }}</span>
                 <small v-if="kind === 'tickets' && (row.status || typeof row.mailCount === 'number')">
                   <span v-if="row.status">{{ ticketStatusLabel(row.status) }}</span>

@@ -24,27 +24,44 @@ final class SupportMailTicketLinks
         if (in_array($op, ['search', 'add', 'replace'], true)) {
             abort_unless($user->can('orders.view'), 403);
             $term = ltrim(trim($input['query'] ?? ''), '#');
-            abort_if($term === '', 422, '请输入完整订单号。');
+            abort_if($term === '', 422, '请输入订单号。');
             abort_unless(config('ticket_os.enabled') && config('ticket_os.support_mail_integration_enabled')
                 && Schema::hasTable('support_ticket_order_links'), 503, '订单与工单的关联尚未启用。');
-            $matches = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
-                ->where('order_kind', OrderKind::Customer->value)->where('external_order_number', $term)
-                ->where(KolOrderAccessScope::scopeFilters($user, []))->limit(2)->get();
-            abort_if($matches->count() > 1, 422, '订单号不唯一，请核对原订单。');
-            if ($matches->isEmpty()) {
-                abort_if($op !== 'search', 404);
-                return [];
+            $orders = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
+                ->where('order_kind', OrderKind::Customer->value)
+                ->where(KolOrderAccessScope::scopeFilters($user, []));
+            if ($op === 'search') {
+                // Search is read-only. Return the canonical order number for the
+                // chosen candidate; writes still re-check the exact order.
+                $eligible = $orders->join('support_ticket_order_links as ticket_order', 'ticket_order.order_id', '=', 'orders.id')
+                    ->whereColumn('ticket_order.support_ticket_id', 'support_tickets.id')
+                    ->where(fn ($query) => $query->whereNull('support_tickets.customer_id')
+                        ->orWhereColumn('support_tickets.customer_id', 'orders.customer_id'))
+                    ->whereNotNull('orders.external_order_number')->where('orders.external_order_number', '<>', '');
+                if (strlen($term) >= 3) {
+                    $escaped = strtr(strtolower($term), ['!' => '!!', '%' => '!%', '_' => '!_']);
+                    $eligible->whereRaw("LOWER(orders.external_order_number) LIKE ? ESCAPE '!'", ['%'.$escaped.'%']);
+                } else {
+                    $eligible->where('orders.external_order_number', $term);
+                }
+                $targets->select('support_tickets.*')
+                    ->addSelect(['matched_order_number' => (clone $eligible)->select('orders.external_order_number')
+                        ->orderByRaw('CASE WHEN LOWER(orders.external_order_number) = ? THEN 0 ELSE 1 END', [strtolower($term)])
+                        ->orderByDesc('orders.id')->limit(1)])
+                    ->whereExists((clone $eligible)->select('orders.id'));
+            } else {
+                $matches = $orders->where('external_order_number', $term)->limit(2)->get();
+                abort_if($matches->count() > 1, 422, '订单号不唯一，请核对原订单。');
+                abort_if($matches->isEmpty(), 404);
+                $order = $matches->first();
+                KolOrderAccessScope::authorize($user, $order);
+                $targets->whereIn('id', DB::table('support_ticket_order_links')
+                    ->where('order_id', $order->id)->select('support_ticket_id'));
+                $targets->where(function ($query) use ($order): void {
+                    $query->whereNull('customer_id');
+                    if ($order->customer_id !== null) $query->orWhere('customer_id', $order->customer_id);
+                });
             }
-            $order = $matches->first();
-            KolOrderAccessScope::authorize($user, $order);
-            $targets->whereIn('id', DB::table('support_ticket_order_links')
-                ->where('order_id', $order->id)->select('support_ticket_id'));
-            // The original order relation is the anchor. Historical customer-bound
-            // tickets are still checked against an actual matching profile.
-            $targets->where(function ($query) use ($order): void {
-                $query->whereNull('customer_id');
-                if ($order->customer_id !== null) $query->orWhere('customer_id', $order->customer_id);
-            });
         }
         if ($op === 'search') {
             $targets->limit(20);
@@ -88,7 +105,8 @@ final class SupportMailTicketLinks
             'url' => $ticket->customer_id !== null
                 ? route('customers.support-tickets.show', [$ticket->customer_id, $ticket->id])
                 : route('ticket-os.show', $ticket),
-        ] + (in_array($ticket->id, $viewable, true)
+        ] + ($op === 'search' ? ['orderNumber' => $ticket->getAttribute('matched_order_number')] : [])
+            + (in_array($ticket->id, $viewable, true)
             ? ['subject' => $ticket->subject, 'mailCount' => (int) ($counts[$ticket->id] ?? 0)]
             : []))->all();
     }

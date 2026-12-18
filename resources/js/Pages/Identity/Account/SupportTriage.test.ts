@@ -25,7 +25,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('Support Mail manual ticket relationships', () => {
     it('reassigns with exactly one atomic replace rather than unlink then add', async () => {
-        const fetch = vi.fn().mockResolvedValueOnce(reply([result], 5)).mockResolvedValueOnce(reply([other], 5))
+        const fetch = vi.fn().mockResolvedValueOnce(reply([result], 5)).mockResolvedValueOnce(reply([{ ...other, orderNumber: '43503-VA617A' }], 5))
             .mockResolvedValueOnce(reply([other], 6))
         vi.stubGlobal('fetch', fetch)
         const w = view(true)
@@ -36,16 +36,17 @@ describe('Support Mail manual ticket relationships', () => {
         expect(w.text()).toContain('已关联 26 封邮件')
         expect(w.get('a[href="/ticket-os/9"]').text()).toBe('查看工单')
         await findButton(w, '改派工单').trigger('click')
-        await w.get('input').setValue('ORDER-1')
+        await w.get('input').setValue('435')
         await w.get('form').trigger('submit')
         await flushPromises()
         expect(w.text()).not.toContain('已关联 0 封邮件')
+        expect(w.text()).toContain('订单 43503-VA617A')
         await findButton(w, '确认改派').trigger('click')
         await flushPromises()
         expect(fetch.mock.calls.map(([url, options]) => [url, JSON.parse(options.body)])).toEqual([
             ['/exmail/support-triage/fixture/tickets', { op: 'list', revision: 0 }],
-            ['/exmail/support-triage/fixture/tickets', { op: 'search', revision: 5, query: 'ORDER-1' }],
-            ['/exmail/support-triage/fixture/tickets', { op: 'replace', revision: 5, query: 'ORDER-1', ids: [10] }],
+            ['/exmail/support-triage/fixture/tickets', { op: 'search', revision: 5, query: '435' }],
+            ['/exmail/support-triage/fixture/tickets', { op: 'replace', revision: 5, query: '43503-VA617A', ids: [10] }],
         ])
         expect(w.text()).toContain('已改派')
         w.unmount()
