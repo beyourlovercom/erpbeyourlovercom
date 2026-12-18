@@ -6,8 +6,8 @@ import { writeReadonlyCellText } from './readonlyCellClipboard'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
 const props=defineProps<{value?:unknown;carrier?:unknown;row?:Record<string,unknown>;registry?:boolean;params?:{value?:unknown;data?:Record<string,unknown>;colDef?:{colId?:string}}}>()
 const page=usePage()
-const parts=computed(()=>trackingParts(props.params?.value??props.value,{...props.params?.data,...props.row,...(props.carrier===undefined?{}:{tracking_carrier:props.carrier})},props.registry||props.params?.colDef?.colId==='of__shipments__tracking_number'))
 const rules=computed(()=>((page.props as {trackingRules?:TrackingRule[]}).trackingRules??[]))
+const parts=computed(()=>trackingParts(props.params?.value??props.value,{...props.params?.data,...props.row,...(props.carrier===undefined?{}:{tracking_carrier:props.carrier})},props.registry||props.params?.colDef?.colId==='of__shipments__tracking_number',rules.value))
 const links=computed(()=>parts.value.map(p=>({...p,link:trackingLink(p.carrier,p.number,rules.value)})))
 async function copy(number:string){
  const ok=await writeReadonlyCellText(number)
