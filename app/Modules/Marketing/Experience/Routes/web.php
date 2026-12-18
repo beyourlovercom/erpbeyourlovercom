@@ -20,6 +20,8 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): voi
         Route::post('/marketing/blog-publishing/reconcile-links-batch', [BlogPublicationController::class, 'reconcileLinksBatch'])->name('marketing.blog-publishing.reconcile-links.batch');
         Route::post('/marketing/blog-publishing/{blogPublication}/reconcile-links', [BlogPublicationController::class, 'reconcileLinks'])->name('marketing.blog-publishing.reconcile-links');
         Route::post('/marketing/blog-publishing', [BlogPublicationController::class, 'store'])->name('marketing.blog-publishing.store');
+        Route::get('/marketing/blog-publishing/{blogPublication}/review/cover', [BlogPublicationController::class, 'editorialCover'])->name('marketing.blog-publishing.review.cover');
+        Route::post('/marketing/blog-publishing/{blogPublication}/review', [BlogPublicationController::class, 'confirmEditorial'])->name('marketing.blog-publishing.review.confirm');
         Route::post('/marketing/blog-publishing/{blogPublication}/decision', [BlogPublicationController::class, 'decide'])->name('marketing.blog-publishing.decide');
     });
     Route::get('/marketing/subscribers', [MarketingController::class, 'subscribers'])->name('marketing.subscribers');

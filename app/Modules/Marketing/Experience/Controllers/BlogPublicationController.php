@@ -21,8 +21,9 @@ final class BlogPublicationController
 
         $filters = $request->validate([
             'search' => ['nullable', 'string', 'max:200'],
-            'status' => ['nullable', Rule::in(['importing', 'import_failed', 'needs_review', 'review_required', 'ready', 'queued_overwrite', 'submitting', 'scheduled', 'published', 'abandoned', 'canceling', 'cancelled', 'cancel_unknown', 'category_updating', 'category_unknown', 'unknown'])],
+            'status' => ['nullable', Rule::in(['importing', 'import_failed', 'editorial_review', 'needs_review', 'review_required', 'ready', 'queued_overwrite', 'submitting', 'scheduled', 'published', 'abandoned', 'canceling', 'cancelled', 'cancel_unknown', 'category_updating', 'category_unknown', 'unknown'])],
             'per_page' => ['nullable', 'integer', Rule::in([20, 50, 100])],
+            'review' => ['nullable', 'integer', 'min:1'],
         ]);
         $search = trim($filters['search'] ?? '');
         $status = $filters['status'] ?? '';
@@ -49,7 +50,21 @@ final class BlogPublicationController
             $job->makeHidden(['job_key', 'snapshot_hash']);
         });
 
+        $editorial = null;
+        $editorialError = null;
+        if (isset($filters['review'])) {
+            abort_unless($request->user()->can('marketing.operate'), 403);
+            $selected = BlogPublication::query()->whereKey($filters['review'])->firstOrFail();
+            $this->owner($request, $selected);
+            if ($selected->status === 'editorial_review') {
+                try { $editorial = $service->editorialReview($selected); }
+                catch (\Throwable) { $editorialError = '无法读取审核资料，请返回发布记录重试。'; }
+            }
+        }
+
         return Inertia::render('Marketing/BlogPublishing', [
+            'editorial' => $editorial,
+            'editorialError' => $editorialError,
             'native' => $service->native(),
             'configured' => $service->configured(),
             'canOperate' => $request->user()->can('marketing.operate'),
@@ -63,11 +78,52 @@ final class BlogPublicationController
     {
         $data = $request->validate(['source_url' => ['required', 'string', 'max:512'], 'cover' => ['required', 'file', 'mimes:jpg,jpeg,png,webp', 'max:3072'], 'category_ids' => ['nullable', 'array', 'max:100'], 'category_ids.*' => ['integer', 'min:1', 'distinct']]);
         try {
-            $job = $service->submit((int) $request->user()->id, $data['source_url'], (string) file_get_contents($request->file('cover')->getRealPath()), isset($data['category_ids']) ? array_map('intval', $data['category_ids']) : null);
+            $job = $service->submit((int) $request->user()->id, $data['source_url'], (string) file_get_contents($request->file('cover')->getRealPath()), humanReview: true);
+
+            if ($job->status === 'editorial_review') {
+                return redirect()->route('marketing.blog-publishing', ['review' => $job->id]);
+            }
 
             return back()->with('success', 'Blog job #'.$job->id.' recorded: '.$job->status);
         } catch (\Throwable) {
             return back()->with('error', 'BLOG_SUBMISSION_INVALID');
+        }
+    }
+
+    private function owner(Request $request, BlogPublication $job): void
+    {
+        abort_unless($job->submitted_by === (int) $request->user()->id || $request->user()->can('system.permissions.manage'), 403);
+    }
+
+    public function editorialCover(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): \Symfony\Component\HttpFoundation\Response
+    {
+        $this->owner($request, $blogPublication);
+        try { [$bytes, $mime] = $service->editorialCover($blogPublication); }
+        catch (\Throwable) { abort(404); }
+        return response($bytes)->header('Content-Type', $mime)->header('Cache-Control', 'private, no-store')->header('X-Content-Type-Options','nosniff');
+    }
+
+    public function confirmEditorial(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): RedirectResponse
+    {
+        $this->owner($request, $blogPublication);
+        $data = $request->validate([
+            'revision' => ['required','string','size:64','regex:/^[a-f0-9]{64}$/D'],
+            'title' => ['required','string','max:200','not_regex:/[\x00-\x1F\x7F]/'],
+            'seo_title' => ['required','string','max:200','not_regex:/[\x00-\x1F\x7F]/'],
+            'slug' => ['required','string','max:180','regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D'],
+            'tags' => ['required','array','min:1','max:50'], 'tags.*' => ['required','string','max:100','distinct:ignore_case'],
+            'category_ids' => [Rule::requiredIf($blogPublication->provider === 'native'),'array','max:100'],
+            'category_ids.*' => ['required','integer','min:1','distinct'],
+            'category_hint' => ['nullable','string','max:300'],
+        ]);
+        try {
+            $state = $service->confirmEditorial($blogPublication->id, (int) $request->user()->id, $data);
+            return redirect()->route('marketing.blog-publishing')->with('success', $state === 'ready'
+                ? '已确认，等待提交 WordPress 排期。'
+                : '已保存审核内容。重复或 SEO 检查尚未通过，请在发布记录中继续处理。');
+        } catch (\Throwable $e) {
+            return redirect()->route('marketing.blog-publishing', ['review' => $blogPublication->id])
+                ->withErrors(['editorial' => preg_match('/^[A-Z][A-Z0-9_]{2,79}$/D', $e->getMessage()) ? $e->getMessage() : 'BLOG_REVIEW_STALE']);
         }
     }
 
