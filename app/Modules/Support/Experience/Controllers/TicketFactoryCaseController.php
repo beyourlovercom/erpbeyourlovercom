@@ -45,7 +45,7 @@ final class TicketFactoryCaseController
         $q = Order::query()->whereKey($id);
         if ($lock) $q->lockForUpdate();
         $order = $q->firstOrFail();
-        abort_unless((int)$ticket->customer_id === (int)$order->customer_id && $order->customer_id !== null
+        abort_unless(($ticket->customer_id === null || (int)$ticket->customer_id === (int)$order->customer_id)
             && !$order->fulfillment_parent_id && $order->order_kind === OrderKind::Customer
             && TicketWorkbenchAccess::orderAllowed($actor, $order)
             && DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->where('order_id', $id)->exists(), 404);
@@ -60,7 +60,7 @@ final class TicketFactoryCaseController
         $orders = Order::query()->whereIn('id', $rows->pluck('order_id')->unique())->get()->keyBy('id');
         $rows = $rows->filter(function ($row) use ($orders, $actor, $ticket) {
             $order = $orders->get($row->order_id);
-            return $order && $order->customer_id !== null && (int)$ticket->customer_id === (int)$order->customer_id
+            return $order && ($ticket->customer_id === null || (int)$ticket->customer_id === (int)$order->customer_id)
                 && !$order->fulfillment_parent_id && $order->order_kind === OrderKind::Customer
                 && TicketWorkbenchAccess::orderAllowed($actor, $order)
                 && DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->where('order_id', $row->order_id)->exists();
@@ -71,9 +71,9 @@ final class TicketFactoryCaseController
 
     private function choices(User $actor, SupportTicket $ticket): array
     {
-        if ($ticket->customer_id === null) return [];
         $linked = DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->select('order_id');
-        $orders = Order::query()->whereIn('id',$linked)->where('customer_id',$ticket->customer_id)
+        $orders = Order::query()->whereIn('id',$linked)
+            ->when($ticket->customer_id !== null,fn ($query) => $query->where('customer_id',$ticket->customer_id))
             ->whereNull('fulfillment_parent_id')->whereNull('archived_at')->where('order_kind',OrderKind::Customer->value)
             ->get()->filter(fn (Order $order) => !$order->isOperationallyArchived()
                 && TicketWorkbenchAccess::orderAllowed($actor,$order)

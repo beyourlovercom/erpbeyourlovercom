@@ -26,9 +26,9 @@ final class TicketLostParcelTest extends TestCase
         return $user;
     }
 
-    private function fixture(User $actor, string $n, string $tracking): array
+    private function fixture(User $actor, string $n, string $tracking, bool $guest = false): array
     {
-        $c = DB::table('customers')->insertGetId(['name' => 'Synthetic no-export '.$n]);
+        $c = $guest ? null : DB::table('customers')->insertGetId(['name' => 'Synthetic no-export '.$n]);
         $o = DB::table('orders')->insertGetId(['customer_id'=>$c,'internal_order_number'=>'DO-NOT-SEND-'.$n,
             'external_order_number'=>'=WEB-'.$n,'source_type'=>'manual','order_kind'=>'customer',
             'order_date'=>'2026-12-17','order_status'=>'shipped']);
@@ -66,6 +66,27 @@ final class TicketLostParcelTest extends TestCase
         DB::table('shipments')->where('id',$one['shipment'])->update(['shipped_at'=>null]);
         $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',0));
         $this->actingAs($this->actor(['orders.view','customers.view','customers.operate']))->get($url)->assertForbidden();
+    }
+
+    public function test_guest_ticket_keeps_original_waybill_and_never_creates_a_customer(): void
+    {
+        $this->withoutVite();
+        config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
+        $actor = $this->actor(['logistics.view','orders.view','customers.view','customers.operate']);
+        $one = $this->fixture($actor,'guest','001',true);
+        $wrong = $this->fixture($actor,'different','002',true);
+        $ticket = $one['payload']['ticket_id'];
+        $this->actingAs($actor)->get(self::URL.'?ticket_id='.$ticket)->assertOk()
+            ->assertInertia(fn ($p) => $p->has('ticketContext.pairs',1)->where('ticketContext.pairs.0.order_number','=WEB-guest'));
+        $this->postJson(self::URL,array_replace($wrong['payload'],['ticket_id'=>$ticket]))->assertUnprocessable();
+        $this->post(self::URL,$one['payload'])->assertStatus(303);
+        $this->get(self::URL.'/export?warehouse_id='.$one['warehouse'])->assertOk();
+        $id=DB::table('ticket_os_lost_parcels')->where('order_id',$one['order'])->value('id');
+        $this->patch(self::URL.'/'.$id.'/complete',['confirm_compensated'=>true])->assertStatus(303);
+        $this->assertDatabaseHas('ticket_os_lost_parcels',['id'=>$id,'status'=>'completed']);
+        $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'customer_id'=>null]);
+        $this->assertDatabaseHas('orders',['id'=>$one['order'],'customer_id'=>null,'order_status'=>'shipped']);
+        $this->assertDatabaseCount('customers',0);
     }
 
     public function test_registration_export_and_manual_close_are_scoped_and_idempotent(): void

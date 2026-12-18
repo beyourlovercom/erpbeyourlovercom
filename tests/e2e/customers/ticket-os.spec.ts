@@ -81,6 +81,7 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.goto('/ticket-os')
     await page.getByRole('button',{name:'新建工单',exact:true}).click()
     await page.getByLabel('主题',{exact:true}).fill('T57 browser fixture')
+    await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
     await page.getByRole('button',{name:'保存工单',exact:true}).click()
     await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     await expect(page.getByRole('heading',{name:'中国工厂补产品',exact:true})).toBeVisible()

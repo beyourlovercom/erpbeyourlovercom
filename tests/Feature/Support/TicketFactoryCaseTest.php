@@ -47,9 +47,9 @@ final class TicketFactoryCaseTest extends TestCase
         return $user;
     }
 
-    private function fixture(User $actor): array
+    private function fixture(User $actor, bool $guest = false): array
     {
-        $customer = DB::table('customers')->insertGetId(['name'=>'T5 synthetic']);
+        $customer = $guest ? null : DB::table('customers')->insertGetId(['name'=>'T5 synthetic']);
         $order = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-T5-'.uniqid(),
             'external_order_number'=>'BYL-FRONT-1','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
         $item = DB::table('order_items')->insertGetId(['order_id'=>$order,'sku'=>'T5-SKU','product_summary'=>'Fixture item','quantity'=>2,'unit_price'=>12,'line_revenue'=>24]);
@@ -101,6 +101,24 @@ final class TicketFactoryCaseTest extends TestCase
         DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
         $this->getJson($url)->assertOk()->assertJsonCount(0,'cases');
         $this->get($download)->assertNotFound();
+    }
+
+    public function test_guest_ticket_factory_case_uses_only_original_order_and_keeps_customer_unset(): void
+    {
+        $actor=$this->actor(true);
+        [$ticket,$order,$diagnosis]=$this->fixture($actor,true);
+        $url='/ticket-os/'.$ticket.'/factory-cases';
+        $this->actingAs($actor)->getJson($url)->assertOk()->assertJsonCount(1,'choices');
+        $this->postJson($url,['diagnosis_id'=>$diagnosis,'replacement_quantity'=>1,'evidence'=>$this->upload()])->assertCreated();
+        $case=DB::table('support_ticket_factory_cases')->where('support_ticket_id',$ticket)->first();
+        $this->getJson($url)->assertOk()->assertJsonPath('cases.0.id',$case->id);
+        $this->get($url.'/'.$case->id.'/evidence')->assertOk();
+        $this->postJson($url.'/'.$case->id.'/export')->assertOk();
+        $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'customer_id'=>null]);
+        $this->assertDatabaseHas('orders',['id'=>$order,'customer_id'=>null,'order_status'=>'completed']);
+        $this->assertDatabaseCount('customers',0);
+        DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
+        $this->postJson($url.'/'.$case->id.'/export')->assertNotFound();
     }
 
     public function test_factory_export_contains_only_scoped_external_cells_and_preserves_the_template(): void

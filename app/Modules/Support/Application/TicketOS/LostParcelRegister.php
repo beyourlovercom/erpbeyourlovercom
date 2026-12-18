@@ -29,6 +29,12 @@ final class LostParcelRegister
         return DB::table(self::TABLE)
             ->join('orders', 'orders.id', '=', self::TABLE.'.order_id')
             ->where('orders.order_kind', OrderKind::Customer->value)
+            ->whereNull('orders.fulfillment_parent_id')->whereNull('orders.deleted_at')
+            ->whereExists(fn (Builder $q) => $q->selectRaw('1')->from('support_ticket_order_links as link')
+                ->join('support_tickets as t', 't.id', '=', 'link.support_ticket_id')
+                ->whereColumn('link.support_ticket_id', self::TABLE.'.support_ticket_id')
+                ->whereColumn('link.order_id', self::TABLE.'.order_id')
+                ->where(fn (Builder $scope) => $scope->whereNull('t.customer_id')->orWhereColumn('t.customer_id', 'orders.customer_id')))
             ->when(!$actor->can('system.permissions.manage'), fn (Builder $q) => $q->whereNull('orders.archived_at'));
     }
 
@@ -60,7 +66,8 @@ final class LostParcelRegister
     {
         return Order::query()->whereIn('id', DB::table('support_ticket_order_links')
             ->where('support_ticket_id', $ticket->id)->select('order_id'))
-            ->where('customer_id', $ticket->customer_id)->where('order_kind', OrderKind::Customer->value)
+            ->when($ticket->customer_id !== null, fn ($query) => $query->where('customer_id', $ticket->customer_id))
+            ->where('order_kind', OrderKind::Customer->value)
             ->whereNull('fulfillment_parent_id');
     }
 
