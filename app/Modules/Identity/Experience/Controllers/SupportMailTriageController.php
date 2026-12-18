@@ -57,7 +57,10 @@ final class SupportMailTriageController
 
     public function index(Request $request)
     {
-        $this->vita($request);
+        $user = $request->user();
+        $canSwitch = SupportTriageAccess::canSwitch($user);
+        $canLink = SupportTriageAccess::allows($user);
+        abort_unless($canLink || $canSwitch, 403);
         $all = $request->query('view') === 'all';
         $mailbox = $this->mailbox();
         $query = DB::table('support_mail_index');
@@ -67,8 +70,14 @@ final class SupportMailTriageController
                 ->whereIn('object_type', ['order', 'support_ticket'])->whereNull('removed_at'));
         }
         $index = $query->orderByDesc('received_at')->orderByDesc('id')->paginate(30)->withQueryString();
-        return response()->view('support-mail-triage', compact('index', 'all'))
-            ->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
+        $messages = $index->through(static fn ($row) => [
+            'id' => $row->id, 'subject' => $row->subject,
+            'receivedAt' => (int) $row->received_at, 'direction' => $row->direction,
+        ]);
+        $ticketLinksEnabled = config('ticket_os.enabled') && config('ticket_os.support_mail_integration_enabled');
+        return \Inertia\Inertia::render('Identity/Account/SupportTriage', compact(
+            'messages', 'all', 'canSwitch', 'canLink', 'ticketLinksEnabled',
+        ))->toResponse($request)->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
     }
 
     public function order(Request $request, string $message, MailOrderLinks $orders)
