@@ -20,13 +20,15 @@ final class CustomerSupportTicketController
 
     public function __construct(private readonly SupportTicketService $tickets, private readonly CustomerSupportProjection $projection) {}
 
-    public function create(Customer $customer): Response
+    public function create(Customer $customer): Response|RedirectResponse
     {
+        if (config('ticket_os.enabled')) return redirect()->route('ticket-os.index');
         return Inertia::render('Customers/Support/Create', $this->formProps($customer, null));
     }
 
     public function store(Request $request, Customer $customer): RedirectResponse
     {
+        if (config('ticket_os.enabled')) return redirect()->route('ticket-os.index')->withErrors(['order_number' => '请先选择原始订单再创建工单。']);
         $data = $request->validate($this->rules());
         $ticket = $this->tickets->create(['customer_id' => $customer->id, ...$data], $request->user());
         return redirect()->route('customers.support-tickets.show', [$customer, $ticket])->with('success', '支持工单已创建');

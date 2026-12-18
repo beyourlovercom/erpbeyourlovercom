@@ -178,6 +178,15 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     ]);
     $authorized->roles()->attach($role);
 
+    if (getenv('BYL_E2E_SUITE') === 'ticket-os') {
+        Order::query()->create([
+            'customer_id' => null, 'external_order_number' => 'TICKET-E2E-ORDER',
+            'internal_order_number' => 'TICKET-E2E-PRIVATE', 'erp_order_id' => 'TICKET-E2E-ERP',
+            'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => '2026-12-17',
+            'order_status' => 'completed', 'currency' => 'USD',
+        ]);
+    }
+
     if (getenv('BYL_E2E_SUITE') === 'ticket-os-claims') {
         $client=\App\Modules\Customers\Infrastructure\Models\Customer::query()->create(['name'=>'E2E Claim Customer','source_type'=>'manual']);
         $old=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-old','code'=>'E2E-CLAIM-OLD','name'=>'E2E Original Warehouse','country_code'=>'US','is_active'=>true]);

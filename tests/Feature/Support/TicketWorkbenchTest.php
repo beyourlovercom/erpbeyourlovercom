@@ -34,10 +34,10 @@ final class TicketWorkbenchTest extends TestCase
         return $user;
     }
 
-    private function order(Customer $customer, array $extra = []): Order
+    private function order(?Customer $customer, array $extra = []): Order
     {
         return Order::query()->create(array_merge([
-            'customer_id' => $customer->id, 'internal_order_number' => 'WB-'.uniqid(), 'erp_order_id' => 'WB-'.uniqid(),
+            'customer_id' => $customer?->id, 'internal_order_number' => 'WB-'.uniqid(), 'erp_order_id' => 'WB-'.uniqid(),
             'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => '2026-12-14', 'order_status' => 'shipped', 'currency' => 'USD',
         ], $extra));
     }
@@ -58,6 +58,10 @@ final class TicketWorkbenchTest extends TestCase
         config(['ticket_os.enabled' => true]);
         $this->get(route('ticket-os.show', $ticket))->assertOk()->assertInertia(fn ($page) => $page->where('ticket.id', $ticket->id));
         $this->get($legacy)->assertOk()->assertInertia(fn ($page) => $page->where('ticket.id', $ticket->id));
+        $operator = $this->user(['customers.view','orders.view','customers.operate']);
+        $this->actingAs($operator)->get(route('customers.support-tickets.create',$customer))->assertRedirect(route('ticket-os.index'));
+        $this->post(route('customers.support-tickets.store',$customer),['subject'=>'Legacy bypass','priority'=>'normal'])
+            ->assertRedirect(route('ticket-os.index'));
         $this->assertDatabaseCount('support_tickets', 1);
         self::assertSame($before, $ticket->fresh()->getRawOriginal());
     }
@@ -71,7 +75,10 @@ final class TicketWorkbenchTest extends TestCase
         config(['ticket_os.enabled' => true]);
         $this->actingAs($reader)->get('/ticket-os')->assertOk()->assertInertia(fn ($p) => $p->component('Customers/Support/Workbench')->where('canOperate', false));
         $this->actingAs($reader)->post('/ticket-os', ['subject' => 'Denied', 'priority' => 'normal'])->assertForbidden();
-        self::assertTrue(collect(app(ErpShellNavigation::class)->for($reader))->contains('key', 'ticket-os'));
+        $ticketNav = collect(app(ErpShellNavigation::class)->for($reader))->firstWhere('key', 'ticket-os');
+        self::assertNotNull($ticketNav);
+        self::assertSame('工单', $ticketNav['label']);
+        self::assertSame('/ticket-os', $ticketNav['path']);
         $limited = $this->user(['customers.view']);
         $this->actingAs($limited)->get('/ticket-os')->assertForbidden();
         $this->actingAs($limited)->get('/ticket-os/quality')->assertForbidden();
@@ -108,7 +115,7 @@ final class TicketWorkbenchTest extends TestCase
         $this->actingAs($actor)->post('/ticket-os',['subject'=>'Bound synthetic','priority'=>'high','order_id'=>$root->id,'assigned_user_id'=>$actor->id])->assertRedirect();
         $bound=SupportTicket::query()->latest('id')->firstOrFail();
         $this->post('/ticket-os/'.$bound->id.'/diagnoses',['category'=>'function','symptom'=>'Synthetic issue','responsibility'=>'unconfirmed'])->assertRedirect();
-        $this->post('/ticket-os',['subject'=>'Unbound synthetic','priority'=>'normal'])->assertRedirect();
+        SupportTicket::query()->create(['subject'=>'Unbound synthetic','priority'=>'normal','status'=>'open','source_type'=>'manual']);
         $unbound=SupportTicket::query()->latest('id')->firstOrFail();
         $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->has('preview.orders',1)->has('preview.diagnoses',1));
         $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$unbound->id));
@@ -145,22 +152,30 @@ final class TicketWorkbenchTest extends TestCase
         $this->get('/ticket-os/quality')->assertOk()->assertInertia(fn ($p) => $p->has('productRows', 2)->where('productRows.0.sku', 'WB-SKU'));
     }
 
-    public function test_unbound_ticket_requires_explicit_verified_customer_before_link():void
+    public function test_order_required_and_guest_order_preserves_null_customer_without_fake_profile(): void
     {
         $actor=$this->user(['customers.view','customers.operate','orders.view']);
-        $customer=Customer::query()->create(['name'=>'Synthetic customer','source_type'=>'manual']);
-        $other=Customer::query()->create(['name'=>'Synthetic other','source_type'=>'manual']);
-        $order=$this->order($customer);$otherOrder=$this->order($other);
-        $this->actingAs($actor)->post('/ticket-os',['subject'=>'Unbound','priority'=>'normal'])->assertRedirect();
-        $ticket=SupportTicket::query()->firstOrFail();$url='/ticket-os/'.$ticket->id.'/orders';
-        $this->postJson($url,['order_number'=>$order->erp_order_id])->assertStatus(422);
-        $this->postJson($url,['order_number'=>$order->erp_order_id,'confirmed_customer_id'=>$other->id,'identity_evidence'=>'Synthetic verification'])->assertStatus(422);
-        self::assertNull($ticket->fresh()->customer_id);
-        $this->post($url,['order_number'=>$order->erp_order_id,'confirmed_customer_id'=>$customer->id,'identity_evidence'=>'Synthetic verification'])->assertRedirect();
-        self::assertSame($customer->id,$ticket->fresh()->customer_id);
-        $this->postJson($url,['order_number'=>$otherOrder->erp_order_id,'confirmed_customer_id'=>$other->id,'identity_evidence'=>'Wrong'])->assertStatus(422);
-        self::assertSame(1,DB::table('support_ticket_order_links')->count());
-        self::assertSame(1,DB::table('audit_records')->where('action','support_ticket.customer_verified')->count());
+        $order=$this->order(null,['external_order_number'=>'GUEST-12345']);
+        $derived=$this->order(null,['fulfillment_parent_id'=>$order->id,'fulfillment_role'=>'replacement','fulfillment_reason'=>'lost','order_kind'=>'fulfillment_derived']);
+        $other=$this->order(null,['external_order_number'=>'OTHER-12345']);
+        $initialCustomers=Customer::query()->count();
+
+        $this->actingAs($actor)->postJson('/ticket-os',['subject'=>'No order','priority'=>'normal'])->assertUnprocessable();
+        $this->postJson('/ticket-os',['subject'=>'Unsupported partial','priority'=>'normal','order_number'=>'GUEST'])->assertUnprocessable();
+        $this->postJson('/ticket-os',['subject'=>'Mismatched identity','priority'=>'normal','order_id'=>$order->id,'order_number'=>'OTHER-12345'])->assertUnprocessable();
+        $this->assertDatabaseCount('support_tickets',0);
+
+        $this->post('/ticket-os',['subject'=>'Guest order issue','priority'=>'normal','order_number'=>'#GUEST-12345'])->assertRedirect();
+        $ticket=SupportTicket::query()->firstOrFail(); $url='/ticket-os/'.$ticket->id;
+        $this->assertNull($ticket->customer_id);
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->where('ticket.customer_id',null)->where('orders.0.number','GUEST-12345'));
+        $this->get('/ticket-os?order='.$order->id)->assertOk()->assertInertia(fn($p)=>$p->where('tickets.data.0.id',$ticket->id));
+        $this->postJson($url.'/orders',['order_number'=>$other->erp_order_id])->assertUnprocessable();
+        $this->post($url.'/orders',['order_number'=>$derived->erp_order_id])->assertRedirect();
+        $this->assertDatabaseCount('support_ticket_order_links',2);
+        $this->assertSame($initialCustomers,Customer::query()->count());
+        $this->assertNull($order->fresh()->customer_id);
+        $this->assertNull($ticket->fresh()->customer_id);
     }
 
     public function test_cross_customer_and_unlinked_sku_and_unverified_responsibility_rejected(): void
@@ -171,8 +186,8 @@ final class TicketWorkbenchTest extends TestCase
         $root = $this->order($other);
         $product = Product::query()->create(['sku' => 'WB-OTHER', 'name' => 'Other product', 'product_type' => 'simple']);
         $item = $root->items()->create(['product_id' => $product->id, 'product_summary' => 'Other', 'sku' => 'WB-OTHER', 'quantity' => 1, 'unit_price' => '20.00', 'line_revenue' => '20.00']);
-        $this->actingAs($operator)->post('/ticket-os', ['subject' => 'Cross', 'priority' => 'normal', 'customer_id' => $customer->id])->assertRedirect();
-        $ticket = SupportTicket::query()->firstOrFail();
+        $this->actingAs($operator);
+        $ticket = SupportTicket::query()->create(['customer_id'=>$customer->id,'subject'=>'Cross','priority'=>'normal','status'=>'open','source_type'=>'manual']);
         $url = '/ticket-os/'.$ticket->id;
         $this->postJson($url.'/orders', ['order_number' => $root->erp_order_id])->assertStatus(422);
         $this->postJson($url.'/diagnoses', ['category' => 'function', 'symptom' => 'failed', 'responsibility' => 'factory'])->assertStatus(422);

@@ -10,7 +10,7 @@ import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
 type Ticket={id:number;number:string;subject:string;customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
-const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
+const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;canViewReports?:boolean;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
 const q=ref(props.filters.q??'')
 const status=ref(props.filters.status??'')
 const assignee=ref(props.filters.assignee??'')
@@ -24,7 +24,7 @@ const total=computed(()=>Object.values(props.counts).reduce((a,b)=>a+Number(b),0
 const activeTab=computed(()=>unbound.value?'unbound':String(assignee.value)===String(props.actorId)?'mine':status.value||'all')
 const tabs=computed(()=>[{key:'all',name:'全部'},{key:'mine',name:'我的工单'},...statuses.map(s=>({key:s,name:label(s)})),{key:'unbound',name:'未绑定订单 ('+props.unboundCount+')'}])
 
-const create=useForm({subject:'',description:'',priority:'normal',assigned_user_id:'',customer_id:props.orderContext?.customer_id??'',order_id:props.orderContext?.id??''})
+const create=useForm({subject:'',description:'',priority:'normal',assigned_user_id:'',order_number:'',order_id:props.orderContext?.id??''})
 const filter=(page=1,preview?:number)=>router.get('/ticket-os',{q:q.value,status:status.value,assignee:assignee.value,priority:priority.value,category:category.value,unbound:unbound.value?1:0,per_page:perPage.value,order:props.orderContext?.id,page,preview},{preserveState:true,replace:true})
 const selectTab=(key:string)=>{status.value=statuses.includes(key)?key:'';assignee.value=key==='mine'?props.actorId:'';unbound.value=key==='unbound';checked.value=[];filter()}
 const reset=()=>{q.value='';priority.value='';category.value='';selectTab('all')}
@@ -44,7 +44,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
   <Head title="工单中心 · BYL ERP"/>
   <AuthenticatedLayout title="工单中心" :breadcrumbs="['BYL ERP','工单中心','全部工单']">
     <div class="erp-form-page"><div class="erp-form-content ticket-content">
-      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
+      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="canViewReports" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">工单报表</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
       <article v-if="orderContext" class="erp-form-card"><strong>当前关联订单：{{ orderContext.number }}</strong> · <Link href="/ticket-os">查看全部工单</Link></article>
       <div class="ticket-stats"><button type="button" class="erp-form-card stat" :class="{active:activeTab==='all'}" @click="selectTab('all')"><span>工单总数</span><strong>{{total}}</strong><small>全部工单</small></button><button v-for="s in statuses" :key="s" type="button" class="erp-form-card stat" :class="{active:activeTab===s}" @click="selectTab(s)"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong><small>点击查看明细</small></button></div>
       <article v-if="creating && canOperate" class="erp-form-card" aria-label="新建手工工单">
@@ -53,7 +53,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
           <label>主题<input v-model="create.subject" required maxlength="255" class="erp-input"/></label>
           <label>优先级<select v-model="create.priority" class="erp-select"><option v-for="p in priorities" :key="p" :value="p">{{ label(p) }}</option></select></label>
           <label>负责人<select v-model="create.assigned_user_id" class="erp-select"><option value="">未分配</option><option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option></select></label>
-          <label v-if="!orderContext">已核实客户 ID（可暂不绑定）<input v-model="create.customer_id" type="number" min="1" class="erp-input"/></label>
+          <label v-if="!orderContext">完整订单号<input v-model="create.order_number" type="text" maxlength="100" required class="erp-input"/></label>
           <label class="wide">客户反馈与处理描述<textarea v-model="create.description" class="erp-textarea" rows="3" maxlength="10000"/></label>
           <p v-for="(e,k) in create.errors" :key="k" class="erp-field-error wide">{{ e }}</p>
           <div class="wide"><button class="erp-btn erp-btn-primary" :disabled="create.processing">保存工单</button> <button type="button" class="erp-btn erp-btn-secondary" @click="creating=false">取消</button></div>

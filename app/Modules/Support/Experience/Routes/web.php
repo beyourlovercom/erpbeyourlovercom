@@ -12,6 +12,16 @@ Route::middleware(['web', 'auth'])->prefix('/customers/library/{customer}/suppor
 });
 
 Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->group(function (): void {
+    Route::get('/reports', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/export', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'export'])->name('reports.export');
+    Route::get('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'index'])->name('lost-parcels.index');
+    Route::post('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'store'])->name('lost-parcels.store');
+    Route::get('/lost-parcels/export', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'export'])->name('lost-parcels.export');
+    Route::patch('/lost-parcels/{record}/complete', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'complete'])->whereNumber('record')->name('lost-parcels.complete');
+    Route::get('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'index'])->whereNumber('ticket')->name('factory-cases.index');
+    Route::post('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'store'])->whereNumber('ticket')->name('factory-cases.store');
+    Route::get('/{ticket}/factory-cases/{case}/evidence', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'evidence'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.evidence');
+    Route::post('/{ticket}/factory-cases/{case}/export', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'export'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.export');
     Route::get('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'index'])->name('index');
     Route::get('/quality', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'quality'])->name('quality');
     Route::post('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'store'])->name('store');
