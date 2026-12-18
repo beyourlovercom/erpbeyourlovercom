@@ -23,7 +23,11 @@ final class TicketLostParcelController
         $rows = $this->register->rows($actor);
         $warehouseIds = (clone $rows)->distinct()->pluck($table.'.warehouse_id');
         $warehouses = DB::table('warehouses')->whereIn('id', $warehouseIds)->orderBy('id')->get(['id','name']);
-        $filters = $request->validate(['warehouse_id' => ['nullable','integer','min:1'], 'status' => ['nullable','in:open,completed']]);
+        $filters = $request->validate([
+            'warehouse_id' => ['nullable','integer','min:1'], 'status' => ['nullable','in:open,completed'],
+            'ticket_id' => ['sometimes','required','integer','min:1'],
+        ]);
+        $context = isset($filters['ticket_id']) ? $this->register->context($actor, (int) $filters['ticket_id']) : null;
         if (isset($filters['warehouse_id'])) {
             $rows->where($table.'.warehouse_id', $filters['warehouse_id']);
         }
@@ -36,7 +40,7 @@ final class TicketLostParcelController
         ])->withQueryString();
         return Inertia::render('Customers/Support/LostParcels', [
             'records' => $records, 'warehouses' => $warehouses, 'filters' => $filters,
-            'canOperate' => $actor->can('customers.operate'),
+            'canOperate' => $actor->can('customers.operate'), 'ticketContext' => $context,
         ]);
     }
 

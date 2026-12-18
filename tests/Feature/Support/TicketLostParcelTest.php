@@ -40,6 +40,34 @@ final class TicketLostParcelTest extends TestCase
             'warehouse'=>$w,'order'=>$o,'shipment'=>$s];
     }
 
+    public function test_ticket_context_returns_only_selectable_original_order_and_waybill_pairs(): void
+    {
+        $this->withoutVite();
+        config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
+        $actor = $this->actor(['logistics.view','orders.view','customers.view','customers.operate']);
+        $one = $this->fixture($actor,'A','00001');
+        $two = $this->fixture($actor,'B','00002');
+        $url = self::URL.'?ticket_id='.$one['payload']['ticket_id'];
+        $this->actingAs($actor)->get(self::URL)->assertOk()->assertInertia(fn ($p) => $p->where('ticketContext', null));
+        $this->get(self::URL.'?ticket_id=99999999')->assertNotFound();
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',1)
+            ->where('ticketContext.pairs.0.order_number','=WEB-A')->where('ticketContext.pairs.0.tracking_number','00001')
+            ->where('ticketContext.pairs.0.warehouse','Synthetic warehouse A'));
+        DB::table('support_ticket_order_links')->insert([
+            'support_ticket_id'=>$one['payload']['ticket_id'],'order_id'=>$two['order'],'linked_by'=>$actor->id,
+        ]);
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',1));
+        $customer = DB::table('orders')->where('id',$one['order'])->value('customer_id');
+        DB::table('orders')->where('id',$two['order'])->update(['customer_id'=>$customer]);
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',2)
+            ->where('ticketContext.pairs.1.order_number','=WEB-B')->where('ticketContext.pairs.1.tracking_number','00002'));
+        DB::table('orders')->where('id',$two['order'])->update(['archived_at'=>now()]);
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',1));
+        DB::table('shipments')->where('id',$one['shipment'])->update(['shipped_at'=>null]);
+        $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('ticketContext.pairs',0));
+        $this->actingAs($this->actor(['orders.view','customers.view','customers.operate']))->get($url)->assertForbidden();
+    }
+
     public function test_registration_export_and_manual_close_are_scoped_and_idempotent(): void
     {
         $this->withoutVite();

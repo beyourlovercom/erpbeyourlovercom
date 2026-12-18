@@ -32,15 +32,52 @@ final class LostParcelRegister
             ->when(!$actor->can('system.permissions.manage'), fn (Builder $q) => $q->whereNull('orders.archived_at'));
     }
 
+    public function context(User $actor, int $ticketId): array
+    {
+        $ticket = SupportTicket::query()->findOrFail($ticketId);
+        $orders = $this->linkedOriginalOrders($ticket)
+            ->whereNotNull('external_order_number')->with('shipment.warehouse')
+            ->orderBy('id')->limit(101)->get();
+        abort_if($orders->count() > 100, 422, '关联订单过多，无法核实候选运单。');
+        $pairs = [];
+        foreach ($orders->groupBy(fn (Order $order) => mb_strtolower(trim($order->external_order_number))) as $number => $matches) {
+            // An ambiguous external identifier must not become selectable even
+            // if only one of the matching orders was shipped.
+            if ($number === '' || $matches->count() !== 1) continue;
+            $order = $matches->first();
+            $shipment = $order->shipment;
+            if (!TicketWorkbenchAccess::orderAllowed($actor, $order) || !$shipment?->warehouse
+                || !$shipment->shipped_at || trim($order->external_order_number) !== $order->external_order_number) continue;
+            $key = $this->key((string) $shipment->tracking_number);
+            if ($key === '' || !$this->historyMatches($order, $key)) continue;
+            $pairs[] = ['order_number' => $order->external_order_number,
+                'warehouse' => $shipment->warehouse->name, 'tracking_number' => $shipment->tracking_number];
+        }
+        return ['id' => $ticket->id, 'number' => $ticket->ticket_number, 'pairs' => $pairs];
+    }
+
+    private function linkedOriginalOrders(SupportTicket $ticket)
+    {
+        return Order::query()->whereIn('id', DB::table('support_ticket_order_links')
+            ->where('support_ticket_id', $ticket->id)->select('order_id'))
+            ->where('customer_id', $ticket->customer_id)->where('order_kind', OrderKind::Customer->value)
+            ->whereNull('fulfillment_parent_id');
+    }
+
+    private function historyMatches(Order $order, string $key): bool
+    {
+        $other = $order->shipmentAttempts()->whereNotNull('shipped_at')->whereNotNull('tracking_number')
+            ->limit(51)->pluck('tracking_number');
+        return $other->count() <= 50 && !$other->contains(fn ($t) => $this->key($t) !== $key);
+    }
+
     public function register(User $actor, int $ticketId, string $orderNumber, string $trackingNumber): void
     {
         try {
             DB::transaction(function () use ($actor, $ticketId, $orderNumber, $trackingNumber): void {
                 $ticket = SupportTicket::query()->lockForUpdate()->findOrFail($ticketId);
                 $checkedOrderNumber = trim($orderNumber);
-                $orderIds = DB::table('support_ticket_order_links')->where('support_ticket_id', $ticketId)->pluck('order_id');
-                $orders = Order::query()->whereIn('id', $orderIds)
-                    ->where('customer_id', $ticket->customer_id)->where('order_kind', OrderKind::Customer->value)
+                $orders = $this->linkedOriginalOrders($ticket)
                     ->where('external_order_number', $checkedOrderNumber)->limit(2)->lockForUpdate()->get();
                 abort_unless($orders->count() === 1, 422, '工单必须已关联一个具有该完整客户订单号的原始订单。');
                 $order = $orders->first();
@@ -49,9 +86,7 @@ final class LostParcelRegister
                 $key = $this->key($trackingNumber);
                 abort_unless($shipment && $shipment->warehouse_id && $shipment->shipped_at
                     && $key !== '' && $key === $this->key((string) $shipment->tracking_number), 422, '运单须匹配该订单已发货的原始运单，并有明确发货仓。');
-                $otherTrackings = $order->shipmentAttempts()->whereNotNull('shipped_at')->whereNotNull('tracking_number')
-                    ->limit(51)->pluck('tracking_number');
-                abort_if($otherTrackings->count() > 50 || $otherTrackings->contains(fn ($t) => $this->key($t) !== $key), 422, '存在不同历史运单，请先核实原始丢件运单。');
+                abort_unless($this->historyMatches($order, $key), 422, '存在不同历史运单，请先核实原始丢件运单。');
                 $existing = DB::table(self::TABLE)->where('shipment_id', $shipment->id)->lockForUpdate()->first();
                 if ($existing) {
                     abort_unless((int) $existing->support_ticket_id === $ticketId
