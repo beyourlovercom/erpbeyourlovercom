@@ -44,11 +44,14 @@ describe('Exmail V1.5 shared workspace', () => {
         await nextTick()
         expect(view.root.textContent).toContain('此入口未提供正文，请到企业邮箱查看')
         expect(view.button('AI 回复').disabled).toBe(true)
-        expect(view.button('关联订单').disabled).toBe(true)
+        expect(view.button('连订单').disabled).toBe(true)
+        expect(view.button('转工单').disabled).toBe(true)
+        expect(view.button('连订单').closest('details')).toBeNull()
+        expect(view.button('转工单').closest('details')).toBeNull()
     })
 
     it('hands off real commands by message ID but renders body/quote as inert text', async () => {
-        const view = mount({ capabilities: { compose: true, reply: true, order: true }, activeId: row.id,
+        const view = mount({ capabilities: { compose: true, reply: true, order: true, ticket: true }, activeId: row.id,
             message: { ...row, body: '<img src=bad>', quote: { text: '<script>fixture</script>' }, attachments: [
                 { id: 'safe', label: 'fixture.pdf', href:'/scoped/file' },
                 { id: 'unsafe', label: 'unsafe.pdf', href:'https://example.invalid/file' },
@@ -57,8 +60,9 @@ describe('Exmail V1.5 shared workspace', () => {
         view.root.querySelector<HTMLButtonElement>('.exmail-mailtap')!.click()
         await nextTick()
         view.button('回复').click()
-        view.button('关联订单').click()
-        expect(view.action).toEqual([{ kind: 'compose' }, { kind: 'reply', messageId: row.id }, { kind:'order',messageId:row.id }])
+        view.button('连订单').click()
+        view.button('转工单').click()
+        expect(view.action).toEqual([{ kind: 'compose' }, { kind: 'reply', messageId: row.id }, { kind:'order',messageId:row.id }, { kind:'ticket',messageId:row.id }])
         expect(view.root.querySelector('img,script')).toBeNull()
         expect(view.root.querySelector('[href="/scoped/file"]')).not.toBeNull()
         expect(view.root.querySelector('[href^="https:"]')).toBeNull()

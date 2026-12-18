@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailLabel } from './components/exmailWorkspaceTypes'
 import { label as ticketStatusLabel } from '../../Customers/Support/ticketWorkbenchLabels'
 import { mailAssociationLabel, safeTicketUrl } from './components/supportMailAssociation'
@@ -61,6 +62,8 @@ async function markupAction(action: ExmailAction) {
     if ((action.kind !== 'order' && action.kind !== 'ticket') || !props.canLink || !active.value
         || action.messageId !== active.value.id || (action.kind === 'ticket' && !props.ticketLinksEnabled)) return
     kind.value = action.kind === 'ticket' ? 'tickets' : 'orders'
+    if (action.kind === 'order' && await request('list', undefined, true)) return
+    if (active.value?.id !== action.messageId) return
     panel.value = true
     await nextTick()
     searchInput.value?.focus()
@@ -90,7 +93,7 @@ async function startReplace() {
     await nextTick()
     searchInput.value?.focus()
 }
-async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?: number) {
+async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?: number, navigateOrder = false) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
     const ticket = kind.value
@@ -124,6 +127,13 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
         if (props.ticketLinksEnabled && ['add', 'remove', 'replace'].includes(op)) needsRefresh = true
         revision = data.revision
         results.value = data[ticket]
+        if (navigateOrder && ticket === 'orders' && op === 'list') {
+            const destination = onlyLinkedOrderPath(results.value, window.location.origin)
+            if (destination) {
+                router.visit(destination)
+                return true
+            }
+        }
         mode.value = op
         matchedQuery = op === 'search' ? term : ''
         feedback.value = op === 'replace' ? '已改派。' : op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
@@ -137,6 +147,7 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
         if (stamp === scope) busy.value = false
     }
 }
+function orderPath(row: Result) { return orderDetailPath(row, window.location.origin) }
 </script>
 
 <template>
@@ -179,7 +190,8 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
             <p v-if="feedback" role="status">{{ feedback }}</p>
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
               <div class="support-result">
-                <strong>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</strong>
+                <strong><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
+                  <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</strong>
                 <span v-if="kind === 'tickets' && row.subject">{{ row.subject }}</span>
                 <small v-if="kind === 'tickets' && (row.status || typeof row.mailCount === 'number')">
                   <span v-if="row.status">{{ ticketStatusLabel(row.status) }}</span>
