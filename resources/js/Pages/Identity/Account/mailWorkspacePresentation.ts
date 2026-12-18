@@ -1,0 +1,50 @@
+/** Text only: values come from the mail worker's inert MIME projection, not raw HTML. */
+export function mailSnippet(value: string): string {
+    return value?.split(/\r?\n/).find((line) => line.trim())?.trim() ?? ''
+}
+
+export function makeMailQuote(sender: string, sentAt: string, text: string): string {
+    const original = text?.replace(/\r\n?/g, '\n').trim()
+    if (!original) return ''
+    // Trim long originals only; never discard the user's typed body or decode entity literals.
+    const maxBytes = 30_000
+    const encoder = new TextEncoder()
+    const lines: string[] = []
+    let used = 0
+    let truncated = false
+    for (const line of original.split('\n')) {
+        const quoted = line ? '> ' + line : '>'
+        const bytes = encoder.encode(quoted).length + 1
+        if (used + bytes > maxBytes) {
+            // Clip at a Unicode character boundary, even for unusually long lines.
+            const remaining = maxBytes - used - 1
+            if (remaining > 0) {
+                let partial = ''
+                for (const char of quoted) {
+                    const charSize = encoder.encode(char).length
+                    if (used + charSize >= maxBytes) break
+                    partial += char
+                    used += charSize
+                }
+                if (partial) lines.push(partial)
+            }
+            truncated = true
+            break
+        }
+        used += bytes
+        lines.push(quoted)
+    }
+    const headerPart = (value: string) => (value ?? '').replace(/[\r\n]+/g, ' ').trim()
+    const who = headerPart(sender)
+    const when = headerPart(sentAt)
+    return [when && who ? when + '，' + who + ' 写道：' : (who || when) ? (who || when) + ' 写道：' : '原邮件：',
+        ...lines, ...(truncated ? ['> [其余引用已省略]'] : [])].join('\n')
+}
+
+export function appendMailQuote(body: string, quote: string): string {
+    const result = quote && body.trim() ? body + '\n\n' + quote : body
+    if (new TextEncoder().encode(result).length > 250_000) {
+        throw new Error('邮件正文及引用超过 250 KB；请缩短正文或取消引用。')
+    }
+    return result
+}
