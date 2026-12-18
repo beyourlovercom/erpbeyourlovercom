@@ -50,3 +50,30 @@ describe('human editorial confirmation', () => {
         expect(captured).toHaveBeenCalledWith('/marketing/blog-publishing/1/review', expect.objectContaining({ title: 'Synthetic first paragraph' }))
     })
 })
+
+it('submits only body actions and updates the isolated preview immediately', async () => {
+    captured.mockClear()
+    const wrapper = review({ title:'Edited title', body_blocks:[
+        {id:1,kind:'h2',text:'Section title',preview_html:'<h2>Section title</h2>',section:'Section title',image:null,alt:'',link:''},
+        {id:2,kind:'text',text:'Writer note',preview_html:'<p>Writer note</p>',section:'Section title',image:null,alt:'',link:''},
+        {id:3,kind:'image',text:'',preview_html:'',section:'Section title',image:'image-1',alt:'Source ALT',link:''},
+    ]})
+    const click=async (label:string,scope=wrapper)=>{const btn=scope.findAll('button').find(b=>b.text()===label); expect(btn).toBeTruthy(); await btn!.trigger('click')}
+    await click('不发布',wrapper.get('#blog-block-2') as never)
+    expect(wrapper.get('#blog-body-preflight').text()).not.toContain('Writer note')
+    await click('已排除')
+    await click('恢复发布',wrapper.get('#blog-block-2') as never)
+    expect(wrapper.get('#blog-body-preflight').text()).toContain('Writer note')
+    await click('只看图片')
+    expect(wrapper.findAll('.body-card')).toHaveLength(1)
+    await click('使用本节 H2')
+    const img=wrapper.get('#blog-block-3')
+    await img.get('input[placeholder="留空表示不加链接"]').setValue('ftp://example.com/file')
+    expect(wrapper.get('#blog-body-preflight img').attributes('alt')).toBe('Section title')
+    expect(wrapper.get('#blog-body-preflight').find('a').exists()).toBe(false)
+    await img.get('input[placeholder="留空表示不加链接"]').setValue('https://example.com/item')
+    expect(wrapper.get('#blog-body-preflight a').attributes('href')).toBe('https://example.com/item')
+    expect(captured.mock.calls.filter(call=>call[0]==='/marketing/blog-publishing/1/review')).toHaveLength(0)
+    await wrapper.get('form').trigger('submit')
+    expect(captured).toHaveBeenCalledWith('/marketing/blog-publishing/1/review',expect.objectContaining({body_review:{excluded:[],images:{'image-1':{alt:'Section title',link:'https://example.com/item'}}}}))
+})

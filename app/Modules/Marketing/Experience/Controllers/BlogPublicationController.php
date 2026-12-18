@@ -8,7 +8,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
-use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response;
 
 final class BlogPublicationController
 {
@@ -72,7 +72,7 @@ final class BlogPublicationController
             'filters' => ['search' => $search, 'status' => $status],
             'counts' => $counts,
             'jobs' => $jobs,
-        ]);
+        ])->toResponse($request)->header('Cache-Control', 'private, no-store');
     }
 
     public function store(Request $request, BlogPublicationService $service): RedirectResponse
@@ -102,7 +102,9 @@ final class BlogPublicationController
     public function editorialCover(Request $request, BlogPublication $blogPublication, BlogPublicationService $service): \Symfony\Component\HttpFoundation\Response
     {
         $this->owner($request, $blogPublication);
-        try { [$bytes, $mime] = $service->editorialCover($blogPublication); }
+        $key = $request->query('image', 'cover');
+        abort_unless(is_string($key), 404);
+        try { [$bytes, $mime] = $service->editorialCover($blogPublication, $key); }
         catch (\Throwable) { abort(404); }
         return response($bytes)->header('Content-Type', $mime)->header('Cache-Control', 'private, no-store')->header('X-Content-Type-Options','nosniff');
     }
@@ -114,7 +116,7 @@ final class BlogPublicationController
             'revision' => ['required','string','size:64','regex:/^[a-f0-9]{64}$/D'],
         ]);
         // Editorial fields are suggestions. Only the immutable review revision is required.
-        $data += $request->only(['title','seo_title','slug','tags','category_ids','category_hint']);
+        $data += $request->only(['title','seo_title','slug','tags','category_ids','category_hint','body_review']);
         try {
             $state = $service->confirmEditorial($blogPublication->id, (int) $request->user()->id, $data);
             return redirect()->route('marketing.blog-publishing')->with('success', $state === 'ready'

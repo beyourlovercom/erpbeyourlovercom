@@ -140,14 +140,16 @@ final class BlogPublicationService
             'seo_title' => mb_substr((string) ($article['seo']['seo_title'] ?? ''), 0, 200),
             'slug' => mb_substr((string) $article['slug'], 0, 180), 'tags' => $article['tags'],
             'category_ids' => array_values(array_unique($ids)), 'category_hint' => mb_substr($hint, 0, 300),
-            'has_cover' => isset($article['media']['cover'])];
+            'has_cover' => isset($article['media']['cover']),
+            'body_blocks' => $job->provider === 'native' ? BlogEditorialBody::describe($article) : []];
     }
 
-    public function editorialCover(BlogPublication $job): array
+    public function editorialCover(BlogPublication $job, string $key = 'cover'): array
     {
         $this->assertTarget($job);
         $article = $this->editorialSnapshot($job);
-        $raw = base64_decode((string) ($article['media']['cover'] ?? ''), true);
+        if ($key !== 'cover' && ($job->provider !== 'native' || !preg_match('/^image-[1-9][0-9]?$/D', $key))) throw new RuntimeException('BLOG_MEDIA_INVALID');
+        $raw = base64_decode((string) ($article['media'][$key] ?? ''), true);
         $info = $raw === false ? false : @getimagesizefromstring($raw);
         if (! $info || ! in_array($info['mime'], ['image/jpeg','image/png','image/webp'], true) || strlen($raw) > 3145728) throw new RuntimeException('BLOG_MEDIA_INVALID');
         return [$raw, $info['mime']];
@@ -173,6 +175,8 @@ final class BlogPublicationService
             array_slice(is_array($input['category_ids'] ?? null) ? $input['category_ids'] : [], 0, 100)), static fn ($v) => $v > 0)));
         $article['category'] = $clean($input['category_hint'] ?? '', 300);
         $humanFinal = $job->provider === 'native';
+        if ($humanFinal && array_key_exists('body_review', $input)) $article = BlogEditorialBody::apply($article, $input['body_review']);
+        if ($humanFinal && $article['title'] === '' && trim((string)($article['html'] ?? '')) === '') throw new RuntimeException('BLOG_CONTENT_EMPTY');
         $article['human_final'] = $humanFinal;
         $preview = $humanFinal ? ['matches'=>[], 'seo_ready'=>true, 'review_hash'=>hash('sha256', $job->job_key.':'.$job->snapshot_hash)]
             : $this->gateway->preview($article['title'], $article['slug']);

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Link, useForm } from '@inertiajs/vue3'
 import { computed } from 'vue'
-import type { BlogEditorialDraft, BlogReviewCategory } from './blogEditorialTypes'
+import type { BlogBodyEdits, BlogEditorialDraft, BlogReviewCategory } from './blogEditorialTypes'
+import BlogBodyReview from './BlogBodyReview.vue'
 
 const props=defineProps<{draft:BlogEditorialDraft; categories:BlogReviewCategory[]; categoryError:string; configured:boolean}>()
 const emit=defineEmits<{reloadCategories:[]}>()
@@ -12,6 +13,7 @@ const form=useForm({
     revision:props.draft.revision, title:recognizedTitle,
     seo_title:props.draft.seo_title, slug:props.draft.slug, tags:props.draft.tags.join(', '),
     category_ids:[...props.draft.category_ids], category_hint:props.draft.category_hint,
+    body_review: {excluded:[], images:{}} as BlogBodyEdits,
 })
 const categoryMissing=computed(()=>form.category_ids.some(id=>!props.categories.some(c=>c.id===id)))
 const tags=computed(()=>[...new Map(form.tags.split(/[,，]/).map(x=>x.trim()).filter(Boolean).map(x=>[x.toLowerCase(),x])).values()])
@@ -24,6 +26,7 @@ const errs:Record<string,string>={
     BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接暂不可用。',
     BLOG_CATEGORY_UNKNOWN:'所选 WordPress 分类已变更，请重读分类后确认。',
     BLOG_CATEGORY_SELECTION_REQUIRED:'请选择至少一个 WordPress 分类。',
+    BLOG_CONTENT_EMPTY:'没有可发布的正文和标题。请恢复至少一项正文，或填写标题。',
 }
 const errors = computed(()=>Object.entries(form.errors).map(([k,v])=>k==='editorial'?(errs[v as string]||'提交未确认，请查发布记录后再试。'):v))
 function confirm(){
@@ -68,6 +71,7 @@ function confirm(){
         <a v-if="draft.source_url.startsWith('https://docs.google.com/document/d/')" :href="draft.source_url" target="_blank" rel="noopener noreferrer">打开 Google Docs 原稿 ↗</a>
       </aside>
     </div>
+    <BlogBodyReview v-if="native && (draft.body_blocks?.length || 0)>0" v-model="form.body_review" :blocks="draft.body_blocks || []" :job-id="draft.id" :title="form.title"/>
     <div class="review-bar"><p>确认后按现有规则排期。即使标题或网址重复，也会新建，不覆盖原文；缺失或无效的可选资料会略过。</p><div><Link href="/marketing/blog-publishing" class="erp-btn erp-btn-secondary">返回上传资料</Link><button class="erp-btn erp-btn-primary" type="submit" :disabled="form.processing || !configured">{{form.processing?'确认中…':'确认发布'}}</button></div></div>
   </form>
 </section>

@@ -196,6 +196,36 @@ final class BlogPublicationWorkflowTest extends TestCase
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
     }
 
+    public function test_body_review_serves_only_owned_images_and_confirms_only_selected_source_blocks(): void
+    {
+        $this->fakeProviders(false);
+        config(['blog_publishing.driver'=>'native','blog_publishing.native_url'=>'https://'.self::Host,
+            'blog_publishing.native_username'=>'testing','blog_publishing.native_application_password'=>'testing']);
+        $user=$this->user(); $other=$this->user();
+        $this->actingAs($user)->post('/marketing/blog-publishing',['source_url'=>self::Source])->assertRedirect();
+        $job=BlogPublication::query()->sole();
+        $path='blog-publications/'.$job->job_key.'/snapshot.json';
+        $article=json_decode(Storage::disk('local')->get($path),true);
+        $article['html']='<h2>Title topic</h2><p>Writer note</p><p><img src="BLOG_MEDIA_image-1_END" alt=""></p><p>Real material.</p>';
+        $article['media']['image-1']=self::Png;
+        $original=json_encode($article, JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+        Storage::disk('local')->put($path,$original);
+        $job->update(['snapshot_hash'=>hash('sha256',$original)]);
+        $review='/marketing/blog-publishing/'.$job->id.'/review';
+        $this->get('/marketing/blog-publishing?review='.$job->id)->assertOk()->assertInertia(fn (Assert $page)=>$page
+            ->where('editorial.body_blocks.2.alt','Title topic')->where('editorial.body_blocks.2.image','image-1')->missing('editorial.media'));
+        $this->get($review.'/cover?image=image-1')->assertOk()->assertHeader('Content-Type','image/png');
+        $this->get($review.'/cover?image=image-2')->assertNotFound();
+        $this->actingAs($other)->get($review.'/cover?image=image-1')->assertForbidden();
+        $this->actingAs($user)->post($review,['revision'=>$job->snapshot_hash,'body_review'=>['excluded'=>[2],'images'=>['image-1'=>['link'=>'https://example.org/quote','alt'=>'A specific alt']]]])->assertRedirect('/marketing/blog-publishing');
+        $job->refresh();
+        $snapshot=json_decode(Storage::disk('local')->get('blog-publications/'.$job->job_key.'/snapshot-'.$job->snapshot_hash.'.json'),true);
+        self::assertSame($original,Storage::disk('local')->get($path));
+        self::assertStringNotContainsString('Writer note',$snapshot['html']);
+        self::assertStringContainsString('<a href="https://example.org/quote"><img src="BLOG_MEDIA_image-1_END" alt="A specific alt"></a>',$snapshot['html']);
+        self::assertSame('ready',$job->status);
+    }
+
     public function test_existing_native_conflict_can_be_confirmed_without_cover_and_optional_metadata(): void
     {
         $this->fakeProviders(false);
