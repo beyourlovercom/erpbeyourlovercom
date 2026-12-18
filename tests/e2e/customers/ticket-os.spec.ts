@@ -87,5 +87,7 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.goto('/ticket-os/reports')
     await expect(page.locator('#main-content').getByRole('heading',{name:'工单月度统计',exact:true})).toBeVisible()
     await expect(page.getByText('T57 browser fixture')).toHaveCount(0)
+    await expect(page.locator('#main-content').getByRole('link',{name:'返回工单中心',exact:true})).toHaveAttribute('href','/ticket-os')
+    await expect(page.locator('#main-content').getByRole('link',{name:'导出本期 XLSX',exact:true})).toBeVisible()
     await guard.assertClean()
 })
