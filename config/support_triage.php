@@ -1,5 +1,6 @@
 <?php
 return [
+    'thread_suggestions' => env('SUPPORT_TRIAGE_THREAD_SUGGESTIONS', false),
     'enabled' => env('SUPPORT_TRIAGE_ENABLED', false),
     'vita_actor_id' => (int) env('SUPPORT_TRIAGE_VITA_ID', 0),
     'mailbox' => env('SUPPORT_TRIAGE_MAILBOX_ID', ''),

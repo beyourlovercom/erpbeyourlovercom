@@ -169,7 +169,13 @@ final class MailboxWorkspaceController
 
     public function message(Request $request, string $mailbox, string $message): JsonResponse
     {
-        return $this->respond($this->call($request,$mailbox,'GET','messages/'.$message));
+        $result = $this->call($request, $mailbox, 'GET', 'messages/'.$message);
+        if ($result['status'] === 200 && SupportTriageAccess::allows($request->user())
+            && $mailbox === SupportTriageAccess::mailbox()) {
+            $result['data']['ticketSuggestion'] = app(\App\Modules\Support\Application\SupportMailThreadProjection::class)
+                ->suggestionFor($request->user(), $mailbox, $message);
+        }
+        return $this->respond($result);
     }
 
     public function attachment(Request $request, string $mailbox, string $message, string $part): Response

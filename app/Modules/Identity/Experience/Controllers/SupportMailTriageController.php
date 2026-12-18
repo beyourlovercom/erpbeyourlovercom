@@ -6,6 +6,7 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\MailOrderLinks;
 use App\Modules\Support\Application\SupportMailTicketLinks;
 use App\Modules\Support\Application\SupportMailTimeline;
+use App\Modules\Support\Application\SupportMailThreadProjection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -46,6 +47,29 @@ final class SupportMailTriageController
         // Replays never rewrite projected fields, revisions, or links.
         DB::transaction(fn () => DB::table('support_mail_index')->insertOrIgnore($rows));
         return response()->json(['accepted' => array_column($rows, 'id')])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function threads(Request $request, SupportMailThreadProjection $projection)
+    {
+        $this->mailbox();
+        abort_unless($projection->enabled(), 404);
+        $key = (string) config('support_triage.push_key');
+        abort_unless(strlen($key) >= 32 && hash_equals($key, (string) $request->bearerToken()), 403);
+        abort_if(strlen($request->getContent()) > 18000, 413);
+        abort_unless($request->isJson() && array_diff(array_keys($request->all()), ['version', 'rows']) === [], 422);
+        $payload = $request->validate([
+            'version' => 'required|integer|in:2',
+            'rows' => 'required|array|min:1|max:50',
+            'rows.*' => 'required|array:id,parent_id,sender_verified',
+            'rows.*.id' => ['required','string','distinct','regex:/^[a-f0-9]{32}$/D'],
+            'rows.*.parent_id' => ['present','nullable','string','regex:/^[a-f0-9]{32}$/D'],
+            'rows.*.sender_verified' => 'required|boolean',
+        ]);
+        foreach ($payload['rows'] as $row) {
+            // V2 has no independently authenticated sender evidence. Do not allow assertions in this field.
+            abort_unless($row['sender_verified'] === false && $row['parent_id'] !== $row['id'], 422);
+        }
+        return response()->json($projection->accept($payload['rows']))->header('Cache-Control', 'private, no-store');
     }
 
     private function vita(Request $request): User

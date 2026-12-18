@@ -235,4 +235,64 @@ final class SupportMailTriageTest extends TestCase
         $this->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p->where('messages.total', 0));
     }
 
+
+    public function test_thread_projection_is_idempotent_and_only_suggests_with_manual_veto(): void
+    {
+        $this->withoutVite();
+        $actor = User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        foreach (['orders.view', 'customers.view'] as $key) {
+            $actor->customPermissions()->attach(Permission::firstOrCreate(['key'=>$key], ['label'=>$key]));
+        }
+        if (!Schema::hasTable('support_ticket_order_links')) $this->createTicketOrderFixtureTable();
+        $box=str_repeat('e',32); $parent=str_repeat('1',32); $child=str_repeat('2',32); $another=str_repeat('3',32); $missing=str_repeat('4',32);
+        $key=str_repeat('z',40); $post='/integration/support-mail/threads';
+        config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$box,'support_triage.vita_actor_id'=>$actor->id,
+            'support_triage.push_key'=>$key,'ticket_os.enabled'=>true,'ticket_os.support_mail_integration_enabled'=>true]);
+        $order=DB::table('orders')->insertGetId(['internal_order_number'=>'OID-EVIDENCE','external_order_number'=>'FIXTURE-XYZ',
+            'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-18','order_status'=>'completed']);
+        $ticket=DB::table('support_tickets')->insertGetId(['customer_id'=>null,'subject'=>'Synthetic delivery','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $rel=['support_ticket_id'=>$ticket,'order_id'=>$order];
+        if (Schema::hasColumn('support_ticket_order_links','linked_by')) $rel+=['linked_by'=>$actor->id,'created_at'=>now(),'updated_at'=>now()];
+        DB::table('support_ticket_order_links')->insert($rel);
+        $link=['mailbox'=>$box,'object_type'=>'support_ticket','object_id'=>$ticket,'actor_id'=>$actor->id,'linked_at'=>now()];
+        DB::table('mail_business_links')->insert($link+['message'=>$parent]);
+        foreach ([$parent=>70,$child=>90,$another=>80] as $id=>$time) {
+            DB::table('support_mail_index')->insert(['id'=>$id,'received_at'=>$time,'direction'=>'inbox','subject'=>'Re: #FIXTURE-XYZ']);
+        }
+        $packet=['version'=>2,'rows'=>[['id'=>$child,'parent_id'=>$parent,'sender_verified'=>false]]];
+        $auth=['Authorization'=>'Bearer '.$key];
+        $this->postJson($post,$packet,$auth)->assertNotFound();
+        config(['support_triage.thread_suggestions'=>true]);
+        $this->postJson($post,$packet)->assertForbidden();
+        $forged=$packet; $forged['rows'][0]['sender_verified']=true;
+        $this->postJson($post,$forged,$auth)->assertUnprocessable();
+        $raw=$packet; $raw['rows'][0]['body']='forbidden';
+        $this->postJson($post,$raw,$auth)->assertUnprocessable();
+        $partial=$packet; $partial['rows'][]=['id'=>$missing,'parent_id'=>$parent,'sender_verified'=>false];
+        $this->postJson($post,$partial,$auth)->assertConflict();
+        $this->assertDatabaseHas('support_mail_index',['id'=>$child,'thread_projected_at'=>null]);
+        $this->postJson($post,$packet,$auth)->assertOk()->assertExactJson(['version'=>2,'accepted'=>[$child]]);
+        $this->postJson($post,$packet,$auth)->assertOk()->assertExactJson(['version'=>2,'accepted'=>[$child]]);
+        $svc=app(\App\Modules\Support\Application\SupportMailThreadProjection::class);
+        $s=$svc->suggestionFor($actor->fresh(),$box,$child);
+        $this->assertSame('/ticket-os/'.$ticket,$s['url']??null);
+        $this->assertFalse($s['automatic']);
+        $this->assertDatabaseCount('mail_business_links',1);
+        DB::table('support_tickets')->where('id',$ticket)->update(['status'=>'closed']);
+        $this->assertNull($svc->suggestionFor($actor->fresh(),$box,$child));
+        DB::table('support_tickets')->where('id',$ticket)->update(['status'=>'open']);
+        DB::table('support_mail_index')->where('id',$child)->update(['subject'=>'Reference #OTHER-1234']);
+        $this->assertNull($svc->suggestionFor($actor->fresh(),$box,$child));
+        DB::table('support_mail_index')->where('id',$child)->update(['subject'=>'Re: #FIXTURE-XYZ']);
+        DB::table('mail_business_links')->insert($link+['message'=>$child,'removed_at'=>now(),'removed_by'=>$actor->id]);
+        $this->postJson($post,$packet,$auth)->assertOk();
+        $this->assertNull($svc->suggestionFor($actor->fresh(),$box,$child));
+        $this->assertDatabaseMissing('mail_business_links',['message'=>$child,'removed_at'=>null]);
+        $conflict=$packet; $conflict['rows'][0]['parent_id']=$another;
+        $this->postJson($post,$conflict,$auth)->assertOk();
+        $this->assertDatabaseHas('support_mail_index',['id'=>$child,'thread_conflicted'=>true,'thread_parent_id'=>$parent]);
+        $this->assertNull($svc->suggestionFor(User::factory()->create(),$box,$child));
+        $this->assertDatabaseCount('support_tickets',1);
+    }
+
 }

@@ -21,7 +21,8 @@ type Row = {
     unread?: boolean | null
     starred?: boolean | null
 }
-type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
+type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string;
+    ticketSuggestion?: { ticketNumber:string; subject:string; status:string; url:string; basis:string; automatic:boolean } | null }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type Cursor = { epoch: number; before: number } | number
 type Sync = {
@@ -145,6 +146,11 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
         ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null,
         direction: view.value === 'sent' ? 'sent' : 'inbox',
         attachments: (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
+})
+const ticketSuggestion = computed(() => {
+    const item = selected.value?.ticketSuggestion
+    return item?.basis === 'existing_reply_chain' && item.automatic === false
+        && /^\/ticket-os\/[1-9]\d*$/.test(item.url) ? item : null
 })
 const gretaShareBusy = ref(false)
 const gretaShareStatus = ref('')
@@ -466,6 +472,11 @@ async function send() {
             </div>
           </details>
           <small v-if="gretaShareStatus" role="status">{{ gretaShareStatus }}</small>
+          <p v-if="ticketSuggestion" class="order-chip">
+            建议工单（尚未关联）：
+            <Link :href="ticketSuggestion.url">{{ ticketSuggestion.ticketNumber }}</Link>
+            <span>{{ ticketSuggestion.subject }}</span>
+          </p>
           <span v-for="o in orders" :key="o.id" class="order-chip">
             <a :href="o.url">{{ o.number }}</a> {{ o.status }}
             <button type="button" aria-label="解除关联" :disabled="busy" @click="run(() => change('remove', [o.id]))">×</button>
