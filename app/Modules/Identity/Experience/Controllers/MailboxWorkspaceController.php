@@ -16,7 +16,9 @@ final class MailboxWorkspaceController
     public function home(Request $request): \Symfony\Component\HttpFoundation\Response
     {
         $user = $this->internalUser($request);
-        if (SupportTriageAccess::allows($user)) {
+        $canSwitch = SupportTriageAccess::canSwitch($user);
+        abort_if($request->query('view') === 'mailboxes' && !$canSwitch, 403);
+        if (SupportTriageAccess::allows($user) && $request->query('view') !== 'mailboxes') {
             return redirect('/exmail/support-triage')->header('Cache-Control', 'no-store, private');
         }
         $state = 'unavailable';
@@ -34,13 +36,14 @@ final class MailboxWorkspaceController
                     ->unique('id')
                     ->map(fn ($row) => ['id' => $row['id'], 'address' => (string) ($row['address'] ?? '')])
                     ->values()->all();
-                if (count($mailboxes) === 1) {
+                if (!$canSwitch && count($mailboxes) === 1) {
                     return redirect()->route('mail.workspace.show', ['mailbox' => $mailboxes[0]['id']])
                         ->header('Cache-Control', 'no-store, private');
                 }
             }
         }
-        return \Inertia\Inertia::render('Identity/Account/MailWorkspaceHome', compact('state', 'mailboxes'))
+        $support = $canSwitch && SupportTriageAccess::mailbox() !== null;
+        return \Inertia\Inertia::render('Identity/Account/MailWorkspaceHome', compact('state', 'mailboxes', 'canSwitch', 'support'))
             ->toResponse($request)->header('Cache-Control', 'no-store, private');
     }
 
@@ -54,6 +57,7 @@ final class MailboxWorkspaceController
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled'])),
             'canOrders' => $request->user()->can('orders.view'),
+            'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
         ])->toResponse($request)->header('Cache-Control', 'no-store, private');
     }
 
