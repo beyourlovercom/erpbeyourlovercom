@@ -146,6 +146,7 @@ function saveGrant() {
             <div><span>{{ source.address }}</span><br>
               <small class="muted">{{ source.mailbox ? connectionLabel(source.mailbox) : source.name === 'Support' && supportIndex ? '已启用收件索引 · 认证状态未验证' : '未配置或未授权' }}</small>
               <small v-if="source.mailbox" class="muted"> · {{ scopeLabel(source.mailbox.sync_days) }}</small>
+              <small v-if="source.mailbox" class="muted"> · {{ rights(source.mailbox) }}</small>
             </div>
             <div class="directory-actions">
               <Link v-if="source.mailbox?.workspace" class="directory-btn" :href="'/mail/workspace/' + source.mailbox.id">打开工作台</Link>
@@ -173,7 +174,7 @@ function saveGrant() {
       <section class="directory-box settings directory-foot">
         <h2>默认发件设置</h2>
         <div class="mail-body mvp-form-grid">
-          <label>默认邮箱<select :disabled="busy || !defaultRows.length || !sharedActions" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label>
+          <label>默认邮箱<select aria-label="默认邮箱" :disabled="busy || !defaultRows.length || !sharedActions" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label>
           <label>邮件签名<input readonly value="由邮件中心模板与签名模块管理"></label></div>
       </section>
       <div v-if="modal" class="mail-overlay" @click.self="!busy && reset()"><section class="mail-dialog mail-panel" role="dialog" aria-modal="true" aria-labelledby="mail-title"><header><h3 id="mail-title">{{ modal === 'grant' ? '共享邮箱授权' : '配置邮箱' }}</h3><button class="mvp-button" :disabled="busy" @click="reset">关闭</button></header>
