@@ -63,9 +63,14 @@ final class TicketWorkbenchController
         ]);
         abort_if(in_array($f['view'] ?? '', ['mail', 'settings'], true), 404);
         $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
+        $orderIds = $order ? [$order->id] : [];
+        if ($order?->fulfillment_parent_id) {
+            $order = $this->order($request, (int) $order->fulfillment_parent_id);
+            $orderIds[] = $order->id;
+        }
         $query = SupportTicket::query()->with(['customer:id,name', 'assignee:id,name']);
         if ($order) {
-            $query->whereIn('id', DB::table('support_ticket_order_links')->where('order_id', $order->id)->select('support_ticket_id'));
+            $query->whereIn('id', DB::table('support_ticket_order_links')->whereIn('order_id', $orderIds)->select('support_ticket_id'));
         }
         if (filled($f['q'] ?? null)) {
             $search = trim($f['q']);
@@ -102,7 +107,7 @@ final class TicketWorkbenchController
             if($selected)$preview=$this->detailData($actor,$selected);
         }
         return Inertia::render('Customers/Support/Workbench', [
-            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
+            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->external_order_number ?: $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
@@ -127,7 +132,7 @@ final class TicketWorkbenchController
         return [
             'ticket' => [...$this->ticketRow($ticket), 'description' => $ticket->description],
             'orders' => $orders->map(fn ($o) => [
-                'id' => $o->id, 'number' => $o->erp_order_id ?: $o->internal_order_number, 'role' => $o->fulfillment_role,
+                'id' => $o->id, 'number' => $o->external_order_number ?: ($o->erp_order_id ?: $o->internal_order_number), 'role' => $o->fulfillment_role,
                 'origin_id' => $o->fulfillment_origin_id, 'shipment_id' => $o->shipment?->id, 'warehouse' => $o->shipment?->warehouse?->name,
                 'carrier' => $o->shipment?->carrier, 'tracking' => $o->shipment?->tracking_number,
                 'items' => $o->items->map(fn ($i) => ['id' => $i->id, 'sku' => $i->sku, 'name' => $i->product_summary, 'quantity' => $i->quantity])->values(),
@@ -157,19 +162,28 @@ final class TicketWorkbenchController
     public function store(Request $request, SupportTicketService $service, TicketOrderLinkService $links): RedirectResponse
     {
         $actor = $this->actor($request, true);
-        $data = $request->validate([...$this->rules(), 'customer_id' => ['nullable', 'integer', 'exists:customers,id'], 'order_id' => ['nullable', 'integer', 'min:1']]);
-        $order = ! empty($data['order_id']) ? $this->order($request, (int) $data['order_id']) : null;
-        unset($data['order_id']);
-        if ($order) {
-            abort_if(! $order->customer_id || (! empty($data['customer_id']) && (int) $data['customer_id'] !== (int) $order->customer_id), 422, '订单客户未确认或与工单客户不一致。');
-            $data['customer_id'] = $order->customer_id;
+        $data = $request->validate([...$this->rules(),
+            'order_id' => ['required_without:order_number', 'nullable', 'integer', 'min:1'],
+            'order_number' => ['required_without:order_id', 'nullable', 'string', 'max:100'],
+            'customer_id' => ['prohibited'],
+        ]);
+        if (! empty($data['order_id'])) {
+            $order = $this->order($request, (int) $data['order_id']);
+            abort_if(! empty($data['order_number']) && (int) $this->orderByNumber($actor, $data['order_number'])->id !== (int) $order->id,
+                422, '所选订单和填写的订单号不一致。');
+        } else {
+            $order = $this->orderByNumber($actor, $data['order_number']);
         }
-        if (! empty($data['customer_id'])) {
-            abort_if(Customer::query()->findOrFail($data['customer_id'])->archived_at !== null, 422, '请先核对已归档客户。');
-        }
+        // New tickets start from the original order; a derivative can still be linked later.
+        if ($order->fulfillment_parent_id) $order = $this->order($request, (int) $order->fulfillment_parent_id);
+        abort_if($order->archived_at !== null, 422, '不能从已归档订单创建工单。');
+        unset($data['order_id'], $data['order_number'], $data['customer_id']);
+        $data['customer_id'] = $order->customer_id && Customer::query()->whereKey($order->customer_id)->whereNull('archived_at')->exists()
+            ? $order->customer_id : null;
+
         $ticket = DB::transaction(function () use ($service, $actor, $data, $order, $links) {
             $ticket = $service->create($data, $actor);
-            if ($order) $links->link($actor, $ticket, $order);
+            $links->link($actor, $ticket, $order);
             return $ticket;
         });
         return redirect()->route('ticket-os.show', $ticket);
@@ -185,15 +199,20 @@ final class TicketWorkbenchController
     public function link(Request $request, SupportTicket $ticket, TicketOrderLinkService $service): RedirectResponse
     {
         $actor = $this->actor($request, true);
-        $data = $request->validate(['order_number'=>['required','string','max:100'],'confirmed_customer_id'=>['nullable','integer','min:1'],'identity_evidence'=>['nullable','string','max:1000']]);
-        $orders = Order::query()->where('erp_order_id',trim($data['order_number']))
-            ->when($ticket->customer_id,fn($q)=>$q->where('customer_id',$ticket->customer_id))->limit(2)->get();
-        abort_unless($orders->count()===1&&TicketWorkbenchAccess::orderAllowed($actor,$orders->first()),422,'没有找到唯一可访问订单，请核对完整前台订单号。');
-        if($ticket->customer_id===null){
-            abort_unless(!empty($data['confirmed_customer_id'])&&filled($data['identity_evidence']??null),422,'先人工核实客户档案编号及依据。');
-            $service->verifyCustomerAndLink($actor,$ticket,$orders->first(),(int)$data['confirmed_customer_id'],$data['identity_evidence']);
-        }else $service->link($actor,$ticket,$orders->first());
+        $data = $request->validate(['order_number'=>['required','string','max:100']]);
+        $service->link($actor, $ticket, $this->orderByNumber($actor, $data['order_number']));
         return redirect()->route('ticket-os.show', $ticket);
+    }
+
+    private function orderByNumber(User $actor, string $raw): Order
+    {
+        $term = trim($raw);
+        $terms = array_values(array_unique([$term, ltrim($term, '#')]));
+        abort_if($terms[count($terms) - 1] === '', 422, '请输入完整订单号。');
+        $orders = Order::query()->where(fn ($q) => $q->whereIn('external_order_number', $terms)->orWhereIn('erp_order_id', $terms))
+            ->limit(2)->get();
+        abort_unless($orders->count() === 1 && TicketWorkbenchAccess::orderAllowed($actor, $orders->first()), 422, '没有找到唯一可访问订单，请核对完整订单号。');
+        return $orders->first();
     }
 
     public function diagnose(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse

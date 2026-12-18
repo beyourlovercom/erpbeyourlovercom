@@ -11,6 +11,7 @@ test('Ticket OS creates, diagnoses, updates and reloads a real local support tic
     await expect(page.getByRole('heading', { name: '全部工单', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '新建工单', exact: true }).click();
     await page.getByLabel('主题', { exact: true }).fill('E2E synthetic complaint');
+    await page.getByLabel('完整订单号', { exact: true }).fill('TICKET-E2E-ORDER');
     await page.getByLabel('客户反馈与处理描述').fill('Synthetic failure');
     await page.getByRole('button', { name: '保存工单', exact: true }).click();
     await expect(page).toHaveURL(/\/ticket-os\/\d+$/u);
@@ -45,6 +46,7 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
       await page.goto('/ticket-os')
       await page.getByRole('button',{name:'新建工单',exact:true}).click()
       await page.getByLabel('主题',{exact:true}).fill(name)
+      await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
       await page.getByRole('button',{name:'保存工单',exact:true}).click()
       await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     }

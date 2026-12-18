@@ -123,5 +123,24 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>8])->assertConflict();
         $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->assertDatabaseHas('mail_business_links',['object_type'=>'support_ticket','object_id'=>$ticket,'removed_by'=>$vita->id]);
+        $guestOrder = DB::table('orders')->insertGetId(['internal_order_number'=>'PRIVATE-GUEST',
+            'external_order_number'=>'GUEST-1','source_type'=>'manual','order_kind'=>'customer',
+            'order_date'=>'2026-12-15','order_status'=>'completed']);
+        $before = DB::table('customers')->count();
+        config(['ticket_os.support_mail_integration_enabled'=>true]);
+        $this->post('/ticket-os',['subject'=>'Guest order issue','priority'=>'normal','order_id'=>$guestOrder])->assertRedirect();
+        $guestTicket=DB::table('support_tickets')->where('subject','Guest order issue')->value('id');
+        $this->assertDatabaseHas('support_tickets',['id'=>$guestTicket,'customer_id'=>null]);
+        $this->postJson($tickets,['op'=>'search','query'=>'#GUEST-1'])->assertOk()->assertJsonCount(1,'tickets')
+            ->assertJsonPath('tickets.0.id',$guestTicket)
+            ->assertJsonPath('tickets.0.customer',null)
+            ->assertJsonPath('tickets.0.url',route('ticket-os.show',$guestTicket));
+        $this->postJson($tickets,['op'=>'add','query'=>'GUEST-1','ids'=>[$ticket],'revision'=>9])->assertNotFound();
+        $this->postJson($tickets,['op'=>'add','query'=>'GUEST-1','ids'=>[$guestTicket],'revision'=>9])->assertOk()->assertJsonCount(1,'tickets');
+        $this->postJson($tickets,['op'=>'remove','ids'=>[$guestTicket],'revision'=>10])->assertOk()->assertJsonCount(0,'tickets');
+        $this->assertDatabaseHas('mail_business_links',['message'=>$id,'object_type'=>'support_ticket','object_id'=>$guestTicket,'removed_by'=>$vita->id]);
+        $this->assertDatabaseHas('orders',['id'=>$guestOrder,'customer_id'=>null,'order_status'=>'completed']);
+        $this->assertDatabaseCount('customers',$before);
+
     }
 }
