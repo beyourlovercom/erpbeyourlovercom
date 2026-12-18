@@ -118,7 +118,7 @@ final class MailboxWorkspaceController
             'canOrders' => $request->user()->can('orders.view'),
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canOpenSupportAllMail' => $mailbox === SupportTriageAccess::mailbox()
-                && SupportTriageAccess::allows($request->user()),
+                && (SupportTriageAccess::allows($request->user()) || SupportTriageAccess::canSwitch($request->user())),
         ])->toResponse($request)->header('Cache-Control', 'no-store, private');
     }
 

@@ -49,7 +49,7 @@ final class PersonalMailNavigationTest extends TestCase
         $this->actingAs($a)->get('/mail?actor=erp-'.$b->id.'&mailbox='.self::B)
             ->assertRedirect('/mail/workspace/'.self::A)->assertHeaderContains('Cache-Control', 'no-store');
         $this->get('/mail/workspace/'.self::A)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
-            ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspace')
+            ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspace')->where('canOpenSupportAllMail',false)
                 ->where('account.address', 'a@example.test')->missing('account.auth_secret'));
         $this->get('/mail/workspace/'.self::B)->assertForbidden();
         $this->get('/mail/workspace/'.self::C)->assertForbidden();
@@ -193,7 +193,7 @@ final class PersonalMailNavigationTest extends TestCase
         $this->actingAs($vita)->get('/mail/')->assertRedirect('/mail/workspace/'.self::B);
         $this->get('/mail/workspace/'.self::B)->assertOk()->assertInertia(fn (Assert $p) => $p
             ->component('Identity/Account/MailWorkspace')->where('account.address','support@beyourlover.com')
-            ->where('account.send',false)->where('account.manage',false)->where('account.support_readonly',true)->missing('account.auth_secret'));
+            ->where('account.send',false)->where('account.manage',false)->where('account.support_readonly',true)->where('canOpenSupportAllMail',true)->missing('account.auth_secret'));
         $this->get('/mail/workspace/'.self::A)->assertStatus(409);
         $this->getJson('/account/mailboxes/'.self::B.'/workspace/messages/'.self::C)->assertOk()
             ->assertJsonPath('text','Only a synthetic body');
@@ -274,7 +274,7 @@ final class PersonalMailNavigationTest extends TestCase
                 $endpoint.'/v1/mailboxes/'.self::B.'/folders/inbox'=>Http::response(['items'=>[]])]);
             $this->actingAs($admin)->get('/mail/support')->assertRedirect('/mail/workspace/'.self::B);
             $this->get('/mail/workspace/'.self::B)->assertOk()->assertInertia(fn (Assert $p) => $p
-                ->where('account.address','support@beyourlover.com')->where('account.support_readonly',true)
+                ->where('account.address','support@beyourlover.com')->where('account.support_readonly',true)->where('canOpenSupportAllMail',true)
                 ->where('account.send',false)->where('account.manage',false));
             $gateway = app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
             $route = '/v1/mailboxes/'.self::B.'/folders/inbox';
