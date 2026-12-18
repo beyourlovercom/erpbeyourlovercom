@@ -63,14 +63,16 @@ final class GutenbergArticleSerializer
         }
     }
 
-    private function image(DOMElement $node, array $mediaIds): string
+    private function image(DOMElement $node, array $mediaIds, ?string $link = null): string
     {
         $src = $node->getAttribute('src');
         $id = $mediaIds[$src] ?? null;
         $attrs = $id ? ['id' => $id, 'sizeSlug' => 'full', 'linkDestination' => 'none'] : ['sizeSlug' => 'full', 'linkDestination' => 'none'];
+        if ($link !== null) $attrs['linkDestination'] = 'custom';
         $escape = fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $img = '<img src="'.$escape($src).'" alt="'.$escape($node->getAttribute('alt')).'"'.($id ? ' class="wp-image-'.$id.'"' : '').'/>';
 
+        if ($link !== null) $img = '<a href="'.$escape($link).'">'.$img.'</a>';
         return $this->block('image', '<figure class="wp-block-image size-full">'.$img.'</figure>', $attrs);
     }
 
@@ -188,6 +190,14 @@ final class GutenbergArticleSerializer
             }
             if ($node->tagName === 'img') {
                 $blocks[] = $this->image($node, $mediaIds);
+
+                continue;
+            }
+            if ($node->tagName === 'a' && $node->childNodes->length === 1 && $node->firstChild instanceof DOMElement && $node->firstChild->tagName === 'img') {
+                $link = $node->getAttribute('href');
+                $parts = parse_url($link);
+                if (!is_array($parts) || !filter_var($link, FILTER_VALIDATE_URL) || isset($parts['user']) || isset($parts['pass'])) $this->invalid();
+                $blocks[] = $this->image($node->firstChild, $mediaIds, $link);
 
                 continue;
             }

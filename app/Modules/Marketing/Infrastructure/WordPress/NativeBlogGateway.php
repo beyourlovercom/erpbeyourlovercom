@@ -607,7 +607,10 @@ final class NativeBlogGateway
                         $html = str_replace('BLOG_MEDIA_'.$key.'_END', htmlspecialchars($media['url'], ENT_QUOTES, 'UTF-8'), $html);
                     }
                 }
-                if ($human) $html = preg_replace('~<img\b[^>]*\bsrc="BLOG_MEDIA_image-[1-9][0-9]?_END"[^>]*>~i', '', $html) ?? $html;
+                if ($human) {
+                    $html = preg_replace('~<a\b[^>]*>\s*<img\b[^>]*\bsrc="BLOG_MEDIA_image-[1-9][0-9]?_END"[^>]*>\s*</a>~i', '', $html) ?? $html;
+                    $html = preg_replace('~<img\b[^>]*\bsrc="BLOG_MEDIA_image-[1-9][0-9]?_END"[^>]*>~i', '', $html) ?? $html;
+                }
                 $content = $human && trim($html) === '' ? '' : $serializer->serialize($html, $mediaIds);
                 if ($human) $content = $this->unsupportedConfirmedProducts($content);
                 if ($human && trim($content) === '' && $input['title'] === '') throw new RuntimeException('BLOG_CONTENT_EMPTY');

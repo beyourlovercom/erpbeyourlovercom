@@ -132,7 +132,7 @@ final class GoogleDocsArticleParser
                     if ($alt === '') {
                         $alt = trim((string) ($object['title'] ?? ''));
                     }
-                    if ($alt === '') {
+                    if ($alt === '' && !$editorial) {
                         $alt = 'Illustration for '.preg_replace('/^\d+\.\s*/u', '', $heading);
                     }
                     $alt = mb_substr($alt, 0, 180);
