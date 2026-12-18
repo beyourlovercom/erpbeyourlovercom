@@ -8,7 +8,7 @@ function timestamp(value: number) {
     return Number.isFinite(date.valueOf()) ? { iso: date.toISOString(), label: time.format(date) } : null
 }
 function direction(value: string) {
-    return value === 'received' ? '来信' : value === 'sent' ? '发信' : '邮件'
+    return (value === 'inbox' || value === 'received') ? '来信' : value === 'sent' ? '发信' : '邮件'
 }
 </script>
 

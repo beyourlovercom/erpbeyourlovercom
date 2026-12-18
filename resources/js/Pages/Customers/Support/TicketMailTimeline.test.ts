@@ -6,7 +6,7 @@ describe('Ticket mail timeline', () => {
     it('renders the authorized total and shows how many timeline entries are visible', () => {
         const wrapper = mount(TicketMailTimeline, { props: { timeline: {
             total: 51,
-            entries: [{ id: '1', subject: '包裹未收到 <img src="invalid">', receivedAt: 1767225600, direction: 'received' }],
+            entries: [{ id: '1', subject: '包裹未收到 <img src="invalid">', receivedAt: 1767225600, direction: 'inbox' }],
         } } })
         expect(wrapper.text()).toContain('关联邮件（51 封）')
         expect(wrapper.text()).toContain('显示最近 1 封')
