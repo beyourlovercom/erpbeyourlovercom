@@ -177,6 +177,32 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         'is_active' => true,
     ]);
     $authorized->roles()->attach($role);
+
+    if (getenv('BYL_E2E_SUITE') === 'ticket-os-claims') {
+        $client=\App\Modules\Customers\Infrastructure\Models\Customer::query()->create(['name'=>'E2E Claim Customer','source_type'=>'manual']);
+        $old=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-old','code'=>'E2E-CLAIM-OLD','name'=>'E2E Original Warehouse','country_code'=>'US','is_active'=>true]);
+        $new=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-new','code'=>'E2E-CLAIM-NEW','name'=>'E2E Replacement Warehouse','country_code'=>'US','is_active'=>true]);
+        $base=['customer_id'=>$client->id,'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-14','order_status'=>'shipped','currency'=>'USD'];
+        $root=Order::query()->create($base+['internal_order_number'=>'E2E-CLAIM-ROOT','erp_order_id'=>'E2E-CLAIM-ROOT']);
+        $replacement=Order::query()->create(array_merge($base,['internal_order_number'=>'E2E-CLAIM-R1','erp_order_id'=>'E2E-CLAIM-R1','order_kind'=>'fulfillment_derived','fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'replacement','fulfillment_reason'=>'lost','fulfillment_suffix'=>'R1']));
+        $root->shipment()->create(['warehouse_id'=>$old->id,'shipment_status'=>'shipped','carrier'=>'USPS','tracking_number'=>'E2E-CLAIM-ORIGINAL','shipped_at'=>now()]);
+        $replacement->shipment()->create(['warehouse_id'=>$new->id,'shipment_status'=>'shipped','carrier'=>'USPS','tracking_number'=>'E2E-CLAIM-REPLACEMENT','shipped_at'=>now()]);
+        $replacement->costEntries()->create(['cost_type'=>'product_cost','amount'=>'80.00','currency'=>'USD','status'=>'confirmed','provenance'=>'confirmed_manual']);
+        $replacement->costEntries()->create(['cost_type'=>'last_mile_cost','amount'=>'50.00','currency'=>'USD','status'=>'confirmed','provenance'=>'actual']);
+        $ticket=app(\App\Modules\Support\Application\SupportTicketService::class)->create(['customer_id'=>$client->id,'subject'=>'E2E claim synthetic loss','priority'=>'normal'],$authorized);
+        $links=app(\App\Modules\Support\Application\TicketOS\TicketOrderLinkService::class);
+        $links->link($authorized,$ticket,$root);$links->link($authorized,$ticket,$replacement);
+        $refundRoot=Order::query()->create(array_merge($base,['source_type'=>'woocommerce','internal_order_number'=>'E2E-CLAIM-REFUND','erp_order_id'=>'E2E-CLAIM-REFUND']));
+        $refundProduct=\App\Modules\Products\Infrastructure\Models\Product::query()->create(['sku'=>'E2E-REFUND-SKU','name'=>'E2E Refund Product','product_type'=>'simple']);
+        $refundRoot->items()->create(['product_id'=>$refundProduct->id,'sku'=>$refundProduct->sku,'product_summary'=>$refundProduct->name,'quantity'=>2,'unit_price'=>'25.00','line_revenue'=>'50.00']);
+        $refundRoot->financials()->create(['currency'=>'USD','merchandise_list_amount'=>'50.00','discount_amount'=>'0.00','shipping_revenue'=>'0.00','refund_amount'=>'50.00','provider_order_total'=>'50.00','tax_collected'=>'0.00','refund_tax'=>'0.00','paid_at'=>now(),'provider'=>'woocommerce','provider_reference'=>'E2E-SYNTHETIC-REFUND','provider_order_status'=>'refunded','revenue_provenance'=>'provider_import','reconciliation_status'=>'matched']);
+        $factory=new \App\Modules\Customers\Infrastructure\Models\Company;
+        $factory->forceFill(['id'=>9001,'name'=>'E2E Verified Factory','status'=>'active'])->save();
+        $refundTicket=app(\App\Modules\Support\Application\SupportTicketService::class)->create(['customer_id'=>$client->id,'subject'=>'E2E claim synthetic refund','priority'=>'normal'],$authorized);
+        $links->link($authorized,$refundTicket,$refundRoot);
+
+    }
+
     if (getenv('BYL_E2E_SUITE') === 'blog-publishing') {
         BlogPublication::create([
             'job_key' => (string) Str::uuid(),

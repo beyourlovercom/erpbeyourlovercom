@@ -25,7 +25,8 @@ final class SupportMailTicketLinks
             abort_unless($user->can('orders.view'), 403);
             $term = trim($input['query'] ?? '');
             abort_if($term === '', 422, '请输入完整订单号。');
-            abort_unless(Schema::hasTable('support_ticket_order_links'), 503, '订单与工单的关联尚未启用。');
+            abort_unless(config('ticket_os.enabled') && config('ticket_os.support_mail_integration_enabled')
+                && Schema::hasTable('support_ticket_order_links'), 503, '订单与工单的关联尚未启用。');
             $matches = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
                 ->where('order_kind', OrderKind::Customer->value)->where('external_order_number', $term)
                 ->where(KolOrderAccessScope::scopeFilters($user, []))->limit(2)->get();

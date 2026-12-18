@@ -489,6 +489,7 @@ final class OrderController
                 && $order->archived_at === null && $authority->archived_at === null
                 && ! $authority->isOperationallyArchived(),
             'orderNavigation' => $this->adjacentOrderNavigation($request, $order),
+            'ticketWorkbenchUrl' => \App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess::orderAllowed($request->user(), $order) ? route('ticket-os.index', ['order' => $order->id]) : null,
             'wooAdminEditUrl' => $isDerived ? null : $this->wooAdminLink->forOrder($order),
             'inventoryAvailability' => $inventoryAvailability,
             'allocationUi' => $allocationUi,

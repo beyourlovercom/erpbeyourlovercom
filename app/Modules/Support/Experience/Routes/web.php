@@ -10,3 +10,14 @@ Route::middleware(['web', 'auth'])->prefix('/customers/library/{customer}/suppor
     Route::get('/{ticket}/edit', [CustomerSupportTicketController::class, 'edit'])->middleware('can:customers.operate')->name('edit');
     Route::patch('/{ticket}', [CustomerSupportTicketController::class, 'update'])->middleware('can:customers.operate')->name('update');
 });
+
+Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->group(function (): void {
+    Route::get('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'index'])->name('index');
+    Route::get('/quality', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'quality'])->name('quality');
+    Route::post('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'store'])->name('store');
+    Route::get('/{ticket}', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'show'])->whereNumber('ticket')->name('show');
+    Route::patch('/{ticket}', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'update'])->whereNumber('ticket')->name('update');
+    Route::post('/{ticket}/orders', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'link'])->whereNumber('ticket')->name('orders.link');
+    Route::post('/{ticket}/diagnoses', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'diagnose'])->whereNumber('ticket')->name('diagnose');
+    Route::post('/{ticket}/notes', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'note'])->whereNumber('ticket')->name('note');
+});
