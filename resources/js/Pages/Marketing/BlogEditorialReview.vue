@@ -62,7 +62,7 @@ function confirm(){
         <a v-if="draft.source_url.startsWith('https://docs.google.com/document/d/')" :href="draft.source_url" target="_blank" rel="noopener noreferrer">打开 Google Docs 原稿 ↗</a>
       </aside>
     </div>
-    <div class="review-bar"><p>确认后将创建一篇新文章并沿用现有排期。缺失或无效的可选资料会略过。</p><div><Link href="/marketing/blog-publishing" class="erp-btn erp-btn-secondary">返回上传资料</Link><button class="erp-btn erp-btn-primary" type="submit" :disabled="form.processing || !configured">{{form.processing?'确认中…':'确认发布'}}</button></div></div>
+    <div class="review-bar"><p>确认后按现有规则排期。即使标题或网址重复，也会新建，不覆盖原文；缺失或无效的可选资料会略过。</p><div><Link href="/marketing/blog-publishing" class="erp-btn erp-btn-secondary">返回上传资料</Link><button class="erp-btn erp-btn-primary" type="submit" :disabled="form.processing || !configured">{{form.processing?'确认中…':'确认发布'}}</button></div></div>
   </form>
 </section>
 </template>

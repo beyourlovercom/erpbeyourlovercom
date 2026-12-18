@@ -38,6 +38,23 @@ final class GoogleDocsBlogImporter
                     // Invalid or inaccessible images are omitted; OAuth/source body failures are not.
                 }
             }
+            $missing = array_diff_key($article['images'], $media);
+            if ($missing && config('blog_publishing.drive_export_enabled')) {
+                try {
+                    $export = $this->exportImages($source['id'], $token, $article);
+                    foreach (array_intersect_key($export, $missing) as $key => $bytes) {
+                        try {
+                            $encoded = $this->image($bytes);
+                            if ($total + strlen($bytes) <= self::MaxTotal) {
+                                $media[$key] = $encoded;
+                                $total += strlen($bytes);
+                            }
+                        } catch (RuntimeException) {}
+                    }
+                } catch (\Throwable) {
+                    // Optional official export failed; retain the already valid images.
+                }
+            }
             unset($article['images']);
             $article['media'] = $media;
 
