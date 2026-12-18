@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 import { exmailGroups, exmailLabelStyle, exmailTime, safeExmailAttachment, type ExmailAction, type ExmailActionKind, type ExmailRow, type ExmailWorkspaceProps } from './exmailWorkspaceTypes'
 
 const props = withDefaults(defineProps<ExmailWorkspaceProps>(), {
@@ -35,6 +35,7 @@ const searchInput = ref<HTMLInputElement | null>(null)
 const fullscreenButton = ref<HTMLButtonElement | null>(null)
 const menus = ref<HTMLDetailsElement | null>(null)
 const workspace = ref<HTMLElement | null>(null)
+const box = ref<HTMLElement | null>(null)
 const groups = computed(() => exmailGroups(props.rows))
 const readable = computed(() => Boolean(props.activeId || props.message || props.loadingMessage))
 const selectionEnabled = computed(() => props.canSelect ?? Boolean(props.capabilities?.bulkRead || props.capabilities?.bulkUnread))
@@ -76,9 +77,15 @@ function switchLayout() {
     if (mode.value === 'split') back()
     else mode.value = 'split'
 }
+function fitToViewport() {
+    if (!box.value || full.value) return
+    const top = Math.max(0, box.value.getBoundingClientRect().top)
+    const availableHeight = Math.max(260, Math.floor(window.innerHeight - top - 12))
+    box.value.style.setProperty('--ex-box-height', availableHeight + 'px')
+}
 function toggleFull() {
     full.value = !full.value
-    void nextTick(() => fullscreenButton.value?.focus({ preventScroll: true }))
+    void nextTick(() => { fullscreenButton.value?.focus({ preventScroll: true }); fitToViewport() })
 }
 
 let originalBodyOverflow = ''
@@ -120,9 +127,15 @@ function handleKey(event: KeyboardEvent) {
         searchInput.value?.focus()
     }
 }
-onMounted(() => document.addEventListener('keydown', handleKey))
+onMounted(() => {
+    document.addEventListener('keydown', handleKey)
+    window.addEventListener('resize', fitToViewport)
+    fitToViewport()
+})
+onUpdated(fitToViewport)
 onBeforeUnmount(() => {
     document.removeEventListener('keydown', handleKey)
+    window.removeEventListener('resize', fitToViewport)
     unlockBody()
 })
 </script>
@@ -142,7 +155,7 @@ onBeforeUnmount(() => {
             </div>
         </header>
         <slot name="alerts" />
-        <section class="exmail-box" :class="{ 'exmail-full': full }" aria-label="邮件工作台">
+        <section ref="box" class="exmail-box" :class="{ 'exmail-full': full }" aria-label="邮件工作台">
             <div class="exmail-bar">
                 <div class="exmail-tabs" role="group" aria-label="文件夹">
                     <button v-for="option in folders" :key="option.id" type="button" class="exmail-tab" :aria-pressed="folder === option.id"
