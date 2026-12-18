@@ -597,8 +597,11 @@ async function send() {
                                     v-model="draft.to"
                                     required
                                     placeholder="多个地址以逗号分隔" /></label
-                            ><label class="field">抄送<input v-model="draft.cc" /></label
-                            ><label class="field">密送<input v-model="draft.bcc" /></label>
+                            >
+                            <template v-if="!sendMode.vita">
+                                <label class="field">抄送<input v-model="draft.cc" /></label>
+                                <label class="field">密送<input v-model="draft.bcc" /></label>
+                            </template>
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>

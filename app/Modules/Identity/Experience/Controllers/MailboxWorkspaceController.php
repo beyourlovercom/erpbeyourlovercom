@@ -239,7 +239,7 @@ final class MailboxWorkspaceController
         if ($vita) {
             $request->validate(['from' => 'prohibited', 'from_address' => 'prohibited', 'sender' => 'prohibited',
                 'reply_to_address' => 'prohibited', 'actor' => 'prohibited', 'mailbox' => 'prohibited',
-                'message.attachments' => 'prohibited']);
+                'message.attachments' => 'prohibited', 'message.cc' => 'prohibited', 'message.bcc' => 'prohibited']);
         }
         $data=$request->validate([
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
