@@ -14,7 +14,11 @@ final class ErpShellNavigation
 
     public function for(Authenticatable $user): array
     {
-        return collect(config('erp_shell_navigation'))
+        $items = collect(config('erp_shell_navigation'));
+        if (config('ticket_os.enabled')) {
+            $items->push(config('ticket_os.navigation'));
+        }
+        return $items
             ->filter(fn (array $item) => $this->allowed($user, $item))
             ->map(function (array $item) use ($user): array {
                 $serialized = $this->serialize($user, $item);

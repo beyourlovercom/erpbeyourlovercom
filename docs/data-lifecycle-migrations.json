@@ -238,5 +238,17 @@
     "growth_bound": "One row per distinct approved Support archive message ID; 240-character subject, timestamp and direction only. Ingress at most 50 per batch; retries append nothing.",
     "retention": "Retain minimal references for order and ticket audit links. No automatic purge, body or attachment replication.",
     "recovery": "Disable ingestion and stop only the dedicated index runner. Never roll back a populated table. Recover encrypted canonical archive and ERP backup, then reconcile immutable IDs and replay without changing links."
+  },
+  "2026_12_14_190000_create_ticket_os_core_tables.php": {
+    "classification": "L2",
+    "growth_bound": "One link per ticket/order plus technician-authored diagnosis and notes; no polling or mail/thread records.",
+    "retention": "Preserve source ticket, author and business evidence without purge.",
+    "recovery": "Do not roll back populated data; disable workbench and preserve legacy ticket routes."
+  },
+  "2026_12_15_120000_add_verified_defect_quantity_to_ticket_diagnoses.php": {
+    "classification": "L1",
+    "growth_bound": "One optional integer per existing diagnosis, existing 100-per-ticket cap.",
+    "retention": "Keep immutable historical observations; missing stays unknown.",
+    "recovery": "Disable feature, forward repair; refuse down when verified quantities exist."
   }
 }
