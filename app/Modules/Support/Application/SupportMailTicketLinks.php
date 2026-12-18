@@ -54,6 +54,10 @@ final class SupportMailTicketLinks
                 $ids = $input['ids'];
                 $selected = (clone $targets)->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
                 abort_unless($selected->count() === count($ids), 404);
+                if (($input['candidate_only'] ?? false) === true) {
+                    abort_unless($selected->every(fn ($ticket) => in_array($ticket->status, CustomerSupportProjection::PENDING_STATUSES, true)),
+                        409, '候选工单已完结。');
+                }
                 if ($op === 'replace') {
                     abort_unless(count($ids) === 1, 422, '一次只能改派到一个工单。');
                     $existing = (clone $links)->distinct()->pluck('object_id');

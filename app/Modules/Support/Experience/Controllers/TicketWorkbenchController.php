@@ -79,7 +79,9 @@ final class TicketWorkbenchController
             $query->where(function ($q) use ($search): void {
                 $q->where('subject', 'like', '%'.$search.'%')->orWhereHas('customer', fn ($c) => $c->where('name', 'like', '%'.$search.'%'));
                 if (preg_match('/^TKT-([0-9]+)$/D', $search, $m)) {
-                    $q->orWhere('id', (int) $m[1]);
+                    $q->orWhere(fn ($legacy) => $legacy->where('id', (int) $m[1])->whereNull('public_ticket_number'));
+                } elseif (preg_match('/^#?([1-9][0-9]{2,17})$/D', $search, $m)) {
+                    $q->orWhere('public_ticket_number', $m[1]);
                 }
             });
         }
@@ -192,7 +194,7 @@ final class TicketWorkbenchController
             $ticket = $service->create($data, $actor);
             $links->link($actor, $ticket, $order);
             return $ticket;
-        });
+        }, 5);
         return redirect()->route('ticket-os.show', $ticket);
     }
 

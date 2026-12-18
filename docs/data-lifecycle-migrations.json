@@ -233,6 +233,18 @@
     "retention": "Retain actor, link and removal times with the business record. No automatic deletion.",
     "recovery": "Disable workspace writes and preserve populated tables. Restore verified ERP and Mail Center snapshots at a common cutoff and reconcile stable references before reopening."
   },
+  "2026_12_18_120000_add_public_support_ticket_numbers.php": {
+    "classification": "L2",
+    "growth_bound": "One nullable unique unsigned public number per existing support ticket row; one singleton counter row. Historical tickets are not renumbered.",
+    "retention": "Retain assigned public numbers and the monotonic counter with the underlying ticket and audit trail; not recycled.",
+    "recovery": "Disable number allocation to stop new numbers; keep the populated column and counter. Only reverse before any numbers are issued; verify sequence and ticket backups before re-enabling."
+  },
+  "2026_12_18_120000_add_support_mail_thread_evidence.php": {
+    "classification": "L2",
+    "growth_bound": "Three bounded fields on each existing Support inbound index row: opaque parent ID, first projection time and conflict flag. At most 50 ingress rows per batch, no appended polling records, raw headers, sender claims, bodies or attachments.",
+    "retention": "Retain immutable first evidence with the existing Support index; explicit unlink and relink history remains in mail_business_links.",
+    "recovery": "Disable thread suggestions and preserve populated evidence. Only reverse empty schema; use consistent ERP and archive snapshots and replay with immutable IDs."
+  },
   "2026_12_17_200000_create_support_mail_index.php": {
     "classification": "L2",
     "growth_bound": "One row per distinct approved Support archive message ID; 240-character subject, timestamp and direction only. Ingress at most 50 per batch; retries append nothing.",
