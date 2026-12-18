@@ -29,6 +29,7 @@ type Sync = {
 const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
     canOrders: boolean
+    canSwitch?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
 const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', outbox: '发送记录' }
@@ -325,6 +326,7 @@ async function send() {
                     >
                 </div>
                 <div class="actions">
+                    <a v-if="canSwitch" class="mvp-button" href="/mail?view=mailboxes">切换邮箱</a>
                     <a class="mvp-button" href="/mail/settings">邮箱配置</a
                     ><button :disabled="busy || !account.enabled" @click="run(() => poll(true))">同步邮件</button
                     ><button

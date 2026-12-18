@@ -3,6 +3,7 @@ namespace Tests\Feature\Identity;
 use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Inertia\Testing\AssertableInertia as Page;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -64,7 +65,25 @@ final class SupportMailTriageTest extends TestCase
         $this->assertDatabaseHas('support_mail_index',['id'=>$id,'subject'=>$row['subject'],'revision'=>4]);
         $this->actingAs($other)->get('/exmail/support-triage')->assertForbidden();
         $this->actingAs($other)->postJson('/exmail/support-triage/'.$id.'/orders',['op'=>'list'])->assertForbidden();
-        $this->actingAs($vita)->get('/exmail/support-triage')->assertOk()->assertSee($row['subject']);
+        $this->get('/mail?view=mailboxes')->assertForbidden();
+        $admin = User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $admin->customPermissions()->attach(Permission::query()->firstOrCreate(
+            ['key'=>'system.permissions.manage'], ['label'=>'Manage permissions']
+        ));
+        $this->actingAs($admin)->get('/mail?view=mailboxes')->assertOk()
+            ->assertInertia(fn (Page $p) => $p->component('Identity/Account/MailWorkspaceHome')
+                ->where('canSwitch', true)->where('support', true)->where('mailboxes', []));
+        $this->get('/exmail/support-triage')->assertOk()
+            ->assertInertia(fn (Page $p) => $p->component('Identity/Account/SupportTriage')
+                ->where('canSwitch', true)->where('canLink', false)->where('messages.data.0.subject', $row['subject']));
+        $this->postJson('/exmail/support-triage/'.$id.'/orders',['op'=>'list'])->assertForbidden();
+        $this->actingAs($vita)->get('/mail')->assertRedirect('/exmail/support-triage');
+        $this->get('/mail?view=mailboxes')->assertForbidden();
+        $this->get('/exmail/support-triage')->assertOk()
+            ->assertInertia(fn (Page $p) => $p->component('Identity/Account/SupportTriage')
+                ->where('canSwitch', false)->where('canLink', true)
+                ->where('messages.data.0.subject', $row['subject'])->missing('messages.data.0.body'));
+
         $this->actingAs($vita)->postJson('/exmail/support-triage/'.$id.'/orders',['op'=>'list'])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
         $link = '/exmail/support-triage/'.$id.'/orders';
