@@ -10,6 +10,8 @@ on:
       - 'config/ticket_os.php'
       - 'database/migrations/*ticket_os_core*'
       - 'database/migrations/*ticket_diagnoses*'
+      - 'database/migrations/*ticket_os_factory_cases*'
+      - 'database/migrations/*ticket_os_lost_parcels*'
       - 'resources/js/Pages/Customers/Support/**'
       - 'resources/js/Pages/Orders/Show.vue'
       - 'tests/e2e/customers/ticket-os.spec.ts'
@@ -55,6 +57,14 @@ jobs:
         env:
           BYL_E2E_BROWSER: ''
           BYL_E2E_SUITE: ticket-os
+        run: npm run test:e2e
+      - name: Simple operations route and XLSX tests
+        run: php vendor/bin/phpunit tests/Feature/Support/TicketFactoryCaseTest.php tests/Feature/Support/TicketLostParcelTest.php tests/Feature/Support/TicketOperationsReportTest.php
+      - name: Simple operations browser, isolated
+        env:
+          BYL_E2E_BROWSER: ''
+          BYL_E2E_SUITE: ticket-os
+          BYL_E2E_TICKET_SIMPLE: '1'
         run: npm run test:e2e
       - name: Verify the checkout retained no test database or environment
         if: always()
