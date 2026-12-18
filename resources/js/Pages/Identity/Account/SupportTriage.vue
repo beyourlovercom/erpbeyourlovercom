@@ -169,4 +169,3 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
 @media(max-width:760px){.titleline time{display:none}.view-tools{justify-content:flex-start}}
 @media(max-width:680px){.support-mail{padding:10px}.heading{align-items:flex-start}.heading h1{font-size:20px}.toolbar{flex-wrap:wrap}.toolbar input{flex:1;min-width:0}.split{display:block;min-height:360px}.listing{border-right:0}.split:not(.has-selection) .reading,.has-selection .listing{display:none}.mobile-back{display:inline-block}.reading{padding:12px}.reading h2{font-size:19px}.metadata{margin-top:8px}}
 </style>
-
