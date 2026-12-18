@@ -4,10 +4,12 @@ namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
+use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -34,13 +36,15 @@ final class MailboxSettingsController
         $data = $result['data'];
         $admin = $this->administrator($user) && ($data['admin'] ?? false) === true;
         // Project metadata explicitly; never pass through unknown service fields.
-        $project = static function (array $mailbox): array {
+        $project = function (array $mailbox) use ($user): array {
             return [
                 'id' => (string) ($mailbox['id'] ?? ''),
                 'address' => (string) ($mailbox['address'] ?? ''),
                 'kind' => (string) ($mailbox['kind'] ?? ''),
                 'enabled' => ($mailbox['enabled'] ?? false) === true,
                 'read' => ($mailbox['read'] ?? false) === true,
+                'workspace' => ($mailbox['read'] ?? false) === true && preg_match('/^[a-f0-9]{32}$/D', (string) ($mailbox['id'] ?? ''))
+                    && $this->gateway->workspaceEnabled($user, $mailbox['id']),
                 'send' => ($mailbox['send'] ?? false) === true,
                 'manage' => ($mailbox['manage'] ?? false) === true,
                 'default' => ($mailbox['default'] ?? false) === true,
@@ -66,6 +70,11 @@ final class MailboxSettingsController
         return Inertia::render('Identity/Account/Mailboxes', [
             'canAdmin' => $this->administrator($user),
             'workspace' => $this->gateway->workspaceEnabled($user),
+            'settingsLocked' => app()->environment('production') && $this->gateway->workspaceEnabled($user),
+            'sharedActions' => ! app()->environment('production'),
+            'supportIndex' => $this->administrator($user) && SupportTriageAccess::mailbox() !== null,
+            'supportEnrollment' => Route::has('mail.support-enrollment') && class_exists(SupportMailboxEnrollmentController::class)
+                && SupportMailboxEnrollmentController::available($user),
         ]);
     }
 
