@@ -20,6 +20,13 @@ const results = ref<Result[]>([])
 const mode = ref('list')
 const busy = ref(false)
 const full = ref(false)
+const splitView = ref(true)
+const fullButton = ref<HTMLButtonElement>()
+async function toggleFull(next: boolean) {
+    full.value = next
+    await nextTick()
+    fullButton.value?.focus({ preventScroll: true })
+}
 const detail = ref<HTMLElement>()
 let revision = 0
 let matchedQuery = ''
@@ -35,7 +42,7 @@ function reset() {
 }
 watch([selected, kind], reset, { flush: 'sync' })
 watch(() => props.messages, () => { selected.value = ''; filter.value = ''; reset() })
-async function select(id: string) { selected.value = id; await nextTick(); detail.value?.focus() }
+async function select(id: string) { splitView.value = true; selected.value = id; await nextTick(); detail.value?.focus() }
 async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
@@ -79,12 +86,11 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
 <template>
   <Head title="Support 邮件待归类 · BYL ERP" />
   <AuthenticatedLayout title="Support 邮件待归类" :breadcrumbs="['BYL ERP', '邮件', 'Support 待归类']">
-    <section class="support-mail" :class="{ full }" tabindex="-1" @keydown.esc="full = false">
+    <section class="support-mail" :class="{ full }" tabindex="-1" @keydown.esc="toggleFull(false)">
       <header class="heading">
         <div><h1>Support 邮件待归类</h1><p>这里是邮件索引。正文、附件和回复请在腾讯企业邮箱处理。</p></div>
         <div class="actions">
           <Link v-if="canSwitch" href="/mail?view=mailboxes" class="control">切换邮箱</Link>
-          <button class="control" type="button" :aria-pressed="full" @click="full = !full">{{ full ? '退出全屏' : '全屏' }}</button>
         </div>
       </header>
       <div class="toolbar">
@@ -92,9 +98,13 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
           <Link :href="base" class="control" :class="{ picked: !all }" :aria-current="!all ? 'page' : undefined">待归类</Link>
           <Link :href="base + '?view=all'" class="control" :class="{ picked: all }" :aria-current="all ? 'page' : undefined">全部索引</Link>
         </nav>
-        <input v-model="filter" type="search" aria-label="筛选本页邮件主题" placeholder="筛选本页主题" />
+        <div class="actions view-tools">
+          <input v-model="filter" type="search" aria-label="筛选本页邮件主题" placeholder="筛选本页主题" />
+          <button type="button" class="control" @click="splitView = !splitView">{{ splitView ? '列表视图' : '分栏视图' }}</button>
+          <button ref="fullButton" class="control" type="button" :aria-pressed="full" @click="toggleFull(!full)">{{ full ? '退出全屏' : '全屏' }}</button>
+        </div>
       </div>
-      <div class="split" :class="{ 'has-selection': active }">
+      <div class="split" :class="{ 'has-selection': active && splitView, 'list-only': !splitView }">
         <div class="listing">
           <div class="list-label">共 {{ messages.total }} 封 · 北京时间</div>
           <button v-for="row in rows" :key="row.id" type="button" class="message" :class="{ selected: row.id === selected }" :aria-pressed="row.id === selected" @click="select(row.id)">
@@ -106,11 +116,14 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
             <Link v-if="messages.next_page_url" :href="messages.next_page_url" class="control">下一页</Link>
           </div>
         </div>
-        <article ref="detail" class="reading" tabindex="-1">
+        <article v-show="splitView" ref="detail" class="reading" tabindex="-1">
           <template v-if="active">
             <button type="button" class="control mobile-back" @click="selected = ''">‹ 返回列表</button>
-            <div class="metadata"><span>{{ when(active.receivedAt) }}</span><span class="chip">{{ active.direction === 'inbox' ? '收到' : '已发送' }}</span></div>
-            <h2>{{ active.subject || '（无主题）' }}</h2>
+            <div class="reading-bar"><strong>邮件索引</strong><button v-if="canLink" type="button" class="control" @click="detail?.querySelector<HTMLInputElement>('.relation input')?.focus()">关联订单</button></div>
+            <div class="titleline">
+              <h2>{{ active.subject || '（无主题）' }}</h2>
+              <div class="metadata"><time :datetime="new Date(active.receivedAt * 1000).toISOString()">{{ when(active.receivedAt) }}</time><span class="chip">{{ active.direction === 'inbox' ? '收到' : '已发送' }}</span></div>
+            </div>
             <section class="relation">
               <h3>业务关联</h3>
               <template v-if="canLink">
@@ -148,6 +161,12 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
 .reading{padding:18px}.reading h2{font-size:22px;margin:10px 0 16px;overflow-wrap:anywhere}.reading h3{font-size:15px;margin-bottom:8px}.metadata{justify-content:flex-end}.chip{background:#e7f4ed;color:var(--green);padding:3px 9px;border-radius:99px}
 .relation{border-top:1px solid var(--line);padding:12px 0}.relation input{flex:1;min-width:140px}.relation p{margin-top:10px}.results{margin-top:10px}.results li{padding:6px 0;border-top:1px solid var(--line)}.empty{text-align:center;padding:24px}
 .mobile-back{display:none}.full{position:fixed;z-index:200;inset:0;max-width:none;overflow:auto;background:var(--bg)}.full .split{min-height:calc(100dvh - 145px)}.full .listing,.full .reading{max-height:calc(100dvh - 145px)}
+.list-only{grid-template-columns:minmax(0,1fr)}.list-only .listing{border-right:0}
+.view-tools{justify-content:flex-end}.view-tools .control,.reading-bar .control{min-height:29px;padding:3px 8px;font-size:.78rem}
+.reading-bar,.titleline{display:flex;align-items:center;justify-content:space-between;gap:8px}.reading-bar{min-height:32px;color:var(--muted);font-size:.8rem}
+.titleline{align-items:baseline;border-bottom:1px solid var(--line);padding:5px 0 10px}.titleline h2{flex:1;min-width:0;margin:0}.titleline .metadata{gap:5px;white-space:nowrap}
+.titleline time{font-variant-numeric:tabular-nums}.titleline+.relation{border-top:0}
+@media(max-width:760px){.titleline time{display:none}.view-tools{justify-content:flex-start}}
 @media(max-width:680px){.support-mail{padding:10px}.heading{align-items:flex-start}.heading h1{font-size:20px}.toolbar{flex-wrap:wrap}.toolbar input{flex:1;min-width:0}.split{display:block;min-height:360px}.listing{border-right:0}.split:not(.has-selection) .reading,.has-selection .listing{display:none}.mobile-back{display:inline-block}.reading{padding:12px}.reading h2{font-size:19px}.metadata{margin-top:8px}}
 </style>
 
