@@ -19,7 +19,7 @@ final class BlogPublicationService
 {
     private const ReviewStates = ['needs_review', 'review_required'];
 
-    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_CATEGORY_SELECTION_REQUIRED', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_CONTENT_INVALID', 'BLOG_PRODUCT_UNKNOWN', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID', 'BLOG_NATIVE_OVERWRITE_REVIEW'];
+    private const SafeFailures = ['BLOG_REVIEW_STALE', 'BLOG_SLUG_CONFLICT', 'BLOG_TARGET_INVALID', 'BLOG_SCHEDULE_CHANGED', 'BLOG_CATEGORY_UNKNOWN', 'BLOG_CATEGORY_SELECTION_REQUIRED', 'BLOG_TAG_UNKNOWN', 'BLOG_SEO_UNAVAILABLE', 'BLOG_DISABLED', 'BLOG_AUTHOR_INVALID', 'BLOG_BUSY', 'BLOG_INVALID', 'BLOG_MEDIA_INVALID', 'BLOG_CONTENT_INVALID', 'BLOG_PRODUCT_UNKNOWN', 'BLOG_SEO_INVALID', 'BLOG_SCHEDULE_INVALID', 'BLOG_NATIVE_OVERWRITE_REVIEW', 'BLOG_CONTENT_EMPTY'];
 
     public function __construct(private AndyCoreBlogGateway $gateway, private GoogleDocsBlogImporter $importer, private AuditRecorder $audit, private NativeBlogGateway $native) {}
 
@@ -101,9 +101,15 @@ final class BlogPublicationService
         return $job->refresh();
     }
 
+    public function editorialEditable(BlogPublication $job): bool
+    {
+        return $job->status === 'editorial_review' || ($job->provider === 'native' && $job->status === 'needs_review'
+            && !$job->attempt_key && !$job->scheduled_at_utc && !$job->wordpress_post_id);
+    }
+
     private function editorialSnapshot(BlogPublication $job): array
     {
-        if ($job->status !== 'editorial_review' || ! $job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
+        if (!$this->editorialEditable($job) || !$job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
         $raw = Storage::disk('local')->get($this->path($job));
         if (! is_string($raw) || ! hash_equals($job->snapshot_hash, hash('sha256', $raw))) throw new RuntimeException('BLOG_SNAPSHOT_INVALID');
         return json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
@@ -154,22 +160,27 @@ final class BlogPublicationService
         if (! $this->configured()) throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
         $article = $this->editorialSnapshot($job);
         if (! hash_equals($job->snapshot_hash, $input['revision'])) throw new RuntimeException('BLOG_REVIEW_STALE');
-        $article['title'] = $input['title'];
-        $article['slug'] = $input['slug'];
-        $article['seo']['seo_title'] = $input['seo_title'];
-        $article['tags'] = $input['tags'];
-        if ($job->provider === 'native') {
-            $article['category_ids'] = $this->native->validateCategoryIds(array_map('intval', $input['category_ids'] ?? []));
-        } else {
-            $article['category'] = $input['category_hint'] ?? '';
-        }
-
-        // Duplicate and SEO checks are read-only. No provider write until the existing worker claims ready.
-        $preview = $this->gateway->preview($article['title'], $article['slug']);
+        $clean = static fn ($value, int $length): string => is_string($value) && mb_check_encoding($value, 'UTF-8')
+            && mb_strlen($value) <= $length && ! preg_match('/[\x00-\x1F\x7F]/', $value) ? trim(strip_tags($value)) : '';
+        $article['title'] = $clean($input['title'] ?? '', 200);
+        $slug = $clean($input['slug'] ?? '', 180);
+        $article['slug'] = preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug) ? $slug : 'article-'.$job->job_key;
+        $article['seo']['seo_title'] = $clean($input['seo_title'] ?? '', 200);
+        $article['tags'] = array_values(array_unique(array_filter(array_map(fn ($v) => $clean($v, 100),
+            array_slice(is_array($input['tags'] ?? null) ? $input['tags'] : [], 0, 50)))));
+        $article['category_ids'] = array_values(array_unique(array_filter(array_map(static fn ($v) =>
+            is_int($v) || (is_string($v) && ctype_digit($v) && strlen($v) < 12) ? (int) $v : 0,
+            array_slice(is_array($input['category_ids'] ?? null) ? $input['category_ids'] : [], 0, 100)), static fn ($v) => $v > 0)));
+        $article['category'] = $clean($input['category_hint'] ?? '', 300);
+        $humanFinal = $job->provider === 'native';
+        $article['human_final'] = $humanFinal;
+        $preview = $humanFinal ? ['matches'=>[], 'seo_ready'=>true, 'review_hash'=>hash('sha256', $job->job_key.':'.$job->snapshot_hash)]
+            : $this->gateway->preview($article['title'], $article['slug']);
         $json = json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         return DB::transaction(function () use ($job, $actor, $article, $preview, $json): string {
             $current = BlogPublication::query()->lockForUpdate()->findOrFail($job->id);
-            if ($current->status !== 'editorial_review' || $current->snapshot_hash !== $job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
+            if (!$this->editorialEditable($current) || $current->snapshot_hash !== $job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
+            $before = $current->status;
             $hash = hash('sha256', $json);
             $dir = 'blog-publications/'.$job->job_key;
             // Immutable replacement before pointer publication: a transaction rollback leaves the prior snapshot intact.
@@ -180,7 +191,7 @@ final class BlogPublicationService
                 $current->update(['status' => 'ready', 'decision' => 'new', 'decided_by' => $actor, 'decided_at' => now(),
                     'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now'))]);
             }
-            $this->auditDecision($actor, 'editorial-confirmed', $current, 'editorial_review');
+            $this->auditDecision($actor, 'editorial-confirmed', $current, $before);
             return $current->status;
         });
     }
@@ -529,8 +540,9 @@ final class BlogPublicationService
                 'scheduled_at' => $job->scheduled_at_utc, 'html' => $article['html'], 'seo' => $article['seo'],
                 'category' => $article['category'] ?? '', 'tags' => $article['tags'], 'author_id' => (int) config('blog_publishing.author_id'), 'media' => $article['media']];
             if ($job->provider === 'native') {
-                if (empty($article['category_ids']) || ! is_array($article['category_ids'])) throw new RuntimeException('BLOG_CATEGORY_SELECTION_REQUIRED');
-                $input['category_ids'] = $article['category_ids'];
+                $input['human_final'] = ($article['human_final'] ?? false) === true;
+                if (!$input['human_final'] && (empty($article['category_ids']) || ! is_array($article['category_ids']))) throw new RuntimeException('BLOG_CATEGORY_SELECTION_REQUIRED');
+                $input['category_ids'] = $article['category_ids'] ?? [];
             }
             if (! $job->attempt_key) {
                 throw new RuntimeException('BLOG_SNAPSHOT_INVALID');
@@ -540,7 +552,12 @@ final class BlogPublicationService
             if (! is_int($data['post_id'] ?? null) || $data['post_id'] < 1) {
                 throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
             }
-            $job->update(['wordpress_post_id' => $data['post_id']]);
+            $updated = ['wordpress_post_id' => $data['post_id']];
+            if (($input['human_final'] ?? false) && is_string($data['slug'] ?? null)
+                && preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $data['slug']) && strlen($data['slug']) <= 180) {
+                $updated['slug'] = $data['slug'];
+            }
+            $job->update($updated);
             $this->reconcile($job);
         } catch (\Throwable $e) {
             $code = $this->safeCode($e);

@@ -13,7 +13,7 @@ import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 type Match = { post_id: number; title: string; slug: string; url: string; status: string; title_match: boolean; slug_match: boolean; revision: string }
-type Job = { category_selection?:{category_ids?:number[];category_hint?:string}; id: number; source_url: string; target_host: string; provider: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null; wordpress_post_id:number|null; created_at:string; submitted_by:number; submitter?:{id:number;name:string}|null }
+type Job = { editable_editorial?:boolean; category_selection?:{category_ids?:number[];category_hint?:string}; id: number; source_url: string; target_host: string; provider: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null; wordpress_post_id:number|null; created_at:string; submitted_by:number; submitter?:{id:number;name:string}|null }
 const props = defineProps<{ editorial?:BlogEditorialDraft|null; editorialError?:string|null; configured:boolean; canOperate:boolean; native:boolean; jobs:{data:Job[]; current_page:number; last_page:number; prev_page_url:string|null; next_page_url:string|null; total:number; per_page:number}; filters:{search:string;status:string}; counts:Record<string,number> }>()
 const form = useForm<{source_url:string;cover:File|null}>({source_url:'',cover:null})
 const categories=ref<BlogReviewCategory[]>([])
@@ -46,6 +46,7 @@ function decide(job:Job, action?:'refresh'|'abandon'|'cancel') {
 }
 const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',editorial_review:'待确认文章',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',category_updating:'分类核验中',category_unknown:'分类结果待核验',abandoned:'已放弃',canceling:'撤销核验中',cancelled:'已撤销（草稿）',cancel_unknown:'撤销结果待核验',unknown:'结果待核验'}
 const errors:Record<string,string>={BLOG_PRODUCT_UNKNOWN:'产品 ID 无法确认有效或商品未发布，请核对原文；没有创建文章或媒体。',BLOG_CONTENT_INVALID:'文档内容结构或产品短代码不兼容，请校对原文后重新检查。',BLOG_CANCEL_REVIEW:'当前文章状态或身份已变化，请在 WordPress 核对后处理。',BLOG_CANCEL_TOO_LATE:'已接近发布时间，请直接在 WordPress 核对并撤销。',BLOG_CANCEL_UNKNOWN:'撤销结果未确认，请立即在 WordPress 核对文章状态，勿重复提交。',BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'标签格式、匹配结果或创建能力无法确认，请核对后重新检查。',BLOG_CATEGORY_UNKNOWN:'所选分类无效或已变化，请重新选择 WordPress 分类。',BLOG_CATEGORY_SELECTION_REQUIRED:'请人工选择 WordPress 分类后继续。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
+errors.BLOG_CONTENT_EMPTY='WordPress 无法新建标题和正文都为空的文章；请保留正文或填写标题。'
 errors.BLOG_CATEGORY_UPDATE_UNKNOWN='分类修改结果未确认，请在 WordPress 核对，勿重复提交。'
 function date(value:string|null,zone:string) {
   if(!value) return '—'
@@ -72,7 +73,7 @@ const rows=computed<GridListRow[]>(()=>props.jobs.data.map(job=>({...job, title:
 function actions(row:GridListRow):GlobalGridAction[]{
   const job=props.jobs.data.find(j=>j.id===row.id)
   if (!job) return []
-  if (job.status==='editorial_review' && props.canOperate)
+  if (job.editable_editorial && props.canOperate)
     return [{label:'继续审核',onClick:()=>router.get('/marketing/blog-publishing',{review:job.id})},{label:'操作',onClick:()=>openReview(job)}]
   return [{label:'操作',onClick:()=>openReview(job)}]
 }
@@ -135,9 +136,9 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
         <form @submit.prevent="submit">
           <label>Google Docs 链接<input v-model="form.source_url" type="url" required placeholder="https://docs.google.com/document/d/..." :disabled="!configured"/></label>
           <p v-if="form.errors.source_url" class="warning">{{form.errors.source_url}}</p>
-          <label>封面图片（JPEG / PNG / WebP，最大 3 MB）<input ref="input" type="file" accept="image/jpeg,image/png,image/webp" required :disabled="!configured" @change="form.cover=($event.target as HTMLInputElement).files?.[0]??null"/></label>
+          <label>封面图片（可选，JPEG / PNG / WebP，最大 3 MB）<input ref="input" type="file" accept="image/jpeg,image/png,image/webp" :disabled="!configured" @change="form.cover=($event.target as HTMLInputElement).files?.[0]??null"/></label>
           <p v-if="form.errors.cover" class="warning">{{form.errors.cover}}</p>
-          <button type="submit" class="erp-btn erp-btn-primary" :disabled="!configured||form.processing||!form.cover">{{form.processing?'读取中…':'读取并进入审核'}}</button>
+          <button type="submit" class="erp-btn erp-btn-primary" :disabled="!configured||form.processing">{{form.processing?'读取中…':'读取并进入审核'}}</button>
         </form>
       </section>
       <section class="erp-form-card blog-records">

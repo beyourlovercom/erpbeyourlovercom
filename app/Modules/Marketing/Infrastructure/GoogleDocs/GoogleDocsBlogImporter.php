@@ -23,6 +23,26 @@ final class GoogleDocsBlogImporter
             throw new RuntimeException('Google Docs read failed; verify the approved writer OAuth account has access.');
         }
         $article = (new GoogleDocsArticleParser)->parse($response->json(), $source['tab'], $editorial);
+        if ($editorial) {
+            $media = [];
+            $total = 0;
+            foreach (['cover' => null, ...$article['images']] as $key => $url) {
+                try {
+                    $bytes = $key === 'cover' ? $cover : $this->downloadImage($url);
+                    $encoded = $this->image($bytes);
+                    if ($total + strlen($bytes) <= self::MaxTotal) {
+                        $media[$key] = $encoded;
+                        $total += strlen($bytes);
+                    }
+                } catch (\Throwable) {
+                    // Invalid or inaccessible images are omitted; OAuth/source body failures are not.
+                }
+            }
+            unset($article['images']);
+            $article['media'] = $media;
+
+            return $article;
+        }
         $media = ['cover' => $this->image($cover)];
         $total = strlen($cover);
         $images = [];
