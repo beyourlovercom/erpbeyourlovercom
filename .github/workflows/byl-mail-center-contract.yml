@@ -11,6 +11,7 @@ on:
       - 'resources/js/Components/AppShell/UserAccountMenu.vue'
       - 'tests/Feature/Identity/Mailbox*Test.php'
       - 'tests/Feature/Identity/SupportMailTriageTest.php'
+      - 'tests/Feature/Identity/VitaSupportOutboxTest.php'
   workflow_dispatch:
 
 permissions:
@@ -50,7 +51,7 @@ jobs:
       - name: Actual ERP session and independent loopback integration
         run: |
           export BYL_MAIL_TEST_PYTHON="$(command -v python)"
-          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php --no-coverage
+          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php --no-coverage
 
   windows-candidate:
     runs-on: windows-2022
