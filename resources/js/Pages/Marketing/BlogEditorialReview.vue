@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { Link, useForm } from '@inertiajs/vue3'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import type { BlogEditorialDraft, BlogReviewCategory } from './blogEditorialTypes'
 
 const props=defineProps<{draft:BlogEditorialDraft; categories:BlogReviewCategory[]; categoryError:string; configured:boolean}>()
 const emit=defineEmits<{reloadCategories:[]}>()
+const validTitle=(value:string)=>value.length<=200 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
+const recognizedTitle=validTitle(props.draft.title)
+const titleSuggestion=validTitle(props.draft.candidate_title)
 const form=useForm({
-    revision:props.draft.revision, title:props.draft.title || props.draft.candidate_title,
+    revision:props.draft.revision, title:recognizedTitle,
     seo_title:props.draft.seo_title, slug:props.draft.slug, tags:props.draft.tags.join(', '),
     category_ids:[...props.draft.category_ids], category_hint:props.draft.category_hint,
 })
@@ -16,7 +19,6 @@ const categoryLabels=computed(()=>props.draft.provider==='native'
     ? props.categories.filter(c=>form.category_ids.includes(c.id)).map(c=>c.label || c.name).join(' · ')
     : form.category_hint)
 const native=computed(()=>props.draft.provider==='native')
-const fail=ref('')
 const errs:Record<string,string>={
     BLOG_REVIEW_STALE:'资料已变化或已确认，请返回发布记录重新打开。',
     BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接暂不可用。',
@@ -25,11 +27,6 @@ const errs:Record<string,string>={
 }
 const errors = computed(()=>Object.entries(form.errors).map(([k,v])=>k==='editorial'?(errs[v as string]||'提交未确认，请查发布记录后再试。'):v))
 function confirm(){
-    fail.value=''
-    if(!form.title.trim() || !form.seo_title.trim()){fail.value='请填写文章标题和 SEO Title。';return}
-    if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(form.slug.trim())){fail.value='Slug 只能用小写英文字母、数字和连字符。';return}
-    if(!tags.value.length || tags.value.length>50){fail.value='请填写 1–50 个标签，用逗号分隔。';return}
-    if(native.value && (!form.category_ids.length || categoryMissing.value)){fail.value='请选择可用的 WordPress 分类。';return}
     form.transform(data=>({...data,title:data.title.trim(),seo_title:data.seo_title.trim(),slug:data.slug.trim(),tags:tags.value}))
         .post('/marketing/blog-publishing/'+props.draft.id+'/review',{preserveScroll:false})
 }
@@ -42,22 +39,24 @@ function confirm(){
   <form id="blog-editorial-confirm" @submit.prevent="confirm" novalidate>
     <div class="review-layout">
       <div class="review-card"><div class="review-top"><div><h2>核对读取结果</h2><p>这里的修改只用于本次发布，不回写 Google Docs。</p></div><span class="badge">任务 #{{draft.id}}</span></div>
-        <div v-if="draft.title" class="tip" role="status">已识别文章标题。确认前可修改所有下方字段。</div>
-        <div v-else class="tip warn" role="status">{{ draft.candidate_title ? '已预填可能的标题，请对照原稿确认或改写。候选段落仍保留在正文。' : '未能识别文章标题，请对照原稿手填。' }}</div>
+        <div v-if="recognizedTitle" class="tip" role="status">已识别文章标题。确认前可修改所有下方字段。</div>
+        <div v-else class="tip warn" role="status">
+          未识别有效标题，已留空。可以补填，也可以留空继续。
+          <template v-if="titleSuggestion"><p>标题建议：{{ titleSuggestion }}</p><button type="button" class="erp-btn erp-btn-secondary" @click="form.title=titleSuggestion">使用建议标题</button></template>
+        </div>
         <div class="review-fields">
-          <label>文章标题 <small>前台正文显示</small><input v-model="form.title" required maxlength="200" placeholder="在这里输入文章标题"/></label>
-          <label>SEO Title <small>搜索结果标题</small><input v-model="form.seo_title" required maxlength="200"/></label>
-          <label>Slug <small>文章网址</small><input v-model="form.slug" required maxlength="180"/><small>小写英文字母、数字和连字符。</small></label>
-          <label>Tags <small>用逗号分隔</small><textarea v-model="form.tags" rows="2" required maxlength="5100"/></label>
+          <label>文章标题 <small>前台正文显示</small><input v-model="form.title" maxlength="200" placeholder="在这里输入文章标题"/></label>
+          <label>SEO Title <small>搜索结果标题</small><input v-model="form.seo_title" maxlength="200"/></label>
+          <label>Slug <small>文章网址</small><input v-model="form.slug" maxlength="180"/><small>小写英文字母、数字和连字符。</small></label>
+          <label>Tags <small>用逗号分隔</small><textarea v-model="form.tags" rows="2" maxlength="5100"/></label>
           <div v-if="tags.length" class="tag-chips" aria-label="标签预览"><span v-for="tag in tags" :key="tag">{{tag}}</span></div>
           <fieldset v-if="native"><legend>Category <small>可多选</small></legend>
             <p v-if="draft.category_hint" class="quiet-text">原稿写的是：{{draft.category_hint}}</p>
             <p v-if="categoryError" role="alert">{{categoryError}} <button type="button" class="erp-btn erp-btn-secondary" @click="emit('reloadCategories')">重试</button></p>
             <div class="category-chips"><label v-for="cat in categories" :key="cat.id"><input v-model="form.category_ids" type="checkbox" :value="cat.id"/>{{cat.label || cat.name}}</label></div>
-            <p v-if="categoryMissing" class="warning">有已失效的分类，请重新打开审核并选择。</p>
+            <p v-if="categoryMissing" class="warning">有已失效的分类会被略过，不影响发布。</p>
           </fieldset>
           <label v-else>Category<input v-model="form.category_hint" maxlength="300"/></label>
-          <p v-if="fail" class="warning" role="alert">{{fail}}</p>
           <ul v-if="errors.length" class="warning" role="alert"><li v-for="(error,i) in errors" :key="i">{{error}}</li></ul>
         </div>
       </div>
@@ -69,7 +68,7 @@ function confirm(){
         <a v-if="draft.source_url.startsWith('https://docs.google.com/document/d/')" :href="draft.source_url" target="_blank" rel="noopener noreferrer">打开 Google Docs 原稿 ↗</a>
       </aside>
     </div>
-    <div class="review-bar"><p>确认后才提交，沿用现有排期。</p><div><Link href="/marketing/blog-publishing" class="erp-btn erp-btn-secondary">返回上传资料</Link><button class="erp-btn erp-btn-primary" type="submit" :disabled="form.processing || !configured || (native && !!categoryError)">{{form.processing?'确认中…':'确认发布'}}</button></div></div>
+    <div class="review-bar"><p>确认后按现有规则排期。即使标题或网址重复，也会新建，不覆盖原文；缺失或无效的可选资料会略过。</p><div><Link href="/marketing/blog-publishing" class="erp-btn erp-btn-secondary">返回上传资料</Link><button class="erp-btn erp-btn-primary" type="submit" :disabled="form.processing || !configured">{{form.processing?'确认中…':'确认发布'}}</button></div></div>
   </form>
 </section>
 </template>

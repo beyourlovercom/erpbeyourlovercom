@@ -3,6 +3,7 @@
 return [
     // Draft workspace stays dark until independent UAT and release approval.
     'enabled' => (bool) env('ERP_TICKET_OS_ENABLED', false),
+    'public_ticket_numbers_enabled' => (bool) env('ERP_TICKET_OS_PUBLIC_NUMBER_ENABLED', false),
     'simple_operations_enabled' => (bool) env('ERP_TICKET_OS_SIMPLE_OPERATIONS_ENABLED', false),
     'simple_navigation' => [
         ['key' => 'ticket-os-lost-parcels', 'label' => '物流丢件', 'path' => '/ticket-os/lost-parcels', 'route' => 'ticket-os.lost-parcels.index', 'permission' => 'logistics.view', 'placeholder' => false],

@@ -44,10 +44,11 @@ final class BlogPublicationController
             $query->where('status', $status);
         }
 
-        $jobs = $query->with('submitter:id,name')->latest('id')->paginate((int) ($filters['per_page'] ?? 50), ['id', 'job_key', 'snapshot_hash', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'wordpress_post_id', 'error_code', 'created_at', 'submitted_by', 'decided_by', 'decided_at'])->withQueryString();
+        $jobs = $query->with('submitter:id,name')->latest('id')->paginate((int) ($filters['per_page'] ?? 50), ['id', 'job_key', 'snapshot_hash', 'attempt_key', 'source_url', 'target_host', 'provider', 'title', 'slug', 'status', 'review_hash', 'matches', 'decision', 'scheduled_at_utc', 'wordpress_url', 'wordpress_post_id', 'error_code', 'created_at', 'submitted_by', 'decided_by', 'decided_at'])->withQueryString();
         $jobs->getCollection()->each(function ($job) use ($service): void {
             $job->setAttribute('category_selection', $service->categorySelection($job));
-            $job->makeHidden(['job_key', 'snapshot_hash']);
+            $job->setAttribute('editable_editorial', $service->editorialEditable($job));
+            $job->makeHidden(['job_key', 'snapshot_hash', 'attempt_key']);
         });
 
         $editorial = null;
@@ -56,7 +57,7 @@ final class BlogPublicationController
             abort_unless($request->user()->can('marketing.operate'), 403);
             $selected = BlogPublication::query()->whereKey($filters['review'])->firstOrFail();
             $this->owner($request, $selected);
-            if ($selected->status === 'editorial_review') {
+            if ($service->editorialEditable($selected)) {
                 try { $editorial = $service->editorialReview($selected); }
                 catch (\Throwable) { $editorialError = '无法读取审核资料，请返回发布记录重试。'; }
             }
@@ -76,9 +77,12 @@ final class BlogPublicationController
 
     public function store(Request $request, BlogPublicationService $service): RedirectResponse
     {
-        $data = $request->validate(['source_url' => ['required', 'string', 'max:512'], 'cover' => ['required', 'file', 'mimes:jpg,jpeg,png,webp', 'max:3072'], 'category_ids' => ['nullable', 'array', 'max:100'], 'category_ids.*' => ['integer', 'min:1', 'distinct']]);
+        $data = $request->validate(['source_url' => ['required', 'string', 'max:512']]);
         try {
-            $job = $service->submit((int) $request->user()->id, $data['source_url'], (string) file_get_contents($request->file('cover')->getRealPath()), humanReview: true);
+            $file = $request->file('cover');
+            $cover = $file instanceof \Illuminate\Http\UploadedFile && $file->isValid() && $file->getSize() <= 3145728
+                ? (string) @file_get_contents($file->getRealPath()) : '';
+            $job = $service->submit((int) $request->user()->id, $data['source_url'], $cover, humanReview: true);
 
             if ($job->status === 'editorial_review') {
                 return redirect()->route('marketing.blog-publishing', ['review' => $job->id]);
@@ -108,14 +112,9 @@ final class BlogPublicationController
         $this->owner($request, $blogPublication);
         $data = $request->validate([
             'revision' => ['required','string','size:64','regex:/^[a-f0-9]{64}$/D'],
-            'title' => ['required','string','max:200','not_regex:/[\x00-\x1F\x7F]/'],
-            'seo_title' => ['required','string','max:200','not_regex:/[\x00-\x1F\x7F]/'],
-            'slug' => ['required','string','max:180','regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D'],
-            'tags' => ['required','array','min:1','max:50'], 'tags.*' => ['required','string','max:100','distinct:ignore_case'],
-            'category_ids' => [Rule::requiredIf($blogPublication->provider === 'native'),'array','max:100'],
-            'category_ids.*' => ['required','integer','min:1','distinct'],
-            'category_hint' => ['nullable','string','max:300'],
         ]);
+        // Editorial fields are suggestions. Only the immutable review revision is required.
+        $data += $request->only(['title','seo_title','slug','tags','category_ids','category_hint']);
         try {
             $state = $service->confirmEditorial($blogPublication->id, (int) $request->user()->id, $data);
             return redirect()->route('marketing.blog-publishing')->with('success', $state === 'ready'

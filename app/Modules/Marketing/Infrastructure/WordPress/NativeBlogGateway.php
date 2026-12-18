@@ -101,7 +101,7 @@ final class NativeBlogGateway
         return $this->request('POST', $path, $body)->json();
     }
 
-    private function assertIdentity(): int
+    private function assertIdentity(bool $humanFinal = false): int
     {
         $me = $this->get('/wp/v2/users/me', ['context' => 'edit']);
         $caps = $me['capabilities'] ?? [];
@@ -115,7 +115,7 @@ final class NativeBlogGateway
         // Cross-author publishing/review still requires edit_others_posts and private-post access.
         if (! is_int($me['id'] ?? null) || $me['id'] < 1 || (int) config('blog_publishing.author_id') < 1
             || empty($caps['edit_posts']) || empty($caps['edit_others_posts']) || empty($caps['read_private_posts'])
-            || empty($caps['publish_posts']) || empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']) || (! empty($caps['manage_options']) && ! $approvedAdmin)) {
+            || empty($caps['publish_posts']) || (!$humanFinal && (empty($caps['upload_files']) || empty($caps['rank_math_onpage_general']))) || (! empty($caps['manage_options']) && ! $approvedAdmin)) {
             throw new RuntimeException('BLOG_AUTHOR_INVALID');
         }
 
@@ -421,15 +421,17 @@ final class NativeBlogGateway
         if (! @$dom->loadHTML('<?xml encoding="UTF-8">'.$input['html'], LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
             throw new RuntimeException('BLOG_MEDIA_INVALID');
         }
-        $alts = ['cover' => $input['title']];
+        $human = ($input['human_final'] ?? false) === true;
+        $alts = !$human || isset($input['media']['cover']) ? ['cover' => $input['title'] ?: $input['slug']] : [];
         foreach ($dom->getElementsByTagName('img') as $img) {
             if (! preg_match('/^BLOG_MEDIA_(image-[1-9][0-9]?)_END$/D', $img->getAttribute('src'), $m)
                 || isset($alts[$m[1]]) || ! isset($input['media'][$m[1]])) {
+                if ($human) continue;
                 throw new RuntimeException('BLOG_MEDIA_INVALID');
             }
             $alts[$m[1]] = mb_substr(trim($img->getAttribute('alt')) ?: 'Illustration for '.$input['title'], 0, 180);
         }
-        if (array_diff_key($input['media'], $alts) || array_diff_key($alts, $input['media']) || count($alts) > 13) {
+        if (!$human && (array_diff_key($input['media'], $alts) || array_diff_key($alts, $input['media']) || count($alts) > 13)) {
             throw new RuntimeException('BLOG_MEDIA_INVALID');
         }
         $images = [];
@@ -438,9 +440,11 @@ final class NativeBlogGateway
             $bytes = base64_decode($input['media'][$key], true);
             $info = is_string($bytes) ? @getimagesizefromstring($bytes) : false;
             $ext = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/webp' => 'webp'][$info['mime'] ?? ''] ?? null;
-            if (! $ext || strlen($bytes) > 3145728 || $info[0] > 6000 || $info[1] > 6000 || ($total += strlen($bytes)) > 12582912) {
+            if (! $ext || strlen($bytes) > 3145728 || $info[0] > 6000 || $info[1] > 6000 || ($total + strlen($bytes)) > 12582912) {
+                if ($human) continue;
                 throw new RuntimeException('BLOG_MEDIA_INVALID');
             }
+            $total += strlen($bytes);
             $images[$key] = ['bytes' => $bytes, 'mime' => $info['mime'], 'alt' => $alt,
                 'filename' => (substr(Str::slug($alt), 0, 110) ?: $input['slug'].'-'.$key).'.'.$ext];
         }
@@ -482,13 +486,43 @@ final class NativeBlogGateway
     private function verifyPost(array $row, array $payload, int $id, string $status): void
     {
         if (($row['id'] ?? null) !== $id || ($row['status'] ?? null) !== $status
-            || ($row['slug'] ?? null) !== $payload['slug'] || ($row['title']['raw'] ?? null) !== $payload['title']
-            || ($row['content']['raw'] ?? null) !== $payload['content'] || ($row['featured_media'] ?? null) !== $payload['featured_media']
+            || ($row['slug'] ?? null) !== $payload['slug'] || ($row['title']['raw'] ?? null) !== ($payload['title'] ?? '')
+            || ($row['content']['raw'] ?? null) !== $payload['content'] || ($row['featured_media'] ?? null) !== ($payload['featured_media'] ?? 0)
             || ($row['author'] ?? null) !== $payload['author']
-            || array_diff($row['categories'] ?? [], $payload['categories']) || array_diff($payload['categories'], $row['categories'] ?? [])
-            || array_diff($row['tags'] ?? [], $payload['tags']) || array_diff($payload['tags'], $row['tags'] ?? [])) {
+            || (isset($payload['categories']) && (array_diff($row['categories'] ?? [], $payload['categories']) || array_diff($payload['categories'], $row['categories'] ?? [])))
+            || (isset($payload['tags']) && (array_diff($row['tags'] ?? [], $payload['tags']) || array_diff($payload['tags'], $row['tags'] ?? [])))) {
             throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
         }
+    }
+
+    private function confirmedCategories(array $requested): array
+    {
+        if (!$requested) return [];
+        try { return array_values(array_intersect($requested, array_column($this->categories(), 'id'))); }
+        catch (\Throwable) { return []; }
+    }
+
+    private function confirmedSlug(array $input): string
+    {
+        try {
+            $matches = $this->collection('/wp/v2/posts', ['context'=>'edit', 'slug'=>$input['slug'],
+                'status'=>'any', '_fields'=>'id,slug']);
+            if (!$matches) return $input['slug'];
+        } catch (\Throwable) {}
+        return rtrim(substr($input['slug'], 0, 142), '-').'-'.$input['job_key'];
+    }
+
+    private function unsupportedConfirmedProducts(string $blocks): string
+    {
+        preg_match_all('/^\[product_card id="([1-9][0-9]{0,9})"\]$/m', $blocks, $matches);
+        foreach (array_values(array_unique($matches[1])) as $i => $id) {
+            try {
+                $data = $i < 50 ? $this->get('/wc/v3/products/'.$id, ['_fields'=>'id,status']) : [];
+                if (($data['id'] ?? null) === (int) $id && ($data['status'] ?? null) === 'publish') continue;
+            } catch (\Throwable) {}
+            $blocks = str_replace("<!-- wp:shortcode -->\n".'[product_card id="'.$id.'"]'."\n<!-- /wp:shortcode -->", '', $blocks);
+        }
+        return $blocks;
     }
 
     public function publish(array $input, string $idempotencyKey): array
@@ -511,10 +545,12 @@ final class NativeBlogGateway
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
 
-                return ['post_id' => $receipt['post_id']];
+                return ['post_id' => $receipt['post_id']] + ((($input['human_final'] ?? false) === true) ? ['slug' => $receipt['slug']] : []);
             }
-            $this->assertIdentity();
-            $preview = $this->inspect($input['title'], $input['slug']);
+            $human = ($input['human_final'] ?? false) === true;
+            $this->assertIdentity($human);
+            if ($human) $input['slug'] = $this->confirmedSlug($input);
+            $preview = $human ? ['review_hash'=>$input['review_hash'], 'seo_ready'=>true, 'matches'=>[]] : $this->inspect($input['title'], $input['slug']);
             if ($preview['review_hash'] !== $input['review_hash']) {
                 throw new RuntimeException('BLOG_REVIEW_STALE');
             }
@@ -528,15 +564,25 @@ final class NativeBlogGateway
             if (! $due || $due < time() + 120) {
                 throw new RuntimeException('BLOG_SCHEDULE_CHANGED');
             }
-            $categories = array_key_exists('category_ids', $input)
+            $categories = $human ? $this->confirmedCategories($input['category_ids']) : (array_key_exists('category_ids', $input)
                 ? $this->validateCategoryIds($input['category_ids'])
-                : $this->categoryIds($input['category']);
-            $tagPlan = $this->tagPlan($input['tags']);
+                : $this->categoryIds($input['category']));
+            $tagPlan = [];
+            foreach ($human ? $input['tags'] : [$input['tags']] as $tag) {
+                try { $tagPlan = [...$tagPlan, ...$this->tagPlan($human ? [$tag] : $tag)]; }
+                catch (\Throwable $e) { if (!$human) throw $e; }
+            }
             $images = $this->prepareMedia($input);
+            if ($human && $input['title'] === '' && trim(strip_tags($input['html'])) === ''
+                && !array_diff_key($images, ['cover'=>true])) {
+                // WordPress cannot create a post with no title, body, or inline content.
+                throw new RuntimeException('BLOG_CONTENT_EMPTY');
+            }
             $serializer = new GutenbergArticleSerializer;
-            $this->verifyProductCards($serializer->serialize($input['html']));
+            if (!$human) $this->verifyProductCards($serializer->serialize($input['html']));
             $seo = array_intersect_key($input['seo'], array_flip(['seo_title', 'meta_description', 'focus_keyword']));
-            if (! isset($seo['seo_title']) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
+            if ($human) $seo = array_filter($seo, static fn ($v) => is_string($v) && trim($v) !== '' && mb_strlen($v) <= 300 && !preg_match('/[\x00-\x1F\x7F]/',$v));
+            if ((!$human && ! isset($seo['seo_title'])) || (int) $input['author_id'] !== (int) config('blog_publishing.author_id')) {
                 throw new RuntimeException('BLOG_INVALID');
             }
             // Persist irreversible-attempt marker before any remote write. No automatic replay.
@@ -544,14 +590,16 @@ final class NativeBlogGateway
             $this->saveReceipt($path, $receipt);
             try {
                 foreach ($tagPlan as $tag) {
-                    $receipt['tag_ids'][] = $this->resolveTag($tag);
+                    try { $receipt['tag_ids'][] = $this->resolveTag($tag); }
+                    catch (\Throwable $e) { if (!$human) throw $e; else continue; }
                     $this->saveReceipt($path, $receipt);
                 }
                 $tags = array_values(array_unique($receipt['tag_ids']));
                 $html = $input['html'];
                 $mediaIds = [];
                 foreach ($images as $key => $image) {
-                    $media = $this->upload($image);
+                    try { $media = $this->upload($image); }
+                    catch (\Throwable $e) { if (!$human) throw $e; else continue; }
                     $receipt['media_ids'][$key] = $media['id'];
                     $this->saveReceipt($path, $receipt);
                     if ($key !== 'cover') {
@@ -559,8 +607,15 @@ final class NativeBlogGateway
                         $html = str_replace('BLOG_MEDIA_'.$key.'_END', htmlspecialchars($media['url'], ENT_QUOTES, 'UTF-8'), $html);
                     }
                 }
-                $payload = ['title' => $input['title'], 'slug' => $input['slug'], 'content' => $serializer->serialize($html, $mediaIds),
-                    'featured_media' => $receipt['media_ids']['cover'], 'categories' => $categories, 'tags' => $tags, 'author' => (int) $input['author_id']];
+                if ($human) $html = preg_replace('~<img\b[^>]*\bsrc="BLOG_MEDIA_image-[1-9][0-9]?_END"[^>]*>~i', '', $html) ?? $html;
+                $content = $human && trim($html) === '' ? '' : $serializer->serialize($html, $mediaIds);
+                if ($human) $content = $this->unsupportedConfirmedProducts($content);
+                if ($human && trim($content) === '' && $input['title'] === '') throw new RuntimeException('BLOG_CONTENT_EMPTY');
+                $payload = ['title' => $input['title'], 'slug' => $input['slug'], 'content' => $content,
+                    'featured_media' => $receipt['media_ids']['cover'] ?? 0, 'categories' => $categories, 'tags' => $tags, 'author' => (int) $input['author_id']];
+                if ($human) foreach (['title','featured_media','categories','tags'] as $optional) {
+                    if (empty($payload[$optional])) unset($payload[$optional]);
+                }
                 $draft = $this->post('/wp/v2/posts', [...$payload, 'status' => 'draft']);
                 $id = $draft['id'] ?? null;
                 if (! is_int($id) || $id < 1) {
@@ -576,26 +631,33 @@ final class NativeBlogGateway
                         $meta[$field] = $seo[$key];
                     }
                 }
-                $this->post('/rankmath/v1/updateMeta', ['objectType' => 'post', 'objectID' => $id, 'meta' => $meta]);
-                $this->verifySeo($id, $seo);
-                $recheck = $this->inspect($input['title'], $input['slug'], $id);
+                if (!$human || $meta) {
+                    try {
+                        $this->post('/rankmath/v1/updateMeta', ['objectType' => 'post', 'objectID' => $id, 'meta' => $meta]);
+                        $this->verifySeo($id, $seo);
+                    } catch (\Throwable $e) {
+                        if (!$human) throw $e;
+                        $seo = []; // optional SEO is never reported as verified or replayed.
+                    }
+                }
+                $recheck = $human ? $preview : $this->inspect($input['title'], $input['slug'], $id);
                 if ($recheck['review_hash'] !== $input['review_hash'] || ! $recheck['seo_ready'] || $due < time() + 120) {
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
                 $this->post('/wp/v2/posts/'.$id, ['status' => 'future', 'date_gmt' => gmdate('Y-m-d\TH:i:s', $due)]);
                 $row = $this->get('/wp/v2/posts/'.$id, ['context' => 'edit']);
                 $this->verifyPost($row, $payload, $id, 'future');
-                $this->verifySeo($id, $seo);
+                if (!$human) $this->verifySeo($id, $seo);
                 if (($row['date_gmt'] ?? null) !== gmdate('Y-m-d\TH:i:s', $due) || ! $this->safePostUrl($row['link'] ?? null)) {
                     throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');
                 }
                 $receipt['stage'] = 'verified';
-                $receipt['category_ids'] = $categories;
+                $receipt['category_ids'] = $human ? ($row['categories'] ?? []) : $categories;
                 $receipt['date'] = gmdate('Y-m-d H:i:s', $due);
                 $receipt['slug'] = $payload['slug'];
                 $this->saveReceipt($path, $receipt);
 
-                return ['post_id' => $id];
+                return ['post_id' => $id] + ($human ? ['slug' => $payload['slug']] : []);
             } catch (\Throwable) {
                 // A failed receipt is intentionally not reset or retried.
                 throw new RuntimeException('BLOG_PROVIDER_UNKNOWN');

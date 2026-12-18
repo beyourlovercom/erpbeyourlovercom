@@ -36,6 +36,9 @@ final class SupportTicket extends Model
 
     public function getTicketNumberAttribute(): string
     {
+        $public = $this->getAttributes()['public_ticket_number'] ?? null;
+        if ($public !== null) return '#'.(string) $public;
+
         return 'TKT-'.str_pad((string) $this->getKey(), 8, '0', STR_PAD_LEFT);
     }
 }
