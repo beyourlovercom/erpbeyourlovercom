@@ -5,6 +5,7 @@ use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\MailOrderLinks;
 use App\Modules\Support\Application\SupportMailTicketLinks;
+use App\Modules\Support\Application\SupportMailTimeline;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -63,18 +64,27 @@ final class SupportMailTriageController
         abort_unless($canLink || $canSwitch, 403);
         $all = $request->query('view') === 'all';
         $mailbox = $this->mailbox();
+        $ticketLinksEnabled = app(SupportMailTimeline::class)->availableTo($user);
         $query = DB::table('support_mail_index');
         if (!$all) {
             $query->whereNotExists(fn ($links) => $links->selectRaw('1')->from('mail_business_links')
                 ->whereColumn('message', 'support_mail_index.id')->where('mailbox', $mailbox)
-                ->whereIn('object_type', ['order', 'support_ticket'])->whereNull('removed_at'));
+                ->whereIn('object_type', $ticketLinksEnabled ? ['support_ticket'] : ['order', 'support_ticket'])->whereNull('removed_at'));
         }
         $index = $query->orderByDesc('received_at')->orderByDesc('id')->paginate(30)->withQueryString();
-        $messages = $index->through(static fn ($row) => [
-            'id' => $row->id, 'subject' => $row->subject,
-            'receivedAt' => (int) $row->received_at, 'direction' => $row->direction,
-        ]);
-        $ticketLinksEnabled = config('ticket_os.enabled') && config('ticket_os.support_mail_integration_enabled');
+        $stages = $ticketLinksEnabled
+            ? DB::table('mail_business_links')->where('mailbox', $mailbox)->whereNull('removed_at')
+                ->whereIn('message', $index->getCollection()->pluck('id'))->whereIn('object_type', ['order', 'support_ticket'])
+                ->distinct()->get(['message', 'object_type'])->groupBy('message')
+            : collect();
+        $messages = $index->through(static function ($row) use ($ticketLinksEnabled, $stages) {
+            $mail = ['id' => $row->id, 'subject' => $row->subject, 'receivedAt' => (int) $row->received_at, 'direction' => $row->direction];
+            if ($ticketLinksEnabled) {
+                $types = $stages->get($row->id, collect())->pluck('object_type');
+                $mail['associationStage'] = $types->contains('support_ticket') ? 'ticket_linked' : ($types->contains('order') ? 'order_only' : 'unassigned');
+            }
+            return $mail;
+        });
         return \Inertia\Inertia::render('Identity/Account/SupportTriage', compact(
             'messages', 'all', 'canSwitch', 'canLink', 'ticketLinksEnabled',
         ))->toResponse($request)->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
@@ -96,18 +106,18 @@ final class SupportMailTriageController
     {
         $actor = $this->vita($request);
         $input = $request->validate([
-            'op' => 'required|in:list,search,add,remove',
-            'query' => 'required_if:op,search|string|max:100',
-            'ids' => 'required_if:op,add,remove|array|min:1|max:20',
+            'op' => 'required|in:list,search,add,remove'.($field === 'tickets' ? ',replace' : ''),
+            'query' => 'required_if:op,search,replace|string|max:100',
+            'ids' => 'required_if:op,add,remove,replace|array|min:1|max:20',
             'ids.*' => 'required|integer|distinct|min:1',
-            'revision' => 'required_if:op,add,remove|integer|min:0',
+            'revision' => 'required_if:op,add,remove,replace|integer|min:0',
         ]);
         $result = DB::transaction(function () use ($actor, $input, $message, $field, $link) {
             $query = DB::table('support_mail_index')->where('id', $message);
             $row = (clone $query)->lockForUpdate()->first();
             abort_unless($row, 404);
             $rev = (int) $row->revision;
-            $change = in_array($input['op'], ['add', 'remove'], true);
+            $change = in_array($input['op'], ['add', 'remove', 'replace'], true);
             abort_if($change && (int) $input['revision'] !== $rev, 409, '邮件关联已变更，请刷新。');
             $result = $link($actor, $this->mailbox(), $input);
             if ($change) {
