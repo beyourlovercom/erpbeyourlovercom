@@ -7,7 +7,7 @@ import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailOrderQuickView from './components/MailOrderQuickView.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
-import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { appendMailQuote, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 
 type Tag = { id: string; name: string; color: string; count: number }
 type Row = {
@@ -34,7 +34,7 @@ type Sync = {
     pending?: { uid: number; reason: string }[]
 }
 const props = defineProps<{
-    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean }
+    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; send_address?: string }
     canOrders: boolean
     canSwitch?: boolean
     canOpenSupportAllMail?: boolean
@@ -106,11 +106,12 @@ const filtered = computed(() =>
     ),
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
+const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
 const methods = computed(() => ({
     sync: props.account.enabled && !props.account.support_readonly,
-    compose: props.account.send && props.account.enabled,
-    reply: props.account.send && props.account.enabled && !!selected.value?.message_id,
-    forward: props.account.send && props.account.enabled && !!selected.value,
+    compose: sendMode.value.write,
+    reply: sendMode.value.write && !!selected.value?.message_id,
+    forward: sendMode.value.forward && !!selected.value,
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
     download: !!selected.value?.attachments?.length,
 }))
@@ -197,7 +198,13 @@ function openRow(id: string) {
     const row = rows.value.find(item => item.id === id)
     if (!row) return
     gretaShareStatus.value = ''
-    if (view.value === 'outbox') { openedOutbox.value = row; return }
+    if (view.value === 'outbox') {
+        if (sendMode.value.vita) {
+            return run(async () => { openedOutbox.value = (await axios.get(base + '/outbox/' + row.id)).data })
+        }
+        openedOutbox.value = row
+        return
+    }
     return run(() => read(row))
 }
 const post = async (path: string, data: object) => (await axios.post(base + path, data)).data
@@ -352,6 +359,7 @@ const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     confirmation = ref(false),
     quote = ref('')
 function compose(mode: string) {
+    if (props.account.support_readonly && (mode === '转发' || !sendMode.value.write)) return
     open(mode)
     files.value = []
     include.value = []
@@ -390,13 +398,13 @@ async function send() {
     if (!confirmation.value || !props.account.send || !props.account.enabled || uncertain.value) return
     const d = draft.value
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
-    const items = [...files.value]
+    const items = props.account.send_address ? [] : [...files.value]
     const check = () => {
         if (items.length > 8 || items.reduce((n, f) => n + f.size, 0) > 5242880)
             throw new Error('附件最多 8 件，合计 5 MB')
     }
     check()
-    for (const part of include.value) {
+    for (const part of props.account.send_address ? [] : include.value) {
         const blob = (await axios.get(attachment(part), { responseType: 'blob' })).data
         items.push(new File([blob], selected.value!.attachments.find((a) => a.part === part)!.name))
         check()
@@ -434,7 +442,7 @@ async function send() {
     <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
-      :folders="Object.entries(folders).filter(([id]) => !(account.support_readonly && id==='outbox')).map(([id,label]) => ({ id,label, count:sync[id]?.message_count }))"
+      :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="viewMessage?.id" :message="viewMessage"
       :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
       :capabilities="methods" :busy="busy" :loading="busy && !rows.length" :error="panel ? '' : error"
@@ -574,7 +582,7 @@ async function send() {
                         >
                         <div v-else-if="confirmation" class="send-confirm">
                             <h3>确认发送</h3>
-                            <dl><dt>发件人</dt><dd>{{ account.address }}</dd><dt>收件人</dt><dd>{{ draft.to }}</dd>
+                            <dl><dt>发件人</dt><dd>{{ sendMode.address }}</dd><dt>收件人</dt><dd>{{ draft.to }}</dd>
                                 <template v-if="draft.cc"><dt>抄送</dt><dd>{{ draft.cc }}</dd></template>
                                 <template v-if="draft.bcc"><dt>密送</dt><dd>{{ draft.bcc }}</dd></template>
                                 <dt>主题</dt><dd>{{ draft.subject }}</dd><dt>附件</dt><dd>{{ files.length + include.length }} 个</dd></dl>
@@ -583,7 +591,7 @@ async function send() {
                                 <button class="primary" type="button" :disabled="uncertain || busy || !account.send" @click="run(send)">确认发送</button></div>
                         </div>
                         <form v-else @submit.prevent="confirmCompose">
-                            <small>发件人 {{ account.address }}</small>
+                            <small>发件人 {{ sendMode.address }}</small>
                             <label class="field"
                                 >收件人<input
                                     v-model="draft.to"
@@ -598,20 +606,20 @@ async function send() {
                                 <details><summary aria-label="展开或收起原邮件纯文本引用">…</summary><pre>{{ quote }}</pre></details>
                                 <button type="button" @click="quote = ''">移除引用</button>
                             </div>
-                            <template v-if="panel === '转发'"
+                            <template v-if="panel === '转发' && !account.send_address"
                                 ><label v-for="a in selected?.attachments" :key="a.part"
                                     ><input v-model="include" type="checkbox" :value="a.part" />附带
                                     {{ a.name }}</label
                                 ></template
                             >
-                            <label class="field"
+                            <label v-if="!account.send_address" class="field"
                                 >附件<input
                                     type="file"
                                     multiple
                                     @change="
                                         files = Array.from(($event.target as HTMLInputElement).files || [])
                                     " /></label
-                            ><small>最多 8 件，合计 5 MB</small>
+                            ><small v-if="!account.send_address">最多 8 件，合计 5 MB</small>
                             <div class="modalfooter">
                                 <button type="button" @click="panel = ''">取消</button
                                 ><button class="primary" :disabled="uncertain || busy">下一步：确认发送</button>
