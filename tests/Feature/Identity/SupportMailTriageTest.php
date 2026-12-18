@@ -162,4 +162,77 @@ final class SupportMailTriageTest extends TestCase
         $this->assertDatabaseCount('customers',$before);
 
     }
+
+    public function test_existing_support_links_feed_both_views_and_replace_atomically(): void
+    {
+        $this->withoutVite();
+        $permissions = collect(['customers.view', 'customers.operate', 'orders.view'])
+            ->map(fn ($permission) => Permission::query()->firstOrCreate(['key' => $permission], ['label' => $permission])->id);
+        $vita = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $viewer = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        foreach ([$vita, $viewer] as $actor) $actor->customPermissions()->attach($permissions->all());
+        $mailbox = str_repeat('e', 32);
+        $message = str_repeat('f', 32);
+        $older = str_repeat('a', 32);
+        $key = str_repeat('K', 40);
+        config(['ticket_os.enabled' => true, 'ticket_os.support_mail_integration_enabled' => true,
+            'support_triage.enabled' => true, 'support_triage.mailbox' => $mailbox,
+            'support_triage.vita_actor_id' => $vita->id, 'support_triage.push_key' => $key]);
+        if (!Schema::hasTable('support_ticket_order_links')) $this->createTicketOrderFixtureTable();
+        $order = DB::table('orders')->insertGetId(['internal_order_number' => 'PRIVATE-R1', 'external_order_number' => 'EXACT-R1',
+            'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => '2026-12-15', 'order_status' => 'completed']);
+        foreach (['Case A', 'Case B'] as $subject) {
+            $ticket = DB::table('support_tickets')->insertGetId(['customer_id' => null,
+                'subject' => $subject, 'status' => 'open', 'priority' => 'normal', 'source_type' => 'manual']);
+            $ids[] = $ticket;
+            $relation = ['order_id' => $order, 'support_ticket_id' => $ticket];
+            if (Schema::hasColumn('support_ticket_order_links', 'linked_by')) {
+                $relation += ['linked_by' => $vita->id, 'created_at' => now(), 'updated_at' => now()];
+            }
+            DB::table('support_ticket_order_links')->insert($relation);
+        }
+        [$first, $second] = $ids;
+        DB::table('support_mail_index')->insert([
+            ['id' => $message, 'subject' => 'New fixture', 'received_at' => 200, 'direction' => 'inbox'],
+            ['id' => $older, 'subject' => 'Older fixture', 'received_at' => 100, 'direction' => 'inbox'],
+        ]);
+        $fixture = ['mailbox' => $mailbox, 'actor_id' => $vita->id, 'linked_at' => now()];
+        DB::table('mail_business_links')->insert([
+            $fixture + ['message' => $message, 'object_type' => 'order', 'object_id' => $order],
+            $fixture + ['message' => $older, 'object_type' => 'support_ticket', 'object_id' => $first],
+            $fixture + ['message' => $older, 'object_type' => 'support_ticket', 'object_id' => $first],
+            array_replace($fixture, ['mailbox' => str_repeat('c', 32), 'message' => $message, 'object_type' => 'support_ticket', 'object_id' => $first]),
+        ]);
+        $triage = '/exmail/support-triage';
+        $link = $triage.'/'.$message.'/tickets';
+        $this->actingAs($vita->fresh())->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p
+            ->where('messages.total', 1)->where('messages.data.0.associationStage', 'order_only'));
+        $this->postJson($link, ['op' => 'search', 'query' => 'EXACT-R1'])->assertOk()->assertJsonCount(2, 'tickets')
+            ->assertJsonPath('tickets.0.mailCount', 0)->assertJsonPath('tickets.1.mailCount', 1);
+        $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT-R1', 'ids' => [$second], 'revision' => 0])->assertConflict();
+        $this->postJson($link, ['op' => 'add', 'query' => 'EXACT-R1', 'ids' => [$first], 'revision' => 0])->assertOk()
+            ->assertJsonPath('tickets.0.mailCount', 2)->assertJsonPath('revision', 1);
+        $this->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p->where('messages.total', 0));
+        $this->get('/ticket-os/'.$first)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')->assertInertia(fn (Page $p) => $p
+            ->where('mailTimeline.total', 2)->where('mailTimeline.entries.0.id', $message)->where('mailTimeline.entries.1.id', $older)
+            ->missing('mailTimeline.entries.0.body'));
+        $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT-R1', 'ids' => [$second], 'revision' => 0])->assertConflict();
+        $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT', 'ids' => [$second], 'revision' => 1])->assertNotFound();
+        $this->get('/ticket-os/'.$first)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline.total', 2));
+        $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT-R1', 'ids' => [$second], 'revision' => 1])->assertOk()
+            ->assertJsonPath('tickets.0.id', $second)->assertJsonPath('tickets.0.mailCount', 1)->assertJsonPath('revision', 2);
+        $this->get('/ticket-os/'.$first)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline.total', 1));
+        $this->get('/ticket-os/'.$second)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline.total', 1));
+        $this->actingAs($viewer->fresh())->get('/ticket-os/'.$second)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline', null));
+        $this->actingAs($vita->fresh())->postJson($link, ['op' => 'remove', 'ids' => [$second], 'revision' => 2])->assertOk()->assertJsonCount(0, 'tickets');
+        $this->postJson('/integration/support-mail/index', ['rows' => [['id' => $message, 'received_at' => 201,
+            'direction' => 'inbox', 'subject' => 'Replay cannot move mail']]], ['Authorization' => 'Bearer '.$key])->assertOk();
+        $this->get('/ticket-os/'.$second)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline.total', 0));
+        $this->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p->where('messages.data.0.associationStage', 'order_only'));
+        $this->assertDatabaseCount('support_tickets', 2);
+        config(['ticket_os.support_mail_integration_enabled' => false]);
+        $this->get('/ticket-os/'.$first)->assertOk()->assertInertia(fn (Page $p) => $p->where('mailTimeline', null));
+        $this->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p->where('messages.total', 0));
+    }
+
 }

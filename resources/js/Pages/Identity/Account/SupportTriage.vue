@@ -4,10 +4,13 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
-import type { ExmailAction } from './components/exmailWorkspaceTypes'
+import type { ExmailAction, ExmailLabel } from './components/exmailWorkspaceTypes'
+import { label as ticketStatusLabel } from '../../Customers/Support/ticketWorkbenchLabels'
+import { mailAssociationLabel, safeTicketUrl } from './components/supportMailAssociation'
+import type { AssociationStage } from './components/supportMailAssociation'
 
-type Mail = { id: string; subject: string | null; receivedAt: number; direction: string }
-type Result = { id: number; number: string; customer?: string; url?: string }
+type Mail = { id: string; subject: string | null; receivedAt: number; direction: string; associationStage?: AssociationStage }
+type Result = { id: number; number: string; customer?: string; subject?: string; status?: string; url?: string; mailCount?: number }
 type Kind = 'orders' | 'tickets'
 const props = defineProps<{
     messages: { data: Mail[]; total: number; prev_page_url: string | null; next_page_url: string | null }
@@ -22,10 +25,12 @@ const feedback = ref('')
 const results = ref<Result[]>([])
 const mode = ref('list')
 const busy = ref(false)
+const replacingRevision = ref<number | null>(null)
 const panel = ref(false)
 const searchInput = ref<HTMLInputElement>()
 const sortDirection = ref<'asc' | 'desc'>('desc')
 let revision = 0
+let needsRefresh = false
 let matchedQuery = ''
 let scope = 0
 const rows = computed(() => props.messages.data.filter(m =>
@@ -34,9 +39,13 @@ const rows = computed(() => props.messages.data.filter(m =>
 const active = computed(() => rows.value.find(row => row.id === selected.value))
 const day = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+function labelsFor(row: Mail): ExmailLabel[] {
+    const text = props.ticketLinksEnabled && mailAssociationLabel(row.associationStage)
+    return text ? [{ text, tone: row.associationStage === 'ticket_linked' ? 'green' : 'warning' }] : []
+}
 const projected = computed(() => rows.value.map(row => ({
     id: row.id, subject: row.subject || '（无主题）', day: day.format(row.receivedAt * 1000),
-    time: time.format(row.receivedAt * 1000), datetime: new Date(row.receivedAt * 1000).toISOString(),
+    time: time.format(row.receivedAt * 1000), datetime: new Date(row.receivedAt * 1000).toISOString(), labels: labelsFor(row),
 })))
 const message = computed(() => {
     const row = active.value
@@ -58,6 +67,14 @@ async function markupAction(action: ExmailAction) {
     panel.value = true
     await nextTick()
     searchInput.value?.focus()
+    if (kind.value === 'tickets') void request('list')
+}
+function closePanel() {
+    panel.value = false
+    if (needsRefresh) {
+        needsRefresh = false
+        router.reload({ only: ['messages'] })
+    }
 }
 function page(direction: 'previous' | 'next') {
     const url = direction === 'previous' ? props.messages.prev_page_url : props.messages.next_page_url
@@ -65,14 +82,23 @@ function page(direction: 'previous' | 'next') {
 }
 function reset() {
     scope++; revision = 0; results.value = []; feedback.value = ''; mode.value = 'list'
-    query.value = ''; matchedQuery = ''; busy.value = false
+    query.value = ''; matchedQuery = ''; busy.value = false; replacingRevision.value = null
 }
 watch([selected, kind], reset, { flush: 'sync' })
 watch(() => props.messages, () => { selected.value = ''; filter.value = ''; panel.value = false; reset() })
-async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, navigateOrder = false) {
+async function startReplace() {
+    if (busy.value || mode.value === 'search' || !results.value.length) return
+    replacingRevision.value = revision
+    query.value = ''; matchedQuery = ''; results.value = []; feedback.value = ''
+    await nextTick()
+    searchInput.value?.focus()
+}
+async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?: number, navigateOrder = false) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
     const ticket = kind.value
+    if (op === 'list') replacingRevision.value = null
+    if (op === 'replace' && (ticket !== 'tickets' || replacingRevision.value !== revision)) return
     const term = op === 'search' ? query.value.trim() : matchedQuery
     if (op === 'search' && !term) { feedback.value = '请输入完整订单号。'; return }
     const stamp = scope
@@ -84,7 +110,7 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, na
             headers: { 'Content-Type': 'application/json', Accept: 'application/json',
                 'X-CSRF-TOKEN': document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '' },
             body: JSON.stringify({ op, revision, ...(id === undefined ? {} : { ids: [id] }),
-                ...((op === 'search' || (op === 'add' && ticket === 'tickets')) ? { query: term } : {}) }),
+                ...((op === 'search' || ((op === 'add' || op === 'replace') && ticket === 'tickets')) ? { query: term } : {}) }),
         })
         if (!response.ok) throw new Error(response.status === 409 ? '这封邮件的关联已变更，请点「已关联」刷新。'
             : response.status === 403 ? '当前账号没有此操作权限。'
@@ -92,6 +118,13 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, na
         const data = await response.json()
         if (stamp !== scope || active.value?.id !== item.id) return
         if (!Array.isArray(data[ticket]) || !Number.isInteger(data.revision)) throw new Error('未能读取关联状态，请刷新后再试。')
+        if (op === 'search' && replacingRevision.value !== null && replacingRevision.value !== data.revision) {
+            replacingRevision.value = null; results.value = []; mode.value = 'list'
+            feedback.value = '这封邮件的关联已变更，请点「已关联」刷新。'
+            return
+        }
+        if (op === 'replace') replacingRevision.value = null
+        if (props.ticketLinksEnabled && ['add', 'remove', 'replace'].includes(op)) needsRefresh = true
         revision = data.revision
         results.value = data[ticket]
         if (navigateOrder && ticket === 'orders' && op === 'list') {
@@ -103,7 +136,7 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, na
         }
         mode.value = op
         matchedQuery = op === 'search' ? term : ''
-        feedback.value = op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
+        feedback.value = op === 'replace' ? '已改派。' : op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
             : results.value.length ? '' : op === 'search' ? '没有匹配的记录。' : '暂无已关联记录。'
     } catch (e) {
         if (stamp === scope && active.value?.id === item.id) {
@@ -132,7 +165,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
       search-placeholder="筛选本页主题"
       body-unavailable-text="当前只同步邮件索引。请在腾讯企业邮箱查看原正文和附件。"
       @search="filter = $event" @sort="sortDirection = $event" @open="selected = $event"
-      @close="panel = false" @page="page" @action="markupAction"
+      @close="closePanel" @page="page" @action="markupAction"
     >
       <template #header-actions><Link v-if="canSwitch" href="/mail?view=mailboxes" class="exmail-button">切换邮箱</Link></template>
       <template #list-tools>
@@ -143,20 +176,30 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
       </template>
       <template #panels>
         <div v-if="panel && active" class="support-dialog" role="dialog" aria-modal="true" aria-labelledby="support-link-title"
-             @keydown.esc.stop="!busy && (panel = false)" @click.self="!busy && (panel = false)">
+             @keydown.esc.stop="!busy && closePanel()" @click.self="!busy && closePanel()">
           <section>
-            <header><h2 id="support-link-title">{{ kind === 'tickets' ? '关联工单' : '关联订单' }}</h2>
-              <button type="button" :disabled="busy" @click="panel = false">关闭</button></header>
+            <header><h2 id="support-link-title">{{ kind === 'tickets' ? (replacingRevision === null ? '关联工单' : '改派工单') : '关联订单' }}</h2>
+              <button type="button" :disabled="busy" @click="closePanel">关闭</button></header>
             <form @submit.prevent="request('search')">
               <label>完整订单号<input ref="searchInput" v-model="query" type="search" maxlength="100" placeholder="输入完整订单号" /></label>
               <button type="submit" class="primary" :disabled="busy">搜索</button>
               <button type="button" :disabled="busy" @click="request('list')">已关联</button>
             </form>
+            <p v-if="replacingRevision !== null">查找并确认目标工单后，会一次性替换本邮件已有的工单关联。</p>
+            <button v-if="kind === 'tickets' && replacingRevision === null && mode !== 'search' && results.length" type="button" :disabled="busy" @click="startReplace">改派工单</button>
             <p v-if="feedback" role="status">{{ feedback }}</p>
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
-              <span><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
-                <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</span>
-              <button type="button" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button>
+              <div class="support-result">
+                <strong><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
+                  <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</strong>
+                <span v-if="kind === 'tickets' && row.subject">{{ row.subject }}</span>
+                <small v-if="kind === 'tickets' && (row.status || typeof row.mailCount === 'number')">
+                  <span v-if="row.status">{{ ticketStatusLabel(row.status) }}</span>
+                  <span v-if="typeof row.mailCount === 'number'">已关联 {{ row.mailCount }} 封邮件</span>
+                </small>
+              </div>
+              <a v-if="kind === 'tickets' && safeTicketUrl(row.url)" :href="safeTicketUrl(row.url) || undefined">查看工单</a>
+              <button type="button" :disabled="busy" @click="request(mode === 'search' ? (replacingRevision === null ? 'add' : 'replace') : 'remove', row.id)">{{ mode === 'search' ? (replacingRevision === null ? '确认关联' : '确认改派') : '撤回' }}</button>
             </li></ul>
           </section>
         </div>
@@ -171,4 +214,5 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
 .support-dialog section{background:#fff;color:#182723;border:1px solid #e1e9e4;border-radius:16px;width:min(565px,100%);max-height:92dvh;overflow:auto;padding:20px}
 .support-dialog header,.support-dialog form,.support-dialog li{display:flex;align-items:center;gap:7px;justify-content:space-between}.support-dialog header{margin-bottom:10px}.support-dialog h2{margin:0;font-size:20px}.support-dialog label{flex:1;min-width:95px}.support-dialog input{display:block;width:100%;border:1px solid #e1e9e4;border-radius:8px;padding:6px 8px}
 .support-dialog form button{align-self:end}.support-dialog button{border:1px solid #e1e9e4;border-radius:8px;padding:7px 10px;background:#fff;white-space:nowrap}.support-dialog .primary{background:#116354;color:#fff}.support-dialog li{border-top:1px solid #e1e9e4;padding:8px 0}.support-dialog button:disabled{opacity:.55}
+.support-dialog li{flex-wrap:wrap}.support-result{display:grid;gap:3px;flex:1;min-width:min(170px,100%);overflow-wrap:anywhere}.support-result small{display:flex;flex-wrap:wrap;gap:8px;color:#52645d}.support-dialog li a{color:#116354;white-space:nowrap}
 </style>
