@@ -103,7 +103,8 @@ class VitaSupportOutboxTest extends TestCase
 
     public function test_owner_bound_vita_submits_and_reads_receipts_on_separate_signed_outbox(): void
     {
-        $job = ['id'=>self::JOB,'state'=>'accepted','private_field'=>'no leakage'];
+        $job = ['id'=>self::JOB,'state'=>'accepted','private_field'=>'no leakage',
+            'to'=>['fixture@example.invalid', 'not an address'], 'created_at'=>1797591600, 'accepted_at'=>1797591900];
         Http::fake(function (Request $x) use ($job) {
             if ($x->method()==='POST') return Http::response(['id'=>self::JOB,'status'=>'submitted'],202);
             if (str_ends_with($x->url(),'/'.self::JOB)) return Http::response($job);
@@ -113,6 +114,8 @@ class VitaSupportOutboxTest extends TestCase
         $list=$g->call($this->vita,self::BOX,'GET');
         self::assertSame('accepted',$list['data']['items'][0]['state']);
         self::assertArrayNotHasKey('private_field',$list['data']['items'][0]);
+        self::assertSame('fixture@example.invalid', $list['data']['items'][0]['to']);
+        self::assertSame(gmdate(DATE_RFC2822, 1797591900), $list['data']['items'][0]['date_header']);
         self::assertSame(200,$g->call($this->vita,self::BOX,'GET',self::JOB)['status']);
         $send=$g->call($this->vita,self::BOX,'POST',null,$this->draft());
         self::assertSame(['status'=>202,'data'=>['id'=>self::JOB,'status'=>'submitted']],$send);

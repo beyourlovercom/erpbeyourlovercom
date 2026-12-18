@@ -114,8 +114,14 @@ final class VitaSupportOutbox
         if (! is_string($state) || ! in_array($state, ['submitted', 'queued', 'sending', 'accepted', 'failed', 'uncertain', 'unknown', 'rejected', 'blocked'], true)) {
             return null;
         }
-        return ['id' => $row['id'], 'state' => $state, 'from' => self::ADDRESS, 'to' => '', 'snippet' => '',
+        $to = $row['to'] ?? [];
+        $to = is_array($to) && array_is_list($to) ? array_slice($to, 0, 10) : [];
+        $to = array_filter($to, static fn ($address) =>
+            is_string($address) && strlen($address) <= 254 && filter_var($address, FILTER_VALIDATE_EMAIL));
+        $time = $row['accepted_at'] ?? $row['created_at'] ?? null;
+
+        return ['id' => $row['id'], 'state' => $state, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
             'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
-            'date_header' => is_string($row['date_header'] ?? null) ? substr($row['date_header'], 0, 80) : ''];
+            'date_header' => is_int($time) && $time > 0 && $time <= 4102444800 ? gmdate(DATE_RFC2822, $time) : ''];
     }
 }
