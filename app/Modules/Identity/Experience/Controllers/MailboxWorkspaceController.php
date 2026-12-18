@@ -41,7 +41,8 @@ final class MailboxWorkspaceController
             return redirect()->route('mail.workspace.show', ['mailbox'=>$rows[0]['id']])
                 ->header('Cache-Control', 'no-store, private');
         }
-        $support = $canSwitch && SupportTriageAccess::mailbox() !== null;
+        $support = $canSwitch && SupportTriageAccess::mailbox() !== null
+            && ! collect($rows)->contains(fn ($row) => $row['id'] === SupportTriageAccess::mailbox());
         $mailboxes = array_map(fn ($row) => array_intersect_key($row, array_flip(['id','address'])), $rows);
         $entries = ExmailDirectory::project($rows, $canSwitch, $support);
 
@@ -54,7 +55,9 @@ final class MailboxWorkspaceController
         $user = $this->internalUser($request);
         abort_unless(SupportTriageAccess::canSwitch($user), 403);
         [, $rows] = $this->directoryRows($user);
-        $entries = ExmailDirectory::project($rows, true, SupportTriageAccess::mailbox() !== null);
+        $prefersIndex = SupportTriageAccess::mailbox() !== null
+            && ! collect($rows)->contains(fn ($row) => $row['id'] === SupportTriageAccess::mailbox());
+        $entries = ExmailDirectory::project($rows, true, $prefersIndex);
         $card = collect($entries)->firstWhere('key', $entry);
         abort_unless($card, 404);
         if ($card['status'] !== 'unavailable') {
@@ -67,10 +70,21 @@ final class MailboxWorkspaceController
 
     private function directoryRows(User $user): array
     {
-        if (! $this->gateway->workspaceEnabled($user)) return ['unavailable', []];
-        $result = $this->gateway->call($user, 'GET', '/v1/settings');
-        if ($result['status'] !== 200) return ['offline', []];
-        $rows = collect($result['data']['mailboxes'] ?? [])
+        $regular = $this->gateway->workspaceEnabled($user);
+        $support = $this->gateway->adminSupportWorkspaceEnabled($user);
+        if (! $regular && ! $support) return ['unavailable', []];
+
+        $result = $regular ? $this->gateway->call($user, 'GET', '/v1/settings') : ['status'=>503, 'data'=>[]];
+        $supportResult = $support
+            ? $this->gateway->call($user, 'GET', '/v1/settings', [], SupportTriageAccess::mailbox())
+            : ['status'=>503, 'data'=>[]];
+        if ($result['status'] !== 200 && $supportResult['status'] !== 200) return ['offline', []];
+
+        $supportRows = collect($supportResult['data']['mailboxes'] ?? [])->filter(fn ($row) => is_array($row)
+            && ($row['id'] ?? null) === SupportTriageAccess::mailbox()
+            && ($row['enabled'] ?? false) === true
+            && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0);
+        $rows = collect($result['data']['mailboxes'] ?? [])->concat($supportRows)
             ->filter(fn ($row) => is_array($row) && ($row['read'] ?? false) === true
                 && is_string($row['id'] ?? null) && preg_match('/^[a-f0-9]{32}$/D', $row['id'])
                 && $this->gateway->workspaceEnabled($user, $row['id']))
@@ -86,11 +100,12 @@ final class MailboxWorkspaceController
     public function index(Request $request, string $mailbox): \Symfony\Component\HttpFoundation\Response
     {
         $this->actor($request);
-        $result = $this->gateway->call($request->user(), 'GET', '/v1/settings');
+        $result = $this->gateway->call($request->user(), 'GET', '/v1/settings', [], $mailbox);
         abort_unless($result['status'] === 200, 503);
         $row = collect($result['data']['mailboxes'] ?? [])->firstWhere('id', $mailbox);
         abort_unless(($row['read'] ?? false) === true, 403);
-        if ($this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)) {
+        if ($this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)
+            || $this->gateway->adminSupportWorkspaceEnabled($request->user(), $mailbox)) {
             abort_unless(($row['enabled'] ?? false) === true
                 && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0, 403);
             // Never send this assignee's mail as Support/Andy; Vita's validated sender path is a separate gate.

@@ -15,9 +15,23 @@ final class MailCenterSettingsGateway
             && ($mailbox === null || $mailbox === SupportTriageAccess::mailbox());
     }
 
+    public function adminSupportWorkspaceEnabled(User $actor, ?string $mailbox = null): bool
+    {
+        $support = SupportTriageAccess::mailbox();
+        $pinned = (string) config('byl_mail_center.support_read.admin_actor', '');
+
+        return $support !== null && config('byl_mail_center.support_workspace') === true
+            && ! SupportTriageAccess::allows($actor) && SupportTriageAccess::canSwitch($actor)
+            && app()->environment(['local', 'testing', 'production'])
+            && preg_match('/^erp-[1-9][0-9]{0,18}$/D', $pinned)
+            && $pinned === 'erp-'.(string) $actor->getAuthIdentifier()
+            && ($mailbox === null || $mailbox === $support);
+    }
+
     public function workspaceEnabled(User $actor, ?string $mailbox = null): bool
     {
         if ($this->supportWorkspaceEnabled($actor)) return $this->supportWorkspaceEnabled($actor, $mailbox);
+        if ($mailbox !== null && $this->adminSupportWorkspaceEnabled($actor, $mailbox)) return true;
         if (app()->environment(['local','testing'])) {
             return config('byl_mail_center.pilot') === true && config('byl_mail_center.workspace_pilot') === true;
         }
@@ -29,13 +43,18 @@ final class MailCenterSettingsGateway
     }
 
     /** No external mailbox calls from ERP. Only a signed private service request. */
-    public function call(User $actor, string $method, string $path, array $data = []): array
+    public function call(User $actor, string $method, string $path, array $data = [], ?string $settingsMailbox = null): array
     {
         if (! $actor->is_active || DealerAccountAccess::external($actor)) {
             return ['status' => 403, 'data' => []];
         }
         $localPilot = config('byl_mail_center.pilot') && app()->environment(['local', 'testing']);
-        $support = $this->supportWorkspaceEnabled($actor);
+        $supportMailbox = SupportTriageAccess::mailbox();
+        $adminSupportPath = $supportMailbox !== null && (
+            ($path === '/v1/settings' && $settingsMailbox === $supportMailbox)
+            || str_starts_with($path, '/v1/mailboxes/'.$supportMailbox.'/'));
+        $support = $this->supportWorkspaceEnabled($actor)
+            || ($adminSupportPath && $this->adminSupportWorkspaceEnabled($actor, $supportMailbox));
         $supportRead = (array) config('byl_mail_center.support_read', []);
         $productionSupport = $support && app()->environment('production')
             && ! config('byl_mail_center.pilot')

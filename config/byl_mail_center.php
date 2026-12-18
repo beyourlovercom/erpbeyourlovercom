@@ -4,6 +4,7 @@ return [
     // Independent deployment gate. Never inherit enablement from authentication.
     'support_workspace' => env('BYL_MAIL_CENTER_SUPPORT_WORKSPACE', false),
     'support_read' => [
+        'admin_actor' => env('BYL_MAIL_CENTER_SUPPORT_READ_ADMIN_ACTOR', ''),
         'endpoint' => env('BYL_MAIL_CENTER_SUPPORT_READ_ENDPOINT', ''),
         'private_peer' => env('BYL_MAIL_CENTER_SUPPORT_READ_PEER', ''),
         'private_ca' => env('BYL_MAIL_CENTER_SUPPORT_READ_CA', ''),
