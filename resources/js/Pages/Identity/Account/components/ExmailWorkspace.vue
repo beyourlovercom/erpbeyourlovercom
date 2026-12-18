@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { exmailGroups, exmailTime, safeExmailAttachment, type ExmailAction, type ExmailActionKind, type ExmailRow, type ExmailWorkspaceProps } from './exmailWorkspaceTypes'
+import { exmailGroups, exmailLabelStyle, exmailTime, safeExmailAttachment, type ExmailAction, type ExmailActionKind, type ExmailRow, type ExmailWorkspaceProps } from './exmailWorkspaceTypes'
 
 const props = withDefaults(defineProps<ExmailWorkspaceProps>(), {
     search: '',
@@ -220,6 +220,8 @@ onBeforeUnmount(() => {
                                     <button type="button" class="exmail-mailtap" :aria-current="row.id === active ? 'true' : undefined" @click="openRow(row)">
                                         <span class="exmail-subject" :title="row.subject">{{ row.subject || '（无主题）' }}</span>
                                         <span v-if="row.snippet || row.status" class="exmail-snippet">· {{ row.snippet || row.status }}</span>
+                                        <span v-for="(label, index) in row.labels" :key="index" class="exmail-label exmail-row-label" :class="label.tone"
+                                            :style="exmailLabelStyle(label)" :title="label.text">{{ label.text }}</span>
                                     </button>
                                     <time class="exmail-time" :datetime="row.datetime || undefined" :title="row.datetime || undefined">{{ exmailTime(row) }}</time>
                                 </div>
@@ -266,7 +268,7 @@ onBeforeUnmount(() => {
                                         {{ inbox ? '' : '收件人：' }}{{ reader.person || reader.address }}
                                     </span>
                                     <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.datetime || undefined">{{ exmailTime(reader) }}</time>
-                                    <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone">{{ label.text }}</span>
+                                    <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone" :style="exmailLabelStyle(label)">{{ label.text }}</span>
                                     <span v-if="reader.status" class="exmail-label">{{ reader.status }}</span>
                                 </div>
                             </header>

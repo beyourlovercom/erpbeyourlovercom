@@ -76,6 +76,8 @@
 .exmail-label { flex:none; padding:1px 5px; border-radius:10px; background:#edf1f0; color:var(--ex-muted); font-size:10px; }
 .exmail-label.warning { background:#fff4de; color:#885610; }
 .exmail-label.green { background:var(--ex-wash); color:#164438; }
+.exmail-label[style] { color:var(--ex-label-color, var(--ex-muted)); background:color-mix(in srgb,var(--ex-label-color) 12%, white); }
+.exmail-row-label { align-self:center; max-width:80px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .exmail-muted { color:var(--ex-muted); }
 .exmail-body, .exmail-quote p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
 .exmail-quote, .exmail-attachments { margin-top:13px; }
@@ -106,6 +108,7 @@
     .exmail-message-row { min-height:34px; font-size:11px; }
     .exmail-mailtap { display:block; height:37px; padding:3px 4px; }
     .exmail-subject,.exmail-snippet { display:block; max-width:100%; }
+    .exmail-row-label { display:none; }
     .exmail-reader-bar { padding:4px 5px; }
     .exmail-reader-bar .exmail-button { font-size:10.5px; padding:2px 5px; }
 }

@@ -1,6 +1,7 @@
 export interface ExmailLabel {
     text: string
     tone?: 'neutral' | 'green' | 'warning'
+    color?: string
 }
 
 export interface ExmailAttachment {
@@ -115,4 +116,8 @@ export function exmailGroups(rows: ExmailRow[]) {
 
 export function safeExmailAttachment(href?: string) {
     return href && /^\/(?![\/\\])[^\\\x00-\x1f\x7f]*$/.test(href) ? href : undefined
+}
+
+export function exmailLabelStyle(label: ExmailLabel) {
+    return label.color && /^#[0-9A-Fa-f]{6}$/.test(label.color) ? { '--ex-label-color': label.color } : undefined
 }
