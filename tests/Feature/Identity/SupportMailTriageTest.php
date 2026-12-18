@@ -101,6 +101,11 @@ final class SupportMailTriageTest extends TestCase
             $relation += ['linked_by' => $vita->id, 'created_at' => now(), 'updated_at' => now()];
         }
         DB::table('support_ticket_order_links')->insert($relation);
+        // Core DDL alone must not expose the integration.
+        $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
+        config(['ticket_os.enabled'=>true]);
+        $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertStatus(503);
+        config(['ticket_os.support_mail_integration_enabled'=>true]);
         $unrelated = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Other ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->postJson($tickets,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(0,'tickets');
         $this->postJson($tickets,['op'=>'search','query'=>'STORE'])->assertOk()->assertJsonCount(0,'tickets');
@@ -111,7 +116,10 @@ final class SupportMailTriageTest extends TestCase
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.operate'],['label'=>'Operate customers']));
         $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$unrelated],'revision'=>7])->assertNotFound();
         $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>7])->assertOk()->assertJsonCount(1,'tickets');
+        config(['ticket_os.support_mail_integration_enabled'=>false]);
+        $this->postJson($tickets,['op'=>'list'])->assertOk()->assertJsonCount(1,'tickets');
         $this->postJson($tickets,['op'=>'remove','ids'=>[$ticket],'revision'=>8])->assertOk()->assertJsonCount(0,'tickets');
+        $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>9])->assertStatus(503);
         $this->postJson($tickets,['op'=>'add','ids'=>[$ticket],'revision'=>8])->assertConflict();
         $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'subject'=>'Original ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
         $this->assertDatabaseHas('mail_business_links',['object_type'=>'support_ticket','object_id'=>$ticket,'removed_by'=>$vita->id]);
