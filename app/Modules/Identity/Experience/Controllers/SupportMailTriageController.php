@@ -1,7 +1,7 @@
 <?php
 namespace App\Modules\Identity\Experience\Controllers;
 
-use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\MailOrderLinks;
 use App\Modules\Support\Application\SupportMailTicketLinks;
@@ -12,8 +12,8 @@ final class SupportMailTriageController
 {
     private function mailbox(): string
     {
-        $id = (string) config('support_triage.mailbox');
-        abort_unless(config('support_triage.enabled') && preg_match('/^[a-f0-9]{32}$/D', $id), 404);
+        $id = SupportTriageAccess::mailbox();
+        abort_if($id === null, 404);
         return $id;
     }
 
@@ -51,8 +51,7 @@ final class SupportMailTriageController
     {
         $this->mailbox();
         $user = $request->user();
-        abort_unless($user instanceof User && $user->is_active && !DealerAccountAccess::external($user)
-            && (int) $user->id === config('support_triage.vita_actor_id'), 403);
+        abort_unless($user instanceof User && SupportTriageAccess::allows($user), 403);
         return $user;
     }
 

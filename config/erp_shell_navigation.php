@@ -103,7 +103,7 @@ return [
         ['key' => 'settings-backup', 'label' => '备份与迁移', 'path' => '/settings/backup', 'route' => 'backup.index', 'permission' => 'backup.view', 'status' => 'in_progress', 'progress' => 20, 'placeholder' => false],
     ]],
     ['key' => 'mail', 'label' => '邮件', 'emoji' => '✉️', 'path' => '/mail', 'route' => 'mail.index', 'internal_only' => true, 'status' => 'implemented', 'progress' => 100, 'placeholder' => false, 'children' => [
-        ['key' => 'mail-workspace', 'label' => '邮件工作台', 'path' => '/mail/workspace', 'route' => 'mail.workspace', 'placeholder' => false],
+        ['key' => 'mail-workspace', 'label' => '邮件工作台', 'path' => '/mail', 'route' => 'mail.index', 'placeholder' => false],
         ['key' => 'mail-settings', 'label' => '邮箱配置', 'path' => '/mail/settings', 'route' => 'mail.settings', 'placeholder' => false],
     ]],
 ];

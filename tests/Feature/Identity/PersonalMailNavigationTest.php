@@ -46,7 +46,7 @@ final class PersonalMailNavigationTest extends TestCase
                 ? [$this->mailbox(self::A), $this->mailbox(self::C, false)]
                 : ($request->hasHeader('X-BYL-Actor', 'erp-'.$b->id) ? [$this->mailbox(self::B)] : []),
         ])]);
-        $this->actingAs($a)->get('/mail/workspace?actor=erp-'.$b->id.'&mailbox='.self::B)
+        $this->actingAs($a)->get('/mail?actor=erp-'.$b->id.'&mailbox='.self::B)
             ->assertRedirect('/mail/workspace/'.self::A)->assertHeaderContains('Cache-Control', 'no-store');
         $this->get('/mail/workspace/'.self::A)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
             ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspace')
@@ -57,6 +57,32 @@ final class PersonalMailNavigationTest extends TestCase
         $this->get('/mail/workspace/'.self::A)->assertForbidden();
         $this->get('/account/mailboxes/'.self::B.'/workspace')->assertOk();
         $this->get('/mail/settings')->assertOk()->assertInertia(fn (Assert $page) => $page->component('Identity/Account/Mailboxes'));
+    }
+
+    public function test_support_assignee_enters_own_triage_from_the_same_link_without_granting_others_access(): void
+    {
+        $vita = User::factory()->create(['is_active' => true]);
+        $other = User::factory()->create(['is_active' => true]);
+        config([
+            'byl_mail_center.workspace_pilot' => false,
+            'support_triage.enabled' => true,
+            'support_triage.mailbox' => self::A,
+            'support_triage.vita_actor_id' => $vita->id,
+        ]);
+        Http::fake();
+
+        $this->get('/mail/')->assertRedirect('/login');
+        $this->actingAs($vita)->get('/mail/')->assertRedirect('/exmail/support-triage')
+            ->assertHeaderContains('Cache-Control', 'no-store');
+        $this->get('/mail/workspace')->assertRedirect('/exmail/support-triage');
+        $this->get('/exmail/support-triage')->assertOk();
+        $this->actingAs($other)->get('/mail/?actor=erp-'.$vita->id)->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'unavailable')->has('mailboxes', 0));
+        $this->get('/exmail/support-triage')->assertForbidden();
+        config(['support_triage.enabled' => false]);
+        $this->actingAs($vita)->get('/mail/')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('state', 'unavailable')->has('mailboxes', 0));
+        Http::assertNothingSent();
     }
 
     public function test_multiple_mailboxes_list_only_readable_rows_and_no_secret(): void
