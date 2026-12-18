@@ -129,6 +129,40 @@ final class PersonalMailNavigationTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_directory_has_authorized_routes_and_read_only_placeholders_without_fake_connections(): void
+    {
+        $employee = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        $admin = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        $admin->customPermissions()->attach(Permission::firstOrCreate(['key'=>'system.permissions.manage'],['label'=>'Manage permissions']));
+        config(['support_triage.enabled'=>true,'support_triage.mailbox'=>self::B]);
+        Http::fake(['*/v1/settings'=>Http::response(['mailboxes'=>[
+            ['address'=>'andy@beyourlover.com'] + $this->mailbox(self::A),
+            ['address'=>'pr@beyourlover.com'] + $this->mailbox(self::C,false),
+        ]])]);
+        $this->get('/mail/hiko')->assertRedirect('/login');
+        $this->actingAs($employee)->get('/mail/hiko')->assertForbidden();
+        $this->get('/mail?view=mailboxes')->assertForbidden();
+        $this->get('/mail')->assertRedirect('/mail/workspace/'.self::A);
+
+        $this->actingAs($admin)->get('/mail?view=mailboxes')->assertOk()->assertHeaderContains('Cache-Control','private')
+            ->assertInertia(fn (Assert $p) => $p->has('entries',7)
+                ->where('entries.0.url','/mail/workspace/'.self::A)->where('entries.0.status','unverified')
+                ->where('entries.1.url','/mail/hiko')->where('entries.1.status','unavailable')
+                ->where('entries.2.status','unavailable')->where('entries.3.url','/exmail/support-triage')
+                ->where('entries.4.url','/mail/newsletter')->where('entries.5.url','/mail/vita')->where('entries.6.url','/mail/greta')
+                ->where('entries.6.sourceLabel',null)->missing('entries.0.auth_secret'));
+        foreach (['hiko','pr','newsletter','vita','greta'] as $entry) {
+            $this->get('/mail/'.$entry)->assertOk()->assertInertia(fn (Assert $p) => $p
+                ->component('Identity/Account/ExmailPlaceholder')
+                ->where('placeholder.key',$entry)
+                ->where('placeholder.status','unavailable')
+                ->missing('messages'));
+        }
+        $this->get('/mail/andy')->assertRedirect('/mail/workspace/'.self::A);
+        $this->get('/mail/support')->assertRedirect('/exmail/support-triage');
+        $this->get('/mail/settings')->assertOk()->assertInertia(fn (Assert $p) => $p->where('supportIndex',true)->where('supportEnrollment',false));
+    }
+
     public function test_employee_menu_contains_only_two_entries_and_external_users_are_blocked(): void
     {
         $this->get('/mail/workspace')->assertRedirect('/login');

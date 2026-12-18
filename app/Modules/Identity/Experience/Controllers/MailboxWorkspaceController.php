@@ -3,48 +3,77 @@
 namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\DealerAccountAccess;
+use App\Modules\Identity\Application\ExmailDirectory;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
 use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpFoundation\Response;
 
 final class MailboxWorkspaceController
 {
     public function __construct(private readonly MailCenterSettingsGateway $gateway) {}
-    public function home(Request $request): \Symfony\Component\HttpFoundation\Response
+    public function home(Request $request): Response
     {
         $user = $this->internalUser($request);
         $canSwitch = SupportTriageAccess::canSwitch($user);
-        abort_if($request->query('view') === 'mailboxes' && !$canSwitch, 403);
-        if (SupportTriageAccess::allows($user) && $request->query('view') !== 'mailboxes') {
+        $directory = $request->query('view') === 'mailboxes';
+        abort_if($directory && ! $canSwitch, 403);
+        if (! $directory && SupportTriageAccess::allows($user)) {
             return redirect('/exmail/support-triage')->header('Cache-Control', 'no-store, private');
         }
-        $state = 'unavailable';
-        $mailboxes = [];
-        if ($this->gateway->workspaceEnabled($user)) {
-            $result = $this->gateway->call($user, 'GET', '/v1/settings');
-            $state = $result['status'] === 200 ? 'ready' : 'offline';
-            if ($state === 'ready') {
-                $mailboxes = collect($result['data']['mailboxes'] ?? [])
-                    ->filter(fn ($row) => is_array($row)
-                        && ($row['read'] ?? false) === true
-                        && is_string($row['id'] ?? null)
-                        && preg_match('/^[a-f0-9]{32}$/D', $row['id'])
-                        && $this->gateway->workspaceEnabled($user, $row['id']))
-                    ->unique('id')
-                    ->map(fn ($row) => ['id' => $row['id'], 'address' => (string) ($row['address'] ?? '')])
-                    ->values()->all();
-                if (!$canSwitch && count($mailboxes) === 1) {
-                    return redirect()->route('mail.workspace.show', ['mailbox' => $mailboxes[0]['id']])
-                        ->header('Cache-Control', 'no-store, private');
-                }
-            }
+        // The live alias overlay remains optional and must decide authorization itself.
+        if (! $directory && Route::has('mail.exmail.andy-trial')
+            && class_exists(GretaAliasController::class) && app(GretaAliasController::class)->canOpen($request)) {
+            return redirect()->route('mail.exmail.andy-trial', ['entry'=>'greta'])->header('Cache-Control', 'no-store, private');
+        }
+        [$state, $rows] = $this->directoryRows($user);
+        if (! $directory && ! $canSwitch && count($rows) === 1) {
+            return redirect()->route('mail.workspace.show', ['mailbox'=>$rows[0]['id']])
+                ->header('Cache-Control', 'no-store, private');
         }
         $support = $canSwitch && SupportTriageAccess::mailbox() !== null;
-        return \Inertia\Inertia::render('Identity/Account/MailWorkspaceHome', compact('state', 'mailboxes', 'canSwitch', 'support'))
+        $mailboxes = array_map(fn ($row) => array_intersect_key($row, array_flip(['id','address'])), $rows);
+        $entries = ExmailDirectory::project($rows, $canSwitch, $support);
+
+        return \Inertia\Inertia::render('Identity/Account/MailWorkspaceHome', compact('state', 'mailboxes', 'canSwitch', 'support', 'entries'))
             ->toResponse($request)->header('Cache-Control', 'no-store, private');
+    }
+
+    public function entry(Request $request, string $entry): Response
+    {
+        $user = $this->internalUser($request);
+        abort_unless(SupportTriageAccess::canSwitch($user), 403);
+        [, $rows] = $this->directoryRows($user);
+        $entries = ExmailDirectory::project($rows, true, SupportTriageAccess::mailbox() !== null);
+        $card = collect($entries)->firstWhere('key', $entry);
+        abort_unless($card, 404);
+        if ($card['status'] !== 'unavailable') {
+            return redirect($card['url'])->header('Cache-Control', 'no-store, private');
+        }
+        $placeholder = array_intersect_key($card, array_flip(['key','name','address','description','sourceLabel','status']));
+        return \Inertia\Inertia::render('Identity/Account/ExmailPlaceholder', ['placeholder'=>$placeholder, 'canSwitch'=>true])
+            ->toResponse($request)->header('Cache-Control', 'no-store, private');
+    }
+
+    private function directoryRows(User $user): array
+    {
+        if (! $this->gateway->workspaceEnabled($user)) return ['unavailable', []];
+        $result = $this->gateway->call($user, 'GET', '/v1/settings');
+        if ($result['status'] !== 200) return ['offline', []];
+        $rows = collect($result['data']['mailboxes'] ?? [])
+            ->filter(fn ($row) => is_array($row) && ($row['read'] ?? false) === true
+                && is_string($row['id'] ?? null) && preg_match('/^[a-f0-9]{32}$/D', $row['id'])
+                && $this->gateway->workspaceEnabled($user, $row['id']))
+            ->unique('id')->map(fn ($row) => [
+                'id'=>$row['id'], 'address'=>(string) ($row['address'] ?? ''),
+                'enabled'=>($row['enabled'] ?? false) === true,
+                'authenticated'=>($row['auth_state'] ?? null) === 'passed'
+                    && ($row['auth_imap'] ?? false) === true && ($row['auth_smtp'] ?? false) === true,
+            ])->values()->all();
+        return ['ready', $rows];
     }
 
     public function index(Request $request, string $mailbox): \Symfony\Component\HttpFoundation\Response

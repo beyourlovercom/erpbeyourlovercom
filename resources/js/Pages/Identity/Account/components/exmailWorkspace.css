@@ -1,0 +1,117 @@
+.exmail-workspace {
+    --ex-line: #e1e9e4; --ex-panel: #fff; --ex-ink: #182723; --ex-muted: #5d6d67;
+    --ex-green: #116354; --ex-wash: #e7f4ed; --ex-head: #edf2f4; --ex-row: #303e3f;
+    color: var(--ex-ink); min-width: 0; font-size: 13px; line-height: 1.5;
+}
+.exmail-workspace *, .exmail-workspace *::before, .exmail-workspace *::after { box-sizing: border-box; }
+.exmail-workspace :is(button, input, select, a, summary, [tabindex]):focus-visible { outline: 2px solid #23866d; outline-offset: -2px; }
+.exmail-hero { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:11px; }
+.exmail-heading { min-width:0; overflow-wrap:anywhere; }
+.exmail-heading small { font-weight:800; letter-spacing:.17em; color:var(--ex-green); font-size:10px; }
+.exmail-heading h1 { margin:2px 0; font-size:22px; line-height:1.2; font-weight:750; }
+.exmail-heading p { margin:2px 0 0; color:var(--ex-muted); font-size:11px; }
+.exmail-actions, .exmail-tabs, .exmail-filters { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; }
+.exmail-button, .exmail-tab { font:inherit; display:inline-flex; align-items:center; justify-content:center; gap:4px; color:var(--ex-ink); background:#fff; border:1px solid #d9e3e0; border-radius:6px; padding:3px 7px; min-height:29px; white-space:nowrap; font-weight:620; cursor:pointer; text-decoration:none; }
+.exmail-button:not(:disabled):hover, .exmail-tab:not(:disabled):hover { border-color:#88af9e; }
+.exmail-button:disabled, .exmail-tab:disabled { opacity:.48; cursor:not-allowed; }
+.exmail-button.primary { border-color:var(--ex-green); color:white; background:var(--ex-green); }
+.exmail-button[aria-pressed=true], .exmail-tab[aria-pressed=true] { color:#164438; background:var(--ex-wash); border-color:#9fbea9; }
+.exmail-tab { font-size:12px; padding:4px 8px; }
+.exmail-box { display:flex; flex-direction:column; overflow:hidden; height:min(var(--ex-box-height, max(260px, calc(100dvh - 150px))), 1200px); min-width:0; border:1px solid var(--ex-line); border-radius:11px; background:var(--ex-panel); }
+.exmail-box.exmail-full { position:fixed; z-index:10000; inset:0; width:100%; height:100dvh; min-height:0; border:0; border-radius:0; }
+.exmail-panel-host-full { position:relative; z-index:10001; }
+.exmail-bar, .exmail-tools, .exmail-reader-bar { flex:none; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; padding:5px 9px; border-bottom:1px solid var(--ex-line); }
+.exmail-bar { background:#eff5f4; }
+.exmail-tools, .exmail-reader-bar { color:var(--ex-muted); background:#f8faf9; font-size:11px; }
+.exmail-filters :is(input,select) { border:1px solid #ccdcd5; border-radius:6px; padding:4px 6px; font:inherit; font-size:12px; color:var(--ex-ink); background:#fff; min-height:29px; min-width:0; }
+.exmail-filters input { width:154px; max-width:100%; }
+.exmail-status { white-space:nowrap; }
+.exmail-feedback { flex:none; margin:0; padding:5px 9px; color:#12543f; background:var(--ex-wash); }
+.exmail-feedback.warning { color:#77400e; background:#fff4de; }
+.exmail-panes { flex:1; min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); overflow:hidden; }
+.exmail-panes.split { grid-template-columns:minmax(300px,1.06fr) minmax(0,1fr); }
+.exmail-list, .exmail-reader { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+.exmail-reader { border-left:1px solid var(--ex-line); }
+.exmail-scroll, .exmail-readscroll { min-height:0; min-width:0; flex:1; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+.exmail-scroll { background:white; }
+.exmail-readscroll { padding:14px 20px; }
+.exmail-row { display:grid; grid-template-columns:25px 45px minmax(105px,.7fr) minmax(0,3fr) 92px; align-items:center; min-width:0; padding:0 7px; }
+.exmail-panes.split .exmail-row { grid-template-columns:22px 38px minmax(72px,.6fr) minmax(0,1.6fr) 72px; }
+.exmail-columns { flex:none; min-height:29px; scrollbar-gutter:stable; overflow:hidden; background:var(--ex-head); border-bottom:1px solid #d3e0e1; color:#345c70; font-size:11px; }
+.exmail-message-row { min-height:35px; border-bottom:1px solid #e5ebe9; color:var(--ex-row); font-size:12px; }
+.exmail-message-row:nth-of-type(odd) { background:#fafcfc; }
+.exmail-message-row:hover, .exmail-message-row.selected { background:var(--ex-wash); }
+.exmail-message-row.unread :is(.exmail-subject,.exmail-person,.exmail-time) { color:#162c31; font-weight:750; }
+.exmail-message-row.unread .exmail-icons > span:first-child { color:#9a5f0d; }
+.exmail-row input { accent-color:var(--ex-green); justify-self:start; width:13px; height:13px; }
+.exmail-row input:disabled { opacity:.35; }
+.exmail-person,.exmail-subject,.exmail-snippet { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; min-width:0; }
+.exmail-person { padding-right:7px; }
+.exmail-mailtap { display:flex; gap:6px; align-items:baseline; width:100%; min-height:34px; min-width:0; padding:5px 4px; text-align:left; font:inherit; color:inherit; border:0; background:transparent; cursor:pointer; }
+.exmail-subject { color:#344143; font-weight:430; flex-shrink:0; max-width:74%; }
+.exmail-snippet { color:#65756d; font-size:11px; flex-shrink:1; }
+.exmail-time,.exmail-sort { justify-self:end; padding-right:4px; text-align:right; white-space:nowrap; font-size:11px; }
+.exmail-sort { color:inherit; min-height:26px; border:0; background:transparent; cursor:pointer; }
+.exmail-icons { display:flex; align-items:center; min-width:0; justify-content:flex-start; gap:2px; color:#758b8d; }
+.exmail-star { color:inherit; font-size:14px; border:0; padding:0; background:transparent; cursor:pointer; }
+.exmail-star[aria-pressed=true] { color:#8a5700; }
+.exmail-star:disabled { cursor:not-allowed; }
+.exmail-day { min-height:30px; padding:5px 10px; border-block:1px solid #dce7e9; background:#f0f5f6; color:#284b5e; font-size:12px; font-weight:750; }
+.exmail-day span { font-weight:500; color:#536e7c; }
+.exmail-pages { flex:none; min-height:36px; display:flex; align-items:center; justify-content:center; gap:8px; border-top:1px solid var(--ex-line); padding:3px 6px; color:var(--ex-muted); background:#f8faf9; font-size:11px; }
+.exmail-empty { margin:0; padding:25px 12px; text-align:center; color:var(--ex-muted); }
+.exmail-reader-bar { min-height:41px; flex-wrap:nowrap; }
+.exmail-reader-bar > strong { flex:none; color:var(--ex-ink); font-size:12px; }
+.exmail-reader-bar .exmail-actions { justify-content:flex-end; }
+.exmail-more { position:relative; }
+.exmail-more summary { list-style:none; cursor:pointer; }
+.exmail-more summary::-webkit-details-marker { display:none; }
+.exmail-menu { position:absolute; right:0; top:calc(100% + 6px); min-width:116px; display:grid; gap:2px; z-index:3; padding:4px; border:1px solid var(--ex-line); border-radius:8px; background:#fff; box-shadow:0 10px 36px #173c2b24; }
+.exmail-menu .exmail-button { justify-content:flex-start; border-color:transparent; }
+.exmail-menu .exmail-button:not(:disabled):hover { background:var(--ex-wash); }
+.exmail-readtitle { display:flex; align-items:baseline; justify-content:space-between; gap:8px; min-width:0; margin:0 0 10px; padding-bottom:9px; border-bottom:1px solid var(--ex-line); }
+.exmail-readtitle h2 { margin:0; min-width:0; font-size:21px; line-height:1.25; overflow-wrap:anywhere; flex:1; font-weight:750; }
+.exmail-meta { min-width:0; max-width:55%; display:flex; gap:5px; align-items:center; justify-content:flex-end; white-space:nowrap; overflow:hidden; color:var(--ex-muted); font-size:11px; }
+.exmail-readperson { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.exmail-label { flex:none; padding:1px 5px; border-radius:10px; background:#edf1f0; color:var(--ex-muted); font-size:10px; }
+.exmail-label.warning { background:#fff4de; color:#885610; }
+.exmail-label.green { background:var(--ex-wash); color:#164438; }
+.exmail-label[style] { color:var(--ex-label-color, var(--ex-muted)); background:color-mix(in srgb,var(--ex-label-color) 12%, white); }
+.exmail-row-label { align-self:center; max-width:80px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.exmail-muted { color:var(--ex-muted); }
+.exmail-body, .exmail-quote p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+.exmail-quote, .exmail-attachments { margin-top:13px; }
+.exmail-quote blockquote { margin:5px 0 0; padding:8px; border-left:2px solid #9fbea9; background:#f5faf7; color:var(--ex-muted); font-size:12px; }
+.exmail-attachments .exmail-actions { margin:4px 0 0; }
+.exmail-attachments :is(a,button) { white-space:normal; overflow-wrap:anywhere; text-align:left; }
+@media(max-width: 1020px) {
+    .exmail-panes.split { grid-template-columns:minmax(270px,1fr) minmax(0,1fr); }
+    .exmail-reader-bar > strong, .exmail-meta time { display:none; }
+    .exmail-reader-bar { justify-content:flex-end; }
+    .exmail-snippet { font-size:10px; }
+}
+@media(max-width: 760px) {
+    .exmail-hero { gap:4px; flex-wrap:wrap; margin-bottom:6px; }
+    .exmail-heading h1 { font-size:17px; }
+    .exmail-heading small { display:none; }
+    .exmail-box { height:min(var(--ex-box-height, max(260px, calc(100dvh - 134px))), 1200px); }
+    .exmail-bar, .exmail-tools { gap:3px; padding:3px 5px; }
+    .exmail-filters input { width:115px; }
+    .exmail-panes.split { grid-template-columns:minmax(0,1fr); }
+    .exmail-panes.split.mobile-detail .exmail-list { display:none; }
+    .exmail-panes.split:not(.mobile-detail) .exmail-reader { display:none; }
+    .exmail-panes.split .exmail-row,.exmail-row { grid-template-columns:20px 36px minmax(57px,.5fr) minmax(0,1.4fr) 60px; }
+    .exmail-reader { border-left:0; }
+    .exmail-readscroll { padding:9px 10px; }
+    .exmail-readtitle h2 { font-size:17px; }
+    .exmail-meta { max-width:52%; }
+    .exmail-message-row { min-height:34px; font-size:11px; }
+    .exmail-mailtap { display:grid; grid-template-columns:auto minmax(0,1fr); align-content:center; gap:0 4px; height:37px; padding:3px 4px; }
+    .exmail-subject,.exmail-snippet { display:block; max-width:100%; grid-column:1/-1; }
+    .exmail-snippet { grid-row:2; }
+    .exmail-mailtap:has(.exmail-row-label) .exmail-snippet { grid-column:2; }
+    .exmail-row-label { grid-column:1; grid-row:2; max-width:55px; }
+    .exmail-row-label ~ .exmail-row-label { display:none; }
+    .exmail-reader-bar { padding:4px 5px; }
+    .exmail-reader-bar .exmail-button { font-size:10.5px; padding:2px 5px; }
+}

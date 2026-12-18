@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { Head } from '@inertiajs/vue3'
+import { Head, Link } from '@inertiajs/vue3'
 import axios from 'axios'
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import './ExmailDirectory.css'
 
 type Grant = { actor: string; read: boolean; send: boolean; manage: boolean }
-type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; sync_days: number; auth_state?: string | null; auth_imap?: boolean; auth_smtp?: boolean; grants?: Grant[] }
+type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; workspace?: boolean; sync_days: number; auth_state?: string | null; auth_imap?: boolean; auth_smtp?: boolean; grants?: Grant[] }
 type Employee = { id: number; name: string }
-const props = defineProps<{ canAdmin: boolean; workspace?: boolean }>()
+const props = defineProps<{ canAdmin: boolean; workspace?: boolean; settingsLocked?: boolean; sharedActions?: boolean; supportIndex?: boolean; supportEnrollment?: boolean }>()
 const rows = ref<Mailbox[]>([])
 const shared = ref<Mailbox[]>([])
 const employees = ref<Employee[]>([])
@@ -16,9 +17,9 @@ const admin = ref(false)
 const busy = ref(false)
 const feedback = ref('')
 const error = ref(false)
-const tab = ref<'mine' | 'shared'>('mine')
 const modal = ref<'create' | 'edit' | 'grant' | null>(null)
 const selected = ref<Mailbox | null>(null)
+const pairMailbox = ref('')
 const address = ref('')
 const credential = ref('')
 const kind = ref('personal')
@@ -28,9 +29,31 @@ const employee = ref<number | null>(null)
 const permission = ref({ read: false, send: false, manage: false })
 const base = '/account/mailboxes'
 const defaultRows = computed(() => rows.value.filter(m => m.send && m.enabled))
+const knownSources = [
+    { name: 'Andy', address: 'andy@beyourlover.com' },
+    { name: 'Hiko', address: 'hiko@beyourlover.com' },
+    { name: 'PR', address: 'pr@beyourlover.com' },
+    { name: 'Support', address: 'support@beyourlover.com' },
+    { name: 'Newsletter', address: 'newsletter@beyourlover.com' },
+]
+type Source = { name: string; address: string; mailbox: Mailbox | null }
+const sourceRows = computed<Source[]>(() => {
+    const actual = new Map([...rows.value, ...shared.value].map(mailbox => [mailbox.address.toLowerCase(), mailbox]))
+    const known = props.canAdmin ? knownSources : []
+    const result: Source[] = known.map(source => ({ ...source, mailbox: actual.get(source.address) ?? null }))
+    for (const source of known) actual.delete(source.address)
+    for (const mailbox of actual.values()) result.push({ name: kindLabel(mailbox.kind), address: mailbox.address, mailbox })
+    return result
+})
+const chosenPair = computed(() => shared.value.find(mailbox => mailbox.id === pairMailbox.value))
+const pairs = computed(() => shared.value.flatMap(mailbox => (mailbox.grants ?? []).map(grant => ({ mailbox, grant }))))
+
 const scopeLabel = (days: number) => days === 0 ? '全部（需确认）' : days === 365 ? '最近一年' : '最近' + days + '天'
 const kindLabel = (type: string) => (({ personal: '个人工作邮箱', shared: '部门共享邮箱', public: '公司公共邮箱' } as Record<string,string>)[type] ?? type)
-const connectionLabel = (m: Mailbox) => m.enabled ? '已启用（连接未验证）' : (({queued:'停用 · 认证排队中',running:'停用 · 正在认证',passed:'停用 · 认证通过',failed:'停用 · 认证失败',interrupted:'停用 · 需重新认证'} as Record<string,string>)[m.auth_state ?? ''] ?? '停用 · 待测试')
+const connectionLabel = (m: Mailbox) => {
+    const state = ({queued:'认证排队中',running:'正在认证',passed:m.auth_imap && m.auth_smtp ? '最近认证通过' : '认证结果待核实',failed:'认证失败',interrupted:'需重新认证'} as Record<string,string>)[m.auth_state ?? '']
+    return (m.enabled ? '已启用' : '已停用') + ' · ' + (state ?? '连接未验证')
+}
 const rights = (m: Grant | Mailbox) => [m.read && '读取', m.send && '发送', m.manage && '管理'].filter(Boolean).join(' / ') || '无权限'
 const employeeName = (actor: string) => employees.value.find(e => 'erp-' + e.id === actor)?.name ?? actor
 const reset = () => { credential.value = ''; modal.value = null; selected.value = null; confirmAll.value = false }
@@ -41,8 +64,7 @@ async function refresh() {
         online.value = data.online === true
         admin.value = props.canAdmin && data.admin === true
         rows.value = data.mailboxes ?? []; shared.value = admin.value ? data.shared ?? [] : []; employees.value = admin.value ? data.employees ?? [] : []
-        if (!admin.value) tab.value = 'mine'
-    } catch { online.value = false; rows.value = []; shared.value = []; employees.value = []; admin.value = false; tab.value = 'mine' }
+    } catch { online.value = false; rows.value = []; shared.value = []; employees.value = []; admin.value = false }
     finally { busy.value = false }
 }
 onMounted(refresh)
@@ -60,7 +82,7 @@ function openGrant(m: Mailbox, grant?: Grant) {
     feedback.value = ''; modal.value = 'grant'
 }
 async function mutate(path: string, data: Record<string, unknown>, close = false) {
-    if (busy.value || !online.value) return
+    if (busy.value || !online.value || props.settingsLocked) return
     busy.value = true; feedback.value = ''; error.value = false
     try {
         const response = await axios.post(base + path, data, { headers: { Accept: 'application/json' } })
@@ -79,40 +101,82 @@ function save() {
     else if (selected.value) void mutate('/' + selected.value.id + '/settings', { password: credential.value, sync_days: days.value, confirm_all: confirmAll.value }, true)
 }
 function saveGrant() {
-    if (selected.value && employee.value !== null) void mutate('/' + selected.value.id + '/grants', { employee_id: employee.value, ...permission.value }, true)
+    if (props.sharedActions && selected.value && employee.value !== null) void mutate('/' + selected.value.id + '/grants', { employee_id: employee.value, ...permission.value }, true)
 }
 </script>
 
 <template>
   <Head title="邮箱配置 · BYL ERP" />
   <AuthenticatedLayout title="邮箱配置" :breadcrumbs="['BYL ERP', '邮件', '邮箱配置']">
-    <section class="mvp-page mailbox-page">
-      <div class="mvp-page-heading"><div><p class="mvp-kicker">企业沟通 · 腾讯企业邮箱</p><h2>邮箱配置</h2></div>
-        <div class="mail-actions"><button class="mvp-button mvp-button-primary" :disabled="!online || busy" @click="openCreate()">＋ 配置邮箱</button></div>
+    <section class="exmail-directory">
+      <header class="directory-hero"><div><div class="eyebrow">EXMAIL / CENTRAL SETTINGS</div><h1>邮箱配置</h1>
+        <p class="sub">管理 ERP 邮箱入口配对和已接入的同步来源。配对不会新建邮箱或重新收取。</p></div>
+        <div class="directory-actions"><a v-if="supportEnrollment" class="directory-btn" href="/exmail/settings/support">Support 配置</a>
+        <Link class="directory-btn" :href="canAdmin ? '/mail?view=mailboxes' : '/mail'">返回邮箱总览</Link></div>
+      </header>
+      <p v-if="!online" class="directory-notice warn" role="status">邮箱配置服务尚未启用或暂无法访问；未验证的连接不显示为正常。</p>
+      <p v-if="feedback" :class="['directory-notice', { warn: error }]" role="status">{{ feedback }}</p>
+      <div class="config-grid">
+        <section v-if="canAdmin" class="directory-box settings">
+          <h2>ERP 员工 → 邮箱入口</h2>
+          <p class="muted small">ERP 员工身份决定访问入口；邮箱登录地址不是权限。</p>
+          <label v-for="pair in pairs" :key="pair.mailbox.id + pair.grant.actor" class="map-row">
+            <strong>{{ employeeName(pair.grant.actor) }}</strong>
+            <select disabled :aria-label="employeeName(pair.grant.actor) + ' 的邮箱入口'">
+              <option>{{ pair.mailbox.address }} · {{ rights(pair.grant) }}</option>
+            </select>
+          </label>
+          <p v-if="!pairs.length" class="directory-notice small">没有可从当前配置接口读取的员工配对。未开放的配对不会模拟保存。</p>
+          <label v-if="shared.length" class="map-row"><strong>选择邮箱入口</strong>
+            <select v-model="pairMailbox" :disabled="!sharedActions || busy"><option value="">请选择</option>
+              <option v-for="sharedMailbox in shared" :key="sharedMailbox.id" :value="sharedMailbox.id">{{ sharedMailbox.address }}</option>
+            </select>
+          </label>
+          <div class="directory-actions config-footer">
+            <button type="button" class="directory-btn" :disabled="!modal || busy" @click="reset">取消本次改动</button>
+            <button type="button" class="directory-btn primary" :disabled="busy || !online || !admin || !sharedActions || !chosenPair"
+              @click="chosenPair && openGrant(chosenPair)">配置配对</button>
+          </div>
+        </section>
+        <section class="directory-box settings">
+          <h2>{{ canAdmin ? '真实邮箱与同步来源' : '我的邮箱与同步来源' }} · {{ sourceRows.length }} 个入口</h2>
+          <p class="muted small">状态来自已有配置。别名不新增同步或归档；未配置项的连接检查不可用。</p>
+          <div v-for="source in sourceRows" :key="source.address" class="setting-row">
+            <strong>{{ source.name }}</strong>
+            <div><span>{{ source.address }}</span><br>
+              <small class="muted">{{ source.mailbox ? connectionLabel(source.mailbox) : source.name === 'Support' && supportIndex ? '已启用收件索引 · 认证状态未验证' : '未配置或未授权' }}</small>
+              <small v-if="source.mailbox" class="muted"> · {{ scopeLabel(source.mailbox.sync_days) }}</small>
+              <small v-if="source.mailbox" class="muted"> · {{ rights(source.mailbox) }}</small>
+            </div>
+            <div class="directory-actions">
+              <Link v-if="source.mailbox?.workspace" class="directory-btn" :href="'/mail/workspace/' + source.mailbox.id">打开工作台</Link>
+              <button v-if="source.mailbox && ((source.mailbox.kind === 'personal' && source.mailbox.manage) || (admin && source.mailbox.kind !== 'personal'))"
+                class="directory-btn" type="button" :disabled="busy || !online || settingsLocked || source.mailbox.enabled" @click="openEdit(source.mailbox)">配置</button>
+              <button class="directory-btn" type="button"
+                :disabled="!source.mailbox || busy || !online || settingsLocked || !((source.mailbox.kind === 'personal' && source.mailbox.manage) || (admin && source.mailbox.kind !== 'personal')) || ['queued','running'].includes(source.mailbox.auth_state ?? '')"
+                @click="source.mailbox && mutate('/'+source.mailbox.id+'/test',{})">连接检查</button>
+              <template v-if="source.mailbox && admin && shared.some(mailbox => mailbox.id === source.mailbox?.id)">
+                <button v-for="grant in source.mailbox.grants" :key="grant.actor" class="directory-btn" type="button"
+                  :disabled="busy || !sharedActions" @click="source.mailbox && openGrant(source.mailbox, grant)">{{ employeeName(grant.actor) }}</button>
+                <button class="directory-btn" type="button" :disabled="busy || !sharedActions" @click="source.mailbox && openGrant(source.mailbox)">管理授权</button>
+              </template>
+            </div>
+          </div>
+          <p v-if="!sourceRows.length" class="directory-notice small">当前账号没有可查看的邮箱配置。</p>
+          <p class="directory-notice small directory-foot">不回显凭据。查看或改入口配对不会移动已归档的邮件。</p>
+          <div class="directory-actions">
+            <button class="directory-btn primary" type="button" :disabled="!online || busy || settingsLocked" @click="openCreate()">＋ 配置邮箱</button>
+            <button v-if="admin" class="directory-btn" type="button" :disabled="!online || busy || !sharedActions" @click="openCreate('shared')">＋ 新增共享邮箱</button>
+            <button class="directory-btn" type="button" :disabled="busy" @click="refresh">刷新状态</button>
+          </div>
+        </section>
       </div>
-      <p v-if="!online" class="mail-warning" role="status">Mail Center 尚未启用或暂时离线。不会影响 ERP 订单、物流与库存；当前不能提交邮箱配置。</p>
-      <p v-else class="mail-notice">隔离配置试点：保存不会导入历史邮件或发送真实邮件，所有新邮箱默认停用。</p>
-      <p v-if="feedback" :class="error ? 'mail-warning' : 'mail-notice'" role="status">{{ feedback }}</p>
-      <div class="mail-tabs"><button class="mvp-button" :class="tab === 'mine' ? 'mvp-button-primary' : ''" @click="tab = 'mine'">我的邮箱</button>
-        <button v-if="admin" class="mvp-button" :class="tab === 'shared' ? 'mvp-button-primary' : ''" @click="tab = 'shared'">共享邮箱管理（管理员）</button></div>
-      <section v-if="tab === 'mine'" class="mail-panel">
-        <header><div><h3>已授权邮箱（{{ rows.length }}）</h3><span class="mvp-muted">个人工作邮箱与已授权共享邮箱统一显示</span></div><span>{{ online ? '配置服务在线' : '服务离线' }}</span></header>
-        <div class="mail-scroll"><table><thead><tr><th>邮箱</th><th>类型 / 权限</th><th>连接状态</th><th>同步范围</th><th>默认发件邮箱</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="m in rows" :key="m.id"><td>{{ m.address }} <a v-if="workspace && m.read" :href="'/mail/workspace/'+m.id">邮件工作台</a></td><td>{{ kindLabel(m.kind) }}<small>{{ rights(m) }}</small></td><td>{{ connectionLabel(m) }}<small v-if="m.auth_state === 'passed' || m.auth_state === 'failed'">IMAP {{ m.auth_imap ? '通过' : '未通过' }} / SMTP {{ m.auth_smtp ? '通过' : '未通过' }}</small></td><td>{{ scopeLabel(m.sync_days) }}</td>
-            <td><span v-if="m.default">默认</span><button v-else class="mvp-button" :disabled="!m.send || !m.enabled || busy" @click="mutate('/'+m.id+'/default',{})">设为默认</button></td>
-            <td><div class="mail-actions" v-if="m.kind === 'personal' && m.manage"><button class="mvp-button" :disabled="busy || m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" :disabled="busy || m.auth_state === 'queued' || m.auth_state === 'running'" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div><span v-else class="mvp-muted">由管理员配置</span></td></tr>
-          <tr v-if="!rows.length"><td colspan="6" class="mvp-muted">{{ online ? '暂无获授权邮箱，请配置个人邮箱。' : '服务未连接，无法读取邮箱。' }}</td></tr>
-        </tbody></table></div><footer>个人邮箱仅本人及明确授权人员可访问；授权密码不会回显。</footer>
+      <section class="directory-box settings directory-foot">
+        <h2>默认发件设置</h2>
+        <div class="mail-body mvp-form-grid">
+          <label>默认邮箱<select aria-label="默认邮箱" :disabled="busy || !defaultRows.length || !sharedActions" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label>
+          <label>邮件签名<input readonly value="由邮件中心模板与签名模块管理"></label></div>
       </section>
-      <section v-if="tab === 'shared' && admin" class="mail-panel">
-        <header><div><h3>共享邮箱管理</h3><span class="mvp-muted">管理权限不自动授予邮件读取权限。</span></div><button class="mvp-button mvp-button-primary" :disabled="busy" @click="openCreate('shared')">＋ 新增共享邮箱</button></header>
-        <div class="mail-scroll"><table><thead><tr><th>邮箱</th><th>类型</th><th>连接状态</th><th>员工授权</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="m in shared" :key="m.id"><td>{{ m.address }}</td><td>{{ kindLabel(m.kind) }}</td><td>{{ m.enabled ? '启用（未验证）' : '停用 · 待测试' }}</td><td><button v-for="g in m.grants" :key="g.actor" class="mvp-button" @click="openGrant(m,g)">{{ employeeName(g.actor) }} · {{ rights(g) }}</button><span v-if="!m.grants?.length">尚未授权</span></td>
-            <td><div class="mail-actions"><button class="mvp-button" @click="openGrant(m)">管理授权</button><button class="mvp-button" :disabled="m.enabled" @click="openEdit(m)">配置</button><button class="mvp-button" @click="mutate('/'+m.id+'/test',{})">连接测试</button></div></td></tr>
-          <tr v-if="!shared.length"><td colspan="5" class="mvp-muted">暂无共享邮箱。</td></tr></tbody></table></div><footer>读取、发送、管理分别授权；取消全部勾选可撤销授权。</footer>
-      </section>
-      <section class="mail-panel"><header><h3>默认发件设置</h3></header><div class="mail-body mvp-form-grid"><label>默认邮箱<select :disabled="busy || !defaultRows.length" :value="defaultRows.find(m=>m.default)?.id ?? ''" @change="mutate('/'+($event.target as HTMLSelectElement).value+'/default',{})"><option disabled value="">请选择已启用邮箱</option><option v-for="m in defaultRows" :key="m.id" :value="m.id">{{ m.address }}</option></select></label><label>邮件签名（后续 M8）<input readonly value="由邮件中心模板与签名模块管理"></label></div></section>
-      <section class="mail-panel"><header><h3>服务状态</h3><button class="mvp-button" :disabled="busy" @click="refresh">刷新状态</button></header><div class="mail-body">{{ online ? '独立配置服务在线；真实收发未开放。' : '独立服务尚未启用或不可用。' }}</div></section>
       <div v-if="modal" class="mail-overlay" @click.self="!busy && reset()"><section class="mail-dialog mail-panel" role="dialog" aria-modal="true" aria-labelledby="mail-title"><header><h3 id="mail-title">{{ modal === 'grant' ? '共享邮箱授权' : '配置邮箱' }}</h3><button class="mvp-button" :disabled="busy" @click="reset">关闭</button></header>
         <form v-if="modal !== 'grant'" class="mail-body mvp-form" @submit.prevent="save">
           <p v-if="error && feedback" class="mail-warning" role="alert">{{ feedback }}</p>
@@ -126,7 +190,7 @@ function saveGrant() {
         </form>
         <form v-else class="mail-body mvp-form" @submit.prevent="saveGrant"><p v-if="error && feedback" class="mail-warning" role="alert">{{ feedback }}</p><p>{{ selected?.address }}</p><label>选择 ERP 员工<select v-model.number="employee" required><option :value="null" disabled>选择员工</option><option v-if="employee !== null && !employees.some(e=>e.id===employee)" :value="employee">已离职或不可用员工（{{ employee }}）</option><option v-for="e in employees" :key="e.id" :value="e.id">{{ e.name }}</option></select></label>
           <div class="mail-actions"><label><input v-model="permission.read" type="checkbox"> 读取邮件</label><label><input v-model="permission.send" type="checkbox"> 发送邮件</label><label><input v-model="permission.manage" type="checkbox"> 管理配置</label></div>
-          <div class="mail-actions"><button type="button" class="mvp-button" :disabled="busy" @click="reset">取消</button><button class="mvp-button mvp-button-primary" :disabled="busy || employee===null">保存授权</button></div></form>
+          <div class="mail-actions"><button type="button" class="mvp-button" :disabled="busy" @click="reset">取消</button><button class="mvp-button mvp-button-primary" :disabled="busy || employee===null">保存配对</button></div></form>
       </section></div>
     </section>
   </AuthenticatedLayout>

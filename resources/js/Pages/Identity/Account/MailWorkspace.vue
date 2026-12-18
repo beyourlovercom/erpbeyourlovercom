@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { Head } from '@inertiajs/vue3'
+import { Head, Link } from '@inertiajs/vue3'
 import axios from 'axios'
 import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
+import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 
 type Tag = { id: string; name: string; color: string; count: number }
 type Row = {
@@ -14,6 +17,8 @@ type Row = {
     snippet: string
     files: number
     state?: string
+    unread?: boolean | null
+    starred?: boolean | null
 }
 type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
@@ -30,6 +35,7 @@ const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
     canOrders: boolean
     canSwitch?: boolean
+    canShareWithGreta?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
 const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', outbox: '发送记录' }
@@ -64,7 +70,9 @@ const rows = ref<Row[]>([]),
     q = ref(''),
     selected = ref<Detail>(),
     next = ref<Cursor>(),
-    history = ref<Cursor[]>([])
+    history = ref<Cursor[]>([]),
+    openedOutbox = ref<Row>(),
+    selectedSort = ref<'asc'|'desc'>('desc')
 const busy = ref(false),
     error = ref(''),
     notice = ref(''),
@@ -94,10 +102,86 @@ const filtered = computed(() =>
             .includes(q.value.toLowerCase()),
     ),
 )
-const title = computed(
-    () => folders[view.value] || tags.value.find((t) => t.id === view.value)?.name || '全部标签',
-)
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
+const methods = computed(() => ({
+    sync: props.account.enabled,
+    compose: props.account.send && props.account.enabled,
+    reply: props.account.send && props.account.enabled && !!selected.value?.message_id,
+    forward: props.account.send && props.account.enabled && !!selected.value,
+    tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
+    download: !!selected.value?.attachments?.length,
+}))
+const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const times = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+function mailTime(raw: string) {
+    const t = Date.parse(raw || '')
+    return Number.isFinite(t) ? { datetime: new Date(t).toISOString(), time: times.format(t), day: dates.format(t) } : { time: raw || undefined }
+}
+function viewLabels(id: string) {
+    return labels(id).map(t => ({text: t.name, color: colors[t.color]}))
+}
+const viewRows = computed<ExmailRow[]>(() => {
+    const arr = filtered.value.slice()
+    if (selectedSort.value === 'asc') arr.reverse()
+    return arr.map(r => ({
+        id: r.id, subject: r.state ? (states[r.state] || r.state) : (r.subject || '（无主题）'),
+        person: view.value === 'sent' ? r.to : r.from, snippet: r.state ? r.id : mailSnippet(r.snippet),
+        ...mailTime(r.date_header), unread: typeof r.unread === 'boolean' ? r.unread : null,
+        starred: typeof r.starred === 'boolean' ? r.starred : null,
+        hasAttachments: typeof r.files === 'number' ? r.files > 0 : null,
+        labels: viewLabels(r.id), status: r.state ? (states[r.state] || r.state) : undefined,
+    }))
+})
+const viewMessage = computed<ExmailMessage | undefined>(() => {
+    if (view.value === 'outbox' && openedOutbox.value) {
+        const o = openedOutbox.value
+        return { id: o.id, subject: o.subject || '发送记录', status: states[o.state || ''] || o.state,
+            ...mailTime(o.date_header), direction: 'outbox', body: '发送记录反映提交状态；SMTP 接受不代表对方已收到。' }
+    }
+    const m = selected.value
+    if (!m) return undefined
+    return { id: m.id, subject: m.subject || '（无主题）', person: view.value === 'sent' ? m.to : m.from,
+        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null,
+        direction: view.value === 'sent' ? 'sent' : 'inbox',
+        attachments: (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
+})
+const gretaShareBusy = ref(false)
+const gretaShareStatus = ref('')
+async function shareWithGreta(mid: string, share: boolean, attachments = false) {
+    if (!props.canShareWithGreta || gretaShareBusy.value || !mid
+        || !window.confirm(share ? (attachments ? '共享该邮件正文和附件给 Greta？' : '仅共享该邮件正文给 Greta？') : '撤销 Greta 对该邮件的手动共享？')) return
+    gretaShareBusy.value = true
+    gretaShareStatus.value = ''
+    try {
+        await axios.post('/exmail/greta/share/' + props.account.id + '/' + mid, { share, attachments })
+        gretaShareStatus.value = share ? '已共享给 Greta' : '已撤销手动共享'
+    } catch {
+        gretaShareStatus.value = '未能确认结果，请重试'
+    } finally {
+        gretaShareBusy.value = false
+    }
+}
+function toolbarAction(action: ExmailAction) {
+    if (busy.value || panel.value) return
+    if (action.kind === 'sync' && methods.value.sync) return run(() => poll(true))
+    if (action.kind === 'compose' && methods.value.compose) return compose('写邮件')
+    if (!selected.value || action.messageId !== selected.value.id) return
+    if (action.kind === 'reply' && methods.value.reply) compose('回复')
+    if (action.kind === 'forward' && methods.value.forward) compose('转发')
+    if (action.kind === 'tag' && methods.value.tag) open('标注')
+    if (action.kind === 'order' && methods.value.order) open('关联订单')
+}
+function page(dir: 'previous'|'next') {
+    if (dir === 'previous' && history.value.length) return run(() => load(view.value, history.value.slice(0,-1)))
+    if (dir === 'next' && next.value) return run(() => load(view.value, [...history.value,next.value!]))
+}
+function openRow(id: string) {
+    const row = rows.value.find(item => item.id === id)
+    if (!row) return
+    gretaShareStatus.value = ''
+    if (view.value === 'outbox') { openedOutbox.value = row; return }
+    return run(() => read(row))
+}
 const post = async (path: string, data: object) => (await axios.post(base + path, data)).data
 const mark = (data: object) => post('/tags', data)
 const link = (op: string, data: object = {}) =>
@@ -113,6 +197,7 @@ async function run(fn: () => Promise<void>) {
         const status = axios.isAxiosError(e) ? e.response?.status : 0
         if (status === 403) {
             selected.value = undefined
+            openedOutbox.value = undefined
             rows.value = []
             orders.value = []
             tags.value = []
@@ -147,6 +232,7 @@ async function refreshTags() {
 async function load(key: string, cursors: Cursor[] = []) {
     view.value = key
     selected.value = undefined
+    openedOutbox.value = undefined
     orders.value = []
     q.value = ''
     rows.value = []
@@ -240,12 +326,16 @@ async function change(op: string, ids: number[]) {
 const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     files = ref<File[]>([]),
     include = ref<number[]>([]),
-    uncertain = ref(false)
-function compose(mode: string, sample = false) {
+    uncertain = ref(false),
+    confirmation = ref(false),
+    quote = ref('')
+function compose(mode: string) {
     open(mode)
     files.value = []
     include.value = []
     uncertain.value = false
+    confirmation.value = false
+    quote.value = ''
     const m = selected.value,
         reply = mode === '回复',
         forward = mode === '转发'
@@ -256,12 +346,9 @@ function compose(mode: string, sample = false) {
         cc: '',
         bcc: '',
         subject: m && (reply || forward) ? (reply ? 'Re: ' : 'Fwd: ') + m.subject : '',
-        body: sample
-            ? '您好，已收到您的来信，我们会尽快核实并回复。'
-            : forward && m
-              ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text
-              : '',
+        body: forward && m ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
     }
+    if (reply && m) quote.value = makeMailQuote(m.from, m.date_header, m.text)
 }
 const attachment = (part: number) => base + '/messages/' + selected.value!.id + '/attachments/' + part
 async function encoded(file: Blob) {
@@ -272,7 +359,13 @@ async function encoded(file: Blob) {
         reader.readAsDataURL(file)
     })
 }
+function confirmCompose() {
+    if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
+    error.value = ''
+    confirmation.value = true
+}
 async function send() {
+    if (!confirmation.value || !props.account.send || !props.account.enabled || uncertain.value) return
     const d = draft.value
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
     const items = [...files.value]
@@ -292,10 +385,9 @@ async function send() {
         cc: addresses(d.cc),
         bcc: addresses(d.bcc),
         subject: d.subject,
-        body: d.body,
+        body: appendMailQuote(d.body, quote.value),
         attachments,
     }
-    if (!confirm('确认向 ' + [...message.to, ...message.cc, ...message.bcc].join('、') + ' 提交发送？')) return
     try {
         const result = await post('/outbox', {
             idempotency_key: d.key,
@@ -303,6 +395,7 @@ async function send() {
             reply_to: panel.value === '回复' ? selected.value?.id : undefined,
         })
         panel.value = ''
+        confirmation.value = false
         notice.value = '发送记录 ' + result.id + ' · ' + (states[result.status] || result.status)
     } catch (e) {
         if (!axios.isAxiosError(e) || !e.response || e.response.status >= 500) {
@@ -314,227 +407,62 @@ async function send() {
 }
 </script>
 <template>
-    <Head title="邮件工作台 · BYL ERP" />
-    <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
-        <section class="page mvp-page">
-            <div class="heading">
-                <div>
-                    <h1>邮件工作台</h1>
-                    <small
-                        >{{ account.address }} ·
-                        {{ account.sync_days ? '最近' + account.sync_days + '天' : '全部' }}</small
-                    >
-                </div>
-                <div class="actions">
-                    <a v-if="canSwitch" class="mvp-button" href="/mail?view=mailboxes">切换邮箱</a>
-                    <a class="mvp-button" href="/mail/settings">邮箱配置</a
-                    ><button :disabled="busy || !account.enabled" @click="run(() => poll(true))">同步邮件</button
-                    ><button
-                        class="primary"
-                        :disabled="!account.send || !account.enabled || busy"
-                        @click="compose('写邮件')"
-                    >
-                        ＋ 写邮件
-                    </button>
-                </div>
+  <Head title="邮件工作台 · BYL ERP" />
+  <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
+    <ExmailWorkspace title="邮件工作台" :address="account.address"
+      :subtitle="account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
+      :folders="Object.entries(folders).map(([id,label]) => ({ id,label, count:sync[id]?.message_count }))"
+      :folder="view" :rows="viewRows" :active-id="viewMessage?.id" :message="viewMessage"
+      :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
+      :capabilities="methods" :busy="busy" :loading="busy && !rows.length" :error="panel ? '' : error"
+      :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
+      :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
+      @folder="run(() => load($event))" @search="q = $event" @sort="selectedSort = $event"
+      @open="openRow" @page="page" @action="toolbarAction"
+    >
+      <template #header-actions>
+        <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
+        <Link class="exmail-button" href="/mail/settings">邮箱配置</Link>
+      </template>
+      <template #alerts>
+        <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
+        <template v-for="key in ['inbox','sent']" :key="key">
+          <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ folders[key] }}：{{ syncError(sync[key]?.error) }}</p>
+          <details v-if="(sync[key]?.pending_count ?? 0) > 0" class="mail-notice">
+            <summary>{{ folders[key] }} · 待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
+            <p>原邮件保留在腾讯邮箱，正常邮件继续同步。只显示最近 20 条。</p>
+            <p v-for="item in sync[key]?.pending" :key="item.uid">UID {{ item.uid }} · {{ syncError(item.reason) }}</p>
+          </details>
+        </template>
+      </template>
+      <template #list-tools>
+        <label class="tag-filter">标签
+          <select :value="view" :disabled="busy" @change="run(() => load(($event.target as HTMLSelectElement).value))">
+            <option :value="view">{{ folders[view] || tags.find(t=>t.id===view)?.name || '全部标签' }}</option>
+            <option v-if="view !== 'all'" value="all">全部标签</option>
+            <option v-for="t in tags.filter(t=>t.id!==view)" :key="t.id" :value="t.id">{{ t.name }} · {{ t.count }}</option>
+          </select>
+        </label>
+        <button class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
+        <button class="exmail-button" type="button" :disabled="busy" @click="run(() => load(view))">刷新</button>
+      </template>
+      <template #reader-extra>
+        <div v-if="selected" class="reader-extra">
+          <details v-if="canShareWithGreta && view === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
+            <summary>共享给 Greta</summary><div>
+              <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true)">仅共享正文</button>
+              <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true, true)">共享正文及附件</button>
+              <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, false)">撤销共享</button>
             </div>
-            <p v-if="!account.enabled">邮箱未启用，无法同步或发送</p>
-            <p v-if="!panel" role="status">{{ error || notice || (busy ? '正在加载…' : '') }}</p>
-            <div class="work" :inert="busy || !!panel">
-                <aside class="sidebar">
-                    <div class="account">
-                        <small>当前邮箱</small><strong>{{ account.address }}</strong>
-                    </div>
-                    <nav class="nav">
-                        <button
-                            v-for="(label, key) in folders"
-                            :key="key"
-                            :class="{ active: view === key }"
-                            @click="run(() => load(String(key)))"
-                        >
-                            <span>{{ label }}</span
-                            ><span>{{ sync[key]?.message_count }}</span>
-                        </button>
-                    </nav>
-                    <div class="tag-section">
-                        <div class="tag-heading">
-                            标签视图<button
-                                v-if="account.manage"
-                                class="icon-button"
-                                aria-label="管理标签"
-                                @click="open('管理标签')"
-                            >
-                                ＋
-                            </button>
-                        </div>
-                        <nav class="nav">
-                            <button :class="{ active: view === 'all' }" @click="run(() => load('all'))">
-                                全部标签 <span>{{ total }}</span>
-                            </button>
-                            <button
-                                v-for="t in tags"
-                                :key="t.id"
-                                :class="{ active: view === t.id }"
-                                @click="run(() => load(t.id))"
-                            >
-                                <span class="tag-name"
-                                    ><i class="tag-dot" :style="{ background: colors[t.color] }" />{{
-                                        t.name
-                                    }}</span
-                                ><span>{{ t.count }}</span>
-                            </button>
-                        </nav>
-                    </div>
-                    <div class="scope">
-                        同步状态
-                        <div v-for="key in ['inbox', 'sent']" :key="key">
-                            {{ folders[key] }} · {{ states[sync[key]?.state] || '暂无状态' }}
-                            <div v-if="sync[key]?.state === 'failed'" role="status">
-                                {{ syncError(sync[key]?.error) }}
-                            </div>
-                            <details v-if="(sync[key]?.pending_count ?? 0) > 0">
-                                <summary>待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
-                                <p>原邮件保留在腾讯邮箱，正常邮件继续同步。这里只显示最近 20 条。</p>
-                                <div v-for="item in sync[key]?.pending" :key="item.uid">
-                                    UID {{ item.uid }} · {{ syncError(item.reason) }}
-                                </div>
-                            </details>
-                            <div v-if="sync[key]?.completed">
-                                {{ new Date(sync[key].completed * 1000).toLocaleString() }}
-                            </div>
-                        </div>
-                    </div>
-                </aside>
-                <section class="list">
-                    <div class="listtop">
-                        <div class="listtitle">
-                            <h2>{{ title }}</h2>
-                            <small>本页 {{ filtered.length }} 封</small>
-                        </div>
-                        <div class="search">
-                            <input v-model="q" placeholder="搜索当前页" type="search" /><button @click="q = ''">
-                                清除
-                            </button>
-                        </div>
-                    </div>
-                    <div class="rows">
-                        <button
-                            v-for="r in filtered"
-                            :key="r.id"
-                            class="mailrow"
-                            :class="{ selected: r.id === selected?.id }"
-                            @click="run(() => read(r))"
-                        >
-                            <template v-if="r.state"
-                                >{{ states[r.state] || r.state }}
-                                <div class="snippet">{{ r.id }}</div></template
-                            >
-                            <template v-else
-                                ><div class="rowtop">
-                                    <b>{{ view === 'sent' ? r.to : r.from }}</b
-                                    ><small>{{ r.date_header?.slice(0, 22) }}</small>
-                                </div>
-                                <div class="subjectline">
-                                    <b>{{ r.subject || '（无主题）' }}</b
-                                    ><small v-if="r.files">附件 {{ r.files }}</small>
-                                </div>
-                                <div class="snippet">{{ r.snippet }}</div>
-                                <div class="rowtags">
-                                    <span
-                                        class="tag-chip"
-                                        v-for="t in labels(r.id)"
-                                        :key="t.id"
-                                        :style="{ color: colors[t.color] }"
-                                        >{{ t.name }}</span
-                                    >
-                                </div></template
-                            >
-                        </button>
-                        <div v-if="!busy && !filtered.length" class="empty">
-                            {{ error ? '加载失败' : '暂无匹配记录' }}
-                        </div>
-                    </div>
-                    <div class="listfoot">
-                        <button :disabled="!history.length" @click="run(() => load(view, history.slice(0, -1)))">
-                            上一页</button
-                        ><button @click="run(() => load(view))">刷新</button
-                        ><button :disabled="!next" @click="next && run(() => load(view, [...history, next!]))">
-                            下一页
-                        </button>
-                    </div>
-                </section>
-                <article class="detail">
-                    <template v-if="selected"
-                        ><div class="detailhead">
-                            <div class="detail-actions">
-                                <button
-                                    :disabled="!account.send || !account.enabled || !selected.message_id"
-                                    @click="compose('回复')"
-                                >
-                                    ↶ 回复</button
-                                ><button :disabled="!account.send || !account.enabled" @click="compose('转发')">
-                                    ↗ 转发
-                                </button>
-                                <button :disabled="!account.manage" @click="open('标注')">标注</button
-                                ><button @click="open('转为工单')">转为工单</button
-                                ><button :disabled="!canOrders" @click="open('关联订单')">关联订单</button
-                                ><button @click="open('AI回复')">AI回复</button>
-                            </div>
-                            <h2>{{ selected.subject || '（无主题）' }}</h2>
-                            <div class="meta">
-                                <strong>发件人</strong> {{ selected.from }}<br />收件人 {{ selected.to }} ·
-                                {{ selected.date_header }}
-                            </div>
-                            <div class="business">
-                                <strong>标签</strong>
-                                <div class="business-items">
-                                    <span
-                                        v-for="t in labels(selected.id)"
-                                        :key="t.id"
-                                        class="tag-chip"
-                                        :style="{ color: colors[t.color] }"
-                                        >{{ t.name }}</span
-                                    ><small v-if="!labels(selected.id).length">未标注</small>
-                                </div>
-                                <strong>工单</strong><small>未关联 · Ticket OS 预留</small> <strong>订单</strong>
-                                <div class="business-items">
-                                    <small v-if="!orders.length">{{
-                                        canOrders ? '暂无可见关联' : '无订单权限'
-                                    }}</small
-                                    ><span v-for="o in orders" :key="o.id" class="order-chip"
-                                        ><a :href="o.url">{{ o.number }}</a
-                                        >{{ o.status
-                                        }}<button
-                                            aria-label="解除关联"
-                                            @click="run(() => change('remove', [o.id]))"
-                                        >
-                                            ×
-                                        </button></span
-                                    >
-                                </div>
-                            </div>
-                        </div>
-                        <div class="detailbody">{{ selected.text || '无可显示的文本正文' }}</div>
-                        <div v-if="selected.attachments.length" class="attach">
-                            <a
-                                v-for="a in selected.attachments"
-                                :key="a.part"
-                                class="file"
-                                :href="attachment(a.part)"
-                                :download="a.name"
-                                >{{ a.name }}</a
-                            >
-                        </div></template
-                    >
-                    <div v-else class="empty">
-                        {{
-                            view === 'outbox'
-                                ? '发送记录仅反映提交状态，SMTP 接受不代表收件人已收到'
-                                : '选择邮件查看详情'
-                        }}
-                    </div>
-                </article>
-            </div>
+          </details>
+          <small v-if="gretaShareStatus" role="status">{{ gretaShareStatus }}</small>
+          <span v-for="o in orders" :key="o.id" class="order-chip">
+            <a :href="o.url">{{ o.number }}</a> {{ o.status }}
+            <button type="button" aria-label="解除关联" :disabled="busy" @click="run(() => change('remove', [o.id]))">×</button>
+          </span>
+        </div>
+      </template>
+      <template #panels>
             <div
                 v-if="panel"
                 class="dialog open"
@@ -607,36 +535,17 @@ async function send() {
                                 </button>
                             </div></template
                         >
-                        <template v-else-if="panel === '转为工单'"
-                            ><p>Ticket OS 预留 · 不创建工单</p>
-                            <label>标题<input :value="selected?.subject" /></label>
-                            <div class="actions">
-                                类型<select>
-                                    <option>售后（示例）</option>
-                                    <option>物流（示例）</option></select
-                                >优先级<select>
-                                    <option>普通</option>
-                                    <option>紧急</option></select
-                                >指派人<select>
-                                    <option>待指派</option>
-                                    <option>客服（示例）</option>
-                                </select>
-                            </div>
-                            关联订单
-                            <label v-for="o in orders" :key="o.id"><input type="checkbox" />{{ o.number }}</label
-                            ><textarea placeholder="内部备注" /><label><input type="checkbox" />引用原会话</label
-                            ><label><input type="checkbox" />引用附件</label></template
-                        >
-                        <template v-else-if="panel === 'AI回复'"
-                            ><p>AI 预留 · 仅固定示例，不上传邮件</p>
-                            <textarea placeholder="回复要求" /><button
-                                :disabled="!account.send || !account.enabled || !selected?.message_id"
-                                @click="compose('回复', true)"
-                            >
-                                演示回填回复框
-                            </button></template
-                        >
-                        <form v-else @submit.prevent="run(send)">
+                        <div v-else-if="confirmation" class="send-confirm">
+                            <h3>确认发送</h3>
+                            <dl><dt>发件人</dt><dd>{{ account.address }}</dd><dt>收件人</dt><dd>{{ draft.to }}</dd>
+                                <template v-if="draft.cc"><dt>抄送</dt><dd>{{ draft.cc }}</dd></template>
+                                <template v-if="draft.bcc"><dt>密送</dt><dd>{{ draft.bcc }}</dd></template>
+                                <dt>主题</dt><dd>{{ draft.subject }}</dd><dt>附件</dt><dd>{{ files.length + include.length }} 个</dd></dl>
+                            <p>提交结果不确定时，请先查发送记录，不要重复提交。</p>
+                            <div class="modalfooter"><button type="button" @click="confirmation = false">返回编辑</button>
+                                <button class="primary" type="button" :disabled="uncertain || busy || !account.send" @click="run(send)">确认发送</button></div>
+                        </div>
+                        <form v-else @submit.prevent="confirmCompose">
                             <small>发件人 {{ account.address }}</small>
                             <label class="field"
                                 >收件人<input
@@ -648,6 +557,10 @@ async function send() {
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
+                            <div v-if="quote" class="reply-quote">
+                                <details><summary aria-label="展开或收起原邮件纯文本引用">…</summary><pre>{{ quote }}</pre></details>
+                                <button type="button" @click="quote = ''">移除引用</button>
+                            </div>
                             <template v-if="panel === '转发'"
                                 ><label v-for="a in selected?.attachments" :key="a.part"
                                     ><input v-model="include" type="checkbox" :value="a.part" />附带
@@ -664,886 +577,29 @@ async function send() {
                             ><small>最多 8 件，合计 5 MB</small>
                             <div class="modalfooter">
                                 <button type="button" @click="panel = ''">取消</button
-                                ><button class="primary" :disabled="uncertain || busy">提交发送</button>
+                                ><button class="primary" :disabled="uncertain || busy">下一步：确认发送</button>
                             </div>
                         </form>
                     </div>
                 </section>
             </div>
-        </section></AuthenticatedLayout
-    >
+      </template>
+    </ExmailWorkspace>
+  </AuthenticatedLayout>
 </template>
 <style scoped>
-.page {
-    --canvas: #eef2f4;
-    --surface: #fff;
-    --accent: #277d78;
-    --accent-dark: #174b50;
-    --text: #20313b;
-    --muted: #667881;
-    --line: #dce4e7;
-    --light: #eff7f6;
-    --warn: #94601b;
-}
-* {
-    box-sizing: border-box;
-}
-.page {
-    margin: 0;
-    background: var(--canvas);
-    font:
-        14px/1.5 -apple-system,
-        BlinkMacSystemFont,
-        'Segoe UI',
-        'PingFang SC',
-        'Microsoft YaHei',
-        sans-serif;
-    color: var(--text);
-}
-button,
-input,
-textarea,
-select {
-    font: inherit;
-}
-button {
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: #fff;
-    color: var(--text);
-    padding: 7px 12px;
-    cursor: pointer;
-    min-height: 34px;
-}
-button:hover {
-    background: #f4f8f8;
-    border-color: #94b6b2;
-}
-button.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: white;
-}
-button.primary:hover {
-    background: var(--accent-dark);
-}
-button:disabled {
-    opacity: 0.5;
-    cursor: default;
-}
-input,
-textarea {
-    width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: #fff;
-    padding: 8px 10px;
-    color: var(--text);
-}
-input:focus,
-textarea:focus {
-    outline: 2px solid #85bbb5;
-    outline-offset: 1px;
-}
-small,
-.muted {
-    color: var(--muted);
-    font-size: 12px;
-}
-.appbar {
-    height: 48px;
-    background: var(--accent-dark);
-    display: flex;
-    align-items: center;
-    gap: 22px;
-    padding: 0 20px;
-    color: #fff;
-}
-.appbar b {
-    font-size: 17px;
-    letter-spacing: 0.02em;
-}
-.appbar span {
-    font-size: 12px;
-    opacity: 0.85;
-}
-.appbar .right {
-    margin-left: auto;
-}
-.page {
-    padding: 18px;
-    max-width: 1800px;
-    margin: auto;
-}
-.crumb {
-    font-size: 12px;
-    color: var(--muted);
-    margin-bottom: 7px;
-}
-.heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 12px;
-    flex-wrap: wrap;
-}
-h1 {
-    font-size: 24px;
-    line-height: 1.2;
-    margin: 0 0 4px;
-}
-h2 {
-    font-size: 17px;
-    line-height: 1.35;
-    margin: 0;
-}
-h3 {
-    font-size: 14px;
-    margin: 0;
-}
-p {
-    margin: 0;
-}
-.actions {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-}
-.notice {
-    font-size: 12px;
-    background: #fff9ed;
-    color: #805923;
-    border: 1px solid #ead8b8;
-    border-radius: 5px;
-    padding: 8px 12px;
-    margin-bottom: 12px;
-}
-.work {
-    display: grid;
-    grid-template-columns: 212px minmax(290px, 1fr) minmax(330px, 1.35fr);
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    overflow: hidden;
-    background: var(--surface);
-    min-height: 610px;
-    height: calc(100vh - 194px);
-}
-.sidebar {
-    border-right: 1px solid var(--line);
-    padding: 13px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 13px;
-}
-.account {
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    padding: 10px;
-    background: #f8fafb;
-    overflow-wrap: anywhere;
-}
-.account strong {
-    display: block;
-    font-size: 12px;
-}
-.dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #429a78;
-    margin-right: 5px;
-}
-.nav {
-    display: grid;
-    gap: 3px;
-}
-.nav button {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    text-align: left;
-    border-color: transparent;
-    padding: 9px 10px;
-    background: transparent;
-}
-.nav button.active {
-    background: var(--light);
-    color: var(--accent-dark);
-    font-weight: 600;
-    border-color: #cfe3e1;
-}
-.nav button span:last-child {
-    font-size: 12px;
-    color: var(--muted);
-}
-.scope {
-    margin-top: auto;
-    border-top: 1px solid var(--line);
-    padding: 12px 4px;
-    display: grid;
-    gap: 5px;
-}
-.list {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    border-right: 1px solid var(--line);
-}
-.listtop {
-    padding: 13px;
-    border-bottom: 1px solid var(--line);
-    display: grid;
-    gap: 10px;
-}
-.listtitle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-.search {
-    display: flex;
-    gap: 6px;
-}
-.search input {
-    min-width: 0;
-    flex: 1;
-}
-.rows {
-    overflow: auto;
-    flex: 1;
-    min-height: 0;
-}
-.mailrow {
-    padding: 13px 14px;
-    cursor: pointer;
-    border-bottom: 1px solid var(--line);
-    border-left: 3px solid transparent;
-    outline: none;
-}
-.mailrow.selected {
-    background: var(--light);
-    border-left-color: var(--accent);
-}
-.mailrow:hover {
-    background: #f5f9fa;
-}
-.rowtop,
-.subjectline {
-    display: flex;
-    justify-content: space-between;
-    gap: 7px;
-    align-items: baseline;
-}
-.rowtop b,
-.subjectline b {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-}
-.rowtop small {
-    flex-shrink: 0;
-}
-.subjectline {
-    margin: 4px 0;
-}
-.snippet {
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-.status {
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 1px 5px;
-    color: var(--muted);
-    font-size: 11px;
-    white-space: nowrap;
-}
-.status.ok {
-    background: #eef8f3;
-    color: #23714e;
-    border-color: #d1e9da;
-}
-.status.warn {
-    background: #fff7e9;
-    color: #94601b;
-    border-color: #f0dfc5;
-}
-.listfoot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 9px 13px;
-    border-top: 1px solid var(--line);
-    font-size: 12px;
-    color: var(--muted);
-}
-.detail {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-}
-.detailhead {
-    padding: 17px 18px;
-    border-bottom: 1px solid var(--line);
-    display: grid;
-    gap: 12px;
-}
-.detailbody {
-    padding: 20px;
-    overflow: auto;
-    flex: 1;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    line-height: 1.8;
-}
-.meta {
-    display: grid;
-    gap: 4px;
-    color: var(--muted);
-    font-size: 12px;
-}
-.meta strong {
-    color: var(--text);
-}
-.attach {
-    border-top: 1px solid var(--line);
-    padding: 14px 18px;
-}
-.file {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 10px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    margin-top: 8px;
-}
-.empty {
-    padding: 30px;
-    text-align: center;
-    color: var(--muted);
-}
-.dialog {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: #1a303e45;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-    z-index: 10;
-}
-.dialog.open {
-    display: flex;
-}
-.modal {
-    width: 680px;
-    max-width: 100%;
-    background: white;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    box-shadow: 0 20px 70px #16344235;
-    display: grid;
-    gap: 0;
-    max-height: 92vh;
-    overflow: auto;
-}
-.modalheader {
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--line);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-.modalbody {
-    padding: 18px;
-    display: grid;
-    gap: 12px;
-}
-.field {
-    display: grid;
-    grid-template-columns: 64px 1fr;
-    gap: 9px;
-    align-items: center;
-}
-.field textarea {
-    min-height: 200px;
-    resize: vertical;
-}
-.modalfooter {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 18px;
-    border-top: 1px solid var(--line);
-}
-.feedback {
-    min-height: 20px;
-    font-size: 12px;
-    color: var(--accent-dark);
-}
-.footer {
-    font-size: 12px;
-    color: var(--muted);
-    margin-top: 8px;
-}
-.badge-preview {
-    color: #d8ece8;
-    font-size: 12px;
-    border: 1px solid #6d9697;
-    padding: 3px 7px;
-    border-radius: 4px;
-}
-@media (max-width: 1050px) {
-    .work {
-        grid-template-columns: 172px minmax(250px, 1fr) minmax(300px, 1.2fr);
-    }
-    .page {
-        padding: 12px;
-    }
-}
-@media (max-width: 800px) {
-    .work {
-        height: auto;
-        grid-template-columns: 1fr;
-        min-height: 0;
-    }
-    .sidebar {
-        border-right: 0;
-        border-bottom: 1px solid var(--line);
-        padding: 10px;
-    }
-    .nav {
-        display: flex;
-        flex-wrap: wrap;
-    }
-    .nav button {
-        gap: 8px;
-    }
-    .scope {
-        display: none;
-    }
-    .list {
-        border-right: 0;
-        border-bottom: 1px solid var(--line);
-        min-height: 280px;
-    }
-    .rows {
-        max-height: 330px;
-    }
-    .detail {
-        min-height: 340px;
-    }
-    .appbar {
-        gap: 10px;
-        padding: 0 12px;
-    }
-    .appbar .right {
-        display: none;
-    }
-    .detailbody {
-        padding: 14px;
-    }
-    .heading h1 {
-        font-size: 21px;
-    }
-}
-
-.sidebar {
-    overflow: auto;
-    gap: 12px;
-}
-.tag-section {
-    border-top: 1px solid var(--line);
-    padding-top: 12px;
-    min-height: 0;
-}
-.tag-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 6px 6px;
-}
-.icon-button {
-    min-height: 27px;
-    padding: 1px 9px;
-    font-size: 17px;
-    line-height: 1;
-}
-.tag-name {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-}
-.nav button .tag-name > span {
-    font-size: 14px;
-    color: inherit;
-}
-.tag-name span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.tag-dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    flex-shrink: 0;
-    border-radius: 3px;
-    background: var(--tag, #667881);
-}
-.tag-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: 1px solid var(--line);
-    background: #fff;
-    border-radius: 4px;
-    padding: 1px 6px;
-    font-size: 11px;
-    color: var(--text);
-    max-width: 100%;
-    overflow-wrap: anywhere;
-}
-.rowtags {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    margin-top: 6px;
-}
-.detailhead {
-    gap: 9px;
-}
-.detail-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-.detail-actions button {
-    padding: 6px 9px;
-    min-height: 34px;
-    font-size: 13px;
-    white-space: nowrap;
-}
-.detail-actions .group-divider {
-    height: 20px;
-    width: 1px;
-    background: var(--line);
-    margin: 0 2px;
-}
-.detail-actions .planned {
-    color: var(--muted);
-}
-.business {
-    border-top: 1px solid var(--line);
-    padding-top: 9px;
-    display: grid;
-    grid-template-columns: 58px 1fr;
-    gap: 7px 8px;
-    align-items: start;
-    font-size: 12px;
-}
-.business > strong {
-    font-size: 12px;
-    color: var(--muted);
-    font-weight: 500;
-}
-.business-items {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-}
-.order-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 6px;
-    border: 1px solid #cfe3e1;
-    background: var(--light);
-    border-radius: 4px;
-    font-size: 12px;
-}
-.order-chip button {
-    min-height: 20px;
-    padding: 0 3px;
-    border: 0;
-    background: transparent;
-    color: var(--accent-dark);
-}
-.order-chip .order-open {
-    text-decoration: underline;
-    text-underline-offset: 2px;
-}
-.order-chip .remove {
-    color: var(--muted);
-    text-decoration: none;
-}
-.tagcheck {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-}
-.tagcheck input[type='checkbox'] {
-    width: 16px;
-    height: 16px;
-    accent-color: var(--accent);
-    margin: 0;
-}
-.tagcheck .tag-name {
-    flex: 1;
-}
-.tagcheck input[type='color'] {
-    width: 33px;
-    padding: 2px;
-    height: 28px;
-}
-.tagcheck .tag-edit {
-    flex: 1;
-    min-width: 0;
-    padding: 5px 8px;
-}
-.tag-editor {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 44px auto;
-    gap: 8px;
-    align-items: center;
-}
-.tag-editor input[type='color'] {
-    height: 34px;
-    padding: 3px;
-}
-.tag-picker {
-    max-height: 300px;
-    overflow: auto;
-}
-.compact-modal {
-    width: 500px;
-}
-.association-modal {
-    width: 620px;
-}
-.order-option {
-    display: grid;
-    grid-template-columns: 18px 1fr auto;
-    gap: 9px;
-    align-items: center;
-    width: 100%;
-    padding: 11px 8px;
-    border-bottom: 1px solid var(--line);
-    cursor: pointer;
-}
-.order-option input {
-    width: 16px;
-    height: 16px;
-    accent-color: var(--accent);
-}
-.order-option b {
-    display: block;
-}
-.order-option small {
-    display: block;
-}
-.order-options {
-    max-height: 260px;
-    overflow: auto;
-}
-.form-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-}
-.form-grid label,
-.stack-field {
-    display: grid;
-    gap: 4px;
-}
-.form-grid select,
-.stack-field select {
-    border: 1px solid var(--line);
-    padding: 8px;
-    border-radius: 5px;
-    color: var(--text);
-    background: white;
-    width: 100%;
-}
-.stack-field textarea {
-    min-height: 85px;
-}
-.checkline {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-}
-.checkline input {
-    width: 16px;
-    accent-color: var(--accent);
-}
-.reserve-note {
-    background: #f5f8f9;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    padding: 10px 12px;
-    font-size: 12px;
-    color: var(--muted);
-}
-.toast {
-    position: fixed;
-    right: 20px;
-    bottom: 20px;
-    max-width: min(390px, calc(100vw - 40px));
-    background: white;
-    border: 1px solid #b8d7d2;
-    border-left: 4px solid var(--accent);
-    box-shadow: 0 6px 24px #16344220;
-    padding: 12px 16px;
-    border-radius: 5px;
-    z-index: 30;
-    display: none;
-}
-.toast.show {
-    display: block;
-}
-.spec-link {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-    padding: 4px 0;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    min-height: 22px;
-}
-.modalbody .notice {
-    margin: 0;
-}
-.field textarea {
-    min-height: 155px;
-}
-.work {
-    height: calc(100vh - 207px);
-}
-@media (max-width: 1050px) {
-    .detail-actions .group-divider {
-        display: none;
-    }
-    .detail-actions button {
-        font-size: 12px;
-        padding: 5px 7px;
-    }
-}
-@media (max-width: 800px) {
-    .tag-heading {
-        padding: 0 0 6px;
-    }
-    .tag-section {
-        padding: 8px 0 0;
-    }
-    .sidebar {
-        overflow: visible;
-    }
-    .work {
-        height: auto;
-    }
-    .business {
-        grid-template-columns: 52px 1fr;
-    }
-    .form-grid {
-        grid-template-columns: 1fr;
-    }
-    .detailhead {
-        padding: 12px;
-    }
-    .dialog {
-        padding: 10px;
-    }
-    .modalbody {
-        padding: 12px;
-    }
-    .modalfooter {
-        gap: 8px;
-        flex-wrap: wrap;
-    }
-    .tag-editor {
-        grid-template-columns: minmax(0, 1fr) 40px auto;
-    }
-    .tagcheck .tag-edit {
-        width: 100px;
-    }
-}
-
-input[type='checkbox'] {
-    width: auto;
-    margin: 6px;
-}
-.page,
-.work,
-.work > * {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-.sidebar,
-.detail {
-    overflow: auto;
-}
-.detailbody {
-    white-space: pre-wrap;
-    flex: none;
-}
-.modalbody {
-    display: grid;
-    gap: 10px;
-    min-width: 0;
-}
-.actions,
-.detail-actions {
-    flex-wrap: wrap;
-}
-.actions input:not([type='checkbox']) {
-    flex: 1;
-    min-width: 100px;
-}
-@media (max-width: 900px) {
-    .work {
-        grid-template-columns: minmax(0, 1fr);
-        height: auto;
-    }
-    .heading {
-        flex-wrap: wrap;
-    }
-    .rows {
-        max-height: 360px;
-    }
-    .scope {
-        display: block;
-    }
-    .detail {
-        max-height: none;
-    }
-}
-.mailrow {
-    display: block;
-    width: 100%;
-    text-align: left;
-}
-.rows {
-    display: block;
-}
-.sidebar .nav {
-    display: flex;
-    flex-direction: column;
-}
+.exmail-button{border:1px solid #e1e9e4;border-radius:7px;background:white;color:#182723;padding:4px 8px;font-size:12px;text-decoration:none;white-space:nowrap}
+.exmail-button:disabled,.dialog button:disabled{opacity:.55;color:#59615c;cursor:not-allowed}
+.tag-filter{font-size:11px;color:#52645d;display:inline-flex;align-items:center;gap:4px}.tag-filter select{border:1px solid #e1e9e4;border-radius:6px;background:white;max-width:120px;font:inherit;padding:3px 5px}
+.mail-notice{padding:7px 10px;margin:4px 0;background:#fff4de;border:1px solid #efddbb;border-radius:8px;color:#885610;font-size:12px}
+.reader-extra,.actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.reader-extra{margin-top:5px;font-size:12px}.order-chip{display:inline-flex;align-items:center;gap:4px;background:#e7f4ed;color:#164438;border-radius:8px;padding:2px 6px}.order-chip a{color:inherit;text-decoration:underline}
+.more-actions{font-size:12px}.more-actions button{background:white;border:1px solid #e1e9e4;padding:3px 6px;border-radius:5px;margin:2px}
+.dialog{position:fixed;inset:0;z-index:10020;display:grid;place-items:center;background:#142b2675;padding:12px}
+.modal{width:min(565px,100%);max-height:92dvh;overflow:auto;background:white;border:1px solid #e1e9e4;border-radius:16px;color:#182723;box-shadow:0 20px 55px #10291d48}
+.modalheader,.modalfooter{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:11px 15px}.modalheader{border-bottom:1px solid #e1e9e4}.modalheader h2{font-size:19px;margin:0}
+.modalbody{padding:12px 15px}.modalbody p[role=alert]:empty{display:none}.modalbody p[role=alert]{color:#903422}.modalbody label.field{display:grid;gap:3px;margin:7px 0;font-size:13px}
+.modalbody input:not([type=checkbox]),.modalbody textarea,.modalbody select{border:1px solid #e1e9e4;border-radius:7px;padding:6px 8px;width:100%;min-width:0;background:#fff;color:#182723}.modalbody textarea{min-height:112px}
+.modalbody .actions input:not([type=checkbox]),.modalbody .actions select{width:auto}.modalbody form.search{display:flex;gap:6px;margin-bottom:8px}.modalbody button,.modalheader button{border:1px solid #e1e9e4;border-radius:7px;background:white;padding:5px 9px;white-space:nowrap}.modalbody button.primary{color:white;background:#116354}.modalfooter{padding:8px 0 0;justify-content:flex-end}
+.reply-quote{display:flex;justify-content:space-between;gap:6px;align-items:start;margin:6px 0}.reply-quote summary{cursor:pointer}.reply-quote pre{max-height:150px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:#52645d;padding:6px;border-left:2px solid #e1e9e4}
+.send-confirm dl{display:grid;grid-template-columns:48px minmax(0,1fr);gap:3px 8px}.send-confirm dd{overflow-wrap:anywhere}.send-confirm h3{margin-top:0}
 </style>

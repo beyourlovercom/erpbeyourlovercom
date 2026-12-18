@@ -20,6 +20,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/mail/workspace/{mailbox}', [MailboxWorkspaceController::class, 'index'])
         ->where('mailbox', '[a-f0-9]{32}')->middleware('throttle:30,1,mail-index')->name('mail.workspace.show');
     Route::get('/mail/settings', [MailboxSettingsController::class, 'index'])->name('mail.settings');
+    Route::get('/mail/{entry}', [MailboxWorkspaceController::class, 'entry'])
+        ->whereIn('entry', \App\Modules\Identity\Application\ExmailDirectory::keys())
+        ->middleware('throttle:30,1,mail-index')->name('mail.entry');
 
     Route::prefix('/account/mailboxes')->name('account.mailboxes.')->group(function (): void {
         Route::get('/', [\App\Modules\Identity\Experience\Controllers\MailboxSettingsController::class, 'index'])->name('index');

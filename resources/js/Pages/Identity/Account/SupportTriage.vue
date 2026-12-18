@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Head, Link } from '@inertiajs/vue3'
+import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
+import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import type { ExmailAction } from './components/exmailWorkspaceTypes'
 
 type Mail = { id: string; subject: string | null; receivedAt: number; direction: string }
 type Result = { id: number; number: string; customer?: string }
@@ -19,30 +21,51 @@ const feedback = ref('')
 const results = ref<Result[]>([])
 const mode = ref('list')
 const busy = ref(false)
-const full = ref(false)
-const splitView = ref(true)
-const fullButton = ref<HTMLButtonElement>()
-async function toggleFull(next: boolean) {
-    full.value = next
-    await nextTick()
-    fullButton.value?.focus({ preventScroll: true })
-}
-const detail = ref<HTMLElement>()
+const panel = ref(false)
+const searchInput = ref<HTMLInputElement>()
+const sortDirection = ref<'asc' | 'desc'>('desc')
 let revision = 0
 let matchedQuery = ''
 let scope = 0
 const rows = computed(() => props.messages.data.filter(m =>
-    !filter.value.trim() || (m.subject ?? '').toLowerCase().includes(filter.value.trim().toLowerCase())))
+    !filter.value.trim() || (m.subject ?? '').toLowerCase().includes(filter.value.trim().toLowerCase()))
+    .slice().sort((a,b) => (sortDirection.value === 'asc' ? 1 : -1) * (a.receivedAt - b.receivedAt)))
 const active = computed(() => rows.value.find(row => row.id === selected.value))
-const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const when = (t: number) => date.format(new Date(t * 1000))
+const day = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const projected = computed(() => rows.value.map(row => ({
+    id: row.id, subject: row.subject || '（无主题）', day: day.format(row.receivedAt * 1000),
+    time: time.format(row.receivedAt * 1000), datetime: new Date(row.receivedAt * 1000).toISOString(),
+})))
+const message = computed(() => {
+    const row = active.value
+    if (!row) return undefined
+    return { ...projected.value.find(m => m.id === row.id)!, body: null,
+        direction: row.direction === 'sent' ? 'sent' as const : 'inbox' as const }
+})
+const folders = [
+    { id: 'inbox', label: '收件箱' },
+    { id: 'sent', label: '已发送', disabled: true },
+    { id: 'outbox', label: '发送记录', disabled: true },
+]
+async function markupAction(action: ExmailAction) {
+    if ((action.kind !== 'order' && action.kind !== 'ticket') || !props.canLink || !active.value
+        || action.messageId !== active.value.id || (action.kind === 'ticket' && !props.ticketLinksEnabled)) return
+    kind.value = action.kind === 'ticket' ? 'tickets' : 'orders'
+    panel.value = true
+    await nextTick()
+    searchInput.value?.focus()
+}
+function page(direction: 'previous' | 'next') {
+    const url = direction === 'previous' ? props.messages.prev_page_url : props.messages.next_page_url
+    if (url) router.visit(url)
+}
 function reset() {
     scope++; revision = 0; results.value = []; feedback.value = ''; mode.value = 'list'
     query.value = ''; matchedQuery = ''; busy.value = false
 }
 watch([selected, kind], reset, { flush: 'sync' })
-watch(() => props.messages, () => { selected.value = ''; filter.value = ''; reset() })
-async function select(id: string) { splitView.value = true; selected.value = id; await nextTick(); detail.value?.focus() }
+watch(() => props.messages, () => { selected.value = ''; filter.value = ''; panel.value = false; reset() })
 async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
@@ -86,86 +109,54 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
 <template>
   <Head title="Support 邮件待归类 · BYL ERP" />
   <AuthenticatedLayout title="Support 邮件待归类" :breadcrumbs="['BYL ERP', '邮件', 'Support 待归类']">
-    <section class="support-mail" :class="{ full }" tabindex="-1" @keydown.esc="toggleFull(false)">
-      <header class="heading">
-        <div><h1>Support 邮件待归类</h1><p>这里是邮件索引。正文、附件和回复请在腾讯企业邮箱处理。</p></div>
-        <div class="actions">
-          <Link v-if="canSwitch" href="/mail?view=mailboxes" class="control">切换邮箱</Link>
-        </div>
-      </header>
-      <div class="toolbar">
-        <nav class="actions" aria-label="邮件列表">
-          <Link :href="base" class="control" :class="{ picked: !all }" :aria-current="!all ? 'page' : undefined">待归类</Link>
-          <Link :href="base + '?view=all'" class="control" :class="{ picked: all }" :aria-current="all ? 'page' : undefined">全部索引</Link>
+    <ExmailWorkspace
+      title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
+      :folders="folders" folder="inbox" :rows="projected" :active-id="active?.id" :message="message"
+      :search="filter" :sort-direction="sortDirection" :busy="busy" can-select
+      :capabilities="{ order: canLink, ticket: canLink && ticketLinksEnabled }"
+      :unavailable="{ sync:'Support 自动收件，暂不提供手动同步', compose:'当前入口仅提供已收邮件索引',
+        reply:'请在腾讯企业邮箱回复', forward:'请在腾讯企业邮箱转发', tag:'此入口未接入邮件标签', download:'附件仍在腾讯企业邮箱' }"
+      :status-text="'共 ' + messages.total + ' 封 · 北京时间'"
+      :can-previous="!!messages.prev_page_url" :can-next="!!messages.next_page_url"
+      search-placeholder="筛选本页主题"
+      body-unavailable-text="当前只同步邮件索引。请在腾讯企业邮箱查看原正文和附件。"
+      @search="filter = $event" @sort="sortDirection = $event" @open="selected = $event"
+      @close="panel = false" @page="page" @action="markupAction"
+    >
+      <template #header-actions><Link v-if="canSwitch" href="/mail?view=mailboxes" class="exmail-button">切换邮箱</Link></template>
+      <template #list-tools>
+        <nav class="support-modes" aria-label="索引范围">
+          <Link :href="base" :aria-current="!all ? 'page' : undefined">待归类</Link>
+          <Link :href="base + '?view=all'" :aria-current="all ? 'page' : undefined">全部索引</Link>
         </nav>
-        <div class="actions view-tools">
-          <input v-model="filter" type="search" aria-label="筛选本页邮件主题" placeholder="筛选本页主题" />
-          <button type="button" class="control" @click="splitView = !splitView">{{ splitView ? '列表视图' : '分栏视图' }}</button>
-          <button ref="fullButton" class="control" type="button" :aria-pressed="full" @click="toggleFull(!full)">{{ full ? '退出全屏' : '全屏' }}</button>
+      </template>
+      <template #panels>
+        <div v-if="panel && active" class="support-dialog" role="dialog" aria-modal="true" aria-labelledby="support-link-title"
+             @keydown.esc.stop="!busy && (panel = false)" @click.self="!busy && (panel = false)">
+          <section>
+            <header><h2 id="support-link-title">{{ kind === 'tickets' ? '关联工单' : '关联订单' }}</h2>
+              <button type="button" :disabled="busy" @click="panel = false">关闭</button></header>
+            <form @submit.prevent="request('search')">
+              <label>完整订单号<input ref="searchInput" v-model="query" type="search" maxlength="100" placeholder="输入完整订单号" /></label>
+              <button type="submit" class="primary" :disabled="busy">搜索</button>
+              <button type="button" :disabled="busy" @click="request('list')">已关联</button>
+            </form>
+            <p v-if="feedback" role="status">{{ feedback }}</p>
+            <ul v-if="results.length"><li v-for="row in results" :key="row.id">
+              <span>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</span>
+              <button type="button" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button>
+            </li></ul>
+          </section>
         </div>
-      </div>
-      <div class="split" :class="{ 'has-selection': active && splitView, 'list-only': !splitView }">
-        <div class="listing">
-          <div class="list-label">共 {{ messages.total }} 封 · 北京时间</div>
-          <button v-for="row in rows" :key="row.id" type="button" class="message" :class="{ selected: row.id === selected }" :aria-pressed="row.id === selected" @click="select(row.id)">
-            <strong>{{ row.subject || '（无主题）' }}</strong><span>{{ when(row.receivedAt) }}</span>
-          </button>
-          <p v-if="!rows.length" class="empty">{{ filter ? '本页没有匹配邮件。' : '暂无邮件索引。' }}</p>
-          <div v-if="messages.prev_page_url || messages.next_page_url" class="list-label actions">
-            <Link v-if="messages.prev_page_url" :href="messages.prev_page_url" class="control">上一页</Link>
-            <Link v-if="messages.next_page_url" :href="messages.next_page_url" class="control">下一页</Link>
-          </div>
-        </div>
-        <article v-show="splitView" ref="detail" class="reading" tabindex="-1">
-          <template v-if="active">
-            <button type="button" class="control mobile-back" @click="selected = ''">‹ 返回列表</button>
-            <div class="reading-bar"><strong>邮件索引</strong><button v-if="canLink" type="button" class="control" @click="detail?.querySelector<HTMLInputElement>('.relation input')?.focus()">关联订单</button></div>
-            <div class="titleline">
-              <h2>{{ active.subject || '（无主题）' }}</h2>
-              <div class="metadata"><time :datetime="new Date(active.receivedAt * 1000).toISOString()">{{ when(active.receivedAt) }}</time><span class="chip">{{ active.direction === 'inbox' ? '收到' : '已发送' }}</span></div>
-            </div>
-            <section class="relation">
-              <h3>业务关联</h3>
-              <template v-if="canLink">
-                <form class="actions" @submit.prevent="request('search')">
-                  <select v-model="kind" aria-label="关联类型" :disabled="busy"><option value="orders">客户订单</option><option v-if="ticketLinksEnabled" value="tickets">客服工单</option></select>
-                  <input v-model="query" type="search" maxlength="100" aria-label="完整订单号" placeholder="输入完整订单号" :disabled="busy" />
-                  <button type="submit" class="control picked" :disabled="busy">搜索</button>
-                  <button type="button" class="control" :disabled="busy" @click="request('list')">已关联</button>
-                </form>
-                <p v-if="feedback" role="status">{{ feedback }}</p>
-                <ul v-if="results.length" class="results">
-                  <li v-for="row in results" :key="row.id"><span>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</span><button type="button" class="control" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button></li>
-                </ul>
-              </template>
-              <p v-else>管理员在此只查看邮件索引，订单关联仍由 Vita 处理。</p>
-            </section>
-          </template>
-          <p v-else class="empty">从左侧选一封邮件，查看主题和业务关联。</p>
-        </article>
-      </div>
-    </section>
+      </template>
+    </ExmailWorkspace>
   </AuthenticatedLayout>
 </template>
 
 <style scoped>
-.support-mail{--line:#e1e9e4;--green:#116354;--muted:#5d6d67;--bg:#f3f6f4;color:#182723;padding:20px;max-width:1600px;margin:auto}
-.heading,.toolbar,.metadata,.results li{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.heading h1{font-size:27px;line-height:1.2;margin:0 0 5px}.heading p,.metadata,.empty,.list-label{color:var(--muted);font-size:.85rem}
-.actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.toolbar{margin-top:16px;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:14px 14px 0 0}
-.control,input,select{min-height:36px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 10px;color:inherit}
-.control{text-decoration:none;white-space:nowrap;font-weight:650}.control:disabled{opacity:.55}.control:hover:not(:disabled),.picked{background:#e7f4ed;color:var(--green)}
-.split{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,1.8fr);background:#fff;border:1px solid var(--line);border-top:0;border-radius:0 0 14px 14px;min-height:450px}
-.listing,.reading{min-width:0;max-height:70vh;overflow:auto}.listing{border-right:1px solid var(--line)}.list-label{padding:10px 12px;border-bottom:1px solid var(--line)}
-.message{display:grid;width:100%;gap:4px;padding:10px 12px;border:0;border-bottom:1px solid var(--line);text-align:left;background:#fff}.message strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.message span{font-size:.75rem;color:var(--muted)}.message:hover,.message.selected{background:#eef7f1}.message.selected{box-shadow:inset 3px 0 var(--green)}
-.reading{padding:18px}.reading h2{font-size:22px;margin:10px 0 16px;overflow-wrap:anywhere}.reading h3{font-size:15px;margin-bottom:8px}.metadata{justify-content:flex-end}.chip{background:#e7f4ed;color:var(--green);padding:3px 9px;border-radius:99px}
-.relation{border-top:1px solid var(--line);padding:12px 0}.relation input{flex:1;min-width:140px}.relation p{margin-top:10px}.results{margin-top:10px}.results li{padding:6px 0;border-top:1px solid var(--line)}.empty{text-align:center;padding:24px}
-.mobile-back{display:none}.full{position:fixed;z-index:200;inset:0;max-width:none;overflow:auto;background:var(--bg)}.full .split{min-height:calc(100dvh - 145px)}.full .listing,.full .reading{max-height:calc(100dvh - 145px)}
-.list-only{grid-template-columns:minmax(0,1fr)}.list-only .listing{border-right:0}
-.view-tools{justify-content:flex-end}.view-tools .control,.reading-bar .control{min-height:29px;padding:3px 8px;font-size:.78rem}
-.reading-bar,.titleline{display:flex;align-items:center;justify-content:space-between;gap:8px}.reading-bar{min-height:32px;color:var(--muted);font-size:.8rem}
-.titleline{align-items:baseline;border-bottom:1px solid var(--line);padding:5px 0 10px}.titleline h2{flex:1;min-width:0;margin:0}.titleline .metadata{gap:5px;white-space:nowrap}
-.titleline time{font-variant-numeric:tabular-nums}.titleline+.relation{border-top:0}
-@media(max-width:760px){.titleline time{display:none}.view-tools{justify-content:flex-start}}
-@media(max-width:680px){.support-mail{padding:10px}.heading{align-items:flex-start}.heading h1{font-size:20px}.toolbar{flex-wrap:wrap}.toolbar input{flex:1;min-width:0}.split{display:block;min-height:360px}.listing{border-right:0}.split:not(.has-selection) .reading,.has-selection .listing{display:none}.mobile-back{display:inline-block}.reading{padding:12px}.reading h2{font-size:19px}.metadata{margin-top:8px}}
+.support-modes{display:flex;align-items:center;gap:4px}.support-modes a{padding:3px 7px;border:1px solid #e1e9e4;border-radius:6px;color:#52645d;text-decoration:none;font-size:11px;white-space:nowrap}.support-modes a[aria-current=page]{background:#e7f4ed;color:#164438}
+.support-dialog{display:grid;place-items:center;position:fixed;inset:0;z-index:10020;background:#142b2675;padding:12px}
+.support-dialog section{background:#fff;color:#182723;border:1px solid #e1e9e4;border-radius:16px;width:min(565px,100%);max-height:92dvh;overflow:auto;padding:20px}
+.support-dialog header,.support-dialog form,.support-dialog li{display:flex;align-items:center;gap:7px;justify-content:space-between}.support-dialog header{margin-bottom:10px}.support-dialog h2{margin:0;font-size:20px}.support-dialog label{flex:1;min-width:95px}.support-dialog input{display:block;width:100%;border:1px solid #e1e9e4;border-radius:8px;padding:6px 8px}
+.support-dialog form button{align-self:end}.support-dialog button{border:1px solid #e1e9e4;border-radius:8px;padding:7px 10px;background:#fff;white-space:nowrap}.support-dialog .primary{background:#116354;color:#fff}.support-dialog li{border-top:1px solid #e1e9e4;padding:8px 0}.support-dialog button:disabled{opacity:.55}
 </style>
