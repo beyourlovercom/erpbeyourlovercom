@@ -12,17 +12,35 @@ final class ShipmentAggregateStatusService
 {
     public function __construct(private readonly ShipmentCompletionSemantics $semantics) {}
 
-    /** @return array{root:Order,aggregate:string,woo_status:string,exception:bool,state_fingerprint:string} */
-    public function reconcile(Order $order, ?Authenticatable $actor = null): array
+    /** @return array{root:Order,aggregate:string,woo_status:string,exception:bool,protected:bool,oversea_completion_unverified:bool,state_fingerprint:string} */
+    public function reconcile(Order $order, ?Authenticatable $actor = null, bool $promoteOversea = false): array
     {
-        return DB::transaction(function () use ($order, $actor): array {
+        return DB::transaction(function () use ($order, $actor, $promoteOversea): array {
             $root = $order->fulfillment_parent_id
                 ? Order::query()->whereKey($order->fulfillment_parent_id)->lockForUpdate()->firstOrFail()
                 : Order::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $root->loadMissing(['shipment.billingEvidence', 'shipmentAttempts', 'originalFulfillmentChildren.shipment.billingEvidence', 'originalFulfillmentChildren.shipmentAttempts']);
+            $segments = $root->originalFulfillmentChildren->isNotEmpty()
+                ? $root->originalFulfillmentChildren->values()
+                : collect([$root]);
+            $overseaCompletion = OverseaShipmentCompletion::enabled()
+                && $segments->contains(fn (Order $segment): bool => OverseaShipmentCompletion::hasOverseaShipment($segment));
+            $protected = $overseaCompletion && OverseaShipmentCompletion::protected($root);
             $aggregate = $this->semantics->aggregateForOrder($root);
+            $policy = app(OverseaShipmentCompletion::class);
+            $notVerified = $overseaCompletion
+                && in_array($aggregate, [ShipmentCompletionSemantics::Completed, ShipmentCompletionSemantics::PartiallyDelivered, ShipmentCompletionSemantics::CompletedDelivered], true)
+                && ! $policy->allActiveConfirmed($segments);
             $sourceType = $root->source_type instanceof \BackedEnum ? $root->source_type->value : (string) $root->source_type;
-            if ($sourceType === 'woocommerce') {
+            if ($overseaCompletion) {
+                if (! $protected) {
+                    if ($promoteOversea) $policy->apply($root, $order, $segments, $actor);
+                    if (! $notVerified && $sourceType === 'woocommerce' && $aggregate === ShipmentCompletionSemantics::CompletedDelivered) {
+                        // Preserve the existing genuine delivered-evidence transition.
+                        Order::query()->whereKey($root->id)->where('order_status', 'completed')->update(['order_status' => 'completed_delivered']);
+                    }
+                }
+            } elseif ($sourceType === 'woocommerce') {
                 $targetStatus = match ($aggregate) {
                     ShipmentCompletionSemantics::Completed, ShipmentCompletionSemantics::PartiallyDelivered => OrderStatus::Completed,
                     ShipmentCompletionSemantics::CompletedDelivered => OrderStatus::CompletedDelivered,
@@ -33,9 +51,6 @@ final class ShipmentAggregateStatusService
                 }
             }
 
-            $segments = $root->originalFulfillmentChildren->isNotEmpty()
-                ? $root->originalFulfillmentChildren->values()
-                : collect([$root]);
             $shipments = $segments->pluck('shipment')->filter();
             $hasException = $shipments->contains(fn ($shipment): bool => $shipment->shipment_status === 'exception');
             $stateFingerprint = hash('sha256', (string) json_encode(
@@ -62,12 +77,14 @@ final class ShipmentAggregateStatusService
                 $hasException ? 'fulfillment_exception' : null,
             ]));
             $managed = ['partially_shipped', 'partially_delivered', 'fulfillment_exception'];
-            $root->operationalMarkers()->whereIn('marker', array_diff($managed, $wanted))->delete();
-            foreach ($wanted as $marker) {
-                $root->operationalMarkers()->firstOrCreate(
-                    ['marker' => $marker],
-                    ['marked_by' => $actor?->getAuthIdentifier(), 'marked_at' => now()],
-                );
+            if (! $protected) {
+                $root->operationalMarkers()->whereIn('marker', array_diff($managed, $wanted))->delete();
+                foreach ($wanted as $marker) {
+                    $root->operationalMarkers()->firstOrCreate(
+                        ['marker' => $marker],
+                        ['marked_by' => $actor?->getAuthIdentifier(), 'marked_at' => now()],
+                    );
+                }
             }
 
             return [
@@ -75,6 +92,8 @@ final class ShipmentAggregateStatusService
                 'aggregate' => $aggregate,
                 'woo_status' => $this->wooStatus($aggregate),
                 'exception' => $hasException,
+                'protected' => $protected,
+                'oversea_completion_unverified' => $notVerified,
                 'state_fingerprint' => $stateFingerprint,
             ];
         });

@@ -12,6 +12,7 @@ use App\Modules\Logistics\Application\LogisticsTrackingListStatus;
 use App\Modules\Logistics\Application\LogisticsTrackingPushAccess;
 use App\Modules\Logistics\Application\OverseaFiles\OverseaOutboundFileService;
 use App\Modules\Logistics\Application\OverseaManualShipmentService;
+use App\Modules\Logistics\Application\OverseaShipmentCompletion;
 use App\Modules\Logistics\Application\OverseaTrackingReturnService;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
@@ -557,14 +558,20 @@ final class OverseaWarehouseController
         if (array_key_exists('warehouse_id', $data)) {
             abort_unless($this->reviewAccess->allows($request->user()), 403, '当前账号没有审核改仓权限');
         }
+        $scopedCompletion = OverseaShipmentCompletion::enabled();
+        $priorTracking = $scopedCompletion && filled($data['tracking_number'] ?? null)
+            ? trim((string) $order->shipment()->value('tracking_number')) : null;
+        $isNewTracking = filled($data['tracking_number'] ?? null)
+            && (! $scopedCompletion || (! $movedTracking && trim((string) $data['tracking_number']) !== $priorTracking));
         $manualRisk = $request->expectsJson() && array_keys($data) === ['tracking_number'] && $this->executionAccess->allows($request->user())
             ? ['confirmation' => $riskConfirmation, 'intent' => $confirmShipped ? 'confirm_shipped' : 'save_tracking'] : null;
         $updated = $this->reviews->updateDraft($order, $data, $request->user(), $manualRisk);
 
         $completion = null;
-        if (filled($data['tracking_number'] ?? null)
-            && ! $confirmShipped
-            && strcasecmp((string) ($updated->shipment?->warehouse?->code ?? ''), 'US-LA') === 0
+        $morePlus = OverseaWarehouseReviewService::canonicalWarehouseCode($updated->shipment?->warehouse?->code) === 'US-LA';
+        if ($isNewTracking
+            && (! $confirmShipped || $scopedCompletion)
+            && $morePlus
             && $this->executionAccess->allows($request->user())) {
             // One independent signed GET only for MorePlus: exact OMS Shipped
             // and physical outbound proof. Never write to ShipOut.
@@ -572,7 +579,7 @@ final class OverseaWarehouseController
                 ->tryComplete($updated, $request->user());
         }
         $completionError = null;
-        if ($confirmShipped && filled($data['tracking_number'] ?? null) && ! $movedTracking) {
+        if ($confirmShipped && $isNewTracking && ! $movedTracking && ! ($scopedCompletion && $morePlus)) {
             try {
                 $tracking = trim((string) $data['tracking_number']);
                 abort_unless(preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:\/\+\-]*\z/D', $tracking) === 1, 422, '请填写有效物流单号');
@@ -591,11 +598,13 @@ final class OverseaWarehouseController
         }
         $latest = $updated->fresh(['shipment.warehouse', 'shipment.overseaReview']);
         $saved = $latest->shipment;
+        $erpCompleted = $scopedCompletion && $latest->order_status?->value === 'completed';
         $message = $completion && $completion['status'] === 'shipped'
-            ? ($confirmShipped ? '人工确认成功，ERP 已发货；官网由同步模块处理' : '仓库真实出库凭证已核实，ERP 已发货；官网由同步模块处理')
+            ? ($erpCompleted ? '海外发货已核实，ERP 工作状态已完成；如有官网订单，由同步模块处理'
+                : ($confirmShipped ? '人工确认成功，ERP 已发货；官网由同步模块处理' : '仓库真实出库凭证已核实，ERP 已发货；官网由同步模块处理'))
             : ($completionError ? 'Tracking 已保存，但确认发货未完成：'.$completionError.' [OVERSEA_TRACKING_CONFIRM_FAILED]' : ($movedTracking
                 ? '已将 USPS 单号自动归位 Tracking No.；仍待真实出库核实'
-                : ($confirmShipped && $completion ? 'Tracking 已保存，仓库尚未确认真实出库，系统继续查询' : '字段已保存，无需刷新页面')));
+                : ($completion && ($confirmShipped || $scopedCompletion) ? 'Tracking 已保存，仓库尚未确认真实出库，系统继续查询' : '字段已保存，无需刷新页面')));
 
         // Axios inline edit: one tiny JSON response, no Inertia redirect,
         // no full order-list SQL query, and no page reload.

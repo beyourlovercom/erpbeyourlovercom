@@ -2,6 +2,7 @@
 
 namespace App\Modules\Orders\Application;
 
+use App\Modules\Logistics\Application\OverseaShipmentCompletion;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Support\Collection;
@@ -24,7 +25,18 @@ final class OrderProgressResolver
         if ($order->fulfillment_parent_id === null) {
             $order->loadMissing('originalFulfillmentChildren');
             if ($order->originalFulfillmentChildren->isNotEmpty()) {
-                return $this->aggregateChildren($order->originalFulfillmentChildren);
+                $children = $order->originalFulfillmentChildren;
+                if (OverseaShipmentCompletion::enabled()
+                    && $children->contains(fn (Order $child): bool => OverseaShipmentCompletion::hasOverseaShipment($child))) {
+                    if ($order->order_status === OrderStatus::Cancelled) return 'cancelled';
+                    if (in_array($order->order_status, [OrderStatus::Completed, OrderStatus::CompletedDelivered], true)
+                        && ! OverseaShipmentCompletion::protected($order)
+                        && app(OverseaShipmentCompletion::class)->allActiveConfirmed($children)) {
+                        return 'completed';
+                    }
+                }
+
+                return $this->aggregateChildren($children);
             }
         }
         if ($order->fulfillment_parent_id !== null

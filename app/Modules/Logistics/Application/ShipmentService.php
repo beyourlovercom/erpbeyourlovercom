@@ -238,6 +238,12 @@ final class ShipmentService
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
+            if (OverseaShipmentCompletion::enabled() && $lockedOrder instanceof Order
+                && OverseaShipmentCompletion::hasOverseaShipment($lockedOrder)) {
+                $parent = $lockedOrder->fulfillmentParent()->withTrashed()->first();
+                abort_if(OverseaShipmentCompletion::blocksTerminal($lockedOrder)
+                    || ($parent && OverseaShipmentCompletion::blocksTerminal($parent)), 409, '受保护订单不能确认海外发货。');
+            }
             AllocationFreezeLifecycle::assertFulfillmentAllowed($lockedOrder, $actor, $attributes['warehouse_id'] ?? null);
             abort_if(DomesticShippingHold::isHeld($lockedOrder->workflow_status), 409, '冻结发货订单请先恢复待发货再确认发货。');
             // Split children own dispatch progress. A stale root allocation or shortage
@@ -275,7 +281,12 @@ final class ShipmentService
                 abort_if($active && $active->retry_of_attempt_id !== null && in_array($active->status, ['in_flight', 'sent_once'], true),
                     409, '人工重推请求正在提交，请先核实结果再确认出库。');
             }
-            $alreadyShipped = $lockedOrder->order_status?->value === 'shipped' && $shipment->shipment_status === 'shipped';
+            $alreadyCompleted = OverseaShipmentCompletion::enabled() && $lockedOrder instanceof Order
+                && in_array($lockedOrder->order_status?->value, ['completed', 'completed_delivered'], true)
+                && $shipment->shipment_status === 'shipped' && $shipment->shipped_at
+                && OverseaShipmentCompletion::hasOverseaShipment($lockedOrder);
+            $alreadyShipped = $shipment->shipment_status === 'shipped'
+                && ($lockedOrder->order_status?->value === 'shipped' || $alreadyCompleted);
             $before = $this->snapshot($shipment);
             $originalWarehouseId = (int) $shipment->warehouse_id;
             $trackingNumber = $this->canonicalTrackingNumber($attributes['tracking_number'] ?? null);
@@ -343,7 +354,7 @@ final class ShipmentService
                 'logistics_note' => $attributes['logistics_note'] ?? null,
                 'handled_by' => $actor?->getAuthIdentifier(),
             ]);
-            $changed = $shipment->isDirty() || $lockedOrder->order_status?->value !== 'shipped';
+            $changed = $shipment->isDirty() || ! $alreadyShipped;
             $shipment->save();
             if (! $alreadyShipped) {
                 $this->syncFinalSkusForWarehouse($lockedOrder, $originalWarehouseId, (int) $shipment->warehouse_id);
@@ -357,7 +368,7 @@ final class ShipmentService
                 app(UsNyAllocationReservation::class)
                     ->commit($lockedOrder, (int) $shipment->warehouse_id, $actor, 'CA');
             }
-            if ($lockedOrder->order_status?->value !== 'shipped') {
+            if (! $alreadyCompleted && $lockedOrder->order_status?->value !== 'shipped') {
                 $lockedOrder->forceFill(['order_status' => 'shipped'])->save();
             }
             if ((bool) config('warehouse_storage_aging.fifo_consumption_enabled', false)) {
@@ -387,7 +398,7 @@ final class ShipmentService
             if ($changed) {
                 $this->record($actor, 'shipment.marked_shipped', $shipment, $before, $this->snapshot($shipment), 'manual_fulfillment');
             }
-            $this->aggregateStatus->reconcile($lockedOrder, $actor);
+            $this->aggregateStatus->reconcile($lockedOrder, $actor, promoteOversea: filled($trackingNumber));
             if ($lockedOrder instanceof Order && config('b2b_wallet.dispatch_enabled') && config('b2b_wallet.enabled')) {
                 $wallet->afterShipmentConfirmed($lockedOrder);
             }
