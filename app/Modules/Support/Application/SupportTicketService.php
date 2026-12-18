@@ -18,17 +18,26 @@ final class SupportTicketService
     {
         return DB::transaction(function () use ($attributes, $actor): SupportTicket {
             $now = now();
-            $ticket = SupportTicket::query()->create(array_merge($attributes, [
+            $ticket = new SupportTicket(array_merge($attributes, [
                 'source_type' => 'manual', 'source_provider' => null, 'external_ticket_id' => null,
                 'status' => 'open', 'priority' => $attributes['priority'] ?? 'normal',
                 'opened_at' => $now, 'last_activity_at' => $now,
             ]));
+            if (config('ticket_os.public_ticket_numbers_enabled')) {
+                // First write acquires the same transaction-wide lock on both InnoDB and SQLite.
+                $sequence = DB::table('support_ticket_number_sequences')->where('scope', 'public');
+                if ($sequence->increment('last_number') !== 1) {
+                    throw new \RuntimeException('Public support ticket number sequence is missing.');
+                }
+                $ticket->public_ticket_number = (int) $sequence->value('last_number');
+            }
+            $ticket->save();
             $this->record($actor, 'support_ticket.created', $ticket, null, $this->auditData($ticket), 'support_ticket.create');
             if ($ticket->assigned_user_id !== null) {
                 $this->record($actor, 'support_ticket.assigned', $ticket, ['assigned_user_id' => null], ['assigned_user_id' => $ticket->assigned_user_id], 'support_ticket.assignment');
             }
             return $ticket;
-        });
+        }, 5);
     }
 
     public function update(SupportTicket $ticket, array $attributes, ?Authenticatable $actor): SupportTicket
@@ -67,7 +76,7 @@ final class SupportTicketService
 
     private function auditData(Model $ticket): array
     {
-        return $ticket->only(['customer_id', 'subject', 'description', 'status', 'priority', 'source_type', 'source_provider', 'external_ticket_id', 'requester_name', 'requester_email', 'requester_phone', 'assigned_user_id', 'opened_at', 'status_updated_at', 'resolved_at', 'closed_at', 'last_activity_at']);
+        return $ticket->only(['public_ticket_number', 'customer_id', 'subject', 'description', 'status', 'priority', 'source_type', 'source_provider', 'external_ticket_id', 'requester_name', 'requester_email', 'requester_phone', 'assigned_user_id', 'opened_at', 'status_updated_at', 'resolved_at', 'closed_at', 'last_activity_at']);
     }
 
     private function record(?Authenticatable $actor, string $action, SupportTicket $ticket, ?array $before, ?array $after, string $reason): void

@@ -61,7 +61,7 @@ final class SupportMailThreadProjection
             ->whereNull('removed_at')->distinct()->limit(2)->pluck('object_id');
         if ($tickets->count() !== 1) return null;
         $ticket = SupportTicket::query()->whereKey($tickets->first())
-            ->whereIn('status', CustomerSupportProjection::PENDING_STATUSES)->first(['id','subject','status']);
+            ->whereIn('status', CustomerSupportProjection::PENDING_STATUSES)->first();
         if (!$ticket) return null;
         $orderIds = DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->distinct()->limit(2)->pluck('order_id');
         if ($orderIds->count() !== 1) return null;
@@ -117,7 +117,7 @@ final class SupportMailThreadProjection
                 if ($order->customer_id !== null) $query->orWhere('customer_id', $order->customer_id);
             })
             ->whereIn('status', CustomerSupportProjection::PENDING_STATUSES)
-            ->orderByDesc('id')->limit(21)->get(['id', 'ticket_number', 'status']);
+            ->orderByDesc('id')->limit(21)->get();
         if ($candidates->isEmpty()) return null;
 
         return [
