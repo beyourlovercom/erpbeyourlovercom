@@ -15,7 +15,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/_erp2/identity', OriginalErpIdentityController::class)
         ->name('erp2.original.identity');
 
-    Route::get('/mail', fn () => redirect()->route('mail.workspace'))->name('mail.index');
+    Route::get('/mail', [MailboxWorkspaceController::class, 'home'])->middleware('throttle:30,1,mail-index')->name('mail.index');
     Route::get('/mail/workspace', [MailboxWorkspaceController::class, 'home'])->middleware('throttle:30,1,mail-index')->name('mail.workspace');
     Route::get('/mail/workspace/{mailbox}', [MailboxWorkspaceController::class, 'index'])
         ->where('mailbox', '[a-f0-9]{32}')->middleware('throttle:30,1,mail-index')->name('mail.workspace.show');

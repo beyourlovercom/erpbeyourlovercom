@@ -4,6 +4,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
+use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
@@ -15,6 +16,9 @@ final class MailboxWorkspaceController
     public function home(Request $request): \Symfony\Component\HttpFoundation\Response
     {
         $user = $this->internalUser($request);
+        if (SupportTriageAccess::allows($user)) {
+            return redirect('/exmail/support-triage')->header('Cache-Control', 'no-store, private');
+        }
         $state = 'unavailable';
         $mailboxes = [];
         if ($this->gateway->workspaceEnabled($user)) {
