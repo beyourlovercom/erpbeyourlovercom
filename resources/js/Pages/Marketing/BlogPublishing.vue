@@ -6,15 +6,17 @@ import GlobalGrid from '../../Components/DataGrid/GlobalGrid.vue'
 import GlobalGridCell from '../../Components/DataGrid/GlobalGridCell.vue'
 import type { GlobalGridAction } from '../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
+import BlogEditorialReview from './BlogEditorialReview.vue'
+import type { BlogEditorialDraft, BlogReviewCategory } from './blogEditorialTypes'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
 type Match = { post_id: number; title: string; slug: string; url: string; status: string; title_match: boolean; slug_match: boolean; revision: string }
 type Job = { category_selection?:{category_ids?:number[];category_hint?:string}; id: number; source_url: string; target_host: string; provider: string; title: string|null; slug: string|null; status: string; review_hash: string|null; matches: Match[]|null; decision: string|null; scheduled_at_utc: string|null; wordpress_url: string|null; error_code: string|null; wordpress_post_id:number|null; created_at:string; submitted_by:number; submitter?:{id:number;name:string}|null }
-const props = defineProps<{ configured:boolean; canOperate:boolean; native:boolean; jobs:{data:Job[]; current_page:number; last_page:number; prev_page_url:string|null; next_page_url:string|null; total:number; per_page:number}; filters:{search:string;status:string}; counts:Record<string,number> }>()
-const form = useForm<{source_url:string;cover:File|null;category_ids:number[]}>({source_url:'',cover:null,category_ids:[]})
-const categories=ref<{id:number;name:string;label?:string;slug:string;parent:number}[]>([])
+const props = defineProps<{ editorial?:BlogEditorialDraft|null; editorialError?:string|null; configured:boolean; canOperate:boolean; native:boolean; jobs:{data:Job[]; current_page:number; last_page:number; prev_page_url:string|null; next_page_url:string|null; total:number; per_page:number}; filters:{search:string;status:string}; counts:Record<string,number> }>()
+const form = useForm<{source_url:string;cover:File|null}>({source_url:'',cover:null})
+const categories=ref<BlogReviewCategory[]>([])
 const categoryError=ref('')
 const editCategories=ref<number[]>([])
 const expectedCategories=ref<number[]|null>(null)
@@ -42,7 +44,7 @@ function decide(job:Job, action?:'refresh'|'abandon'|'cancel') {
   busy.value=job.id
   router.post('/marketing/blog-publishing/'+job.id+'/decision',{action:selected,review_hash:job.review_hash,slug:selected==='new'?c.slug:null,target_post_id:selected==='overwrite'?c.target:null},{preserveScroll:true,onFinish:()=>{busy.value=null;delete choices[job.id]}})
 }
-const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',category_updating:'分类核验中',category_unknown:'分类结果待核验',abandoned:'已放弃',canceling:'撤销核验中',cancelled:'已撤销（草稿）',cancel_unknown:'撤销结果待核验',unknown:'结果待核验'}
+const statuses:Record<string,string>={importing:'导入中',import_failed:'导入失败',editorial_review:'待确认文章',needs_review:'待人工处理',review_required:'需重新检查',ready:'等待提交定时发布',queued_overwrite:'等待定时覆盖',submitting:'提交中',scheduled:'WordPress 已排期',published:'已发布（已回读）',category_updating:'分类核验中',category_unknown:'分类结果待核验',abandoned:'已放弃',canceling:'撤销核验中',cancelled:'已撤销（草稿）',cancel_unknown:'撤销结果待核验',unknown:'结果待核验'}
 const errors:Record<string,string>={BLOG_PRODUCT_UNKNOWN:'产品 ID 无法确认有效或商品未发布，请核对原文；没有创建文章或媒体。',BLOG_CONTENT_INVALID:'文档内容结构或产品短代码不兼容，请校对原文后重新检查。',BLOG_CANCEL_REVIEW:'当前文章状态或身份已变化，请在 WordPress 核对后处理。',BLOG_CANCEL_TOO_LATE:'已接近发布时间，请直接在 WordPress 核对并撤销。',BLOG_CANCEL_UNKNOWN:'撤销结果未确认，请立即在 WordPress 核对文章状态，勿重复提交。',BLOG_NATIVE_OVERWRITE_REVIEW:'原生发布方式暂不支持安全自动覆盖，请选择新建或放弃。',BLOG_IMPORT_FAILED:'文档或图片读取失败，请检查文档格式、访问权限和文件大小。',BLOG_SEO_UNAVAILABLE:'目标站 Rank Math 尚不可用。',BLOG_REVIEW_STALE:'检测结果已变化，请重新确认。',BLOG_SLUG_CONFLICT:'新文章必须使用未占用的 URL。',BLOG_SCHEDULE_CHANGED:'错过可安排的时间窗口，请重新确认。',BLOG_PROVIDER_UNKNOWN:'未获得可信的发布回执，请勿重复提交。',BLOG_TAG_UNKNOWN:'标签格式、匹配结果或创建能力无法确认，请核对后重新检查。',BLOG_CATEGORY_UNKNOWN:'所选分类无效或已变化，请重新选择 WordPress 分类。',BLOG_CATEGORY_SELECTION_REQUIRED:'请人工选择 WordPress 分类后继续。',BLOG_CONNECTOR_UNCONFIGURED:'Google Docs 或 WordPress 连接尚未配置。'}
 errors.BLOG_CATEGORY_UPDATE_UNKNOWN='分类修改结果未确认，请在 WordPress 核对，勿重复提交。'
 function date(value:string|null,zone:string) {
@@ -69,7 +71,10 @@ function navigate(overrides:Record<string,string|number>={}) {
 const rows=computed<GridListRow[]>(()=>props.jobs.data.map(job=>({...job, title:job.title||'Google Docs 文档', submitter_name:job.submitter?.name||'#'+job.submitted_by, display_status:statuses[job.status]||job.status, beijing:date(job.scheduled_at_utc,'Asia/Shanghai'), california:date(job.scheduled_at_utc,'America/Los_Angeles'), created:date(job.created_at,'Asia/Shanghai'), display_error:job.error_code?(errors[job.error_code]||job.error_code):''})))
 function actions(row:GridListRow):GlobalGridAction[]{
   const job=props.jobs.data.find(j=>j.id===row.id)
-  return job?[{label:'操作',onClick:()=>openReview(job)}]:[]
+  if (!job) return []
+  if (job.status==='editorial_review' && props.canOperate)
+    return [{label:'继续审核',onClick:()=>router.get('/marketing/blog-publishing',{review:job.id})},{label:'操作',onClick:()=>openReview(job)}]
+  return [{label:'操作',onClick:()=>openReview(job)}]
 }
 function safeExternal(raw:string|null,host:string):string|undefined {
   try { const url=new URL(raw??'');return url.protocol==='https:'&&url.hostname===host&&!url.username&&!url.password&&!url.port?url.href:undefined }
@@ -94,7 +99,7 @@ function dialogActions(job:Job):GlobalGridAction[]{
   if(links.edit)list.push({label:'WordPress 编辑',href:links.edit})
   if(props.canOperate&&job.provider==='native'&&job.wordpress_post_id&&['scheduled','published','unknown'].includes(job.status))list.push({label:'回读核验文章链接',onClick:()=>router.post('/marketing/blog-publishing/'+job.id+'/reconcile-links',{}, {preserveScroll:true})})
   if(props.canOperate&&job.provider==='native'&&job.status==='scheduled')list.push({label:'撤销定时发布',danger:true,disabled:busy.value===job.id,onClick:()=>decide(job,'cancel')})
-  if(props.canOperate&&['ready','queued_overwrite','import_failed'].includes(job.status))list.push({label:'放弃本次发布',disabled:busy.value===job.id,onClick:()=>decide(job,'abandon')})
+  if(props.canOperate&&['ready','queued_overwrite','import_failed','editorial_review'].includes(job.status))list.push({label:'放弃本次发布',disabled:busy.value===job.id,onClick:()=>decide(job,'abandon')})
   return list
 }
 const columns:ColDef<GridListRow>[]=[
@@ -120,7 +125,10 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
   <Head v-if="!inPilotHost" title="博客发布 · BYL ERP"/>
   <PageLayout title="博客发布" :breadcrumbs="['BYL ERP','营销','博客发布']">
     <div class="erp-form-page"><div class="erp-form-content">
-      <header class="erp-form-header-row"><div><p class="mvp-kicker">BLOG PUBLISHING</p><h1 class="erp-form-title">博客发布</h1><p class="erp-form-subtitle">提交 Google Docs 文档与封面，自动解析文章并安排美国加州时间最近一个下午 6 点发布。</p></div><Link href="/marketing" class="erp-btn erp-btn-secondary">返回营销</Link></header>
+      <BlogEditorialReview v-if="editorial && canOperate" :key="editorial.id" :draft="editorial" :configured="configured" :categories="categories" :category-error="categoryError" @reload-categories="loadCategories"/>
+      <template v-else>
+      <p v-if="editorialError" class="warning" role="alert">{{editorialError}}</p>
+      <header class="erp-form-header-row"><div><p class="mvp-kicker">BLOG PUBLISHING</p><h1 class="erp-form-title">博客发布</h1><p class="erp-form-subtitle">上传 Google Docs 文档与封面，先人工审核，再确认提交发布。</p></div><Link href="/marketing" class="erp-btn erp-btn-secondary">返回营销</Link></header>
       <section v-if="canOperate" class="erp-form-card blog-submit">
         <h2 class="erp-form-card-title">提交文章</h2>
         <p v-if="!configured" class="warning">发布连接未配置或尚未启用；当前不可提交，不会向网站写入数据。</p>
@@ -129,18 +137,7 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
           <p v-if="form.errors.source_url" class="warning">{{form.errors.source_url}}</p>
           <label>封面图片（JPEG / PNG / WebP，最大 3 MB）<input ref="input" type="file" accept="image/jpeg,image/png,image/webp" required :disabled="!configured" @change="form.cover=($event.target as HTMLInputElement).files?.[0]??null"/></label>
           <p v-if="form.errors.cover" class="warning">{{form.errors.cover}}</p>
-          <fieldset v-if="native" class="blog-category-picker">
-            <legend>WordPress 分类（可多选）</legend>
-            <p v-if="categoryError" class="warning">{{categoryError}} <button type="button" @click="loadCategories">重试</button></p>
-            <div class="blog-category-options">
-              <label v-for="category in categories" :key="category.id" class="blog-category-option">
-                <input v-model="form.category_ids" type="checkbox" :value="category.id"/>
-                <span>{{category.label ?? category.name}}</span>
-              </label>
-            </div>
-          </fieldset>
-          <p v-if="form.errors.category_ids" class="warning">{{form.errors.category_ids}}</p>
-          <button type="submit" class="erp-btn erp-btn-primary" :disabled="!configured||form.processing||!form.cover||(native&&!form.category_ids.length)">检查并安排发布</button>
+          <button type="submit" class="erp-btn erp-btn-primary" :disabled="!configured||form.processing||!form.cover">{{form.processing?'读取中…':'读取并进入审核'}}</button>
         </form>
       </section>
       <section class="erp-form-card blog-records">
@@ -193,6 +190,7 @@ const exceptionCount=computed(()=>['needs_review','review_required','unknown','i
 
         </dialog>
       </section>
+      </template>
     </div></div>
   </PageLayout>
 </template>
