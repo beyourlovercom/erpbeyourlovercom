@@ -179,4 +179,34 @@ final class PersonalMailNavigationTest extends TestCase
         $this->actingAs($external)->get('/mail/workspace')->assertForbidden();
         $this->get('/mail/settings')->assertForbidden();
     }
+
+    public function test_vita_reuses_real_support_workspace_without_other_mailboxes_or_sender_override(): void
+    {
+        $vita = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        $other = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        config(['byl_mail_center.workspace_pilot'=>false, 'byl_mail_center.support_workspace'=>true,
+            'support_triage.enabled'=>true, 'support_triage.mailbox'=>self::B, 'support_triage.vita_actor_id'=>$vita->id]);
+        $support = ['address'=>'support@beyourlover.com','manage'=>true,'send'=>true] + $this->mailbox(self::B);
+        Http::fake(['*/v1/settings'=>function () use (&$support) { return Http::response(['mailboxes'=>[$this->mailbox(self::A), $support]]); },
+            '*/v1/mailboxes/'.self::B.'/messages/'.self::C=>Http::response(['text'=>'Only a synthetic body'])]);
+
+        $this->actingAs($vita)->get('/mail/')->assertRedirect('/mail/workspace/'.self::B);
+        $this->get('/mail/workspace/'.self::B)->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->component('Identity/Account/MailWorkspace')->where('account.address','support@beyourlover.com')
+            ->where('account.send',false)->where('account.manage',true)->missing('account.auth_secret'));
+        $this->get('/mail/workspace/'.self::A)->assertStatus(409);
+        $this->getJson('/account/mailboxes/'.self::B.'/workspace/messages/'.self::C)->assertOk()
+            ->assertJsonPath('text','Only a synthetic body');
+        $this->postJson('/account/mailboxes/'.self::B.'/workspace/outbox', [
+            'idempotency_key'=>'scoped-fixture','message'=>['to'=>['fixture@example.test'],'subject'=>'Fixture','body'=>'Fixture'],
+        ])->assertForbidden();
+        $this->actingAs($other)->get('/mail/workspace/'.self::B)->assertStatus(409);
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($request) => $request->hasHeader('X-BYL-Actor','erp-'.$vita->id));
+
+        $support = $this->mailbox(self::B);
+        $this->actingAs($vita)->get('/mail/')->assertRedirect('/exmail/support-triage');
+        $this->get('/mail/workspace/'.self::B)->assertForbidden();
+    }
+
 }

@@ -22,6 +22,13 @@ final class MailboxWorkspaceController
         $directory = $request->query('view') === 'mailboxes';
         abort_if($directory && ! $canSwitch, 403);
         if (! $directory && SupportTriageAccess::allows($user)) {
+            if ($this->gateway->supportWorkspaceEnabled($user)) {
+                [, $rows] = $this->directoryRows($user);
+                $support = collect($rows)->first(fn ($row) => $row['id'] === SupportTriageAccess::mailbox()
+                    && $row['enabled'] && strcasecmp($row['address'], 'support@beyourlover.com') === 0);
+                if ($support) return redirect()->route('mail.workspace.show', ['mailbox' => $support['id']])
+                    ->header('Cache-Control', 'no-store, private');
+            }
             return redirect('/exmail/support-triage')->header('Cache-Control', 'no-store, private');
         }
         // The live alias overlay remains optional and must decide authorization itself.
@@ -83,6 +90,12 @@ final class MailboxWorkspaceController
         abort_unless($result['status'] === 200, 503);
         $row = collect($result['data']['mailboxes'] ?? [])->firstWhere('id', $mailbox);
         abort_unless(($row['read'] ?? false) === true, 403);
+        if ($this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)) {
+            abort_unless(($row['enabled'] ?? false) === true
+                && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0, 403);
+            // Never send this assignee's mail as Support/Andy; Vita's validated sender path is a separate gate.
+            $row['send'] = false;
+        }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled'])),
             'canOrders' => $request->user()->can('orders.view'),

@@ -8,8 +8,16 @@ use Throwable;
 
 final class MailCenterSettingsGateway
 {
+    public function supportWorkspaceEnabled(User $actor, ?string $mailbox = null): bool
+    {
+        return config('byl_mail_center.support_workspace') === true && SupportTriageAccess::allows($actor)
+            && app()->environment(['local', 'testing', 'production'])
+            && ($mailbox === null || $mailbox === SupportTriageAccess::mailbox());
+    }
+
     public function workspaceEnabled(User $actor, ?string $mailbox = null): bool
     {
+        if ($this->supportWorkspaceEnabled($actor)) return $this->supportWorkspaceEnabled($actor, $mailbox);
         if (app()->environment(['local','testing'])) {
             return config('byl_mail_center.pilot') === true && config('byl_mail_center.workspace_pilot') === true;
         }
@@ -27,6 +35,11 @@ final class MailCenterSettingsGateway
             return ['status' => 403, 'data' => []];
         }
         $localPilot = config('byl_mail_center.pilot') && app()->environment(['local', 'testing']);
+        $support = $this->supportWorkspaceEnabled($actor);
+        $productionSupport = $support && app()->environment('production')
+            && !config('byl_mail_center.pilot') && config('byl_mail_center.transport') === 'private_tls'
+            && (string) config('byl_mail_center.signing_key_file', '') !== ''
+            && (string) config('byl_mail_center.signing_key', '') === '';
         $productionPilot = app()->environment('production')
             && config('byl_mail_center.production_settings') === true
             && ! config('byl_mail_center.pilot')
@@ -35,10 +48,19 @@ final class MailCenterSettingsGateway
             && (string) config('byl_mail_center.signing_key', '') === ''
             && (string) config('byl_mail_center.production_actor', '') === 'erp-'.(string) $actor->getAuthIdentifier()
             && filter_var(config('byl_mail_center.production_address', ''), FILTER_VALIDATE_EMAIL) !== false;
-        if (! $localPilot && ! $productionPilot) {
+        if (! $localPilot && ! $productionPilot && ! $productionSupport) {
             return ['status' => 503, 'data' => []];
         }
-        if ($productionPilot) {
+        if ($support) {
+            // Service grants remain authoritative. Staff cannot delegate or reconfigure this mailbox.
+            $prefix = '/v1/mailboxes/'.SupportTriageAccess::mailbox().'/';
+            $allowed = ($method === 'GET' && $path === '/v1/settings')
+                || (in_array($method, ['GET', 'POST'], true) && str_starts_with($path, $prefix)
+                    && preg_match($method === 'GET'
+                        ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
+                        : '~^(?:tags|sync/(?:inbox|sent))$~D', substr($path, strlen($prefix))));
+            if (! $allowed) return ['status' => 403, 'data' => []];
+        } elseif ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';
             $allowed = $allowed || ($method === 'POST' && $path === '/v1/settings/provision'
                 && ($data['kind'] ?? null) === 'personal' && ($data['sync_days'] ?? null) === 30
