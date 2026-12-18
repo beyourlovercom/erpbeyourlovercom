@@ -41,15 +41,17 @@ final class BlogPublicationService
 
     private function path(BlogPublication $job): string
     {
-        return 'blog-publications/'.$job->job_key.'/snapshot.json';
+        $base = 'blog-publications/'.$job->job_key.'/snapshot';
+        $version = $base.'-'.$job->snapshot_hash.'.json';
+        return $job->snapshot_hash && Storage::disk('local')->exists($version) ? $version : $base.'.json';
     }
 
-    public function submit(int $actor, string $url, string $cover, ?array $categoryIds = null): BlogPublication
+    public function submit(int $actor, string $url, string $cover, ?array $categoryIds = null, bool $humanReview = false): BlogPublication
     {
         if (! $this->configured()) {
             throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
         }
-        if ($this->gateway->driver() === 'native') {
+        if (! $humanReview && $this->gateway->driver() === 'native') {
             $categoryIds = $this->native->validateCategoryIds($categoryIds ?? []);
         }
         $source = GoogleDocsArticleParser::source($url);
@@ -63,7 +65,7 @@ final class BlogPublicationService
             return $job;
         });
         try {
-            $article = $this->importer->import($source, $cover);
+            $article = $this->importer->import($source, $cover, $humanReview);
             if ($categoryIds !== null && $job->provider === 'native') {
                 $article['category_ids'] = $categoryIds;
             }
@@ -71,7 +73,10 @@ final class BlogPublicationService
             if (! Storage::disk('local')->put($this->path($job), $json)) {
                 throw new RuntimeException('BLOG_SNAPSHOT_FAILED');
             }
-            $job->update(['title' => $article['title'], 'slug' => $article['slug'], 'snapshot_hash' => hash('sha256', $json)]);
+            $job->update(['title' => $humanReview ? (mb_substr($article['title'], 0, 200) ?: null) : $article['title'],
+                'slug' => $humanReview ? (mb_substr($article['slug'], 0, 180) ?: null) : $article['slug'], 'snapshot_hash' => hash('sha256', $json),
+                ...($humanReview ? ['status' => 'editorial_review'] : [])]);
+            if ($humanReview) return $job->refresh();
         } catch (\Throwable) {
             $job->update(['status' => 'import_failed', 'error_code' => 'BLOG_IMPORT_FAILED']);
 
@@ -94,6 +99,90 @@ final class BlogPublicationService
         }
 
         return $job->refresh();
+    }
+
+    private function editorialSnapshot(BlogPublication $job): array
+    {
+        if ($job->status !== 'editorial_review' || ! $job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
+        $raw = Storage::disk('local')->get($this->path($job));
+        if (! is_string($raw) || ! hash_equals($job->snapshot_hash, hash('sha256', $raw))) throw new RuntimeException('BLOG_SNAPSHOT_INVALID');
+        return json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function editorialReview(BlogPublication $job): array
+    {
+        $this->assertTarget($job);
+        $article = $this->editorialSnapshot($job);
+        $hint = (string) ($article['category'] ?? '');
+        $ids = [];
+        if ($hint !== '' && $job->provider === 'native') {
+            try {
+                $key = static fn (string $name): string => trim(preg_replace('/[\s_-]+/u', ' ', mb_strtolower(html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'))) ?? '');
+                $wanted = array_map($key, preg_split('/[,，]/u', $hint) ?: []);
+                $index = [];
+                foreach ($this->categories() as $category) {
+                    foreach ([$category['name'], $category['slug']] as $name) {
+                        $index[$key($name)][$category['id']] = $category['id'];
+                    }
+                }
+                foreach ($wanted as $name) if (count($index[$name] ?? []) === 1) $ids[] = (int) reset($index[$name]);
+            } catch (\Throwable) {}
+        }
+        return ['id' => $job->id, 'source_url' => $job->source_url, 'target_host' => $job->target_host, 'provider' => $job->provider,
+            'revision' => $job->snapshot_hash, 'title' => mb_substr((string) $article['title'], 0, 200),
+            'candidate_title' => mb_substr((string) ($article['candidate_title'] ?? ''), 0, 200),
+            'seo_title' => mb_substr((string) ($article['seo']['seo_title'] ?? ''), 0, 200),
+            'slug' => mb_substr((string) $article['slug'], 0, 180), 'tags' => $article['tags'],
+            'category_ids' => array_values(array_unique($ids)), 'category_hint' => mb_substr($hint, 0, 300),
+            'has_cover' => isset($article['media']['cover'])];
+    }
+
+    public function editorialCover(BlogPublication $job): array
+    {
+        $this->assertTarget($job);
+        $article = $this->editorialSnapshot($job);
+        $raw = base64_decode((string) ($article['media']['cover'] ?? ''), true);
+        $info = $raw === false ? false : @getimagesizefromstring($raw);
+        if (! $info || ! in_array($info['mime'], ['image/jpeg','image/png','image/webp'], true) || strlen($raw) > 3145728) throw new RuntimeException('BLOG_MEDIA_INVALID');
+        return [$raw, $info['mime']];
+    }
+
+    public function confirmEditorial(int $id, int $actor, array $input): string
+    {
+        $job = BlogPublication::query()->findOrFail($id);
+        $this->assertTarget($job);
+        if (! $this->configured()) throw new RuntimeException('BLOG_CONNECTOR_UNCONFIGURED');
+        $article = $this->editorialSnapshot($job);
+        if (! hash_equals($job->snapshot_hash, $input['revision'])) throw new RuntimeException('BLOG_REVIEW_STALE');
+        $article['title'] = $input['title'];
+        $article['slug'] = $input['slug'];
+        $article['seo']['seo_title'] = $input['seo_title'];
+        $article['tags'] = $input['tags'];
+        if ($job->provider === 'native') {
+            $article['category_ids'] = $this->native->validateCategoryIds(array_map('intval', $input['category_ids'] ?? []));
+        } else {
+            $article['category'] = $input['category_hint'] ?? '';
+        }
+
+        // Duplicate and SEO checks are read-only. No provider write until the existing worker claims ready.
+        $preview = $this->gateway->preview($article['title'], $article['slug']);
+        $json = json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return DB::transaction(function () use ($job, $actor, $article, $preview, $json): string {
+            $current = BlogPublication::query()->lockForUpdate()->findOrFail($job->id);
+            if ($current->status !== 'editorial_review' || $current->snapshot_hash !== $job->snapshot_hash) throw new RuntimeException('BLOG_REVIEW_STALE');
+            $hash = hash('sha256', $json);
+            $dir = 'blog-publications/'.$job->job_key;
+            // Immutable replacement before pointer publication: a transaction rollback leaves the prior snapshot intact.
+            if (! Storage::disk('local')->put($dir.'/snapshot-'.$hash.'.json', $json)) throw new RuntimeException('BLOG_SNAPSHOT_FAILED');
+            $current->update(['title' => $article['title'], 'slug' => $article['slug'], 'snapshot_hash' => $hash]);
+            $this->savePreview($current, $preview, $article['slug']);
+            if ($preview['seo_ready'] && $preview['matches'] === []) {
+                $current->update(['status' => 'ready', 'decision' => 'new', 'decided_by' => $actor, 'decided_at' => now(),
+                    'attempt_key' => (string) Str::uuid(), 'scheduled_at_utc' => BlogPublishingTime::nextSlot(new DateTimeImmutable('now'))]);
+            }
+            $this->auditDecision($actor, 'editorial-confirmed', $current, 'editorial_review');
+            return $current->status;
+        });
     }
 
     public function categorySelection(BlogPublication $job): array
@@ -188,10 +277,11 @@ final class BlogPublicationService
             $article = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
             $article['category_ids'] = $ids;
             $json = json_encode($article, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-            if (! Storage::disk('local')->put($this->path($job), $json)) {
+            $hash = hash('sha256', $json);
+            if (! Storage::disk('local')->put('blog-publications/'.$job->job_key.'/snapshot-'.$hash.'.json', $json)) {
                 throw new RuntimeException('BLOG_SNAPSHOT_FAILED');
             }
-            $updates = ['snapshot_hash' => hash('sha256', $json)];
+            $updates = ['snapshot_hash' => $hash];
             if ($job->status === 'review_required' && $job->error_code === 'BLOG_CATEGORY_SELECTION_REQUIRED' && $job->decision === 'new' && $job->attempt_key && strtotime((string) $job->scheduled_at_utc) >= time() + 120) {
                 $updates += ['status' => 'ready', 'error_code' => null];
             }
@@ -261,7 +351,7 @@ final class BlogPublicationService
         if ($action === 'abandon') {
             DB::transaction(function () use ($id, $actor, $review): void {
                 $job = BlogPublication::query()->lockForUpdate()->findOrFail($id);
-                if (! in_array($job->status, [...self::ReviewStates, 'ready', 'queued_overwrite', 'import_failed'], true)
+                if (! in_array($job->status, [...self::ReviewStates, 'ready', 'queued_overwrite', 'import_failed', 'editorial_review'], true)
                     || $job->review_hash !== $review) {
                     throw new RuntimeException('BLOG_REVIEW_STALE');
                 }

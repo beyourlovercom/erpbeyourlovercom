@@ -41,7 +41,7 @@ final class GoogleDocsArticleParser
         return $result;
     }
 
-    public function parse(array $document, ?string $tabId): array
+    public function parse(array $document, ?string $tabId, bool $editorial = false): array
     {
         $tabs = self::tabs($document['tabs'] ?? []);
         if ($tabId !== null && ! isset($tabs[$tabId])) {
@@ -51,6 +51,8 @@ final class GoogleDocsArticleParser
         $metadata = [];
         $labels = ['seo title' => 'seo_title', 'slug' => 'slug', 'category' => 'category', 'tags' => 'tags', 'meta description' => 'meta_description', 'focus keyword' => 'focus_keyword'];
         $title = null;
+        $candidate = '';
+        $bodyStarted = false;
         $heading = '';
         $parts = [];
         $images = [];
@@ -66,8 +68,8 @@ final class GoogleDocsArticleParser
             $elements = $p['elements'] ?? [];
             $plain = trim(implode('', array_map(fn ($e) => (string) ($e['textRun']['content'] ?? ''), $elements)));
             $style = $p['paragraphStyle']['namedStyleType'] ?? 'NORMAL_TEXT';
-            if ($title === null) {
-                if ($plain === '') {
+            if (! $bodyStarted) {
+                if ($plain === '' && (! $editorial || ! array_filter($elements, fn ($e) => isset($e['inlineObjectElement'])))) {
                     continue;
                 }
                 if (preg_match('/^([^:]+):\s*(.+)$/us', $plain, $m) && isset($labels[strtolower(trim($m[1]))])) {
@@ -79,13 +81,19 @@ final class GoogleDocsArticleParser
 
                     continue;
                 }
-                if ($style !== 'HEADING_1') {
+                $bodyStarted = true;
+                if (in_array($style, ['HEADING_1', 'TITLE'], true) && mb_strlen($plain) <= 200 && count($elements) === count(array_filter($elements, fn ($e) => isset($e['textRun'])))) {
+                    $title = $plain;
+                    $heading = $title;
+                    continue;
+                }
+                if (! $editorial) {
                     throw new RuntimeException('Expected metadata followed by an H1 article title.');
                 }
-                $title = $plain;
-                $heading = $title;
-
-                continue;
+                // A plain line may be the introduction. Suggest it, but keep it in the body.
+                if ($style === 'NORMAL_TEXT' && mb_strlen($plain) <= 200 && ! isset($p['bullet'])) {
+                    $candidate = $plain;
+                }
             }
             if (preg_match('/^HEADING_[1-6]$/', $style) && $plain !== '') {
                 $heading = $plain;
@@ -168,20 +176,20 @@ final class GoogleDocsArticleParser
             $parts[] = '</'.$list.'>';
         }
         foreach (['seo_title', 'slug', 'tags'] as $required) {
-            if (empty($metadata[$required])) {
+            if (! $editorial && empty($metadata[$required])) {
                 throw new RuntimeException('Missing document header: '.$required);
             }
         }
-        $slug = $metadata['slug'];
+        $slug = $metadata['slug'] ?? '';
         $html = implode("\n", $parts);
-        if (! $title || strlen($title) > 200 || ! preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug) || strlen($slug) > 180 || $html === '' || strlen($html) > 524288) {
+        if ((! $editorial && (! $title || ! preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug) || strlen($slug) > 180)) || $html === '' || strlen($html) > 524288) {
             throw new RuntimeException('Invalid title, slug or article length.');
         }
-        $tags = array_values(array_unique(array_filter(array_map('trim', explode(',', $metadata['tags'])))));
-        if (! $tags || count($tags) > 50) {
+        $tags = array_values(array_unique(array_filter(array_map('trim', explode(',', $metadata['tags'] ?? '')))));
+        if ((! $editorial && ! $tags) || count($tags) > 50) {
             throw new RuntimeException('Invalid tag count.');
         }
 
-        return ['title' => $title, 'slug' => $slug, 'category' => $metadata['category'] ?? '', 'tags' => $tags, 'seo' => array_intersect_key($metadata, array_flip(['seo_title', 'meta_description', 'focus_keyword'])), 'html' => $html, 'images' => $images];
+        return ['title' => $title ?? '', 'candidate_title' => $candidate, 'slug' => $slug, 'category' => $metadata['category'] ?? '', 'tags' => $tags, 'seo' => array_intersect_key($metadata, array_flip(['seo_title', 'meta_description', 'focus_keyword'])), 'html' => $html, 'images' => $images];
     }
 }
