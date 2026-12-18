@@ -435,13 +435,31 @@ final class OrderController
         return redirect()->route($routeName, $order)->with('success', '订单已创建');
     }
 
-    public function showAny(Request $request, Order $order): RedirectResponse
+    public function showAny(Request $request, Order $order): RedirectResponse|JsonResponse
     {
         $target = $order->order_kind === OrderKind::FulfillmentDerived
             ? $order->fulfillmentParent()->firstOrFail() : $order;
         abort_if(($order->archived_at !== null || $target->archived_at !== null)
             && ! $request->user()?->can('system.permissions.manage'), 404);
         KolOrderAccessScope::authorize($request->user(), $target);
+
+        if ($request->expectsJson() && $request->query('preview') === '1') {
+            abort_unless($order->archived_at === null && in_array($order->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true), 404);
+            $items = $order->items()->limit(51)->get(['sku', 'source_sku', 'final_sku', 'product_summary', 'quantity']);
+            return response()->json([
+                'number' => $order->external_order_number,
+                'date' => $order->order_date?->format('Y-m-d'),
+                'status' => $order->order_status->value,
+                'carrier' => $order->shipment?->carrier,
+                'tracking' => $order->shipment?->tracking_number,
+                'items' => $items->take(50)->map(fn ($item) => [
+                    'sku' => $item->final_sku ?: ($item->sku ?: $item->source_sku),
+                    'summary' => (string) $item->product_summary,
+                    'quantity' => (int) $item->quantity,
+                ])->values(),
+                'more' => $items->count() > 50,
+            ])->header('Cache-Control', 'private, no-store');
+        }
 
         // Keep the derived identity: routing to its source root loses the
         // segment-specific warehouse, shipment, items and status details.

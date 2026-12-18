@@ -96,6 +96,12 @@ final class SupportMailTriageTest extends TestCase
         $kol = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-2',
             'external_order_number'=>'STORE-2','source_type'=>'manual','order_kind'=>'kol_fulfillment',
             'order_date'=>'2026-12-15','order_status'=>'completed']);
+        $preview = '/orders/'.$order.'?preview=1';
+        $this->actingAs($other)->getJson($preview)->assertForbidden();
+        $this->actingAs($vita->fresh())->getJson($preview)->assertOk()
+            ->assertJsonPath('number','STORE-1')->assertJsonPath('status','completed')->assertJsonCount(0,'items')
+            ->assertJsonMissingPath('customer')->assertDontSee('PRIVATE');
+        $this->get('/orders/'.$order)->assertRedirect();
         $this->postJson($link,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(1,'orders')
             ->assertJsonPath('orders.0.id',$order)->assertDontSee('PRIVATE');
         $this->postJson($link,['op'=>'add','ids'=>[$kol],'revision'=>4])->assertForbidden();

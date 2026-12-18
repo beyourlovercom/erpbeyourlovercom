@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
+import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction } from './components/exmailWorkspaceTypes'
 
 type Mail = { id: string; subject: string | null; receivedAt: number; direction: string }
@@ -24,6 +25,15 @@ const mode = ref('list')
 const busy = ref(false)
 const panel = ref(false)
 const searchInput = ref<HTMLInputElement>()
+const quickOrder = ref<{ path: string; number: string }>()
+function viewOrder(row: Result) {
+    const path = orderPath(row)
+    if (path) quickOrder.value = { path, number: row.number }
+}
+function cancelOrder(row: Result) {
+    if (!busy.value && window.confirm('取消此邮件与订单 ' + row.number + ' 的关联？不会删除邮件或订单。'))
+        return request('remove', row.id)
+}
 const sortDirection = ref<'asc' | 'desc'>('desc')
 let revision = 0
 let matchedQuery = ''
@@ -53,7 +63,7 @@ async function markupAction(action: ExmailAction) {
     if ((action.kind !== 'order' && action.kind !== 'ticket') || !props.canLink || !active.value
         || action.messageId !== active.value.id || (action.kind === 'ticket' && !props.ticketLinksEnabled)) return
     kind.value = action.kind === 'ticket' ? 'tickets' : 'orders'
-    if (action.kind === 'order' && await request('list', undefined, true)) return
+    if (action.kind === 'order') await request('list')
     if (active.value?.id !== action.messageId) return
     panel.value = true
     await nextTick()
@@ -64,12 +74,13 @@ function page(direction: 'previous' | 'next') {
     if (url) router.visit(url)
 }
 function reset() {
+    quickOrder.value = undefined
     scope++; revision = 0; results.value = []; feedback.value = ''; mode.value = 'list'
     query.value = ''; matchedQuery = ''; busy.value = false
 }
 watch([selected, kind], reset, { flush: 'sync' })
 watch(() => props.messages, () => { selected.value = ''; filter.value = ''; panel.value = false; reset() })
-async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, navigateOrder = false) {
+async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
     const ticket = kind.value
@@ -94,13 +105,6 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number, na
         if (!Array.isArray(data[ticket]) || !Number.isInteger(data.revision)) throw new Error('未能读取关联状态，请刷新后再试。')
         revision = data.revision
         results.value = data[ticket]
-        if (navigateOrder && ticket === 'orders' && op === 'list') {
-            const destination = onlyLinkedOrderPath(results.value, window.location.origin)
-            if (destination) {
-                router.visit(destination)
-                return true
-            }
-        }
         mode.value = op
         matchedQuery = op === 'search' ? term : ''
         feedback.value = op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
@@ -120,6 +124,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
 <template>
   <Head title="Support 邮件待归类 · BYL ERP" />
   <AuthenticatedLayout title="Support 邮件待归类" :breadcrumbs="['BYL ERP', '邮件', 'Support 待归类']">
+    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace
       title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
       :folders="folders" folder="inbox" :rows="projected" :active-id="active?.id" :message="message"
@@ -154,9 +159,10 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
             </form>
             <p v-if="feedback" role="status">{{ feedback }}</p>
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
-              <span><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
-                <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</span>
-              <button type="button" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button>
+              <span>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</span>
+              <button v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" type="button" @click="viewOrder(row)">看订单</button>
+              <button v-if="kind === 'orders' && mode !== 'search'" type="button" :disabled="busy" @click="cancelOrder(row)">取消关联</button>
+              <button v-else type="button" :disabled="busy" @click="request(mode === 'search' ? 'add' : 'remove', row.id)">{{ mode === 'search' ? '确认关联' : '撤回' }}</button>
             </li></ul>
           </section>
         </div>
