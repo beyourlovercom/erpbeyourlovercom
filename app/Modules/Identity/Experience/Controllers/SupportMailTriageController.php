@@ -130,20 +130,31 @@ final class SupportMailTriageController
     {
         $actor = $this->vita($request);
         $input = $request->validate([
-            'op' => 'required|in:list,search,add,remove'.($field === 'tickets' ? ',replace' : ''),
-            'query' => 'required_if:op,search,replace|string|max:100',
-            'ids' => 'required_if:op,add,remove,replace|array|min:1|max:20',
+            'op' => 'required|in:list,search,add,remove'.($field === 'tickets' ? ',replace,confirm_candidate' : ''),
+            'query' => 'required_if:op,search,replace,confirm_candidate|string|max:100',
+            'ids' => 'required_if:op,add,remove,replace,confirm_candidate|array|min:1|max:20',
             'ids.*' => 'required|integer|distinct|min:1',
-            'revision' => 'required_if:op,add,remove,replace|integer|min:0',
+            'revision' => 'required_if:op,add,remove,replace,confirm_candidate|integer|min:0',
         ]);
         $result = DB::transaction(function () use ($actor, $input, $message, $field, $link) {
             $query = DB::table('support_mail_index')->where('id', $message);
             $row = (clone $query)->lockForUpdate()->first();
             abort_unless($row, 404);
             $rev = (int) $row->revision;
-            $change = in_array($input['op'], ['add', 'remove', 'replace'], true);
+            $change = in_array($input['op'], ['add', 'remove', 'replace', 'confirm_candidate'], true);
             abort_if($change && (int) $input['revision'] !== $rev, 409, '邮件关联已变更，请刷新。');
-            $result = $link($actor, $this->mailbox(), $input);
+            $mailbox = $this->mailbox();
+            if ($input['op'] === 'confirm_candidate') {
+                abort_unless($actor->hasPermission('customers.operate'), 403);
+                $suggestion = app(SupportMailThreadProjection::class)->orderSuggestionsFor($actor, $mailbox, $message);
+                abort_unless($suggestion && count($input['ids']) === 1
+                    && $suggestion['orderNumber'] === $input['query']
+                    && in_array((int) $input['ids'][0], array_column($suggestion['candidates'], 'id'), true),
+                    409, '候选工单已变化，请刷新后核对。');
+                $input['op'] = 'add';
+                $input['candidate_only'] = true;
+            }
+            $result = $link($actor, $mailbox, $input);
             if ($change) {
                 $query->update(['revision' => ++$rev]);
             }

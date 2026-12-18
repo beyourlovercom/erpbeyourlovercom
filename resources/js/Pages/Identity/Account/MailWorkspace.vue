@@ -22,6 +22,7 @@ type Row = {
     starred?: boolean | null
 }
 type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string;
+    orderTicketSuggestions?: { orderNumber:string; basis:string; automatic:boolean; requiresChoice:boolean; truncated:boolean; revision:number; canConfirm:boolean; candidates:{id:number; ticketNumber:string; status:string; url:string}[] } | null
     ticketSuggestion?: { ticketNumber:string; subject:string; status:string; url:string; basis:string; automatic:boolean } | null }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type Cursor = { epoch: number; before: number } | number
@@ -152,6 +153,36 @@ const ticketSuggestion = computed(() => {
     return item?.basis === 'existing_reply_chain' && item.automatic === false
         && /^\/ticket-os\/[1-9]\d*$/.test(item.url) ? item : null
 })
+const orderTicketSuggestions = computed(() => {
+    const item = selected.value?.orderTicketSuggestions
+    if (item?.basis !== 'exact_order_number' || item.automatic !== false || !Array.isArray(item.candidates)) return null
+    const candidates = item.candidates.filter(ticket => /^\/ticket-os\/[1-9]\d*$/.test(ticket.url))
+    return candidates.length ? { ...item, candidates } : null
+})
+const ticketConfirmBusy = ref(false)
+const ticketConfirmNotice = ref<{ mail: string; text: string }>()
+async function confirmOrderTicket(id: number) {
+    const mail = selected.value?.id
+    const suggestion = orderTicketSuggestions.value
+    if (!mail || !suggestion?.canConfirm || ticketConfirmBusy.value
+        || !suggestion.candidates.some(ticket => ticket.id === id)
+        || !window.confirm('确认把此邮件关联到所选工单？')) return
+    ticketConfirmBusy.value = true
+    try {
+        await axios.post('/exmail/support-triage/' + encodeURIComponent(mail) + '/tickets', {
+            op: 'confirm_candidate', ids: [id], query: suggestion.orderNumber, revision: suggestion.revision,
+        })
+        if (selected.value?.id === mail) {
+            selected.value.orderTicketSuggestions = null
+            selected.value.ticketSuggestion = null
+        }
+        ticketConfirmNotice.value = { mail, text: '已关联所选工单。' }
+    } catch {
+        ticketConfirmNotice.value = { mail, text: '未能关联，可能已变化；请重新打开邮件后核对。' }
+    } finally {
+        ticketConfirmBusy.value = false
+    }
+}
 const gretaShareBusy = ref(false)
 const gretaShareStatus = ref('')
 async function shareWithGreta(mid: string, share: boolean, attachments = false) {
@@ -477,6 +508,16 @@ async function send() {
             <Link :href="ticketSuggestion.url">{{ ticketSuggestion.ticketNumber }}</Link>
             <span>{{ ticketSuggestion.subject }}</span>
           </p>
+          <small v-if="ticketConfirmNotice?.mail === selected.id" role="status">{{ ticketConfirmNotice.text }}</small>
+          <div v-if="orderTicketSuggestions" class="order-chip">
+            <span>订单号 {{ orderTicketSuggestions.orderNumber }}：
+              {{ orderTicketSuggestions.requiresChoice ? '多个候选工单，请人工核对' : '候选工单（尚未关联）' }}</span>
+            <span v-for="candidate in orderTicketSuggestions.candidates" :key="candidate.url">
+              <Link :href="candidate.url">{{ candidate.ticketNumber }}</Link>
+              <button v-if="orderTicketSuggestions.canConfirm" type="button" :disabled="ticketConfirmBusy" @click="confirmOrderTicket(candidate.id)">确认关联</button>
+            </span>
+            <span v-if="orderTicketSuggestions.truncated">仅显示前 20 条，请在工单中按完整订单号查询。</span>
+          </div>
           <span v-for="o in orders" :key="o.id" class="order-chip">
             <a :href="o.url">{{ o.number }}</a> {{ o.status }}
             <button type="button" aria-label="解除关联" :disabled="busy" @click="run(() => change('remove', [o.id]))">×</button>

@@ -79,4 +79,55 @@ final class SupportMailThreadProjection
             'url' => '/ticket-os/'.$ticket->id, 'basis' => 'existing_reply_chain', 'automatic' => false,
         ];
     }
+
+    /** Exact subject reference is untrusted: present choices, never create or write a link. */
+    public function orderSuggestionsFor(User $actor, string $mailbox, string $id): ?array
+    {
+        if (!$this->enabled() || $mailbox !== SupportTriageAccess::mailbox()
+            || !app(SupportMailTimeline::class)->availableTo($actor)
+            || !Schema::hasTable('support_ticket_order_links')) return null;
+        $mail = DB::table('support_mail_index')->where('id', $id)->where('direction', 'inbox')
+            ->first(['subject', 'thread_conflicted', 'revision']);
+        if (!$mail || $mail->thread_conflicted) return null;
+
+        // Keep the complete token; no substring, fuzzy, or suffix-stripping match.
+        preg_match_all('/(?<![A-Za-z0-9#])#([A-Za-z0-9][A-Za-z0-9-]{3,59})(?![A-Za-z0-9_-])/', (string) $mail->subject, $found);
+        $numbers = array_values(array_unique($found[1]));
+        if (count($numbers) !== 1) return null;
+        $number = $numbers[0];
+
+        $links = DB::table('mail_business_links')->where('mailbox', $mailbox)->where('message', $id);
+        // Manual additions and revocations always win, including after replay.
+        if ((clone $links)->where('object_type', 'support_ticket')->exists()) return null;
+        $orders = Order::query()->where('external_order_number', $number)
+            ->where('order_kind', \App\Modules\Orders\Application\OrderKind::Customer->value)
+            ->whereNull('archived_at')->whereNull('fulfillment_parent_id')->limit(2)->get();
+        if ($orders->count() !== 1) return null;
+        $order = $orders->first();
+        if ($order->external_order_number !== $number || !TicketWorkbenchAccess::orderAllowed($actor, $order)
+            || (clone $links)->where('object_type', 'order')->whereNull('removed_at')->where('object_id', '<>', $order->id)->exists()) return null;
+
+        $relations = DB::table('support_ticket_order_links');
+        $candidates = SupportTicket::query()
+            ->whereIn('id', (clone $relations)->where('order_id', $order->id)->select('support_ticket_id'))
+            // A mail reference to one order must not expose an unrelated order through the ticket.
+            ->whereNotIn('id', (clone $relations)->where('order_id', '<>', $order->id)->select('support_ticket_id'))
+            ->where(function ($query) use ($order) {
+                $query->whereNull('customer_id');
+                if ($order->customer_id !== null) $query->orWhere('customer_id', $order->customer_id);
+            })
+            ->whereIn('status', CustomerSupportProjection::PENDING_STATUSES)
+            ->orderByDesc('id')->limit(21)->get(['id', 'ticket_number', 'status']);
+        if ($candidates->isEmpty()) return null;
+
+        return [
+            'orderNumber' => $number, 'basis' => 'exact_order_number', 'automatic' => false,
+            'revision' => (int) $mail->revision, 'canConfirm' => $actor->hasPermission('customers.operate'),
+            'requiresChoice' => $candidates->count() > 1, 'truncated' => $candidates->count() > 20,
+            'candidates' => $candidates->take(20)->map(fn (SupportTicket $ticket) => [
+                'id' => $ticket->id, 'ticketNumber' => $ticket->ticket_number, 'status' => $ticket->status,
+                'url' => '/ticket-os/'.$ticket->id,
+            ])->values()->all(),
+        ];
+    }
 }

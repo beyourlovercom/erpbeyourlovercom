@@ -172,8 +172,9 @@ final class MailboxWorkspaceController
         $result = $this->call($request, $mailbox, 'GET', 'messages/'.$message);
         if ($result['status'] === 200 && SupportTriageAccess::allows($request->user())
             && $mailbox === SupportTriageAccess::mailbox()) {
-            $result['data']['ticketSuggestion'] = app(\App\Modules\Support\Application\SupportMailThreadProjection::class)
-                ->suggestionFor($request->user(), $mailbox, $message);
+            $suggestions = app(\App\Modules\Support\Application\SupportMailThreadProjection::class);
+            $result['data']['ticketSuggestion'] = $suggestions->suggestionFor($request->user(), $mailbox, $message);
+            $result['data']['orderTicketSuggestions'] = $suggestions->orderSuggestionsFor($request->user(), $mailbox, $message);
         }
         return $this->respond($result);
     }

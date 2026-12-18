@@ -295,4 +295,63 @@ final class SupportMailTriageTest extends TestCase
         $this->assertDatabaseCount('support_tickets',1);
     }
 
+    public function test_exact_subject_reference_is_advisory_and_ambiguous_tickets_require_a_choice(): void
+    {
+        $actor = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        foreach (['orders.view', 'customers.view', 'customers.operate'] as $key) {
+            $actor->customPermissions()->attach(Permission::firstOrCreate(['key'=>$key], ['label'=>$key]));
+        }
+        if (!Schema::hasTable('support_ticket_order_links')) $this->createTicketOrderFixtureTable();
+        $box = str_repeat('e', 32);
+        $mail = str_repeat('7', 32);
+        config(['support_triage.enabled'=>true, 'support_triage.mailbox'=>$box, 'support_triage.vita_actor_id'=>$actor->id,
+            'support_triage.thread_suggestions'=>true, 'ticket_os.enabled'=>true, 'ticket_os.support_mail_integration_enabled'=>true]);
+        $createOrder = fn ($id, $number) => DB::table('orders')->insertGetId([
+            'internal_order_number'=>$id, 'external_order_number'=>$number, 'source_type'=>'manual',
+            'order_kind'=>'customer', 'order_date'=>'2026-12-18', 'order_status'=>'completed',
+        ]);
+        $order = $createOrder('OID-EXACT', '43503-VA617A');
+        $addTicket = function ($status) use ($order, $actor) {
+            $ticket = DB::table('support_tickets')->insertGetId(['customer_id'=>null, 'subject'=>'Synthetic', 'status'=>$status, 'priority'=>'normal', 'source_type'=>'manual']);
+            $relation = ['support_ticket_id'=>$ticket, 'order_id'=>$order];
+            if (Schema::hasColumn('support_ticket_order_links', 'linked_by')) $relation += ['linked_by'=>$actor->id, 'created_at'=>now(), 'updated_at'=>now()];
+            DB::table('support_ticket_order_links')->insert($relation);
+            return $ticket;
+        };
+        $first = $addTicket('open');
+        $addTicket('closed');
+        DB::table('support_mail_index')->insert(['id'=>$mail, 'received_at'=>60, 'direction'=>'inbox', 'subject'=>'Order #43503-VA617A']);
+        $svc = app(\App\Modules\Support\Application\SupportMailThreadProjection::class);
+        $match = fn () => $svc->orderSuggestionsFor($actor->fresh(), $box, $mail);
+        $this->assertFalse($match()['automatic']);
+        $this->assertFalse($match()['requiresChoice']);
+        $this->assertSame(['/ticket-os/'.$first], array_column($match()['candidates'], 'url'));
+        $second = $addTicket('open');
+        $this->assertTrue($match()['requiresChoice']);
+        $this->assertSame(['/ticket-os/'.$second, '/ticket-os/'.$first], array_column($match()['candidates'], 'url'));
+        $this->assertNull($svc->orderSuggestionsFor(User::factory()->create(), $box, $mail));
+        $this->assertNull($svc->orderSuggestionsFor($actor->fresh(), str_repeat('b',32), $mail));
+
+        foreach (['Order #43503', 'Order #43503-VA617A-EXTRA', 'Order #43503-VA617A #43504', 'Order #43503-VA617A_more'] as $subject) {
+            DB::table('support_mail_index')->where('id',$mail)->update(['subject'=>$subject]);
+            $this->assertNull($match());
+        }
+        DB::table('support_mail_index')->where('id',$mail)->update(['subject'=>'Order #43503-VA617A']);
+        $duplicate = $createOrder('OID-DUPLICATE', '43503-VA617A');
+        $this->assertNull($match());
+        DB::table('orders')->where('id',$duplicate)->update(['archived_at'=>now()]);
+        $this->assertNotNull($match());
+        $this->assertDatabaseCount('mail_business_links', 0);
+        $path = '/exmail/support-triage/'.$mail.'/tickets';
+        $confirm = ['op'=>'confirm_candidate', 'query'=>'43503-VA617A', 'ids'=>[$second], 'revision'=>0];
+        $this->actingAs($actor->fresh())->postJson($path, array_replace($confirm, ['ids'=>[99999]]))->assertConflict();
+        $this->postJson($path, $confirm)->assertOk()->assertJsonPath('tickets.0.id', $second)->assertJsonPath('revision', 1);
+        $this->postJson($path, $confirm)->assertConflict();
+        $this->postJson($path, ['op'=>'remove', 'ids'=>[$second], 'revision'=>1])->assertOk()->assertJsonPath('revision',2);
+        $this->postJson($path, array_replace($confirm, ['revision'=>2]))->assertConflict();
+        $this->assertDatabaseMissing('mail_business_links',['message'=>$mail, 'removed_at'=>null]);
+        $this->assertNull($match());
+        $this->assertDatabaseCount('mail_business_links', 1);
+        $this->assertDatabaseCount('support_tickets', 3);
+    }
 }
