@@ -196,6 +196,38 @@ final class BlogPublicationWorkflowTest extends TestCase
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
     }
 
+    public function test_existing_native_conflict_can_be_confirmed_without_cover_and_optional_metadata(): void
+    {
+        $this->fakeProviders(false);
+        config(['blog_publishing.driver'=>'native','blog_publishing.native_url'=>'https://'.self::Host,
+            'blog_publishing.native_username'=>'testing','blog_publishing.native_application_password'=>'testing']);
+        $user=$this->user();
+        $this->actingAs($user)->post('/marketing/blog-publishing',['source_url'=>self::Source])->assertRedirect();
+        $job=BlogPublication::query()->sole();
+        self::assertSame('editorial_review',$job->status);
+        self::assertNull($job->attempt_key);
+        // Upgrade an already imported, never attempted duplicate review record in place.
+        $job->update(['status'=>'needs_review','matches'=>[$this->candidate('sample-post','publish')]]);
+        $this->get('/marketing/blog-publishing?review='.$job->id)->assertOk()->assertInertia(fn (Assert $a) => $a
+            ->where('editorial.has_cover',false));
+        $review='/marketing/blog-publishing/'.$job->id.'/review';
+        $input=['revision'=>$job->snapshot_hash,'seo_title'=>["malformed"],'slug'=>'Invalid Slug!','category_ids'=>["bad"],'tags'=>[]];
+        $this->post($review,$input)->assertRedirect('/marketing/blog-publishing');
+        $job->refresh();
+        self::assertSame('ready',$job->status);
+        self::assertNotEmpty($job->attempt_key);
+        self::assertNotEmpty($job->scheduled_at_utc);
+        $attempt=$job->attempt_key;
+        $snap=json_decode(Storage::disk('local')->get('blog-publications/'.$job->job_key.'/snapshot-'.$job->snapshot_hash.'.json'),true);
+        self::assertTrue($snap['human_final']);
+        self::assertSame('',$snap['title']);
+        self::assertSame('',$snap['seo']['seo_title']);
+        self::assertSame([],$snap['category_ids']);
+        self::assertArrayNotHasKey('cover',$snap['media']);
+        $this->post($review,$input)->assertSessionHasErrors('editorial');
+        self::assertSame($attempt,$job->refresh()->attempt_key);
+    }
+
     public function test_editorial_confirm_with_duplicate_preserves_conflict_guard(): void
     {
         $this->fakeProviders();

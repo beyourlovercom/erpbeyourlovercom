@@ -189,8 +189,8 @@ final class NativeBlogGatewayTest extends TestCase
             return Http::response($rows, 200, ['X-WP-TotalPages' => $rows ? '1' : '0']);
         }
         if ($path === '/wp/v2/posts' && $r->method() === 'POST') {
-            $id = 91;
-            $this->posts[$id] = [...$data, 'id' => $id, 'title' => ['raw' => $data['title']], 'content' => ['raw' => $data['content']], 'link' => 'https://'.$this->providerHost.'/blog/'.$data['slug'].'/', 'modified_gmt' => '2026-12-11T00:00:00'];
+            $id = 91 + count($this->posts);
+            $this->posts[$id] = ['featured_media'=>0,'categories'=>[1],'tags'=>[],...$data, 'id' => $id, 'title' => ['raw' => $data['title'] ?? ''], 'content' => ['raw' => $data['content']], 'link' => 'https://'.$this->providerHost.'/blog/'.$data['slug'].'/', 'modified_gmt' => '2026-12-11T00:00:00'];
 
             return Http::response($this->posts[$id], 201);
         }
@@ -235,6 +235,30 @@ final class NativeBlogGatewayTest extends TestCase
             $gateway->publish($input, 'explicit-'.$input['job_key']);
             self::assertSame([120, 954], $this->posts[91]['categories']);
         }
+    }
+
+    public function test_human_final_duplicate_creates_distinct_scheduled_post_without_optional_fields(): void
+    {
+        $gateway=app(NativeBlogGateway::class);
+        $original=$this->input($gateway);
+        $gateway->publish($original, 'original-live-fixture');
+        $before=$this->posts[91];
+        $human=[...$original, 'job_key'=>(string)Str::uuid(),'human_final'=>true,'title'=>'','seo'=>[],
+            'category_ids'=>[999], 'tags'=>[], 'media'=>[], 'review_hash'=>str_repeat('c',64)];
+        $this->deniedCaps=['upload_files', 'rank_math_onpage_general'];
+        $receipt=$gateway->publish($human, 'human-duplicate-receipt');
+        self::assertSame(92,$receipt['post_id']);
+        self::assertNotSame($before['slug'],$receipt['slug']);
+        self::assertSame($before,$this->posts[91]);
+        self::assertSame('future',$this->posts[92]['status']);
+        self::assertSame('',$this->posts[92]['title']['raw']);
+        self::assertSame(0,$this->posts[92]['featured_media']);
+        self::assertSame([1],$this->posts[92]['categories']); // WordPress default, no requested category.
+        self::assertStringContainsString('Body',$this->posts[92]['content']['raw']);
+        self::assertStringNotContainsString('BLOG_MEDIA_',$this->posts[92]['content']['raw']);
+        self::assertArrayNotHasKey(92,$this->seo);
+        self::assertSame($receipt,$gateway->publish($human, 'human-duplicate-receipt'));
+        self::assertCount(2,$this->posts);
     }
 
     public function test_native_draft_media_seo_readback_schedule_and_idempotent_receipt(): void
