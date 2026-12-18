@@ -71,7 +71,10 @@ final class TicketWorkbenchTest extends TestCase
         config(['ticket_os.enabled' => true]);
         $this->actingAs($reader)->get('/ticket-os')->assertOk()->assertInertia(fn ($p) => $p->component('Customers/Support/Workbench')->where('canOperate', false));
         $this->actingAs($reader)->post('/ticket-os', ['subject' => 'Denied', 'priority' => 'normal'])->assertForbidden();
-        self::assertTrue(collect(app(ErpShellNavigation::class)->for($reader))->contains('key', 'ticket-os'));
+        $ticketNav = collect(app(ErpShellNavigation::class)->for($reader))->firstWhere('key', 'ticket-os');
+        self::assertNotNull($ticketNav);
+        self::assertSame('工单', $ticketNav['label']);
+        self::assertSame('/ticket-os', $ticketNav['path']);
         $limited = $this->user(['customers.view']);
         $this->actingAs($limited)->get('/ticket-os')->assertForbidden();
         $this->actingAs($limited)->get('/ticket-os/quality')->assertForbidden();
