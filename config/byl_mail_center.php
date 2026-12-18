@@ -10,6 +10,13 @@ return [
         'private_ca' => env('BYL_MAIL_CENTER_SUPPORT_READ_CA', ''),
         'signing_key_file' => env('BYL_MAIL_CENTER_SUPPORT_READ_KEY_FILE', ''),
     ],
+    'support_sender' => [
+        'enabled' => env('BYL_MAIL_CENTER_SUPPORT_SENDER_ENABLED', false),
+        'endpoint' => env('BYL_MAIL_CENTER_SUPPORT_SENDER_ENDPOINT', ''),
+        'private_peer' => env('BYL_MAIL_CENTER_SUPPORT_SENDER_PEER', ''),
+        'private_ca' => env('BYL_MAIL_CENTER_SUPPORT_SENDER_CA', ''),
+        'signing_key_file' => env('BYL_MAIL_CENTER_SUPPORT_SENDER_KEY_FILE', ''),
+    ],
     'workspace_mailbox' => env('BYL_MAIL_CENTER_WORKSPACE_MAILBOX', ''),
     'pilot' => env('BYL_MAIL_CENTER_PILOT', false),
     'workspace_pilot' => env('BYL_MAIL_CENTER_WORKSPACE_PILOT', false),

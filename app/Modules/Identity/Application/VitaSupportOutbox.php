@@ -1,0 +1,127 @@
+<?php
+
+namespace App\Modules\Identity\Application;
+
+use App\Modules\Identity\Infrastructure\Models\User;
+use Illuminate\Support\Facades\Http;
+use Throwable;
+
+/** Vita-only sending through the independent, pinned private outbox. */
+final class VitaSupportOutbox
+{
+    public const ADDRESS = 'vita@beyourlover.com';
+
+    public function applies(User $actor, string $mailbox): bool
+    {
+        return SupportTriageAccess::allows($actor) && SupportTriageAccess::mailbox() === $mailbox;
+    }
+
+    public function live(User $actor, string $mailbox): bool
+    {
+        return $this->call($actor, $mailbox, 'GET')['status'] === 200;
+    }
+
+    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = []): array
+    {
+        if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
+            || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
+            || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->textOnly($data))) {
+            return ['status' => 403, 'data' => []];
+        }
+        $cfg = (array) config('byl_mail_center.support_sender', []);
+        $read = (array) config('byl_mail_center.support_read', []);
+        if (($cfg['enabled'] ?? false) !== true || ! app()->environment('production')
+            || config('byl_mail_center.support_workspace') !== true || config('byl_mail_center.pilot')) {
+            return ['status' => 403, 'data' => []];
+        }
+        $actorId = 'erp-'.(string) $actor->getAuthIdentifier();
+        $endpoint = (string) ($cfg['endpoint'] ?? '');
+        if ($endpoint === '' || $endpoint === config('byl_mail_center.endpoint') || $endpoint === ($read['endpoint'] ?? null)) {
+            return ['status' => 503, 'data' => []];
+        }
+        $transport = MailCenterPrivateTransport::options($endpoint, 'private_tls',
+            (string) ($cfg['private_peer'] ?? ''), (string) ($cfg['private_ca'] ?? ''));
+        $senderKey = MailCenterSigningKey::resolve((string) ($cfg['signing_key_file'] ?? ''));
+        $readKey = MailCenterSigningKey::resolve((string) ($read['signing_key_file'] ?? ''));
+        $personalKey = MailCenterSigningKey::resolve((string) config('byl_mail_center.signing_key_file', ''),
+            (string) config('byl_mail_center.signing_key', ''));
+        if ($transport === null || ! $senderKey || ! $readKey || ! $personalKey
+            || hash_equals($senderKey, $readKey) || hash_equals($senderKey, $personalKey)) {
+            return ['status' => 503, 'data' => []];
+        }
+        $path = '/v1/mailboxes/'.$mailbox.'/outbox';
+        $send = function (string $verb, string $target, array $body = []) use ($endpoint, $transport, $senderKey, $actorId): array {
+            require_once base_path('apps/byl-mail-center/erp_contract.php');
+            $payload = $verb === 'POST' ? json_encode((object) $body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : '';
+            $client = Http::acceptJson()->withHeaders(\bylMailCenterHeaders($senderKey, $verb, $target, $actorId, (string) time(),
+                bin2hex(random_bytes(16)), $payload))->connectTimeout(2)->timeout(5)->withoutRedirecting()->withOptions($transport);
+            $response = ($verb === 'POST' ? $client->withBody($payload, 'application/json') : $client)->send($verb, $endpoint.$target);
+            return ['status' => $response->status(), 'data' => $response->json()];
+        };
+        try {
+            $list = $send('GET', $path);
+            $body = $list['data'];
+            if ($list['status'] !== 200 || ! is_array($body) || ($body['capabilities']['send'] ?? false) !== true
+                || ($body['actor'] ?? null) !== $actorId || ($body['mailbox'] ?? null) !== $mailbox
+                || ($body['sender'] ?? null) !== self::ADDRESS
+                || ! is_array($body['jobs'] ?? null) || ! array_is_list($body['jobs'])
+                || count($body['jobs']) > 100) {
+                return ['status' => 503, 'data' => []];
+            }
+            $rows = array_map(fn ($row) => $this->receipt($row), $body['jobs']);
+            if (in_array(null, $rows, true)) {
+                return ['status' => 503, 'data' => []];
+            }
+            if ($method === 'GET' && $job === null) {
+                return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
+            }
+            $result = $method === 'POST' ? $send('POST', $path, $data) : $send('GET', $path.'/'.$job);
+            if (! in_array($result['status'], [200, 201, 202], true)) {
+                return ['status' => $result['status'], 'data' => []];
+            }
+            $row = $this->receipt($result['data']);
+            if (! $row || ($job !== null && $job !== $row['id'])) {
+                return ['status' => 503, 'data' => []];
+            }
+            if ($method === 'POST') {
+                return ['status' => $result['status'], 'data' => ['id' => $row['id'], 'status' => $row['state']]];
+            }
+            return ['status' => 200, 'data' => $row];
+        } catch (Throwable) {
+            return ['status' => 503, 'data' => []];
+        }
+    }
+
+    private function textOnly(array $data): bool
+    {
+        if (array_diff(array_keys($data), ['idempotency_key', 'reply_to', 'message'])
+            || ! is_string($data['idempotency_key'] ?? null) || ! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $data['idempotency_key'])
+            || (array_key_exists('reply_to', $data) && (! is_string($data['reply_to']) || ! preg_match('/^[a-f0-9]{32}$/D', $data['reply_to'])))) {
+            return false;
+        }
+        $message = $data['message'] ?? null;
+        return is_array($message) && ! array_diff(array_keys($message), ['to', 'cc', 'bcc', 'subject', 'body'])
+            && is_array($message['to'] ?? null) && count($message['to']) >= 1
+            && is_string($message['subject'] ?? null) && is_string($message['body'] ?? null);
+    }
+
+    private function receipt(mixed $row): ?array
+    {
+        if (! is_array($row) || ! is_string($row['id'] ?? null) || ! preg_match('/^[a-f0-9]{32}$/D', $row['id'])) {
+            return null;
+        }
+        $state = $row['state'] ?? $row['status'] ?? null;
+        if (! is_string($state) || ! in_array($state, ['submitted', 'queued', 'sending', 'accepted', 'failed', 'uncertain', 'unknown', 'rejected', 'blocked'], true)) {
+            return null;
+        }
+        $to = $row['to'] ?? [];
+        $to = is_array($to) && array_is_list($to) ? array_slice($to, 0, 10) : [];
+        $to = array_filter($to, static fn ($address) =>
+            is_string($address) && strlen($address) <= 254 && filter_var($address, FILTER_VALIDATE_EMAIL));
+        $time = $row['accepted_at'] ?? $row['created_at'] ?? null;
+
+        return ['id' => $row['id'], 'state' => $state, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
+            'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
+            'date_header' => is_int($time) && $time > 0 && $time <= 4102444800 ? gmdate(DATE_RFC2822, $time) : ''];
+    }
+}

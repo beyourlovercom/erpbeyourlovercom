@@ -1,0 +1,150 @@
+<?php
+
+namespace Tests\Feature\Identity;
+
+use App\Modules\Identity\Application\VitaSupportOutbox;
+use App\Modules\Identity\Infrastructure\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class VitaSupportOutboxTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const BOX = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    private const JOB = 'cccccccccccccccccccccccccccccccc';
+    private const URL = 'https://100.64.0.22:18444';
+    private string $path;
+    private string $oldEnv;
+    private User $vita;
+    private User $other;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        if (! extension_loaded('curl') || ! function_exists('posix_geteuid')) {
+            $this->markTestSkipped('private transport extensions unavailable');
+        }
+        $this->path = realpath(sys_get_temp_dir()).'/vita-send-'.bin2hex(random_bytes(8));
+        mkdir($this->path, 0700);
+        foreach (['sender'=>str_repeat('s', 32),'read'=>str_repeat('r', 32),'andy'=>str_repeat('a', 32),'ca.pem'=>'pinned fixture'] as $file=>$value) {
+            file_put_contents($this->path.'/'.$file, $value);
+            chmod($this->path.'/'.$file, 0600);
+        }
+        $this->oldEnv = app()->environment();
+        $this->app->instance('env','production');
+        $this->vita = User::factory()->create(['is_active' => true]);
+        $this->other = User::factory()->create(['is_active' => true]);
+        config(['support_triage.enabled'=>true, 'support_triage.mailbox'=>self::BOX, 'support_triage.vita_actor_id'=>$this->vita->id,
+            'byl_mail_center.support_workspace'=>true,'byl_mail_center.pilot'=>false,
+            'byl_mail_center.endpoint'=>'https://100.64.0.22:18442','byl_mail_center.signing_key_file'=>$this->path.'/andy',
+            'byl_mail_center.support_read'=>['endpoint'=>'https://100.64.0.22:18443','signing_key_file'=>$this->path.'/read',
+                'private_peer'=>'100.64.0.22','private_ca'=>$this->path.'/ca.pem'],
+            'byl_mail_center.support_sender'=>['enabled'=>true,'endpoint'=>self::URL,'signing_key_file'=>$this->path.'/sender',
+                'private_peer'=>'100.64.0.22','private_ca'=>$this->path.'/ca.pem']]);
+    }
+
+    protected function tearDown(): void
+    {
+        if (isset($this->path)) {
+            foreach (['sender','read','andy','ca.pem'] as $file) unlink($this->path.'/'.$file);
+            rmdir($this->path);
+        }
+        if (isset($this->oldEnv)) $this->app->instance('env',$this->oldEnv);
+        parent::tearDown();
+    }
+
+    private function outboxPath(): string { return '/v1/mailboxes/'.self::BOX.'/outbox'; }
+
+    private function attestation(array $overrides = []): array
+    {
+        return $overrides + ['capabilities'=>['send'=>true],'sender'=>'vita@beyourlover.com',
+            'actor'=>'erp-'.$this->vita->id,'mailbox'=>self::BOX,'jobs'=>[]];
+    }
+
+    private function draft(): array
+    {
+        return ['idempotency_key'=>'same-idempotency','reply_to'=>self::JOB,'message'=>[
+            'to'=>['fixture@example.invalid'],'subject'=>'Text only','body'=>'fixture']];
+    }
+
+    public function test_default_off_and_separately_pinned_sender_never_route_to_other_services(): void
+    {
+        Http::fake();
+        $g = app(VitaSupportOutbox::class);
+        config(['byl_mail_center.support_sender.enabled'=>false]);
+        self::assertSame(403, $g->call($this->vita,self::BOX,'POST',null,$this->draft())['status']);
+        config(['byl_mail_center.support_sender.enabled'=>true]);
+        self::assertSame(403, $g->call($this->other,self::BOX,'GET')['status']);
+        self::assertSame(403, $g->call($this->vita,str_repeat('a',32),'GET')['status']);
+        self::assertSame(403, $g->call($this->vita,self::BOX,'POST',null,$this->draft()+['from'=>'andy@beyourlover.com'])['status']);
+        $draft = $this->draft();
+        $draft['message']['attachments'] = [['name'=>'a','data'=>'YQ==']];
+        self::assertSame(403, $g->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        config(['byl_mail_center.support_sender.endpoint'=>config('byl_mail_center.support_read.endpoint')]);
+        self::assertSame(503, $g->call($this->vita,self::BOX,'GET')['status']);
+        config(['byl_mail_center.support_sender.endpoint'=>self::URL]);
+        file_put_contents($this->path.'/sender',str_repeat('a',32));
+        self::assertSame(503, $g->call($this->vita,self::BOX,'GET')['status']);
+        Http::assertNothingSent();
+    }
+
+    public function test_misbound_attestation_prevents_write_and_readiness(): void
+    {
+        Http::fake([self::URL.'/*'=>Http::response($this->attestation(['sender'=>'support@beyourlover.com']))]);
+        $g = app(VitaSupportOutbox::class);
+        self::assertFalse($g->live($this->vita,self::BOX));
+        self::assertSame(503, $g->call($this->vita,self::BOX,'POST',null,$this->draft())['status']);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn (Request $x) => $x->method()==='POST');
+    }
+
+    public function test_owner_bound_vita_submits_and_reads_receipts_on_separate_signed_outbox(): void
+    {
+        $job = ['id'=>self::JOB,'state'=>'accepted','private_field'=>'no leakage',
+            'to'=>['fixture@example.invalid', 'not an address'], 'created_at'=>1797591600, 'accepted_at'=>1797591900];
+        Http::fake(function (Request $x) use ($job) {
+            if ($x->method()==='POST') return Http::response(['id'=>self::JOB,'status'=>'submitted'],202);
+            if (str_ends_with($x->url(),'/'.self::JOB)) return Http::response($job);
+            return Http::response($this->attestation(['jobs'=>[$job]]));
+        });
+        $g = app(VitaSupportOutbox::class);
+        $list=$g->call($this->vita,self::BOX,'GET');
+        self::assertSame('accepted',$list['data']['items'][0]['state']);
+        self::assertArrayNotHasKey('private_field',$list['data']['items'][0]);
+        self::assertSame('fixture@example.invalid', $list['data']['items'][0]['to']);
+        self::assertSame(gmdate(DATE_RFC2822, 1797591900), $list['data']['items'][0]['date_header']);
+        self::assertSame(200,$g->call($this->vita,self::BOX,'GET',self::JOB)['status']);
+        $send=$g->call($this->vita,self::BOX,'POST',null,$this->draft());
+        self::assertSame(['status'=>202,'data'=>['id'=>self::JOB,'status'=>'submitted']],$send);
+        Http::assertSentCount(5);
+        Http::assertSent(fn (Request $x) => $x->method()==='POST' && $x->url()===self::URL.$this->outboxPath()
+            && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
+            && $x['idempotency_key']==='same-idempotency' && !isset($x['message']['from']));
+    }
+    public function test_workspace_renders_vita_identity_only_when_sender_capability_is_live(): void
+    {
+        $this->withoutVite();
+        $live = true;
+        $read = config('byl_mail_center.support_read.endpoint');
+        Http::fake([
+            $read.'/v1/settings' => Http::response(['mailboxes'=>[['id'=>self::BOX,'address'=>'support@beyourlover.com','read'=>true,'enabled'=>true]]]),
+            self::URL.$this->outboxPath() => function () use (&$live) {
+                return Http::response($this->attestation(['capabilities'=>['send'=>$live]]));
+            },
+        ]);
+        $this->actingAs($this->vita)->get('/mail/workspace/'.self::BOX)->assertOk()
+            ->assertInertia(fn (\Inertia\Testing\AssertableInertia $p) => $p
+                ->where('account.address','support@beyourlover.com')->where('account.send_address','vita@beyourlover.com')
+                ->where('account.send',true)->where('account.manage',false)->where('account.support_readonly',true));
+        Http::assertSentCount(2);
+        $live = false;
+        $this->get('/mail/workspace/'.self::BOX)->assertOk()
+            ->assertInertia(fn (\Inertia\Testing\AssertableInertia $p) => $p
+                ->where('account.send',false)->missing('account.send_address'));
+        Http::assertNotSent(fn (Request $x) => $x->method()!=='GET');
+    }
+
+}

@@ -6,6 +6,7 @@ use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\ExmailDirectory;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
 use App\Modules\Identity\Application\SupportTriageAccess;
+use App\Modules\Identity\Application\VitaSupportOutbox;
 use App\Modules\Identity\Infrastructure\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
@@ -14,7 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 final class MailboxWorkspaceController
 {
-    public function __construct(private readonly MailCenterSettingsGateway $gateway) {}
+    public function __construct(private readonly MailCenterSettingsGateway $gateway, private readonly VitaSupportOutbox $vitaOutbox) {}
     public function home(Request $request): Response
     {
         $user = $this->internalUser($request);
@@ -109,12 +110,15 @@ final class MailboxWorkspaceController
             abort_unless(($row['enabled'] ?? false) === true
                 && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0, 403);
             // Never send this assignee's mail as Support/Andy; Vita's validated sender path is a separate gate.
-            $row['send'] = false;
+            $row['send'] = $this->vitaOutbox->live($request->user(), $mailbox);
+            if ($row['send']) {
+                $row['send_address'] = VitaSupportOutbox::ADDRESS;
+            }
             $row['manage'] = false;
             $row['support_readonly'] = true;
         }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
-            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly'])),
+            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canOpenSupportAllMail' => $mailbox === SupportTriageAccess::mailbox()
@@ -221,12 +225,22 @@ final class MailboxWorkspaceController
 
     public function outbox(Request $request, string $mailbox, ?string $job=null): JsonResponse
     {
+        $actor = $this->actor($request);
+        if ($this->vitaOutbox->applies($actor, $mailbox)) {
+            return $this->respond($this->vitaOutbox->call($actor, $mailbox, 'GET', $job));
+        }
         return $this->respond($this->call($request,$mailbox,'GET','outbox'.($job===null?'':'/'.$job)));
     }
 
     public function send(Request $request, string $mailbox): JsonResponse
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
+        $vita = $this->vitaOutbox->applies($actor, $mailbox);
+        if ($vita) {
+            $request->validate(['from' => 'prohibited', 'from_address' => 'prohibited', 'sender' => 'prohibited',
+                'reply_to_address' => 'prohibited', 'actor' => 'prohibited', 'mailbox' => 'prohibited',
+                'message.attachments' => 'prohibited', 'message.cc' => 'prohibited', 'message.bcc' => 'prohibited']);
+        }
         $data=$request->validate([
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
             'reply_to'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
@@ -250,6 +264,10 @@ final class MailboxWorkspaceController
         }
         // Canonical recipient, MIME, reply identity and aggregate-size checks
         // remain in the independent Mail Center. Never accept From or actor.
+        if ($vita) {
+            unset($data['message']['attachments']);
+            return $this->respond($this->vitaOutbox->call($actor, $mailbox, 'POST', null, $data));
+        }
         return $this->respond($this->call($request,$mailbox,'POST','outbox',$data));
     }
 }

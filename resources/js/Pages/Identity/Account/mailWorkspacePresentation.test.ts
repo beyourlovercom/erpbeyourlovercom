@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendMailQuote, makeMailQuote, mailSnippet } from './mailWorkspacePresentation'
+import { appendMailQuote, makeMailQuote, mailSenderPresentation, mailSnippet } from './mailWorkspacePresentation'
 
 describe('MailWorkspace plaintext presentation', () => {
     it('uses the first nonblank line without HTML or entity interpretation', () => {
@@ -18,5 +18,21 @@ describe('MailWorkspace plaintext presentation', () => {
         expect(quote).not.toContain('\uFFFD')
         expect(new TextEncoder().encode(quote).length).toBeLessThan(30_100)
         expect(() => appendMailQuote('中'.repeat(85_000), '')).toThrow('超过 250 KB')
+    })
+})
+
+describe('mail sender identity presentation', () => {
+    const support = { address: 'support@beyourlover.com', enabled: true, send: true, support_readonly: true }
+    it('shows compose and receipt history only for an enabled attested Vita identity', () => {
+        expect(mailSenderPresentation(support)).toMatchObject({ write: false, forward: false, showOutbox: false })
+        expect(mailSenderPresentation({ ...support, send_address: 'andy@beyourlover.com' })).toMatchObject({ write: false, showOutbox: false })
+        const vita = { ...support, send_address: 'vita@beyourlover.com' }
+        expect(mailSenderPresentation(vita)).toMatchObject({ write: true, showOutbox: true, forward: false, address: 'vita@beyourlover.com' })
+        expect(mailSenderPresentation(vita, true)).toMatchObject({ write: false, showOutbox: true })
+        expect(mailSenderPresentation({ ...vita, send: false })).toMatchObject({ write: false, showOutbox: false })
+    })
+    it('keeps the existing personal mailbox behavior', () => {
+        expect(mailSenderPresentation({ address: 'andy@beyourlover.com', enabled: true, send: true }))
+            .toMatchObject({ write: true, forward: true, showOutbox: true, address: 'andy@beyourlover.com' })
     })
 })
