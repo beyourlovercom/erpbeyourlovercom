@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { Head, Link, router } from '@inertiajs/vue3'
+import { Head, Link } from '@inertiajs/vue3'
 import axios from 'axios'
 import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
+import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 
@@ -146,6 +147,15 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
         direction: view.value === 'sent' ? 'sent' : 'inbox',
         attachments: (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
+const quickOrder = ref<{ path: string; number: string }>()
+function viewOrder(row: Order) {
+    const path = linkedOrderPath(row)
+    if (path) quickOrder.value = { path, number: row.number }
+}
+function cancelOrder(row: Order) {
+    if (!busy.value && selected.value && window.confirm('取消此邮件与订单 ' + row.number + ' 的关联？不会删除邮件或订单。'))
+        return run(() => change('remove', [row.id]))
+}
 const gretaShareBusy = ref(false)
 const gretaShareStatus = ref('')
 async function shareWithGreta(mid: string, share: boolean, attachments = false) {
@@ -175,9 +185,7 @@ function toolbarAction(action: ExmailAction) {
         const data = await link('list')
         if (!Array.isArray(data.orders) || selected.value?.id !== messageId) return
         orders.value = data.orders
-        const destination = onlyLinkedOrderPath(orders.value, window.location.origin)
-        if (destination) router.visit(destination)
-        else open('关联订单')
+        open('关联订单')
     })
 }
 function page(dir: 'previous'|'next') {
@@ -333,7 +341,8 @@ async function assign() {
 }
 async function change(op: string, ids: number[]) {
     orders.value = (await link(op, { ids })).orders
-    panel.value = ''
+    if (op === 'remove') notice.value = '已取消关联。'
+    else panel.value = ''
 }
 const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     files = ref<File[]>([]),
@@ -421,6 +430,7 @@ async function send() {
 <template>
   <Head title="邮件工作台 · BYL ERP" />
   <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
+    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="Object.entries(folders).filter(([id]) => !(account.support_readonly && id==='outbox')).map(([id,label]) => ({ id,label, count:sync[id]?.message_count }))"
@@ -490,6 +500,7 @@ async function send() {
                     </header>
                     <div class="modalbody" :inert="busy">
                         <p role="alert">{{ error }}</p>
+                        <p v-if="panel === '关联订单' && notice" role="status">{{ notice }}</p>
                         <template v-if="['标注', '管理标签'].includes(panel)">
                             <div v-for="t in tags" :key="t.id" class="actions">
                                 <label :style="{ color: colors[t.color] }"
@@ -528,8 +539,11 @@ async function send() {
                             <div v-if="orders.length" aria-label="已关联订单">
                                 <strong>已关联订单</strong>
                                 <div v-for="o in orders" :key="'linked-' + o.id" class="field">
-                                    <Link v-if="linkedOrderPath(o)" :href="linkedOrderPath(o)!" :aria-label="'查看订单 ' + o.number">{{ o.number }}</Link>
-                                    <span v-else>{{ o.number }}</span>
+                                    <span>{{ o.number }}</span>
+                                    <div class="actions">
+                                        <button v-if="linkedOrderPath(o)" type="button" @click="viewOrder(o)">看订单</button>
+                                        <button type="button" :disabled="busy" @click="cancelOrder(o)">取消关联</button>
+                                    </div>
                                 </div>
                             </div>
                             <form

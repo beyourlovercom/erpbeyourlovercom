@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
+import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailLabel } from './components/exmailWorkspaceTypes'
 import { label as ticketStatusLabel } from '../../Customers/Support/ticketWorkbenchLabels'
 import { mailAssociationLabel, safeTicketUrl } from './components/supportMailAssociation'
@@ -28,6 +29,15 @@ const busy = ref(false)
 const replacingRevision = ref<number | null>(null)
 const panel = ref(false)
 const searchInput = ref<HTMLInputElement>()
+const quickOrder = ref<{ path: string; number: string }>()
+function viewOrder(row: Result) {
+    const path = orderPath(row)
+    if (path) quickOrder.value = { path, number: row.number }
+}
+function cancelOrder(row: Result) {
+    if (!busy.value && window.confirm('取消此邮件与订单 ' + row.number + ' 的关联？不会删除邮件或订单。'))
+        return request('remove', row.id)
+}
 const sortDirection = ref<'asc' | 'desc'>('desc')
 let revision = 0
 let needsRefresh = false
@@ -62,7 +72,7 @@ async function markupAction(action: ExmailAction) {
     if ((action.kind !== 'order' && action.kind !== 'ticket') || !props.canLink || !active.value
         || action.messageId !== active.value.id || (action.kind === 'ticket' && !props.ticketLinksEnabled)) return
     kind.value = action.kind === 'ticket' ? 'tickets' : 'orders'
-    if (action.kind === 'order' && await request('list', undefined, true)) return
+    if (action.kind === 'order') await request('list')
     if (active.value?.id !== action.messageId) return
     panel.value = true
     await nextTick()
@@ -81,6 +91,7 @@ function page(direction: 'previous' | 'next') {
     if (url) router.visit(url)
 }
 function reset() {
+    quickOrder.value = undefined
     scope++; revision = 0; results.value = []; feedback.value = ''; mode.value = 'list'
     query.value = ''; matchedQuery = ''; busy.value = false; replacingRevision.value = null
 }
@@ -93,7 +104,7 @@ async function startReplace() {
     await nextTick()
     searchInput.value?.focus()
 }
-async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?: number, navigateOrder = false) {
+async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?: number) {
     const item = active.value
     if (!item || !props.canLink || busy.value) return
     const ticket = kind.value
@@ -127,13 +138,6 @@ async function request(op: 'list' | 'search' | 'add' | 'remove' | 'replace', id?
         if (props.ticketLinksEnabled && ['add', 'remove', 'replace'].includes(op)) needsRefresh = true
         revision = data.revision
         results.value = data[ticket]
-        if (navigateOrder && ticket === 'orders' && op === 'list') {
-            const destination = onlyLinkedOrderPath(results.value, window.location.origin)
-            if (destination) {
-                router.visit(destination)
-                return true
-            }
-        }
         mode.value = op
         matchedQuery = op === 'search' ? term : ''
         feedback.value = op === 'replace' ? '已改派。' : op === 'add' ? '已关联。' : op === 'remove' ? '已撤回。'
@@ -153,6 +157,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
 <template>
   <Head title="Support 邮件待归类 · BYL ERP" />
   <AuthenticatedLayout title="Support 邮件待归类" :breadcrumbs="['BYL ERP', '邮件', 'Support 待归类']">
+    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace
       title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
       :folders="folders" folder="inbox" :rows="projected" :active-id="active?.id" :message="message"
@@ -190,8 +195,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
             <p v-if="feedback" role="status">{{ feedback }}</p>
             <ul v-if="results.length"><li v-for="row in results" :key="row.id">
               <div class="support-result">
-                <strong><Link v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" :href="orderPath(row)!" :aria-label="'查看订单 ' + row.number">{{ row.number }}</Link>
-                  <template v-else>{{ row.number }}</template>{{ row.customer ? ' · ' + row.customer : '' }}</strong>
+                <strong>{{ row.number }}{{ row.customer ? ' · ' + row.customer : '' }}</strong>
                 <span v-if="kind === 'tickets' && row.subject">{{ row.subject }}</span>
                 <small v-if="kind === 'tickets' && (row.status || typeof row.mailCount === 'number')">
                   <span v-if="row.status">{{ ticketStatusLabel(row.status) }}</span>
@@ -199,7 +203,9 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
                 </small>
               </div>
               <a v-if="kind === 'tickets' && safeTicketUrl(row.url)" :href="safeTicketUrl(row.url) || undefined">查看工单</a>
-              <button type="button" :disabled="busy" @click="request(mode === 'search' ? (replacingRevision === null ? 'add' : 'replace') : 'remove', row.id)">{{ mode === 'search' ? (replacingRevision === null ? '确认关联' : '确认改派') : '撤回' }}</button>
+              <button v-if="kind === 'orders' && mode !== 'search' && orderPath(row)" type="button" @click="viewOrder(row)">看订单</button>
+              <button v-if="kind === 'orders' && mode !== 'search'" type="button" :disabled="busy" @click="cancelOrder(row)">取消关联</button>
+              <button v-else type="button" :disabled="busy" @click="request(mode === 'search' ? (replacingRevision === null ? 'add' : 'replace') : 'remove', row.id)">{{ mode === 'search' ? (replacingRevision === null ? '确认关联' : '确认改派') : '撤回' }}</button>
             </li></ul>
           </section>
         </div>

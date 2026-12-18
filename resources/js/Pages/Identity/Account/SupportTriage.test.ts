@@ -18,7 +18,7 @@ const view = (enabled: boolean) => mount(SupportTriage, { props: {
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     ExmailWorkspace: { props: ['activeId', 'rows'], emits: ['action', 'open'], template:
-        '<section><button type="button" @click="$emit(\'open\', rows[0].id)">打开测试邮件</button><button type="button" @click="$emit(\'action\', { kind: \'ticket\', messageId: activeId })">打开工单关联</button><p>{{ rows[0].labels[0]?.text }}</p><slot name="panels" /></section>' },
+        '<section><button type="button" @click="$emit(\'open\', rows[0].id)">打开测试邮件</button><button type="button" @click="$emit(\'action\', { kind: \'ticket\', messageId: activeId })">打开工单关联</button><button type="button" @click="$emit(\'action\', { kind: \'order\', messageId: activeId })">打开订单关联</button><p>{{ rows[0].labels[0]?.text }}</p><slot name="panels" /></section>' },
 } } })
 
 afterEach(() => vi.unstubAllGlobals())
@@ -60,6 +60,36 @@ describe('Support Mail manual ticket relationships', () => {
         expect(w.find('[role=dialog]').exists()).toBe(false)
         expect(w.text()).not.toContain('已关联订单，待选工单')
         expect(fetch).not.toHaveBeenCalled()
+        w.unmount()
+    })
+})
+
+describe('Support Mail linked orders', () => {
+    it('keeps the association chooser open and only unlinks the confirmed current revision', async () => {
+        const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+        const fetch = vi.fn().mockResolvedValueOnce({
+            ok: true, json: async () => ({ orders: [{ id: 43, number: 'ORDER-43', url: '/orders/43' }], revision: 8 }),
+        }).mockResolvedValueOnce({
+            ok: true, json: async () => ({ orders: [], revision: 9 }),
+        })
+        vi.stubGlobal('confirm', confirm)
+        vi.stubGlobal('fetch', fetch)
+        const w = view(true)
+        await findButton(w, '打开测试邮件').trigger('click')
+        await findButton(w, '打开订单关联').trigger('click')
+        await flushPromises()
+        expect(w.find('[role=dialog]').exists()).toBe(true)
+        expect(findButton(w, '看订单')).toBeDefined()
+        await findButton(w, '取消关联').trigger('click')
+        expect(fetch).toHaveBeenCalledTimes(1)
+        await findButton(w, '取消关联').trigger('click')
+        await flushPromises()
+        expect(fetch.mock.calls.map(([url, options]) => [url, JSON.parse(options.body)])).toEqual([
+            ['/exmail/support-triage/fixture/orders', { op: 'list', revision: 0 }],
+            ['/exmail/support-triage/fixture/orders', { op: 'remove', revision: 8, ids: [43] }],
+        ])
+        expect(w.text()).toContain('已撤回')
+        expect(w.find('[role=dialog]').exists()).toBe(true)
         w.unmount()
     })
 })
