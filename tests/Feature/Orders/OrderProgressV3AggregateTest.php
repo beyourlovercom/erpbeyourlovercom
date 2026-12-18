@@ -214,8 +214,8 @@ final class OrderProgressV3AggregateTest extends TestCase
         config(['tracking_sync_v2.oversea_erp_completion_enabled'=>true]);
         $service = app(ShipmentAggregateStatusService::class);
         $root = $this->order('AUTO-SPLIT');
-        $foreign = $this->order('AUTO-A', $root);
-        $domestic = $this->order('AUTO-B', $root);
+        $foreign = $this->order('AU-A', $root);
+        $domestic = $this->order('AU-B', $root);
         $warehouse = Warehouse::where('code','US-NY')->firstOrFail();
         $foreignShipment = $foreign->shipment()->create(['warehouse_id'=>$warehouse->id,'carrier'=>'USPS','shipment_status'=>'shipped','shipped_at'=>now(),'tracking_number'=>'AUTO-SPLIT-A']);
         $foreignShipment->overseaReview()->create(['status'=>'approved','reviewed_warehouse_id'=>$warehouse->id,'reviewed_at'=>now()]);
