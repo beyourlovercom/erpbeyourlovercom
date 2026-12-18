@@ -1,0 +1,66 @@
+"""Staged exact Support INBOX Windows invocation; no scheduler installation."""
+import msvcrt
+from pathlib import Path
+import sys
+from time import monotonic
+import win32crypt
+
+from mail_store import Store
+from storage_security import assert_private
+from support_read_sidecar import ARCHIVE, ENTROPY, MAILBOX
+from support_incremental import activate_once, run_once
+from support_triage_index import https_sender
+
+LABEL = b"BYL-SUPPORT-INCREMENTAL-V1"
+ERP_ORIGIN = "https://erp.beyourlover.com"
+
+def main(action):
+    if action not in ("activate", "cycle"):
+        raise RuntimeError("bad action")
+    archive = Path(ARCHIVE)
+    work = archive / "triage-incremental-v1"
+    state = work / "index.sqlite3"
+    secret = work / "push-key.dpapi"
+    dbdir = archive / "store"
+    database = dbdir / "mail-center.sqlite3"
+    archive_key = archive / "store-key.dpapi"
+    lease = archive / "single-owner.lock"
+    def guard():
+        for entry in (archive, work, dbdir, database, archive_key, lease):
+            assert_private(entry)
+        if (dbdir / ".restore-quarantine").exists():
+            raise PermissionError("restore quarantine")
+        for item in (state, state.with_name(state.name+"-journal"), state.with_name(state.name+"-wal"), state.with_name(state.name+"-shm")):
+            if item.exists():
+                assert_private(item)
+    guard()
+    started = monotonic()
+    with lease.open("r+b") as handle:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        try:
+            guard()
+            # Prove ERP handoff exists before recording the irreversible cutoff.
+            assert_private(secret)
+            bearer = win32crypt.CryptUnprotectData(secret.read_bytes(), LABEL, None, None, 1)[1].decode("ascii")
+            sender = https_sender(ERP_ORIGIN, bearer)
+            key = win32crypt.CryptUnprotectData(archive_key.read_bytes(), ENTROPY, None, None, 1)[1]
+            store = Store(dbdir, key)
+            if action == "activate":
+                activate_once(store, MAILBOX, "erp-18", state, guard, allow_network=True)
+                outcome = {"processed": 0, "projected": 0, "more": False}
+            else:
+                outcome = run_once(store, MAILBOX, "erp-18", state, guard, sender, allow_network=True)
+            guard()
+            print("SUPPORT_R2_OK processed=%d projected=%d more=%d elapsed_ms=%d" %
+                  (outcome["processed"], outcome["projected"], outcome["more"], int((monotonic()-started)*1000)))
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except Exception:
+        print("SUPPORT_R2_BLOCKED")
+        raise SystemExit(1)
