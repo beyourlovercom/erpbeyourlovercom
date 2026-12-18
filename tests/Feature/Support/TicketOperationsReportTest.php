@@ -63,6 +63,37 @@ final class TicketOperationsReportTest extends TestCase
         $this->getJson('/ticket-operations-report-test?month=2099-01')->assertUnprocessable();
     }
 
+    public function test_default_iso_week_crosses_year_and_caps_counts_at_beijing_now(): void
+    {
+        $this->wire();
+        config(['ticket_os.enabled' => true, 'ticket_os.simple_operations_enabled' => true]);
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-01-01 08:30:00', 'UTC'));
+        $actor = $this->actor(['customers.view','orders.view','analysis.view']);
+        $customer = DB::table('customers')->insertGetId(['name' => 'SYNTHETIC']);
+        foreach (['2025-12-28 15:59:59','2025-12-28 16:00:00','2026-01-01 08:29:59','2026-01-01 08:30:00','2026-01-01 08:31:00'] as $time) {
+            $this->ticket($customer, $time);
+        }
+        try {
+            $this->actingAs($actor)->get('/ticket-os')->assertOk()->assertInertia(fn ($p) => $p->where('canViewReports', true));
+            $this->get('/ticket-os/reports')->assertOk()->assertInertia(fn ($p) => $p
+                ->where('report.period','week')->where('report.week','2026-W01')->where('report.current_week','2026-W01')
+                ->where('report.local_start','2025-12-29T00:00:00+08:00')->where('report.local_last_day','2026-01-04')
+                ->where('report.local_cutoff','2026-01-01T16:30:00+08:00')->where('report.partial_period',true)->where('report.tickets_opened',2));
+            $this->get('/ticket-os/reports?period=week&week=2025-W52')->assertOk()->assertInertia(fn ($p) => $p
+                ->where('report.week','2025-W52')->where('report.local_cutoff','2025-12-29T00:00:00+08:00')
+                ->where('report.partial_period',false)->where('report.tickets_opened',1));
+            $this->getJson('/ticket-os/reports?period=week&week=2025-W53')->assertUnprocessable()->assertJsonValidationErrors('week');
+            $this->getJson('/ticket-os/reports?period=week&week=2026-W02')->assertUnprocessable()->assertJsonValidationErrors('week');
+            $this->getJson('/ticket-os/reports?period=week&week=2026-W00')->assertUnprocessable()->assertJsonValidationErrors('week');
+            $this->getJson('/ticket-os/reports?period=month&month=2026-01&week=2026-W01')->assertUnprocessable()->assertJsonValidationErrors('month');
+            $this->get('/ticket-os/reports/export?period=week&week=2026-W01')->assertOk()->assertDownload('ticket-operations-2026-W01.xlsx');
+            $this->actingAs($this->actor(['customers.view','orders.view']))->get('/ticket-os')
+                ->assertOk()->assertInertia(fn ($p) => $p->where('canViewReports', false));
+        } finally {
+            $this->travelBack();
+        }
+    }
+
     public function test_beijing_month_scope_carry_and_download(): void
     {
         $this->wire();

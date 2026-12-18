@@ -17,15 +17,37 @@ final class TicketOperationsReport
         return CarbonImmutable::now(self::TIMEZONE)->format('Y-m');
     }
 
+    public static function currentWeek(): string
+    {
+        return CarbonImmutable::now(self::TIMEZONE)->format('o-\WW');
+    }
+
     public function monthly(User $actor, string $month): array
     {
         $from = CarbonImmutable::createFromFormat('!Y-m', $month, self::TIMEZONE);
+        return $this->period($actor, 'month', $month, $from, $from->addMonth());
+    }
+
+    public static function weekStart(string $week): CarbonImmutable
+    {
+        return CarbonImmutable::create(2000, 1, 1, 0, 0, 0, self::TIMEZONE)
+            ->setISODate((int) substr($week, 0, 4), (int) substr($week, 6, 2))->startOfDay();
+    }
+
+    public function weekly(User $actor, string $week): array
+    {
+        $from = self::weekStart($week);
+        return $this->period($actor, 'week', $week, $from, $from->addWeek());
+    }
+
+    private function period(User $actor, string $period, string $value, CarbonImmutable $from, CarbonImmutable $next): array
+    {
         $now = CarbonImmutable::now(self::TIMEZONE);
-        $until = $from->addMonth()->min($now);
+        $until = $next->min($now);
         $start = $from->utc()->toDateTimeString();
         $end = $until->utc()->toDateTimeString();
 
-        return DB::transaction(function () use ($actor, $month, $start, $end, $now, $until): array {
+        return DB::transaction(function () use ($actor, $period, $value, $start, $end, $now, $from, $next, $until): array {
             $tickets = $this->tickets($actor);
             $diagnoses = DB::table('support_ticket_diagnoses as d')
                 ->leftJoin('order_items as i', 'i.id', '=', 'd.order_item_id')
@@ -58,10 +80,16 @@ final class TicketOperationsReport
             }
 
             return [
-                'month' => $month,
+                'period' => $period,
+                'week' => $period === 'week' ? $value : null,
+                'month' => $period === 'month' ? $value : null,
+                'current_week' => $now->format('o-\WW'),
                 'current_month' => $now->format('Y-m'),
                 'timezone' => self::TIMEZONE,
-                'partial_month' => $month === $now->format('Y-m'),
+                'partial_period' => $next->gt($now),
+                'partial_month' => $period === 'month' && $next->gt($now),
+                'local_start' => $from->toIso8601String(),
+                'local_last_day' => $next->subDay()->toDateString(),
                 'local_cutoff' => $until->toIso8601String(),
                 'tickets_opened' => $this->between($tickets, 'COALESCE(t.opened_at, t.created_at)', $start, $end)->count(),
                 'diagnoses_recorded' => (int) $diagnosisCounts->sum(),

@@ -106,6 +106,7 @@ final class TicketWorkbenchController
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
+            'canViewReports' => TicketOperationsReportController::allows($actor),
         ]);
     }
 
