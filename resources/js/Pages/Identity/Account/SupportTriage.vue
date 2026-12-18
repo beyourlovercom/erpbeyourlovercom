@@ -112,7 +112,7 @@ async function request(op: 'list' | 'search' | 'add' | 'remove', id?: number) {
     <ExmailWorkspace
       title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
       :folders="folders" folder="inbox" :rows="projected" :active-id="active?.id" :message="message"
-      :search="filter" :sort-direction="sortDirection" :busy="busy" :can-select="false"
+      :search="filter" :sort-direction="sortDirection" :busy="busy" can-select
       :capabilities="{ order: canLink, ticket: canLink && ticketLinksEnabled }"
       :unavailable="{ sync:'Support 自动收件，暂不提供手动同步', compose:'当前入口仅提供已收邮件索引',
         reply:'请在腾讯企业邮箱回复', forward:'请在腾讯企业邮箱转发', tag:'此入口未接入邮件标签', download:'附件仍在腾讯企业邮箱' }"

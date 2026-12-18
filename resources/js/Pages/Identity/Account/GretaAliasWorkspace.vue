@@ -148,7 +148,7 @@ function handleAction(a:ExmailAction){
       :folders="folders" :folder="mailboxFolder" :rows="mailRows" :message="displayedMessage" :active-id="displayedMessage?.id"
       :capabilities="{compose:canCompose,reply:canCompose&&mailboxFolder==='inbox'&&!!message,download:!!displayedMessage?.attachments?.length}"
       :busy="busy" :search="search" search-placeholder="在已加载的邮件中查找" :error="error"
-      :can-select="false" :can-next="mailboxFolder==='inbox'&&!!next" :sort-direction="sort"
+      can-select :can-next="mailboxFolder==='inbox'&&!!next" :sort-direction="sort"
       @folder="switchFolder" @search="search=$event" @sort="sort=$event"
       @open="readRow" @page="$event==='next' && load(true)" @action="handleAction">
       <template #header-actions><button class="exmail-button" type="button" :disabled="!canCompose||busy" @click="goSignature">独立签名</button></template>

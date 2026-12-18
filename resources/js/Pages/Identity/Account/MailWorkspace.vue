@@ -415,7 +415,7 @@ async function send() {
       :folder="view" :rows="viewRows" :active-id="viewMessage?.id" :message="viewMessage"
       :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
       :capabilities="methods" :busy="busy" :loading="busy && !rows.length" :error="panel ? '' : error"
-      :notice="notice" :can-select="false" :can-previous="!!history.length" :can-next="!!next"
+      :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
       :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
       @folder="run(() => load($event))" @search="q = $event" @sort="selectedSort = $event"
       @open="openRow" @page="page" @action="toolbarAction"
