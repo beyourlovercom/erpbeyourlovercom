@@ -36,10 +36,13 @@ final class MailCenterSettingsGateway
         }
         $localPilot = config('byl_mail_center.pilot') && app()->environment(['local', 'testing']);
         $support = $this->supportWorkspaceEnabled($actor);
+        $supportRead = (array) config('byl_mail_center.support_read', []);
         $productionSupport = $support && app()->environment('production')
-            && !config('byl_mail_center.pilot') && config('byl_mail_center.transport') === 'private_tls'
-            && (string) config('byl_mail_center.signing_key_file', '') !== ''
-            && (string) config('byl_mail_center.signing_key', '') === '';
+            && ! config('byl_mail_center.pilot')
+            && (string) ($supportRead['endpoint'] ?? '') !== ''
+            && (string) ($supportRead['endpoint'] ?? '') !== (string) config('byl_mail_center.endpoint')
+            && (string) ($supportRead['signing_key_file'] ?? '') !== ''
+            && (string) ($supportRead['signing_key_file'] ?? '') !== (string) config('byl_mail_center.signing_key_file');
         $productionPilot = app()->environment('production')
             && config('byl_mail_center.production_settings') === true
             && ! config('byl_mail_center.pilot')
@@ -52,13 +55,12 @@ final class MailCenterSettingsGateway
             return ['status' => 503, 'data' => []];
         }
         if ($support) {
-            // Service grants remain authoritative. Staff cannot delegate or reconfigure this mailbox.
+            // A Support reader cannot write to the archive or fall back to the Andy service.
             $prefix = '/v1/mailboxes/'.SupportTriageAccess::mailbox().'/';
-            $allowed = ($method === 'GET' && $path === '/v1/settings')
-                || (in_array($method, ['GET', 'POST'], true) && str_starts_with($path, $prefix)
-                    && preg_match($method === 'GET'
-                        ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
-                        : '~^(?:tags|sync/(?:inbox|sent))$~D', substr($path, strlen($prefix))));
+            $allowed = $method === 'GET' && $data === [] && ($path === '/v1/settings'
+                || (str_starts_with($path, $prefix) && preg_match(
+                    '~^(?:folders/(?:inbox|sent)(?:/[1-9][0-9]{0,9}/[1-9][0-9]{0,9})?|messages/[a-f0-9]{32}(?:/attachments/[1-9][0-9]{0,5})?)$~D',
+                    substr($path, strlen($prefix)))));
             if (! $allowed) return ['status' => 403, 'data' => []];
         } elseif ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';
@@ -81,11 +83,18 @@ final class MailCenterSettingsGateway
                 return ['status' => 403, 'data' => []];
             }
         }
-        $endpoint = (string) config('byl_mail_center.endpoint');
-        $key = MailCenterSigningKey::resolve((string) config('byl_mail_center.signing_key_file', ''),
-            (string) config('byl_mail_center.signing_key', ''));
-        $transport = MailCenterPrivateTransport::options($endpoint, (string) config('byl_mail_center.transport', 'loopback'),
-            (string) config('byl_mail_center.private_peer', ''), (string) config('byl_mail_center.private_ca', ''));
+        if ($productionSupport) {
+            $endpoint = (string) $supportRead['endpoint'];
+            $key = MailCenterSigningKey::resolve((string) $supportRead['signing_key_file'], '');
+            $transport = MailCenterPrivateTransport::options($endpoint, 'private_tls',
+                (string) ($supportRead['private_peer'] ?? ''), (string) ($supportRead['private_ca'] ?? ''));
+        } else {
+            $endpoint = (string) config('byl_mail_center.endpoint');
+            $key = MailCenterSigningKey::resolve((string) config('byl_mail_center.signing_key_file', ''),
+                (string) config('byl_mail_center.signing_key', ''));
+            $transport = MailCenterPrivateTransport::options($endpoint, (string) config('byl_mail_center.transport', 'loopback'),
+                (string) config('byl_mail_center.private_peer', ''), (string) config('byl_mail_center.private_ca', ''));
+        }
         if ($transport === null || ! is_string($key) || strlen($key) !== 32) {
             return ['status' => 503, 'data' => []];
         }

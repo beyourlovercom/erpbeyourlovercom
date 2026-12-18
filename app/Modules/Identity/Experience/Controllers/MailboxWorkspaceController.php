@@ -95,9 +95,11 @@ final class MailboxWorkspaceController
                 && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0, 403);
             // Never send this assignee's mail as Support/Andy; Vita's validated sender path is a separate gate.
             $row['send'] = false;
+            $row['manage'] = false;
+            $row['support_readonly'] = true;
         }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
-            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled'])),
+            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly'])),
             'canOrders' => $request->user()->can('orders.view'),
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
         ])->toResponse($request)->header('Cache-Control', 'no-store, private');

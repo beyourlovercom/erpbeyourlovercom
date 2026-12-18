@@ -193,7 +193,7 @@ final class PersonalMailNavigationTest extends TestCase
         $this->actingAs($vita)->get('/mail/')->assertRedirect('/mail/workspace/'.self::B);
         $this->get('/mail/workspace/'.self::B)->assertOk()->assertInertia(fn (Assert $p) => $p
             ->component('Identity/Account/MailWorkspace')->where('account.address','support@beyourlover.com')
-            ->where('account.send',false)->where('account.manage',true)->missing('account.auth_secret'));
+            ->where('account.send',false)->where('account.manage',false)->where('account.support_readonly',true)->missing('account.auth_secret'));
         $this->get('/mail/workspace/'.self::A)->assertStatus(409);
         $this->getJson('/account/mailboxes/'.self::B.'/workspace/messages/'.self::C)->assertOk()
             ->assertJsonPath('text','Only a synthetic body');
@@ -207,6 +207,42 @@ final class PersonalMailNavigationTest extends TestCase
         $support = $this->mailbox(self::B);
         $this->actingAs($vita)->get('/mail/')->assertRedirect('/exmail/support-triage');
         $this->get('/mail/workspace/'.self::B)->assertForbidden();
+    }
+
+    public function test_production_support_read_requires_its_own_pinned_endpoint_and_never_routes_a_write(): void
+    {
+        if (! extension_loaded('curl') || ! function_exists('posix_geteuid')) $this->markTestSkipped('private transport extensions not available');
+        $user = User::factory()->create(['is_active'=>true, 'permission_mode'=>'custom']);
+        $dir = realpath(sys_get_temp_dir()).'/vita-reader-fixture-'.bin2hex(random_bytes(6));
+        mkdir($dir, 0700);
+        file_put_contents($dir.'/signing', str_repeat('s', 32)); chmod($dir.'/signing', 0600);
+        file_put_contents($dir.'/ca.pem', 'fake trust fixture; Http is faked'); chmod($dir.'/ca.pem', 0600);
+        $original = app()->environment();
+        $this->app->instance('env','production');
+        try {
+            $endpoint = 'https://100.64.0.11:18443';
+            config(['byl_mail_center.pilot'=>false,'byl_mail_center.support_workspace'=>true,
+                'byl_mail_center.endpoint'=>'https://100.64.0.11:19443',
+                'byl_mail_center.signing_key_file'=>$dir.'/other-service-key',
+                'byl_mail_center.support_read'=>['endpoint'=>$endpoint,'private_peer'=>'100.64.0.11','private_ca'=>$dir.'/ca.pem','signing_key_file'=>$dir.'/signing'],
+                'support_triage.enabled'=>true,'support_triage.mailbox'=>self::B,'support_triage.vita_actor_id'=>$user->id]);
+            Http::fake([$endpoint.'/*'=>Http::response(['body'=>'fixture'])]);
+            $gateway = app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
+            $route = '/v1/mailboxes/'.self::B.'/messages/'.self::C;
+            self::assertSame(200,$gateway->call($user,'GET',$route)['status']);
+            self::assertSame(200,$gateway->call($user,'GET',$route.'/attachments/2')['status']);
+            self::assertSame(403,$gateway->call($user,'POST',$route)['status']);
+            self::assertSame(403,$gateway->call($user,'GET','/v1/mailboxes/'.self::A.'/folders/inbox')['status']);
+            self::assertSame(403,$gateway->call($user,'GET','/v1/mailboxes/'.self::B.'/sync/inbox')['status']);
+            Http::assertSentCount(2);
+            Http::assertSent(fn ($r) => str_starts_with($r->url(),$endpoint.'/') && $r->hasHeader('X-BYL-Actor','erp-'.$user->id));
+            config(['byl_mail_center.support_read.endpoint'=>config('byl_mail_center.endpoint')]);
+            self::assertSame(503,$gateway->call($user,'GET',$route)['status']);
+            Http::assertSentCount(2);
+        } finally {
+            $this->app->instance('env',$original);
+            unlink($dir.'/signing'); unlink($dir.'/ca.pem'); rmdir($dir);
+        }
     }
 
 }

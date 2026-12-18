@@ -33,7 +33,7 @@ type Sync = {
     pending?: { uid: number; reason: string }[]
 }
 const props = defineProps<{
-    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean }
+    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean }
     canOrders: boolean
     canSwitch?: boolean
     canShareWithGreta?: boolean
@@ -105,7 +105,7 @@ const filtered = computed(() =>
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const methods = computed(() => ({
-    sync: props.account.enabled,
+    sync: props.account.enabled && !props.account.support_readonly,
     compose: props.account.send && props.account.enabled,
     reply: props.account.send && props.account.enabled && !!selected.value?.message_id,
     forward: props.account.send && props.account.enabled && !!selected.value,
@@ -232,6 +232,7 @@ async function run(fn: () => Promise<void>) {
     }
 }
 async function refreshTags() {
+    if (props.account.support_readonly) { tags.value = []; marks.value = {}; return }
     const data = (await axios.get(base + '/tags')).data
     tags.value = data.tags
     total.value = data.total
@@ -263,6 +264,7 @@ async function read(row: Row) {
     if (props.canOrders) orders.value = (await link('list')).orders
 }
 async function poll(start = false) {
+    if (props.account.support_readonly) return
     for (const key of ['inbox', 'sent']) {
         const old = sync.value[key]
         const result = start ? await post('/sync/' + key, {}) : (await axios.get(base + '/sync/' + key)).data
@@ -420,8 +422,8 @@ async function send() {
   <Head title="邮件工作台 · BYL ERP" />
   <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
     <ExmailWorkspace title="邮件工作台" :address="account.address"
-      :subtitle="account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
-      :folders="Object.entries(folders).map(([id,label]) => ({ id,label, count:sync[id]?.message_count }))"
+      :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
+      :folders="Object.entries(folders).filter(([id]) => !(account.support_readonly && id==='outbox')).map(([id,label]) => ({ id,label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="viewMessage?.id" :message="viewMessage"
       :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
       :capabilities="methods" :busy="busy" :loading="busy && !rows.length" :error="panel ? '' : error"
@@ -432,7 +434,7 @@ async function send() {
     >
       <template #header-actions>
         <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
-        <Link class="exmail-button" href="/mail/settings">邮箱配置</Link>
+        <Link v-if="!account.support_readonly" class="exmail-button" href="/mail/settings">邮箱配置</Link>
       </template>
       <template #alerts>
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
@@ -446,14 +448,14 @@ async function send() {
         </template>
       </template>
       <template #list-tools>
-        <label class="tag-filter">标签
+        <label v-if="!account.support_readonly" class="tag-filter">标签
           <select :value="view" :disabled="busy" @change="run(() => load(($event.target as HTMLSelectElement).value))">
             <option :value="view">{{ folders[view] || tags.find(t=>t.id===view)?.name || '全部标签' }}</option>
             <option v-if="view !== 'all'" value="all">全部标签</option>
             <option v-for="t in tags.filter(t=>t.id!==view)" :key="t.id" :value="t.id">{{ t.name }} · {{ t.count }}</option>
           </select>
         </label>
-        <button class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
+        <button v-if="!account.support_readonly" class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
         <button class="exmail-button" type="button" :disabled="busy" @click="run(() => load(view))">刷新</button>
       </template>
       <template #reader-extra>
