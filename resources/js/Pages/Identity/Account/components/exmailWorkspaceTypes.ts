@@ -52,6 +52,7 @@ export interface ExmailWorkspaceProps {
     address?: string | null
     subtitle?: string | null
     folders: ExmailOption[]
+    folderLinkSelected?: boolean
     folder: string
     rows: ExmailRow[]
     activeId?: string | null

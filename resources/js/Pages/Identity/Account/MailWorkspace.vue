@@ -37,6 +37,7 @@ const props = defineProps<{
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean }
     canOrders: boolean
     canSwitch?: boolean
+    canOpenSupportAllMail?: boolean
     canShareWithGreta?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
@@ -446,6 +447,9 @@ async function send() {
         <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
         <Link v-if="!account.support_readonly" class="exmail-button" href="/mail/settings">邮箱配置</Link>
       </template>
+      <template #folder-links>
+        <Link v-if="canOpenSupportAllMail" class="exmail-tab support-folder-link" href="/exmail/support-triage?view=all">全部邮件</Link>
+      </template>
       <template #alerts>
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
         <template v-for="key in ['inbox','sent']" :key="key">
@@ -621,6 +625,7 @@ async function send() {
   </AuthenticatedLayout>
 </template>
 <style scoped>
+.support-folder-link{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
 .exmail-button{border:1px solid #e1e9e4;border-radius:7px;background:white;color:#182723;padding:4px 8px;font-size:12px;text-decoration:none;white-space:nowrap}
 .exmail-button:disabled,.dialog button:disabled{opacity:.55;color:#59615c;cursor:not-allowed}
 .tag-filter{font-size:11px;color:#52645d;display:inline-flex;align-items:center;gap:4px}.tag-filter select{border:1px solid #e1e9e4;border-radius:6px;background:white;max-width:120px;font:inherit;padding:3px 5px}

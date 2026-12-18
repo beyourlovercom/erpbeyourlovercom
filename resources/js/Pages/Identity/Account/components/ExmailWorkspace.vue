@@ -158,8 +158,9 @@ onBeforeUnmount(() => {
         <section ref="box" class="exmail-box" :class="{ 'exmail-full': full }" aria-label="邮件工作台">
             <div class="exmail-bar">
                 <div class="exmail-tabs" role="group" aria-label="文件夹">
-                    <button v-for="option in folders" :key="option.id" type="button" class="exmail-tab" :aria-pressed="folder === option.id"
+                    <button v-for="option in folders" :key="option.id" type="button" class="exmail-tab" :aria-pressed="!folderLinkSelected && folder === option.id"
                         :disabled="option.disabled" @click="emit('folder', option.id)">{{ option.label }} <small v-if="option.count != null">{{ option.count }}</small></button>
+                    <slot name="folder-links" />
                 </div>
                 <div class="exmail-filters">
                     <input ref="searchInput" type="search" aria-label="搜索邮件" :placeholder="searchPlaceholder" :value="search"
