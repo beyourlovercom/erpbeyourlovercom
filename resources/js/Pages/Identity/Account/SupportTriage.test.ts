@@ -13,17 +13,25 @@ const other = { id: 10, number: 'TKT-NEXT', subject: 'Another synthetic issue', 
 const index = { data: [{ id: 'fixture', subject: 'Synthetic email', direction: 'received', receivedAt: 1767225600, associationStage: 'order_only' as const }], total: 1, prev_page_url: null, next_page_url: null }
 const reply = (tickets: unknown[], revision: number) => ({ ok: true, json: async () => ({ tickets, revision }) })
 const findButton = (w: ReturnType<typeof view>, label: string) => w.findAll('button').find(x => x.text().trim() === label)!
-const view = (enabled: boolean) => mount(SupportTriage, { props: {
-    messages: index, all: false, canSwitch: false, canLink: true, ticketLinksEnabled: enabled,
+const view = (enabled: boolean, all = false) => mount(SupportTriage, { props: {
+    messages: index, all, canSwitch: false, canLink: true, ticketLinksEnabled: enabled,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     ExmailWorkspace: { props: ['activeId', 'rows'], emits: ['action', 'open'], template:
-        '<section><button type="button" @click="$emit(\'open\', rows[0].id)">打开测试邮件</button><button type="button" @click="$emit(\'action\', { kind: \'ticket\', messageId: activeId })">打开工单关联</button><button type="button" @click="$emit(\'action\', { kind: \'order\', messageId: activeId })">打开订单关联</button><p>{{ rows[0].labels[0]?.text }}</p><slot name="panels" /></section>' },
+        '<section><button type="button" @click="$emit(\'open\', rows[0].id)">打开测试邮件</button><button type="button" @click="$emit(\'action\', { kind: \'ticket\', messageId: activeId })">打开工单关联</button><button type="button" @click="$emit(\'action\', { kind: \'order\', messageId: activeId })">打开订单关联</button><p>{{ rows[0].labels[0]?.text }}</p><nav><slot name="folder-links" /></nav><slot name="panels" /></section>' },
 } } })
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('Support Mail manual ticket relationships', () => {
+    it('puts all mail in the top folder links and marks the current view', () => {
+        const w = view(true, true)
+        const tab = w.get('nav a[href="/exmail/support-triage?view=all"]')
+        expect(tab.text()).toBe('全部邮件')
+        expect(tab.attributes('aria-current')).toBe('page')
+        w.unmount()
+    })
+
     it('reassigns with exactly one atomic replace rather than unlink then add', async () => {
         const fetch = vi.fn().mockResolvedValueOnce(reply([result], 5)).mockResolvedValueOnce(reply([{ ...other, orderNumber: '43503-VA617A' }], 5))
             .mockResolvedValueOnce(reply([other], 6))

@@ -160,7 +160,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
     <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace
       title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
-      :folders="folders" folder="inbox" :rows="projected" :active-id="active?.id" :message="message"
+      :folders="folders" folder="inbox" :folder-link-selected="all" :rows="projected" :active-id="active?.id" :message="message"
       :search="filter" :sort-direction="sortDirection" :busy="busy" can-select
       :capabilities="{ order: canLink, ticket: canLink && ticketLinksEnabled }"
       :unavailable="{ sync:'Support 自动收件，暂不提供手动同步', compose:'当前入口仅提供已收邮件索引',
@@ -169,14 +169,16 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
       :can-previous="!!messages.prev_page_url" :can-next="!!messages.next_page_url"
       search-placeholder="筛选本页主题"
       body-unavailable-text="当前只同步邮件索引。请在腾讯企业邮箱查看原正文和附件。"
-      @search="filter = $event" @sort="sortDirection = $event" @open="selected = $event"
+      @folder="all && $event === 'inbox' && router.visit(base)" @search="filter = $event" @sort="sortDirection = $event" @open="selected = $event"
       @close="closePanel" @page="page" @action="markupAction"
     >
       <template #header-actions><Link v-if="canSwitch" href="/mail?view=mailboxes" class="exmail-button">切换邮箱</Link></template>
+      <template #folder-links>
+        <Link :href="base + '?view=all'" class="exmail-tab support-folder-link" :aria-current="all ? 'page' : undefined">全部邮件</Link>
+      </template>
       <template #list-tools>
         <nav class="support-modes" aria-label="索引范围">
           <Link :href="base" :aria-current="!all ? 'page' : undefined">待归类</Link>
-          <Link :href="base + '?view=all'" :aria-current="all ? 'page' : undefined">全部索引</Link>
         </nav>
       </template>
       <template #panels>
@@ -216,6 +218,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
 </template>
 
 <style scoped>
+.support-folder-link{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}.support-folder-link[aria-current=page]{background:#e7f4ed;color:#164438;border-color:#a7c8b4}
 .support-modes{display:flex;align-items:center;gap:4px}.support-modes a{padding:3px 7px;border:1px solid #e1e9e4;border-radius:6px;color:#52645d;text-decoration:none;font-size:11px;white-space:nowrap}.support-modes a[aria-current=page]{background:#e7f4ed;color:#164438}
 .support-dialog{display:grid;place-items:center;position:fixed;inset:0;z-index:10020;background:#142b2675;padding:12px}
 .support-dialog section{background:#fff;color:#182723;border:1px solid #e1e9e4;border-radius:16px;width:min(565px,100%);max-height:92dvh;overflow:auto;padding:20px}
