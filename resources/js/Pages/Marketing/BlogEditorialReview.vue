@@ -5,8 +5,11 @@ import type { BlogEditorialDraft, BlogReviewCategory } from './blogEditorialType
 
 const props=defineProps<{draft:BlogEditorialDraft; categories:BlogReviewCategory[]; categoryError:string; configured:boolean}>()
 const emit=defineEmits<{reloadCategories:[]}>()
+const validTitle=(value:string)=>value.length<=200 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
+const recognizedTitle=validTitle(props.draft.title)
+const titleSuggestion=validTitle(props.draft.candidate_title)
 const form=useForm({
-    revision:props.draft.revision, title:props.draft.title || props.draft.candidate_title,
+    revision:props.draft.revision, title:recognizedTitle,
     seo_title:props.draft.seo_title, slug:props.draft.slug, tags:props.draft.tags.join(', '),
     category_ids:[...props.draft.category_ids], category_hint:props.draft.category_hint,
 })
@@ -36,8 +39,11 @@ function confirm(){
   <form id="blog-editorial-confirm" @submit.prevent="confirm" novalidate>
     <div class="review-layout">
       <div class="review-card"><div class="review-top"><div><h2>核对读取结果</h2><p>这里的修改只用于本次发布，不回写 Google Docs。</p></div><span class="badge">任务 #{{draft.id}}</span></div>
-        <div v-if="draft.title" class="tip" role="status">已识别文章标题。确认前可修改所有下方字段。</div>
-        <div v-else class="tip warn" role="status">{{ draft.candidate_title ? '已预填可能的标题，请对照原稿确认或改写。候选段落仍保留在正文。' : '未识别标题；可以补填，也可以留空继续。' }}</div>
+        <div v-if="recognizedTitle" class="tip" role="status">已识别文章标题。确认前可修改所有下方字段。</div>
+        <div v-else class="tip warn" role="status">
+          未识别有效标题，已留空。可以补填，也可以留空继续。
+          <template v-if="titleSuggestion"><p>标题建议：{{ titleSuggestion }}</p><button type="button" class="erp-btn erp-btn-secondary" @click="form.title=titleSuggestion">使用建议标题</button></template>
+        </div>
         <div class="review-fields">
           <label>文章标题 <small>前台正文显示</small><input v-model="form.title" maxlength="200" placeholder="在这里输入文章标题"/></label>
           <label>SEO Title <small>搜索结果标题</small><input v-model="form.seo_title" maxlength="200"/></label>
