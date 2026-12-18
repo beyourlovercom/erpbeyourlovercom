@@ -21,7 +21,7 @@ final class SupportMailTicketLinks
         $scope = compact('mailbox', 'message') + ['object_type' => 'support_ticket'];
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
-        if (in_array($op, ['search', 'add'], true)) {
+        if (in_array($op, ['search', 'add', 'replace'], true)) {
             abort_unless($user->can('orders.view'), 403);
             $term = ltrim(trim($input['query'] ?? ''), '#');
             abort_if($term === '', 422, '请输入完整订单号。');
@@ -32,7 +32,7 @@ final class SupportMailTicketLinks
                 ->where(KolOrderAccessScope::scopeFilters($user, []))->limit(2)->get();
             abort_if($matches->count() > 1, 422, '订单号不唯一，请核对原订单。');
             if ($matches->isEmpty()) {
-                abort_if($op === 'add', 404);
+                abort_if($op !== 'search', 404);
                 return [];
             }
             $order = $matches->first();
@@ -49,11 +49,19 @@ final class SupportMailTicketLinks
         if ($op === 'search') {
             $targets->limit(20);
         } else {
-            if (in_array($op, ['add', 'remove'], true)) {
+            if (in_array($op, ['add', 'remove', 'replace'], true)) {
                 abort_unless($user->hasPermission('customers.operate'), 403);
                 $ids = $input['ids'];
                 $selected = (clone $targets)->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
                 abort_unless($selected->count() === count($ids), 404);
+                if ($op === 'replace') {
+                    abort_unless(count($ids) === 1, 422, '一次只能改派到一个工单。');
+                    $existing = (clone $links)->distinct()->pluck('object_id');
+                    abort_unless($existing->count() === 1, 409, '没有唯一原工单；请刷新或逐条解除后再关联。');
+                    if ((int) $existing->first() !== $selected->first()->id) {
+                        (clone $links)->update(['removed_by' => $user->id, 'removed_at' => now()]);
+                    }
+                }
                 foreach ($selected as $ticket) {
                     $link = (clone $links)->where('object_id', $ticket->id);
                     if ($op === 'remove') {
@@ -67,7 +75,11 @@ final class SupportMailTicketLinks
             }
             $targets->whereIn('id', $links->select('object_id'));
         }
-        return $targets->orderByDesc('id')->get()->map(fn (SupportTicket $ticket) => [
+        $tickets = $targets->orderByDesc('id')->get();
+        $projection = app(SupportMailTimeline::class);
+        $viewable = $projection->viewableTicketIds($user, $tickets->modelKeys());
+        $counts = $projection->counts($user, $mailbox, $viewable);
+        return $tickets->map(fn (SupportTicket $ticket) => [
             'id' => $ticket->id,
             'number' => $ticket->ticket_number,
             'customer' => $ticket->customer?->name,
@@ -76,6 +88,8 @@ final class SupportMailTicketLinks
             'url' => $ticket->customer_id !== null
                 ? route('customers.support-tickets.show', [$ticket->customer_id, $ticket->id])
                 : route('ticket-os.show', $ticket),
-        ])->all();
+        ] + (in_array($ticket->id, $viewable, true)
+            ? ['subject' => $ticket->subject, 'mailCount' => (int) ($counts[$ticket->id] ?? 0)]
+            : []))->all();
     }
 }
