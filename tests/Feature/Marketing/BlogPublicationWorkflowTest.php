@@ -150,6 +150,67 @@ final class BlogPublicationWorkflowTest extends TestCase
         return app(BlogPublicationService::class)->submit($user->id, self::Source, base64_decode(self::Png));
     }
 
+    public function test_uploaded_blog_requires_manual_editorial_review_and_is_scoped(): void
+    {
+        $this->fakeProviders(false);
+        $user = $this->user();
+        $other = $this->user();
+        $this->actingAs($user)->post('/marketing/blog-publishing', [
+            'source_url' => self::Source,
+            'cover' => \Illuminate\Http\UploadedFile::fake()->createWithContent('cover.png', base64_decode(self::Png)),
+        ])->assertRedirect();
+        $job = BlogPublication::query()->sole();
+        $page = '/marketing/blog-publishing?review='.$job->id;
+        $review = '/marketing/blog-publishing/'.$job->id.'/review';
+        self::assertSame('editorial_review', $job->status);
+        self::assertNull($job->scheduled_at_utc);
+        self::assertNull($job->attempt_key);
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/preview') || str_ends_with($r->url(), '/blog/publish'));
+        app(BlogPublicationService::class)->drain();
+        self::assertSame('editorial_review', $job->refresh()->status);
+        $this->get($page)->assertOk()->assertInertia(fn (Assert $a) => $a
+            ->where('editorial.title','Article title')->where('editorial.seo_title','Search title')
+            ->where('editorial.category_hint','Tips')->where('editorial.has_cover',true)->missing('editorial.media'));
+        $this->get($review.'/cover')->assertOk()->assertHeader('Content-Type','image/png');
+        $payload = ['revision'=>$job->snapshot_hash,'title'=>'Editorial title','seo_title'=>'Edited SEO',
+            'slug'=>'edited-slug','tags'=>['edited', 'second'],'category_hint'=>'Tips'];
+        $this->actingAs($other)->get($page)->assertForbidden();
+        $this->get($review.'/cover')->assertForbidden();
+        $this->post($review,$payload)->assertForbidden();
+        $this->actingAs($user)->post('/marketing/blog-publishing/'.$job->id.'/decision',['action'=>'new','slug'=>'other'])->assertRedirect();
+        self::assertSame('editorial_review', $job->refresh()->status);
+        $this->post($review,[...$payload,'revision'=>str_repeat('b',64)])->assertSessionHasErrors('editorial');
+        self::assertSame('editorial_review', $job->refresh()->status);
+        $this->post($review,$payload)->assertRedirect('/marketing/blog-publishing');
+        $job->refresh();
+        self::assertSame('ready',$job->status);
+        self::assertSame('Editorial title',$job->title);
+        self::assertSame('edited-slug',$job->slug);
+        $snap = json_decode(Storage::disk('local')->get('blog-publications/'.$job->job_key.'/snapshot-'.$job->snapshot_hash.'.json'), true);
+        self::assertSame('Edited SEO',$snap['seo']['seo_title']);
+        self::assertSame(['edited','second'],$snap['tags']);
+        $attempt = $job->attempt_key;
+        $this->post($review,$payload)->assertSessionHasErrors('editorial');
+        self::assertSame($attempt,$job->refresh()->attempt_key);
+        self::assertSame(1,BlogPublication::query()->count());
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
+    public function test_editorial_confirm_with_duplicate_preserves_conflict_guard(): void
+    {
+        $this->fakeProviders();
+        $user = $this->user();
+        $service = app(BlogPublicationService::class);
+        $job = $service->submit($user->id, self::Source, base64_decode(self::Png), humanReview: true);
+        $this->actingAs($user)->post('/marketing/blog-publishing/'.$job->id.'/review', [
+            'revision'=>$job->snapshot_hash,'title'=>'Article title','seo_title'=>'Search title',
+            'slug'=>'sample-post','tags'=>['one'],'category_hint'=>'Tips'])->assertRedirect('/marketing/blog-publishing');
+        self::assertSame('needs_review',$job->refresh()->status);
+        self::assertNull($job->scheduled_at_utc);
+        $service->drain();
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/blog/publish'));
+    }
+
     public function test_readonly_oauth_and_duplicate_abandon_has_no_wordpress_write(): void
     {
         $this->fakeProviders();

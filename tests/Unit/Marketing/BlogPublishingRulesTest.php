@@ -56,6 +56,25 @@ final class BlogPublishingRulesTest extends TestCase
         $reader->extract($bytes, $article);
     }
 
+    public function test_title_style_and_uncertain_plain_line_keep_title_separate_from_article_body(): void
+    {
+        $p = static fn ($text, $type = 'NORMAL_TEXT') => ['paragraph' => ['paragraphStyle' => ['namedStyleType' => $type],
+            'elements' => [['textRun' => ['content' => $text]]]]];
+        $metadata = [$p("SEO Title: Search title\n", 'HEADING_1'), $p("Slug: sample-post\n"), $p("Tags: one\n"), $p("Category: Tips\n")];
+        $parse = fn ($line) => (new GoogleDocsArticleParser)->parse(['body'=>['content'=>[...$metadata,$line,$p('Main body')]]],null,true);
+        foreach (['TITLE','HEADING_1'] as $style) {
+            $a = $parse($p('Actual title',$style));
+            self::assertSame('Actual title',$a['title']);
+            self::assertSame('',$a['candidate_title']);
+            self::assertStringNotContainsString('Actual title',$a['html']);
+        }
+        $review = $parse($p('This might just be an opening line.'));
+        self::assertSame('',$review['title']);
+        self::assertSame('This might just be an opening line.',$review['candidate_title']);
+        self::assertStringContainsString('This might just be an opening line.',$review['html']);
+        self::assertSame('Search title',$review['seo']['seo_title']);
+    }
+
     public function test_rejects_non_google_source(): void
     {
         $this->expectException(\RuntimeException::class);

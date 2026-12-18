@@ -6,6 +6,7 @@ use App\Modules\Customers\Infrastructure\Models\Customer;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\SupportTicketService;
+use App\Modules\Support\Application\SupportMailTimeline;
 use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
 use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 final class TicketWorkbenchController
 {
@@ -46,7 +48,7 @@ final class TicketWorkbenchController
         ];
     }
 
-    public function index(Request $request): Response
+    public function index(Request $request): HttpResponse
     {
         $actor = $this->actor($request);
         $f = $request->validate([
@@ -106,18 +108,22 @@ final class TicketWorkbenchController
             $selected=SupportTicket::query()->find((int)$previewId);
             if($selected)$preview=$this->detailData($actor,$selected);
         }
-        return Inertia::render('Customers/Support/Workbench', [
+        $response = Inertia::render('Customers/Support/Workbench', [
             'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->external_order_number ?: $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
             'canViewReports' => TicketOperationsReportController::allows($actor),
-        ]);
+        ])->toResponse($request);
+        $response->headers->set('Cache-Control', 'private, no-store');
+        return $response;
     }
 
-    public function show(Request $request, SupportTicket $ticket): Response
+    public function show(Request $request, SupportTicket $ticket): HttpResponse
     {
-        return Inertia::render('Customers/Support/WorkbenchDetail',$this->detailData($this->actor($request),$ticket));
+        $response = Inertia::render('Customers/Support/WorkbenchDetail', $this->detailData($this->actor($request), $ticket))->toResponse($request);
+        $response->headers->set('Cache-Control', 'private, no-store');
+        return $response;
     }
 
     private function detailData(User $actor,SupportTicket $ticket):array
@@ -138,6 +144,7 @@ final class TicketWorkbenchController
                 'items' => $o->items->map(fn ($i) => ['id' => $i->id, 'sku' => $i->sku, 'name' => $i->product_summary, 'quantity' => $i->quantity])->values(),
             ])->values(),
             'diagnoses' => $diagnoses,
+            'mailTimeline' => app(SupportMailTimeline::class)->detail($actor, $ticket->id, $links->isNotEmpty() && $orders->count() === $links->unique()->count()),
             'simpleOperationsEnabled' => (bool) config('ticket_os.simple_operations_enabled'),
             'canRegisterLostParcel' => (bool) config('ticket_os.simple_operations_enabled') && $actor->can('logistics.view'),
             'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
