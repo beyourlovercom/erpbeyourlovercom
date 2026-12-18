@@ -152,11 +152,11 @@ final class PersonalMailNavigationTest extends TestCase
                 ->where('entries.4.url','/mail/newsletter')->where('entries.5.url','/mail/vita')->where('entries.6.url','/mail/greta')
                 ->where('entries.6.sourceLabel',null)->missing('entries.0.auth_secret'));
         foreach (['hiko','pr','newsletter','vita','greta'] as $entry) {
-            $this->get('/mail/'.$entry,['X-Inertia'=>'true'])->assertOk()
-                ->assertJsonPath('component','Identity/Account/ExmailPlaceholder')
-                ->assertJsonPath('props.placeholder.key',$entry)
-                ->assertJsonPath('props.placeholder.status','unavailable')
-                ->assertJsonMissingPath('props.messages');
+            $this->get('/mail/'.$entry)->assertOk()->assertInertia(fn (Assert $p) => $p
+                ->component('Identity/Account/ExmailPlaceholder')
+                ->where('placeholder.key',$entry)
+                ->where('placeholder.status','unavailable')
+                ->missing('messages'));
         }
         $this->get('/mail/andy')->assertRedirect('/mail/workspace/'.self::A);
         $this->get('/mail/support')->assertRedirect('/exmail/support-triage');
