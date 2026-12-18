@@ -25,6 +25,13 @@ final class WooCommerceOrderStatusOutboundService
         $aggregate = $this->aggregateStatus->reconcile($order);
         /** @var Order $root */
         $root = $aggregate['root'];
+        if ($aggregate['protected'] ?? false) {
+            return ['status' => 'conflict', 'aggregate' => $aggregate['aggregate'], 'reason' => 'protected_order_status'];
+        }
+        if ($aggregate['oversea_completion_unverified'] ?? false) {
+            return ['status' => 'blocked_tracking_not_verified', 'aggregate' => $aggregate['aggregate'],
+                'woo_status' => $aggregate['woo_status'], 'reason' => 'oversea_physical_or_review_proof_not_verified'];
+        }
         $root->loadMissing('externalReferences');
         $sourceType = $root->source_type instanceof \BackedEnum ? $root->source_type->value : (string) $root->source_type;
         if ($sourceType !== 'woocommerce') {

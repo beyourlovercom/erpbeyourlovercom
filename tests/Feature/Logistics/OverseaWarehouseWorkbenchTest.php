@@ -3041,6 +3041,37 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $order->id, 'progress' => 'shipped']);
     }
 
+    public function test_gated_new_tracking_authorized_confirmation_completes_erp_and_keeps_moreplus_draft_without_proof(): void
+    {
+        Http::fake();
+        config(['tracking_sync_v2.oversea_erp_completion_enabled' => true]);
+        $operator = $this->userWith(['logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['logistics.view']);
+        $warehouses = $this->warehouses();
+        $plain = $this->orderAt($warehouses['US-SM'], '007-G-AUTO-FINISH-SM');
+        $draft = $this->orderAt($warehouses['US-SM'], '007-G-AUTO-DRAFT-SM');
+        $moreplus = $this->orderAt($warehouses['US-LA'], '007-G-AUTO-PROOF-LA');
+        foreach ([$plain,$draft,$moreplus] as $order) {
+            $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+            $order->shipment()->update(['carrier'=>'USPS']);
+        }
+        $url = "/logistics/oversea/orders/{$plain->id}/draft";
+        $payload = ['tracking_number'=>'9400111899223856988123','confirm_shipped'=>true];
+        $this->actingAs($viewer)->patchJson($url,$payload)->assertForbidden();
+        $this->actingAs($operator)->patchJson($url,$payload)->assertOk()->assertJsonPath('auto_shipped',true);
+        $this->assertDatabaseHas('orders',['id'=>$plain->id,'order_status'=>'completed']);
+        $this->assertDatabaseHas('shipments',['order_id'=>$plain->id,'shipment_status'=>'shipped','tracking_number'=>$payload['tracking_number']]);
+        $this->assertDatabaseHas('audit_records',['action'=>'order.oversea_tracking_completed','entity_id'=>(string) $plain->id]);
+        $this->patchJson("/logistics/oversea/orders/{$draft->id}/draft",['tracking_number'=>'9400111899223856988124'])
+            ->assertOk()->assertJsonPath('auto_shipped',false);
+        $this->assertDatabaseHas('shipments',['order_id'=>$draft->id,'shipment_status'=>'pending','shipped_at'=>null]);
+        $this->patchJson("/logistics/oversea/orders/{$moreplus->id}/draft",['tracking_number'=>'9400111899223856988125','confirm_shipped'=>true])
+            ->assertOk()->assertJsonPath('auto_shipped',false);
+        $this->assertDatabaseHas('shipments',['order_id'=>$moreplus->id,'shipment_status'=>'pending','shipped_at'=>null]);
+        $this->assertDatabaseCount('sync_outbox',0);
+        Http::assertNothingSent();
+    }
+
     public function test_bulk_ship_requires_operator_and_previews_without_writes_then_is_one_use(): void
     {
         $operator = $this->userWith(['logistics.view', 'logistics.operate']);

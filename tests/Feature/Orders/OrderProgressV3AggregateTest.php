@@ -6,6 +6,8 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\ShipmentAggregateStatusService;
+use Illuminate\Support\Facades\Http;
 use App\Modules\Orders\Application\OrderProgressQuery;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
@@ -168,6 +170,102 @@ final class OrderProgressV3AggregateTest extends TestCase
         $b->forceFill(['workflow_status' => 'sending'])->save();
         self::assertSame('partially_shipped', $this->phase($root));
         self::assertSame('TRACK-C', $c->fresh()->shipment->tracking_number);
+    }
+
+    public function test_overseas_promotion_covers_non_woo_sources_without_creating_or_guessing_a_woo_order(): void
+    {
+        Http::fake();
+        $warehouse = Warehouse::where('code', 'US-NY')->firstOrFail();
+        $service = app(ShipmentAggregateStatusService::class);
+        foreach ([
+            ['website','customer','shipping','completed'],
+            ['manual','customer','shipping','completed'],
+            ['manual_other','customer','shipping','completed'],
+            ['kol','kol_fulfillment','shipping','completed'],
+            ['kol','kol_fulfillment','published','published'],
+        ] as $n => [$source,$kind,$workflow,$expected]) {
+            $order = $this->order('AUTO-'.$n);
+            $order->forceFill(['source_type'=>$source,'order_kind'=>$kind,'workflow_status'=>$workflow,'order_status'=>'shipped'])->save();
+            $shipment = $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped',
+                'shipped_at'=>now(),'tracking_number'=>'AUTO-TRACK-'.$n,'carrier'=>'USPS']);
+            $shipment->overseaReview()->create(['status'=>'approved','reviewed_warehouse_id'=>$warehouse->id,'reviewed_at'=>now()]);
+            config(['tracking_sync_v2.oversea_erp_completion_enabled'=>false]);
+            $service->reconcile($order,promoteOversea:true);
+            self::assertSame('shipped',$order->fresh()->order_status->value);
+            config(['tracking_sync_v2.oversea_erp_completion_enabled'=>true]);
+            $service->reconcile($order); // No backfill from a passive reconciliation.
+            self::assertSame('shipped',$order->fresh()->order_status->value);
+            $service->reconcile($order,promoteOversea:true);
+            self::assertSame($expected,$this->phase($order));
+            self::assertSame('shipped',$shipment->fresh()->shipment_status);
+            self::assertSame($expected==='completed'?'completed':'shipped',$order->fresh()->order_status->value);
+            self::assertSame(0,$order->externalReferences()->count());
+            if ($expected === 'completed') {
+                self::assertTrue(app(OrderProgressQuery::class)->applyPhase(Order::query(),'completed')->whereKey($order->id)->exists());
+                self::assertFalse(app(OrderProgressQuery::class)->applyPhase(Order::query(),'shipping')->whereKey($order->id)->exists());
+            }
+        }
+        $this->assertDatabaseCount('sync_outbox',0);
+        Http::assertNothingSent();
+    }
+
+    public function test_overseas_promotion_waits_for_split_and_protects_manual_exception_and_amazon(): void
+    {
+        config(['tracking_sync_v2.oversea_erp_completion_enabled'=>true]);
+        $service = app(ShipmentAggregateStatusService::class);
+        $root = $this->order('AUTO-SPLIT');
+        $foreign = $this->order('AUTO-A', $root);
+        $domestic = $this->order('AUTO-B', $root);
+        $warehouse = Warehouse::where('code','US-NY')->firstOrFail();
+        $foreignShipment = $foreign->shipment()->create(['warehouse_id'=>$warehouse->id,'carrier'=>'USPS','shipment_status'=>'shipped','shipped_at'=>now(),'tracking_number'=>'AUTO-SPLIT-A']);
+        $foreignShipment->overseaReview()->create(['status'=>'approved','reviewed_warehouse_id'=>$warehouse->id,'reviewed_at'=>now()]);
+        $factory = Warehouse::where('code','FACTORY')->firstOrFail();
+        $domesticShipment = $domestic->shipment()->create(['warehouse_id'=>$factory->id,'carrier'=>'4PX','shipment_status'=>'pending']);
+        $service->reconcile($foreign,promoteOversea:true);
+        self::assertSame('completed',$foreign->fresh()->order_status->value);
+        self::assertSame('pending_shipment',$root->fresh()->order_status->value);
+        self::assertSame('partially_shipped',$this->phase($root));
+        $domesticShipment->update(['shipment_status'=>'shipped','shipped_at'=>now(),'tracking_number'=>'AUTO-SPLIT-B']);
+        $domestic->forceFill(['workflow_status'=>'claims', 'order_status'=>'shipped'])->save();
+        $service->reconcile($domestic,promoteOversea:true);
+        self::assertSame('pending_shipment',$root->fresh()->order_status->value);
+        $domestic->forceFill(['workflow_status'=>null])->save();
+        $service->reconcile($domestic,promoteOversea:true);
+        self::assertSame('completed',$root->fresh()->order_status->value);
+        self::assertSame('completed',$this->phase($root));
+        self::assertSame('shipping',$this->phase($domestic));
+        $domesticShipment->update(['shipment_status'=>'pending','shipped_at'=>null]);
+        $service->reconcile($foreign);
+        self::assertSame('completed',$root->fresh()->order_status->value);
+
+        $amazon = $this->order('AUTO-AMAZON');
+        $amazon->shipment()->create(['warehouse_id'=>Warehouse::where('code','US-AMZ')->firstOrFail()->id,
+            'carrier'=>'UPS','shipment_status'=>'shipped','shipped_at'=>now(),'tracking_number'=>'AUTO-AMZ']);
+        $service->reconcile($amazon,promoteOversea:true);
+        self::assertSame('pending_shipment',$amazon->fresh()->order_status->value);
+    }
+
+    public function test_overseas_promotion_never_restores_cancelled_archived_returned_or_superseded_records(): void
+    {
+        config(['tracking_sync_v2.oversea_erp_completion_enabled'=>true]);
+        $service = app(ShipmentAggregateStatusService::class);
+        $warehouse = Warehouse::where('code','US-NY')->firstOrFail();
+        foreach ([
+            ['order_status'=>'cancelled'],
+            ['workflow_status'=>'returned_follow_up'],
+            ['archived_at'=>now()],
+            ['operational_archived_at'=>now()],
+            ['fulfillment_role'=>Order::SUPERSEDED_FULFILLMENT_ROLE],
+        ] as $n => $hold) {
+            $order = $this->order('PROTECTED-'.$n);
+            $order->forceFill($hold)->save();
+            $shipment = $order->shipment()->create(['warehouse_id'=>$warehouse->id,'carrier'=>'USPS',
+                'shipment_status'=>'shipped','shipped_at'=>now(),'tracking_number'=>'PROTECTED-'.$n]);
+            $shipment->overseaReview()->create(['status'=>'approved','reviewed_warehouse_id'=>$warehouse->id,'reviewed_at'=>now()]);
+            $before = $order->fresh()->getRawOriginal();
+            self::assertTrue($service->reconcile($order,promoteOversea:true)['protected']);
+            self::assertSame($before,$order->fresh()->getRawOriginal());
+        }
     }
 
     private function phase(Order $order): string

@@ -9,6 +9,7 @@ return [
     // ERP1 overseas-only cutover; never enables domestic/global immediate dispatch.
     // Exclusive status outbox cutover: never drain pre-release legacy intents.
     'oversea_status_min_outbox_id' => env('TRACKING_SYNC_V2_OVERSEA_STATUS_MIN_OUTBOX_ID'),
+    'oversea_erp_completion_enabled' => env('TRACKING_SYNC_V2_OVERSEA_ERP_COMPLETION_ENABLED', false),
     'oversea_immediate_enabled' => env('TRACKING_SYNC_V2_OVERSEA_IMMEDIATE_ENABLED', false),
     'immediate_enabled' => env('TRACKING_SYNC_V2_IMMEDIATE_ENABLED', false),
     // Independent fail-closed cutover gate. Default OFF even if the boolean flips.

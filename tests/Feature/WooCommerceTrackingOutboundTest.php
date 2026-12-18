@@ -63,6 +63,42 @@ final class WooCommerceTrackingOutboundTest extends TestCase
         ]);
     }
 
+    public function test_overseas_completion_tracks_only_a_verified_bound_order_and_stops_if_refunded_locally(): void
+    {
+        config(['tracking_sync_v2.oversea_erp_completion_enabled'=>true]);
+        $gateway = new FakeWooCommerceTrackingGateway;
+        $this->app->instance(WooCommerceTrackingGateway::class, $gateway);
+        [$user, $order] = $this->scenario();
+        $warehouse = \App\Modules\Inventory\Infrastructure\Models\Warehouse::where('code','DE')->firstOrFail();
+        $order->shipment()->update(['warehouse_id'=>$warehouse->id]);
+        $order->shipment()->firstOrFail()->overseaReview()->create([
+            'status'=>'approved','reviewed_warehouse_id'=>$warehouse->id,'reviewed_at'=>now(),
+        ]);
+        app(\App\Modules\Logistics\Application\ShipmentAggregateStatusService::class)
+            ->reconcile($order->fresh(),$user,promoteOversea:true);
+        $this->assertDatabaseHas('orders',['id'=>$order->id,'order_status'=>'completed']);
+        $service = app(WooCommerceTrackingOutboundService::class);
+        $first = $service->pushOne($order->fresh(),$user);
+        $second = $service->pushOne($order->fresh(),$user);
+        $this->assertSame('completed',$first['order_status_sync']);
+        $this->assertSame('completed',$second['order_status_sync']);
+        $this->assertSame(1,$gateway->calls);
+        $this->assertSame(1,$gateway->statusCalls);
+        $this->assertDatabaseCount('sync_outbox',2);
+        $order->forceFill(['workflow_status'=>'refunded'])->save();
+        $result = app(\App\Modules\Sync\Application\WooCommerceOrderStatusOutboundService::class)->pushOne($order->fresh());
+        $this->assertSame('conflict',$result['status']);
+        try {
+            $service->pushOne($order->fresh(),$user);
+            self::fail('Protected order should not enqueue tracking');
+        } catch (\DomainException $error) {
+            $this->assertStringContainsString('受保护',$error->getMessage());
+        }
+        $this->assertSame(1,$gateway->calls);
+        $this->assertSame(1,$gateway->statusCalls);
+        $this->assertDatabaseCount('sync_outbox',2);
+    }
+
     public function test_explicit_manual_rechecks_completed_outbox_and_restores_remote_processing(): void
     {
         $gateway = new FakeWooCommerceTrackingGateway;
