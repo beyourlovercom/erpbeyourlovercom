@@ -4,7 +4,7 @@ import axios from 'axios'
 import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import { onlyLinkedOrderPath } from './components/mailOrderDestination'
+import { onlyLinkedOrderPath, orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 
@@ -291,6 +291,7 @@ onMounted(() => {
     }, 15000)
 })
 onBeforeUnmount(() => clearInterval(timer))
+function linkedOrderPath(order: Order) { return orderDetailPath(order, window.location.origin) }
 function open(p: string) {
     panel.value = p
     error.value = ''
@@ -521,8 +522,15 @@ async function send() {
                                 ><button v-if="panel === '标注'" class="primary" @click="run(assign)">保存</button>
                             </div></template
                         >
-                        <template v-else-if="panel === '关联订单'"
-                            ><form
+                        <template v-else-if="panel === '关联订单'">
+                            <div v-if="orders.length" aria-label="已关联订单">
+                                <strong>已关联订单</strong>
+                                <div v-for="o in orders" :key="'linked-' + o.id" class="field">
+                                    <Link v-if="linkedOrderPath(o)" :href="linkedOrderPath(o)!" :aria-label="'查看订单 ' + o.number">{{ o.number }}</Link>
+                                    <span v-else>{{ o.number }}</span>
+                                </div>
+                            </div>
+                            <form
                                 class="search"
                                 @submit.prevent="
                                     run(async () => {
