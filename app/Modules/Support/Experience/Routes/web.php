@@ -21,6 +21,7 @@ Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->gr
     Route::get('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'index'])->whereNumber('ticket')->name('factory-cases.index');
     Route::post('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'store'])->whereNumber('ticket')->name('factory-cases.store');
     Route::get('/{ticket}/factory-cases/{case}/evidence', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'evidence'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.evidence');
+    Route::post('/{ticket}/factory-cases/{case}/export', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'export'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.export');
     Route::get('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'index'])->name('index');
     Route::get('/quality', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'quality'])->name('quality');
     Route::post('/', [\App\Modules\Support\Experience\Controllers\TicketWorkbenchController::class, 'store'])->name('store');

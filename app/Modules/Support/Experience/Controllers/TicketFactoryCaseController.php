@@ -8,15 +8,20 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\OrderKind;
+use App\Modules\Orders\Application\OrderSourceType;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderItem;
+use App\Modules\Support\Application\TicketOS\FactoryCaseWorkbook;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class TicketFactoryCaseController
@@ -159,6 +164,47 @@ final class TicketFactoryCaseController
             throw $e;
         }
         return response()->json($result,$result['created'] ? 201 : 200)->header('Cache-Control','private, no-store');
+    }
+
+    public function export(Request $request, SupportTicket $ticket, int $case, FactoryCaseWorkbook $workbook): StreamedResponse
+    {
+        $actor = $this->actor($request);
+        $record = DB::table(self::TABLE)->where('support_ticket_id',$ticket->id)->where('id',$case)
+            ->firstOrFail(['order_id','order_item_id','diagnosis_id','created_at','external_order_number','sku','replacement_quantity']);
+        $order = $this->linkedOrder($actor,$ticket,(int)$record->order_id);
+        $item = OrderItem::query()->where('order_id',$order->id)->findOrFail($record->order_item_id);
+        $category = DB::table('support_ticket_diagnoses')->where('support_ticket_id',$ticket->id)
+            ->where('order_item_id',$item->id)->where('id',$record->diagnosis_id)->value('category');
+        abort_if($category === null,404);
+        $payload = $request->validate(['factory_details'=>['nullable','string','max:240']]);
+        $details = trim((string)($payload['factory_details'] ?? ''));
+        if (preg_match('~https?://|www[.]|\b[^\s@]+@[^\s@]+[.][^\s@]+|\d(?:[ .()-]*\d){6,}~iu',$details)) {
+            throw ValidationException::withMessages(['factory_details'=>'请移除网址、邮箱或电话号码等不应交给工厂的信息。']);
+        }
+        if ($details === '') {
+            $details = match ($category) {
+                'charging'=>'充电故障','function'=>'功能失效','structure'=>'结构问题',
+                'appearance'=>'外观问题','packaging'=>'包装问题',default=>'其他产品问题',
+            };
+        }
+        $platform = match ($order->source_type) {
+            OrderSourceType::WooCommerce=>'WooCommerce',
+            OrderSourceType::Website=>'网站',
+            OrderSourceType::Manual,OrderSourceType::ManualOther=>'手工登记',
+            OrderSourceType::Collaboration=>'合作订单',
+            default=>'',
+        };
+        // The purchaser's free text and raw diagnosis/evidence never leave the ERP.
+        $product = trim((string)($item->sourceProduct?->name ?? $item->product?->name ?? '')) ?: $record->sku;
+        $date = CarbonImmutable::parse($record->created_at,'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d');
+        $book = $workbook->build($date,$platform,$record->external_order_number,$product,$record->sku,(int)$record->replacement_quantity,$details);
+        return response()->streamDownload(static function () use ($book): void {
+            try { (new Xlsx($book))->save('php://output'); }
+            finally { $book->disconnectWorksheets(); }
+        },'factory-after-sales.xlsx',[
+            'Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control'=>'private, no-store','X-Content-Type-Options'=>'nosniff',
+        ]);
     }
 
     public function evidence(Request $request, SupportTicket $ticket, int $case): StreamedResponse

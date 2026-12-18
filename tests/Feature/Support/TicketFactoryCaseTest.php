@@ -11,6 +11,8 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 final class TicketFactoryCaseTest extends TestCase
@@ -29,6 +31,7 @@ final class TicketFactoryCaseTest extends TestCase
                 Route::get('/',[TicketFactoryCaseController::class,'index'])->name('ticket-os.factory-cases.index');
                 Route::post('/',[TicketFactoryCaseController::class,'store']);
                 Route::get('/{case}/evidence',[TicketFactoryCaseController::class,'evidence'])->whereNumber('case');
+                Route::post('/{case}/export',[TicketFactoryCaseController::class,'export'])->whereNumber('case');
             });
         }
     }
@@ -98,6 +101,62 @@ final class TicketFactoryCaseTest extends TestCase
         DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
         $this->getJson($url)->assertOk()->assertJsonCount(0,'cases');
         $this->get($download)->assertNotFound();
+    }
+
+    public function test_factory_export_contains_only_scoped_external_cells_and_preserves_the_template(): void
+    {
+        $actor = $this->actor(true);
+        [$ticket,$order,$diagnosis,$customer] = $this->fixture($actor);
+        $url = '/ticket-os/'.$ticket.'/factory-cases';
+        $productId = DB::table('products')->insertGetId(['sku'=>'0000123','name'=>'Fixture public catalog product','is_active'=>true]);
+        DB::table('orders')->where('id',$order)->update(['source_type'=>'woocommerce','external_order_number'=>'000123456789']);
+        DB::table('order_items')->where('order_id',$order)->update([
+            'product_id'=>$productId,'sku'=>'0000123','product_summary'=>'private order personalization customer@example.invalid',
+        ]);
+        DB::table('support_ticket_diagnoses')->where('id',$diagnosis)->update(['root_cause'=>'private internal note customer@example.invalid']);
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-31T20:00:00Z'));
+        $this->actingAs($actor)->postJson($url,['diagnosis_id'=>$diagnosis,'replacement_quantity'=>1,'evidence'=>$this->upload()])
+            ->assertCreated();
+        $case = DB::table('support_ticket_factory_cases')->first();
+        $download = $url.'/'.$case->id.'/export';
+        $this->getJson($download)->assertMethodNotAllowed();
+        $this->actingAs($this->actor(false,false))->postJson($download)->assertForbidden();
+        $another = DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Other','status'=>'open','priority'=>'normal','source_type'=>'manual']);
+        $this->actingAs($actor)->postJson('/ticket-os/'.$another.'/factory-cases/'.$case->id.'/export')->assertNotFound();
+        config(['ticket_os.simple_operations_enabled'=>false]);
+        $this->postJson($download)->assertNotFound();
+        config(['ticket_os.simple_operations_enabled'=>true]);
+        $this->postJson($download,['factory_details'=>'email my-client@example.invalid'])->assertUnprocessable()->assertJsonValidationErrors('factory_details');
+        $this->postJson($download,['factory_details'=>'请联系 123-456-7890'])->assertUnprocessable()->assertJsonValidationErrors('factory_details');
+        $this->postJson($download,['factory_details'=>str_repeat('字',241)])->assertUnprocessable()->assertJsonValidationErrors('factory_details');
+
+        foreach ([''=>'功能失效','=坏掉'=>'=坏掉'] as $input=>$expected) {
+            $response = $this->postJson($download,['factory_details'=>$input])->assertOk()->assertDownload('factory-after-sales.xlsx')
+                ->assertHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                ->assertHeader('X-Content-Type-Options','nosniff');
+            $file = tempnam(sys_get_temp_dir(),'factory-xlsx-');
+            try {
+                file_put_contents($file,$response->streamedContent());
+                $book = IOFactory::createReader('Xlsx')->load($file);
+                $sheet = $book->getActiveSheet();
+                self::assertSame(['2027年'],$book->getSheetNames());
+                self::assertSame([
+                    ['日期','平台','订单号','购买产品','SKU','补货数量','问题明细','处理方式','寄回单号','处理进度','处理结果'],
+                    ['2027-01-01','WooCommerce','000123456789','Fixture public catalog product','0000123',1,$expected,'工厂补货',null,null,null],
+                ],$sheet->rangeToArray('A1:K2',null,false,false));
+                foreach (['C','E','G'] as $column) self::assertSame(DataType::TYPE_STRING,$sheet->getCell($column.'2')->getDataType());
+                self::assertSame(DataType::TYPE_NUMERIC,$sheet->getCell('F2')->getDataType());
+                self::assertSame('FBE5D6',$sheet->getStyle('A1')->getFill()->getStartColor()->getRGB());
+                self::assertSame(30.75,$sheet->getRowDimension(1)->getRowHeight());
+                self::assertSame('A1:K2',$sheet->getAutoFilter()->getRange());
+                $book->disconnectWorksheets();
+            } finally { unlink($file); }
+        }
+
+        $this->assertDatabaseCount('order_note_entries',1);
+        self::assertEquals($case,DB::table('support_ticket_factory_cases')->first());
+        DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
+        $this->postJson($download)->assertNotFound();
     }
 
     public function test_feature_off_wrong_quantity_and_unlinked_item_fail_before_writes(): void

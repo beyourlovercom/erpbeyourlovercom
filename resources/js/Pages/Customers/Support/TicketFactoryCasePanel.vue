@@ -18,6 +18,8 @@ const busy=ref(false)
 const loading=ref(false)
 const error=ref('')
 const notice=ref('')
+const exportNotes=ref<Record<number,string>>({})
+const exportCaseId=ref<number|null>(null)
 let loadSequence=0
 function reset(){diagnosis.value='';quantity.value=1;evidence.value=null;if(uploader.value)uploader.value.value=''}
 async function load(){
@@ -33,7 +35,7 @@ async function load(){
   }catch(e){if(url.value===target && sequence===loadSequence){choices.value=[];error.value=(e as Error).message}}
   finally{if(url.value===target && sequence===loadSequence)loading.value=false}
 }
-watch(url,()=>{cases.value=[];choices.value=[];notice.value='';busy.value=false;reset();void load()},{immediate:true})
+watch(url,()=>{cases.value=[];choices.value=[];notice.value='';busy.value=false;exportNotes.value={};exportCaseId.value=null;reset();void load()},{immediate:true})
 watch(()=>props.diagnoses,()=>{void load()})
 async function submit(){
   if(!evidence.value || !selected.value || busy.value || loading.value)return
@@ -51,6 +53,31 @@ async function submit(){
     if(url.value===target){reset();await load();notice.value=data.created?'已登记，问题原因已追加到订单备注。':'这笔之前已登记，没有重复追加备注。'}
   }catch(e){if(url.value===target)error.value=(e as Error).message||'保存失败。'}
   finally{if(url.value===target)busy.value=false}
+}
+async function downloadFactoryWorkbook(caseId:number) {
+  if(exportCaseId.value!==null)return
+  const target=url.value
+  exportCaseId.value=caseId
+  error.value=''
+  try {
+    const r=await fetch(target+'/'+caseId+'/export',{
+      method:'POST', credentials:'same-origin', redirect:'error',
+      headers:{'Content-Type':'application/json', Accept:'application/json', ...currentCsrfHeaders()},
+      body:JSON.stringify({factory_details:exportNotes.value[caseId]??''}),
+    })
+    if(!r.ok){
+      const body=await r.json()
+      throw new Error(body.errors?.factory_details?.[0]??'无法下载工厂售后登记表。')
+    }
+    if(url.value!==target)return
+    const href=URL.createObjectURL(await r.blob())
+    const link=document.createElement('a')
+    link.href=href
+    link.download='factory-after-sales.xlsx'
+    link.click()
+    window.setTimeout(()=>URL.revokeObjectURL(href),1000)
+  }catch(e){if(url.value===target)error.value=(e as Error).message||'下载失败。'}
+  finally{if(url.value===target)exportCaseId.value=null}
 }
 </script>
 
@@ -82,10 +109,19 @@ async function submit(){
     <strong>{{row.external_order_number}} · {{row.sku}} × {{row.replacement_quantity}}</strong>
     <p>{{row.issue_reason}}</p>
     <a :href="url+'/'+row.id+'/evidence'">下载证据：{{row.evidence_name}}</a>
+    <form class="factory-export" @submit.prevent="downloadFactoryWorkbook(row.id)">
+      <label>工厂可见的问题明细（选填）
+        <textarea v-model="exportNotes[row.id]" class="erp-textarea" rows="2" maxlength="240" placeholder="留空则使用故障分类；请勿填写姓名、地址或联系方式。"></textarea>
+      </label>
+      <button type="submit" class="erp-btn erp-btn-secondary" :disabled="exportCaseId!==null">
+        {{exportCaseId===row.id?'生成中…':'下载工厂售后登记表'}}
+      </button>
+      <small>仅写入下载文件，不保存、不自动发送。</small>
+    </form>
   </div>
 </article>
 </template>
 
 <style scoped>
-.factory-fields,.factory-fields label{display:grid;gap:6px}.factory-fields{margin-bottom:12px}.factory-preview{display:grid;gap:6px;margin:0;padding:10px;background:#f6f8f9;overflow-wrap:anywhere}.factory-preview div{display:grid;grid-template-columns:7rem 1fr;gap:6px}.factory-preview dt{font-weight:600}.factory-preview dd{margin:0}.factory-case{border-top:1px solid #dfe5e7;padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
+.factory-fields,.factory-fields label{display:grid;gap:6px}.factory-fields{margin-bottom:12px}.factory-preview{display:grid;gap:6px;margin:0;padding:10px;background:#f6f8f9;overflow-wrap:anywhere}.factory-preview div{display:grid;grid-template-columns:7rem 1fr;gap:6px}.factory-preview dt{font-weight:600}.factory-preview dd{margin:0}.factory-export,.factory-export label{display:grid;gap:6px}.factory-export{margin-top:8px;justify-items:start}.factory-export label{width:100%}.factory-case{border-top:1px solid #dfe5e7;padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
 </style>
