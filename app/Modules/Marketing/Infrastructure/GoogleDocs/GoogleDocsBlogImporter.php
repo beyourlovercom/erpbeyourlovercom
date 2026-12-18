@@ -14,7 +14,7 @@ final class GoogleDocsBlogImporter
 
     private const MaxTotal = 12582912;
 
-    public function import(array $source, string $cover): array
+    public function import(array $source, string $cover, bool $editorial = false): array
     {
         $token = $this->accessToken();
         $response = Http::withToken($token)->acceptJson()->withoutRedirecting()->connectTimeout(5)->timeout(30)
@@ -22,7 +22,7 @@ final class GoogleDocsBlogImporter
         if (! $response->successful() || ! is_array($response->json())) {
             throw new RuntimeException('Google Docs read failed; verify the approved writer OAuth account has access.');
         }
-        $article = (new GoogleDocsArticleParser)->parse($response->json(), $source['tab']);
+        $article = (new GoogleDocsArticleParser)->parse($response->json(), $source['tab'], $editorial);
         $media = ['cover' => $this->image($cover)];
         $total = strlen($cover);
         $images = [];
