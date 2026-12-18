@@ -3,6 +3,8 @@
 namespace App\Modules\Sync\Application;
 
 use App\Modules\Logistics\Application\AfterShipCarrierCatalog;
+use App\Modules\Logistics\Application\OverseaShipmentCompletion;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -255,6 +257,11 @@ final class WooCommerceTrackingOutboundService
         }
 
         $shipment = $order->shipment;
+        if (OverseaShipmentCompletion::enabled() && $order instanceof Order && $root instanceof Order
+            && OverseaShipmentCompletion::hasOverseaShipment($order)
+            && (OverseaShipmentCompletion::protected($order) || OverseaShipmentCompletion::protected($root))) {
+            throw new DomainException('受保护的海外订单不得写回 Tracking。');
+        }
         if (! $shipment || $shipment->shipment_status !== 'shipped') {
             throw new DomainException('订单尚未完成发货，不能写回 Tracking。');
         }

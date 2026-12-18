@@ -2,6 +2,8 @@
 
 namespace App\Modules\Orders\Application;
 
+use App\Modules\Logistics\Application\OverseaShipmentCompletion;
+use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -265,7 +267,10 @@ final class OrderProgressQuery
                     ->orWhereHas('originalFulfillmentChildren', fn (Builder $child) => $this->directConflict($child));
             }),
             'shipping' => $orders->whereHas('shipment', fn ($s) => $s
-                ->where('shipment_status', 'shipped')->whereNotNull('tracking_number')->where('tracking_number', '!=', '')),
+                ->where('shipment_status', 'shipped')->whereNotNull('tracking_number')->where('tracking_number', '!=', ''))
+                ->when(OverseaShipmentCompletion::enabled(), fn (Builder $q) => $q->whereNot(fn (Builder $completed) => $completed
+                    ->whereIn('order_status', ['completed', 'completed_delivered'])
+                    ->whereHas('shipment.warehouse', fn ($w) => $w->whereIn('code', array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY))))),
             'completed' => $orders->whereIn('order_status', ['completed', 'completed_delivered']),
             default => $orders->whereRaw('1=0'),
         };
