@@ -70,6 +70,12 @@ final class TicketFactoryCaseTest extends TestCase
         $url='/ticket-os/'.$ticket.'/factory-cases';
         $post=['diagnosis_id'=>$diag,'replacement_quantity'=>1];
         $this->getJson($url)->assertUnauthorized();
+        $this->actingAs($this->actor(false))->getJson($url)->assertOk()->assertJsonCount(0,'choices');
+        $this->actingAs($actor)->getJson($url)->assertOk()->assertJsonCount(1,'choices')
+            ->assertJsonPath('choices.0.diagnosis_id',$diag)
+            ->assertJsonPath('choices.0.external_order_number','BYL-FRONT-1')
+            ->assertJsonPath('choices.0.sku','T5-SKU')->assertJsonPath('choices.0.issue_reason','开关损坏')
+            ->assertJsonMissingPath('choices.0.internal_order_number');
         $this->actingAs($this->actor(false))->postJson($url,$post+['evidence'=>$this->upload()])->assertForbidden();
         $this->actingAs($actor)->postJson($url,$post+['evidence'=>$this->upload()])->assertCreated()->assertJsonPath('created',true);
         $case=DB::table('support_ticket_factory_cases')->first();
@@ -84,7 +90,7 @@ final class TicketFactoryCaseTest extends TestCase
         $this->assertDatabaseCount('order_note_entries',2);
         $this->assertDatabaseCount('support_ticket_factory_cases',1);
         $download=$url.'/'.$case->id.'/evidence';
-        $this->getJson($url)->assertOk()->assertJsonPath('cases.0.id',$case->id)->assertJsonMissingPath('cases.0.evidence_path');
+        $this->getJson($url)->assertOk()->assertJsonPath('cases.0.id',$case->id)->assertJsonCount(0,'choices')->assertJsonMissingPath('cases.0.evidence_path');
         $this->get($download)->assertOk()->assertDownload('issue.pdf')->assertHeader('X-Content-Type-Options','nosniff');
         $this->actingAs($this->actor(false,false))->get($download)->assertForbidden();
         $other=DB::table('support_tickets')->insertGetId(['customer_id'=>$customer,'subject'=>'Unlinked ticket','status'=>'open','priority'=>'normal','source_type'=>'manual']);
@@ -97,14 +103,20 @@ final class TicketFactoryCaseTest extends TestCase
     public function test_feature_off_wrong_quantity_and_unlinked_item_fail_before_writes(): void
     {
         $actor=$this->actor(true);
-        [$ticket,,$diag]=$this->fixture($actor);
+        [$ticket,$order,$diag]=$this->fixture($actor);
         $url='/ticket-os/'.$ticket.'/factory-cases';
         $this->actingAs($actor);
         config(['ticket_os.simple_operations_enabled'=>false]);
         $this->getJson($url)->assertNotFound();
         config(['ticket_os.simple_operations_enabled'=>true]);
+        DB::table('support_ticket_diagnoses')->where('id',$diag)->update(['root_cause'=>'   ']);
+        $this->getJson($url)->assertOk()->assertJsonPath('choices.0.issue_reason','不开机');
+        DB::table('orders')->where('id',$order)->update(['external_order_number'=>null]);
+        $this->getJson($url)->assertOk()->assertJsonCount(0,'choices');
+        DB::table('orders')->where('id',$order)->update(['external_order_number'=>'BYL-FRONT-1']);
         $this->postJson($url,['diagnosis_id'=>$diag,'replacement_quantity'=>2,'evidence'=>$this->upload()])->assertUnprocessable();
         DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
+        $this->getJson($url)->assertOk()->assertJsonCount(0,'choices');
         $this->postJson($url,['diagnosis_id'=>$diag,'replacement_quantity'=>1,'evidence'=>$this->upload()])->assertNotFound();
         $this->assertDatabaseCount('order_note_entries',0);
         $this->assertDatabaseCount('support_ticket_factory_cases',0);

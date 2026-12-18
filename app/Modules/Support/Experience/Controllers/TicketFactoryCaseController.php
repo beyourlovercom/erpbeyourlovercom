@@ -60,7 +60,38 @@ final class TicketFactoryCaseController
                 && TicketWorkbenchAccess::orderAllowed($actor, $order)
                 && DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->where('order_id', $row->order_id)->exists();
         })->values();
-        return response()->json(['cases'=>$rows])->header('Cache-Control','private, no-store');
+        $choices = $actor->can('customers.operate') ? $this->choices($actor, $ticket) : [];
+        return response()->json(['cases'=>$rows,'choices'=>$choices])->header('Cache-Control','private, no-store');
+    }
+
+    private function choices(User $actor, SupportTicket $ticket): array
+    {
+        if ($ticket->customer_id === null) return [];
+        $linked = DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->select('order_id');
+        $orders = Order::query()->whereIn('id',$linked)->where('customer_id',$ticket->customer_id)
+            ->whereNull('fulfillment_parent_id')->whereNull('archived_at')->where('order_kind',OrderKind::Customer->value)
+            ->get()->filter(fn (Order $order) => !$order->isOperationallyArchived()
+                && TicketWorkbenchAccess::orderAllowed($actor,$order)
+                && trim((string)$order->external_order_number) !== '')->keyBy('id');
+        $items = OrderItem::query()->whereIn('order_id',$orders->keys())->get(['id','order_id','sku'])->keyBy('id');
+        return DB::table('support_ticket_diagnoses')->where('support_ticket_id',$ticket->id)
+            ->whereIn('category',self::QUALITY_CATEGORIES)->whereIn('responsibility',['factory','unconfirmed'])
+            ->whereIn('order_item_id',$items->keys())->whereNotIn('id',DB::table(self::TABLE)
+                ->where('support_ticket_id',$ticket->id)->select('diagnosis_id'))->orderByDesc('id')
+            ->get(['id','order_item_id','root_cause','symptom'])->map(function ($diagnosis) use ($items,$orders) {
+                $item = $items->get($diagnosis->order_item_id);
+                $sku = trim((string)$item->sku);
+                $reason = $this->issueReason($diagnosis);
+                if ($sku === '' || $reason === '') return null;
+                return ['diagnosis_id'=>(int)$diagnosis->id,
+                    'external_order_number'=>trim((string)$orders->get($item->order_id)->external_order_number),
+                    'sku'=>$sku,'issue_reason'=>$reason];
+            })->filter()->values()->all();
+    }
+
+    private function issueReason(object $diagnosis): string
+    {
+        return trim((string)$diagnosis->root_cause) ?: trim((string)$diagnosis->symptom);
     }
 
     public function store(Request $request, SupportTicket $ticket): JsonResponse
@@ -98,7 +129,7 @@ final class TicketFactoryCaseController
                 }
                 $external = trim((string)$order->external_order_number);
                 $sku = trim((string)$item->sku);
-                $reason = trim((string)$diagnosis->root_cause) ?: trim((string)$diagnosis->symptom);
+                $reason = $this->issueReason($diagnosis);
                 abort_if($external === '' || $sku === '' || $reason === '', 422, '客户订单号、SKU 和工单问题描述均不能为空。');
                 $quantity = (int)$data['replacement_quantity'];
                 $prior = (int)DB::table(self::TABLE)->where('order_item_id',$item->id)->sum('replacement_quantity');

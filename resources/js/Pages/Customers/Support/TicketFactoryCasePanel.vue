@@ -3,13 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { currentCsrfHeaders } from '../../../lib/csrfHeaders'
 
 type Diagnosis={id:number;order_item_id:number|null;category:string;responsibility:string;symptom:string;root_cause:string|null}
+type FactoryChoice={diagnosis_id:number;external_order_number:string;sku:string;issue_reason:string}
 type FactoryCase={id:number;diagnosis_id:number;external_order_number:string;sku:string;issue_reason:string;replacement_quantity:number;evidence_name:string}
 const props=defineProps<{ticketId:number;diagnoses:Diagnosis[];canOperate:boolean}>()
 const url=computed(()=>'/ticket-os/'+props.ticketId+'/factory-cases')
 const cases=ref<FactoryCase[]>([])
-const choices=computed(()=>props.diagnoses.filter(d=>d.order_item_id && ['charging','function','structure','appearance','packaging','other'].includes(d.category)
-  && ['factory','unconfirmed'].includes(d.responsibility) && !cases.value.some(c=>c.diagnosis_id===d.id)))
+const choices=ref<FactoryChoice[]>([])
 const diagnosis=ref<number|''>('')
+const selected=computed(()=>choices.value.find(d=>d.diagnosis_id===diagnosis.value))
 const quantity=ref(1)
 const evidence=ref<File|null>(null)
 const uploader=ref<HTMLInputElement|null>(null)
@@ -17,22 +18,25 @@ const busy=ref(false)
 const loading=ref(false)
 const error=ref('')
 const notice=ref('')
+let loadSequence=0
 function reset(){diagnosis.value='';quantity.value=1;evidence.value=null;if(uploader.value)uploader.value.value=''}
 async function load(){
   const target=url.value
+  const sequence=++loadSequence
   loading.value=true
   error.value=''
   try{
     const r=await fetch(target,{credentials:'same-origin',redirect:'error',headers:{Accept:'application/json'}})
     if(!r.ok)throw new Error('无法读取补产品记录，请刷新后重试。')
     const data=await r.json()
-    if(url.value===target)cases.value=data.cases
-  }catch(e){if(url.value===target)error.value=(e as Error).message}
-  finally{if(url.value===target)loading.value=false}
+    if(url.value===target && sequence===loadSequence){cases.value=data.cases;choices.value=data.choices??[]}
+  }catch(e){if(url.value===target && sequence===loadSequence){choices.value=[];error.value=(e as Error).message}}
+  finally{if(url.value===target && sequence===loadSequence)loading.value=false}
 }
-watch(url,()=>{cases.value=[];notice.value='';busy.value=false;reset();void load()},{immediate:true})
+watch(url,()=>{cases.value=[];choices.value=[];notice.value='';busy.value=false;reset();void load()},{immediate:true})
+watch(()=>props.diagnoses,()=>{void load()})
 async function submit(){
-  if(!evidence.value || !diagnosis.value || busy.value)return
+  if(!evidence.value || !selected.value || busy.value || loading.value)return
   const target=url.value
   const body=new FormData()
   body.append('diagnosis_id',String(diagnosis.value))
@@ -58,12 +62,17 @@ async function submit(){
     <label>问题记录
       <select v-model="diagnosis" required class="erp-select">
         <option disabled value="">选择已绑定商品的工单诊断</option>
-        <option v-for="d in choices" :key="d.id" :value="d.id">{{ d.root_cause || d.symptom }}</option>
+        <option v-for="d in choices" :key="d.diagnosis_id" :value="d.diagnosis_id">{{ d.issue_reason }}</option>
       </select>
     </label>
+    <dl v-if="selected" class="factory-preview" aria-label="补产品登记预览">
+      <div><dt>原客户订单号</dt><dd>{{selected.external_order_number}}</dd></div>
+      <div><dt>SKU</dt><dd>{{selected.sku}}</dd></div>
+      <div><dt>工单问题原因</dt><dd>{{selected.issue_reason}}</dd></div>
+    </dl>
     <label>补产品数量 <input v-model.number="quantity" class="erp-input" type="number" min="1" step="1" required></label>
     <label>问题证据（最多 10 MiB） <input ref="uploader" class="erp-input" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov" required @change="evidence=($event.target as HTMLInputElement).files?.[0]??null"></label>
-    <div><button class="erp-btn erp-btn-primary" :disabled="busy || loading">{{busy?'保存中…':'登记工厂补产品'}}</button></div>
+    <div><button class="erp-btn erp-btn-primary" :disabled="busy || loading || !selected">{{busy?'保存中…':'登记工厂补产品'}}</button></div>
   </form>
   <p v-else-if="canOperate && !loading && !cases.length">请先登记一条关联原始订单商品的问题诊断。</p>
   <p v-if="loading">读取中…</p>
@@ -78,5 +87,5 @@ async function submit(){
 </template>
 
 <style scoped>
-.factory-fields,.factory-fields label{display:grid;gap:6px}.factory-fields{margin-bottom:12px}.factory-case{border-top:1px solid #dfe5e7;padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
+.factory-fields,.factory-fields label{display:grid;gap:6px}.factory-fields{margin-bottom:12px}.factory-preview{display:grid;gap:6px;margin:0;padding:10px;background:#f6f8f9;overflow-wrap:anywhere}.factory-preview div{display:grid;grid-template-columns:7rem 1fr;gap:6px}.factory-preview dt{font-weight:600}.factory-preview dd{margin:0}.factory-case{border-top:1px solid #dfe5e7;padding-top:8px;margin-top:10px;overflow-wrap:anywhere}
 </style>
