@@ -7,11 +7,13 @@ import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import TicketQuickView from '../../../Components/Support/TicketQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
+import MailHtmlBody from './components/MailHtmlBody.vue'
+import { buildOutgoingMail } from './mailOutgoingHtml'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, MailTicketLink } from './components/exmailWorkspaceTypes'
-import { appendMailQuote, mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { createMailReadCache } from './mailReadCache'
 
 type Tag = { id: string; name: string; color: string; count: number }
@@ -24,6 +26,9 @@ type Row = {
     snippet: string
     files: number
     state?: string
+    text?: string | null
+    body_html?: string | null
+    format?: "html" | "plain" | null
     folder?: 'inbox' | 'sent'
     unread?: boolean | null
     starred?: boolean | null
@@ -163,7 +168,8 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
     if (view.value === 'outbox' && openedOutbox.value) {
         const o = openedOutbox.value
         return { id: o.id, subject: o.subject || '发送记录', status: states[o.state || ''] || o.state,
-            ...mailTime(o.date_header), direction: 'outbox', body: '发送记录反映提交状态；SMTP 接受不代表对方已收到。' }
+            ...mailTime(o.date_header), direction: 'outbox', person:o.from,address:o.to, labels:o.format?[{text:o.format==='html'?'HTML · SMTP 接受不等于送达':'纯文本 · SMTP 接受不等于送达'}]:[],
+            body:o.state==='accepted'&&o.text?o.text:'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.body_html||null:null }
     }
     const m = selected.value
     if (!m) {
@@ -589,7 +595,8 @@ const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     confirmation = ref(false),
     quote = ref(''),
     quoteHtml = ref(''),
-    quoteAttribution = ref('')
+    quoteAttribution = ref(''),
+    outgoing = ref<{plain:string;html:string}|null>(null)
 function clearQuote() {
     quote.value = ''
     quoteHtml.value = ''
@@ -603,6 +610,7 @@ function compose(mode: string) {
     include.value = []
     uncertain.value = false
     confirmation.value = false
+    outgoing.value = null
     clearQuote()
     const m = selected.value,
         reply = mode === '回复',
@@ -634,10 +642,12 @@ async function encoded(file: Blob) {
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
     error.value = ''
+    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value) }
+    catch(e) { error.value=e instanceof Error?e.message:'邮件预览失败';return }
     confirmation.value = true
 }
 async function send() {
-    if (!confirmation.value || !props.account.send || !props.account.enabled || uncertain.value) return
+    if (!confirmation.value || !outgoing.value || !props.account.send || !props.account.enabled || uncertain.value) return
     const d = draft.value
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
     const items = props.account.send_address ? [] : [...files.value]
@@ -657,7 +667,8 @@ async function send() {
         cc: addresses(d.cc),
         bcc: addresses(d.bcc),
         subject: d.subject,
-        body: appendMailQuote(d.body, quote.value),
+        body: outgoing.value.plain,
+        body_html: outgoing.value.html,
         attachments,
     }
     try {
@@ -843,11 +854,9 @@ async function send() {
                                 <template v-if="draft.cc"><dt>抄送</dt><dd>{{ draft.cc }}</dd></template>
                                 <template v-if="draft.bcc"><dt>密送</dt><dd>{{ draft.bcc }}</dd></template>
                                 <dt>主题</dt><dd>{{ draft.subject }}</dd><dt>附件</dt><dd>{{ files.length + include.length }} 个</dd></dl>
-                            <div v-if="panel === '回复'" class="reply-send-preview">
-                                <strong>本次实际发送正文（纯文本）</strong>
-                                <pre>{{ draft.body }}</pre>
-                                <MailReplyQuote v-if="quote && draft.body.trim()" confirm :plain="quote" :attribution="quoteAttribution" />
-                                <small v-else-if="quote || quoteHtml">{{ !draft.body.trim() ? '正文为空，本次不会附带引用。' : '没有可发送的纯文本引用。' }}</small>
+                            <div v-if="outgoing" class="reply-send-preview">
+                                <strong>本次实际发送正文（HTML，附纯文本兼容版）</strong>
+                                <MailHtmlBody :html="outgoing.html" :plain="outgoing.plain" outgoing />
                             </div>
                             <p>提交结果不确定时，请先查发送记录，不要重复提交。</p>
                             <div class="modalfooter"><button type="button" @click="confirmation = false">返回编辑</button>

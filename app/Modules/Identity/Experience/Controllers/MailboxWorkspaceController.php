@@ -295,7 +295,7 @@ final class MailboxWorkspaceController
         $data=$request->validate([
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
             'reply_to'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
-            'message'=>['required','array:to,cc,bcc,subject,body,attachments'],
+            'message'=>['required','array:to,cc,bcc,subject,body,body_html,attachments'],
             'message.to'=>['required','array','min:1','max:20'],
             'message.to.*'=>['required','string','max:254','email:rfc'],
             'message.cc'=>['sometimes','array','max:20'],
@@ -304,6 +304,7 @@ final class MailboxWorkspaceController
             'message.bcc.*'=>['required','string','max:254','email:rfc'],
             'message.subject'=>['required','string','max:250'],
             'message.body'=>['present','nullable','string','max:250000'],
+            'message.body_html'=>['sometimes','required','string','max:250000'],
             'message.attachments'=>['sometimes','array','max:8'],
             'message.attachments.*'=>['required','array:name,data'],
             'message.attachments.*.name'=>['required','string','max:200'],

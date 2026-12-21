@@ -23,7 +23,7 @@ describe('Reply quote original-format preview', () => {
         expect(w.get('iframe').attributes('sandbox')).toBe('')
         expect(w.get('iframe').attributes('referrerpolicy')).toBe('no-referrer')
         expect(w.get('iframe').attributes('srcdoc')).toContain('Synthetic original layout')
-        expect(w.text()).toContain('当前发送仍使用纯文本引用')
+        expect(w.text()).toContain('发送时保留原格式引用')
         await w.get('.mail-html-toolbar button').trigger('click')
         expect(w.find('iframe').exists()).toBe(false)
         expect(w.get('.mail-html-plain').text()).toContain('> Original plain line')
@@ -48,11 +48,11 @@ describe('Reply quote original-format preview', () => {
         w.unmount()
     })
 
-    it('does not represent HTML-only preview as deliverable content, and confirmation is plain-only', async () => {
+    it('supports a rich-only draft quote and the legacy plain confirmation component', async () => {
         const w = quoteView({ html, plain: '', attribution })
         await toggle(w, true)
         expect(w.find('iframe').exists()).toBe(true)
-        expect(w.text()).toContain('没有可发送的纯文本引用')
+        expect(w.text()).toContain('发送时保留原格式引用')
         await w.setProps({ confirm: true })
         expect(w.find('details').exists()).toBe(false)
         await w.setProps({ plain })
