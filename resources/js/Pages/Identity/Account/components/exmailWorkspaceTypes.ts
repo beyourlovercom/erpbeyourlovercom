@@ -60,6 +60,7 @@ export interface ExmailWorkspaceProps {
     message?: ExmailMessage | null
     search?: string
     searchPlaceholder?: string
+    submitSearch?: boolean
     totalCount?: number | null
     unreadCount?: number | null
     filter?: string

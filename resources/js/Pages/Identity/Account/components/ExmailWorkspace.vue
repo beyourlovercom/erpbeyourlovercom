@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<ExmailWorkspaceProps>(), {
 const emit = defineEmits<{
     folder: [id: string]
     search: [term: string]
+    submitSearch: []
     filter: [id: string]
     open: [id: string]
     close: []
@@ -164,9 +165,10 @@ onBeforeUnmount(() => {
                     <slot name="folder-links" />
                 </div>
                 <div class="exmail-filters">
-                    <input ref="searchInput" type="search" aria-label="搜索邮件" :placeholder="searchPlaceholder" :value="search"
-                        @input="emit('search', ($event.target as HTMLInputElement).value)">
-                    <button v-if="search" type="button" class="exmail-button" @click="emit('search', ''); searchInput?.focus()">清除</button>
+                    <input ref="searchInput" type="search" aria-label="搜索邮件" :placeholder="searchPlaceholder" :value="search" :disabled="submitSearch && busy" maxlength="200"
+                        @input="emit('search', ($event.target as HTMLInputElement).value)" @keydown.enter.prevent="submitSearch && emit('submitSearch')">
+                    <button v-if="submitSearch" type="button" class="exmail-button" :disabled="busy" @click="emit('submitSearch')">搜索</button>
+                    <button v-if="search" type="button" class="exmail-button" :disabled="submitSearch && busy" @click="emit('search', ''); if (submitSearch) emit('submitSearch'); searchInput?.focus()">清除</button>
                     <select v-if="filters?.length" :value="filter" aria-label="筛选邮件" @change="emit('filter', ($event.target as HTMLSelectElement).value)">
                         <option v-if="!filters.some(option => option.id === '')" value="">全部</option>
                         <option v-for="option in filters" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.label }}</option>

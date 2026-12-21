@@ -49,6 +49,32 @@ class TestService(unittest.TestCase):
     def call(self,method,path,actor="alice",data=None):
         h,b=self.signed(method,path,actor,data)
         return self.service.request(method,path,h,b)
+    def test_folder_search_before_pagination_and_acl(self):
+        from test_protocols import mail
+        self.store.observe_epoch("m1","INBOX",1,"2026-11-15")
+        self.store.observe_epoch("m1","Sent",1,"2026-11-15")
+        for i in range(1,206):
+            raw=mail("<search-"+str(i)+"@example.test>")
+            if i==1:raw=raw.replace(b"Subject:",b"Subject: 43503 ")
+            self.store.ingest_uid("m1","INBOX",1,i,raw,advance=True)
+        self.store.ingest_uid("m1","Sent",1,1,mail("<sent-only-43503@example.test>"),advance=True)
+        path="/v1/mailboxes/m1/folders/inbox/search"
+        def req(query="",page=0,limit=20,sort="desc",actor="alice",url=path):
+            return self.call("POST",url,actor,data=dict(query=query,page=page,limit=limit,sort=sort))
+        status,result=req()
+        self.assertEqual(200,status)
+        self.assertEqual(205,result["total"])
+        self.assertEqual(20,len(result["items"]))
+        self.assertFalse(any("43503" in row["subject"] for row in result["items"]))
+        status,result=req("43503")
+        self.assertEqual(200,status)
+        self.assertEqual(1,result["total"])
+        self.assertIn("43503",result["items"][0]["subject"])
+        self.assertEqual(200,len(req(limit=200)[1]["items"]))
+        self.assertEqual(5,len(req(page=1,limit=200)[1]["items"]))
+        self.assertEqual(400,req(limit=201)[0])
+        self.assertEqual(403,req(actor="bob")[0])
+        self.assertEqual(1,req("43503",url="/v1/mailboxes/m1/folders/sent/search")[1]["total"])
     def test_encrypted_storage(self):
         job=self.store.enqueue("alice","m1","one",b"fixture-message-body")
         aid=self.store.put_attachment("alice","m1",b"fixture-attachment-body")

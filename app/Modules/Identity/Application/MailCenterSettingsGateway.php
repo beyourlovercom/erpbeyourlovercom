@@ -80,6 +80,8 @@ final class MailCenterSettingsGateway
                 || (str_starts_with($path, $prefix) && preg_match(
                     '~^(?:folders/(?:inbox|sent)(?:/[1-9][0-9]{0,9}/[1-9][0-9]{0,9})?|messages/[a-f0-9]{32}(?:/attachments/[1-9][0-9]{0,5})?)$~D',
                     substr($path, strlen($prefix)))));
+            $allowed = $allowed || ($method === 'POST' && str_starts_with($path, $prefix)
+                && preg_match('~^folders/(?:inbox|sent)/search$~D', substr($path, strlen($prefix))));
             if (! $allowed) return ['status' => 403, 'data' => []];
         } elseif ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';
@@ -95,7 +97,7 @@ final class MailCenterSettingsGateway
                 $allowed = ($method === 'GET' && $path === '/v1/settings') ||
                     (str_starts_with($path, $prefix) && preg_match($method === 'GET'
                         ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
-                        : '~^(?:tags|sync/(?:inbox|sent)|outbox)$~D', substr($path, strlen($prefix)))
+                        : '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)/search|outbox)$~D', substr($path, strlen($prefix)))
                         && in_array($method, ['GET','POST'], true));
             }
             if (! $allowed) {
@@ -121,7 +123,7 @@ final class MailCenterSettingsGateway
             require_once base_path('apps/byl-mail-center/erp_contract.php');
             $body = $method === 'POST' ? json_encode((object) $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : '';
             $headers = \bylMailCenterHeaders($key, $method, $path, 'erp-'.(string) $actor->getAuthIdentifier(), (string) time(), bin2hex(random_bytes(16)), $body);
-            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout(5)->withoutRedirecting()->withOptions($transport);
+            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout((str_ends_with($path, '/search') || (str_ends_with($path, '/tags') && ($data['op'] ?? null) === 'view')) ? 20 : 5)->withoutRedirecting()->withOptions($transport);
             if ($method === 'POST') {
                 $client = $client->withBody($body, 'application/json');
             }

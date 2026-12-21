@@ -39,6 +39,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
             Route::get('/', 'index')->middleware('throttle:30,1,mail-index')->name('index');
             Route::match(['get','post'], '/tags', 'tags')->middleware('throttle:120,1,mail-tags')->name('tags');
             Route::post('/messages/{message}/orders', 'orders')->where('message','[a-f0-9]{32}')->middleware(['can:orders.view','throttle:60,1,mail-orders'])->name('orders');
+            Route::post('/folders/{folder}/search', 'folderSearch')->whereIn('folder',['inbox','sent'])->middleware('throttle:30,1,mail-folder-search')->name('folder-search');
             Route::get('/folders/{folder}', 'folder')->whereIn('folder',['inbox','sent'])->middleware('throttle:60,1,mail-folder')->name('folder');
             Route::get('/sync/{folder}', 'sync')->whereIn('folder',['inbox','sent'])->middleware('throttle:60,1,mail-sync-status')->name('sync-status');
             Route::post('/sync/{folder}', 'sync')->whereIn('folder',['inbox','sent'])->middleware('throttle:10,1,mail-sync')->name('sync');
