@@ -57,14 +57,6 @@ final class SupportMailTicketPreview
             abort_unless(TicketWorkbenchAccess::orderAllowed($actor,$order),403);
             KolOrderAccessScope::authorize($actor,$order);
         }
-        $notes=DB::table('support_ticket_notes')->where('support_ticket_id',$id)->orderByDesc('id')->limit(3)->get(['body','created_at'])
-            ->map(fn($note)=>['text'=>mb_substr((string)$note->body,0,500),'date'=>$note->created_at])->all();
-        $timeline=$this->timeline->detail($actor,$id,true);
-        return ['id'=>$id,'number'=>$ticket->ticket_number,'subject'=>$ticket->subject,'status'=>$ticket->status,
-            'priority'=>$ticket->priority,'assignee'=>$ticket->assignee?->name,
-            'orders'=>$orders->map(fn($order)=>['id'=>(int)$order->id,'number'=>$order->external_order_number ?: ($order->erp_order_id ?: $order->internal_order_number)])->values()->all(),
-            'notes'=>$notes,
-            'conversation'=>$timeline ? array_intersect_key($timeline,array_flip(['total','inboundTotal','acceptedReplyTotal','waiting'])) : null,
-            'url'=>route('ticket-os.show',$ticket,false)];
+        return app(TicketQuickViewProjection::class)->detail($actor,$ticket,$orders,true,true);
     }
 }

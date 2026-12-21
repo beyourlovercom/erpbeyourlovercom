@@ -5,11 +5,16 @@ namespace App\Modules\Support\Experience\Controllers;
 use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Support\Application\TicketOS\TicketOperationsReport;
+use App\Modules\Support\Application\SupportMailTimeline;
+use App\Modules\Support\Application\TicketQuickViewProjection;
+use App\Modules\Support\Infrastructure\Models\SupportTicket;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use Illuminate\Support\Facades\DB;
+use Carbon\CarbonImmutable;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
-use Inertia\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class TicketOperationsReportController
@@ -20,7 +25,7 @@ final class TicketOperationsReportController
             && !DealerAccountAccess::external($user) && TicketWorkbenchAccess::allows($user) && $user->can('analysis.view');
     }
 
-    private function summary(Request $request, TicketOperationsReport $report, bool $details = false): array
+    private function summary(Request $request, TicketOperationsReport $report, bool $details = false, bool $cohort = false): array
     {
         abort_unless(config('ticket_os.enabled') && config('ticket_os.simple_operations_enabled'), 404);
         $user = $request->user();
@@ -36,19 +41,59 @@ final class TicketOperationsReportController
             if (isset($input['week']) || $month < '2000-01' || $month > $report::currentMonth()) {
                 throw ValidationException::withMessages(['month' => '请选择当前月或历史月份。']);
             }
-            return $report->monthly($user, $month, $details);
+            return $report->monthly($user, $month, $details, $cohort);
         }
         $week = $input['week'] ?? $report::currentWeek();
         if (isset($input['month']) || $week < '2000-W01' || $week > $report::currentWeek()
             || $report::weekStart($week)->format('o-\WW') !== $week) {
             throw ValidationException::withMessages(['week' => '请选择有效的当前周或历史周。']);
         }
-        return $report->weekly($user, $week, $details);
+        return $report->weekly($user, $week, $details, $cohort);
     }
 
-    public function index(Request $request, TicketOperationsReport $report): Response
+    public function index(Request $request, TicketOperationsReport $report): \Symfony\Component\HttpFoundation\Response
     {
-        return Inertia::render('Customers/Support/TicketOperationsReport', ['report' => $this->summary($request, $report)]);
+        $response=Inertia::render('Customers/Support/TicketOperationsReport',['report'=>$this->summary($request,$report)])->toResponse($request);
+        $response->headers->set('Cache-Control','private, no-store');
+        return $response;
+    }
+
+    public function overview(Request $request,TicketOperationsReport $report): \Symfony\Component\HttpFoundation\Response
+    {
+        $filters=$request->validate([
+            'scope'=>['sometimes','required','in:all,period'],
+            'q'=>['nullable','string','max:150'],'order_q'=>['nullable','string','max:100'],
+            'type'=>['nullable','in:order,internal,unbound'],
+            'status'=>['nullable','in:open,waiting_customer,waiting_internal,resolved,closed,unknown'],
+            'assignee'=>['nullable','integer','min:1'],
+            'per_page'=>['nullable','integer','in:20,50,100'],
+        ]);
+        $scoped=($filters['scope']??'all')==='period';
+        [$data,$overview]=DB::transaction(function()use($request,$report,$scoped,$filters){
+            $data=$this->summary($request,$report,false,$scoped);
+            $overview=$report->overview($request->user(),$filters,$scoped?($data['ticket_cohort']??[]):null,
+                $scoped?CarbonImmutable::parse($data['local_cutoff'])->utc()->toDateTimeString():null);
+            unset($data['ticket_cohort']);
+            return [$data,$overview];
+        });
+        $response=Inertia::render('Customers/Support/TicketOverviewPage',['report'=>$data,'overview'=>$overview])->toResponse($request);
+        $response->headers->set('Cache-Control','private, no-store');
+        return $response;
+    }
+
+    /** Read only, and scoped to the authorized management report. No mail identity or synthetic link. */
+    public function preview(Request $request,SupportTicket $ticket,TicketOperationsReport $report,TicketQuickViewProjection $projection,SupportMailTimeline $timeline)
+    {
+        abort_unless(config('ticket_os.enabled')&&config('ticket_os.simple_operations_enabled'),404);
+        $actor=$request->user();
+        abort_unless(self::allows($actor),403);
+        abort_unless($report->visibleTicket($actor,(int)$ticket->id),404);
+        $ids=DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->pluck('order_id')->unique();
+        $orders=Order::query()->with('fulfillmentParent')->whereIn('id',$ids)->get()->filter(fn($o)=>TicketWorkbenchAccess::orderAllowed($actor,$o))->values();
+        $allVisible=$orders->count()===$ids->count();
+        $ticket->load('assignee:id,name');
+        $data=$projection->detail($actor,$ticket,$orders,$allVisible,$allVisible&&in_array((int)$ticket->id,$timeline->viewableTicketIds($actor,[(int)$ticket->id]),true));
+        return response()->json($data)->header('Cache-Control','private, no-store');
     }
 
     public function export(Request $request, TicketOperationsReport $report): StreamedResponse

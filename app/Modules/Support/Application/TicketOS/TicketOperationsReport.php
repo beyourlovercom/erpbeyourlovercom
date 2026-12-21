@@ -22,10 +22,10 @@ final class TicketOperationsReport
         return CarbonImmutable::now(self::TIMEZONE)->format('o-\WW');
     }
 
-    public function monthly(User $actor, string $month, bool $details = false): array
+    public function monthly(User $actor, string $month, bool $details = false, bool $cohort = false): array
     {
         $from = CarbonImmutable::createFromFormat('!Y-m', $month, self::TIMEZONE);
-        return $this->period($actor, 'month', $month, $from, $from->addMonth(), $details);
+        return $this->period($actor, 'month', $month, $from, $from->addMonth(), $details, $cohort);
     }
 
     public static function weekStart(string $week): CarbonImmutable
@@ -34,22 +34,22 @@ final class TicketOperationsReport
             ->setISODate((int) substr($week, 0, 4), (int) substr($week, 6, 2))->startOfDay();
     }
 
-    public function weekly(User $actor, string $week, bool $details = false): array
+    public function weekly(User $actor, string $week, bool $details = false, bool $cohort = false): array
     {
         $from = self::weekStart($week);
-        return $this->period($actor, 'week', $week, $from, $from->addWeek(), $details);
+        return $this->period($actor, 'week', $week, $from, $from->addWeek(), $details, $cohort);
     }
 
-    private function period(User $actor, string $period, string $value, CarbonImmutable $from, CarbonImmutable $next, bool $details): array
+    private function period(User $actor, string $period, string $value, CarbonImmutable $from, CarbonImmutable $next, bool $details, bool $cohort): array
     {
         $now = CarbonImmutable::now(self::TIMEZONE);
         $until = $next->min($now);
         $start = $from->utc()->toDateTimeString();
         $end = $until->utc()->toDateTimeString();
 
-        return DB::transaction(function () use ($actor, $period, $value, $start, $end, $now, $from, $next, $until, $details): array {
+        return DB::transaction(function () use ($actor, $period, $value, $start, $end, $now, $from, $next, $until, $details, $cohort): array {
             $tickets = $this->tickets($actor);
-            $flow = $this->ticketFlow($actor, clone $tickets, $from, $until, $details);
+            $flow = $this->ticketFlow($actor, clone $tickets, $from, $until, $details, $cohort);
             $diagnoses = DB::table('support_ticket_diagnoses as d')
                 ->leftJoin('order_items as i', 'i.id', '=', 'd.order_item_id')
                 ->whereIn('d.support_ticket_id', (clone $tickets)->select('t.id'))
@@ -103,17 +103,17 @@ final class TicketOperationsReport
 
 
     /** One ticket in CSV, movement counters count actual state transitions, not emails. */
-    private function ticketFlow(User $actor, Builder $tickets, CarbonImmutable $from, CarbonImmutable $until, bool $details): array
+    private function ticketFlow(User $actor, Builder $tickets, CarbonImmutable $from, CarbonImmutable $until, bool $details, bool $cohort): array
     {
         $start = $from->utc()->toDateTimeString();
         $end = $until->utc()->toDateTimeString();
         $counts = ['tickets_opened'=>0,'tickets_carried'=>0,'tickets_completed'=>0,'tickets_reopened'=>0,'tickets_remaining'=>0,'tickets_history_unknown'=>0];
-        $rows = [];
+        $rows = []; $cohortRows = [];
         $terminal = static fn ($status) => in_array($status, ['resolved','closed'], true);
         $valid = static fn ($status) => in_array($status, ['open','waiting_customer','waiting_internal','resolved','closed'], true);
         $statusLabels = ['open'=>'待处理','waiting_customer'=>'等待客户','waiting_internal'=>'内部处理中','resolved'=>'已解决','closed'=>'已关闭'];
         $date = static fn ($stamp) => $stamp ? CarbonImmutable::parse($stamp,'UTC')->setTimezone(self::TIMEZONE)->format('Y-m-d H:i:s') : '';
-        $tickets->whereRaw('COALESCE(t.opened_at, t.created_at) < ?', [$end])->select(['t.id','t.public_ticket_number','t.subject','t.source_provider','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.resolved_at','t.closed_at','t.status_updated_at','t.last_activity_at'])->orderBy('t.id')->chunkById(250, function ($batch) use ($actor,$start,$end,$until,$details,$terminal,$valid,$statusLabels,$date,&$counts,&$rows): void {
+        $tickets->whereRaw('COALESCE(t.opened_at, t.created_at) < ?', [$end])->select(['t.id','t.public_ticket_number','t.subject','t.source_provider','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.resolved_at','t.closed_at','t.status_updated_at','t.last_activity_at'])->orderBy('t.id')->chunkById(250, function ($batch) use ($actor,$start,$end,$until,$details,$cohort,$terminal,$valid,$statusLabels,$date,&$counts,&$rows,&$cohortRows): void {
             $ids = $batch->pluck('id')->map(fn ($id)=>(string)$id)->all();
             $events = DB::table('audit_records')->where('entity_type', \App\Modules\Support\Infrastructure\Models\SupportTicket::class)
                 ->where('action','support_ticket.status_changed')->whereIn('entity_id',$ids)->orderBy('created_at')->orderBy('id')
@@ -174,6 +174,7 @@ final class TicketOperationsReport
                     $counts['tickets_completed'] += $closes;
                     $counts['tickets_reopened'] += $reopens;
                 }
+                if ($cohort) $cohortRows[(int)$t->id] = ['status'=>$unknown?'unknown':$state,'completed_at'=>$unknown?null:$closedAt];
                 if (!$details) continue;
                 $row = $this->ticketFields($actor, $t, $end, $until);
                 $rows[] = [
@@ -185,7 +186,7 @@ final class TicketOperationsReport
             }
         }, 't.id','id');
         // New unknown rows are counted as creations; totals cannot be reconciled until historical evidence is complete.
-        return [...$counts,'ticket_rows'=>$rows];
+        return [...$counts,'ticket_rows'=>$rows,...($cohort?['ticket_cohort'=>$cohortRows]:[])];
     }
 
     private function ticketFields(User $actor, object $t, string $end, CarbonImmutable $until): array
@@ -233,6 +234,72 @@ final class TicketOperationsReport
         ];
     }
 
+
+    /** Current authorized, read-only overview; period membership comes from the same audited movement ledger. */
+    public function overview(User $actor, array $filters, ?array $cohort = null, ?string $cutoff = null): array
+    {
+        $scope = $this->tickets($actor);
+        $assignees = DB::table('users as u')->whereIn('u.id',(clone $scope)->whereNotNull('t.assigned_user_id')->select('t.assigned_user_id'))
+            ->orderBy('u.name')->get(['u.id','u.name']);
+        $query = clone $scope;
+        if ($cohort !== null) $query->whereIntegerInRaw('t.id',array_keys($cohort));
+        if (filled($filters['q'] ?? null)) {
+            $search = trim($filters['q']);
+            $query->where(fn (Builder $q)=>$q->where('t.subject','like','%'.$search.'%')
+                ->orWhere('t.public_ticket_number','like','%'.ltrim($search,'#').'%')
+                ->orWhere(fn(Builder $q)=>$this->allowedOrder($q,$actor,null,'t.id',$search))
+                ->orWhere(fn(Builder $q)=>preg_match('/^TKT-(\d+)$/D',$search,$m)?$q->whereNull('t.public_ticket_number')->where('t.id',(int)$m[1]):$q->whereRaw('1=0')));
+        }
+        if (filled($filters['order_q'] ?? null)) $this->allowedOrder($query,$actor,null,'t.id',trim($filters['order_q']));
+        if (filled($filters['assignee'] ?? null)) $query->where('t.assigned_user_id',$filters['assignee']);
+        $type=$filters['type']??null;
+        if ($type==='order') $this->allowedOrder($query,$actor,null,'t.id');
+        elseif ($type==='internal') $query->where('t.source_provider','erp-internal-bootstrap')
+            ->whereNotExists(fn(Builder $q)=>$q->selectRaw('1')->from('support_ticket_order_links as l')->whereColumn('l.support_ticket_id','t.id'));
+        elseif ($type==='unbound') $query->where(fn(Builder $q)=>$q->whereNull('t.source_provider')->orWhere('t.source_provider','!=','erp-internal-bootstrap'))
+            ->whereNotExists(fn(Builder $q)=>$q->selectRaw('1')->from('support_ticket_order_links as l')->whereColumn('l.support_ticket_id','t.id'));
+        if (filled($filters['status']??null)) {
+            $status=$filters['status'];
+            if ($cohort!==null) $query->whereIntegerInRaw('t.id',array_keys(array_filter($cohort,fn($c)=>$c['status']===$status)));
+            else $query->where('t.status',$status);
+        }
+        if ($cohort===null) $counts=(clone $query)->selectRaw('t.status, count(*) as total')->groupBy('t.status')->pluck('total','status')->all();
+        else {
+            $counts=[];
+            foreach((clone $query)->pluck('t.id') as $id){$state=$cohort[$id]['status'];$counts[$state]=($counts[$state]??0)+1;}
+        }
+        $page=$query->orderByDesc('t.id')->paginate((int)($filters['per_page']??20),
+            ['t.id','t.public_ticket_number','t.subject','t.source_provider','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.last_activity_at'])->withQueryString();
+        $ids=$page->getCollection()->pluck('id')->all();
+        $link=$this->allowedOrder(DB::table('support_ticket_order_links as link')->join('orders as o','o.id','=','link.order_id')
+            ->whereIn('link.support_ticket_id',$ids),$actor,'link.order_id','link.support_ticket_id');
+        $orders=$link->get(['link.support_ticket_id','o.external_order_number'])->groupBy('support_ticket_id');
+        $diagnosis=DB::table('support_ticket_diagnoses as d')->leftJoin('order_items as i','i.id','=','d.order_item_id')
+            ->whereIn('d.support_ticket_id',$ids)->where(fn(Builder $q)=>$q->whereNull('d.order_item_id')
+                ->orWhere(fn(Builder $q)=>$this->allowedOrder($q,$actor,'i.order_id','d.support_ticket_id')));
+        if($cutoff) $diagnosis->where('d.created_at','<',$cutoff);
+        $diagnoses=$diagnosis->orderByDesc('d.id')->get(['d.support_ticket_id','d.root_cause','d.symptom'])->groupBy('support_ticket_id');
+        $names=$assignees->keyBy('id');
+        $date=static fn($stamp)=>$stamp?CarbonImmutable::parse($stamp,'UTC')->setTimezone(self::TIMEZONE)->format('Y-m-d H:i:s'):null;
+        $page->through(function($t)use($cohort,$cutoff,$orders,$diagnoses,$names,$date){
+            $orderRows=$orders->get($t->id,collect());
+            $reason=$diagnoses->get($t->id,collect())->map(fn($d)=>$d->root_cause?:$d->symptom)->filter()->unique()->take(3)->implode('；');
+            return ['id'=>(int)$t->id,'number'=>$t->public_ticket_number!==null?'#'.$t->public_ticket_number:'TKT-'.str_pad((string)$t->id,8,'0',STR_PAD_LEFT),
+                'subject'=>$t->subject,'order_number'=>$orderRows->pluck('external_order_number')->filter()->unique()->implode('；'),
+                'type'=>$orderRows->isNotEmpty()?'order':($t->source_provider==='erp-internal-bootstrap'?'internal':'unbound'),
+                'assignee'=>$names->get($t->assigned_user_id)?->name,'status'=>$cohort[$t->id]['status']??$t->status,
+                'opened_at'=>$date($t->opened_at??$t->created_at),
+                'last_activity_at'=>$t->last_activity_at && (!$cutoff || $t->last_activity_at<$cutoff)?$date($t->last_activity_at):null,
+                'reason'=>$reason];
+        });
+        return ['tickets'=>$page,'counts'=>$counts,'assignees'=>$assignees,'filters'=>$filters];
+    }
+
+    public function visibleTicket(User $actor,int $id): bool
+    {
+        return $this->tickets($actor)->where('t.id',$id)->exists();
+    }
+
     private function tickets(User $actor): Builder
     {
         $query = DB::table('support_tickets as t');
@@ -254,15 +321,16 @@ final class TicketOperationsReport
             ->whereIn('c.support_ticket_id', (clone $tickets)->select('t.id')), $actor, 'c.order_id', 'c.support_ticket_id');
     }
 
-    private function allowedOrder(Builder $outer, User $actor, ?string $orderColumn, string $ticketColumn): Builder
+    private function allowedOrder(Builder $outer, User $actor, ?string $orderColumn, string $ticketColumn, ?string $search = null): Builder
     {
-        return $outer->whereExists(function (Builder $q) use ($actor, $orderColumn, $ticketColumn): void {
+        return $outer->whereExists(function (Builder $q) use ($actor, $orderColumn, $ticketColumn, $search): void {
             $q->selectRaw('1')->from('support_ticket_order_links as l')->join('orders as o', 'o.id', '=', 'l.order_id')
                 ->leftJoin('orders as root', 'root.id', '=', 'o.fulfillment_parent_id')
                 ->whereColumn('l.support_ticket_id', $ticketColumn)->whereNull('o.deleted_at')
                 ->where(fn (Builder $q) => $q
                     ->where(fn (Builder $q) => $q->whereNull('o.fulfillment_parent_id')->where('o.order_kind', 'customer'))
                     ->orWhere(fn (Builder $q) => $q->whereNotNull('o.fulfillment_parent_id')->whereNull('root.deleted_at')->where('root.order_kind', 'customer')));
+            if ($search !== null) $q->where(fn(Builder $q)=>$q->where('o.external_order_number','like','%'.$search.'%')->orWhere('o.erp_order_id','like','%'.$search.'%'));
             if ($orderColumn !== null) $q->whereColumn('l.order_id', $orderColumn);
             if (! $actor->can('system.permissions.manage')) $q->whereNull('o.archived_at')->whereNull('root.archived_at');
         });

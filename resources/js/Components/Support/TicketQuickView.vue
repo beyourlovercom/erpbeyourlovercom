@@ -2,7 +2,7 @@
 import { computed,onMounted,onBeforeUnmount,ref } from 'vue'
 import { label } from '../../Pages/Customers/Support/ticketWorkbenchLabels'
 type Detail={id:number;number:string;subject:string;status:string;priority:string;assignee?:string|null;orders:{id:number;number:string}[];notes:{text:string;date?:string|null}[];conversation?:{total:number;inboundTotal:number;acceptedReplyTotal:number;waiting:string}|null;url:string}
-const props=defineProps<{messageId:string;ticketId:number;number:string}>()
+const props=defineProps<{messageId?:string;ticketId:number;number:string;source?:'report'|'mail'}>()
 const emit=defineEmits<{close:[];invalid:[]}>()
 const dialog=ref<HTMLDialogElement>(),detail=ref<Detail>(),failed=ref('')
 const abort=new AbortController(),opener=document.activeElement
@@ -16,13 +16,21 @@ const fullPath=computed(()=>detail.value && detail.value.url==='/ticket-os/'+pro
 onMounted(async()=>{
  dialog.value?.showModal()
  try{
-  if(!/^[a-f0-9]{32}$/.test(props.messageId)||!Number.isSafeInteger(props.ticketId)||props.ticketId<=0)throw Error()
-  const res=await fetch('/exmail/support-triage/'+encodeURIComponent(props.messageId)+'/tickets',{
-    method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,
-    headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content??''},
-    body:JSON.stringify({op:'preview',ticket_id:props.ticketId})
-  })
-  if(!res.ok){if([403,404].includes(res.status))emit('invalid');throw Error(res.status===403?'没有权限查看此工单或该邮件关联已解除。':'无法加载工单快看，请返回检查关联。')}
+  if(!Number.isSafeInteger(props.ticketId)||props.ticketId<=0)throw Error()
+  let res:Response
+  if(props.source==='report'){
+    res=await fetch('/ticket-os/overview/tickets/'+props.ticketId+'/preview',{
+      method:'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,headers:{Accept:'application/json'}
+    })
+  }else{
+    if(!props.messageId||!/^[a-f0-9]{32}$/.test(props.messageId))throw Error()
+    res=await fetch('/exmail/support-triage/'+encodeURIComponent(props.messageId)+'/tickets',{
+      method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,
+      headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content??''},
+      body:JSON.stringify({op:'preview',ticket_id:props.ticketId})
+    })
+  }
+  if(!res.ok){if([403,404].includes(res.status))emit('invalid');throw Error(props.source==='report'?'无法读取此工单，权限或数据状态可能已变更。':(res.status===403?'没有权限查看此工单或该邮件关联已解除。':'无法加载工单快看，请返回检查关联。'))}
   const data=await res.json()
   if(data.id!==props.ticketId||typeof data.number!=='string'||!Array.isArray(data.orders)||!Array.isArray(data.notes))throw Error()
   detail.value=data
@@ -41,7 +49,7 @@ onBeforeUnmount(()=>{abort.abort();dialog.value?.close();if(opener instanceof HT
    <section class="section"><div class="section-heading"><h3>04　近期内部备注</h3><small>最近 3 条</small></div><div v-for="(note,i) in detail.notes" :key="i" class="record"><p class="pre">{{note.text}}</p><small>{{note.date}}</small></div><p v-if="!detail.notes.length" class="empty">暂无内部备注</p></section>
   </template>
  </div>
- <footer class="foot"><small>只读预览 · 保留当前邮件</small><a v-if="fullPath" class="action" :href="fullPath" target="_blank" rel="noopener">查看完整工单 ↗</a></footer>
+ <footer class="foot"><small>只读预览 · {{source==='report'?'保留当前总表':'保留当前邮件'}}</small><a v-if="fullPath" class="action" :href="fullPath" target="_blank" rel="noopener">查看完整工单 ↗</a></footer>
 </dialog>
 </template>
 <style scoped>
