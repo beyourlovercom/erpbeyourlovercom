@@ -53,8 +53,14 @@ final class TicketOperationsReportController
 
     public function index(Request $request, TicketOperationsReport $report): \Symfony\Component\HttpFoundation\Response
     {
+        $response=Inertia::render('Customers/Support/TicketOperationsReport',['report'=>$this->summary($request,$report)])->toResponse($request);
+        $response->headers->set('Cache-Control','private, no-store');
+        return $response;
+    }
+
+    public function overview(Request $request,TicketOperationsReport $report): \Symfony\Component\HttpFoundation\Response
+    {
         $filters=$request->validate([
-            'view'=>['sometimes','required','in:overview,report'],
             'scope'=>['sometimes','required','in:all,period'],
             'q'=>['nullable','string','max:150'],'order_q'=>['nullable','string','max:100'],
             'type'=>['nullable','in:order,internal,unbound'],
@@ -62,16 +68,15 @@ final class TicketOperationsReportController
             'assignee'=>['nullable','integer','min:1'],
             'per_page'=>['nullable','integer','in:20,50,100'],
         ]);
-        $view=$filters['view']??($request->hasAny(['period','week','month'])?'report':'overview');
-        $scoped=$view==='overview' && ($filters['scope']??'all')==='period';
-        [$data,$overview]=DB::transaction(function()use($request,$report,$scoped,$view,$filters){
+        $scoped=($filters['scope']??'all')==='period';
+        [$data,$overview]=DB::transaction(function()use($request,$report,$scoped,$filters){
             $data=$this->summary($request,$report,false,$scoped);
-            $overview=$view==='overview'?$report->overview($request->user(),$filters,$scoped?($data['ticket_cohort']??[]):null,
-                $scoped?CarbonImmutable::parse($data['local_cutoff'])->utc()->toDateTimeString():null):null;
+            $overview=$report->overview($request->user(),$filters,$scoped?($data['ticket_cohort']??[]):null,
+                $scoped?CarbonImmutable::parse($data['local_cutoff'])->utc()->toDateTimeString():null);
             unset($data['ticket_cohort']);
             return [$data,$overview];
         });
-        $response=Inertia::render('Customers/Support/TicketOperationsReport',['report'=>$data,'view'=>$view,'overview'=>$overview])->toResponse($request);
+        $response=Inertia::render('Customers/Support/TicketOverviewPage',['report'=>$data,'overview'=>$overview])->toResponse($request);
         $response->headers->set('Cache-Control','private, no-store');
         return $response;
     }

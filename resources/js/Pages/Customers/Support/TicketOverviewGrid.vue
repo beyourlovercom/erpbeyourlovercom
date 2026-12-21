@@ -22,15 +22,10 @@ watch(period,next=>{const value=next===props.report.period?reportValue.value:nex
 watch(maxNumber,max=>{if(number.value>max)number.value=max})
 watch(scope,next=>{if(next==='all'&&status.value==='unknown')status.value=''})
 const selectedValue=computed(()=>year.value+(period.value==='week'?'-W':'-')+String(number.value).padStart(2,'0'))
-const rangeApplied=computed(()=>scope.value==='period'&&props.overview.filters.scope==='period'&&period.value===props.report.period&&selectedValue.value===reportValue.value)
-const rangeQuery=computed(()=>new URLSearchParams({period:props.report.period,[props.report.period]:reportValue.value}).toString())
-const downloadReport=computed(()=>'/ticket-os/reports/export?'+rangeQuery.value)
-const downloadFactory=computed(()=>'/ticket-os/factory-cases/export-csv?'+rangeQuery.value)
-const downloadLoss=computed(()=>'/ticket-os/lost-parcels/export-csv?'+rangeQuery.value)
 const perPage=ref(props.overview.tickets.per_page)
 const preview=ref<{id:number;number:string}|null>(null)
 const querying=ref(false)
-const query=(page=1)=>{if(querying.value)return;preview.value=null;querying.value=true;router.get('/ticket-os/reports',{view:'overview',scope:scope.value,q:q.value||undefined,order_q:orderQ.value||undefined,type:kind.value||undefined,status:status.value||undefined,assignee:assignee.value||undefined,per_page:perPage.value,page,
+const query=(page=1)=>{if(querying.value)return;preview.value=null;querying.value=true;router.get('/ticket-os/overview',{scope:scope.value,q:q.value||undefined,order_q:orderQ.value||undefined,type:kind.value||undefined,status:status.value||undefined,assignee:assignee.value||undefined,per_page:perPage.value,page,
  ...(scope.value==='period'?{period:period.value,[period.value]:selectedValue.value}:{})},{preserveScroll:true,onFinish:()=>{querying.value=false}})}
 const pageSize=(size:number|'all')=>{if(typeof size==='number'&&[20,50,100].includes(size)){perPage.value=size;query()}}
 const open=(row:GridListRow|undefined)=>{if(querying.value)return;const id=Number(row?.id);if(Number.isSafeInteger(id)&&id>0)preview.value={id,number:String(row?.number??'')}}
@@ -54,14 +49,14 @@ const pending=computed(()=>count('open')+count('waiting_customer')+count('waitin
 </script>
 <template>
 <section class="overview" aria-label="工单总表">
- <div class="summary-cards">
-  <div><span>总工单</span><strong>{{overview.tickets.total}}</strong></div>
-  <div><span>未完结</span><strong>{{pending}}</strong></div>
-  <div><span>已解决</span><strong>{{count('resolved')}}</strong></div>
-  <div><span>已关闭</span><strong>{{count('closed')}}</strong></div>
-  <div v-if="count('unknown')"><span>历史待核</span><strong>{{count('unknown')}}</strong></div>
+ <div class="summary-line" aria-label="工单统计">
+  <span>总工单 <b>{{overview.tickets.total}}</b></span><i>｜</i>
+  <span>未完结 <b>{{pending}}</b></span><i>｜</i>
+  <span>已解决 <b>{{count('resolved')}}</b></span><i>｜</i>
+  <span>已关闭 <b>{{count('closed')}}</b></span>
+  <template v-if="count('unknown')"><i>｜</i><span>历史待核 <b>{{count('unknown')}}</b></span></template>
  </div>
- <article class="erp-form-card">
+ <article class="erp-form-card overview-filter">
  <form @submit.prevent="query()" class="filters">
    <label>搜索<input v-model="q" class="erp-input" placeholder="工单编号、主题或订单号" maxlength="150"></label>
    <label>官网订单号<input v-model="orderQ" class="erp-input" placeholder="例如 43503" maxlength="100"></label>
@@ -76,24 +71,12 @@ const pending=computed(()=>count('open')+count('waiting_customer')+count('waitin
    </template>
    <button type="submit" class="erp-btn erp-btn-primary" :disabled="querying">{{querying?'查询中…':'查询'}}</button>
  </form>
- <div class="exports">
-    <a v-if="rangeApplied && report.period==='week'" :href="downloadReport" class="erp-btn erp-btn-secondary">下载周报 CSV</a>
-    <button v-else type="button" disabled class="erp-btn erp-btn-secondary">下载周报 CSV</button>
-    <a v-if="rangeApplied && report.period==='month'" :href="downloadReport" class="erp-btn erp-btn-secondary">下载月报 CSV</a>
-    <button v-else type="button" disabled class="erp-btn erp-btn-secondary">下载月报 CSV</button>
-    <a v-if="rangeApplied && report.factory" :href="downloadFactory" class="erp-btn erp-btn-secondary">下载工厂质量 CSV</a>
-    <button v-else-if="report.factory" type="button" disabled class="erp-btn erp-btn-secondary">下载工厂质量 CSV</button>
-    <a v-if="rangeApplied && report.loss" :href="downloadLoss" class="erp-btn erp-btn-secondary">下载物流丢件 CSV</a>
-    <button v-else-if="report.loss" type="button" disabled class="erp-btn erp-btn-secondary">下载物流丢件 CSV</button>
-    <span v-if="rangeApplied">周期 {{reportValue}}（{{report.local_start.slice(0,10)}} — {{report.local_last_day}}）；下载按该周期全部授权数据，不受文本筛选影响。</span>
-    <span v-else>全部工单仅用于总览。请选择并查询指定周/月后，可下载对应周期报表。</span>
- </div>
- <p class="scope-note">管理总览 · 只读。历史周期状态按截止点；主题、负责人和订单关联为当前授权记录。点击工单主题可打开右侧快看。</p>
+ <p v-if="$page.props.errors?.week" role="alert">{{ $page.props.errors.week }}</p><p v-if="$page.props.errors?.month" role="alert">{{ $page.props.errors.month }}</p>
  </article>
  <div class="grid-wrap" :aria-busy="querying"><GlobalGrid namespace="grid.ticket-os.overview.v1" :column-settings-version="1" title="工单总表" :rows="rows" :columns="columns" :required-column-ids="['number','subject']" :default-pinned-right="0" :page="overview.tickets" :show-search="false" :cell-text-selection="true" :enable-selection="false" @page-change="query" @page-size-change="pageSize"/></div>
  <TicketQuickView v-if="preview" :key="preview.id" :ticket-id="preview.id" :number="preview.number" source="report" @close="preview=null"/>
 </section>
 </template>
 <style scoped>
-.overview{display:grid;gap:12px}.summary-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:10px}.summary-cards>div{display:flex;flex-direction:column;gap:4px;padding:12px 14px;background:white;border:1px solid #dfe7e2;border-radius:8px}.summary-cards span{font-size:13px;color:#61746a}.summary-cards strong{font-size:24px;font-weight:650}.filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px}.filters label{font-size:12px;display:grid;gap:4px;min-width:100px}.filters .erp-input,.filters .erp-select{width:auto}.exports{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}.exports span,.scope-note{font-size:12px;color:#64756c}.scope-note{margin:8px 0 0}.grid-wrap{min-width:0;overflow:hidden}.grid-wrap :deep(.overview-subject){color:#3155ad;text-decoration:underline;border:0;background:transparent;padding:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;text-align:left}.grid-wrap :deep(.overview-subject:focus-visible){outline:2px solid #3155ad;outline-offset:2px}@media(max-width:600px){.filters label{min-width:calc(50% - 8px);flex:1}.filters .erp-input,.filters .erp-select{width:100%;min-width:0}.summary-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.overview{display:grid;gap:7px}.summary-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:1.35;color:#64746d;padding:2px 0}.summary-line b{font-size:12px;font-weight:600;color:#33463f}.summary-line i{font-style:normal;color:#b1c0b6}.overview-filter{padding:10px 12px;margin:0}.filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px}.filters label{font-size:12px;display:grid;gap:4px;min-width:100px}.filters .erp-input,.filters .erp-select{width:auto}.grid-wrap{min-width:0;overflow:hidden}.grid-wrap :deep(.overview-subject){color:#3155ad;text-decoration:underline;border:0;background:transparent;padding:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;text-align:left}.grid-wrap :deep(.overview-subject:focus-visible){outline:2px solid #3155ad;outline-offset:2px}@media(max-width:600px){.summary-line{font-size:11px;gap:3px}.summary-line b{font-size:11px}.overview-filter{padding:8px}.filters label{min-width:calc(50% - 8px);flex:1}.filters .erp-input,.filters .erp-select{width:100%;min-width:0}}
 </style>

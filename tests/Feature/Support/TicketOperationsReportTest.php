@@ -205,6 +205,12 @@ final class TicketOperationsReportTest extends TestCase
         config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
         $actor=$this->actor(['customers.view','orders.view','analysis.view']);
         $limited=$this->actor(['customers.view','orders.view']);
+        $nav=app(\App\Modules\Shell\Application\ErpShellNavigation::class);
+        $allowed=collect(collect($nav->for($actor))->firstWhere('key','ticket-os')['children'])->pluck('path')->all();
+        $denied=collect(collect($nav->for($limited))->firstWhere('key','ticket-os')['children'])->pluck('path')->all();
+        self::assertContains('/ticket-os/overview',$allowed);
+        self::assertContains('/ticket-os/reports',$allowed);
+        self::assertNotContains('/ticket-os/overview',$denied);
         $customer=DB::table('customers')->insertGetId(['name'=>'Synthetic']);
         $visible=$this->ticket($customer,'2026-12-18 00:00:00');
         $hidden=$this->ticket($customer,'2026-12-18 00:00:01');
@@ -221,24 +227,25 @@ final class TicketOperationsReportTest extends TestCase
         DB::table('support_ticket_notes')->insert(['support_ticket_id'=>$visible,'recorded_by'=>$actor->id,'body'=>'DO-NOT-LEAK-PARTIAL','created_at'=>'2026-12-18 00:00:00']);
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-23T00:00:00Z'));
         try{
-            $this->actingAs($limited)->get('/ticket-os/reports')->assertForbidden();
-            $this->getJson('/ticket-os/reports/tickets/'.$visible.'/preview')->assertForbidden();
-            $this->actingAs($actor)->get('/ticket-os/reports')->assertOk()->assertInertia(fn($page)=>$page
-                ->where('view','overview')->where('overview.tickets.total',2)->where('overview.tickets.data.0.type','internal')
+            $this->actingAs($limited)->get('/ticket-os/overview')->assertForbidden();
+            $this->getJson('/ticket-os/overview/tickets/'.$visible.'/preview')->assertForbidden();
+            $this->actingAs($actor)->get('/ticket-os/reports')->assertOk()->assertInertia(fn($p)=>$p->component('Customers/Support/TicketOperationsReport')->missing('overview'));
+            $this->get('/ticket-os/overview')->assertOk()->assertInertia(fn($page)=>$page
+                ->component('Customers/Support/TicketOverviewPage')->where('overview.tickets.total',2)->where('overview.tickets.data.0.type','internal')
                 ->where('overview.tickets.data.1.order_number','43503-SYN')->where('overview.tickets.data.1.number','#5101')
                 ->where('overview.counts.open',2));
-            $this->get('/ticket-os/reports?view=overview&scope=all&order_q=43503')->assertOk()->assertInertia(fn($p)=>$p
+            $this->get('/ticket-os/overview?scope=all&order_q=43503')->assertOk()->assertInertia(fn($p)=>$p
                 ->where('overview.tickets.total',1)->where('overview.tickets.data.0.id',$visible));
-            $this->get('/ticket-os/reports?view=overview&q=43503-HIDDEN')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
-            $this->get('/ticket-os/reports?view=overview&type=internal')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',1));
-            $this->get('/ticket-os/reports?view=overview&status=closed')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
-            $this->get('/ticket-os/reports?view=overview&scope=period&period=month&month=2026-12')->assertOk()->assertInertia(fn($p)=>$p
+            $this->get('/ticket-os/overview?q=43503-HIDDEN')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
+            $this->get('/ticket-os/overview?type=internal')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',1));
+            $this->get('/ticket-os/overview?status=closed')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
+            $this->get('/ticket-os/overview?scope=period&period=month&month=2026-12')->assertOk()->assertInertia(fn($p)=>$p
                 ->where('overview.tickets.total',2)->missing('report.ticket_cohort'));
-            $this->getJson('/ticket-os/reports/tickets/'.$hidden.'/preview')->assertNotFound();
-            $this->getJson('/ticket-os/reports/tickets/'.$visible.'/preview')->assertOk()
+            $this->getJson('/ticket-os/overview/tickets/'.$hidden.'/preview')->assertNotFound();
+            $this->getJson('/ticket-os/overview/tickets/'.$visible.'/preview')->assertOk()
                 ->assertJsonPath('number','#5101')->assertJsonCount(1,'orders')->assertJsonPath('orders.0.number','43503-SYN')
                 ->assertJsonCount(0,'notes')->assertJsonPath('conversation',null);
-            $this->getJson('/ticket-os/reports/tickets/'.$internal.'/preview')->assertOk()->assertJsonCount(0,'orders');
+            $this->getJson('/ticket-os/overview/tickets/'.$internal.'/preview')->assertOk()->assertJsonCount(0,'orders');
         } finally { $this->travelBack(); }
     }
 

@@ -19,7 +19,7 @@ onMounted(async()=>{
   if(!Number.isSafeInteger(props.ticketId)||props.ticketId<=0)throw Error()
   let res:Response
   if(props.source==='report'){
-    res=await fetch('/ticket-os/reports/tickets/'+props.ticketId+'/preview',{
+    res=await fetch('/ticket-os/overview/tickets/'+props.ticketId+'/preview',{
       method:'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,headers:{Accept:'application/json'}
     })
   }else{

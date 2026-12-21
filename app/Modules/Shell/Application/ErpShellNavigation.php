@@ -19,6 +19,13 @@ final class ErpShellNavigation
             $ticket = config('ticket_os.navigation');
             if (config('ticket_os.simple_operations_enabled')) {
                 $ticket['children'] = [...$ticket['children'], ...config('ticket_os.simple_navigation', [])];
+                // Runtime entry preserves the existing cached configuration and all old routes.
+                if ($user instanceof \App\Modules\Identity\Infrastructure\Models\User
+                    && \App\Modules\Support\Experience\Controllers\TicketOperationsReportController::allows($user)) {
+                    $ticket['children'][] = ['key'=>'ticket-os-overview','label'=>'工单总表','path'=>'/ticket-os/overview','route'=>'ticket-os.overview.index','permission'=>'analysis.view','placeholder'=>false];
+                }
+                foreach ($ticket['children'] as &$child) if (($child['key']??null)==='ticket-os-reports') $child['label']='周/月报表';
+                unset($child);
             }
             $items->push($ticket);
         }

@@ -13,7 +13,8 @@ Route::middleware(['web', 'auth'])->prefix('/customers/library/{customer}/suppor
 
 Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->group(function (): void {
     Route::get('/reports', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'index'])->name('reports.index');
-    Route::get('/reports/tickets/{ticket}/preview', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'preview'])->whereNumber('ticket')->name('reports.ticket-preview');
+    Route::get('/overview', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'overview'])->name('overview.index');
+    Route::get('/overview/tickets/{ticket}/preview', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'preview'])->whereNumber('ticket')->name('overview.ticket-preview');
     Route::get('/reports/export', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'export'])->name('reports.export');
     Route::get('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'index'])->name('lost-parcels.index');
     Route::post('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'store'])->name('lost-parcels.store');
