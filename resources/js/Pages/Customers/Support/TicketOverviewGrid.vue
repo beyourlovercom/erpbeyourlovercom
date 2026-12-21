@@ -29,10 +29,11 @@ const downloadFactory=computed(()=>'/ticket-os/factory-cases/export-csv?'+rangeQ
 const downloadLoss=computed(()=>'/ticket-os/lost-parcels/export-csv?'+rangeQuery.value)
 const perPage=ref(props.overview.tickets.per_page)
 const preview=ref<{id:number;number:string}|null>(null)
-const query=(page=1)=>router.get('/ticket-os/reports',{view:'overview',scope:scope.value,q:q.value||undefined,order_q:orderQ.value||undefined,type:kind.value||undefined,status:status.value||undefined,assignee:assignee.value||undefined,per_page:perPage.value,page,
- ...(scope.value==='period'?{period:period.value,[period.value]:selectedValue.value}:{})},{preserveScroll:true})
+const querying=ref(false)
+const query=(page=1)=>{if(querying.value)return;preview.value=null;querying.value=true;router.get('/ticket-os/reports',{view:'overview',scope:scope.value,q:q.value||undefined,order_q:orderQ.value||undefined,type:kind.value||undefined,status:status.value||undefined,assignee:assignee.value||undefined,per_page:perPage.value,page,
+ ...(scope.value==='period'?{period:period.value,[period.value]:selectedValue.value}:{})},{preserveScroll:true,onFinish:()=>{querying.value=false}})}
 const pageSize=(size:number|'all')=>{if(typeof size==='number'&&[20,50,100].includes(size)){perPage.value=size;query()}}
-const open=(row:GridListRow|undefined)=>{const id=Number(row?.id);if(Number.isSafeInteger(id)&&id>0)preview.value={id,number:String(row?.number??'')}}
+const open=(row:GridListRow|undefined)=>{if(querying.value)return;const id=Number(row?.id);if(Number.isSafeInteger(id)&&id>0)preview.value={id,number:String(row?.number??'')}}
 const renderSubject=(p:ICellRendererParams<GridListRow>)=>{const b=document.createElement('button');b.type='button';b.className='overview-subject';b.tabIndex=-1;b.textContent=String(p.value??'—');b.title=b.textContent;b.addEventListener('click',e=>{e.stopPropagation();open(p.data)});return b}
 const keyboard=(p:SuppressKeyboardEventParams<GridListRow>)=>{if(p.event.key!=='Enter')return false;open(p.data);return true}
 const types:Record<string,string>={order:'订单工单',internal:'内部工单',unbound:'未关联订单'}
@@ -73,7 +74,7 @@ const pending=computed(()=>count('open')+count('waiting_customer')+count('waitin
     <label>年份<input v-model.number="year" type="number" min="2000" :max="maxYear" class="erp-input" required></label>
     <label>{{period==='week'?'周次':'月份'}}<select v-model="number" class="erp-select"><option v-for="n in maxNumber" :key="n" :value="n">{{n}}</option></select></label>
    </template>
-   <button type="submit" class="erp-btn erp-btn-primary">查询</button>
+   <button type="submit" class="erp-btn erp-btn-primary" :disabled="querying">{{querying?'查询中…':'查询'}}</button>
  </form>
  <div class="exports">
     <a v-if="rangeApplied && report.period==='week'" :href="downloadReport" class="erp-btn erp-btn-secondary">下载周报 CSV</a>
@@ -89,7 +90,7 @@ const pending=computed(()=>count('open')+count('waiting_customer')+count('waitin
  </div>
  <p class="scope-note">管理总览 · 只读。历史周期状态按截止点；主题、负责人和订单关联为当前授权记录。点击工单主题可打开右侧快看。</p>
  </article>
- <div class="grid-wrap"><GlobalGrid namespace="grid.ticket-os.overview.v1" :column-settings-version="1" title="工单总表" :rows="rows" :columns="columns" :required-column-ids="['number','subject']" :default-pinned-right="0" :page="overview.tickets" :show-search="false" :cell-text-selection="true" :enable-selection="false" @page-change="query" @page-size-change="pageSize"/></div>
+ <div class="grid-wrap" :aria-busy="querying"><GlobalGrid namespace="grid.ticket-os.overview.v1" :column-settings-version="1" title="工单总表" :rows="rows" :columns="columns" :required-column-ids="['number','subject']" :default-pinned-right="0" :page="overview.tickets" :show-search="false" :cell-text-selection="true" :enable-selection="false" @page-change="query" @page-size-change="pageSize"/></div>
  <TicketQuickView v-if="preview" :key="preview.id" :ticket-id="preview.id" :number="preview.number" source="report" @close="preview=null"/>
 </section>
 </template>
