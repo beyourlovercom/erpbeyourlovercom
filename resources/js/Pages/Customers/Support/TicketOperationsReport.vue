@@ -34,7 +34,10 @@ const refresh = () => {
 const selectionApplied = computed(() => period.value === props.report.period &&
     selectedYear.value === Number(reportValue.value.slice(0,4)) &&
     selectedNumber.value === Number(reportValue.value.slice(-2)))
-const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.report.period+'&'+props.report.period+'='+encodeURIComponent(reportValue.value))
+const exportQuery = computed(() => 'period='+props.report.period+'&'+props.report.period+'='+encodeURIComponent(reportValue.value))
+const exportUrl = computed(() => '/ticket-os/reports/export?'+exportQuery.value)
+const factoryExportUrl = computed(() => '/ticket-os/factory-cases/export-csv?'+exportQuery.value)
+const lossExportUrl = computed(() => '/ticket-os/lost-parcels/export-csv?'+exportQuery.value)
 </script>
 <template>
   <Head title="工单报表"/>
@@ -81,11 +84,15 @@ const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.repor
           <h2 class="erp-form-card-title">工厂补产品</h2>
           <dl v-if="report.factory"><dt>本期登记</dt><dd>{{report.factory.records}}</dd><dt>登记需补件数（不代表已补）</dt><dd>{{report.factory.registered_units}}</dd></dl>
           <p v-else>数据源未启用。</p>
+          <a v-if="report.factory && selectionApplied" :href="factoryExportUrl" class="erp-btn erp-btn-secondary">下载本期工厂质量总表 CSV</a>
+          <p v-if="report.factory">按本期登记汇总，未登记补偿进度留空。</p>
         </article>
         <article class="erp-form-card">
           <h2 class="erp-form-card-title">物流丢件</h2>
           <dl v-if="report.loss"><dt>本期新增</dt><dd>{{report.loss.recorded}}</dd><dt>本期标记已完结（含以前登记）</dt><dd>{{report.loss.completed}}</dd><dt>截至本期仍未完结</dt><dd>{{report.loss.remaining_at_cutoff}}</dd></dl>
           <p v-else>丢件数据源未启用，或当前账号没有物流查看权限。</p>
+          <a v-if="report.loss && selectionApplied" :href="lossExportUrl" class="erp-btn erp-btn-secondary">下载本期物流丢件总表 CSV</a>
+          <p v-if="report.loss">含期初未完结及本期新增，状态按周期截止计算。</p>
         </article>
       </div>
     </div></div>

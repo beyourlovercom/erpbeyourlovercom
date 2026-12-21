@@ -19,6 +19,12 @@ const outcome = ref('')
 const warehouse = ref(String(props.filters.warehouse_id ?? ''))
 const status = ref(props.filters.status ?? '')
 const exportUrl = computed(() => warehouse.value ? base+'/export?warehouse_id='+encodeURIComponent(warehouse.value) : '')
+const csvUrl = computed(()=> {
+  const params=new URLSearchParams()
+  if(props.filters.warehouse_id) params.set('warehouse_id',String(props.filters.warehouse_id))
+  if(props.filters.status) params.set('status',props.filters.status)
+  return base+'/export-csv?'+params.toString()
+})
 const register = () => {
     if (!props.ticketContext || !pair.value || form.processing) return
     form.ticket_id = props.ticketContext.id
@@ -70,6 +76,7 @@ const complete = (row: Row) => {
             <div class="erp-form-card flex flex-wrap items-end gap-3 text-sm">
                 <label class="grid gap-1">发货仓<select v-model="warehouse" class="erp-select" @change="filter"><option value="">全部</option><option v-for="w in warehouses" :key="w.id" :value="String(w.id)">{{ w.name }}</option></select></label>
                 <label class="grid gap-1">状态<select v-model="status" class="erp-select" @change="filter"><option value="">全部</option><option value="open">待赔偿</option><option value="completed">已完结</option></select></label>
+                <a :href="csvUrl" class="erp-btn erp-btn-secondary">导出当前筛选丢件 CSV</a>
                 <a v-if="exportUrl" :href="exportUrl" class="erp-btn erp-btn-secondary">导出此仓待赔偿 XLSX</a>
                 <span v-else class="text-slate-600">选择发货仓后可导出待赔偿记录。</span>
             </div>

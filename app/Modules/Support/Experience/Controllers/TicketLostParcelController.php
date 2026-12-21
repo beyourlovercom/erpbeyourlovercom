@@ -3,6 +3,8 @@
 namespace App\Modules\Support\Experience\Controllers;
 
 use App\Modules\Support\Application\TicketOS\LostParcelRegister;
+use App\Modules\Support\Application\TicketOS\TicketCsv;
+use Carbon\CarbonImmutable;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -104,4 +106,35 @@ final class TicketLostParcelController
             'Cache-Control' => 'private, no-store',
         ]);
     }
+    public function csv(Request $request)
+    {
+        $actor=$this->register->actor($request->user());
+        $input=$request->validate(['warehouse_id'=>['nullable','integer','min:1'],'status'=>['nullable','in:open,completed']]);
+        $range=TicketCsv::periodBounds($request);
+        if($range) abort_unless(TicketOperationsReportController::allows($actor),403);
+        $table=LostParcelRegister::TABLE;
+        $rows=$this->register->rows($actor)->join('support_tickets as t','t.id','=',$table.'.support_ticket_id')
+            ->leftJoin('warehouses as w','w.id','=',$table.'.warehouse_id')
+            ->leftJoin('shipments as s','s.id','=',$table.'.shipment_id')
+            ->when(isset($input['warehouse_id']),fn($q)=>$q->where($table.'.warehouse_id',$input['warehouse_id']))
+            ->when($range!==null,fn($q)=>$q->where($table.'.created_at','<',$range[1])
+                ->where(fn($q)=>$q->whereNull($table.'.completed_at')->orWhere($table.'.completed_at','>=',$range[0])))
+            ->when(isset($input['status']),function($q) use($input,$range,$table){
+                if(!$range) $q->where($table.'.status',$input['status']);
+                elseif($input['status']==='completed') $q->where($table.'.completed_at','<',$range[1]);
+                else $q->where(fn($q)=>$q->whereNull($table.'.completed_at')->orWhere($table.'.completed_at','>=',$range[1]));
+            })
+            ->orderBy($table.'.id')->get([$table.'.id',$table.'.support_ticket_id','t.public_ticket_number',$table.'.order_number',
+                $table.'.tracking_number','w.name as warehouse','s.carrier',$table.'.status',$table.'.created_at',$table.'.completed_at']);
+        $date=static fn($stamp)=>$stamp?CarbonImmutable::parse($stamp,'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d H:i:s'):'';
+        $export=$rows->map(fn($r)=>[
+            $r->public_ticket_number!==null?'#'.$r->public_ticket_number:'TKT-'.str_pad((string)$r->support_ticket_id,8,'0',STR_PAD_LEFT),
+            $r->order_number,$r->tracking_number,$r->warehouse,$r->carrier,'',$date($r->created_at),
+            ($range ? ($r->completed_at && $r->completed_at < $range[1]) : $r->status==='completed')?'已完结':'待赔偿',
+            !$range || ($r->completed_at && $r->completed_at < $range[1])?$date($r->completed_at):'','',
+        ])->all();
+        return TicketCsv::download('warehouse-lost-parcels'.($range?'-'.$range[2]:'').'.csv',
+            ['工单编号','官网订单号','物流单号','发货仓库','承运商','丢件说明','登记日期','赔偿进度','赔偿完结日期','仓库处理备注'],$export);
+    }
+
 }

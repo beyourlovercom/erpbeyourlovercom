@@ -12,6 +12,7 @@ use App\Modules\Orders\Application\OrderSourceType;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderItem;
 use App\Modules\Support\Application\TicketOS\FactoryCaseWorkbook;
+use App\Modules\Support\Application\TicketOS\TicketCsv;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Carbon\CarbonImmutable;
@@ -205,6 +206,55 @@ final class TicketFactoryCaseController
             'Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control'=>'private, no-store','X-Content-Type-Options'=>'nosniff',
         ]);
+    }
+
+
+    /** Export only the responsible factory's safe, existing records; never raw case notes or customer files. */
+    public function csvAll(Request $request): StreamedResponse { return $this->csv($request); }
+
+    public function csv(Request $request, ?SupportTicket $ticket = null): StreamedResponse
+    {
+        $actor = $this->actor($request);
+        // Global report uses the same analysis permission as the existing weekly/monthly report.
+        if ($ticket === null) abort_unless(TicketOperationsReportController::allows($actor),403);
+        $range = TicketCsv::periodBounds($request);
+        $rows = DB::table(self::TABLE.' as c')->join('support_tickets as t','t.id','=','c.support_ticket_id')
+            ->join('orders as o','o.id','=','c.order_id')->join('order_items as item','item.id','=','c.order_item_id')
+            ->join('support_ticket_diagnoses as d','d.id','=','c.diagnosis_id')
+            ->whereColumn('d.support_ticket_id','t.id')->whereColumn('d.order_item_id','item.id')->whereColumn('item.order_id','o.id')
+            ->where(fn ($q)=>$q->whereNull('t.customer_id')->orWhereColumn('t.customer_id','o.customer_id'))
+            ->whereNull('o.deleted_at')->whereNull('o.fulfillment_parent_id')->where('o.order_kind',OrderKind::Customer->value)
+            ->whereExists(fn ($q)=>$q->selectRaw('1')->from('support_ticket_order_links as l')
+                ->whereColumn('l.support_ticket_id','t.id')->whereColumn('l.order_id','o.id'))
+            ->when(!$actor->can('system.permissions.manage'),fn($q)=>$q->whereNull('o.archived_at')
+                ->whereNotExists(fn($c)=>$c->selectRaw('1')->from('customers as customer')->whereColumn('customer.id','t.customer_id')->whereNotNull('customer.archived_at')))
+            ->when($ticket !== null,fn($q)=>$q->where('t.id',$ticket->id))
+            ->when($range !== null,fn($q)=>$q->where('c.created_at','>=',$range[0])->where('c.created_at','<',$range[1]))
+            ->orderBy('c.id')->get(['c.id','t.id as ticket_id','t.public_ticket_number','c.order_id','c.external_order_number','c.sku',
+                'c.evidence_name','c.created_at','c.replacement_quantity','d.verified_defective_units','d.category','d.responsibility']);
+        $export = [];
+        $categories = ['charging'=>'充电故障','function'=>'功能失效','structure'=>'结构问题','appearance'=>'外观问题','packaging'=>'包装问题'];
+        foreach ($rows->groupBy(fn($r)=>json_encode([$r->ticket_id,$r->order_id,$r->sku])) as $group) {
+            $r=$group->first();
+            $verified=$group->filter(fn($row)=>$row->verified_defective_units !== null);
+            // Quantity recorded as requested replacement is not actual proven failure or compensated quantity.
+            // Missing compensation evidence remains blank, not zero.
+            $qty=$verified->count() === $group->count() ? (int)$verified->sum('verified_defective_units') : '';
+            $evidence=$group->map(function($row){
+                // Original filenames may contain customer identity. Use the existing record identifier plus actual safe extension.
+                $ext=strtolower(pathinfo($row->evidence_name,PATHINFO_EXTENSION));
+                return '证据登记#'.$row->id.(in_array($ext,['jpg','jpeg','png','webp','pdf','mp4','mov'],true)?' ('.$ext.')':'');
+            })->implode('；');
+            $reasons=$group->map(fn($row)=>$categories[$row->category]??'其他产品问题')->unique()->implode('；');
+            $factory=$group->every(fn($row)=>$row->responsibility==='factory')?'工厂（未登记名称）':'';
+            $registered=$group->map(fn($row)=>CarbonImmutable::parse($row->created_at,'UTC')->setTimezone('Asia/Shanghai')->format('Y-m-d'))->unique()->implode('；');
+            $export[]=[
+                $r->public_ticket_number!==null?'#'.$r->public_ticket_number:'TKT-'.str_pad((string)$r->ticket_id,8,'0',STR_PAD_LEFT),
+                $r->external_order_number,$r->sku,$reasons,$qty,$evidence,$factory,'','','',$registered,'','',
+            ];
+        }
+        return TicketCsv::download('factory-quality'.($ticket?'-'.$ticket->ticket_number:($range?'-'.$range[2]:'')).'.csv',
+            ['工单编号','官网订单号','SKU','质量问题原因','故障数量（件）','证据文件','责任工厂','已补偿数量（件）','待补偿数量（件）','赔偿进度','登记日期','赔偿完结日期','备注'],$export);
     }
 
     public function evidence(Request $request, SupportTicket $ticket, int $case): StreamedResponse
