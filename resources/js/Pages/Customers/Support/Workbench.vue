@@ -6,10 +6,12 @@ import GlobalGrid from '../../../Components/DataGrid/GlobalGrid.vue'
 import { gridColumn,type GridListRow } from '../../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import TicketDetailBody from './TicketDetailBody.vue'
+import MailOrderQuickView from '../../Identity/Account/components/MailOrderQuickView.vue'
 import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
-type Ticket={id:number;number:string;subject:string;order_numbers:string[];customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
+type OrderPreview={id:number;number:string}
+type Ticket={id:number;number:string;subject:string;order_numbers:string[];order_previews:OrderPreview[];customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
 const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;canViewReports?:boolean;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
 const q=ref(props.filters.q??'')
 const status=ref(props.filters.status??'')
@@ -41,6 +43,8 @@ const filter=(page=1,preview?:number)=>router.get('/ticket-os',{q:q.value,status
 const selectTab=(key:string)=>{status.value=statuses.includes(key)?key:'';assignee.value=key==='mine'?props.actorId:'';unbound.value=key==='unbound';checked.value=[];filter()}
 const reset=()=>{q.value='';priority.value='';category.value='';selectTab('all')}
 const panel=ref<InstanceType<typeof TicketDetailBody>|null>(null)
+const quickOrder=ref<{path:string;number:string}>()
+const showOrder=(o:OrderPreview)=>{if(Number.isSafeInteger(o.id)&&o.id>0)quickOrder.value={path:'/orders/'+o.id,number:o.number}}
 function canLeave() {
   if(panel.value?.inFlight || create.processing)return false
   return !(panel.value?.dirty || (creating.value && create.isDirty)) || window.confirm('有尚未保存的内容，确定放弃并切换吗？')
@@ -69,6 +73,31 @@ const renderSubject=(p:ICellRendererParams<GridListRow>)=>{
   button.addEventListener('click',event=>{event.stopPropagation();selectPreview(Number(p.data?.id))})
   return button
 }
+const rowOrders=(row:GridListRow|undefined):OrderPreview[]=>Array.isArray(row?.order_previews)?row.order_previews as OrderPreview[]:[]
+const renderOrders=(p:ICellRendererParams<GridListRow>)=>{
+  const wrap=document.createElement('span')
+  wrap.className='ticket-order-links'
+  const orders=rowOrders(p.data)
+  if(!orders.length){wrap.textContent=String(p.value??'—');return wrap}
+  for(const order of orders){
+    const button=document.createElement('button')
+    button.type='button'
+    button.className='ticket-order-button'
+    button.textContent=order.number
+    button.title='订单快看 · '+order.number
+    button.addEventListener('click',event=>{event.stopPropagation();showOrder(order)})
+    button.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation()})
+    wrap.append(button)
+  }
+  return wrap
+}
+const keyboardOrder=(e:SuppressKeyboardEventParams<GridListRow>)=>{
+  if(e.event.key!=='Enter')return false
+  const orders=rowOrders(e.data)
+  if(orders.length===1){showOrder(orders[0]);return true}
+  if(orders.length>1&&e.event.target instanceof Element){e.event.target.closest('.ag-cell')?.querySelector<HTMLElement>('.ticket-order-button')?.focus();return true}
+  return false
+}
 const exportPage=()=>{const fields=['number','subject','order_number','customer_name','assignee','priority','status','opened_at'] as const;const cell=(v:unknown)=>{let text=String(v??'');if(/^(?:[\s]*[=+@-]|[\t\r\n])/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"'};const lines=[['工单编号','主题','前台订单号','客户','负责人','优先级','状态','创建时间'].map(cell).join(','),...rows.value.map(r=>fields.map(k=>cell(r[k])).join(','))];const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ticket-page-'+props.tickets.current_page+'.csv';a.click();URL.revokeObjectURL(url)}
 
 const submit=()=>create.post('/ticket-os')
@@ -76,7 +105,7 @@ const rows=computed(()=>props.tickets.data.map(t=>({...t,order_number:t.order_nu
 const columns=[
  gridColumn<GridListRow>({hide:false,field:'number',headerName:'工单编号',initialWidth:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
  gridColumn<GridListRow>({hide:false,field:'subject',headerName:'工单主题',initialWidth:230,lockVisible:true,cellRenderer:renderSubject,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
- gridColumn<GridListRow>({hide:false,field:'order_number',headerName:'前台订单号',initialWidth:165,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'order_number',headerName:'前台订单号',initialWidth:165,cellRenderer:renderOrders,suppressKeyboardEvent:keyboardOrder}),
  gridColumn<GridListRow>({hide:false,field:'status',headerName:'状态',initialWidth:110,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
  gridColumn<GridListRow>({hide:false,field:'assignee',headerName:'负责人',initialWidth:115,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
  gridColumn<GridListRow>({hide:true,field:'customer_name',headerName:'客户',initialWidth:140,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
@@ -114,8 +143,9 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
         <div class="workspace"><div class="listpane"><div class="list-tools"><span>共 {{tickets.total}} 条 · 已选 {{checked.length}} 条</span><button type="button" class="erp-btn erp-btn-secondary" disabled title="批量写入尚未接入">批量处理（待接入）</button></div><GlobalGrid namespace="grid.ticket-os.all.v1" :column-settings-version="2" title="全部工单" :rows="rows" :columns="columns" :required-column-ids="['number','subject']" :default-pinned-right="0" :page="tickets" :show-search="false" :cell-text-selection="true" :enable-selection="true" :page-local-selection="true" @selection-change="selection" @page-change="filter" @page-size-change="pageSize"/></div><div ref="detailPane" class="detailpane" data-testid="ticket-detail-pane"><TicketDetailBody ref="panel" v-if="preview" :key="preview.ticket.id" v-bind="preview" compact/><div v-else class="empty">请选择本页工单</div></div></div>
       </article>
     </div></div>
+    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder=undefined"/>
   </AuthenticatedLayout>
 </template>
 <style scoped>
 .ticket-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:12px}.stat{display:grid;text-align:left;gap:8px}.stat strong{font-size:24px}.filters,.pagination{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.ticket-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ticket-form label{display:grid;gap:5px}.wide{grid-column:1/-1}.table-wrap{overflow:auto}.ticket-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}.ticket-table th,.ticket-table td{border-bottom:1px solid #dfe5e7;padding:10px 8px;vertical-align:top}.ticket-table a{color:#6251ad}.pagination{justify-content:flex-end}@media(max-width:700px){.ticket-form{grid-template-columns:1fr}}
-.ticket-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #dfe5e7;margin-bottom:8px}.ticket-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 11px;color:inherit;cursor:pointer}.ticket-tabs button.active{border-bottom-color:#7861bd;color:#6651a4;font-weight:600}.stat.active{border-color:#7861bd}.stat small,.list-tools{font-size:12px;color:#667980}.ticket-content{max-width:none}.workspace{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:12px;align-items:start}.listpane,.detailpane{min-width:0}.detailpane{border-left:1px solid #dfe5e7;padding-left:12px;max-height:calc(100vh - 200px);overflow:auto}.list-tools{display:flex;gap:8px;justify-content:space-between;align-items:center;margin-bottom:6px}:deep(.ticket-subject-button){background:none;border:0;padding:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:#6651a4;font:inherit;font-weight:600;cursor:pointer}:deep(.ticket-subject-button:hover){text-decoration:underline}:deep(.ticket-subject-button:focus-visible){outline:2px solid #7861bd;outline-offset:2px}.empty{padding:30px;text-align:center;color:#667980}@media(max-width:1050px){.workspace{grid-template-columns:1fr}.detailpane{border-left:0;padding-left:0;max-height:none;overflow:visible}}.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{width:auto;min-width:118px;max-width:230px;flex:0 1 auto}.ticket-content .filters .erp-input{min-width:200px;flex:1 1 200px;max-width:350px}.ticket-stats .stat{padding:12px 14px;min-height:80px;gap:4px}.ticket-stats .stat strong{font-size:23px}.ticket-content .erp-form-header-row{margin-bottom:14px}.ticket-content .erp-form-card{margin-bottom:10px}@media(max-width:700px){.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{max-width:none;flex:1 1 140px}}</style>
+.ticket-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #dfe5e7;margin-bottom:8px}.ticket-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 11px;color:inherit;cursor:pointer}.ticket-tabs button.active{border-bottom-color:#7861bd;color:#6651a4;font-weight:600}.stat.active{border-color:#7861bd}.stat small,.list-tools{font-size:12px;color:#667980}.ticket-content{max-width:none}.workspace{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:12px;align-items:start}.listpane,.detailpane{min-width:0}.detailpane{border-left:1px solid #dfe5e7;padding-left:12px;max-height:calc(100vh - 200px);overflow:auto}.list-tools{display:flex;gap:8px;justify-content:space-between;align-items:center;margin-bottom:6px}:deep(.ticket-order-links){display:inline-flex;gap:8px;align-items:center;vertical-align:middle;max-width:100%;overflow-x:auto;scrollbar-width:thin}:deep(.ticket-order-button){background:none;border:0;padding:0;font:inherit;text-align:left;color:#6651a4;cursor:pointer;flex:0 0 auto;white-space:nowrap}:deep(.ticket-order-button:hover){text-decoration:underline}:deep(.ticket-order-button:focus-visible){outline:2px solid #7861bd;outline-offset:2px}:deep(.ticket-subject-button){background:none;border:0;padding:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:#6651a4;font:inherit;font-weight:600;cursor:pointer}:deep(.ticket-subject-button:hover){text-decoration:underline}:deep(.ticket-subject-button:focus-visible){outline:2px solid #7861bd;outline-offset:2px}.empty{padding:30px;text-align:center;color:#667980}@media(max-width:1050px){.workspace{grid-template-columns:1fr}.detailpane{border-left:0;padding-left:0;max-height:none;overflow:visible}}.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{width:auto;min-width:118px;max-width:230px;flex:0 1 auto}.ticket-content .filters .erp-input{min-width:200px;flex:1 1 200px;max-width:350px}.ticket-stats .stat{padding:12px 14px;min-height:80px;gap:4px}.ticket-stats .stat strong{font-size:23px}.ticket-content .erp-form-header-row{margin-bottom:14px}.ticket-content .erp-form-card{margin-bottom:10px}@media(max-width:700px){.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{max-width:none;flex:1 1 140px}}</style>
