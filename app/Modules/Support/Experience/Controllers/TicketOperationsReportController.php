@@ -10,9 +10,6 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
-use PhpOffice\PhpSpreadsheet\Cell\DataType;
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class TicketOperationsReportController
@@ -23,7 +20,7 @@ final class TicketOperationsReportController
             && !DealerAccountAccess::external($user) && TicketWorkbenchAccess::allows($user) && $user->can('analysis.view');
     }
 
-    private function summary(Request $request, TicketOperationsReport $report): array
+    private function summary(Request $request, TicketOperationsReport $report, bool $details = false): array
     {
         abort_unless(config('ticket_os.enabled') && config('ticket_os.simple_operations_enabled'), 404);
         $user = $request->user();
@@ -39,14 +36,14 @@ final class TicketOperationsReportController
             if (isset($input['week']) || $month < '2000-01' || $month > $report::currentMonth()) {
                 throw ValidationException::withMessages(['month' => '请选择当前月或历史月份。']);
             }
-            return $report->monthly($user, $month);
+            return $report->monthly($user, $month, $details);
         }
         $week = $input['week'] ?? $report::currentWeek();
         if (isset($input['month']) || $week < '2000-W01' || $week > $report::currentWeek()
             || $report::weekStart($week)->format('o-\WW') !== $week) {
             throw ValidationException::withMessages(['week' => '请选择有效的当前周或历史周。']);
         }
-        return $report->weekly($user, $week);
+        return $report->weekly($user, $week, $details);
     }
 
     public function index(Request $request, TicketOperationsReport $report): Response
@@ -56,37 +53,29 @@ final class TicketOperationsReportController
 
     public function export(Request $request, TicketOperationsReport $report): StreamedResponse
     {
-        $data = $this->summary($request, $report);
-        $book = new Spreadsheet();
-        $weekly = $data['period'] === 'week';
-        $sheet = $book->getActiveSheet()->setTitle($weekly ? '每周运营统计' : '月度运营统计');
-        $periodValue = $weekly ? $data['week'] : $data['month'];
-        $rows = [
-            [$weekly ? '周次' : '月份', $periodValue], ['时区', $data['timezone']], ['截止（不含）', $data['local_cutoff']],
-            ['新开工单', $data['tickets_opened']], ['诊断记录', $data['diagnoses_recorded']],
-            ['工厂补产品登记', $data['factory']['records'] ?? '数据源未启用'],
-            ['登记需补件数（不代表已补）', $data['factory']['registered_units'] ?? '数据源未启用'],
-            ['新登记丢件', $data['loss']['recorded'] ?? '未启用或无权限'],
-            ['本期标记已完结', $data['loss']['completed'] ?? '未启用或无权限'],
-            ['截止仍未完结', $data['loss']['remaining_at_cutoff'] ?? '未启用或无权限'],
-            ['范围', '仅统计 ERP 当前权限内已登记记录，不代表历史全量。0 表示无可见登记，不代表没有发生。'],
-        ];
-        foreach ($rows as $i => [$label, $value]) {
-            $sheet->setCellValueExplicit('A'.($i + 1), $label, DataType::TYPE_STRING);
-            $sheet->setCellValueExplicit('B'.($i + 1), $value, is_int($value) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
-        }
-        $sheet->getColumnDimension('A')->setWidth(38);
-        $sheet->getColumnDimension('B')->setWidth(77);
-
-        return response()->streamDownload(static function () use ($book): void {
-            try {
-                (new Xlsx($book))->save('php://output');
-            } finally {
-                $book->disconnectWorksheets();
+        $data = $this->summary($request, $report, true);
+        $periodValue = $data['week'] ?? $data['month'];
+        $header = ['数据标识','周期','起始日期','结束日期','期初结转或本期新增','工单编号','主题','工单类型','官网订单号','涉及SKU','负责人','创建时间','完结时间','期末状态','最后处理时间','累计客户来信数','累计客服发件数','仓库/工厂','物流单号','故障数量','赔偿进度','处理结果/问题原因','下一步','本期重开次数','本期完结次数','实际统计截止（北京时间，不含）'];
+        return response()->streamDownload(static function () use ($data,$header,$periodValue): void {
+            $stream = fopen('php://output','wb');
+            fwrite($stream,"\xEF\xBB\xBF");
+            fputcsv($stream,$header,',','"','');
+            foreach ($data['ticket_rows'] as $row) {
+                $values = ['ERP真实记录',$periodValue,substr($data['local_start'],0,10),$data['local_last_day'],
+                    $row['origin'],$row['number'],$row['subject'],$row['type'],$row['orders'],$row['sku'],$row['assignee'],
+                    $row['opened'],$row['completed'],$row['status'],$row['last_activity'],$row['inbound'],$row['outbound'],
+                    $row['location'],$row['tracking'],$row['quantity'],$row['compensation'],$row['reason'],$row['next'],$row['reopened'],$row['completed_events'],$data['local_cutoff']];
+                fputcsv($stream,array_map([self::class,'csvCell'],$values),',','"','');
             }
-        }, 'ticket-operations-'.$periodValue.'.xlsx', [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Cache-Control' => 'private, no-store',
-        ]);
+            fclose($stream);
+        }, 'ticket-operations-'.$periodValue.'.csv', ['Content-Type'=>'text/csv; charset=UTF-8','Cache-Control'=>'private, no-store']);
+    }
+
+    private static function csvCell(mixed $value): string|int
+    {
+        if (is_int($value)) return $value;
+        $value = (string) $value;
+        // Excel interprets operator prefixes after whitespace as formulas.
+        return preg_match('/^(?:[\x00-\x20]*[=+\-@]|\t|\r|\n)/u',$value) ? "'".$value : $value;
     }
 }
