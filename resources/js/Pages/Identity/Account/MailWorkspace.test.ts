@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MailWorkspace from './MailWorkspace.vue'
+import { appendMailQuote, makeMailQuote } from './mailWorkspacePresentation'
 
 const transport = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('axios', () => ({ default: { ...transport, isAxiosError: (error: unknown) => Boolean((error as { response?: unknown })?.response) } }))
@@ -22,8 +23,9 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = () => mount(MailWorkspace, { props: {
-    account: { id: 'fixture', address: 'support@example.test', send: false, manage: false, sync_days: 30, enabled: true, support_readonly: true },
+const view = (send = false) => mount(MailWorkspace, { props: {
+    account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: true,
+        send_address: send ? 'vita@beyourlover.com' : undefined },
     canOrders: true,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
@@ -121,5 +123,86 @@ describe('Mail Workspace performance and access scope', () => {
         expect(w.find('iframe').exists()).toBe(false)
         expect(w.find('a[download]').exists()).toBe(false)
         expect(w.text()).toContain('邮箱访问权限已变更')
+    })
+})
+
+async function openReply(text: string, html: string) {
+    transport.get.mockImplementation((url: string) => {
+        if (url === base + '/folders/inbox') return Promise.resolve({ data: { items: rows } })
+        if (url.endsWith('fixture-b')) return Promise.resolve({ data: {
+            text, body_html: html, message_id: 'opaque', attachments: [{ part: 1, name: 'fixture.pdf' }], linked_orders: [],
+        } })
+        throw Error('unexpected synthetic route')
+    })
+    const w = current = view(true)
+    await flushPromises()
+    await rowButton(w, 'Synthetic B').trigger('click')
+    await flushPromises()
+    await w.findAll('.exmail-reader-bar button').find(btn => btn.text() === '回复')!.trigger('click')
+    await flushPromises()
+    return w
+}
+async function expandQuote(w: ReturnType<typeof view>) {
+    const details = w.get('.modal .reply-quote details')
+    ;(details.element as HTMLDetailsElement).open = true
+    await details.trigger('toggle')
+}
+const originalHtml = '<table><tr><td>Original synthetic table</td></tr></table>'
+
+describe('Mail Workspace reply quote preview and exact outgoing transport', () => {
+    it('displays HTML in edit, but confirmation and existing synthetic outbox payload remain plain text', async () => {
+        const w = await openReply('Original plain body', originalHtml)
+        expect(w.find('.modal .reply-quote iframe').exists()).toBe(false)
+        await expandQuote(w)
+        expect(w.get('.modal .reply-quote iframe').attributes('srcdoc')).toContain('Original synthetic table')
+        expect(w.get('.modal .reply-quote iframe').attributes('sandbox')).toBe('')
+        expect(w.get('.modal .reply-attribution').text()).toContain('B@example.test')
+        await w.get('.modal textarea').setValue('Typed reply')
+        await w.get('.modal form').trigger('submit')
+        await flushPromises()
+        expect(w.get('.send-confirm').text()).toContain('本次实际发送正文（纯文本）')
+        expect(w.get('.send-confirm').text()).toContain('Typed reply')
+        expect(w.find('.send-confirm iframe').exists()).toBe(false)
+        await expandQuote(w)
+        expect(w.get('.send-confirm .reply-quote pre').text()).toContain('> Original plain body')
+        transport.post.mockResolvedValue({ data: { id: 'synthetic-job', status: 'queued' } })
+        await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledTimes(1)
+        const [url, data] = transport.post.mock.calls[0]
+        expect(url).toBe(base + '/outbox')
+        expect(data.reply_to).toBe('fixture-b')
+        expect(data.message.body).toBe(appendMailQuote('Typed reply', makeMailQuote(rows[1].from, rows[1].date_header, 'Original plain body')))
+        expect(data.message).not.toHaveProperty('body_html')
+        expect(data.message.attachments).toEqual([])
+    })
+
+    it('removes both preview and plain quote before synthetic sending', async () => {
+        const w = await openReply('Original plain body', originalHtml)
+        await expandQuote(w)
+        await w.findAll('.modal .reply-quote button').find(btn => btn.text() === '移除引用')!.trigger('click')
+        expect(w.find('.modal .reply-quote').exists()).toBe(false)
+        await w.get('.modal textarea').setValue('Reply without quote')
+        await w.get('.modal form').trigger('submit')
+        await flushPromises()
+        expect(w.find('.send-confirm .reply-quote').exists()).toBe(false)
+        transport.post.mockResolvedValue({ data: { id: 'synthetic-job', status: 'queued' } })
+        await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
+        await flushPromises()
+        expect(transport.post.mock.calls[0][1].message.body).toBe('Reply without quote')
+        expect(transport.post.mock.calls[0][1].reply_to).toBe('fixture-b')
+    })
+
+    it('shows an HTML-only original as preview, but explains the absent plain quote in confirmation', async () => {
+        const w = await openReply('', originalHtml)
+        await expandQuote(w)
+        expect(w.get('.modal .reply-quote iframe').attributes('srcdoc')).toContain('Original synthetic table')
+        expect(w.get('.modal .reply-quote').text()).toContain('没有可发送的纯文本引用')
+        await w.get('.modal textarea').setValue('Body only')
+        await w.get('.modal form').trigger('submit')
+        await flushPromises()
+        expect(w.get('.send-confirm').text()).toContain('没有可发送的纯文本引用')
+        expect(w.find('.send-confirm .reply-quote').exists()).toBe(false)
+        expect(transport.post).not.toHaveBeenCalled()
     })
 })

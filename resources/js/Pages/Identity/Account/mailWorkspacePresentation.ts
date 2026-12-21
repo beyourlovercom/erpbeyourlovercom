@@ -34,11 +34,15 @@ export function makeMailQuote(sender: string, sentAt: string, text: string): str
         used += bytes
         lines.push(quoted)
     }
+    return [mailQuoteAttribution(sender, sentAt),
+        ...lines, ...(truncated ? ['> [其余引用已省略]'] : [])].join('\n')
+}
+
+export function mailQuoteAttribution(sender: string, sentAt: string): string {
     const headerPart = (value: string) => (value ?? '').replace(/[\r\n]+/g, ' ').trim()
     const who = headerPart(sender)
     const when = headerPart(sentAt)
-    return [when && who ? when + '，' + who + ' 写道：' : (who || when) ? (who || when) + ' 写道：' : '原邮件：',
-        ...lines, ...(truncated ? ['> [其余引用已省略]'] : [])].join('\n')
+    return when && who ? when + '，' + who + ' 写道：' : (who || when) ? (who || when) + ' 写道：' : '原邮件：'
 }
 
 export function appendMailQuote(body: string, quote: string): string {
