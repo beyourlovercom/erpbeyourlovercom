@@ -4,6 +4,7 @@ import axios from 'axios'
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import './ExmailDirectory.css'
+import MailSignatureSettings from './components/MailSignatureSettings.vue'
 
 type Grant = { actor: string; read: boolean; send: boolean; manage: boolean }
 type Mailbox = { id: string; address: string; kind: string; enabled: boolean; read: boolean; send: boolean; manage: boolean; default: boolean; workspace?: boolean; sync_days: number; auth_state?: string | null; auth_imap?: boolean; auth_smtp?: boolean; grants?: Grant[] }
@@ -108,6 +109,7 @@ function saveGrant() {
 <template>
   <Head title="邮箱配置 · BYL ERP" />
   <AuthenticatedLayout title="邮箱配置" :breadcrumbs="['BYL ERP', '邮件', '邮箱配置']">
+    <MailSignatureSettings />
     <section class="exmail-directory">
       <header class="directory-hero"><div><div class="eyebrow">EXMAIL / CENTRAL SETTINGS</div><h1>邮箱配置</h1>
         <p class="sub">管理 ERP 邮箱入口配对和已接入的同步来源。配对不会新建邮箱或重新收取。</p></div>

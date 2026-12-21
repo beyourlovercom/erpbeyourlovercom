@@ -61,6 +61,41 @@ final class MailboxSettingsTest extends TestCase
     }
 
 
+    public function test_mail_signature_is_encrypted_scoped_and_revocable(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $a=User::factory()->create(['is_active'=>true,'email'=>'erp-login@example.test']);
+        $b=$this->admin();
+        $authorized=true;
+        Http::fake(function($request) use ($a,&$authorized) {
+            $own=$request->hasHeader('X-BYL-Actor','erp-'.$a->id)&&$authorized;
+            return Http::response(['admin'=>false,'mailboxes'=>[$this->mailbox(['enabled'=>true,'read'=>true,'send'=>$own,'manage'=>false])]]);
+        });
+        $url='/mail/settings/signatures';
+        $list=$this->actingAs($a)->getJson($url)->assertOk()->assertJsonPath('signatures.0.sender','staff@example.test')->json('signatures.0');
+        $key=$list['key'];$target=$url.'/'.$key;
+        $html='<div style="color:red;background:url(https://tracker.invalid)"><b>Unique fixture signature</b><a href="https://example.test/">Site</a><img src="https://tracker.invalid/x"><script>evil()</script></div>';
+        $safe=$this->postJson($target.'/preview',['html'=>$html,'text'=>'Unique fixture signature'])->assertOk()->assertDontSee('tracker.invalid')->assertDontSee('evil()')->json();
+        self::assertStringContainsString('<b>Unique fixture signature</b>',$safe['html']);
+        self::assertStringContainsString('href="https://example.test/"',$safe['html']);
+        $saved=$this->postJson($target,['html'=>$safe['html'],'text'=>$safe['text'],'revision'=>$list['revision']])->assertOk()->json();
+        $this->getJson('/mail/signatures/current/'.self::MAILBOX)->assertOk()->assertJsonPath('html',$saved['html'])->assertHeaderContains('Cache-Control','no-store');
+        $namespace='mail.signature.v1.'.hash('sha256','staff@example.test');
+        $raw=\Illuminate\Support\Facades\DB::table('user_ui_preferences')->where('namespace',$namespace)->value('value');
+        self::assertStringNotContainsString('Unique fixture signature',(string)$raw);
+        $this->getJson('/ui/preferences/'.$namespace)->assertForbidden();
+        $this->putJson('/ui/preferences/'.$namespace,['value'=>['sealed'=>'forged']])->assertForbidden();
+        $this->postJson($target,['html'=>'','text'=>'','revision'=>$list['revision']])->assertStatus(409);
+        $this->actingAs($b)->getJson($url)->assertOk()->assertJsonCount(0,'signatures');
+        $this->actingAs($b)->postJson($target,['html'=>'','text'=>'','revision'=>$saved['revision']])->assertForbidden();
+        $this->actingAs($a)->postJson($target,['html'=>'','text'=>'','revision'=>$saved['revision']])->assertOk()->assertJsonPath('html','');
+        $authorized=false;
+        $this->getJson('/mail/signatures/current/'.self::MAILBOX)->assertForbidden();
+        $this->postJson($target,['html'=>'','text'=>'','revision'=>$saved['revision']])->assertForbidden();
+        Http::assertNotSent(fn($r)=>$r->method()==='POST');
+    }
+
     private function pilot(): void
     {
         config(['byl_mail_center.pilot'=>true,'byl_mail_center.endpoint'=>'http://127.0.0.1:19876','byl_mail_center.signing_key'=>base64_encode(str_repeat('x',32))]);

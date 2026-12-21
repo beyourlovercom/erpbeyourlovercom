@@ -5,6 +5,7 @@ import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailHtmlBody from './components/MailHtmlBody.vue'
+import DraftMailSignature from './components/DraftMailSignature.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
@@ -38,13 +39,27 @@ async function open(id: string) {
     active.value = id
   })
 }
-const view = ref<'inbox'|'compose'|'sent'|'signature'|'outbox'>('inbox'), previousFolder = ref<'inbox'|'sent'|'outbox'>('inbox')
+const view = ref<'inbox'|'compose'|'sent'|'outbox'>('inbox'), previousFolder = ref<'inbox'|'sent'|'outbox'>('inbox')
 type Draft = { to:string; subject:string; body:string; replyTo:string }
 type Receipt = { id:string; status:string }
 type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; accepted_at:number }
 const draft=ref<Draft>({to:'',subject:'',body:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
-const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), sig=ref(''), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
-const outgoing=ref<{plain:string;html:string;basePlain:string;signature:string}|null>(null)
+const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
+const outgoing=ref<{plain:string;html:string;basePlain:string}|null>(null)
+const signature=ref<{html:string;text:string}|null>(null),signatureLoading=ref(false),signatureError=ref('')
+let signatureEpoch=0
+function omitSignature(){signatureEpoch++;signature.value=null;signatureLoading.value=false;signatureError.value=''}
+async function loadDraftSignature(){
+  const epoch=++signatureEpoch
+  signature.value=null;signatureLoading.value=true;signatureError.value=''
+  try{
+    const {data}=await axios.get('/mail/signatures/current/greta')
+    if(epoch!==signatureEpoch)return
+    if(data.sender!==props.address||typeof data.html!=='string'||typeof data.text!=='string')throw Error('signature scope')
+    signature.value={html:data.html,text:data.text}
+  }catch{if(epoch===signatureEpoch)signatureError.value='签名暂时无法读取，可关闭重试或选择本封不附签名。'}
+  finally{if(epoch===signatureEpoch)signatureLoading.value=false}
+}
 const labels:Record<string,string>={queued:'已排队，尚未发送',sending:'正在发送',accepted:'腾讯 SMTP 已接受',failed:'发送失败，未自动重发',uncertain:'投递结果不确定，请先对账，勿重发'}
 function clearQuote(){ if (!frozen.value) { quote.value=''; quoteHtml.value=''; quoteAttribution.value='' } }
 function composeNew(reply=false){
@@ -59,21 +74,13 @@ function composeNew(reply=false){
     quoteHtml.value=typeof message.value.body_html==='string'?message.value.body_html:''
     quoteAttribution.value=mailQuoteAttribution(message.value.from,message.value.date_header??'')
   }
-  validation.value=false; receipt.value=null; error.value=''; view.value='compose'
+  validation.value=false; receipt.value=null; error.value=''; view.value='compose';void loadDraftSignature()
 }
 async function goSent(){
   view.value='sent';sentOpen.value=null
   await run(async()=>{sent.value=(await axios.get('/exmail/greta/sent')).data.items})
 }
 async function openSent(id:string){await run(async()=>{sentOpen.value=(await axios.get('/exmail/greta/sent/'+id)).data})}
-async function goSignature(){
-  if(view.value==='inbox'||view.value==='sent'||view.value==='outbox') previousFolder.value=view.value
-  view.value='signature'
-  await run(async()=>{sig.value=(await axios.get('/exmail/greta/signature')).data.signature})
-}
-async function saveSignature(){
-  await run(async()=>{sig.value=(await axios.post('/exmail/greta/signature',{signature:sig.value})).data.signature})
-}
 async function checkReceipt(){
   const id=receipt.value?.id
   if(!id)return
@@ -84,20 +91,17 @@ async function queue(){
   if(!frozen.value){
     if(!draft.value.body.trim()||(!draft.value.replyTo&&(!draft.value.to.trim()||!draft.value.subject.trim())))return
     if(!validation.value){
-      await run(async()=>{
-        const signature=(await axios.get('/exmail/greta/signature')).data.signature
-        if(typeof signature!=='string')throw Error('签名读取失败')
-        outgoing.value={...buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature),signature}
-        validation.value=true
-      })
+      if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
+      try{outgoing.value=buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'');validation.value=true}
+      catch(e){error.value=e instanceof Error?e.message:'签名或正文预览失败'}
       return
     }
     if(!outgoing.value)return
-    const body=outgoing.value.basePlain
+    const body=outgoing.value.plain
     const idem=crypto.randomUUID().replaceAll('-','')
     frozen.value=draft.value.replyTo
-      ? {body,body_html:outgoing.value.html,signature_token:"v1:"+btoa(String.fromCharCode(...new TextEncoder().encode(outgoing.value.signature))),idempotency_key:idem,reply_to:draft.value.replyTo}
-      : {body,body_html:outgoing.value.html,signature_token:"v1:"+btoa(String.fromCharCode(...new TextEncoder().encode(outgoing.value.signature))),idempotency_key:idem,subject:draft.value.subject,to:draft.value.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean)}
+      ? {body,body_html:outgoing.value.html,erp_signature:true,idempotency_key:idem,reply_to:draft.value.replyTo}
+      : {body,body_html:outgoing.value.html,erp_signature:true,idempotency_key:idem,subject:draft.value.subject,to:draft.value.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean)}
   }
   busy.value=true;error.value=''
   try{receipt.value=(await axios.post('/exmail/greta/send',frozen.value)).data}
@@ -110,7 +114,7 @@ function clearReceipt(){
 }
 onMounted(() => void load())
 
-const mailboxFolder = computed(() => view.value==='compose'||view.value==='signature'?previousFolder.value:view.value)
+const mailboxFolder = computed(() => view.value==='compose'?previousFolder.value:view.value)
 const folders = computed(() => [
   {id:'inbox',label:'收件箱'}, {id:'sent',label:'已发送',disabled:!props.canCompose},
   {id:'outbox',label:'发送记录',disabled:!props.canCompose||!receipt.value?.id},
@@ -168,10 +172,10 @@ function handleAction(a:ExmailAction){
       can-select :can-next="mailboxFolder==='inbox'&&!!next" :sort-direction="sort"
       @folder="switchFolder" @search="search=$event" @sort="sort=$event"
       @open="readRow" @page="$event==='next' && load(true)" @action="handleAction">
-      <template #header-actions><button class="exmail-button" type="button" :disabled="!canCompose||busy" @click="goSignature">独立签名</button></template>
+      <template #header-actions><a v-if="canCompose" class="exmail-button" href="/mail/settings#mail-signatures">签名设置</a></template>
       <template #panels>
-        <div v-if="view==='compose'||view==='signature'" class="greta-dialog" role="dialog" aria-modal="true"
-             :aria-label="view==='signature'?'Greta 独立签名':(draft.replyTo?'回复邮件':'写邮件')"
+        <div v-if="view==='compose'" class="greta-dialog" role="dialog" aria-modal="true"
+             :aria-label="draft.replyTo?'回复邮件':'写邮件'"
              @keydown.esc.stop="!busy&&(view=previousFolder)">
           <form v-if="view==='compose'" class="greta-form" @submit.prevent="queue">
             <header><h2>{{ draft.replyTo ? '回复邮件' : '写邮件' }}</h2><button type="button" :disabled="busy" @click="view=previousFolder">关闭</button></header>
@@ -179,7 +183,7 @@ function handleAction(a:ExmailAction){
             <label>发件人和回复地址<input :value="address" readonly /></label>
             <div v-if="validation && !frozen">
               <h3>确认发送</h3><p v-if="!draft.replyTo">收件人：{{ draft.to }}</p><p v-else>使用原邮件的已核验回复地址。</p>
-              <p>主题：{{draft.subject}}</p><p>发送时使用 Greta 的独立签名。</p>
+              <p>主题：{{draft.subject}}</p>
               <div v-if="outgoing"><strong>本次实际发送正文（HTML，附纯文本兼容版）</strong><MailHtmlBody :html="outgoing.html" :plain="outgoing.plain" outgoing /></div>
             </div>
             <template v-else>
@@ -189,6 +193,7 @@ function handleAction(a:ExmailAction){
               </template>
               <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
               <label>正文<textarea v-model="draft.body" :disabled="!!frozen" rows="8" required /></label>
+              <DraftMailSignature v-if="!frozen" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
               <MailReplyQuote v-if="(quote || quoteHtml) && !frozen" :html="quoteHtml" :plain="quote" :attribution="quoteAttribution" @remove="clearQuote" />
               <label>附件<input type="file" disabled /></label>
             </template>
@@ -199,12 +204,7 @@ function handleAction(a:ExmailAction){
               <button v-if="receipt && ['accepted','failed'].includes(receipt.status)" type="button" @click="clearReceipt">写下一封</button>
             </div><p v-if="receipt" role="status">{{ labels[receipt.status] ?? '未知状态' }}</p>
           </form>
-          <form v-else class="greta-form" @submit.prevent="saveSignature">
-            <header><h2>Greta 独立签名</h2><button type="button" :disabled="busy" @click="view=previousFolder">关闭</button></header>
-            <p v-if="error" role="alert">{{error}}</p>
-            <label>签名正文<textarea v-model="sig" rows="5" maxlength="1000" :disabled="busy" /></label>
-            <button class="primary" :disabled="busy" type="submit">保存签名</button>
-          </form>
+
         </div>
       </template>
     </ExmailWorkspace>
