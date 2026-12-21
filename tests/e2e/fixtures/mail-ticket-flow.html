@@ -1,6 +1,7 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Isolated mail ticket interaction fixture</title>
 <style>body{font:14px/1.44 system-ui;margin:0;background:#18382f42;color:#24352f}#fixture{box-sizing:border-box;width:min(650px,calc(100% - 24px));max-height:calc(100dvh - 24px);margin:12px auto;padding:13px 18px;overflow:auto;background:white;border-radius:12px}button{font:inherit;border:1px solid #cddbd3;border-radius:6px;background:white;padding:6px 11px}@media(max-width:600px){#fixture{width:100%;max-height:95dvh;margin:5dvh 0 0;padding:12px}}</style></head><body><div id="fixture"></div><script type="module">
-import { createApp,h } from 'vue'
+import { createApp,h,ref } from 'vue'
 import MailTicketManualFlow from '/resources/js/Pages/Identity/Account/components/MailTicketManualFlow.vue'
-createApp({render:()=>h(MailTicketManualFlow,{messageId:'a'.repeat(32),subject:'Synthetic order #43503',sender:'fixture@example.test',date:'2026-12-21'})}).mount('#fixture')
+import TicketQuickView from '/resources/js/Components/Support/TicketQuickView.vue'
+createApp({setup(){const preview=ref();return()=>[h(MailTicketManualFlow,{messageId:'a'.repeat(32),subject:'Synthetic order #43503',sender:'fixture@example.test',date:'2026-12-21',onView:t=>preview.value=t}),preview.value?h(TicketQuickView,{messageId:'a'.repeat(32),ticketId:preview.value.id,number:preview.value.number,onClose:()=>preview.value=undefined}):null]}}).mount('#fixture')
 </script></body></html>

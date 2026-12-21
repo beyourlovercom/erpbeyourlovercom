@@ -72,6 +72,20 @@ final class SupportMailTriageTest extends TestCase
         $this->assertDatabaseHas('support_ticket_order_links',['support_ticket_id'=>$ticket,'order_id'=>$order]);
         $this->assertDatabaseHas('mail_business_links',['mailbox'=>$mailbox,'message'=>$ids[0],'object_type'=>'support_ticket','object_id'=>$ticket]);
         $this->assertDatabaseHas('support_ticket_diagnoses',['support_ticket_id'=>$ticket,'category'=>'other','responsibility'=>'unconfirmed']);
+        $preview=['op'=>'preview','ticket_id'=>$ticket];
+        $this->postJson($url($ids[0]),$preview)->assertOk()->assertJsonPath('id',$ticket)
+            ->assertJsonPath('number','#101')->assertJsonPath('orders.0.number','DEMO-43631')
+            ->assertJsonPath('conversation.inboundTotal',1)->assertJsonMissingPath('customer')->assertJsonMissingPath('conversation.entries')
+            ->assertHeaderContains('Cache-Control','no-store');
+        $this->postJson($url($ids[1]),$preview)->assertForbidden();
+        $this->actingAs($other->fresh())->postJson($url($ids[0]),$preview)->assertForbidden();
+        $this->actingAs($vita->fresh());
+        $snapshot=app(\App\Modules\Support\Application\SupportMailTicketPreview::class)->snapshot($vita->fresh(),$mailbox,$ids[0]);
+        $this->assertSame(1,$snapshot['revision']);
+        $this->assertSame($ticket,$snapshot['tickets'][0]['id']);
+        DB::table('orders')->where('id',$order)->update(['archived_at'=>now()]);
+        $this->postJson($url($ids[0]),$preview)->assertForbidden();
+        DB::table('orders')->where('id',$order)->update(['archived_at'=>null]);
         $this->postJson($url($ids[1]),['op'=>'search','query'=>'#101'])->assertOk()->assertJsonCount(1,'tickets')
             ->assertJsonPath('tickets.0.id',$ticket)->assertJsonPath('tickets.0.orderNumber','DEMO-43631');
         $this->postJson($url($ids[0]),$input)->assertConflict();

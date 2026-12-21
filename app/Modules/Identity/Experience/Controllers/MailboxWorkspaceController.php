@@ -247,6 +247,15 @@ final class MailboxWorkspaceController
             }
         }
         $timing.=', mail_order_projection;dur='.number_format((hrtime(true)-$readFinished)/1e6, 2, '.', '');
+        if ($result['status'] === 200 && $mailbox===SupportTriageAccess::mailbox() && SupportTriageAccess::allows($actor)) {
+            $ticketStarted=hrtime(true);
+            try {
+                $result['data']['ticket_association']=app(\App\Modules\Support\Application\SupportMailTicketPreview::class)->snapshot($actor,$mailbox,$message);
+            } catch (\Throwable) {
+                $result['data']['ticket_association']=null;
+            }
+            $timing.=', mail_ticket_projection;dur='.number_format((hrtime(true)-$ticketStarted)/1e6,2,'.','');
+        }
         return $this->respond($result)->header('Server-Timing', $timing);
     }
 

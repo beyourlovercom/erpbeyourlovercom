@@ -126,6 +126,12 @@ final class SupportMailTriageController
 
     public function ticket(Request $request, string $message, SupportMailTicketLinks $tickets)
     {
+        if ($request->input('op') === 'preview') {
+            $actor=$this->vita($request);
+            $input=$request->validate(['ticket_id'=>'required|integer|min:1']);
+            $data=app(\App\Modules\Support\Application\SupportMailTicketPreview::class)->detail($actor,$this->mailbox(),$message,(int)$input['ticket_id']);
+            return response()->json($data)->header('Cache-Control','private, no-store');
+        }
         if (in_array($request->input('op'), ['search_orders','create_ticket'], true)) {
             $actor=$this->vita($request);
             $service=app(SupportMailManualTicket::class);

@@ -48,6 +48,8 @@ export interface ExmailAction {
 export type ExmailCapabilities = Partial<Record<ExmailActionKind, boolean>>
 export interface ExmailOption { id: string; label: string; disabled?: boolean; count?: number | null }
 
+export interface MailTicketLink {id:number;number:string;subject?:string;status?:string;orderNumber?:string;url?:string}
+export interface MailTicketAssociation {tickets:MailTicketLink[];revision:number;manualLinksEnabled?:boolean;manualCreateEnabled?:boolean;suggestionsEnabled?:boolean;canManageTickets?:boolean;suggestion?:unknown;restricted?:boolean}
 export interface ExmailWorkspaceProps {
     title: string
     address?: string | null
@@ -66,6 +68,8 @@ export interface ExmailWorkspaceProps {
     filter?: string
     filters?: ExmailOption[]
     capabilities?: ExmailCapabilities
+    ticketActionLabel?: string
+    orderActionLabel?: string
     loading?: boolean
     loadingMessage?: boolean
     busy?: boolean

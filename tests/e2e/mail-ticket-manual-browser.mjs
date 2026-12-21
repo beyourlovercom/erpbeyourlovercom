@@ -19,6 +19,7 @@ try{
    else if(data.op==='search')payload={tickets:[ticket],revision:5}
    else if(data.op==='create_ticket')payload={tickets:[ticket],revision:6,manualLinksEnabled:true,manualCreateEnabled:true}
    else if(data.op==='add')payload={tickets:[ticket],revision:6,manualLinksEnabled:true,manualCreateEnabled:true}
+   else if(data.op==='preview')payload={...ticket,priority:'normal',assignee:'Synthetic owner',orders:[{id:7,number:'43503-VA617A'}],notes:[{text:'Synthetic note'}],conversation:{total:1,inboundTotal:1,acceptedReplyTotal:0,waiting:'reply_history_unknown'}}
    else throw Error('Unexpected fixture action '+data.op)
    await route.fulfill({json:payload})
   })
@@ -42,6 +43,16 @@ try{
   await submit.click();await page.getByText('已新建并关联工单。').waitFor()
   assert.equal(calls.filter(c=>c.op==='create_ticket').length,1)
   assert.equal(calls.find(c=>c.op==='create_ticket').order_id,7)
+  await page.getByRole('button',{name:'查看工单',exact:true}).click()
+  const drawer=page.getByRole('dialog',{name:'工单快看'})
+  await drawer.getByText('Synthetic owner').waitFor()
+  assert.equal(calls.filter(c=>c.op==='preview').length,1)
+  const drawerBox=await drawer.boundingBox()
+  const viewportRight=await page.evaluate(()=>document.documentElement.clientWidth)
+  assert.ok(drawerBox && drawerBox.width<=Math.min(580,viewportRight) && Math.abs(drawerBox.x+drawerBox.width-viewportRight)<=2,JSON.stringify({width,viewportRight,drawerBox}))
+  await page.keyboard.press('Escape')
+  await drawer.waitFor({state:'detached'})
+  await page.getByRole('button',{name:'查看工单',exact:true}).waitFor()
   await page.reload();await page.getByRole('tab',{name:'关联已有工单'}).click()
   await page.getByLabel('搜索订单编号').fill('435')
   await page.getByRole('button',{name:'搜索',exact:true}).click()
