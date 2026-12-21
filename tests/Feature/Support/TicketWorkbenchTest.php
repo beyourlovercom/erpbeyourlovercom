@@ -117,10 +117,14 @@ final class TicketWorkbenchTest extends TestCase
         $this->post('/ticket-os/'.$bound->id.'/diagnoses',['category'=>'function','symptom'=>'Synthetic issue','responsibility'=>'unconfirmed'])->assertRedirect();
         SupportTicket::query()->create(['subject'=>'Unbound synthetic','priority'=>'normal','status'=>'open','source_type'=>'manual']);
         $unbound=SupportTicket::query()->latest('id')->firstOrFail();
-        $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->where('tickets.data.0.order_numbers.0','SHOP-105')->has('preview.orders',1)->has('preview.diagnoses',1));
+        $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->where('tickets.data.0.order_numbers.0','SHOP-105')->where('tickets.data.0.order_previews.0.id',$root->id)->where('tickets.data.0.order_previews.0.number','SHOP-105')->has('preview.orders',1)->has('preview.diagnoses',1));
         $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$unbound->id));
         $this->get('/ticket-os?unbound=1&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
         foreach (['mail','settings'] as $view) $this->get('/ticket-os?view='.$view)->assertNotFound();
+        self::assertSame(2,SupportTicket::query()->count());
+        $this->getJson('/orders/'.$root->id.'?preview=1')->assertOk()->assertHeader('Cache-Control','no-store, private')->assertJsonPath('number','SHOP-105')->assertJsonStructure(['items']);
+        $limited=$this->user(['customers.view']);
+        $this->actingAs($limited)->getJson('/orders/'.$root->id.'?preview=1')->assertForbidden();
         self::assertSame(2,SupportTicket::query()->count());
     }
 

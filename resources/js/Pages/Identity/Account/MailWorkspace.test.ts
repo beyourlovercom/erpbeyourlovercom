@@ -301,6 +301,15 @@ describe('manual existing-ticket action in the new mail reader', () => {
         expect(w.find('[role="dialog"]').exists()).toBe(false)
         expect(f).not.toHaveBeenCalled()
     })
+    it('explains an older message missing from the existing association index without making a ticket',async()=>{
+        const f=vi.fn(()=>Promise.resolve({ok:false,status:404}));vi.stubGlobal('fetch',f)
+        const w=await reader(true)
+        await button(w).trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('尚未进入 Support 工单关联记录')
+        expect(w.get('[role="dialog"]').text()).toContain('不会自动创建工单')
+        expect(w.find('[role="dialog"] form.ticket-search').exists()).toBe(false)
+        expect(f).toHaveBeenCalledTimes(1)
+    })
     it('does not allow writes when the endpoint says manual links are unavailable',async()=>{
         const f=vi.fn(()=>response([],0,false));vi.stubGlobal('fetch',f)
         const w=await reader(true)

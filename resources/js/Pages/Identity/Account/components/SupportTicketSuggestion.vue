@@ -50,7 +50,7 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
             body:JSON.stringify({op,revision:before,...(ticket?{ids:[ticket.id]}:{}),...(term?{query:term}:{})})
         })
         if(stamp!==generation||message!==props.messageId)return
-        if(!response.ok)throw new Error(response.status===403?'当前账号没有关联工单权限。':response.status===409?'关联状态已变化，请刷新核对。':response.status===404?'当前邮件索引或候选尚不可用。':'工单读取或操作未完成，请重试。')
+        if(!response.ok)throw new Error(response.status===403?'当前账号没有关联工单权限。':response.status===409?'关联状态已变化，请刷新核对。':response.status===404 && props.manualOnly && op==='list'?'此邮件尚未进入 Support 工单关联记录（可能是较早的历史邮件）。暂不能关联，请稍后刷新；不会自动创建工单。':response.status===404?'当前邮件索引或候选尚不可用。':'工单读取或操作未完成，请重试。')
         const data=await response.json()
         if(stamp!==generation||message!==props.messageId)return
         if(!Array.isArray(data.tickets)||!Number.isSafeInteger(data.revision))throw new Error('工单返回状态无效，请刷新。')
