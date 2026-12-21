@@ -181,6 +181,7 @@ def make_server(service, port=0, *, factory=None):
         def do_POST(self):
             self.handle_request()
         def handle_request(self):
+            started = time.perf_counter()
             self.close_connection = True
             try:
                 lengths = self.headers.get_all("Content-Length", [])
@@ -207,6 +208,8 @@ def make_server(service, port=0, *, factory=None):
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                if status == 200 and self.command == "GET" and re.fullmatch(r"/v1/mailboxes/[a-f0-9]{32}/messages/[a-f0-9]{32}", self.path):
+                    self.send_header("Server-Timing", "mail_service;dur=%.2f" % ((time.perf_counter() - started) * 1000))
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(raw)
