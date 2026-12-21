@@ -53,7 +53,13 @@ const submit=()=>create.post('/ticket-os')
 const rows=computed(()=>props.tickets.data.map(t=>({...t,order_number:t.order_numbers.join('、')||'—',assignee:t.assignee??'未分配',status:label(t.status),priority:label(t.priority),opened_at:t.opened_at?.slice(0,10)??'—'})))
 const columns=[
  gridColumn<GridListRow>({hide:false,field:'number',headerName:'工单编号',width:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
- ...[['subject','主题',230],['order_number','前台订单号',165],['status','状态',110],['assignee','负责人',115],['customer_name','客户',140],['priority','优先级',100],['opened_at','创建日期',120]].map(([field,headerName,width])=>gridColumn<GridListRow>({hide:['customer_name','priority','opened_at'].includes(String(field)),field:String(field),headerName:String(headerName),width:Number(width),onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}))
+ gridColumn<GridListRow>({hide:false,field:'subject',headerName:'主题',width:230,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'order_number',headerName:'前台订单号',width:165,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'status',headerName:'状态',width:110,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'assignee',headerName:'负责人',width:115,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'customer_name',headerName:'客户',width:140,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'priority',headerName:'优先级',width:100,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'opened_at',headerName:'创建日期',width:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview})
 ]
 const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v)){perPage.value=v;filter()}}
 </script>
