@@ -113,7 +113,7 @@ final class TicketOperationsReport
         $valid = static fn ($status) => in_array($status, ['open','waiting_customer','waiting_internal','resolved','closed'], true);
         $statusLabels = ['open'=>'待处理','waiting_customer'=>'等待客户','waiting_internal'=>'内部处理中','resolved'=>'已解决','closed'=>'已关闭'];
         $date = static fn ($stamp) => $stamp ? CarbonImmutable::parse($stamp,'UTC')->setTimezone(self::TIMEZONE)->format('Y-m-d H:i:s') : '';
-        $tickets->whereRaw('COALESCE(t.opened_at, t.created_at) < ?', [$end])->select(['t.id','t.public_ticket_number','t.subject','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.resolved_at','t.closed_at','t.status_updated_at','t.last_activity_at'])->orderBy('t.id')->chunkById(250, function ($batch) use ($actor,$start,$end,$until,$details,$terminal,$valid,$statusLabels,$date,&$counts,&$rows): void {
+        $tickets->whereRaw('COALESCE(t.opened_at, t.created_at) < ?', [$end])->select(['t.id','t.public_ticket_number','t.subject','t.source_provider','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.resolved_at','t.closed_at','t.status_updated_at','t.last_activity_at'])->orderBy('t.id')->chunkById(250, function ($batch) use ($actor,$start,$end,$until,$details,$terminal,$valid,$statusLabels,$date,&$counts,&$rows): void {
             $ids = $batch->pluck('id')->map(fn ($id)=>(string)$id)->all();
             $events = DB::table('audit_records')->where('entity_type', \App\Modules\Support\Infrastructure\Models\SupportTicket::class)
                 ->where('action','support_ticket.status_changed')->whereIn('entity_id',$ids)->orderBy('created_at')->orderBy('id')
@@ -210,7 +210,7 @@ final class TicketOperationsReport
             $mailbox = \App\Modules\Identity\Application\SupportTriageAccess::mailbox();
             $mail = DB::table('mail_business_links as l')->join('support_mail_index as m','m.id','=','l.message')
                 ->where('l.mailbox',$mailbox)->where('l.object_type','support_ticket')->where('l.object_id',$t->id)
-                ->whereNull('l.removed_at')->where('m.direction','inbox')->where('m.received_at','<',$until->timestamp);
+                ->whereNull('l.removed_at')->where('l.linked_at','<',$end)->where('m.direction','inbox')->where('m.received_at','<',$until->timestamp);
             $inbound = (clone $mail)->distinct()->count('m.id');
             if (app(\App\Modules\Support\Application\SupportReplyReceipts::class)->enabledFor($actor,$mailbox)) {
                 $outbound = $mail->join('support_reply_receipts as r',function($q){
@@ -221,7 +221,7 @@ final class TicketOperationsReport
         }
         return [
             'number'=>$t->public_ticket_number !== null ? '#'.$t->public_ticket_number : 'TKT-'.str_pad((string)$t->id,8,'0',STR_PAD_LEFT),
-            'subject'=>$t->subject,'type'=>$orderIds?'订单工单':'未关联订单','orders'=>$join($links->pluck('external_order_number')),
+            'subject'=>$t->subject,'type'=>$orderIds?'订单工单':($t->source_provider === 'erp-internal-bootstrap'?'内部工单':'未关联订单'),'orders'=>$join($links->pluck('external_order_number')),
             'sku'=>$join($diagnoses->pluck('sku')->concat($fact->pluck('sku'))->concat(DB::table('order_items')->whereIn('order_id',$orderIds)->pluck('sku'))),
             'assignee'=>$t->assigned_user_id ? DB::table('users')->where('id',$t->assigned_user_id)->value('name') : '',
             'inbound'=>$inbound,'outbound'=>$outbound,'location'=>$join($loss->pluck('name')->concat($fact->isNotEmpty()?['工厂']:[])),

@@ -70,7 +70,7 @@ const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.repor
           <dl><dt>期初结转</dt><dd>{{report.tickets_carried}}</dd><dt>本期新增</dt><dd>{{report.tickets_opened}}</dd><dt>本期完结（次数）</dt><dd>{{report.tickets_completed}}</dd><dt>期末待办</dt><dd>{{report.tickets_remaining}}</dd><dt v-if="report.tickets_reopened">本期重开（次数）</dt><dd v-if="report.tickets_reopened">{{report.tickets_reopened}}</dd><dt>诊断记录</dt><dd>{{report.diagnoses_recorded}}</dd></dl>
           <p v-if="report.tickets_history_unknown" role="status">{{report.tickets_history_unknown}} 张工单缺少足够状态历史，未计入历史结转、完结及待办；本期新增仍按创建事实统计，暂不可强制对账。</p>
           <p v-else>期初结转 + 本期新增 + 本期重开 = 本期完结 + 期末待办（重开、完结按实际状态转换次数）。</p>
-          <p>CSV 每张工单一行。历史状态截至选定周期；主题、负责人及现有订单关联以当前记录为准。无法确认的历史邮件、处理结果等留空。</p>
+          <p>CSV 每张工单一行。历史状态截至选定周期；主题、负责人及现有有效订单关联以当前记录为准（周期截止前已建立）。无法确认的历史邮件、处理结果等留空。</p>
           <ul v-if="categories.length" class="category-list" aria-label="诊断分类">
             <li v-for="item in categories" :key="item.key">
               <span>{{label(item.key)}}</span><span class="category-track" aria-hidden="true"><span :style="{width: (100 * item.count / peakCategory) + '%'}"></span></span><strong>{{item.count}}</strong>

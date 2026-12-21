@@ -55,7 +55,7 @@ final class TicketOperationsReportController
     {
         $data = $this->summary($request, $report, true);
         $periodValue = $data['week'] ?? $data['month'];
-        $header = ['数据标识','周期','起始日期','结束日期','期初结转或本期新增','工单编号','主题','工单类型','官网订单号','涉及SKU','负责人','创建时间','完结时间','期末状态','最后处理时间','累计客户来信数','累计客服发件数','仓库/工厂','物流单号','故障数量','赔偿进度','处理结果/问题原因','下一步','本期重开次数','本期完结次数'];
+        $header = ['数据标识','周期','起始日期','结束日期','期初结转或本期新增','工单编号','主题','工单类型','官网订单号','涉及SKU','负责人','创建时间','完结时间','期末状态','最后处理时间','累计客户来信数','累计客服发件数','仓库/工厂','物流单号','故障数量','赔偿进度','处理结果/问题原因','下一步','本期重开次数','本期完结次数','实际统计截止（北京时间，不含）'];
         return response()->streamDownload(static function () use ($data,$header,$periodValue): void {
             $stream = fopen('php://output','wb');
             fwrite($stream,"\xEF\xBB\xBF");
@@ -64,7 +64,7 @@ final class TicketOperationsReportController
                 $values = ['ERP真实记录',$periodValue,substr($data['local_start'],0,10),$data['local_last_day'],
                     $row['origin'],$row['number'],$row['subject'],$row['type'],$row['orders'],$row['sku'],$row['assignee'],
                     $row['opened'],$row['completed'],$row['status'],$row['last_activity'],$row['inbound'],$row['outbound'],
-                    $row['location'],$row['tracking'],$row['quantity'],$row['compensation'],$row['reason'],$row['next'],$row['reopened'],$row['completed_events']];
+                    $row['location'],$row['tracking'],$row['quantity'],$row['compensation'],$row['reason'],$row['next'],$row['reopened'],$row['completed_events'],$data['local_cutoff']];
                 fputcsv($stream,array_map([self::class,'csvCell'],$values),',','"','');
             }
             fclose($stream);
