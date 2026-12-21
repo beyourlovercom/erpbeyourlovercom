@@ -22,6 +22,7 @@ type Row = {
     snippet: string
     files: number
     state?: string
+    folder?: 'inbox' | 'sent'
     unread?: boolean | null
     starred?: boolean | null
 }
@@ -48,7 +49,7 @@ const props = defineProps<{
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
 const pageContext = usePage()
 const authId = computed(() => (pageContext.props as { auth?: { user?: { id?: string | number } } }).auth?.user?.id)
-const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', outbox: '发送记录' }
+const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', all_mail: '全部已同步邮件', outbox: '发送记录' }
 const states: Record<string, string> = {
     not_started: '未开始',
     queued: '排队中',
@@ -78,6 +79,11 @@ const tags = ref<Tag[]>([]),
 const rows = ref<Row[]>([]),
     view = ref('inbox'),
     q = ref(''),
+    appliedQuery = ref(''),
+    searchAll = ref(true),
+    searchOrigin = ref('inbox'),
+    pageSize = ref(20),
+    folderTotal = ref<number | null>(null),
     selected = ref<Detail>(),
     next = ref<Cursor>(),
     history = ref<Cursor[]>([]),
@@ -106,12 +112,12 @@ const colors: Record<string, string> = {
     gray: '#677a84',
 }
 const filtered = computed(() =>
-    rows.value.filter((r) =>
+    view.value === 'outbox' ? rows.value.filter((r) =>
         [r.subject, r.from, r.to, r.id, r.snippet, r.state]
             .join(' ')
             .toLowerCase()
             .includes(q.value.toLowerCase()),
-    ),
+    ) : rows.value,
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
@@ -134,10 +140,10 @@ function viewLabels(id: string) {
 }
 const viewRows = computed<ExmailRow[]>(() => {
     const arr = filtered.value.slice()
-    if (selectedSort.value === 'asc') arr.reverse()
+    if (view.value === 'outbox' && selectedSort.value === 'asc') arr.reverse()
     return arr.map(r => ({
         id: r.id, subject: r.state ? (states[r.state] || r.state) : (r.subject || '（无主题）'),
-        person: view.value === 'sent' ? r.to : r.from, snippet: r.state ? r.id : mailSnippet(r.snippet),
+        person: (r.folder || view.value) === 'sent' ? r.to : r.from, snippet: r.state ? r.id : mailSnippet(r.snippet),
         ...mailTime(r.date_header), unread: typeof r.unread === 'boolean' ? r.unread : null,
         starred: typeof r.starred === 'boolean' ? r.starred : null,
         hasAttachments: typeof r.files === 'number' ? r.files > 0 : null,
@@ -153,12 +159,12 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
     const m = selected.value
     if (!m) {
         const row = activeRow.value
-        return row ? { id: row.id, subject: row.subject || '（无主题）', person: view.value === 'sent' ? row.to : row.from,
-            ...mailTime(row.date_header), labels: viewLabels(row.id), direction: view.value === 'sent' ? 'sent' : 'inbox' } : undefined
+        return row ? { id: row.id, subject: row.subject || '（无主题）', person: (row.folder || view.value) === 'sent' ? row.to : row.from,
+            ...mailTime(row.date_header), labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
     }
-    return { id: m.id, subject: m.subject || '（无主题）', person: view.value === 'sent' ? m.to : m.from,
+    return { id: m.id, subject: m.subject || '（无主题）', person: (activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from,
         ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
-        direction: view.value === 'sent' ? 'sent' : 'inbox',
+        direction: (activeRow.value?.folder || view.value) === 'sent' ? 'sent' : 'inbox',
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
 const quickOrder = ref<{ path: string; number: string }>()
@@ -204,7 +210,7 @@ function toolbarAction(action: ExmailAction) {
 }
 function page(dir: 'previous'|'next') {
     if (dir === 'previous' && history.value.length) return run(() => load(view.value, history.value.slice(0,-1)))
-    if (dir === 'next' && next.value) return run(() => load(view.value, [...history.value,next.value!]))
+    if (dir === 'next' && next.value != null) return run(() => load(view.value, [...history.value,next.value!]))
 }
 function openRow(id: string) {
     if (busy.value || panel.value || blocked.value) return
@@ -270,24 +276,35 @@ async function refreshTags() {
         if (scope === accountRevision && !blocked.value) marks.value = projected
     }
 }
-async function load(key: string, cursors: Cursor[] = []) {
+async function submitFolderSearch() {
+    appliedQuery.value = q.value.trim()
+    if (view.value !== 'all_mail') searchOrigin.value = view.value
+    const target = searchAll.value && folders[view.value] && view.value !== 'outbox' && appliedQuery.value
+        ? 'all_mail' : !appliedQuery.value && view.value === 'all_mail' ? searchOrigin.value : view.value
+    await load(target, [], true)
+}
+async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     const scope = accountRevision
     stopPrefetch()
     closeReader()
     readCache.clear()
+    if (view.value !== key && !keepQuery) { q.value = ''; appliedQuery.value = ''; searchOrigin.value = key }
     view.value = key
     openedOutbox.value = undefined
-    q.value = ''
     rows.value = []
+    folderTotal.value = null
     next.value = undefined
     history.value = cursors
     const cursor = cursors.at(-1)
-    const data = folders[key]
-        ? (await axios.get(base + (key === 'outbox' ? '/outbox' : '/folders/' + key), { params: cursor })).data
-        : await mark({ op: 'view', tag: key, page: cursor ?? 0 })
+    const search = { query: appliedQuery.value, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort: selectedSort.value }
+    const data = key === 'outbox'
+        ? (await axios.get(base + '/outbox')).data
+        : folders[key] ? await post('/folders/' + key + '/search', search)
+        : await mark({ op: 'view', tag: key, ...search })
     if (scope !== accountRevision || blocked.value) return
     rows.value = data.items
     next.value = data.next
+    folderTotal.value = typeof data.total === 'number' ? data.total : null
     await refreshTags()
     if (scope === accountRevision && !blocked.value) schedulePrefetch()
 }
@@ -329,6 +346,9 @@ function invalidateAccess() {
     marks.value = {}
     sync.value = {}
     total.value = 0
+    folderTotal.value = null
+    appliedQuery.value = ''
+    q.value = ''
     results.value = []
     draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', key: '' }
     clearQuote()
@@ -562,7 +582,7 @@ function compose(mode: string) {
     const m = selected.value,
         reply = mode === '回复',
         forward = mode === '转发'
-    const recipient = m ? (view.value === 'sent' ? m.to : m.from) : ''
+    const recipient = m ? ((activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from) : ''
     draft.value = {
         key: crypto.randomUUID(),
         to: reply ? recipient.match(/<([^<>]+)>/)?.[1] || recipient : '',
@@ -642,11 +662,11 @@ async function send() {
       :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
-      :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
+      :search="q" :search-placeholder="view === 'outbox' ? '搜索当前发送记录' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="view !== 'outbox'" :sort-direction="selectedSort" :total-count="folderTotal"
       :capabilities="methods" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
       :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
-      @folder="run(() => load($event))" @search="q = $event" @sort="selectedSort = $event"
+      @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
       @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
     >
       <template #header-actions>
@@ -668,6 +688,16 @@ async function send() {
         </template>
       </template>
       <template #list-tools>
+        <label v-if="folders[view] && view !== 'outbox'" class="tag-filter">
+          <select aria-label="邮件搜索范围" v-model="searchAll" :disabled="busy">
+            <option :value="true">全邮箱搜索</option><option :value="false">当前文件夹搜索</option>
+          </select>
+        </label>
+        <label v-if="view !== 'outbox'" class="tag-filter">每页
+          <select aria-label="每页邮件数" :value="pageSize" :disabled="busy" @change="run(async () => { pageSize = Number(($event.target as HTMLSelectElement).value); await load(view) })">
+            <option v-for="size in [20,50,100,200]" :key="size" :value="size">{{ size }}</option>
+          </select>
+        </label>
         <label v-if="!account.support_readonly" class="tag-filter">标签
           <select :value="view" :disabled="busy" @change="run(() => load(($event.target as HTMLSelectElement).value))">
             <option :value="view">{{ folders[view] || tags.find(t=>t.id===view)?.name || '全部标签' }}</option>
@@ -680,9 +710,9 @@ async function send() {
       </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
-          <SupportTicketSuggestion v-if="canSuggestTickets && view === 'inbox'" :message-id="selected.id"/>
+          <SupportTicketSuggestion v-if="canSuggestTickets && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
-          <details v-if="canShareWithGreta && view === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
+          <details v-if="canShareWithGreta && (activeRow?.folder || view) === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
             <summary>共享给 Greta</summary><div>
               <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true)">仅共享正文</button>
               <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true, true)">共享正文及附件</button>

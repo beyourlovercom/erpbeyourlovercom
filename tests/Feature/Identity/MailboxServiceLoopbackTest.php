@@ -53,6 +53,8 @@ final class MailboxServiceLoopbackTest extends TestCase
             // reject workspace operations even when the ERP local UI flag is on.
             $this->getJson($workspace.'/folders/inbox')->assertStatus(409);
             $this->getJson($workspace.'/folders/inbox?before=1')->assertStatus(422);
+            $this->postJson($workspace.'/folders/all_mail/search',['query'=>'43503','page'=>0,'limit'=>200,'sort'=>'desc'])->assertStatus(409);
+            $this->postJson($workspace.'/folders/inbox/search',['query'=>'43503','page'=>0,'limit'=>201,'sort'=>'desc'])->assertStatus(422);
             $this->getJson($workspace.'/outbox')->assertStatus(409);
             $this->postJson($workspace.'/sync/inbox',[])->assertStatus(409);
             $this->postJson($workspace.'/outbox',['idempotency_key'=>'one','message'=>[

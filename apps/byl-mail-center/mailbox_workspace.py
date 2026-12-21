@@ -3,6 +3,7 @@ from protocols import message_preview
 from email import policy
 from email.parser import BytesHeaderParser
 import re
+import time
 from mail_store import checked_id
 
 FOLDERS={"inbox":"INBOX","sent":"Sent"}
@@ -54,6 +55,55 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         next_page={"epoch":current,"before":rows[limit-1][1]} if len(rows)>limit else None
         return {"folder":folder,"items":items,"next":next_page,
                 "sync":{"state":"cursor_present","last_uid":last,"since_date":since}}
+
+def folder_search(store, actor, mailbox, folder, query, page, limit, sort):
+    """Search all currently synchronized rows before slicing; no plaintext index."""
+    checked_id(actor); checked_id(mailbox)
+    if (folder not in (*FOLDERS, 'all_mail') or not isinstance(query, str) or len(query)>200
+            or type(page) is not int or not 0<=page<=100000
+            or type(limit) is not int or limit not in (20,50,100,200)
+            or sort not in ("asc","desc")):
+        raise ValueError("invalid search/page")
+    query=query.strip().casefold()
+    direction="ASC" if sort=="asc" else "DESC"
+    with store.tx() as c:
+        store.require(c,actor,mailbox,"can_read")
+        selected_folder=FOLDERS.get(folder)
+        args=(mailbox,selected_folder,selected_folder,mailbox)
+        source="""WITH grouped AS (
+            SELECT u.message_id,MAX(u.uid) AS folder_uid,
+                CASE WHEN MAX(CASE WHEN u.folder='INBOX' THEN 1 ELSE 0 END)=1 THEN 'inbox' ELSE 'sent' END AS direction
+            FROM inbox_uid u JOIN folder_cursor fc
+                ON fc.mailbox_id=u.mailbox_id AND fc.folder=u.folder AND fc.epoch=u.epoch
+            WHERE u.mailbox_id=? AND u.folder IN ('INBOX','Sent') AND (? IS NULL OR u.folder=?)
+            GROUP BY u.message_id)
+            SELECT m.id,m.raw,m.thread_id,g.folder_uid,g.direction FROM grouped g
+            JOIN message_order_time t ON t.message_id=g.message_id
+            JOIN message m ON m.id=g.message_id WHERE m.mailbox_id=?"""
+        order=" ORDER BY t.sort_at "+direction+",g.folder_uid "+direction+",m.id "+direction
+        start=page*limit
+        items=[]; total=0; deadline=time.monotonic()+15
+        def projection(mid,raw,thread,uid,folder_direction):
+            p=message_preview(store.open(raw,"message",mailbox,mid))
+            return p,{"id":mid,"thread_id":thread,"uid":uid,"folder":folder_direction,"subject":p["subject"],
+                "from":p["from"],"to":p["to"],"date_header":p["date_header"],
+                "snippet":p["text"][:100],"files":len(p["attachments"])}
+        if not query:
+            total=c.execute("SELECT count(*) FROM ("+source+")",args).fetchone()[0]
+            for mid,raw,thread,uid,folder_direction in c.execute(source+order+" LIMIT ? OFFSET ?",args+(limit,start)):
+                _,item=projection(mid,raw,thread,uid,folder_direction)
+                items.append(item)
+        else:
+            # Stream encrypted rows; only one decoded message at a time and
+            # only the selected page is retained. Never report partial totals.
+            for mid,raw,thread,uid,folder_direction in c.execute(source+order,args):
+                if time.monotonic()>deadline:raise TimeoutError("search deadline")
+                p,item=projection(mid,raw,thread,uid,folder_direction)
+                fields=(mid,p["subject"],p["from"],p["to"],p["text"],p["message_id"] or "")
+                if not any(query in value.casefold() for value in fields):continue
+                if start<=total<start+limit:items.append(item)
+                total+=1
+        return {"items":items,"total":total,"next":page+1 if start+limit<total else None}
 
 def outbox_page(store,actor,mailbox,limit=20):
     checked_id(actor);checked_id(mailbox)

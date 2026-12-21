@@ -1,5 +1,6 @@
 """Mailbox-scoped virtual views. No IMAP writes."""
 import uuid
+import time
 from protocols import strict_fields, message_preview
 from mail_store import checked_id
 
@@ -21,24 +22,41 @@ def tags(store, actor, mailbox, data=None):
         if data is not None:
             op = data.get('op')
             if op == 'view':
-                strict_fields(data, ('op','tag','page'))
+                strict_fields(data, ('op','tag','page'), ('limit','query','sort'))
                 tag, page = data['tag'], data['page']
-                if type(page) is not int or not 0 <= page <= 100000 or (tag != 'all' and not exists(tag)):
+                limit, query, sort = data.get('limit',20), data.get('query',''), data.get('sort','desc')
+                if (type(page) is not int or not 0 <= page <= 100000 or (tag != 'all' and not exists(tag))
+                    or type(limit) is not int or limit not in (20,50,100,200)
+                    or not isinstance(query,str) or len(query)>200 or sort not in ('asc','desc')):
                     raise ValueError()
-                rows = c.execute("""SELECT m.id,m.raw FROM message m JOIN message_order_time t ON t.message_id=m.id
+                query=query.strip().casefold()
+                args=(mailbox,mailbox,tag,tag)
+                source="""SELECT m.id,m.raw FROM message m JOIN message_order_time t ON t.message_id=m.id
                     WHERE m.mailbox_id=? AND m.id IN
-                    (SELECT mid FROM workspace_mark WHERE mailbox=? AND (?='all' OR tag=?))
-                    ORDER BY t.sort_at DESC, m.rowid DESC LIMIT 21 OFFSET ?""",(mailbox,mailbox,tag,tag,page*20)).fetchall()
-                items = []
-                for mid, raw in rows[:20]:
-                    p = message_preview(store.open(raw,'message',mailbox,mid))
+                    (SELECT mid FROM workspace_mark WHERE mailbox=? AND (?='all' OR tag=?))"""
+                direction='ASC' if sort=='asc' else 'DESC'
+                order=" ORDER BY t.sort_at "+direction+",m.rowid "+direction
+                items=[]; total=0; start=page*limit; deadline=time.monotonic()+15
+                if not query:
+                    total=c.execute("SELECT count(*) FROM ("+source+")",args).fetchone()[0]
+                    rows=c.execute(source+order+" LIMIT ? OFFSET ?",args+(limit,start))
+                else:
+                    rows=c.execute(source+order,args)
+                for mid, raw in rows:
+                    if time.monotonic()>deadline:raise TimeoutError("search deadline")
+                    p=message_preview(store.open(raw,'message',mailbox,mid))
+                    if query:
+                        if not any(query in f.casefold() for f in (mid,p["subject"],p["from"],p["to"],p["text"],p["message_id"] or "")):continue
+                        include=start<=total<start+limit
+                        total+=1
+                        if not include:continue
                     items.append(dict(id=mid,date_header=p['date_header'],subject=p['subject'],**{'from':p['from']},to=p['to'],
                                       snippet=p['text'][:100],files=len(p['attachments'])))
-                return {'items':items,'next':page+1 if len(rows)>20 else None}
+                return {'items':items,'total':total,'next':page+1 if start+limit<total else None}
             if op == 'marks':
                 strict_fields(data, ('op','ids'))
                 ids = data['ids']
-                if not isinstance(ids,list) or len(ids)>20:
+                if not isinstance(ids,list) or len(ids)>200:
                     raise ValueError()
                 return {'marks':{checked_id(mid):[r[0] for r in c.execute(
                     "SELECT tag FROM workspace_mark WHERE mailbox=? AND mid=?", (mailbox,mid))] for mid in ids}}

@@ -8,7 +8,7 @@ import socket
 import time
 from mail_store import canonical, checked_id, parse_message
 from protocols import prepare, message_detail, attachment_part, strict_fields
-from mailbox_workspace import folder_page, outbox_page
+from mailbox_workspace import folder_page, folder_search, outbox_page
 
 MAX_REQUEST = 8 * 1024 * 1024
 WINDOW = 60
@@ -120,6 +120,9 @@ class Service:
                     strict_fields(data,())
                     return 202,self.sync_jobs.request(actor,mailbox,parts[5])
                 return 200,self.sync_jobs.status(actor,mailbox,parts[5])
+            if method == "POST" and action == "folders" and len(parts)==7 and parts[6]=="search":
+                strict_fields(data, ("query","page","limit","sort"))
+                return 200, folder_search(self.store,actor,mailbox,parts[5],**data)
             if method == "GET" and action == "folders" and len(parts) in (6,8):
                 if parts[5] not in ("inbox","sent"):
                     raise ValueError("invalid folder")
