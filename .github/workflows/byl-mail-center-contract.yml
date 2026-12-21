@@ -53,6 +53,22 @@ jobs:
           export BYL_MAIL_TEST_PYTHON="$(command -v python)"
           vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php --no-coverage
 
+  mail-reader-frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install pinned frontend dependencies
+        run: npm ci
+      - name: Mail reader regression and type contract
+        run: |
+          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts
+          npm run typecheck
+
   windows-candidate:
     runs-on: windows-2022
     timeout-minutes: 15
