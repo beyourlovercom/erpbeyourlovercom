@@ -28,6 +28,7 @@ export interface ExmailRow {
 
 export interface ExmailMessage extends ExmailRow {
     body?: string | null
+    bodyHtml?: string | null
     quote?: { header?: string | null; text: string } | null
     attachments?: ExmailAttachment[]
     direction?: 'inbox' | 'sent' | 'outbox'

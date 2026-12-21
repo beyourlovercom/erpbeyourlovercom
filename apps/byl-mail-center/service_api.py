@@ -7,7 +7,7 @@ import re
 import socket
 import time
 from mail_store import canonical, checked_id, parse_message
-from protocols import prepare, message_preview, attachment_part, strict_fields
+from protocols import prepare, message_detail, attachment_part, strict_fields
 from mailbox_workspace import folder_page, outbox_page
 
 MAX_REQUEST = 8 * 1024 * 1024
@@ -144,7 +144,7 @@ class Service:
             if len(parts) == 5 and method == "GET" and action == "messages":
                 return 200, {"messages": self.store.list_messages(actor, mailbox)}
             if len(parts) == 6 and method == "GET" and action == "messages":
-                return 200, message_preview(self.store.message_raw(actor, mailbox, checked_id(parts[5])))
+                return 200, message_detail(self.store.message_raw(actor, mailbox, checked_id(parts[5])))
             if len(parts) == 8 and method == "GET" and action == "messages" and parts[6] == "attachments":
                 if not re.fullmatch(r"\d{1,6}", parts[7]):
                     raise ValueError("invalid part")

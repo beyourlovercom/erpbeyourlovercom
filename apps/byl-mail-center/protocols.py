@@ -412,6 +412,17 @@ def message_preview(raw):
             "text": text[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
             "attachments": attachments}
 
+def message_detail(raw):
+    """Add an inert HTML projection only for an explicit detail read."""
+    from mail_html import safe_message_html
+    result = message_preview(raw)
+    html = safe_message_html(parse_message(raw))
+    if html:
+        result["body_html"] = html
+        result["html_not_rendered"] = False
+    return result
+
+
 def attachment_part(raw, index):
     if type(index) is not int or index < 0:
         raise ValueError("invalid part")

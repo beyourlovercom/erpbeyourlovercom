@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MailHtmlBody from "./MailHtmlBody.vue"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 import { exmailGroups, exmailLabelStyle, exmailTime, safeExmailAttachment, type ExmailAction, type ExmailActionKind, type ExmailRow, type ExmailWorkspaceProps } from './exmailWorkspaceTypes'
 
@@ -289,6 +290,7 @@ onBeforeUnmount(() => {
                             <template v-if="outbox">
                                 <p class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
                             </template>
+                            <MailHtmlBody v-else-if="reader.bodyHtml" :key="reader.id" :html="reader.bodyHtml" :plain="reader.body" />
                             <p v-else-if="reader.body != null" class="exmail-body">{{ reader.body }}</p>
                             <p v-else class="exmail-muted">{{ bodyUnavailableText }}</p>
                             <div v-if="reader.quote?.text" class="exmail-quote">
