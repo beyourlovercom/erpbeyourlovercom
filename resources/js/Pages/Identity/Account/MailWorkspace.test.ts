@@ -247,7 +247,7 @@ describe('manual existing-ticket action in the new mail reader', () => {
         await flushPromises()
         return w
     }
-    const button = (w:ReturnType<typeof view>) => w.findAll('.exmail-reader-bar button').find(b=>b.text()==='转工单')!
+    const button = (w:ReturnType<typeof view>) => w.findAll('.exmail-reader-bar button').find(b=>['转工单','工单','看工单'].includes(b.text()))!
     it('uses existing list/search/add/remove operations only and shows real confirmation',async()=>{
         const calls: {op:string;revision:number;ids?:number[];query?:string}[]=[]
         const f=vi.fn((_url:string,init:RequestInit)=>{
@@ -349,4 +349,65 @@ describe('manual existing-ticket action in the new mail reader', () => {
         expect(w.find('[role="dialog"] form.ticket-search').exists()).toBe(false)
         expect(f).toHaveBeenCalledTimes(1)
     })
+})
+
+describe('linked action labels and read-only ticket drawer',()=>{
+ const mid='a'.repeat(32),row={...rows[0],id:mid,subject:'Linked synthetic mail',folder:'inbox' as const}
+ const ticket={id:101,number:'#101',subject:'Existing linked ticket',status:'open',url:'/ticket-os/101'}
+ const order={id:7,number:'ORDER-7',customer:'Fixture',date:'2026-12-21',status:'completed',url:'/orders/7'}
+ const snapshot={tickets:[ticket],revision:4,manualLinksEnabled:true,manualCreateEnabled:true,suggestionsEnabled:true,canManageTickets:true}
+ function dialogStub(){
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.setAttribute('open','')}})
+  Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value(){this.removeAttribute('open')}})
+ }
+ it('uses fresh actual associations for toolbar labels, opens linked ticket preview and preserves popup, then clears label after undo',async()=>{
+  dialogStub()
+  transport.get.mockResolvedValue({data:{...body('Synthetic body').data,linked_orders:[order],ticket_association:snapshot}})
+  const calls:any[]=[]
+  const f=vi.fn((_url:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));calls.push(data)
+   if(data.op==='preview')return Promise.resolve({ok:true,json:async()=>({...ticket,priority:'normal',assignee:'Fixture owner',orders:[{id:7,number:'ORDER-7'}],notes:[{text:'Fixture note'}],conversation:{total:1,inboundTotal:1,acceptedReplyTotal:0,waiting:'reply_history_unknown'}})})
+   if(data.op==='remove')return Promise.resolve({ok:true,json:async()=>({...snapshot,tickets:[],revision:5})})
+   throw Error('Duplicate or unexpected request')
+  })
+  vi.stubGlobal('fetch',f);vi.spyOn(window,'confirm').mockReturnValue(true)
+  const w=current=view(false,true,[row])
+  await flushPromises();await rowButton(w,'Linked synthetic').trigger('click');await flushPromises()
+  await w.setProps({canSuggestTickets:true});await flushPromises()
+  expect(f).not.toHaveBeenCalled()
+  const toolbar=(label:string)=>w.findAll('.exmail-reader-bar button').find(b=>b.text()===label)!
+  expect(toolbar('看工单')).toBeDefined();expect(toolbar('看订单')).toBeDefined()
+  await toolbar('看工单').trigger('click');await flushPromises()
+  expect(f).not.toHaveBeenCalled()
+  await w.get('.ticket-view-primary button').trigger('click');await flushPromises()
+  expect(w.get('dialog.ticket-quick-view').text()).toContain('Fixture note')
+  expect(w.get('dialog.ticket-quick-view').text()).toContain('Fixture owner')
+  expect(calls).toEqual([{op:'preview',ticket_id:101}])
+  await w.get('dialog.ticket-quick-view').trigger('cancel');await flushPromises()
+  expect(w.find('dialog.ticket-quick-view').exists()).toBe(false)
+  expect(w.find('.ticket-dialog-shell').exists()).toBe(true)
+  await w.findAll('.ticket-flow button').find(b=>b.text()==='撤回关联')!.trigger('click');await flushPromises()
+  expect(toolbar('转工单')).toBeDefined()
+  expect(calls.at(-1)).toEqual({op:'remove',revision:4,ids:[101]})
+  await w.get('.modalheader button').trigger('click')
+  await toolbar('看订单').trigger('click');await flushPromises()
+  expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/orders'))).toHaveLength(0)
+  transport.post.mockResolvedValue({data:{orders:[]}})
+  await w.findAll('.modalbody button').find(b=>b.text()==='取消关联')!.trigger('click');await flushPromises()
+  expect(toolbar('连订单')).toBeDefined()
+ })
+ it('denied linked-ticket preview exposes no order or note and leaves original popup open',async()=>{
+  dialogStub()
+  transport.get.mockResolvedValue({data:{...body('Synthetic body').data,linked_orders:[],ticket_association:snapshot}})
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:403}))
+  const w=current=view(false,true,[row]);await flushPromises();await rowButton(w,'Linked synthetic').trigger('click');await flushPromises()
+  await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='看工单')!.trigger('click');await flushPromises()
+  await w.get('.ticket-view-primary button').trigger('click');await flushPromises()
+  const drawer=w.get('dialog.ticket-quick-view')
+  expect(drawer.text()).toContain('没有权限')
+  expect(drawer.find('a').exists()).toBe(false)
+  expect(drawer.find('.section').exists()).toBe(false)
+  await drawer.trigger('cancel');await flushPromises()
+  expect(w.find('.ticket-dialog-shell').exists()).toBe(true)
+ })
 })

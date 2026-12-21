@@ -3,13 +3,14 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Link } from '@inertiajs/vue3'
 import { safeTicketUrl } from './supportMailAssociation'
 import { label as ticketStatusLabel } from '../../../Customers/Support/ticketWorkbenchLabels'
+import type { MailTicketAssociation } from './exmailWorkspaceTypes'
 
 type Ticket = { id: number; number?: string; ticketNumber?: string; subject?: string; status?: string; url?: string; orderNumber?: string }
 type Suggestion = { orderNumber: string; basis: 'existing_reply_chain' | 'exact_order_number'; automatic: false;
     revision: number; canConfirm: boolean; requiresChoice: boolean; truncated: boolean; candidates: Ticket[] }
 type Operation = 'list' | 'search' | 'confirm_candidate' | 'add' | 'remove' | 'replace'
-const props = defineProps<{ messageId: string; manualOnly?: boolean }>()
-const emit = defineEmits<{ (event: 'changed'): void; (event: 'busy', value:boolean): void }>()
+const props = defineProps<{ messageId: string; manualOnly?: boolean; initialSnapshot?:MailTicketAssociation|null }>()
+const emit = defineEmits<{ (event: 'changed'): void; (event: 'busy', value:boolean): void; (event:'association',value:MailTicketAssociation|null):void }>()
 const links=ref<Ticket[]>([]), results=ref<Ticket[]>([]), suggestion=ref<Suggestion|null>(null)
 const enabled=ref(false), canManage=ref(false), busy=ref(false), notice=ref(''), query=ref('')
 const manual=ref(false), revision=ref(0)
@@ -65,17 +66,28 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
             links.value=rows(data.tickets)
             results.value=[];manual.value=!!props.manualOnly && canManage.value && links.value.length===0;query.value=''
             suggestion.value=op==='list' && !props.manualOnly ? readSuggestion(data.suggestion):null
+            emit('association',data as MailTicketAssociation)
             if(write){notice.value=op==='remove'?'已解除关联。':op==='replace'?'已改绑。':'已确认关联。';emit('changed')}
         }
     }catch(error){
         if(stamp===generation && message===props.messageId && !(error instanceof DOMException && error.name==='AbortError')){
+            if(write)emit('association',null)
             notice.value=error instanceof Error?error.message:'工单读取失败，请重试。'
         }
     }finally{
         if(stamp===generation){busy.value=false;emit('busy',false)}
     }
 }
-watch(()=>props.messageId,()=>{reset();void request('list')},{immediate:true})
+watch(()=>props.messageId,()=>{
+    reset()
+    const data=props.initialSnapshot
+    if(data){
+        revision.value=data.revision;links.value=rows(data.tickets)
+        enabled.value=data.suggestionsEnabled===true
+        canManage.value=data.canManageTickets===true
+        suggestion.value=readSuggestion(data.suggestion)
+    }else if(data===undefined)void request('list')
+},{immediate:true})
 onBeforeUnmount(reset)
 function confirmCandidate(row:Ticket){
     const value=suggestion.value

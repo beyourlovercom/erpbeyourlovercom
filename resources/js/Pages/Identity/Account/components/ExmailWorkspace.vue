@@ -256,8 +256,8 @@ onBeforeUnmount(() => {
                         <strong>邮件正文</strong>
                         <div class="exmail-actions">
                             <template v-if="reader && !outbox && showReaderToolbar">
-                                <button type="button" class="exmail-button" :disabled="busy || !available('ticket')" :title="actionTitle('ticket')" @click="messageAction('ticket')">转工单</button>
-                                <button type="button" class="exmail-button" :disabled="busy || !available('order')" :title="actionTitle('order')" @click="messageAction('order')">连订单</button>
+                                <button type="button" class="exmail-button" :disabled="busy || !available('ticket')" :title="actionTitle('ticket')" @click="messageAction('ticket')">{{ticketActionLabel || '转工单'}}</button>
+                                <button type="button" class="exmail-button" :disabled="busy || !available('order')" :title="actionTitle('order')" @click="messageAction('order')">{{orderActionLabel || '连订单'}}</button>
                                 <button type="button" class="exmail-button" :disabled="busy || !available('reply')" :title="actionTitle('reply')" @click="messageAction('reply')">回复</button>
                                 <button type="button" class="exmail-button" :disabled="busy || !available('forward')" :title="actionTitle('forward')" @click="messageAction('forward')">转发</button>
                                 <button type="button" class="exmail-button" :disabled="busy || !available('tag')" :title="actionTitle('tag')" @click="messageAction('tag')">标注</button>

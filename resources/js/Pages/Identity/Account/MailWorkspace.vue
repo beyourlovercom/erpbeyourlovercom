@@ -5,11 +5,12 @@ import { computed, nextTick, onMounted, ref, onBeforeUnmount, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
+import TicketQuickView from '../../../Components/Support/TicketQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
-import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
+import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, MailTicketLink } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { createMailReadCache } from './mailReadCache'
 
@@ -29,7 +30,7 @@ type Row = {
 }
 type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
-type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean }
+type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean; ticket_association?:MailTicketAssociation|null }
 type Cursor = { epoch: number; before: number } | number
 type Sync = {
     state: string
@@ -124,6 +125,10 @@ const filtered = computed(() =>
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
 const ticketBusy = ref(false)
+const orderKnown=ref(false),ticketAssociation=ref<MailTicketAssociation|null>(null)
+const ticketActionLabel=computed(()=>ticketAssociation.value?.tickets.length?'看工单':ticketAssociation.value?.restricted?'工单已关联':ticketAssociation.value?'转工单':props.canLinkTickets?'工单':'转工单')
+const orderActionLabel=computed(()=>orders.value.length?'看订单':orderKnown.value?'连订单':props.canOrders?'订单':'连订单')
+function updateTicketAssociation(value:MailTicketAssociation|null){if(selected.value&&!loadingMessage.value)ticketAssociation.value=value}
 const methods = computed(() => ({
     sync: props.account.enabled && !props.account.support_readonly,
     compose: sendMode.value.write,
@@ -172,6 +177,13 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
 const quickOrder = ref<{ path: string; number: string }>()
+const quickTicket=ref<{messageId:string;ticketId:number;number:string}>()
+const ticketModalKey=ref(0),ticketPreviewInvalid=ref(false)
+function closeTicketPreview(){
+    quickTicket.value=undefined
+    if(ticketPreviewInvalid.value){ticketPreviewInvalid.value=false;ticketAssociation.value=null;ticketModalKey.value++}
+}
+function viewTicket(row:MailTicketLink){if(selected.value && ticketAssociation.value?.tickets.some(t=>t.id===row.id)){ticketPreviewInvalid.value=false;quickTicket.value={messageId:selected.value.id,ticketId:row.id,number:row.number}}}
 function viewOrder(row: Order) {
     const path = linkedOrderPath(row)
     if (path) quickOrder.value = { path, number: row.number }
@@ -207,9 +219,11 @@ function toolbarAction(action: ExmailAction) {
     if (action.kind === 'ticket' && methods.value.ticket) open('关联工单')
     if (action.kind === 'order' && methods.value.order) return run(async () => {
         const messageId = selected.value?.id
-        const data = await link('list')
-        if (!Array.isArray(data.orders) || selected.value?.id !== messageId) return
-        orders.value = data.orders
+        if(!orderKnown.value){
+            const data = await link('list')
+            if (!Array.isArray(data.orders) || selected.value?.id !== messageId) return
+            orders.value = data.orders;orderKnown.value=true
+        }
         open('关联订单')
     })
 }
@@ -335,8 +349,8 @@ function closeReader() {
     activeRow.value = undefined
     selected.value = undefined
     openedOutbox.value = undefined
-    orders.value = []
-    quickOrder.value = undefined
+    orders.value = [];orderKnown.value=false;ticketAssociation.value=null
+    quickOrder.value = undefined;quickTicket.value=undefined
     loadingMessage.value = false
     readerNotice.value = ''
     orderNotice.value = ''
@@ -405,8 +419,8 @@ async function read(row: Row) {
     readCache.cancelExcept(row.id)
     activeRow.value = row
     selected.value = undefined
-    orders.value = []
-    quickOrder.value = undefined
+    orders.value = [];orderKnown.value=false;ticketAssociation.value=null
+    quickOrder.value = undefined;quickTicket.value=undefined
     readerNotice.value = ''
     orderNotice.value = ''
     error.value = ''
@@ -422,15 +436,17 @@ async function read(row: Row) {
         const data = await readCache.load(row.id)
         if (!current()) return
         selected.value = { ...row, ...data, id: row.id } as Detail
+        // Association state is applied only from the fresh response, never cached body.
+        ticketAssociation.value=data.ticket_association??null
         loadingMessage.value = false
         observeRender(started, 'fresh')
         if (props.canOrders) {
-            if (Array.isArray(data.linked_orders)) orders.value = data.linked_orders
+            if (Array.isArray(data.linked_orders)) {orders.value = data.linked_orders;orderKnown.value=true}
             else if (data.orders_unavailable) orderNotice.value = '暂未加载关联订单，点击连订单重试'
             else {
                 // Rolling deployment compatibility: older ERP has no combined response.
                 const linked = await post('/messages/' + row.id + '/orders', { op: 'list' })
-                if (current() && Array.isArray(linked.orders)) orders.value = linked.orders
+                if (current() && Array.isArray(linked.orders)) {orders.value = linked.orders;orderKnown.value=true}
             }
         }
     } catch (e) {
@@ -441,11 +457,11 @@ async function read(row: Row) {
         if (!current()) return
         if (loadingMessage.value) {
             selected.value = undefined
-            orders.value = []
+            orders.value = [];orderKnown.value=false;ticketAssociation.value=null
             readCache.clear()
             readerNotice.value = '邮件读取失败，请重新点击邮件'
         } else {
-            orderNotice.value = '暂未加载关联订单，点击连订单重试'
+            orderKnown.value=false;orderNotice.value = '暂未加载关联订单，点击订单重试'
         }
     } finally {
         if (current()) loadingMessage.value = false
@@ -558,9 +574,13 @@ async function assign() {
     else await load(view.value)
 }
 async function change(op: string, ids: number[]) {
-    orders.value = (await link(op, { ids })).orders
-    if (op === 'remove') notice.value = '已取消关联。'
-    else panel.value = ''
+    try {
+        const data=await link(op,{ids})
+        if(!Array.isArray(data.orders))throw new Error('订单关联状态未能确认，请刷新')
+        orders.value=data.orders;orderKnown.value=true
+        if (op === 'remove') notice.value = '已取消关联。'
+        else panel.value = ''
+    } catch(e){orders.value=[];orderKnown.value=false;throw e}
 }
 const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     files = ref<File[]>([]),
@@ -662,13 +682,14 @@ async function send() {
   <Head title="邮件工作台 · BYL ERP" />
   <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
     <OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
+    <TicketQuickView v-if="quickTicket" :key="quickTicket.ticketId" v-bind="quickTicket" @invalid="ticketPreviewInvalid = true" @close="closeTicketPreview" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q" :search-placeholder="view === 'outbox' ? '搜索当前发送记录' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="view !== 'outbox'" :sort-direction="selectedSort" :total-count="folderTotal"
-      :capabilities="methods" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
+      :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
       :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
       @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
@@ -715,7 +736,7 @@ async function send() {
       </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
-          <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id"/>
+          <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && !ticketAssociation?.tickets.length && !ticketAssociation?.restricted && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id" :initial-snapshot="ticketAssociation" @association="updateTicketAssociation"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
           <details v-if="canShareWithGreta && (activeRow?.folder || view) === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
             <summary>共享给 Greta</summary><div>
@@ -737,12 +758,12 @@ async function send() {
                 class="dialog open" :class="{'ticket-dialog-shell':panel==='关联工单'}"
                 role="dialog"
                 aria-modal="true"
-                 :aria-label="panel === '关联工单' ? '转工单' : panel"
+                 :aria-label="panel === '关联工单' ? ticketActionLabel : panel==='关联订单'?orderActionLabel:panel"
                 @keydown.esc="!busy && !ticketBusy && (panel = '')"
             >
                 <section class="modal" :class="{'ticket-modal':panel==='关联工单'}">
                     <header class="modalheader">
-                        <div><h2>{{ panel === '关联工单' ? '转工单' : panel }}</h2><small v-if="panel === '关联工单'">针对订单的售后问题，由人工发起或关联</small></div>
+                        <div><h2>{{ panel === '关联工单' ? ticketActionLabel : panel==='关联订单'?orderActionLabel:panel }}</h2><small v-if="panel === '关联工单'">针对订单的售后问题，由人工发起或关联</small></div>
                         <button :disabled="busy || ticketBusy" @click="panel = ''">关闭</button>
                     </header>
                     <div class="modalbody" :inert="busy">
@@ -782,7 +803,7 @@ async function send() {
                                 ><button v-if="panel === '标注'" class="primary" @click="run(assign)">保存</button>
                             </div></template
                         >
-                        <MailTicketManualFlow v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" :subject="selected.subject || ''" :sender="selected.from" :date="selected.date_header" @busy="ticketBusy = $event" @close="panel = ''" />
+                        <MailTicketManualFlow v-else-if="panel === '关联工单' && selected && methods.ticket" :key="ticketModalKey" :message-id="selected.id" :subject="selected.subject || ''" :sender="selected.from" :date="selected.date_header" :initial-snapshot="ticketAssociation" @association="updateTicketAssociation" @view="viewTicket" @busy="ticketBusy = $event" @close="panel = ''" />
                         <template v-else-if="panel === '关联订单'">
                             <div v-if="orders.length" aria-label="已关联订单">
                                 <strong>已关联订单</strong>

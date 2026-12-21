@@ -17,6 +17,8 @@ on:
       - 'tests/e2e/mail-ticket-manual-browser.mjs'
       - 'tests/e2e/fixtures/mail-ticket-flow.html'
       - 'app/Modules/Support/Application/SupportMailManualTicket.php'
+      - 'app/Modules/Support/Application/SupportMailTicketPreview.php'
+      - 'resources/js/Components/Support/TicketQuickView.vue'
   workflow_dispatch:
 
 permissions:
