@@ -13,6 +13,8 @@ on:
       - 'database/migrations/*ticket_os_factory_cases*'
       - 'database/migrations/*ticket_os_lost_parcels*'
       - 'resources/js/Pages/Customers/Support/**'
+      - 'resources/js/Components/Orders/OrderQuickView*'
+      - 'app/Modules/Orders/Application/OrderQuickViewProjection.php'
       - 'resources/js/Pages/Orders/Show.vue'
       - 'tests/e2e/customers/ticket-os.spec.ts'
       - 'tests/e2e/support/**'

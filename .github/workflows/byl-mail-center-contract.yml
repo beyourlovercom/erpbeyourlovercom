@@ -8,6 +8,8 @@ on:
       - '.github/workflows/byl-mail-center-contract.yml'
       - 'app/Modules/Identity/**'
       - 'resources/js/Pages/Identity/Account/**'
+      - 'resources/js/Components/Orders/OrderQuickView*'
+      - 'app/Modules/Orders/Application/OrderQuickViewProjection.php'
       - 'resources/js/Components/AppShell/UserAccountMenu.vue'
       - 'tests/Feature/Identity/Mailbox*Test.php'
       - 'tests/Feature/Identity/SupportMailTriageTest.php'
@@ -66,7 +68,7 @@ jobs:
         run: npm ci
       - name: Mail reader regression and type contract
         run: |
-          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts
+          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
           npm run typecheck
 
   windows-candidate:

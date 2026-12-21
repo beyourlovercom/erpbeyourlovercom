@@ -128,6 +128,35 @@ final class TicketWorkbenchTest extends TestCase
         self::assertSame(2,SupportTicket::query()->count());
     }
 
+    public function test_shared_order_preview_projects_only_authorized_source_facts(): void
+    {
+        $operator = $this->user(['customers.view','customers.operate','orders.view','analysis.view']);
+        $reader = $this->user(['orders.view']);
+        $customer = Customer::query()->create(['name'=>'Quick-view synthetic customer','email'=>'fixture@example.invalid']);
+        $order = $this->order($customer,['external_order_number'=>'QV-100','source_type'=>'woocommerce']);
+        $order->address()->create(['recipient_name'=>'Synthetic recipient','country'=>'US','province_state'=>'CA','city'=>'Fixture city','address_line_1'=>'Fixture address','phone'=>'555-0100','email'=>'fixture@example.invalid']);
+        $order->items()->create(['product_summary'=>'Fixture SKU','sku'=>'QV-SKU','quantity'=>2,'unit_price'=>'12.00','line_revenue'=>'24.00']);
+        $order->financials()->create(['currency'=>'USD','merchandise_list_amount'=>'24.00','discount_amount'=>'4.00','shipping_revenue'=>'5.00','tax_collected'=>'0.00','amount_paid'=>'25.00','paid_at'=>'2026-12-17 12:00:00','payment_transaction_id'=>'DO-NOT-PROJECT']);
+        $warehouse=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'qv-fixture','code'=>'QV-WH','name'=>'Quick-view fixture warehouse','country_code'=>'US','is_active'=>true]);
+        $order->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','carrier'=>'4PX','service'=>'普通','tracking_number'=>'WY 123456','shipped_at'=>'2026-12-17 05:00:00']);
+        $this->actingAs($operator)->post('/ticket-os',['subject'=>'Quick-view fixture ticket','priority'=>'normal','order_id'=>$order->id])->assertRedirect();
+        $ticket=SupportTicket::query()->latest('id')->firstOrFail();
+        $path='/orders/'.$order->id.'?preview=1';
+        $this->getJson($path)->assertOk()->assertHeader('Cache-Control','no-store, private')
+            ->assertJsonPath('number','QV-100')->assertJsonPath('warehouse','Quick-view fixture warehouse')->assertJsonPath('tracking','WY 123456')
+            ->assertJsonPath('items.0.subtotal','24.00')->assertJsonPath('amounts.paid','25.00')->assertJsonPath('amounts.tax','0.00')
+            ->assertJsonPath('payment','paid')->assertJsonPath('contact.email','fixture@example.invalid')->assertJsonPath('contact.phone','555-0100')
+            ->assertJsonPath('tickets.0.id',$ticket->id)->assertJsonMissingPath('payment_transaction_id')->assertDontSee('DO-NOT-PROJECT');
+        $this->actingAs($reader)->getJson($path)->assertOk()->assertJsonPath('number','QV-100')->assertJsonPath('tracking','WY 123456')
+            ->assertJsonPath('amounts',null)->assertJsonPath('payment',null)->assertJsonPath('contact',null)
+            ->assertJsonCount(0,'tickets')->assertJsonMissingPath('items.0.subtotal')->assertDontSee('fixture@example.invalid')->assertDontSee('555-0100');
+        $missing=$this->order(null,['external_order_number'=>'QV-MISSING','order_total'=>'99.00']);
+        $this->actingAs($operator)->getJson('/orders/'.$missing->id.'?preview=1')->assertOk()
+            ->assertJsonPath('amounts.paid',null)->assertJsonPath('payment',null);
+        $this->assertDatabaseCount('support_tickets',1);
+        $this->assertDatabaseCount('support_ticket_order_links',1);
+    }
+
     public function test_create_update_order_link_notes_and_diagnosis(): void
     {
         $operator = $this->user(['customers.view', 'customers.operate', 'orders.view']);
