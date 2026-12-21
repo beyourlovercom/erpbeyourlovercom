@@ -58,6 +58,7 @@ class TestService(unittest.TestCase):
             if i==1:raw=raw.replace(b"Subject:",b"Subject: 43503 ")
             self.store.ingest_uid("m1","INBOX",1,i,raw,advance=True)
         self.store.ingest_uid("m1","Sent",1,1,mail("<sent-only-43503@example.test>"),advance=True)
+        self.store.ingest_uid("m1","Sent",1,2,mail("<search-1@example.test>").replace(b"Subject:",b"Subject: 43503 "),advance=True)
         path="/v1/mailboxes/m1/folders/inbox/search"
         def req(query="",page=0,limit=20,sort="desc",actor="alice",url=path):
             return self.call("POST",url,actor,data=dict(query=query,page=page,limit=limit,sort=sort))
@@ -74,7 +75,10 @@ class TestService(unittest.TestCase):
         self.assertEqual(5,len(req(page=1,limit=200)[1]["items"]))
         self.assertEqual(400,req(limit=201)[0])
         self.assertEqual(403,req(actor="bob")[0])
-        self.assertEqual(1,req("43503",url="/v1/mailboxes/m1/folders/sent/search")[1]["total"])
+        self.assertEqual(2,req("43503",url="/v1/mailboxes/m1/folders/sent/search")[1]["total"])
+        result=req("43503",url="/v1/mailboxes/m1/folders/all_mail/search")[1]
+        self.assertEqual(2,result["total"])
+        self.assertEqual({"inbox","sent"},{row["folder"] for row in result["items"]})
     def test_encrypted_storage(self):
         job=self.store.enqueue("alice","m1","one",b"fixture-message-body")
         aid=self.store.put_attachment("alice","m1",b"fixture-attachment-body")

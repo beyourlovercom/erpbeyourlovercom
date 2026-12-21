@@ -81,7 +81,7 @@ final class MailCenterSettingsGateway
                     '~^(?:folders/(?:inbox|sent)(?:/[1-9][0-9]{0,9}/[1-9][0-9]{0,9})?|messages/[a-f0-9]{32}(?:/attachments/[1-9][0-9]{0,5})?)$~D',
                     substr($path, strlen($prefix)))));
             $allowed = $allowed || ($method === 'POST' && str_starts_with($path, $prefix)
-                && preg_match('~^folders/(?:inbox|sent)/search$~D', substr($path, strlen($prefix))));
+                && preg_match('~^folders/(?:inbox|sent|all_mail)/search$~D', substr($path, strlen($prefix))));
             if (! $allowed) return ['status' => 403, 'data' => []];
         } elseif ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';
@@ -97,7 +97,7 @@ final class MailCenterSettingsGateway
                 $allowed = ($method === 'GET' && $path === '/v1/settings') ||
                     (str_starts_with($path, $prefix) && preg_match($method === 'GET'
                         ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
-                        : '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)/search|outbox)$~D', substr($path, strlen($prefix)))
+                        : '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent|all_mail)/search|outbox)$~D', substr($path, strlen($prefix)))
                         && in_array($method, ['GET','POST'], true));
             }
             if (! $allowed) {

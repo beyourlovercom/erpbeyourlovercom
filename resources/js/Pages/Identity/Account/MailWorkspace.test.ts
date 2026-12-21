@@ -214,7 +214,7 @@ describe('full synchronized folder search', () => {
         await flushPromises()
         const target = { ...rows[0], id: 'older', subject: 'Order 43503 from older page' }
         transport.post.mockImplementation((url: string, data: {query:string; page:number; limit:number}) => {
-            expect(url).toBe(base+'/folders/inbox/search')
+            expect(url).toBe(base+'/folders/all_mail/search')
             expect(data.query).toBe('43503')
             expect(data.page).toBe(0)
             return Promise.resolve({ data: {items:[target],total:1} })

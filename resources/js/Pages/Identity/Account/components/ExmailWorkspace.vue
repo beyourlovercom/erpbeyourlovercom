@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
                         <input type="checkbox" aria-label="选择本页邮件" :checked="allChosen" :indeterminate="partlyChosen" :disabled="!selectionEnabled || !rows.length"
                             @change="toggleAll(($event.target as HTMLInputElement).checked)">
                         <span aria-hidden="true">状态</span>
-                        <span>{{ inbox ? '发件人' : '收件人' }}</span>
+                        <span>{{ folder === 'all_mail' ? '发件人 / 收件人' : inbox ? '发件人' : '收件人' }}</span>
                         <span>主题 · 正文第一行</span>
                         <button v-if="sortDirection" type="button" class="exmail-sort" :aria-label="sortDirection === 'desc' ? '按时间升序' : '按时间降序'"
                             @click="emit('sort', sortDirection === 'desc' ? 'asc' : 'desc')">时间 {{ sortDirection === 'desc' ? '↓' : '↑' }}</button>
@@ -282,7 +282,7 @@ onBeforeUnmount(() => {
                                 <h2>{{ reader.subject || '（无主题）' }}</h2>
                                 <div class="exmail-meta" aria-label="邮件联系人、时间和标签">
                                     <span v-if="reader.person || reader.address" class="exmail-readperson" :title="[reader.person, reader.address].filter(Boolean).join(' · ')">
-                                        {{ inbox ? '' : '收件人：' }}{{ reader.person || reader.address }}
+                                        {{ reader.direction === 'sent' ? '收件人：' : '' }}{{ reader.person || reader.address }}
                                     </span>
                                     <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.datetime || undefined">{{ exmailTime(reader) }}</time>
                                     <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone" :style="exmailLabelStyle(label)">{{ label.text }}</span>
