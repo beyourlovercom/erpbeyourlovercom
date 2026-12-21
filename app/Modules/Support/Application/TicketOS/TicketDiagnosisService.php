@@ -46,7 +46,13 @@ final class TicketDiagnosisService
                     && DB::table('support_ticket_order_links')->where('support_ticket_id', $ticket->id)->where('order_id', $item->order_id)->exists(), 422, '商品必须来自已关联且有权访问的订单。');
                 if($quantity!==null){
                     $item=OrderItem::query()->lockForUpdate()->findOrFail($item->id);
-                    abort_unless($item->order && $item->order->fulfillment_parent_id===null && $quantity<=(int)$item->quantity,422,'故障件数不能超过原始购买件数；补发商品不得作为销售分母。');
+                    abort_unless($item->order && $item->order->fulfillment_parent_id === null, 422, '补发商品不得作为销售分母。');
+                    // Serialize every ticket claiming this source item. The locking read sees
+                    // completed competing writes even under a repeatable-read transaction.
+                    $verified = (int) DB::table('support_ticket_diagnoses')
+                        ->where('order_item_id', $item->id)->whereNotNull('verified_defective_units')
+                        ->lockForUpdate()->pluck('verified_defective_units')->sum();
+                    abort_if((int) $quantity > max(0, (int) $item->quantity - $verified), 422, '本次新增故障件数与已登记件数合计不能超过原始购买件数。');
                 }
             }
             abort_if(DB::table('support_ticket_diagnoses')->where('support_ticket_id', $ticket->id)->count() >= 100, 422, '单工单归因记录已达上限，请使用关联工单。');

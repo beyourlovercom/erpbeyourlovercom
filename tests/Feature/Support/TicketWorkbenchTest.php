@@ -152,6 +152,27 @@ final class TicketWorkbenchTest extends TestCase
         $this->get('/ticket-os/quality')->assertOk()->assertInertia(fn ($p) => $p->has('productRows', 2)->where('productRows.0.sku', 'WB-SKU'));
     }
 
+    public function test_defect_quantity_cannot_double_count_same_item_across_tickets(): void
+    {
+        $operator = $this->user(['customers.view','customers.operate','orders.view']);
+        $order = $this->order(null);
+        $item = $order->items()->create(['product_summary'=>'Widget','sku'=>'TEST-ITEM','quantity'=>3,'unit_price'=>'1.00','line_revenue'=>'3.00']);
+        $this->actingAs($operator);
+        $urls = [];
+        foreach (['Case A','Case B'] as $title) {
+            $this->post('/ticket-os',['subject'=>$title,'priority'=>'normal','order_id'=>$order->id])->assertRedirect();
+            $urls[]='/ticket-os/'.SupportTicket::query()->latest('id')->value('id').'/diagnoses';
+        }
+        $payload = ['category'=>'function','symptom'=>'Broken','root_cause'=>'Verified','responsibility'=>'factory',
+            'evidence_reference'=>'fixture','order_item_id'=>$item->id];
+        $this->post($urls[0],$payload+['verified_defective_units'=>2])->assertRedirect();
+        $this->postJson($urls[1],$payload+['verified_defective_units'=>2])->assertUnprocessable();
+        $this->post($urls[1],$payload+['verified_defective_units'=>1])->assertRedirect();
+        $this->postJson($urls[0],$payload+['verified_defective_units'=>1])->assertUnprocessable();
+        $this->post($urls[0],$payload)->assertRedirect();
+        self::assertSame(3, (int) DB::table('support_ticket_diagnoses')->where('order_item_id',$item->id)->sum('verified_defective_units'));
+    }
+
     public function test_order_required_and_guest_order_preserves_null_customer_without_fake_profile(): void
     {
         $actor=$this->user(['customers.view','customers.operate','orders.view']);

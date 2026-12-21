@@ -114,6 +114,9 @@ final class TicketLostParcelTest extends TestCase
         $this->post(self::URL,$one['payload'])->assertStatus(303);
         $this->post(self::URL,$two['payload'])->assertStatus(303);
         $this->assertDatabaseCount('ticket_os_lost_parcels',2);
+        DB::table('support_tickets')->where('id',$two['payload']['ticket_id'])->update(['public_ticket_number'=>5101]);
+        $this->get(self::URL)->assertOk()->assertInertia(fn ($p) => $p->where('records.data.0.ticket_number','#5101')
+            ->where('records.data.0.support_ticket_id',$two['payload']['ticket_id']));
         $this->getJson(self::URL.'/export')->assertUnprocessable();
         $third = $this->fixture($owner,'C','=001 track');
         $this->postJson(self::URL,$third['payload'])->assertConflict();

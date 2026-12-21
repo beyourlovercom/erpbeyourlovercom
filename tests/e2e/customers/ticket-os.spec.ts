@@ -92,6 +92,8 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await expect(page.locator('#main-content').getByRole('heading',{name:'工单报表',exact:true})).toBeVisible()
     await expect(page.getByLabel('统计方式')).toHaveValue('week')
     await page.getByLabel('统计方式').selectOption('month')
+    await expect(page.getByRole('button',{name:'请先查看所选周期再导出'})).toBeDisabled()
+    await expect(page.getByRole('link',{name:'导出本期 XLSX'})).toHaveCount(0)
     await page.getByRole('button',{name:'查看',exact:true}).click()
     await expect(page).toHaveURL(/period=month/u)
     await expect(page.getByRole('link',{name:'导出本期 XLSX'})).toHaveAttribute('href', /period=month/u)

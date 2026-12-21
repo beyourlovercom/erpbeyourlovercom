@@ -3,6 +3,7 @@
 namespace App\Modules\Support\Experience\Controllers;
 
 use App\Modules\Support\Application\TicketOS\LostParcelRegister;
+use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -38,6 +39,13 @@ final class TicketLostParcelController
             $table.'.id', $table.'.support_ticket_id', $table.'.warehouse_id', $table.'.order_number',
             $table.'.tracking_number', $table.'.status', $table.'.created_at', $table.'.completed_at',
         ])->withQueryString();
+        $numbers = SupportTicket::query()->whereKey($records->getCollection()->pluck('support_ticket_id')->unique())
+            ->get(['id', 'public_ticket_number'])->mapWithKeys(fn (SupportTicket $ticket) => [$ticket->id => $ticket->ticket_number]);
+        $records->through(function (object $row) use ($numbers): object {
+            $row->ticket_number = $numbers->get($row->support_ticket_id);
+            return $row;
+        });
+
         return Inertia::render('Customers/Support/LostParcels', [
             'records' => $records, 'warehouses' => $warehouses, 'filters' => $filters,
             'canOperate' => $actor->can('customers.operate'), 'ticketContext' => $context,
