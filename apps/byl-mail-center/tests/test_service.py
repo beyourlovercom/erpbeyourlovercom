@@ -26,6 +26,45 @@ class TestService(unittest.TestCase):
         self.assertEqual(1,post(op='delete',id=ids[0])[1]['total'])
         self.assertEqual(0,post(op='delete',id=ids[1])[1]['total'])
         self.assertEqual(200,self.call('GET','/v1/mailboxes/m1/messages/'+mid)[0])
+    def test_html_detail_is_shared_across_authorized_mailboxes(self):
+        from email.message import EmailMessage
+        # These are synthetic roles, not production accounts or grants.
+        scopes = ("andy", "support", "hiko", "pr", "newsletter")
+        for mailbox in scopes:
+            actor = "staff-" + mailbox
+            self.store.grant("admin", mailbox, actor, True, False, False)
+            self.store.observe_epoch(mailbox, "INBOX", 1, "2026-11-15")
+            message = EmailMessage()
+            message["Message-ID"] = "<html-" + mailbox + "@example.test>"
+            message.set_content("Plain fallback")
+            message.add_alternative('<table><tr><td>Shared format</td></tr></table><img src="https://tracker.invalid/x"><script>bad()</script>', subtype="html")
+            self.store.ingest_uid(mailbox,"INBOX",1,1,message.as_bytes(),advance=True)
+            plain = EmailMessage()
+            plain["Message-ID"] = "<plain-" + mailbox + "@example.test>"
+            plain.set_content("Only plain")
+            self.store.ingest_uid(mailbox,"INBOX",1,2,plain.as_bytes(),advance=True)
+            path = "/v1/mailboxes/" + mailbox
+            status, rows = self.call("GET",path+"/folders/inbox",actor)
+            self.assertEqual(200,status)
+            self.assertEqual(2,len(rows["items"]))
+            self.assertTrue(all("body_html" not in item for item in rows["items"]))
+            mids = {r["uid"]:r["id"] for r in rows["items"]}
+            status, rich = self.call("GET",path+"/messages/"+mids[1],actor)
+            self.assertEqual(200,status)
+            self.assertIn("<table",rich["body_html"])
+            self.assertNotIn("tracker.invalid",rich["body_html"])
+            self.assertNotIn("<script",rich["body_html"])
+            self.assertEqual("Plain fallback",rich["text"].strip())
+            self.assertFalse(rich["html_not_rendered"])
+            status, simple = self.call("GET",path+"/messages/"+mids[2],actor)
+            self.assertEqual(200,status)
+            self.assertNotIn("body_html",simple)
+            self.assertEqual("Only plain",simple["text"].strip())
+            self.assertEqual(403,self.call("GET",path+"/messages/"+mids[1],"bob")[0])
+            self.store.grant("admin",mailbox,actor,False,False,False)
+            self.assertEqual(403,self.call("GET",path+"/messages/"+mids[1],actor)[0])
+        self.assertEqual(403,self.call("GET","/v1/mailboxes/unconfigured/folders/inbox","bob")[0])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)/"store"
