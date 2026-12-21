@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
                     <div ref="readerScroll" class="exmail-readscroll" tabindex="0" aria-label="可滚动的邮件正文" :aria-busy="loadingMessage">
-                        <p v-if="loadingMessage" class="exmail-empty" role="status">正在读取邮件…</p>
+                        <p v-if="!reader && loadingMessage" class="exmail-empty" role="status">正在读取邮件…</p>
                         <p v-else-if="!reader" class="exmail-empty">请选择一封邮件。</p>
                         <article v-else>
                             <header class="exmail-readtitle">
@@ -286,7 +286,9 @@ onBeforeUnmount(() => {
                                     <span v-if="reader.status" class="exmail-label">{{ reader.status }}</span>
                                 </div>
                             </header>
-                            <template v-if="outbox">
+                            <p v-if="loadingMessage" class="exmail-muted" role="status">{{ reader.body == null ? '正在读取邮件…' : '正在确认最新内容…' }}</p>
+                            <template v-if="loadingMessage && reader.body == null"></template>
+                            <template v-else-if="outbox">
                                 <p class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
                             </template>
                             <p v-else-if="reader.body != null" class="exmail-body">{{ reader.body }}</p>
