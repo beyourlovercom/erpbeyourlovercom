@@ -67,7 +67,7 @@ class VitaSupportOutboxTest extends TestCase
     private function draft(): array
     {
         return ['idempotency_key'=>'same-idempotency','reply_to'=>self::JOB,'message'=>[
-            'to'=>['fixture@example.invalid'],'subject'=>'Text only','body'=>'fixture']];
+            'to'=>['fixture@example.invalid'],'subject'=>'Confirmed HTML','body'=>'fixture','body_html'=>'<div>fixture</div>']];
     }
 
     public function test_default_off_and_separately_pinned_sender_never_route_to_other_services(): void
@@ -104,7 +104,8 @@ class VitaSupportOutboxTest extends TestCase
     public function test_owner_bound_vita_submits_and_reads_receipts_on_separate_signed_outbox(): void
     {
         $job = ['id'=>self::JOB,'state'=>'accepted','private_field'=>'no leakage',
-            'to'=>['fixture@example.invalid', 'not an address'], 'created_at'=>1797591600, 'accepted_at'=>1797591900];
+            'to'=>['fixture@example.invalid', 'not an address'], 'created_at'=>1797591600, 'accepted_at'=>1797591900,
+            'format'=>'html','body_html'=>'<div>fixture</div>','text'=>'fixture'];
         Http::fake(function (Request $x) use ($job) {
             if ($x->method()==='POST') return Http::response(['id'=>self::JOB,'status'=>'submitted'],202);
             if (str_ends_with($x->url(),'/'.self::JOB)) return Http::response($job);
@@ -116,13 +117,16 @@ class VitaSupportOutboxTest extends TestCase
         self::assertArrayNotHasKey('private_field',$list['data']['items'][0]);
         self::assertSame('fixture@example.invalid', $list['data']['items'][0]['to']);
         self::assertSame(gmdate(DATE_RFC2822, 1797591900), $list['data']['items'][0]['date_header']);
-        self::assertSame(200,$g->call($this->vita,self::BOX,'GET',self::JOB)['status']);
+        $detail=$g->call($this->vita,self::BOX,'GET',self::JOB);
+        self::assertSame(200,$detail['status']);
+        self::assertSame('<div>fixture</div>',$detail['data']['body_html']);
+        self::assertSame('html',$detail['data']['format']);
         $send=$g->call($this->vita,self::BOX,'POST',null,$this->draft());
         self::assertSame(['status'=>202,'data'=>['id'=>self::JOB,'status'=>'submitted']],$send);
         Http::assertSentCount(5);
         Http::assertSent(fn (Request $x) => $x->method()==='POST' && $x->url()===self::URL.$this->outboxPath()
             && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
-            && $x['idempotency_key']==='same-idempotency' && !isset($x['message']['from']));
+            && $x['idempotency_key']==='same-idempotency' && $x['message']['body_html']==='<div>fixture</div>' && !isset($x['message']['from']));
     }
     public function test_future_reply_receipt_is_scoped_and_requires_explicit_acceptance_time(): void
     {

@@ -4,8 +4,10 @@ import { computed, onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
+import MailHtmlBody from './components/MailHtmlBody.vue'
+import { buildOutgoingMail } from './mailOutgoingHtml'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
-import { appendMailQuote, mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
+import { mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
 
 const props = defineProps<{ address: string; canCompose?: boolean }>()
 type Row = { id: string; subject: string; from: string; snippet: string; date_header?: string; shared_by_andy?: boolean }
@@ -39,9 +41,10 @@ async function open(id: string) {
 const view = ref<'inbox'|'compose'|'sent'|'signature'|'outbox'>('inbox'), previousFolder = ref<'inbox'|'sent'|'outbox'>('inbox')
 type Draft = { to:string; subject:string; body:string; replyTo:string }
 type Receipt = { id:string; status:string }
-type SentRow = { id:string; subject:string; to:string[]; text:string; accepted_at:number }
+type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; accepted_at:number }
 const draft=ref<Draft>({to:'',subject:'',body:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
 const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), sig=ref(''), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
+const outgoing=ref<{plain:string;html:string;basePlain:string;signature:string}|null>(null)
 const labels:Record<string,string>={queued:'已排队，尚未发送',sending:'正在发送',accepted:'腾讯 SMTP 已接受',failed:'发送失败，未自动重发',uncertain:'投递结果不确定，请先对账，勿重发'}
 function clearQuote(){ if (!frozen.value) { quote.value=''; quoteHtml.value=''; quoteAttribution.value='' } }
 function composeNew(reply=false){
@@ -50,7 +53,7 @@ function composeNew(reply=false){
   if(frozen.value){view.value='compose';return}
   if(reply&&(!active.value||!message.value))return
   draft.value={to:'',subject:reply?message.value!.subject:'',body:'',replyTo:reply?active.value:''}
-  clearQuote()
+  clearQuote();outgoing.value=null
   if(reply&&message.value){
     quote.value=makeMailQuote(message.value.from,message.value.date_header??'',message.value.text)
     quoteHtml.value=typeof message.value.body_html==='string'?message.value.body_html:''
@@ -80,14 +83,21 @@ async function queue(){
   if(!props.canCompose||busy.value||receipt.value)return
   if(!frozen.value){
     if(!draft.value.body.trim()||(!draft.value.replyTo&&(!draft.value.to.trim()||!draft.value.subject.trim())))return
-    if(!validation.value){validation.value=true;return}
-    let body:string
-    try { body=appendMailQuote(draft.value.body,quote.value) }
-    catch(e) { error.value=e instanceof Error?e.message:'请缩短原邮件引用';return }
+    if(!validation.value){
+      await run(async()=>{
+        const signature=(await axios.get('/exmail/greta/signature')).data.signature
+        if(typeof signature!=='string')throw Error('签名读取失败')
+        outgoing.value={...buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature),signature}
+        validation.value=true
+      })
+      return
+    }
+    if(!outgoing.value)return
+    const body=outgoing.value.basePlain
     const idem=crypto.randomUUID().replaceAll('-','')
     frozen.value=draft.value.replyTo
-      ? {body,idempotency_key:idem,reply_to:draft.value.replyTo}
-      : {body,idempotency_key:idem,subject:draft.value.subject,to:draft.value.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean)}
+      ? {body,body_html:outgoing.value.html,signature_token:"v1:"+btoa(String.fromCharCode(...new TextEncoder().encode(outgoing.value.signature))),idempotency_key:idem,reply_to:draft.value.replyTo}
+      : {body,body_html:outgoing.value.html,signature_token:"v1:"+btoa(String.fromCharCode(...new TextEncoder().encode(outgoing.value.signature))),idempotency_key:idem,subject:draft.value.subject,to:draft.value.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean)}
   }
   busy.value=true;error.value=''
   try{receipt.value=(await axios.post('/exmail/greta/send',frozen.value)).data}
@@ -118,7 +128,7 @@ const mailRows = computed<ExmailRow[]>(() => {
 const displayedMessage = computed<ExmailMessage|undefined>(() => {
   if(mailboxFolder.value==='sent'){
     const m=sentOpen.value
-    return m?{id:m.id,subject:m.subject,person:m.to.join(', '),address:props.address,body:m.text,direction:'sent',
+    return m?{id:m.id,subject:m.subject,person:m.to.join(', '),address:props.address,body:m.text,bodyHtml:m.body_html||null,direction:'sent',
       datetime:m.accepted_at?new Date(m.accepted_at*1000).toISOString():undefined}:undefined
   }
   if(mailboxFolder.value==='outbox'){
@@ -170,7 +180,7 @@ function handleAction(a:ExmailAction){
             <div v-if="validation && !frozen">
               <h3>确认发送</h3><p v-if="!draft.replyTo">收件人：{{ draft.to }}</p><p v-else>使用原邮件的已核验回复地址。</p>
               <p>主题：{{draft.subject}}</p><p>发送时使用 Greta 的独立签名。</p>
-              <MailReplyQuote v-if="quote" confirm :plain="quote" :attribution="quoteAttribution" />
+              <div v-if="outgoing"><strong>本次实际发送正文（HTML，附纯文本兼容版）</strong><MailHtmlBody :html="outgoing.html" :plain="outgoing.plain" outgoing /></div>
             </div>
             <template v-else>
               <template v-if="!draft.replyTo">

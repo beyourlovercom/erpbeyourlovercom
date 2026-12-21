@@ -9,8 +9,8 @@ vi.mock('@inertiajs/vue3',()=>({Head:{template:'<i />'},Link:{template:'<a><slot
 describe('delegated mailbox original-format parity',()=>{
     it.each([true,false])('renders only the real available HTML (%s) and preserves plain quote confirmation',async rich=>{
         const row={id:'fixture',subject:'Synthetic mail',from:'sender@example.test',snippet:'plain',date_header:'2026-12-21'}
-        transport.get.mockReset()
-        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/inbox')?{items:[row]}:{...row,to:'greta@example.test',text:'Real plain fallback',...(rich?{body_html:'<table><tr><td>Real original table</td></tr></table>'}:{}),attachments:[]}}))
+        transport.get.mockReset();transport.post.mockReset()
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/signature')?{signature:'Greta approved fixture signature'}:url.endsWith('/inbox')?{items:[row]}:{...row,to:'greta@example.test',text:'Real plain fallback',...(rich?{body_html:'<table><tr><td>Real original table</td></tr></table>'}:{}),attachments:[]}}))
         const w=mount(GretaAliasWorkspace,{props:{address:'greta@example.test',canCompose:true},global:{stubs:{AuthenticatedLayout:{template:'<main><slot/></main>'}}}})
         try{
             await flushPromises()
@@ -29,12 +29,24 @@ describe('delegated mailbox original-format parity',()=>{
             await w.get('.greta-form textarea').setValue('Synthetic reply')
             await w.get('.greta-form').trigger('submit')
             await flushPromises()
-            expect(w.find('.greta-form .reply-quote iframe').exists()).toBe(false)
-            const confirmation=w.get('.greta-form .reply-quote details')
-            ;(confirmation.element as HTMLDetailsElement).open=true
-            await confirmation.trigger('toggle')
-            expect(w.get('.greta-form .reply-quote pre').text()).toContain('Real plain fallback')
+            const preview=w.get('.greta-form iframe').attributes('srcdoc')!
+            expect(preview).toContain('Greta approved fixture signature')
+            expect(preview).toContain('Synthetic reply')
+            expect(preview).toContain(rich?'Real original table':'Real plain fallback')
+            await w.get('.greta-form .mail-html-toolbar button').trigger('click')
+            expect(w.get('.greta-form .mail-html-plain').text()).toContain('Real plain fallback')
             expect(transport.post).not.toHaveBeenCalled()
+            transport.post.mockResolvedValue({data:{id:'synthetic-receipt',status:'queued'}})
+            await w.get('.greta-form').trigger('submit')
+            await flushPromises()
+            const [url,payload]=transport.post.mock.calls[0]
+            expect(url).toBe('/exmail/greta/send')
+            expect(preview).toContain(payload.body_html)
+            expect(payload.body_html.split('Greta approved fixture signature')).toHaveLength(2)
+            expect(payload.body).not.toContain('Greta approved fixture signature')
+            expect(payload.signature_token).toBe('v1:'+btoa('Greta approved fixture signature'))
+            expect(payload.reply_to).toBe('fixture')
+            expect(payload).not.toHaveProperty('attachments')
         }finally{w.unmount()}
     })
 })
