@@ -208,7 +208,28 @@ final class MailboxWorkspaceController
 
     public function message(Request $request, string $mailbox, string $message): JsonResponse
     {
-        return $this->respond($this->call($request,$mailbox,'GET','messages/'.$message));
+        $started=hrtime(true);
+        $actor=$this->actor($request);
+        $result=$this->call($request,$mailbox,'GET','messages/'.$message);
+        $readFinished=hrtime(true);
+        $timing='mail_gateway;dur='.number_format(($readFinished-$started)/1e6, 2, '.', '');
+        if (isset($result['mail_service_ms'])) {
+            $timing.=', mail_service;dur='.number_format($result['mail_service_ms'], 2, '.', '');
+        }
+        if ($result['status'] === 200 && $actor->can('orders.view')) {
+            // The same message has already been authorized by the signed service.
+            // Read-only order projection retains MailOrderLinks' own order ACL.
+            // Interactive add/remove/search keep their existing independent checks.
+            try {
+                $result['data']['linked_orders']=app(\App\Modules\Orders\Application\MailOrderLinks::class)
+                    ->run($actor,$mailbox,$message,['op'=>'list']);
+            } catch (\Throwable) {
+                // An optional order projection failure must not hide an authorized email.
+                $result['data']['orders_unavailable']=true;
+            }
+        }
+        $timing.=', mail_order_projection;dur='.number_format((hrtime(true)-$readFinished)/1e6, 2, '.', '');
+        return $this->respond($result)->header('Server-Timing', $timing);
     }
 
     public function attachment(Request $request, string $mailbox, string $message, string $part): Response

@@ -127,7 +127,14 @@ final class MailCenterSettingsGateway
             }
             $response = $client->send($method, $endpoint.$path);
             $payload = $response->json();
-            return ['status' => $response->status(), 'data' => is_array($payload) ? $payload : []];
+            $result=['status' => $response->status(), 'data' => is_array($payload) ? $payload : []];
+            // Numeric duration only; do not propagate arbitrary upstream HTTP headers.
+            if ($response->status() === 200 && $method === 'GET'
+                && preg_match('~^/v1/mailboxes/[a-f0-9]{32}/messages/[a-f0-9]{32}$~D', $path)
+                && preg_match('/^mail_service;dur=([0-9]{1,6}(?:\.[0-9]{1,3})?)$/D', (string) $response->header('Server-Timing'), $match)) {
+                $result['mail_service_ms']=(float) $match[1];
+            }
+            return $result;
         } catch (Throwable) {
             // Never report an exception carrying provider credentials, signed body or headers.
             return ['status' => 503, 'data' => []];
