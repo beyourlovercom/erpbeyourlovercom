@@ -6,6 +6,7 @@ import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
+import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
@@ -733,15 +734,15 @@ async function send() {
       <template #panels>
             <div
                 v-if="panel"
-                class="dialog open"
+                class="dialog open" :class="{'ticket-dialog-shell':panel==='关联工单'}"
                 role="dialog"
                 aria-modal="true"
                 :aria-label="panel"
                 @keydown.esc="!busy && !ticketBusy && (panel = '')"
             >
-                <section class="modal">
+                <section class="modal" :class="{'ticket-modal':panel==='关联工单'}">
                     <header class="modalheader">
-                        <h2>{{ panel }}</h2>
+                        <div><h2>{{ panel === '关联工单' ? '转工单' : panel }}</h2><small v-if="panel === '关联工单'">针对订单的售后问题，由人工发起或关联</small></div>
                         <button :disabled="busy || ticketBusy" @click="panel = ''">关闭</button>
                     </header>
                     <div class="modalbody" :inert="busy">
@@ -781,7 +782,7 @@ async function send() {
                                 ><button v-if="panel === '标注'" class="primary" @click="run(assign)">保存</button>
                             </div></template
                         >
-                        <SupportTicketSuggestion v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" manual-only @busy="ticketBusy = $event" />
+                        <MailTicketManualFlow v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" :subject="selected.subject || ''" :sender="selected.from" :date="selected.date_header" @busy="ticketBusy = $event" />
                         <template v-else-if="panel === '关联订单'">
                             <div v-if="orders.length" aria-label="已关联订单">
                                 <strong>已关联订单</strong>
@@ -885,6 +886,7 @@ async function send() {
 .dialog{position:fixed;inset:0;z-index:10020;display:grid;place-items:center;background:#142b2675;padding:12px}
 .modal{width:min(565px,100%);max-height:92dvh;overflow:auto;background:white;border:1px solid #e1e9e4;border-radius:16px;color:#182723;box-shadow:0 20px 55px #10291d48}
 .modalheader,.modalfooter{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:11px 15px}.modalheader{border-bottom:1px solid #e1e9e4}.modalheader h2{font-size:19px;margin:0}
+.ticket-modal{width:min(650px,100%);max-height:calc(100dvh - 24px);border-radius:12px;display:flex;flex-direction:column;overflow:hidden}.ticket-modal>.modalheader{padding:16px 18px;flex-shrink:0}.ticket-modal>.modalheader small{display:block;color:#718079;font-size:12px;margin-top:4px}.ticket-modal>.modalbody{overflow-y:auto;min-height:0;padding:13px 18px}@media(max-width:600px){.dialog.ticket-dialog-shell{padding:0;place-items:end center}.ticket-modal{width:100%;max-height:95dvh;border-radius:12px 12px 0 0}.ticket-modal>.modalheader,.ticket-modal>.modalbody{padding-left:12px;padding-right:12px}}
 .modalbody{padding:12px 15px}.modalbody p[role=alert]:empty{display:none}.modalbody p[role=alert]{color:#903422}.modalbody label.field{display:grid;gap:3px;margin:7px 0;font-size:13px}
 .modalbody input:not([type=checkbox]),.modalbody textarea,.modalbody select{border:1px solid #e1e9e4;border-radius:7px;padding:6px 8px;width:100%;min-width:0;background:#fff;color:#182723}.modalbody textarea{min-height:112px}
 .modalbody .actions input:not([type=checkbox]),.modalbody .actions select{width:auto}.modalbody form.search{display:flex;gap:6px;margin-bottom:8px}.modalbody button,.modalheader button{border:1px solid #e1e9e4;border-radius:7px;background:white;padding:5px 9px;white-space:nowrap}.modalbody button.primary{color:white;background:#116354}.modalfooter{padding:8px 0 0;justify-content:flex-end}

@@ -14,6 +14,9 @@ on:
       - 'tests/Feature/Identity/Mailbox*Test.php'
       - 'tests/Feature/Identity/SupportMailTriageTest.php'
       - 'tests/Feature/Identity/VitaSupportOutboxTest.php'
+      - 'tests/e2e/mail-ticket-manual-browser.mjs'
+      - 'tests/e2e/fixtures/mail-ticket-flow.html'
+      - 'app/Modules/Support/Application/SupportMailManualTicket.php'
   workflow_dispatch:
 
 permissions:
@@ -70,6 +73,10 @@ jobs:
         run: |
           npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
           npm run typecheck
+      - name: Install isolated Chromium browser
+        run: npx playwright install --with-deps chromium
+      - name: Mail ticket manual flow desktop and narrow browser
+        run: node tests/e2e/mail-ticket-manual-browser.mjs
 
   windows-candidate:
     runs-on: windows-2022
