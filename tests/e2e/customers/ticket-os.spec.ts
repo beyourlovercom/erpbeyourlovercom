@@ -118,6 +118,82 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
     await guard.assertClean()
 })
 
+test('Linked order side drawer opens from both list and ticket detail without replacing the workbench', async ({ context,page })=>{
+    const guard=await installBrowserGuards(context,page)
+    await loginThroughUi(page,syntheticUsers().authorized)
+    await page.setViewportSize({width:1600,height:1000})
+    await page.goto('/ticket-os')
+    await page.getByRole('button',{name:'新建工单',exact:true}).click()
+    await page.getByLabel('主题',{exact:true}).fill('Quick order drawer synthetic')
+    await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByRole('button',{name:'保存工单',exact:true}).click()
+    await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
+    const prefPath='/ui/preferences/grid.ticket-os.all.v1'
+    const saved=await page.evaluate(async path=>{
+      const prior=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+      const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+      const value={version:1,columns:[
+        {colId:'number',hide:false,width:132,sort:null},
+        {colId:'subject',hide:false,width:180,sort:null},
+        {colId:'order_number',hide:false,width:170,sort:null},
+        ...['status','opened_at','assignee','customer_name','priority'].map(colId=>({colId,hide:true,width:125,sort:null})),
+      ],pinnedLeft:1,pinnedRight:0,fixedLeftIds:['number'],fixedRightIds:[],density:'compact',pageSize:20}
+      return (await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:prior.revision})})).status
+    },prefPath)
+    expect(saved).toBe(200)
+    await page.goto('/ticket-os?q=Quick%20order%20drawer%20synthetic')
+    const pane=page.getByTestId('ticket-detail-pane')
+    await expect(pane.getByRole('heading',{name:'Quick order drawer synthetic',exact:true})).toBeVisible()
+    const url=page.url()
+    const draft=pane.getByPlaceholder('仅限 ERP 内部处理记录')
+    await draft.fill('Keep this unsaved note while viewing order')
+    const drawer=page.getByRole('dialog',{name:'订单快看'})
+    const left=page.locator('.ag-cell[col-id="order_number"]').getByRole('button',{name:'TICKET-E2E-ORDER',exact:true})
+    const right=pane.locator('.order-summary').getByRole('button',{name:'TICKET-E2E-ORDER',exact:true})
+    const preview=()=>page.waitForResponse(r=>/\/orders\/\d+\?preview=1$/.test(r.url())&&r.request().method()==='GET')
+    const response1=preview()
+    await left.click()
+    const one=await response1
+    expect(one.ok()).toBeTruthy()
+    await expect(drawer.getByRole('heading',{name:'订单快看 · TICKET-E2E-ORDER'})).toBeVisible()
+    await expect(drawer.getByText('2026-12-17',{exact:true})).toBeVisible()
+    await expect(drawer.getByRole('link',{name:'在新标签打开完整订单 ↗'})).toHaveAttribute('href',/\/orders\/\d+$/)
+    expect(page.url()).toBe(url)
+    await drawer.getByRole('button',{name:'关闭',exact:true}).click()
+    await expect(drawer).toHaveCount(0)
+    await expect(draft).toHaveValue('Keep this unsaved note while viewing order')
+    const response2=preview()
+    await right.click()
+    const two=await response2
+    expect(two.url()).toBe(one.url())
+    expect(two.ok()).toBeTruthy()
+    await expect(drawer.getByText('2026-12-17',{exact:true})).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+    await expect(draft).toHaveValue('Keep this unsaved note while viewing order')
+    expect(page.url()).toBe(url)
+    await pane.getByRole('button',{name:'查看 / 关联',exact:true}).click()
+    const response3=preview()
+    await pane.locator('article[id$="-orders"]').getByRole('button',{name:'TICKET-E2E-ORDER',exact:true}).click()
+    expect((await response3).url()).toBe(one.url())
+    await expect(drawer.getByText('2026-12-17',{exact:true})).toBeVisible()
+    await drawer.getByRole('button',{name:'关闭',exact:true}).click()
+    await page.setViewportSize({width:390,height:844})
+    await page.locator('.ag-body-horizontal-scroll-viewport').evaluate(el=>{el.scrollLeft=el.scrollWidth})
+    const response4=preview()
+    await left.click()
+    expect((await response4).ok()).toBeTruthy()
+    await expect(drawer.getByText('2026-12-17',{exact:true})).toBeVisible()
+    expect((await drawer.boundingBox())?.width).toBeLessThanOrEqual(390)
+    await drawer.getByRole('button',{name:'关闭',exact:true}).click()
+    await expect(drawer).toHaveCount(0)
+    await pane.getByRole('button',{name:'会话记录',exact:true}).click()
+    await expect(draft).toHaveValue('Keep this unsaved note while viewing order')
+    expect(page.url()).toBe(url)
+    await draft.fill('')
+    await guard.assertClean()
+})
+
 test('Ticket OS rejects an unauthorized active account', async ({ context, page }) => {
     const guard = await installBrowserGuards(context, page);
     await authenticateUnauthorizedThroughFortify(context, syntheticUsers().unauthorized);

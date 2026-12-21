@@ -115,6 +115,10 @@ final class TicketWorkbenchController
             ...$this->ticketRow($t),
             'order_numbers' => $linked->get($t->id, collect())->map(fn ($l) => $visibleOrders->get($l->order_id)?->external_order_number)
                 ->filter()->unique()->values()->all(),
+            // Exact same authorized page projection; keep stable order identities for read-only quick view.
+            'order_previews' => $linked->get($t->id, collect())->map(fn ($l) => $visibleOrders->get($l->order_id))
+                ->filter(fn ($o) => $o && filled($o->external_order_number))->unique('id')
+                ->map(fn ($o) => ['id' => (int) $o->id, 'number' => $o->external_order_number])->values()->all(),
         ]);
         $preview=null;
         $previewId=$f['preview']??($tickets->getCollection()->first()['id']??null);
