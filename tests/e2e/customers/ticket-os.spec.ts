@@ -104,6 +104,8 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
     await pane.getByRole('button',{name:'标记已解决',exact:true}).click()
     await expect(pane.getByLabel('状态',{exact:true})).toHaveValue('resolved')
     await expect(page).toHaveURL(/\/ticket-os\?[^#]*preview=/)
+    // The existing draft guard intentionally rejects switches while a mutation is in flight.
+    await expect(pane.getByRole('button',{name:'重新打开',exact:true})).toBeEnabled()
     await page.setViewportSize({width:390,height:844})
     await page.locator('.ag-body-horizontal-scroll-viewport').evaluate(el=>{el.scrollLeft=el.scrollWidth})
     await page.getByRole('button',{name:'UI8 preview A',exact:true}).click()
