@@ -22,9 +22,11 @@ final class MailboxSettingsTest extends TestCase
         $actor=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
         $mid=str_repeat('b',32);
         $url='/account/mailboxes/'.self::MAILBOX.'/workspace/messages/'.$mid.'/orders';
-        Http::fake(['*/messages/'.$mid=>Http::response(['text'=>'not-for-erp']),
+        Http::fake(['*/messages/'.$mid=>Http::response(['text'=>'not-for-erp'],200,['Server-Timing'=>'mail_service;dur=12.34']),
             '*/messages/'.str_repeat('c',32)=>Http::response([],403)]);
         $this->actingAs($actor)->postJson($url,['op'=>'list'])->assertForbidden();
+        $this->getJson(substr($url,0,-7))->assertOk()->assertJsonPath('text','not-for-erp')
+            ->assertJsonMissingPath('linked_orders')->assertHeaderContains('Server-Timing','mail_service;dur=12.34');
         $actor->customPermissions()->attach(Permission::firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
         $this->actingAs($actor->fresh());
         $db=\Illuminate\Support\Facades\DB::class;
@@ -44,6 +46,15 @@ final class MailboxSettingsTest extends TestCase
             $this->postJson($url,compact('op','ids'))->assertOk()->assertJsonCount(2,'orders');
         }
         $this->postJson($url,['op'=>'remove','ids'=>[$ids[0]]])->assertOk()->assertJsonCount(1,'orders');
+        $calls=count(Http::recorded());
+        $this->getJson(substr($url,0,-7))->assertOk()->assertJsonPath('text','not-for-erp')
+            ->assertJsonCount(1,'linked_orders')->assertJsonPath('linked_orders.0.number','STORE-2')
+            ->assertHeaderContains('Cache-Control','no-store')->assertHeaderContains('Server-Timing','mail_gateway;dur=')
+            ->assertHeaderContains('Server-Timing','mail_order_projection;dur=')->assertDontSee('PRIVATE');
+        // One authorized signed archive call for both body and read-only associated order.
+        Http::assertSentCount($calls+1);
+        $this->getJson(str_replace($mid,str_repeat('c',32),substr($url,0,-7)))->assertForbidden()
+            ->assertJsonMissingPath('linked_orders')->assertJsonMissingPath('text');
         $this->assertDatabaseCount('mail_business_links',2);
         $this->assertDatabaseHas('mail_business_links',['message'=>$mid,'object_id'=>$ids[0],'removed_by'=>$actor->id]);
         $this->assertDatabaseHas('orders',['id'=>$ids[0],'order_status'=>'completed']);

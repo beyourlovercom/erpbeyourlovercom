@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { Head, Link } from '@inertiajs/vue3'
+import { Head, Link, usePage } from '@inertiajs/vue3'
 import axios from 'axios'
-import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
+import { computed, nextTick, onMounted, ref, onBeforeUnmount, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailOrderQuickView from './components/MailOrderQuickView.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { createMailReadCache } from './mailReadCache'
 
 type Tag = { id: string; name: string; color: string; count: number }
 type Row = {
@@ -22,8 +23,9 @@ type Row = {
     unread?: boolean | null
     starred?: boolean | null
 }
-type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
+type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
+type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean }
 type Cursor = { epoch: number; before: number } | number
 type Sync = {
     state: string
@@ -41,6 +43,8 @@ const props = defineProps<{
     canShareWithGreta?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
+const pageContext = usePage()
+const authId = computed(() => (pageContext.props as { auth?: { user?: { id?: string | number } } }).auth?.user?.id)
 const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', outbox: '发送记录' }
 const states: Record<string, string> = {
     not_started: '未开始',
@@ -76,6 +80,7 @@ const rows = ref<Row[]>([]),
     history = ref<Cursor[]>([]),
     openedOutbox = ref<Row>(),
     selectedSort = ref<'asc'|'desc'>('desc')
+const activeRow = ref<Row>(), loadingMessage = ref(false), readerNotice = ref(''), orderNotice = ref('')
 const busy = ref(false),
     error = ref(''),
     notice = ref(''),
@@ -143,11 +148,15 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
             ...mailTime(o.date_header), direction: 'outbox', body: '发送记录反映提交状态；SMTP 接受不代表对方已收到。' }
     }
     const m = selected.value
-    if (!m) return undefined
+    if (!m) {
+        const row = activeRow.value
+        return row ? { id: row.id, subject: row.subject || '（无主题）', person: view.value === 'sent' ? row.to : row.from,
+            ...mailTime(row.date_header), labels: viewLabels(row.id), direction: view.value === 'sent' ? 'sent' : 'inbox' } : undefined
+    }
     return { id: m.id, subject: m.subject || '（无主题）', person: view.value === 'sent' ? m.to : m.from,
-        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null,
+        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
         direction: view.value === 'sent' ? 'sent' : 'inbox',
-        attachments: (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
+        attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
 const quickOrder = ref<{ path: string; number: string }>()
 function viewOrder(row: Order) {
@@ -175,7 +184,7 @@ async function shareWithGreta(mid: string, share: boolean, attachments = false) 
     }
 }
 function toolbarAction(action: ExmailAction) {
-    if (busy.value || panel.value) return
+    if (busy.value || loadingMessage.value || panel.value) return
     if (action.kind === 'sync' && methods.value.sync) return run(() => poll(true))
     if (action.kind === 'compose' && methods.value.compose) return compose('写邮件')
     if (!selected.value || action.messageId !== selected.value.id) return
@@ -195,6 +204,7 @@ function page(dir: 'previous'|'next') {
     if (dir === 'next' && next.value) return run(() => load(view.value, [...history.value,next.value!]))
 }
 function openRow(id: string) {
+    if (busy.value || panel.value || blocked.value) return
     const row = rows.value.find(item => item.id === id)
     if (!row) return
     gretaShareStatus.value = ''
@@ -205,31 +215,26 @@ function openRow(id: string) {
         openedOutbox.value = row
         return
     }
-    return run(() => read(row))
+    void read(row)
 }
 const post = async (path: string, data: object) => (await axios.post(base + path, data)).data
 const mark = (data: object) => post('/tags', data)
 const link = (op: string, data: object = {}) =>
     post('/messages/' + selected.value!.id + '/orders', { op, ...data })
 async function run(fn: () => Promise<void>) {
-    if (busy.value) return
+    if (busy.value || blocked.value) return
+    const scope = accountRevision
     busy.value = true
     error.value = ''
     notice.value = ''
     try {
         await fn()
     } catch (e) {
+        if (scope !== accountRevision) return
         const status = axios.isAxiosError(e) ? e.response?.status : 0
-        if (status === 403) {
-            selected.value = undefined
-            openedOutbox.value = undefined
-            rows.value = []
-            orders.value = []
-            tags.value = []
-            sync.value = {}
-            total.value = 0
-            results.value = []
-            panel.value = ''
+        if (accessDenied(e)) {
+            invalidateAccess()
+            return
         }
         error.value =
             e instanceof Error && !axios.isAxiosError(e)
@@ -244,22 +249,31 @@ async function run(fn: () => Promise<void>) {
                         ? '请检查填写内容'
                         : '操作未完成，请刷新后核实结果'
     } finally {
-        busy.value = false
+        if (scope === accountRevision) {
+            busy.value = false
+            if (!activeRow.value && rows.value.length && !panel.value && !blocked.value) schedulePrefetch()
+        }
     }
 }
 async function refreshTags() {
     if (props.account.support_readonly) { tags.value = []; marks.value = {}; return }
+    const scope = accountRevision
     const data = (await axios.get(base + '/tags')).data
+    if (scope !== accountRevision || blocked.value) return
     tags.value = data.tags
     total.value = data.total
-    if (rows.value.length && view.value !== 'outbox')
-        marks.value = (await mark({ op: 'marks', ids: rows.value.map((r) => r.id) })).marks
+    if (rows.value.length && view.value !== 'outbox') {
+        const projected = (await mark({ op: 'marks', ids: rows.value.map((r) => r.id) })).marks
+        if (scope === accountRevision && !blocked.value) marks.value = projected
+    }
 }
 async function load(key: string, cursors: Cursor[] = []) {
+    const scope = accountRevision
+    stopPrefetch()
+    closeReader()
+    readCache.clear()
     view.value = key
-    selected.value = undefined
     openedOutbox.value = undefined
-    orders.value = []
     q.value = ''
     rows.value = []
     next.value = undefined
@@ -268,29 +282,179 @@ async function load(key: string, cursors: Cursor[] = []) {
     const data = folders[key]
         ? (await axios.get(base + (key === 'outbox' ? '/outbox' : '/folders/' + key), { params: cursor })).data
         : await mark({ op: 'view', tag: key, page: cursor ?? 0 })
+    if (scope !== accountRevision || blocked.value) return
     rows.value = data.items
     next.value = data.next
     await refreshTags()
+    if (scope === accountRevision && !blocked.value) schedulePrefetch()
+}
+
+// Never persist mail in browser storage. A cached body is a previously authorized
+// projection in this open mailbox, not authorization for further operations.
+// Each click revalidates against the current ERP/007 permission gates.
+let readRevision = 0, accountRevision = 0, prefetchRevision = 0
+let prefetchTimer: number | undefined
+const blocked = ref(false)
+function accessDenied(e: unknown) {
+    return axios.isAxiosError(e) && [401, 403, 409, 419].includes(e.response?.status ?? 0)
+}
+function stopPrefetch() {
+    prefetchRevision++
+    if (prefetchTimer !== undefined) window.clearTimeout(prefetchTimer)
+    prefetchTimer = undefined
+}
+function closeReader() {
+    readRevision++
+    stopPrefetch()
+    readCache.cancelExcept()
+    activeRow.value = undefined
+    selected.value = undefined
+    openedOutbox.value = undefined
+    orders.value = []
+    quickOrder.value = undefined
+    loadingMessage.value = false
+    readerNotice.value = ''
+    orderNotice.value = ''
+}
+function invalidateAccess() {
+    blocked.value = true
+    closeReader()
+    readCache.clear()
+    rows.value = []
+    orders.value = []
+    tags.value = []
+    marks.value = {}
+    sync.value = {}
+    total.value = 0
+    results.value = []
+    draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', key: '' }
+    quote.value = ''
+    files.value = []
+    include.value = []
+    panel.value = ''
+    confirmation.value = false
+    gretaShareStatus.value = ''
+    error.value = '邮箱访问权限已变更，请刷新后重新确认'
+}
+const readCache = createMailReadCache<DetailResponse>(async (id, signal) => {
+    const response = await axios.get<DetailResponse>(base + '/messages/' + id, { signal })
+    return response.data
+}, { limit: 6, ttlMs: 30_000, revoked: accessDenied, onRevoked: invalidateAccess })
+
+function schedulePrefetch() {
+    stopPrefetch()
+    if (document.hidden || blocked.value || view.value === 'outbox' || !props.account.enabled) return
+    const scope = accountRevision, revision = prefetchRevision
+    const ids = rows.value.filter(row => !row.state).slice(0, 3).map(row => row.id)
+    prefetchTimer = window.setTimeout(async () => {
+        prefetchTimer = undefined
+        // One request at a time, no attachment bytes or send calls, stop at user interaction.
+        for (const id of ids) {
+            if (scope !== accountRevision || revision !== prefetchRevision || blocked.value || document.hidden || busy.value || panel.value || loadingMessage.value) break
+            if (readCache.peek(id) !== undefined) continue
+            try { await readCache.load(id) } catch { break }
+        }
+    }, 1500)
+}
+function observeRender(start: number, kind: 'cache' | 'fresh') {
+    // Browser performance entries contain only duration, never IDs or email data.
+    void nextTick(() => {
+        if (typeof performance.measure === 'function') {
+            const label = 'mail-reader-' + kind
+            try {
+                performance.clearMeasures(label)
+                performance.measure(label, { start, end: performance.now() })
+            } catch { /* Performance telemetry must not affect reading. */ }
+        }
+    })
 }
 async function read(row: Row) {
-    if (row.state) return
+    if (row.state || blocked.value) return
+    const started = performance.now(), revision = ++readRevision
+    const scope = accountRevision
+    const current = () => revision === readRevision && scope === accountRevision && activeRow.value?.id === row.id && !blocked.value
+    stopPrefetch()
+    readCache.cancelExcept(row.id)
+    activeRow.value = row
     selected.value = undefined
     orders.value = []
-    selected.value = { ...row, ...(await axios.get(base + '/messages/' + row.id)).data }
-    if (props.canOrders) orders.value = (await link('list')).orders
+    quickOrder.value = undefined
+    readerNotice.value = ''
+    orderNotice.value = ''
+    error.value = ''
+    notice.value = ''
+    loadingMessage.value = true
+    const cached = readCache.peek(row.id)
+    if (cached) {
+        // Order links and attachment operations are never restored from cached data.
+        selected.value = { ...row, ...cached, attachments: [], id: row.id } as Detail
+        observeRender(started, 'cache')
+    }
+    try {
+        const data = await readCache.load(row.id)
+        if (!current()) return
+        selected.value = { ...row, ...data, id: row.id } as Detail
+        loadingMessage.value = false
+        observeRender(started, 'fresh')
+        if (props.canOrders) {
+            if (Array.isArray(data.linked_orders)) orders.value = data.linked_orders
+            else if (data.orders_unavailable) orderNotice.value = '暂未加载关联订单，点击连订单重试'
+            else {
+                // Rolling deployment compatibility: older ERP has no combined response.
+                const linked = await post('/messages/' + row.id + '/orders', { op: 'list' })
+                if (current() && Array.isArray(linked.orders)) orders.value = linked.orders
+            }
+        }
+    } catch (e) {
+        if (accessDenied(e) && scope === accountRevision) {
+            if (!blocked.value) invalidateAccess()
+            return
+        }
+        if (!current()) return
+        if (loadingMessage.value) {
+            selected.value = undefined
+            orders.value = []
+            readCache.clear()
+            readerNotice.value = '邮件读取失败，请重新点击邮件'
+        } else {
+            orderNotice.value = '暂未加载关联订单，点击连订单重试'
+        }
+    } finally {
+        if (current()) loadingMessage.value = false
+    }
+}
+function forgetCachedOnHide() {
+    if (document.hidden) {
+        stopPrefetch()
+        // Preserve only the open, already authorized reader/draft; discard cache
+        // and all background requests while tab is hidden.
+        readCache.clear()
+        if (loadingMessage.value) closeReader()
+    } else if (activeRow.value && !panel.value && !busy.value && !blocked.value) {
+        void read(activeRow.value)
+    }
+}
+function forgetOnExit() { closeReader(); readCache.clear() }
+function returnFromHistory(event: PageTransitionEvent) {
+    if (!event.persisted) return
+    // Cached pages can outlive session logout. Reload the authenticated route.
+    forgetOnExit()
+    window.location.reload()
 }
 async function poll(start = false) {
-    if (props.account.support_readonly) return
+    if (props.account.support_readonly || blocked.value) return
+    const scope = accountRevision
     for (const key of ['inbox', 'sent']) {
         const old = sync.value[key]
         const result = start ? await post('/sync/' + key, {}) : (await axios.get(base + '/sync/' + key)).data
+        if (scope !== accountRevision || blocked.value) return
         sync.value[key] = result
         if (
             !start &&
             old &&
             result.completed !== old.completed &&
             view.value === key &&
-            !selected.value &&
+            !activeRow.value &&
             !history.value.length &&
             !q.value
         )
@@ -304,11 +468,29 @@ onMounted(() => {
         if (props.account.enabled) await poll()
     })
     timer = window.setInterval(() => {
-        if (!busy.value && !panel.value && !document.hidden && props.account.enabled)
-            poll().catch(() => (sync.value = {}))
+        if (!busy.value && !loadingMessage.value && !blocked.value && !panel.value && !document.hidden && props.account.enabled)
+            poll().catch(e => accessDenied(e) ? invalidateAccess() : (sync.value = {}))
     }, 15000)
+    document.addEventListener('visibilitychange', forgetCachedOnHide)
+    window.addEventListener('pagehide', forgetOnExit)
+    window.addEventListener('pageshow', returnFromHistory)
 })
-onBeforeUnmount(() => clearInterval(timer))
+watch([() => props.account.id, () => props.account.enabled, authId], ([id, enabled, actor], [oldId, oldEnabled, oldActor]) => {
+    if (id === oldId && enabled === oldEnabled && actor === oldActor) return
+    accountRevision++
+    invalidateAccess()
+    busy.value = false
+    // No old row/cached attachment/order may survive an identity or account change.
+    // Normal Inertia navigation remounts this page. If it is reused instead,
+    // fail closed until the user refreshes; never reuse the old mailbox base.
+}, { flush: 'sync' })
+onBeforeUnmount(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', forgetCachedOnHide)
+    window.removeEventListener('pagehide', forgetOnExit)
+    window.removeEventListener('pageshow', returnFromHistory)
+    forgetOnExit()
+})
 function linkedOrderPath(order: Order) { return orderDetailPath(order, window.location.origin) }
 function open(p: string) {
     panel.value = p
@@ -443,13 +625,14 @@ async function send() {
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
-      :folder="view" :rows="viewRows" :active-id="viewMessage?.id" :message="viewMessage"
+      :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
+      :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q" search-placeholder="搜索当前页" :sort-direction="selectedSort"
-      :capabilities="methods" :busy="busy" :loading="busy && !rows.length" :error="panel ? '' : error"
+      :capabilities="methods" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
       :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
       @folder="run(() => load($event))" @search="q = $event" @sort="selectedSort = $event"
-      @open="openRow" @page="page" @action="toolbarAction"
+      @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
     >
       <template #header-actions>
         <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
@@ -481,7 +664,8 @@ async function send() {
         <button class="exmail-button" type="button" :disabled="busy" @click="run(() => load(view))">刷新</button>
       </template>
       <template #reader-extra>
-        <div v-if="selected" class="reader-extra">
+        <div v-if="selected && !loadingMessage" class="reader-extra">
+          <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
           <details v-if="canShareWithGreta && view === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
             <summary>共享给 Greta</summary><div>
               <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true)">仅共享正文</button>
