@@ -23,7 +23,10 @@ final class SupportMailTicketLinks
         $op = $input['op'];
         if (in_array($op, ['search', 'add', 'replace'], true)) {
             abort_unless($user->can('orders.view'), 403);
-            $term = ltrim(trim($input['query'] ?? ''), '#');
+            $rawTerm=trim($input['query'] ?? '');
+            $term = ltrim($rawTerm, '#');
+            $ticketNumber=$op==='search' && preg_match('/^#([1-9][0-9]{0,9})$/D',$rawTerm,$ticketMatch) ? (int)$ticketMatch[1] : null;
+            $canonical="COALESCE(NULLIF(orders.external_order_number,''),orders.erp_order_id)";
             abort_if($term === '', 422, '请输入订单号。');
             abort_unless(config('ticket_os.enabled') && config('ticket_os.support_mail_integration_enabled')
                 && Schema::hasTable('support_ticket_order_links'), 503, '订单与工单的关联尚未启用。');
@@ -37,20 +40,25 @@ final class SupportMailTicketLinks
                     ->whereColumn('ticket_order.support_ticket_id', 'support_tickets.id')
                     ->where(fn ($query) => $query->whereNull('support_tickets.customer_id')
                         ->orWhereColumn('support_tickets.customer_id', 'orders.customer_id'))
-                    ->whereNotNull('orders.external_order_number')->where('orders.external_order_number', '<>', '');
-                if (strlen($term) >= 3) {
-                    $escaped = strtr(strtolower($term), ['!' => '!!', '%' => '!%', '_' => '!_']);
-                    $eligible->whereRaw("LOWER(orders.external_order_number) LIKE ? ESCAPE '!'", ['%'.$escaped.'%']);
-                } else {
-                    $eligible->where('orders.external_order_number', $term);
-                }
+                    ->whereRaw($canonical." IS NOT NULL AND ".$canonical." <> ''");
+                $eligible->where(function ($query) use ($term,$ticketNumber,$canonical): void {
+                    if (strlen($term) >= 3) {
+                        $escaped = strtr(strtolower($term), ['!' => '!!', '%' => '!%', '_' => '!_']);
+                        $query->whereRaw("LOWER(".$canonical.") LIKE ? ESCAPE '!'", ['%'.$escaped.'%']);
+                    } else {
+                        $query->whereRaw($canonical.' = ?',[$term]);
+                    }
+                    if ($ticketNumber!==null && config('ticket_os.public_ticket_numbers_enabled')) {
+                        $query->orWhere('support_tickets.public_ticket_number',$ticketNumber);
+                    }
+                });
                 $targets->select('support_tickets.*')
-                    ->addSelect(['matched_order_number' => (clone $eligible)->select('orders.external_order_number')
-                        ->orderByRaw('CASE WHEN LOWER(orders.external_order_number) = ? THEN 0 ELSE 1 END', [strtolower($term)])
+                    ->addSelect(['matched_order_number' => (clone $eligible)->selectRaw($canonical)
+                        ->orderByRaw('CASE WHEN LOWER('.$canonical.') = ? THEN 0 ELSE 1 END', [strtolower($term)])
                         ->orderByDesc('orders.id')->limit(1)])
                     ->whereExists((clone $eligible)->select('orders.id'));
             } else {
-                $matches = $orders->where('external_order_number', $term)->limit(2)->get();
+                $matches = $orders->whereRaw($canonical.' = ?',[$term])->limit(2)->get();
                 abort_if($matches->count() > 1, 422, '订单号不唯一，请核对原订单。');
                 abort_if($matches->isEmpty(), 404);
                 $order = $matches->first();

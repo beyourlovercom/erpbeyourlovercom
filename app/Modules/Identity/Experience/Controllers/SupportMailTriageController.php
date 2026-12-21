@@ -5,6 +5,9 @@ use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\MailOrderLinks;
 use App\Modules\Support\Application\SupportMailTicketLinks;
+use App\Modules\Support\Application\SupportMailManualTicket;
+use App\Modules\Support\Experience\Controllers\CustomerSupportTicketController;
+use Illuminate\Validation\Rule;
 use App\Modules\Support\Application\SupportMailTimeline;
 use App\Modules\Support\Application\SupportMailThreadProjection;
 use Illuminate\Http\Request;
@@ -123,6 +126,27 @@ final class SupportMailTriageController
 
     public function ticket(Request $request, string $message, SupportMailTicketLinks $tickets)
     {
+        if (in_array($request->input('op'), ['search_orders','create_ticket'], true)) {
+            $actor=$this->vita($request);
+            $service=app(SupportMailManualTicket::class);
+            $mailbox=$this->mailbox();
+            if ($request->input('op')==='search_orders') {
+                $input=$request->validate(['query'=>'required|string|max:100']);
+                $data=$service->search($actor,$mailbox,$message,$input['query']);
+            } else {
+                $input=$request->validate([
+                    'revision'=>'required|integer|min:0','order_id'=>'required|integer|min:1',
+                    'order_number'=>'required|string|max:100',
+                    'subject'=>'required|string|max:120',
+                    'issue'=>['required',Rule::in(array_keys(SupportMailManualTicket::ISSUES))],
+                    'priority'=>['required',Rule::in(CustomerSupportTicketController::PRIORITIES)],
+                    'note'=>'nullable|string|max:4000','allow_existing'=>'required|boolean',
+                    'customer_id'=>'prohibited',
+                ]);
+                $data=$service->create($actor,$mailbox,$message,$input);
+            }
+            return response()->json($data)->header('Cache-Control','private, no-store');
+        }
         return $this->associate($request, $message, 'tickets',
             fn ($actor, $mailbox, $input) => $tickets->run($actor, $mailbox, $message, $input));
     }
@@ -162,6 +186,7 @@ final class SupportMailTriageController
             if ($field === 'tickets') {
                 $manualEnabled=app(SupportMailTimeline::class)->availableTo($actor) && $actor->hasPermission('customers.operate');
                 $payload['manualLinksEnabled']=$manualEnabled;
+                $payload['manualCreateEnabled']=SupportMailManualTicket::allowed($actor,$mailbox);
                 $enabled=app(SupportMailThreadProjection::class)->enabled() && app(SupportMailTimeline::class)->availableTo($actor);
                 $payload['suggestionsEnabled']=$enabled;
                 $payload['canManageTickets']=$enabled && $actor->hasPermission('customers.operate');

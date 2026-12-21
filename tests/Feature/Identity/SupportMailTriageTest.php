@@ -31,6 +31,83 @@ final class SupportMailTriageTest extends TestCase
         });
     }
 
+    public function test_explicit_manual_ticket_creation_is_atomic_and_never_repeats(): void
+    {
+        $this->withoutVite();
+        $mailbox=str_repeat('b',32);
+        $key=str_repeat('K',40);
+        $vita=User::factory()->create(['name'=>'Vita','is_active'=>true,'permission_mode'=>'custom']);
+        $other=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        foreach (['customers.view','customers.operate','orders.view'] as $permission) {
+            $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>$permission],['label'=>$permission]));
+            $other->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>$permission],['label'=>$permission]));
+        }
+        config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$mailbox,'support_triage.push_key'=>$key,
+            'support_triage.vita_actor_id'=>$vita->id,'support_triage.pilot_subject'=>'',
+            'ticket_os.enabled'=>true,'ticket_os.support_mail_integration_enabled'=>true,'ticket_os.public_ticket_numbers_enabled'=>true]);
+        DB::table('support_ticket_number_sequences')->where('scope','public')->update(['last_number'=>100]);
+        $ids=[str_repeat('a',32),str_repeat('c',32),str_repeat('d',32),str_repeat('e',32),str_repeat('f',32)];
+        $this->postJson('/integration/support-mail/index',['rows'=>array_map(fn ($id)=>['id'=>$id,'received_at'=>100,'direction'=>'inbox','subject'=>'Synthetic return'],$ids)],
+            ['Authorization'=>'Bearer '.$key])->assertOk();
+        $order=DB::table('orders')->insertGetId(['internal_order_number'=>'PRIVATE-DEMO-43631','external_order_number'=>'DEMO-43631',
+            'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        $otherOrder=DB::table('orders')->insertGetId(['internal_order_number'=>'PRIVATE-OTHER','external_order_number'=>'DEMO-OTHER',
+            'source_type'=>'manual','order_kind'=>'kol_fulfillment','order_date'=>'2026-12-15','order_status'=>'completed']);
+        $before=DB::table('support_tickets')->count();
+        $url=fn($id)=>'/exmail/support-triage/'.$id.'/tickets';
+        $input=['op'=>'create_ticket','revision'=>0,'order_id'=>$order,'order_number'=>'DEMO-43631',
+            'subject'=>'Manual synthetic issue','issue'=>'return_refund','priority'=>'normal','note'=>'Synthetic internal note','allow_existing'=>false];
+        $this->actingAs($other->fresh())->postJson($url($ids[0]),$input)->assertForbidden();
+        $this->actingAs($vita->fresh())->postJson($url($ids[0]),['op'=>'list'])->assertOk()->assertJsonPath('manualCreateEnabled',true);
+        $this->postJson($url($ids[0]),['op'=>'search_orders','query'=>'43631'])->assertOk()
+            ->assertJsonCount(1,'orders')->assertJsonPath('orders.0.id',$order)->assertJsonPath('orders.0.openTickets',0);
+        $this->assertDatabaseCount('support_tickets',$before);
+        $this->postJson($url($ids[0]),array_diff_key($input,['order_id'=>true]))->assertUnprocessable();
+        $this->postJson($url($ids[0]),array_replace($input,['order_id'=>$otherOrder,'order_number'=>'DEMO-OTHER']))->assertNotFound();
+        $this->postJson($url($ids[0]),array_replace($input,['order_number'=>'WRONG']))->assertConflict();
+        $response=$this->postJson($url($ids[0]),$input)->assertOk()->assertJsonPath('revision',1)->assertJsonCount(1,'tickets');
+        $ticket=$response->json('tickets.0.id');
+        $this->assertDatabaseHas('support_tickets',['id'=>$ticket,'public_ticket_number'=>101,'customer_id'=>null,'subject'=>'Manual synthetic issue']);
+        $this->assertStringContainsString('退货 / 退款',DB::table('support_tickets')->where('id',$ticket)->value('description'));
+        $this->assertDatabaseHas('support_ticket_order_links',['support_ticket_id'=>$ticket,'order_id'=>$order]);
+        $this->assertDatabaseHas('mail_business_links',['mailbox'=>$mailbox,'message'=>$ids[0],'object_type'=>'support_ticket','object_id'=>$ticket]);
+        $this->assertDatabaseHas('support_ticket_diagnoses',['support_ticket_id'=>$ticket,'category'=>'other','responsibility'=>'unconfirmed']);
+        $this->postJson($url($ids[1]),['op'=>'search','query'=>'#101'])->assertOk()->assertJsonCount(1,'tickets')
+            ->assertJsonPath('tickets.0.id',$ticket)->assertJsonPath('tickets.0.orderNumber','DEMO-43631');
+        $this->postJson($url($ids[0]),$input)->assertConflict();
+        $this->postJson($url($ids[0]),array_replace($input,['revision'=>1]))->assertConflict();
+        $this->assertDatabaseCount('support_tickets',$before+1);
+        $this->postJson($url($ids[1]),['op'=>'search_orders','query'=>'43631'])->assertOk()->assertJsonPath('orders.0.openTickets',1);
+        $this->postJson($url($ids[1]),$input)->assertConflict(); // warning requires explicit human decision
+        $this->postJson($url($ids[1]),array_replace($input,['allow_existing'=>true,'subject'=>'Distinct human-confirmed issue']))->assertOk();
+        $this->assertSame(102,(int)DB::table('support_ticket_number_sequences')->where('scope','public')->value('last_number'));
+        $this->assertDatabaseCount('support_tickets',$before+2);
+
+        // Simulate failure immediately after inserting the mail link, inside the existing transaction.
+        $fail=true;
+        DB::listen(function (\Illuminate\Database\Events\QueryExecuted $event) use (&$fail): void {
+            if ($fail && str_starts_with(strtolower(ltrim($event->sql)),'insert') && str_contains($event->sql,'mail_business_links')) {
+                $fail=false;
+                throw new \RuntimeException('Synthetic link failure');
+            }
+        });
+        $this->postJson($url($ids[2]),array_replace($input,['allow_existing'=>true,'subject'=>'Rollback fixture']))->assertServerError();
+        $this->assertFalse($fail);
+        $this->assertDatabaseMissing('support_tickets',['subject'=>'Rollback fixture']);
+        $this->assertDatabaseMissing('mail_business_links',['message'=>$ids[2]]);
+        $this->assertDatabaseHas('support_mail_index',['id'=>$ids[2],'revision'=>0]);
+        $this->assertSame(102,(int)DB::table('support_ticket_number_sequences')->where('scope','public')->value('last_number'));
+        $this->assertDatabaseCount('support_tickets',$before+2);
+        $erpOnly=DB::table('orders')->insertGetId(['internal_order_number'=>'PRIVATE-ERP-ONLY','erp_order_id'=>'ERP-ONLY-43632','external_order_number'=>null,
+            'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        $this->postJson($url($ids[3]),['op'=>'search_orders','query'=>'43632'])->assertOk()->assertJsonPath('orders.0.number','ERP-ONLY-43632');
+        $erpTicket=$this->postJson($url($ids[3]),array_replace($input,['order_id'=>$erpOnly,'order_number'=>'ERP-ONLY-43632','subject'=>'ERP only order']))
+            ->assertOk()->json('tickets.0.id');
+        $this->postJson($url($ids[4]),['op'=>'search','query'=>'43632'])->assertOk()->assertJsonPath('tickets.0.orderNumber','ERP-ONLY-43632');
+        $this->postJson($url($ids[4]),['op'=>'add','revision'=>0,'query'=>'ERP-ONLY-43632','ids'=>[$erpTicket]])->assertOk()
+            ->assertJsonPath('tickets.0.id',$erpTicket);
+    }
+
     public function test_route_is_disabled_and_exact_binding_rejects_other_actors(): void
     {
         $this->withoutVite();
