@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { TicketMailTimelineData, TicketNote } from './ticketDetailTypes'
 
-const props=defineProps<{ timeline: TicketMailTimelineData; notes: TicketNote[]; ticketStatus: string }>()
+const props=withDefaults(defineProps<{ timeline: TicketMailTimelineData; notes?: TicketNote[]; ticketStatus?: string }>(), { notes:()=>[], ticketStatus:'' })
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' })
 function timestamp(value: number) {
     const date = new Date(value * 1000)
@@ -32,7 +32,7 @@ const waiting=computed(()=>{
       来信 {{ timeline.inboundTotal ?? timeline.total }} · 可确认回复 {{ timeline.acceptedReplyTotal ?? 0 }} · 北京时间<span v-if="timeline.total > timeline.entries.length"> · 邮件显示最近 {{ timeline.entries.length }} 封</span>
     </p>
     <p class="mail-timeline-meta">历史发件无可靠关联的保持未知；已接收仅代表发信服务回执，不代表送达或已读。</p>
-    <p v-if="!records.length" class="mail-timeline-meta">暂无可查看的会话记录。</p>
+    <p v-if="!records.length" class="mail-timeline-meta">暂无可查看的关联邮件或内部备注。</p>
     <ol v-else class="mail-timeline">
       <li v-for="entry in records" :key="entry.key">
         <span><strong>{{ entry.kind==='note'?'内部备注':entry.kind==='sent'?'Vita 回复 · 发信服务已接收':'客户来信' }}</strong><template v-if="entry.kind==='note'"> · 员工 #{{entry.actor}}</template><time v-if="timestamp(entry.when)" :datetime="timestamp(entry.when)?.iso"> · {{ timestamp(entry.when)?.label }}</time></span>
