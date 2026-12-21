@@ -6,7 +6,7 @@ import GlobalGrid from '../../../Components/DataGrid/GlobalGrid.vue'
 import { gridColumn,type GridListRow } from '../../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import TicketDetailBody from './TicketDetailBody.vue'
-import MailOrderQuickView from '../../Identity/Account/components/MailOrderQuickView.vue'
+import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
@@ -143,7 +143,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
         <div class="workspace"><div class="listpane"><div class="list-tools"><span>共 {{tickets.total}} 条 · 已选 {{checked.length}} 条</span><button type="button" class="erp-btn erp-btn-secondary" disabled title="批量写入尚未接入">批量处理（待接入）</button></div><GlobalGrid namespace="grid.ticket-os.all.v1" :column-settings-version="2" title="全部工单" :rows="rows" :columns="columns" :required-column-ids="['number','subject']" :default-pinned-right="0" :page="tickets" :show-search="false" :cell-text-selection="true" :enable-selection="true" :page-local-selection="true" @selection-change="selection" @page-change="filter" @page-size-change="pageSize"/></div><div ref="detailPane" class="detailpane" data-testid="ticket-detail-pane"><TicketDetailBody ref="panel" v-if="preview" :key="preview.ticket.id" v-bind="preview" compact/><div v-else class="empty">请选择本页工单</div></div></div>
       </article>
     </div></div>
-    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder=undefined"/>
+    <OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder=undefined"/>
   </AuthenticatedLayout>
 </template>
 <style scoped>

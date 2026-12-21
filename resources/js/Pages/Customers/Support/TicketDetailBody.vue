@@ -5,7 +5,7 @@ import {label,statuses,priorities} from './ticketWorkbenchLabels'
 import type { TicketDetailProps } from './ticketDetailTypes'
 import TicketFactoryCasePanel from './TicketFactoryCasePanel.vue'
 import TicketMailTimeline from './TicketMailTimeline.vue'
-import MailOrderQuickView from '../../Identity/Account/components/MailOrderQuickView.vue'
+import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 const props=defineProps<TicketDetailProps>()
 const quickOrder=ref<{path:string;number:string}>()
 const showOrder=(o:{id:number;number:string})=>{quickOrder.value={path:'/orders/'+o.id,number:o.number}}
@@ -77,6 +77,6 @@ const shown=(part:string)=>!props.compact||activeArea.value===part
 
 
 </aside>
-</div><MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder=undefined"/></div>
+</div><OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder=undefined"/></div>
 </template>
 <style scoped>.ticket-order-link{background:none;border:0;padding:0;color:#6651a4;font:inherit;font-weight:600;text-align:left;cursor:pointer;overflow-wrap:anywhere}.ticket-order-link:hover{text-decoration:underline}.ticket-order-link:focus-visible{outline:2px solid #7861bd;outline-offset:2px}.columns{display:grid;grid-template-columns:minmax(0,2fr) minmax(270px,1fr);gap:12px}.columns article{margin-bottom:12px}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fields label,aside label{display:grid;gap:5px}.wide{grid-column:1/-1}.record{border-top:1px solid #dfe5e7;margin-top:12px;padding-top:12px;overflow-wrap:anywhere}.record p{margin:4px 0}.pre{white-space:pre-wrap;overflow-wrap:anywhere}@media(max-width:850px){.columns,.fields{grid-template-columns:1fr}}.detail-nav,.detail-badges{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.detail-badges span{font-size:12px;padding:3px 8px;border:1px solid #dfe5e7;border-radius:4px}.compact .fields{grid-template-columns:repeat(2,minmax(0,1fr))}.compact .columns>section,.compact .columns>aside{display:contents}.compact .columns{display:flex;flex-direction:column;gap:4px}.compact [id$="-registration"]{order:1}.compact [id$="-orders"]{order:2}.compact [id$="-diagnosis"]{order:3}.compact .claim-panel{order:4}.compact .ticket-mail-panel{order:5}.compact .internal-notes{order:6}.compact .erp-form-title{font-size:18px}.compact .erp-form-header-row{flex-wrap:wrap}.compact .columns article{margin-bottom:8px}.ticket-detail-shell{min-width:0}.ticket-detail-shell article,.ticket-mail-panel{scroll-margin-top:16px}.compact-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:10px 0}.compact-facts>div,.order-summary{border:1px solid #dfe5e7;padding:9px;border-radius:6px}.compact-facts>div{display:grid;gap:4px}.compact-facts small,.summary-row small{color:#667980;font-size:12px}.summary-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.order-summary{margin:8px 0}.order-summary p{margin:5px 0;color:#667980;font-size:12px}.summary-row{display:grid;gap:3px;padding:7px 0;border-top:1px solid #dfe5e7;margin-top:5px}.compact .detail-nav .erp-btn,.compact .summary-head .erp-btn{padding:5px 9px;min-height:28px;font-size:12px}@media(max-width:600px){.compact .fields{grid-template-columns:1fr}}</style>

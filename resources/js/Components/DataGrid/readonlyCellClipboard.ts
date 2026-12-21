@@ -14,7 +14,7 @@ export function readonlyCellText(options:{target:EventTarget|null;editable:boole
  if(typeof fallback==='string'||typeof fallback==='number'||typeof fallback==='boolean')return String(fallback).trim()||null
  return null
 }
-export async function writeReadonlyCellText(text:string):Promise<boolean>{
+export async function writeReadonlyCellText(text:string,container:HTMLElement=document.body):Promise<boolean>{
  if(navigator.clipboard?.writeText){
   try{await navigator.clipboard.writeText(text);return true}catch{/* non-secure local LAN or denied permission */}
  }
@@ -23,7 +23,7 @@ export async function writeReadonlyCellText(text:string):Promise<boolean>{
  const ranges=selection?Array.from({length:selection.rangeCount},(_,i)=>selection.getRangeAt(i).cloneRange()):[]
  const node=document.createElement('textarea')
  node.value=text;node.readOnly=true;node.style.cssText='position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none'
- document.body.appendChild(node)
+ container.appendChild(node)
  try{node.focus({preventScroll:true});node.select();return typeof document.execCommand==='function'&&document.execCommand('copy')}
  catch{return false}
  finally{

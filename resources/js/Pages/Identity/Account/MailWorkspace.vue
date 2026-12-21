@@ -4,7 +4,7 @@ import axios from 'axios'
 import { computed, nextTick, onMounted, ref, onBeforeUnmount, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
@@ -660,7 +660,7 @@ async function send() {
 <template>
   <Head title="邮件工作台 · BYL ERP" />
   <AuthenticatedLayout title="邮件工作台" :breadcrumbs="['BYL ERP', '邮件', '邮件工作台']">
-    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
+    <OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"

@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
-import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailLabel } from './components/exmailWorkspaceTypes'
@@ -158,7 +158,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
 <template>
   <Head title="Support 邮件待归类 · BYL ERP" />
   <AuthenticatedLayout title="Support 邮件待归类" :breadcrumbs="['BYL ERP', '邮件', 'Support 待归类']">
-    <MailOrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
+    <OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <ExmailWorkspace
       title="Support" address="support@beyourlover.com" subtitle="客服邮件 · 邮件索引"
       :folders="folders" folder="inbox" :folder-link-selected="all" :rows="projected" :active-id="active?.id" :message="message"

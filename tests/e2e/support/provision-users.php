@@ -179,12 +179,17 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
     $authorized->roles()->attach($role);
 
     if (getenv('BYL_E2E_SUITE') === 'ticket-os') {
-        Order::query()->create([
+        $quickOrder=Order::query()->create([
             'customer_id' => null, 'external_order_number' => 'TICKET-E2E-ORDER',
             'internal_order_number' => 'TICKET-E2E-PRIVATE', 'erp_order_id' => 'TICKET-E2E-ERP',
             'source_type' => 'manual', 'order_kind' => 'customer', 'order_date' => '2026-12-17',
             'order_status' => 'completed', 'currency' => 'USD',
         ]);
+        $warehouse=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-quick-view','code'=>'E2E-QV','name'=>'E2E Quick View Warehouse','country_code'=>'US','is_active'=>true]);
+        $quickOrder->shipment()->create(['warehouse_id'=>$warehouse->id,'shipment_status'=>'shipped','carrier'=>'4PX','tracking_number'=>'WY 123456','service'=>'普通','shipped_at'=>'2026-12-17 05:00:00']);
+        $quickOrder->address()->create(['recipient_name'=>'E2E Synthetic Recipient','country'=>'US','province_state'=>'CA','city'=>'Fixture City','address_line_1'=>'E2E Fixture Address','phone'=>'555-0100','email'=>'fixture@example.invalid']);
+        $quickOrder->items()->create(['product_summary'=>'E2E Quick View Product','sku'=>'E2E-SKU-0001','quantity'=>2,'unit_price'=>'12.00','line_revenue'=>'24.00']);
+        $quickOrder->financials()->create(['currency'=>'USD','merchandise_list_amount'=>'24.00','discount_amount'=>'4.00','shipping_revenue'=>'5.00','tax_collected'=>'0.00','amount_paid'=>'25.00','paid_at'=>'2026-12-17 12:00:00']);
     }
 
     if (getenv('BYL_E2E_SUITE') === 'ticket-os' && getenv('BYL_E2E_TICKET_MAIL') === '1') {
@@ -211,8 +216,10 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
             ['id'=>$projected,'received_at'=>1797800300,'direction'=>'inbox','subject'=>'E2E exact #SUPPORT-E2E-ORDER',
                 'thread_parent_id'=>null,'thread_projected_at'=>now()],
         ]);
-        DB::table('mail_business_links')->insert(['mailbox'=>$box,'message'=>$parent,'object_type'=>'support_ticket',
-            'object_id'=>$ticket->id,'actor_id'=>$authorized->id,'linked_at'=>now()]);
+        DB::table('mail_business_links')->insert([
+            ['mailbox'=>$box,'message'=>$parent,'object_type'=>'support_ticket','object_id'=>$ticket->id,'actor_id'=>$authorized->id,'linked_at'=>now()],
+            ['mailbox'=>$box,'message'=>$parent,'object_type'=>'order','object_id'=>$order->id,'actor_id'=>$authorized->id,'linked_at'=>now()],
+        ]);
         DB::table('support_reply_receipts')->insert(['mailbox'=>$box,'source_message_id'=>$parent,
             'job_id'=>str_repeat('4',32),'actor_id'=>$authorized->id,'accepted_at'=>1797800100]);
     }

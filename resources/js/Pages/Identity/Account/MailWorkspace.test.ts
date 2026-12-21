@@ -29,7 +29,7 @@ const view = (send = false, canLinkTickets = false, fixtureRows = rows) => { tra
     canOrders: true, canLinkTickets,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
-    MailOrderQuickView: true,
+    OrderQuickView: true,
 } } }) }
 const rowButton = (w: ReturnType<typeof view>, name: string) => w.findAll('.exmail-mailtap').find(btn => btn.text().includes(name))!
 let current: ReturnType<typeof view> | undefined
