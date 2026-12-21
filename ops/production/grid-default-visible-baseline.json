@@ -90,6 +90,13 @@
     "native:status",
     "native:tracking"
   ],
+  "resources/js/Pages/Customers/Support/Workbench.vue": [
+    "grid:assignee",
+    "grid:number",
+    "grid:order_number",
+    "grid:status",
+    "grid:subject"
+  ],
   "resources/js/Pages/Finance/OrderAnalysis.vue": [
     "grid:actions",
     "grid:column.key",
