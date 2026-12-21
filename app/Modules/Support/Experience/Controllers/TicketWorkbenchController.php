@@ -103,7 +103,19 @@ final class TicketWorkbenchController
             $query->whereIn('id',$diagnoses);
         }
         if (!empty($f['unbound'])) $query->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'));
-        $tickets = $query->orderByDesc('id')->paginate((int) ($f['per_page'] ?? 20))->withQueryString()->through(fn ($t) => $this->ticketRow($t));
+        $tickets = $query->orderByDesc('id')->paginate((int) ($f['per_page'] ?? 20))->withQueryString();
+        // Resolve only this page, retaining the same order visibility as the detail view.
+        $links = DB::table('support_ticket_order_links')->whereIn('support_ticket_id', $tickets->getCollection()->modelKeys())
+            ->orderBy('order_id')->get(['support_ticket_id','order_id']);
+        $visibleOrders = Order::query()->with('fulfillmentParent')
+            ->whereIn('id', $links->pluck('order_id')->unique())->get()
+            ->filter(fn (Order $o) => TicketWorkbenchAccess::orderAllowed($actor,$o))->keyBy('id');
+        $linked = $links->groupBy('support_ticket_id');
+        $tickets->through(fn (SupportTicket $t) => [
+            ...$this->ticketRow($t),
+            'order_numbers' => $linked->get($t->id, collect())->map(fn ($l) => $visibleOrders->get($l->order_id)?->external_order_number)
+                ->filter()->unique()->values()->all(),
+        ]);
         $preview=null;
         $previewId=$f['preview']??($tickets->getCollection()->first()['id']??null);
         if (($f['view']??'tickets')==='tickets' && $previewId && $tickets->getCollection()->contains(fn($t)=>(int)$t['id']===(int)$previewId)) {
@@ -198,11 +210,22 @@ final class TicketWorkbenchController
         return redirect()->route('ticket-os.show', $ticket);
     }
 
+    private function afterWrite(Request $request, SupportTicket $ticket): RedirectResponse
+    {
+        if (!$request->has('workbench_context')) return redirect()->route('ticket-os.show', $ticket);
+        // Only named internal route and supported list filters; never follow a supplied URL.
+        $context = $request->input('workbench_context');
+        $query = is_array($context) ? array_filter(array_intersect_key($context,
+            array_flip(['q','status','assignee','order','per_page','priority','category','unbound','page'])),
+            fn ($v) => is_scalar($v) && strlen((string)$v) <= 150) : [];
+        return redirect()->route('ticket-os.index', [...$query, 'preview'=>$ticket->id], 303);
+    }
+
     public function update(Request $request, SupportTicket $ticket, SupportTicketService $service): RedirectResponse
     {
         $actor = $this->actor($request, true);
         $service->update($ticket, $request->validate($this->rules(true)), $actor);
-        return redirect()->route('ticket-os.show', $ticket);
+        return $this->afterWrite($request, $ticket);
     }
 
     public function link(Request $request, SupportTicket $ticket, TicketOrderLinkService $service): RedirectResponse
@@ -210,7 +233,7 @@ final class TicketWorkbenchController
         $actor = $this->actor($request, true);
         $data = $request->validate(['order_number'=>['required','string','max:100']]);
         $service->link($actor, $ticket, $this->orderByNumber($actor, $data['order_number']));
-        return redirect()->route('ticket-os.show', $ticket);
+        return $this->afterWrite($request, $ticket);
     }
 
     private function orderByNumber(User $actor, string $raw): Order
@@ -227,7 +250,7 @@ final class TicketWorkbenchController
     public function diagnose(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse
     {
         $service->add($this->actor($request, true), $ticket, $request->all());
-        return redirect()->route('ticket-os.show', $ticket);
+        return $this->afterWrite($request, $ticket);
     }
 
     public function note(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse
@@ -235,7 +258,7 @@ final class TicketWorkbenchController
         $actor = $this->actor($request, true);
         $data = $request->validate(['body' => ['required', 'string', 'max:4000']]);
         $service->note($actor, $ticket, $data['body']);
-        return redirect()->route('ticket-os.show', $ticket);
+        return $this->afterWrite($request, $ticket);
     }
 
     public function quality(Request $request): Response
