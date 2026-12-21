@@ -5,7 +5,7 @@ import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import { label } from './ticketWorkbenchLabels'
 const props = defineProps<{report:{
   period:'week'|'month';week:string|null;month:string|null;current_week:string;current_month:string;partial_period:boolean;local_start:string;local_last_day:string;local_cutoff:string;
-  tickets_opened:number;diagnoses_recorded:number;diagnosis_categories:{key:string;count:number}[];
+  tickets_opened:number;tickets_carried:number;tickets_completed:number;tickets_remaining:number;tickets_reopened:number;tickets_history_unknown:number;diagnoses_recorded:number;diagnosis_categories:{key:string;count:number}[];
   factory:{records:number;registered_units:number}|null;
   loss:{recorded:number;completed:number;remaining_at_cutoff:number}|null;
 }}>()
@@ -42,7 +42,7 @@ const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.repor
     <div class="erp-form-page"><div class="erp-form-content">
       <div class="erp-form-header-row"><div><h1 class="erp-form-title">工单报表</h1>
       <p class="erp-form-subtitle">按北京时间统计。仅含有权查看的 ERP 已登记记录；0 不代表历史未发生。</p></div>
-        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a v-if="selectionApplied" class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 XLSX</a><button v-else disabled class="erp-btn erp-btn-secondary">请先查看所选周期再导出</button></div>
+        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a v-if="selectionApplied" class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 CSV</a><button v-else disabled class="erp-btn erp-btn-secondary">请先查看所选周期再导出</button></div>
       </div>
       <article class="erp-form-card">
         <form class="report-filters" @submit.prevent="refresh">
@@ -67,7 +67,10 @@ const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.repor
       <div class="report-grid">
         <article class="erp-form-card">
           <h2 class="erp-form-card-title">客服工单</h2>
-          <dl><dt>新开工单</dt><dd>{{report.tickets_opened}}</dd><dt>诊断记录</dt><dd>{{report.diagnoses_recorded}}</dd></dl>
+          <dl><dt>期初结转</dt><dd>{{report.tickets_carried}}</dd><dt>本期新增</dt><dd>{{report.tickets_opened}}</dd><dt>本期完结（次数）</dt><dd>{{report.tickets_completed}}</dd><dt>期末待办</dt><dd>{{report.tickets_remaining}}</dd><dt v-if="report.tickets_reopened">本期重开（次数）</dt><dd v-if="report.tickets_reopened">{{report.tickets_reopened}}</dd><dt>诊断记录</dt><dd>{{report.diagnoses_recorded}}</dd></dl>
+          <p v-if="report.tickets_history_unknown" role="status">{{report.tickets_history_unknown}} 张工单缺少足够状态历史，未计入历史结转、完结及待办；本期新增仍按创建事实统计，暂不可强制对账。</p>
+          <p v-else>期初结转 + 本期新增 + 本期重开 = 本期完结 + 期末待办（重开、完结按实际状态转换次数）。</p>
+          <p>CSV 每张工单一行。历史状态截至选定周期；主题、负责人及现有订单关联以当前记录为准。无法确认的历史邮件、处理结果等留空。</p>
           <ul v-if="categories.length" class="category-list" aria-label="诊断分类">
             <li v-for="item in categories" :key="item.key">
               <span>{{label(item.key)}}</span><span class="category-track" aria-hidden="true"><span :style="{width: (100 * item.count / peakCategory) + '%'}"></span></span><strong>{{item.count}}</strong>

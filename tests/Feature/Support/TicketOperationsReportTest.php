@@ -9,7 +9,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
-use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 final class TicketOperationsReportTest extends TestCase
@@ -86,7 +85,7 @@ final class TicketOperationsReportTest extends TestCase
             $this->getJson('/ticket-os/reports?period=week&week=2026-W02')->assertUnprocessable()->assertJsonValidationErrors('week');
             $this->getJson('/ticket-os/reports?period=week&week=2026-W00')->assertUnprocessable()->assertJsonValidationErrors('week');
             $this->getJson('/ticket-os/reports?period=month&month=2026-01&week=2026-W01')->assertUnprocessable()->assertJsonValidationErrors('month');
-            $this->get('/ticket-os/reports/export?period=week&week=2026-W01')->assertOk()->assertDownload('ticket-operations-2026-W01.xlsx');
+            $this->get('/ticket-os/reports/export?period=week&week=2026-W01')->assertOk()->assertDownload('ticket-operations-2026-W01.csv');
             $this->actingAs($this->actor(['customers.view','orders.view']))->get('/ticket-os')
                 ->assertOk()->assertInertia(fn ($p) => $p->where('canViewReports', false));
         } finally {
@@ -154,19 +153,49 @@ final class TicketOperationsReportTest extends TestCase
             $reportsOnly = $this->actor(['customers.view','orders.view','analysis.view']);
             $this->actingAs($reportsOnly)->get('/ticket-operations-report-test?month=2026-12')->assertOk()
                 ->assertInertia(fn ($page) => $page->where('report.loss', null));
-            $xlsx = $this->actingAs($actor)->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->assertDownload('ticket-operations-2026-12.xlsx');
-            $file = tempnam(sys_get_temp_dir(), 'ticket-stats-');
-            try {
-                file_put_contents($file, $xlsx->streamedContent());
-                $book = IOFactory::load($file);
-                $this->assertSame('2026-12', $book->getActiveSheet()->getCell('B1')->getValue());
-                $this->assertSame(1, $book->getActiveSheet()->getCell('B4')->getValue());
-                $book->disconnectWorksheets();
-            } finally {
-                unlink($file);
-            }
+            $csv = $this->actingAs($actor)->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->assertDownload('ticket-operations-2026-12.csv');
+            $content = $csv->streamedContent();
+            $this->assertStringStartsWith("\xEF\xBB\xBF",$content);
+            $file = fopen('php://memory','r+');
+            fwrite($file,substr($content,3)); rewind($file);
+            $headers = fgetcsv($file,0,',','"','');
+            $records = [];
+            while (($line = fgetcsv($file,0,',','"','')) !== false) $records[] = array_combine($headers,$line);
+            fclose($file);
+            $this->assertCount(2,$records);
+            $this->assertSame('2026-12',$records[0]['周期']);
+            $this->assertSame('期初结转',$records[0]['期初结转或本期新增']);
+            $this->assertSame('本期新增',$records[1]['期初结转或本期新增']);
+            $this->assertStringNotContainsString('SYN-ARCHIVED',$content);
         } finally {
             $this->travelBack();
         }
     }
+
+    public function test_reopen_actual_status_events_and_csv_formula_protection(): void
+    {
+        $this->wire();
+        config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
+        $actor=$this->actor(['customers.view','orders.view','analysis.view']);
+        $customer=DB::table('customers')->insertGetId(['name'=>'SYNTHETIC']);
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-30 15:00:00','UTC'));
+        try {
+            $service=app(\App\Modules\Support\Application\SupportTicketService::class);
+            $ticket=$service->create(['customer_id'=>$customer,'subject'=>'=1+1'],$actor);
+            $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-01 01:00:00','UTC'));
+            $ticket=$service->update($ticket,['status'=>'resolved'],$actor);
+            $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-02 01:00:00','UTC'));
+            $ticket=$service->update($ticket,['status'=>'open'],$actor);
+            $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-03 01:00:00','UTC'));
+            $ticket=$service->update($ticket,['status'=>'closed'],$actor);
+            $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-04 01:00:00','UTC'));
+            $this->actingAs($actor)->get('/ticket-operations-report-test?month=2026-12')->assertOk()
+                ->assertInertia(fn($p)=>$p->where('report.tickets_carried',1)->where('report.tickets_opened',0)
+                    ->where('report.tickets_reopened',1)->where('report.tickets_completed',2)->where('report.tickets_remaining',0)->where('report.tickets_history_unknown',0));
+            $csv=$this->get('/ticket-operations-report-test/export?month=2026-12')->assertOk()->streamedContent();
+            $this->assertStringContainsString("'=1+1",$csv);
+            $this->assertStringContainsString('已关闭',$csv);
+        } finally { $this->travelBack(); }
+    }
+
 }
