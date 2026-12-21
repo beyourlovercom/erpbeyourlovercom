@@ -86,6 +86,8 @@ final class MailboxSettingsTest extends TestCase
         self::assertStringNotContainsString('Unique fixture signature',(string)$raw);
         $this->getJson('/ui/preferences/'.$namespace)->assertForbidden();
         $this->putJson('/ui/preferences/'.$namespace,['value'=>['sealed'=>'forged']])->assertForbidden();
+        $this->getJson('/ui/preferences/'.strtoupper($namespace))->assertForbidden();
+        $this->putJson('/ui/preferences/'.strtoupper($namespace),['value'=>['sealed'=>'forged']])->assertForbidden();
         $this->postJson($target,['html'=>'','text'=>'','revision'=>$list['revision']])->assertStatus(409);
         $this->actingAs($b)->getJson($url)->assertOk()->assertJsonCount(0,'signatures');
         $this->actingAs($b)->postJson($target,['html'=>'','text'=>'','revision'=>$saved['revision']])->assertForbidden();

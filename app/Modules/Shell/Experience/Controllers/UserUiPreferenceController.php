@@ -9,7 +9,7 @@ final class UserUiPreferenceController
     public function __construct(private readonly UserUiPreferenceService $preferences) {}
     public function show(Request $request, string $namespace): JsonResponse
     {
-        abort_if(str_starts_with($namespace, 'mail.signature.'),403);
+        abort_if(str_starts_with(strtolower($namespace), 'mail.signature.'),403);
         $value = $this->preferences->get($request->user(), $namespace);
         if ($namespace === WorkspacePreference::NAMESPACE && $value !== null) {
             $value = app(WorkspacePreference::class)->normalize($request->user(), $value);
@@ -79,7 +79,7 @@ final class UserUiPreferenceController
 
     public function update(Request $request, string $namespace): JsonResponse
     {
-        abort_if(str_starts_with($namespace, 'mail.signature.'),403);
+        abort_if(str_starts_with(strtolower($namespace), 'mail.signature.'),403);
         $validated = $request->validate([
             'baseRevision' => ['sometimes', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'value' => [
