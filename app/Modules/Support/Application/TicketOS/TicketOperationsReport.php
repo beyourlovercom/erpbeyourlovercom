@@ -22,10 +22,10 @@ final class TicketOperationsReport
         return CarbonImmutable::now(self::TIMEZONE)->format('o-\WW');
     }
 
-    public function monthly(User $actor, string $month): array
+    public function monthly(User $actor, string $month, bool $details = false): array
     {
         $from = CarbonImmutable::createFromFormat('!Y-m', $month, self::TIMEZONE);
-        return $this->period($actor, 'month', $month, $from, $from->addMonth());
+        return $this->period($actor, 'month', $month, $from, $from->addMonth(), $details);
     }
 
     public static function weekStart(string $week): CarbonImmutable
@@ -34,21 +34,22 @@ final class TicketOperationsReport
             ->setISODate((int) substr($week, 0, 4), (int) substr($week, 6, 2))->startOfDay();
     }
 
-    public function weekly(User $actor, string $week): array
+    public function weekly(User $actor, string $week, bool $details = false): array
     {
         $from = self::weekStart($week);
-        return $this->period($actor, 'week', $week, $from, $from->addWeek());
+        return $this->period($actor, 'week', $week, $from, $from->addWeek(), $details);
     }
 
-    private function period(User $actor, string $period, string $value, CarbonImmutable $from, CarbonImmutable $next): array
+    private function period(User $actor, string $period, string $value, CarbonImmutable $from, CarbonImmutable $next, bool $details): array
     {
         $now = CarbonImmutable::now(self::TIMEZONE);
         $until = $next->min($now);
         $start = $from->utc()->toDateTimeString();
         $end = $until->utc()->toDateTimeString();
 
-        return DB::transaction(function () use ($actor, $period, $value, $start, $end, $now, $from, $next, $until): array {
+        return DB::transaction(function () use ($actor, $period, $value, $start, $end, $now, $from, $next, $until, $details): array {
             $tickets = $this->tickets($actor);
+            $flow = $this->ticketFlow($actor, clone $tickets, $from, $until, $details);
             $diagnoses = DB::table('support_ticket_diagnoses as d')
                 ->leftJoin('order_items as i', 'i.id', '=', 'd.order_item_id')
                 ->whereIn('d.support_ticket_id', (clone $tickets)->select('t.id'))
@@ -91,13 +92,145 @@ final class TicketOperationsReport
                 'local_start' => $from->toIso8601String(),
                 'local_last_day' => $next->subDay()->toDateString(),
                 'local_cutoff' => $until->toIso8601String(),
-                'tickets_opened' => $this->between($tickets, 'COALESCE(t.opened_at, t.created_at)', $start, $end)->count(),
+                ...$flow,
                 'diagnoses_recorded' => (int) $diagnosisCounts->sum(),
                 'diagnosis_categories' => $categories,
                 'factory' => $factory,
                 'loss' => $loss,
             ];
         }, 1);
+    }
+
+
+    /** One ticket in CSV, movement counters count actual state transitions, not emails. */
+    private function ticketFlow(User $actor, Builder $tickets, CarbonImmutable $from, CarbonImmutable $until, bool $details): array
+    {
+        $start = $from->utc()->toDateTimeString();
+        $end = $until->utc()->toDateTimeString();
+        $counts = ['tickets_opened'=>0,'tickets_carried'=>0,'tickets_completed'=>0,'tickets_reopened'=>0,'tickets_remaining'=>0,'tickets_history_unknown'=>0];
+        $rows = [];
+        $terminal = static fn ($status) => in_array($status, ['resolved','closed'], true);
+        $valid = static fn ($status) => in_array($status, ['open','waiting_customer','waiting_internal','resolved','closed'], true);
+        $statusLabels = ['open'=>'待处理','waiting_customer'=>'等待客户','waiting_internal'=>'内部处理中','resolved'=>'已解决','closed'=>'已关闭'];
+        $date = static fn ($stamp) => $stamp ? CarbonImmutable::parse($stamp,'UTC')->setTimezone(self::TIMEZONE)->format('Y-m-d H:i:s') : '';
+        $tickets->whereRaw('COALESCE(t.opened_at, t.created_at) < ?', [$end])->select(['t.id','t.public_ticket_number','t.subject','t.source_provider','t.status','t.assigned_user_id','t.opened_at','t.created_at','t.resolved_at','t.closed_at','t.status_updated_at','t.last_activity_at'])->orderBy('t.id')->chunkById(250, function ($batch) use ($actor,$start,$end,$until,$details,$terminal,$valid,$statusLabels,$date,&$counts,&$rows): void {
+            $ids = $batch->pluck('id')->map(fn ($id)=>(string)$id)->all();
+            $events = DB::table('audit_records')->where('entity_type', \App\Modules\Support\Infrastructure\Models\SupportTicket::class)
+                ->where('action','support_ticket.status_changed')->whereIn('entity_id',$ids)->orderBy('created_at')->orderBy('id')
+                ->get(['entity_id','before','after','created_at'])->groupBy('entity_id');
+            foreach ($batch as $t) {
+                $opened = $t->opened_at ?? $t->created_at;
+                $new = $opened >= $start;
+                $history = $events->get((string)$t->id, collect());
+                $changes = [];
+                $unknown = false;
+                foreach ($history as $e) {
+                    $before = json_decode($e->before ?? '{}',true)['status'] ?? null;
+                    $after = json_decode($e->after ?? '{}',true)['status'] ?? null;
+                    if (!$valid($before) || !$valid($after) || $e->created_at < $opened) { $unknown = true; continue; }
+                    $changes[] = [$e->created_at,$before,$after];
+                }
+                // Legacy rows without audited transitions have only current facts.
+                // Never synthesize a reopening or a historical waiting state.
+                $completion = $t->resolved_at ?? $t->closed_at;
+                if (!$changes) {
+                    if ($terminal($t->status) && $completion && $completion >= $opened) {
+                        $changes[] = [$completion,'open',$t->resolved_at ? 'resolved':'closed'];
+                        if ($t->resolved_at && $t->closed_at && $t->closed_at >= $t->resolved_at) $changes[] = [$t->closed_at,'resolved','closed'];
+                    } elseif ($terminal($t->status) || (!$valid($t->status))) {
+                        $unknown = true;
+                    } elseif ($t->status_updated_at && $t->status_updated_at >= $end) {
+                        $unknown = true;
+                    }
+                }
+                $state = $changes[0][1] ?? ($terminal($t->status) ? 'open' : $t->status);
+                $atStart = $state;
+                $closedAt = null;
+                $closes = 0; $reopens = 0;
+                foreach ($changes as [$when,$before,$after]) {
+                    if ($when >= $end) break;
+                    if ($state !== $before) $unknown = true;
+                    if ($terminal($after) && !$terminal($before)) {
+                        $closedAt = $when;
+                        if ($when >= $start) ++$closes;
+                    } elseif (!$terminal($after) && $terminal($before)) {
+                        $closedAt = null;
+                        if ($when >= $start) ++$reopens;
+                    }
+                    $state = $after;
+                    if ($when < $start) $atStart = $state;
+                }
+                $carried = !$new && !$terminal($atStart);
+                $remaining = !$terminal($state);
+                // Current status cannot contradict the full recorded chain.
+                if ($changes && end($changes)[2] !== $t->status) $unknown = true;
+                if (!$new && !$carried && !$reopens && !$unknown) continue;
+                if ($unknown) ++$counts['tickets_history_unknown'];
+                // Unknown history is separately disclosed, not forced into a false balanced ledger.
+                if ($new) ++$counts['tickets_opened'];
+                if (!$unknown) {
+                    if ($carried) ++$counts['tickets_carried'];
+                    if ($remaining) ++$counts['tickets_remaining'];
+                    $counts['tickets_completed'] += $closes;
+                    $counts['tickets_reopened'] += $reopens;
+                }
+                if (!$details) continue;
+                $row = $this->ticketFields($actor, $t, $end, $until);
+                $rows[] = [
+                    ...$row, 'origin'=>$unknown ? ($new?'本期新增（状态历史待核）':'历史待核') : ($new?'本期新增':($carried?'期初结转':'本期重开')),
+                    'opened'=>$date($opened), 'completed'=>$unknown?'':$date($closedAt),
+                    'status'=>$unknown?'':($statusLabels[$state] ?? ''), 'reopened'=>$unknown?'':$reopens,'completed_events'=>$unknown?'':$closes,
+                    'last_activity'=>$t->last_activity_at && $t->last_activity_at < $end ? $date($t->last_activity_at) : '',
+                ];
+            }
+        }, 't.id','id');
+        // New unknown rows are counted as creations; totals cannot be reconciled until historical evidence is complete.
+        return [...$counts,'ticket_rows'=>$rows];
+    }
+
+    private function ticketFields(User $actor, object $t, string $end, CarbonImmutable $until): array
+    {
+        $join = static fn ($values) => implode('；', collect($values)->filter(fn ($v)=>$v !== null && $v !== '')->unique()->values()->all());
+        $links = $this->allowedOrder(DB::table('support_ticket_order_links as link')->join('orders as order_row','order_row.id','=','link.order_id')
+            ->where('link.support_ticket_id',$t->id)->where(fn ($q)=>$q->whereNull('link.created_at')->orWhere('link.created_at','<',$end)),
+            $actor,'link.order_id','link.support_ticket_id')->get(['order_row.id','order_row.external_order_number']);
+        $orderIds = $links->pluck('id')->all();
+        $diagnoses = DB::table('support_ticket_diagnoses as d')->leftJoin('order_items as i','i.id','=','d.order_item_id')
+            ->where('d.support_ticket_id',$t->id)->where('d.created_at','<',$end)
+            ->where(fn ($q)=>$q->whereNull('d.order_item_id')->orWhereIn('i.order_id',$orderIds))
+            ->get(['d.symptom','d.root_cause','d.verified_defective_units','i.sku']);
+        $fact = Schema::hasTable('support_ticket_factory_cases') ? DB::table('support_ticket_factory_cases')->where('support_ticket_id',$t->id)
+            ->whereIn('order_id',$orderIds)->where('created_at','<',$end)->get(['sku','issue_reason','replacement_quantity']) : collect();
+        $loss = $actor->can('logistics.view') && Schema::hasTable('ticket_os_lost_parcels') ? DB::table('ticket_os_lost_parcels as c')
+            ->leftJoin('warehouses as w','w.id','=','c.warehouse_id')->where('c.support_ticket_id',$t->id)->whereIn('c.order_id',$orderIds)
+            ->where('c.created_at','<',$end)->get(['c.tracking_number','c.completed_at','w.name']) : collect();
+        $inbound = $outbound = '';
+        $timeline = app(\App\Modules\Support\Application\SupportMailTimeline::class);
+        if ($timeline->viewableTicketIds($actor, [(int)$t->id])) {
+            $mailbox = \App\Modules\Identity\Application\SupportTriageAccess::mailbox();
+            $mail = DB::table('mail_business_links as l')->join('support_mail_index as m','m.id','=','l.message')
+                ->where('l.mailbox',$mailbox)->where('l.object_type','support_ticket')->where('l.object_id',$t->id)
+                ->whereNull('l.removed_at')->where('l.linked_at','<',$end)->where('m.direction','inbox')->where('m.received_at','<',$until->timestamp);
+            $inbound = (clone $mail)->distinct()->count('m.id');
+            if (app(\App\Modules\Support\Application\SupportReplyReceipts::class)->enabledFor($actor,$mailbox)) {
+                $outbound = $mail->join('support_reply_receipts as r',function($q){
+                    $q->on('r.mailbox','=','l.mailbox')->on('r.source_message_id','=','m.id');
+                })->where('r.actor_id',$actor->id)->where('r.accepted_at','<',$until->timestamp)
+                    ->whereColumn('r.accepted_at','>=','m.received_at')->distinct()->count('r.job_id');
+            }
+        }
+        return [
+            'number'=>$t->public_ticket_number !== null ? '#'.$t->public_ticket_number : 'TKT-'.str_pad((string)$t->id,8,'0',STR_PAD_LEFT),
+            'subject'=>$t->subject,'type'=>$orderIds?'订单工单':($t->source_provider === 'erp-internal-bootstrap'?'内部工单':'未关联订单'),'orders'=>$join($links->pluck('external_order_number')),
+            'sku'=>$join($diagnoses->pluck('sku')->concat($fact->pluck('sku'))->concat(DB::table('order_items')->whereIn('order_id',$orderIds)->pluck('sku'))),
+            'assignee'=>$t->assigned_user_id ? DB::table('users')->where('id',$t->assigned_user_id)->value('name') : '',
+            'inbound'=>$inbound,'outbound'=>$outbound,'location'=>$join($loss->pluck('name')->concat($fact->isNotEmpty()?['工厂']:[])),
+            'tracking'=>$join($loss->pluck('tracking_number')),
+            'quantity'=>$diagnoses->contains(fn($d)=>$d->verified_defective_units !== null) ? (int)$diagnoses->sum('verified_defective_units') : '',
+            'compensation'=>$join($loss->map(fn($l)=>$l->completed_at && $l->completed_at < $end ? '已完结':'未完结')),
+            'reason'=>$join($diagnoses->map(fn($d)=>$d->root_cause ?: $d->symptom)->concat($fact->pluck('issue_reason'))),
+            'next'=>'',
+        ];
     }
 
     private function tickets(User $actor): Builder
