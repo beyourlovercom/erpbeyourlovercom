@@ -149,7 +149,7 @@ class InertHtml(HTMLParser):
         return "".join(self.output) + "".join("</" + tag + ">" for tag in reversed(self.stack))
 
 
-def safe_message_html(parsed):
+def safe_message_html(parsed, *, allow_inline_images=True):
     part = parsed.get_body(preferencelist=("html",))
     if not part:
         return None
@@ -157,7 +157,7 @@ def safe_message_html(parsed):
         value = part.get_content()
         if not isinstance(value, str) or not value.strip() or len(value) > MAX_HTML:
             return None
-        parser = InertHtml(inline_images(parsed))
+        parser = InertHtml(inline_images(parsed) if allow_inline_images else {})
         parser.feed(value)
         parser.close()
         result = parser.result()

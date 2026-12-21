@@ -3,12 +3,13 @@ import axios from 'axios'
 import { computed, onMounted, ref } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
+import MailReplyQuote from './components/MailReplyQuote.vue'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
-import { appendMailQuote, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { appendMailQuote, mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
 
 const props = defineProps<{ address: string; canCompose?: boolean }>()
 type Row = { id: string; subject: string; from: string; snippet: string; date_header?: string; shared_by_andy?: boolean }
-type Message = { shared_by_andy?: boolean; subject: string; from: string; to: string; text: string; date_header?:string; attachments: { part: number; name: string }[] }
+type Message = { shared_by_andy?: boolean; subject: string; from: string; to: string; text: string; body_html?: string; date_header?:string; attachments: { part: number; name: string }[] }
 const rows = ref<Row[]>([]), next = ref<string | null>(null)
 const message = ref<Message | null>(null), active = ref(''), error = ref(''), busy = ref(false), search = ref('')
 const matching = computed(() => rows.value.filter(r =>
@@ -40,15 +41,21 @@ type Draft = { to:string; subject:string; body:string; replyTo:string }
 type Receipt = { id:string; status:string }
 type SentRow = { id:string; subject:string; to:string[]; text:string; accepted_at:number }
 const draft=ref<Draft>({to:'',subject:'',body:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
-const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), sig=ref(''), validation=ref(false), quote=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
+const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), sig=ref(''), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
 const labels:Record<string,string>={queued:'已排队，尚未发送',sending:'正在发送',accepted:'腾讯 SMTP 已接受',failed:'发送失败，未自动重发',uncertain:'投递结果不确定，请先对账，勿重发'}
+function clearQuote(){ if (!frozen.value) { quote.value=''; quoteHtml.value=''; quoteAttribution.value='' } }
 function composeNew(reply=false){
   if(!props.canCompose) return
   if(view.value==='inbox'||view.value==='sent'||view.value==='outbox') previousFolder.value=view.value
   if(frozen.value){view.value='compose';return}
   if(reply&&(!active.value||!message.value))return
   draft.value={to:'',subject:reply?message.value!.subject:'',body:'',replyTo:reply?active.value:''}
-  quote.value=reply&&message.value?makeMailQuote(message.value.from,message.value.date_header??'',message.value.text):''
+  clearQuote()
+  if(reply&&message.value){
+    quote.value=makeMailQuote(message.value.from,message.value.date_header??'',message.value.text)
+    quoteHtml.value=typeof message.value.body_html==='string'?message.value.body_html:''
+    quoteAttribution.value=mailQuoteAttribution(message.value.from,message.value.date_header??'')
+  }
   validation.value=false; receipt.value=null; error.value=''; view.value='compose'
 }
 async function goSent(){
@@ -120,7 +127,7 @@ const displayedMessage = computed<ExmailMessage|undefined>(() => {
       body:'发送状态由腾讯企业邮箱返回，提交成功不代表对方已收到。',direction:'outbox'}:undefined
   }
   const m=message.value
-  return m&&active.value?{id:active.value,subject:m.subject,person:m.from,address:m.to,time:m.date_header,body:m.text,direction:'inbox',
+  return m&&active.value?{id:active.value,subject:m.subject,person:m.from,address:m.to,time:m.date_header,body:m.text,bodyHtml:m.body_html||null,direction:'inbox',
     labels:m.shared_by_andy?[{text:'Andy 共享'}]:[],attachments:(m.attachments||[]).map(a=>({
       id:a.part,label:a.name,href:'/exmail/greta/messages/'+encodeURIComponent(active.value)+'/attachments/'+a.part,
     }))}:undefined
@@ -163,6 +170,7 @@ function handleAction(a:ExmailAction){
             <div v-if="validation && !frozen">
               <h3>确认发送</h3><p v-if="!draft.replyTo">收件人：{{ draft.to }}</p><p v-else>使用原邮件的已核验回复地址。</p>
               <p>主题：{{draft.subject}}</p><p>发送时使用 Greta 的独立签名。</p>
+              <MailReplyQuote v-if="quote" confirm :plain="quote" :attribution="quoteAttribution" />
             </div>
             <template v-else>
               <template v-if="!draft.replyTo">
@@ -171,8 +179,7 @@ function handleAction(a:ExmailAction){
               </template>
               <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
               <label>正文<textarea v-model="draft.body" :disabled="!!frozen" rows="8" required /></label>
-              <div v-if="quote" class="greta-actions"><details><summary aria-label="展开原邮件纯文本引用">…</summary><pre>{{quote}}</pre></details>
-                <button type="button" :disabled="!!frozen" @click="quote=''">移除引用</button></div>
+              <MailReplyQuote v-if="(quote || quoteHtml) && !frozen" :html="quoteHtml" :plain="quote" :attribution="quoteAttribution" @remove="clearQuote" />
               <label>附件<input type="file" disabled /></label>
             </template>
             <div class="greta-actions">

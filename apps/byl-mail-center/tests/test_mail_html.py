@@ -28,6 +28,10 @@ class SafeMailHtml(unittest.TestCase):
         for visible in ("Readable link","color:red","width:50%","Remote image","data:image/png;base64"):
             self.assertIn(visible,safe)
         self.assertEqual(safe.count("data:image/png"),1)
+        restricted=message_detail(msg.as_bytes(),allow_inline_images=False)["body_html"]
+        self.assertNotIn("data:image",restricted)
+        self.assertIn("Readable link",restricted)
+        self.assertIn("Remote image",restricted)
     def test_plain_or_oversize_html_falls_back(self):
         msg=EmailMessage();msg.set_content("Plain")
         self.assertNotIn("body_html",message_detail(msg.as_bytes()))
