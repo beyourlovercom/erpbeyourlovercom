@@ -23,14 +23,14 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false) => mount(MailWorkspace, { props: {
+const view = (send = false) => { transport.post.mockResolvedValueOnce({ data: { items: rows, total: rows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: true,
         send_address: send ? 'vita@beyourlover.com' : undefined },
     canOrders: true,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     MailOrderQuickView: true,
-} } })
+} } }) }
 const rowButton = (w: ReturnType<typeof view>, name: string) => w.findAll('.exmail-mailtap').find(btn => btn.text().includes(name))!
 let current: ReturnType<typeof view> | undefined
 afterEach(() => {
@@ -66,7 +66,7 @@ describe('Mail Workspace performance and access scope', () => {
         a.resolve(body('Late Body A'))
         await flushPromises()
         expect(w.get('.exmail-body').text()).toBe('Body B')
-        expect(transport.post).not.toHaveBeenCalled()
+        expect(transport.post.mock.calls.every(([url]) => url.endsWith('/folders/inbox/search'))).toBe(true)
     })
 
     it('shows a previously authorized body immediately but revalidates, then purges on denial', async () => {
@@ -168,8 +168,8 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         transport.post.mockResolvedValue({ data: { id: 'synthetic-job', status: 'queued' } })
         await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
         await flushPromises()
-        expect(transport.post).toHaveBeenCalledTimes(1)
-        const [url, data] = transport.post.mock.calls[0]
+        expect(transport.post.mock.calls.filter(([url]) => url.endsWith('/outbox'))).toHaveLength(1)
+        const [url, data] = transport.post.mock.calls.at(-1)!
         expect(url).toBe(base + '/outbox')
         expect(data.reply_to).toBe('fixture-b')
         expect(data.message.body).toBe(appendMailQuote('Typed reply', makeMailQuote(rows[1].from, rows[1].date_header, 'Original plain body')))
@@ -189,8 +189,8 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         transport.post.mockResolvedValue({ data: { id: 'synthetic-job', status: 'queued' } })
         await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
         await flushPromises()
-        expect(transport.post.mock.calls[0][1].message.body).toBe('Reply without quote')
-        expect(transport.post.mock.calls[0][1].reply_to).toBe('fixture-b')
+        expect(transport.post.mock.calls.at(-1)![1].message.body).toBe('Reply without quote')
+        expect(transport.post.mock.calls.at(-1)![1].reply_to).toBe('fixture-b')
     })
 
     it('shows an HTML-only original as preview, but explains the absent plain quote in confirmation', async () => {
@@ -203,6 +203,30 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await flushPromises()
         expect(w.get('.send-confirm').text()).toContain('没有可发送的纯文本引用')
         expect(w.find('.send-confirm .reply-quote').exists()).toBe(false)
-        expect(transport.post).not.toHaveBeenCalled()
+        expect(transport.post.mock.calls.every(([url]) => url.endsWith('/folders/inbox/search'))).toBe(true)
+    })
+})
+
+describe('full synchronized folder search', () => {
+    it('sends the query to server, renders off-page result and resets page size', async () => {
+        transport.get.mockImplementation(() => Promise.resolve(body('detail')))
+        const w = current = view()
+        await flushPromises()
+        const target = { ...rows[0], id: 'older', subject: 'Order 43503 from older page' }
+        transport.post.mockImplementation((url: string, data: {query:string; page:number; limit:number}) => {
+            expect(url).toBe(base+'/folders/all_mail/search')
+            expect(data.query).toBe('43503')
+            expect(data.page).toBe(0)
+            return Promise.resolve({ data: {items:[target],total:1} })
+        })
+        await w.get('input[aria-label="搜索邮件"]').setValue('43503')
+        expect(w.text()).not.toContain('Order 43503')
+        await w.get('input[aria-label="搜索邮件"]').trigger('keydown.enter')
+        await flushPromises()
+        expect(w.text()).toContain('Order 43503')
+        expect(w.text()).toContain('共 1 封')
+        await w.get('select[aria-label="每页邮件数"]').setValue('200')
+        await flushPromises()
+        expect(transport.post.mock.calls.at(-1)?.[1]).toMatchObject({query:'43503',page:0,limit:200})
     })
 })

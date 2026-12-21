@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<ExmailWorkspaceProps>(), {
 const emit = defineEmits<{
     folder: [id: string]
     search: [term: string]
+    submitSearch: []
     filter: [id: string]
     open: [id: string]
     close: []
@@ -164,9 +165,10 @@ onBeforeUnmount(() => {
                     <slot name="folder-links" />
                 </div>
                 <div class="exmail-filters">
-                    <input ref="searchInput" type="search" aria-label="搜索邮件" :placeholder="searchPlaceholder" :value="search"
-                        @input="emit('search', ($event.target as HTMLInputElement).value)">
-                    <button v-if="search" type="button" class="exmail-button" @click="emit('search', ''); searchInput?.focus()">清除</button>
+                    <input ref="searchInput" type="search" aria-label="搜索邮件" :placeholder="searchPlaceholder" :value="search" :disabled="submitSearch && busy" maxlength="200"
+                        @input="emit('search', ($event.target as HTMLInputElement).value)" @keydown.enter.prevent="submitSearch && emit('submitSearch')">
+                    <button v-if="submitSearch" type="button" class="exmail-button" :disabled="busy" @click="emit('submitSearch')">搜索</button>
+                    <button v-if="search" type="button" class="exmail-button" :disabled="submitSearch && busy" @click="emit('search', ''); if (submitSearch) emit('submitSearch'); searchInput?.focus()">清除</button>
                     <select v-if="filters?.length" :value="filter" aria-label="筛选邮件" @change="emit('filter', ($event.target as HTMLSelectElement).value)">
                         <option v-if="!filters.some(option => option.id === '')" value="">全部</option>
                         <option v-for="option in filters" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.label }}</option>
@@ -204,7 +206,7 @@ onBeforeUnmount(() => {
                         <input type="checkbox" aria-label="选择本页邮件" :checked="allChosen" :indeterminate="partlyChosen" :disabled="!selectionEnabled || !rows.length"
                             @change="toggleAll(($event.target as HTMLInputElement).checked)">
                         <span aria-hidden="true">状态</span>
-                        <span>{{ inbox ? '发件人' : '收件人' }}</span>
+                        <span>{{ folder === 'all_mail' ? '发件人 / 收件人' : inbox ? '发件人' : '收件人' }}</span>
                         <span>主题 · 正文第一行</span>
                         <button v-if="sortDirection" type="button" class="exmail-sort" :aria-label="sortDirection === 'desc' ? '按时间升序' : '按时间降序'"
                             @click="emit('sort', sortDirection === 'desc' ? 'asc' : 'desc')">时间 {{ sortDirection === 'desc' ? '↓' : '↑' }}</button>
@@ -280,7 +282,7 @@ onBeforeUnmount(() => {
                                 <h2>{{ reader.subject || '（无主题）' }}</h2>
                                 <div class="exmail-meta" aria-label="邮件联系人、时间和标签">
                                     <span v-if="reader.person || reader.address" class="exmail-readperson" :title="[reader.person, reader.address].filter(Boolean).join(' · ')">
-                                        {{ inbox ? '' : '收件人：' }}{{ reader.person || reader.address }}
+                                        {{ reader.direction === 'sent' ? '收件人：' : '' }}{{ reader.person || reader.address }}
                                     </span>
                                     <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.datetime || undefined">{{ exmailTime(reader) }}</time>
                                     <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone" :style="exmailLabelStyle(label)">{{ label.text }}</span>

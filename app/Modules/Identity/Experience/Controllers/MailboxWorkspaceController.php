@@ -131,8 +131,9 @@ final class MailboxWorkspaceController
 
     public function tags(Request $request, string $mailbox): JsonResponse
     {
-        return $this->respond($this->call($request, $mailbox, $request->method(), 'tags',
-            $request->isMethod('POST') ? $request->only(['op','name','color','id','mid','ids','page','tag']) : []));
+        $data = $request->isMethod('POST') ? $request->only(['op','name','color','id','mid','ids','page','tag','limit','query','sort']) : [];
+        if (($data['op'] ?? null) === 'view' && array_key_exists('query', $data)) $data['query'] ??= '';
+        return $this->respond($this->call($request, $mailbox, $request->method(), 'tags', $data));
     }
 
     public function orders(Request $request, string $mailbox, string $message, \App\Modules\Orders\Application\MailOrderLinks $links): JsonResponse
@@ -199,6 +200,19 @@ final class MailboxWorkspaceController
             $path.='/'.(int)$cursor['epoch'].'/'.(int)$cursor['before'];
         }
         return $this->respond($this->call($request,$mailbox,'GET',$path));
+    }
+
+    public function folderSearch(Request $request, string $mailbox, string $folder): JsonResponse
+    {
+        $data = $request->validate([
+            'query'=>['present','nullable','string','max:200'],
+            'page'=>['required','integer','min:0','max:100000'],
+            'limit'=>['required','integer','in:20,50,100,200'],
+            'sort'=>['required','in:asc,desc'],
+        ]);
+        return $this->respond($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',[
+            'query'=>$data['query'] ?? '', 'page'=>(int)$data['page'], 'limit'=>(int)$data['limit'], 'sort'=>$data['sort'],
+        ]));
     }
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse
