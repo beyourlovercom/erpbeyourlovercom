@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
 import { chromium } from '@playwright/test'
-const server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true}})
+const server=await createServer({configFile:false,plugins:[vue()],server:{host:'127.0.0.1',port:4179,strictPort:true}})
 let browser
 try{
  await server.listen()

@@ -9,7 +9,7 @@ type Order = { id:number;number:string;status:string;openTickets:number }
 type Mode = 'new'|'old'
 type Op = 'list'|'search_orders'|'create_ticket'|'search'|'add'|'remove'|'replace'
 const props=defineProps<{messageId:string;subject:string;sender?:string;date?:string}>()
-const emit=defineEmits<{(event:'busy',value:boolean):void;(event:'changed'):void}>()
+const emit=defineEmits<{(event:'busy',value:boolean):void;(event:'changed'):void;(event:'close'):void}>()
 const mode=ref<Mode>('new'),busy=ref(false),ready=ref(false),canManage=ref(false),canCreate=ref(false),notice=ref('')
 const links=ref<Ticket[]>([]),orders=ref<Order[]>([]),tickets=ref<Ticket[]>([])
 const selectedOrder=ref<Order>(),selectedTicket=ref<Ticket>(),revision=ref(0),rebind=ref(false)
@@ -104,7 +104,7 @@ async function searchTicket(){if(ready.value&&canManage.value&&oldQuery.value.tr
   <div v-if="linked" class="ticket-alert" aria-label="当前已关联工单">
    <div v-for="row in links" :key="row.id" class="ticket-result chosen"><div><Link v-if="safeTicketUrl(row.url)" :href="safeTicketUrl(row.url)||''">{{row.number}} · {{row.subject}}</Link><strong v-else>{{row.number}} · {{row.subject}}</strong><small>当前邮件已关联 · {{row.status?ticketStatusLabel(row.status):''}}</small></div><button v-if="canManage" type="button" :disabled="busy" @click="remove(row)">撤回关联</button></div>
    <p class="ticket-mute">原工单及邮件保留。需要改绑时请人工选择。</p>
-   <button v-if="canManage && links.length===1" type="button" :disabled="busy" @click="startRebind">改绑工单</button>
+   <button v-if="canManage && links.length===1" type="button" :disabled="busy" @click="startRebind">改绑工单</button><button type="button" :disabled="busy" @click="emit('close')">关闭</button>
   </div>
   <template v-else>
    <div class="ticket-choices" role="tablist" aria-label="工单操作">
@@ -128,7 +128,7 @@ async function searchTicket(){if(ready.value&&canManage.value&&oldQuery.value.tr
     <div v-for="row in tickets" :key="row.id" :class="['ticket-result',{'chosen':selectedTicket?.id===row.id}]"><div><strong>{{row.number}} · {{row.subject}}</strong><small>{{row.orderNumber}} · {{row.status?ticketStatusLabel(row.status):''}}</small></div><button type="button" :disabled="busy||!row.orderNumber" @click="selectedTicket=row">{{selectedTicket?.id===row.id?'已选择 ✓':'选择工单'}}</button></div>
     <p v-if="selectedTicket" class="ticket-alert">确认后仅关联已有工单，不创建新工单。</p>
    </section>
-   <footer class="ticket-footer"><small>{{mode==='new'?'仅在点击确认时创建工单':'只关联现有工单，不创建新工单'}}</small><div><button v-if="rebind" type="button" :disabled="busy" @click="request('list')">取消改绑</button><button class="primary" type="button" :disabled="busy || (mode==='new'?!validNew:!validOld)" @click="submit">{{mode==='new'?'确认新建并关联':rebind?'确认改绑':'确认关联已有工单'}}</button></div></footer>
+   <footer class="ticket-footer"><small>{{mode==='new'?'仅在点击确认时创建工单':'只关联现有工单，不创建新工单'}}</small><div><button v-if="rebind" type="button" :disabled="busy" @click="request('list')">取消改绑</button><button v-else type="button" :disabled="busy" @click="emit('close')">取消</button><button class="primary" type="button" :disabled="busy || (mode==='new'?!validNew:!validOld)" @click="submit">{{mode==='new'?'确认新建并关联':rebind?'确认改绑':'确认关联已有工单'}}</button></div></footer>
   </template>
  </template>
 </section>

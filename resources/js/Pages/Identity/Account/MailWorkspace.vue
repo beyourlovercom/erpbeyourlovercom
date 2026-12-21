@@ -737,7 +737,7 @@ async function send() {
                 class="dialog open" :class="{'ticket-dialog-shell':panel==='关联工单'}"
                 role="dialog"
                 aria-modal="true"
-                :aria-label="panel"
+                 :aria-label="panel === '关联工单' ? '转工单' : panel"
                 @keydown.esc="!busy && !ticketBusy && (panel = '')"
             >
                 <section class="modal" :class="{'ticket-modal':panel==='关联工单'}">
@@ -782,7 +782,7 @@ async function send() {
                                 ><button v-if="panel === '标注'" class="primary" @click="run(assign)">保存</button>
                             </div></template
                         >
-                        <MailTicketManualFlow v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" :subject="selected.subject || ''" :sender="selected.from" :date="selected.date_header" @busy="ticketBusy = $event" />
+                        <MailTicketManualFlow v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" :subject="selected.subject || ''" :sender="selected.from" :date="selected.date_header" @busy="ticketBusy = $event" @close="panel = ''" />
                         <template v-else-if="panel === '关联订单'">
                             <div v-if="orders.length" aria-label="已关联订单">
                                 <strong>已关联订单</strong>
