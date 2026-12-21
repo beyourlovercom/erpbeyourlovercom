@@ -5,10 +5,11 @@ import { computed, nextTick, onMounted, ref, onBeforeUnmount, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import MailReplyQuote from './components/MailReplyQuote.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
-import { appendMailQuote, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { appendMailQuote, mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { createMailReadCache } from './mailReadCache'
 
 type Tag = { id: string; name: string; color: string; count: number }
@@ -330,7 +331,7 @@ function invalidateAccess() {
     total.value = 0
     results.value = []
     draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', key: '' }
-    quote.value = ''
+    clearQuote()
     files.value = []
     include.value = []
     panel.value = ''
@@ -541,7 +542,15 @@ const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     include = ref<number[]>([]),
     uncertain = ref(false),
     confirmation = ref(false),
-    quote = ref('')
+    quote = ref(''),
+    quoteHtml = ref(''),
+    quoteAttribution = ref('')
+function clearQuote() {
+    quote.value = ''
+    quoteHtml.value = ''
+    quoteAttribution.value = ''
+}
+watch(panel, value => { if (value !== '回复') clearQuote() })
 function compose(mode: string) {
     if (props.account.support_readonly && (mode === '转发' || !sendMode.value.write)) return
     open(mode)
@@ -549,7 +558,7 @@ function compose(mode: string) {
     include.value = []
     uncertain.value = false
     confirmation.value = false
-    quote.value = ''
+    clearQuote()
     const m = selected.value,
         reply = mode === '回复',
         forward = mode === '转发'
@@ -562,7 +571,11 @@ function compose(mode: string) {
         subject: m && (reply || forward) ? (reply ? 'Re: ' : 'Fwd: ') + m.subject : '',
         body: forward && m ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
     }
-    if (reply && m) quote.value = makeMailQuote(m.from, m.date_header, m.text)
+    if (reply && m) {
+        quote.value = makeMailQuote(m.from, m.date_header, m.text)
+        quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
+        quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
+    }
 }
 const attachment = (part: number) => base + '/messages/' + selected.value!.id + '/attachments/' + part
 async function encoded(file: Blob) {
@@ -773,6 +786,12 @@ async function send() {
                                 <template v-if="draft.cc"><dt>抄送</dt><dd>{{ draft.cc }}</dd></template>
                                 <template v-if="draft.bcc"><dt>密送</dt><dd>{{ draft.bcc }}</dd></template>
                                 <dt>主题</dt><dd>{{ draft.subject }}</dd><dt>附件</dt><dd>{{ files.length + include.length }} 个</dd></dl>
+                            <div v-if="panel === '回复'" class="reply-send-preview">
+                                <strong>本次实际发送正文（纯文本）</strong>
+                                <pre>{{ draft.body }}</pre>
+                                <MailReplyQuote v-if="quote && draft.body.trim()" confirm :plain="quote" :attribution="quoteAttribution" />
+                                <small v-else-if="quote || quoteHtml">{{ !draft.body.trim() ? '正文为空，本次不会附带引用。' : '没有可发送的纯文本引用。' }}</small>
+                            </div>
                             <p>提交结果不确定时，请先查发送记录，不要重复提交。</p>
                             <div class="modalfooter"><button type="button" @click="confirmation = false">返回编辑</button>
                                 <button class="primary" type="button" :disabled="uncertain || busy || !account.send" @click="run(send)">确认发送</button></div>
@@ -792,10 +811,8 @@ async function send() {
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
-                            <div v-if="quote" class="reply-quote">
-                                <details><summary aria-label="展开或收起原邮件纯文本引用">…</summary><pre>{{ quote }}</pre></details>
-                                <button type="button" @click="quote = ''">移除引用</button>
-                            </div>
+                            <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
+                                :attribution="quoteAttribution" @remove="clearQuote" />
                             <template v-if="panel === '转发' && !account.send_address"
                                 ><label v-for="a in selected?.attachments" :key="a.part"
                                     ><input v-model="include" type="checkbox" :value="a.part" />附带
@@ -836,6 +853,6 @@ async function send() {
 .modalbody{padding:12px 15px}.modalbody p[role=alert]:empty{display:none}.modalbody p[role=alert]{color:#903422}.modalbody label.field{display:grid;gap:3px;margin:7px 0;font-size:13px}
 .modalbody input:not([type=checkbox]),.modalbody textarea,.modalbody select{border:1px solid #e1e9e4;border-radius:7px;padding:6px 8px;width:100%;min-width:0;background:#fff;color:#182723}.modalbody textarea{min-height:112px}
 .modalbody .actions input:not([type=checkbox]),.modalbody .actions select{width:auto}.modalbody form.search{display:flex;gap:6px;margin-bottom:8px}.modalbody button,.modalheader button{border:1px solid #e1e9e4;border-radius:7px;background:white;padding:5px 9px;white-space:nowrap}.modalbody button.primary{color:white;background:#116354}.modalfooter{padding:8px 0 0;justify-content:flex-end}
-.reply-quote{display:flex;justify-content:space-between;gap:6px;align-items:start;margin:6px 0}.reply-quote summary{cursor:pointer}.reply-quote pre{max-height:150px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:#52645d;padding:6px;border-left:2px solid #e1e9e4}
+.reply-send-preview{margin:10px 0;color:#52645d}.reply-send-preview>pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;padding:6px;border-left:2px solid #e1e9e4}
 .send-confirm dl{display:grid;grid-template-columns:48px minmax(0,1fr);gap:3px 8px}.send-confirm dd{overflow-wrap:anywhere}.send-confirm h3{margin-top:0}
 </style>
