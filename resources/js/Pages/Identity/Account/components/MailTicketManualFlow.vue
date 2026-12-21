@@ -124,7 +124,7 @@ async function searchTicket(){if(ready.value&&canManage.value&&oldQuery.value.tr
     <p class="ticket-mute">确认后创建下一顺序编号，将当前邮件及所选订单归入工单。邮件不会触发自动建单。</p>
    </section>
    <section v-else role="tabpanel" aria-label="关联已有工单">
-    <div class="ticket-field"><label for="ticket-existing-query">搜索已有工单</label><form class="ticket-search" @submit.prevent="searchTicket"><input id="ticket-existing-query" v-model="oldQuery" aria-label="搜索订单编号" placeholder="订单号（支持部分号码）" maxlength="100" :disabled="busy"><button type="submit" :disabled="busy||!oldQuery.trim()">搜索</button></form><p class="ticket-mute">以订单号匹配工单，人工确认正确目标。</p></div>
+    <div class="ticket-field"><label for="ticket-existing-query">搜索已有工单</label><form class="ticket-search" @submit.prevent="searchTicket"><input id="ticket-existing-query" v-model="oldQuery" aria-label="搜索订单编号" placeholder="订单号（支持部分号码）或工单号（如 #101）" maxlength="100" :disabled="busy"><button type="submit" :disabled="busy||!oldQuery.trim()">搜索</button></form><p class="ticket-mute">以订单号匹配工单，人工确认正确目标。</p></div>
     <div v-for="row in tickets" :key="row.id" :class="['ticket-result',{'chosen':selectedTicket?.id===row.id}]"><div><strong>{{row.number}} · {{row.subject}}</strong><small>{{row.orderNumber}} · {{row.status?ticketStatusLabel(row.status):''}}</small></div><button type="button" :disabled="busy||!row.orderNumber" @click="selectedTicket=row">{{selectedTicket?.id===row.id?'已选择 ✓':'选择工单'}}</button></div>
     <p v-if="selectedTicket" class="ticket-alert">确认后仅关联已有工单，不创建新工单。</p>
    </section>
