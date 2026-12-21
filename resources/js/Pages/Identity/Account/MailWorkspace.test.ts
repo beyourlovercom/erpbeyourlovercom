@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false) => { transport.post.mockResolvedValueOnce({ data: { items: rows, total: rows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: true,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true,
+    canOrders: true, canLinkTickets,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     MailOrderQuickView: true,
@@ -38,6 +38,8 @@ afterEach(() => {
     current = undefined
     transport.get.mockReset()
     transport.post.mockReset()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
 })
 
 describe('Mail Workspace performance and access scope', () => {
@@ -228,5 +230,83 @@ describe('full synchronized folder search', () => {
         await w.get('select[aria-label="每页邮件数"]').setValue('200')
         await flushPromises()
         expect(transport.post.mock.calls.at(-1)?.[1]).toMatchObject({query:'43503',page:0,limit:200})
+    })
+})
+
+describe('manual existing-ticket action in the new mail reader', () => {
+    const message = { ...rows[0], id: 'a'.repeat(32), subject: 'Synthetic order 43503', folder: 'inbox' as const }
+    const ticket = {id:101,number:'101',subject:'Existing work order',orderNumber:'43503-VA617A',url:'/ticket-os/101'}
+    const response = (tickets:unknown[],revision:number,allowed=true) => Promise.resolve({
+        ok:true, json:async()=>({tickets,revision,manualLinksEnabled:allowed,suggestionsEnabled:false,canManageTickets:false}),
+    })
+    async function reader(allowed:boolean) {
+        transport.get.mockResolvedValue(body('Synthetic body'))
+        const w = current = view(false,allowed,[message])
+        await flushPromises()
+        await rowButton(w,'Synthetic order').trigger('click')
+        await flushPromises()
+        return w
+    }
+    const button = (w:ReturnType<typeof view>) => w.findAll('.exmail-reader-bar button').find(b=>b.text()==='转工单')!
+    it('uses existing list/search/add/remove operations only and shows real confirmation',async()=>{
+        const calls: {op:string;revision:number;ids?:number[];query?:string}[]=[]
+        const f=vi.fn((_url:string,init:RequestInit)=>{
+            const data=JSON.parse(String(init.body));calls.push(data)
+            if(data.op==='list')return response([],4)
+            if(data.op==='search')return response([ticket],4)
+            if(data.op==='add')return response([ticket],5)
+            if(data.op==='remove')return response([],6)
+            throw new Error('Unexpected ticket operation')
+        })
+        vi.stubGlobal('fetch',f);vi.spyOn(window,'confirm').mockReturnValue(true)
+        const w=await reader(true)
+        expect(button(w).attributes('disabled')).toBeUndefined()
+        await button(w).trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('仅关联已存在的工单')
+        await w.get('[role="dialog"] input[aria-label="搜索订单编号"]').setValue('43503')
+        await w.get('[role="dialog"] form.ticket-search').trigger('submit');await flushPromises()
+        await w.findAll('[role="dialog"] button').find(b=>b.text()==='确认关联')!.trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('已确认关联')
+        await w.findAll('[role="dialog"] button').find(b=>b.text()==='解除关联')!.trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('已解除关联')
+        expect(calls).toEqual([{op:'list',revision:0},{op:'search',revision:4,query:'43503'},
+            {op:'add',revision:4,ids:[101],query:'43503-VA617A'},{op:'remove',revision:5,ids:[101]}])
+        expect(f.mock.calls.every(([url])=>url==='/exmail/support-triage/'+message.id+'/tickets')).toBe(true)
+    })
+    it('replaces only the selected existing link by exact canonical order number',async()=>{
+        const calls:any[]=[]
+        const nextTicket={...ticket,id:102,number:'102',subject:'Other existing work order'}
+        const f=vi.fn((_url:string,init:RequestInit)=>{
+            const data=JSON.parse(String(init.body));calls.push(data)
+            if(data.op==='list')return response([ticket],5)
+            if(data.op==='search')return response([nextTicket],5)
+            if(data.op==='replace')return response([nextTicket],6)
+            throw new Error('Unexpected ticket operation')
+        })
+        vi.stubGlobal('fetch',f);vi.spyOn(window,'confirm').mockReturnValue(true)
+        const w=await reader(true)
+        await button(w).trigger('click');await flushPromises()
+        await w.findAll('[role="dialog"] button').find(b=>b.text()==='改绑工单')!.trigger('click')
+        await w.get('[role="dialog"] input[aria-label="搜索订单编号"]').setValue('435')
+        await w.get('[role="dialog"] form.ticket-search').trigger('submit');await flushPromises()
+        await w.findAll('[role="dialog"] button').find(b=>b.text()==='确认改绑')!.trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('已改绑')
+        expect(calls.at(-1)).toEqual({op:'replace',revision:5,ids:[102],query:'43503-VA617A'})
+    })
+    it('keeps the toolbar disabled for an unauthorized mailbox/actor',async()=>{
+        const f=vi.fn();vi.stubGlobal('fetch',f)
+        const w=await reader(false)
+        expect(button(w).attributes('disabled')).toBeDefined()
+        await button(w).trigger('click');await flushPromises()
+        expect(w.find('[role="dialog"]').exists()).toBe(false)
+        expect(f).not.toHaveBeenCalled()
+    })
+    it('does not allow writes when the endpoint says manual links are unavailable',async()=>{
+        const f=vi.fn(()=>response([],0,false));vi.stubGlobal('fetch',f)
+        const w=await reader(true)
+        await button(w).trigger('click');await flushPromises()
+        expect(w.get('[role="dialog"]').text()).toContain('未启用工单关联')
+        expect(w.find('[role="dialog"] form.ticket-search').exists()).toBe(false)
+        expect(f).toHaveBeenCalledTimes(1)
     })
 })

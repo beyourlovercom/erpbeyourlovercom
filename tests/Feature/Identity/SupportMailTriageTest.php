@@ -140,9 +140,11 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($tickets,['op'=>'search','query'=>'STORE-2'])->assertOk()->assertJsonCount(0,'tickets');
         $this->postJson($tickets,['op'=>'search','query'=>'STORE-1'])->assertOk()
             ->assertJsonCount(1,'tickets')->assertJsonPath('tickets.0.id',$ticket);
+        $this->postJson($tickets,['op'=>'list'])->assertOk()->assertJsonPath('manualLinksEnabled',false);
         $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>7])->assertForbidden();
         $vita->customPermissions()->attach(Permission::query()->firstOrCreate(['key'=>'customers.operate'],['label'=>'Operate customers']));
-        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'add','query'=>'STORE','ids'=>[$ticket],'revision'=>7])->assertNotFound();
+        $this->actingAs($vita->fresh())->postJson($tickets,['op'=>'list'])->assertOk()->assertJsonPath('manualLinksEnabled',true);
+        $this->postJson($tickets,['op'=>'add','query'=>'STORE','ids'=>[$ticket],'revision'=>7])->assertNotFound();
         $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$unrelated],'revision'=>7])->assertNotFound();
         $this->postJson($tickets,['op'=>'add','query'=>'STORE-1','ids'=>[$ticket],'revision'=>7])->assertOk()->assertJsonCount(1,'tickets');
         config(['ticket_os.support_mail_integration_enabled'=>false]);
