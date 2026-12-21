@@ -54,6 +54,11 @@ function money(value?:string|null,discount=false){
   const prefix=({USD:'$',EUR:'€',GBP:'£',CNY:'¥'} as Record<string,string>)[currency]??currency+' '
   return (neg?'−':'')+prefix+whole+'.'+fraction.padEnd(2,'0')
 }
+const paidLabel=computed(()=>{
+  const value=money(detail.value?.amounts?.paid)
+  const currency=detail.value?.currency
+  return value==='—'||!currency||!['USD','EUR','GBP','CNY'].includes(currency)?value:value+' '+currency
+})
 const ticketStatus=(v:string)=>({open:'待处理',in_progress:'处理中',waiting_customer:'待客户回复',resolved:'已解决',closed:'已关闭'} as Record<string,string>)[v]||v
 const ticketPath=(t:Ticket)=>Number.isSafeInteger(t.id)&&t.id>0?'/ticket-os/'+t.id:undefined
 async function copy(value:string,label:string){
@@ -96,7 +101,7 @@ onBeforeUnmount(()=>{abort.abort();clearTimeout(noticeTimer);dialog.value?.close
         <section class="section"><div class="section-heading"><h3>02　订单商品</h3><small>{{itemCount}}</small></div>
           <p v-if="!detail.items.length" class="empty">暂无商品明细。</p>
           <div v-else class="table-wrap"><table><colgroup><col :style="{width:detail.amounts?'61%':'80%'}"><col :style="{width:detail.amounts?'14%':'20%'}"><col v-if="detail.amounts" style="width:25%"></colgroup><thead><tr><th>SKU / 商品名称</th><th class="qty">数量</th><th v-if="detail.amounts" class="sum">小计 {{detail.currency||''}}</th></tr></thead><tbody><tr v-for="(item,i) in detail.items" :key="i"><td><span class="sku">{{item.sku||'—'}}</span> <span v-if="gift(item.sku)" class="pill neutral">赠品</span><span class="product">{{item.summary||'—'}}</span></td><td class="qty">{{item.quantity}}</td><td v-if="detail.amounts" class="sum">{{money(item.subtotal)}}</td></tr></tbody></table></div>
-          <div v-if="detail.amounts" class="summary-grid"><div><span>商品小计</span><strong>{{money(detail.amounts.subtotal)}}</strong></div><div><span>优惠</span><strong>{{money(detail.amounts.discount,true)}}</strong></div><div><span>运费</span><strong>{{money(detail.amounts.shipping)}}</strong></div><div><span>税费</span><strong>{{money(detail.amounts.tax)}}</strong></div><div class="total"><span>订单实付</span><strong>{{money(detail.amounts.paid)}}<template v-if="detail.currency&&money(detail.amounts.paid)!=='—'"> {{detail.currency}}</template></strong></div></div>
+          <div v-if="detail.amounts" class="summary-grid"><div><span>商品小计</span><strong>{{money(detail.amounts.subtotal)}}</strong></div><div><span>优惠</span><strong>{{money(detail.amounts.discount,true)}}</strong></div><div><span>运费</span><strong>{{money(detail.amounts.shipping)}}</strong></div><div><span>税费</span><strong>{{money(detail.amounts.tax)}}</strong></div><div class="total"><span>订单实付</span><strong>{{paidLabel}}</strong></div></div>
         </section>
         <section v-if="detail.contact||region" class="section"><div class="section-heading"><h3>03　客户与收货</h3><small v-if="detail.contact">授权可见</small></div>
           <dl class="info"><div v-if="detail.contact" class="field"><dt>客户姓名</dt><dd>{{detail.contact.name||'—'}}</dd></div><div class="field"><dt>收货地区</dt><dd>{{region||'—'}}</dd></div><div v-if="detail.contact?.email" class="field address-field"><dt>电子邮箱</dt><dd>{{detail.contact.email}} <button type="button" class="inline-copy" aria-label="复制电子邮箱" @click="copy(detail.contact.email,'电子邮箱')">复制</button></dd></div></dl>
