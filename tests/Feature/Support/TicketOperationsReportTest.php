@@ -198,4 +198,48 @@ final class TicketOperationsReportTest extends TestCase
         } finally { $this->travelBack(); }
     }
 
+
+    public function test_management_overview_filters_and_preview_share_strict_report_scope(): void
+    {
+        $this->withoutVite();
+        config(['ticket_os.enabled'=>true,'ticket_os.simple_operations_enabled'=>true]);
+        $actor=$this->actor(['customers.view','orders.view','analysis.view']);
+        $limited=$this->actor(['customers.view','orders.view']);
+        $customer=DB::table('customers')->insertGetId(['name'=>'Synthetic']);
+        $visible=$this->ticket($customer,'2026-12-18 00:00:00');
+        $hidden=$this->ticket($customer,'2026-12-18 00:00:01');
+        $internal=$this->ticket($customer,'2026-12-18 00:00:02');
+        DB::table('support_tickets')->where('id',$visible)->update(['subject'=>'Visible synthetic','assigned_user_id'=>$actor->id,'public_ticket_number'=>5101]);
+        DB::table('support_tickets')->where('id',$hidden)->update(['subject'=>'Hidden synthetic']);
+        DB::table('support_tickets')->where('id',$internal)->update(['subject'=>'Internal synthetic','source_provider'=>'erp-internal-bootstrap']);
+        $order=$this->order($customer,'SYN-ALLOW-OV',null);
+        $blocked=$this->order($customer,'SYN-BLOCK-OV','2026-12-18 01:00:00');
+        DB::table('orders')->where('id',$order)->update(['external_order_number'=>'43503-SYN']);
+        DB::table('orders')->where('id',$blocked)->update(['external_order_number'=>'43503-HIDDEN']);
+        foreach([[$visible,$order],[$hidden,$blocked],[$visible,$blocked]] as [$t,$o])
+            DB::table('support_ticket_order_links')->insert(['support_ticket_id'=>$t,'order_id'=>$o,'linked_by'=>$actor->id,'created_at'=>'2026-12-18 00:00:00']);
+        DB::table('support_ticket_notes')->insert(['support_ticket_id'=>$visible,'recorded_by'=>$actor->id,'body'=>'DO-NOT-LEAK-PARTIAL','created_at'=>'2026-12-18 00:00:00']);
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-12-23T00:00:00Z'));
+        try{
+            $this->actingAs($limited)->get('/ticket-os/reports')->assertForbidden();
+            $this->getJson('/ticket-os/reports/tickets/'.$visible.'/preview')->assertForbidden();
+            $this->actingAs($actor)->get('/ticket-os/reports')->assertOk()->assertInertia(fn($page)=>$page
+                ->where('view','overview')->where('overview.tickets.total',2)->where('overview.tickets.data.0.type','internal')
+                ->where('overview.tickets.data.1.order_number','43503-SYN')->where('overview.tickets.data.1.number','#5101')
+                ->where('overview.counts.open',2));
+            $this->get('/ticket-os/reports?view=overview&scope=all&order_q=43503')->assertOk()->assertInertia(fn($p)=>$p
+                ->where('overview.tickets.total',1)->where('overview.tickets.data.0.id',$visible));
+            $this->get('/ticket-os/reports?view=overview&q=43503-HIDDEN')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
+            $this->get('/ticket-os/reports?view=overview&type=internal')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',1));
+            $this->get('/ticket-os/reports?view=overview&status=closed')->assertOk()->assertInertia(fn($p)=>$p->where('overview.tickets.total',0));
+            $this->get('/ticket-os/reports?view=overview&scope=period&period=month&month=2026-12')->assertOk()->assertInertia(fn($p)=>$p
+                ->where('overview.tickets.total',2)->missing('report.ticket_cohort'));
+            $this->getJson('/ticket-os/reports/tickets/'.$hidden.'/preview')->assertNotFound();
+            $this->getJson('/ticket-os/reports/tickets/'.$visible.'/preview')->assertOk()
+                ->assertJsonPath('number','#5101')->assertJsonCount(1,'orders')->assertJsonPath('orders.0.number','43503-SYN')
+                ->assertJsonCount(0,'notes')->assertJsonPath('conversation',null);
+            $this->getJson('/ticket-os/reports/tickets/'.$internal.'/preview')->assertOk()->assertJsonCount(0,'orders');
+        } finally { $this->travelBack(); }
+    }
+
 }

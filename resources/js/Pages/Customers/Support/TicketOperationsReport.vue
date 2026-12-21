@@ -3,7 +3,8 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, ref, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import { label } from './ticketWorkbenchLabels'
-const props = defineProps<{report:{
+import TicketOverviewGrid from './TicketOverviewGrid.vue'
+const props = defineProps<{view:'overview'|'report';overview?:InstanceType<typeof TicketOverviewGrid>['$props']['overview']|null;report:{
   period:'week'|'month';week:string|null;month:string|null;current_week:string;current_month:string;partial_period:boolean;local_start:string;local_last_day:string;local_cutoff:string;
   tickets_opened:number;tickets_carried:number;tickets_completed:number;tickets_remaining:number;tickets_reopened:number;tickets_history_unknown:number;diagnoses_recorded:number;diagnosis_categories:{key:string;count:number}[];
   factory:{records:number;registered_units:number}|null;
@@ -40,13 +41,19 @@ const factoryExportUrl = computed(() => '/ticket-os/factory-cases/export-csv?'+e
 const lossExportUrl = computed(() => '/ticket-os/lost-parcels/export-csv?'+exportQuery.value)
 </script>
 <template>
-  <Head title="工单报表"/>
+  <Head :title="view==='overview'?'工单总表':'工单报表'"/>
   <AuthenticatedLayout title="工单报表" :breadcrumbs="['BYL ERP','工单中心','工单报表']">
     <div class="erp-form-page"><div class="erp-form-content">
-      <div class="erp-form-header-row"><div><h1 class="erp-form-title">工单报表</h1>
+      <div class="erp-form-header-row"><div><h1 class="erp-form-title">{{view==='overview'?'工单总表':'工单报表'}}</h1>
       <p class="erp-form-subtitle">按北京时间统计。仅含有权查看的 ERP 已登记记录；0 不代表历史未发生。</p></div>
-        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a v-if="selectionApplied" class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 CSV</a><button v-else disabled class="erp-btn erp-btn-secondary">请先查看所选周期再导出</button></div>
+        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a v-if="view==='report' && selectionApplied" class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 CSV</a><button v-else-if="view==='report'" disabled class="erp-btn erp-btn-secondary">请先查看所选周期再导出</button></div>
       </div>
+      <nav class="report-tabs" aria-label="工单管理报表">
+        <Link href="/ticket-os/reports?view=overview" :class="{active:view==='overview'}">工单总表</Link>
+        <Link :href="'/ticket-os/reports?view=report&'+exportQuery" :class="{active:view==='report'}">周/月报表</Link>
+      </nav>
+      <TicketOverviewGrid v-if="view==='overview' && overview" :overview="overview" :report="report"/>
+      <template v-else>
       <article class="erp-form-card">
         <form class="report-filters" @submit.prevent="refresh">
           <label for="ticket-report-period">统计方式</label>
@@ -95,9 +102,10 @@ const lossExportUrl = computed(() => '/ticket-os/lost-parcels/export-csv?'+expor
           <p v-if="report.loss">含期初未完结及本期新增，状态按周期截止计算。</p>
         </article>
       </div>
+      </template>
     </div></div>
   </AuthenticatedLayout>
 </template>
 <style scoped>
-.report-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.report-filters .erp-input,.report-filters .erp-select{width:auto}.report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px;margin-top:12px}dl{display:grid;grid-template-columns:1fr auto;gap:10px 14px}dd{margin:0;font-weight:600}
+.report-tabs{display:flex;gap:12px;border-bottom:1px solid #dce5df;margin-bottom:14px}.report-tabs a{padding:8px 13px;color:#62746a;text-decoration:none;border-bottom:2px solid transparent}.report-tabs a.active{border-color:#17745d;color:#166553;font-weight:650}.report-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.report-filters .erp-input,.report-filters .erp-select{width:auto}.report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px;margin-top:12px}dl{display:grid;grid-template-columns:1fr auto;gap:10px 14px}dd{margin:0;font-weight:600}
 .report-actions{display:flex;flex-wrap:wrap;gap:8px}.category-list{list-style:none;display:grid;gap:9px;padding:10px 0 0;margin:8px 0 0;border-top:1px solid #dfe5e7}.category-list li{display:grid;grid-template-columns:minmax(5em,max-content) minmax(2em,1fr) 2ch;align-items:center;gap:10px}.category-track{height:6px;background:#ece8f7;border-radius:8px;overflow:hidden}.category-track>span{display:block;height:100%;background:#7962b6;border-radius:inherit}</style>

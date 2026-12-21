@@ -118,7 +118,7 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
   <Head title="工单中心 · BYL ERP"/>
   <AuthenticatedLayout title="工单中心" :breadcrumbs="['BYL ERP','工单中心','全部工单']">
     <div class="erp-form-page"><div class="erp-form-content ticket-content">
-      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="canViewReports" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">工单报表</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="toggleCreate">新建工单</button></div></div>
+      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="canViewReports" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">工单总表</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="toggleCreate">新建工单</button></div></div>
       <article v-if="orderContext" class="erp-form-card"><strong>当前关联订单：{{ orderContext.number }}</strong> · <Link href="/ticket-os">查看全部工单</Link></article>
       <div class="ticket-stats" aria-label="工单统计"><div class="erp-form-card stat"><span>工单总数</span><strong>{{total}}</strong></div><div v-for="s in statuses" :key="s" class="erp-form-card stat"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong></div></div>
       <article v-if="creating && canOperate" class="erp-form-card" aria-label="新建手工工单">

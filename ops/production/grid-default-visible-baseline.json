@@ -90,6 +90,17 @@
     "native:status",
     "native:tracking"
   ],
+  "resources/js/Pages/Customers/Support/TicketOverviewGrid.vue": [
+    "grid:assignee",
+    "grid:last_activity_at",
+    "grid:number",
+    "grid:opened_at",
+    "grid:order_number",
+    "grid:reason",
+    "grid:status",
+    "grid:subject",
+    "grid:type"
+  ],
   "resources/js/Pages/Customers/Support/Workbench.vue": [
     "grid:assignee",
     "grid:number",
