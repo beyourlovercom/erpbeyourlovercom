@@ -23,7 +23,7 @@ function updateExpanded(event: Event) { expanded.value = (event.currentTarget as
                      not the original untrusted sender HTML. Never v-html this string. -->
                 <MailHtmlBody v-if="html && !confirm" :html="html" :plain="plainBody || null" />
                 <pre v-else>{{ plainBody }}</pre>
-                <small v-if="html && !confirm" class="reply-quote-note">{{ plain ? '原格式仅用于预览；当前发送仍使用纯文本引用。' : '原格式仅用于预览；没有可发送的纯文本引用。' }}</small>
+                <small v-if="html && !confirm" class="reply-quote-note">发送时保留原格式引用；原邮件图片与附件不会自动附带。</small>
             </div>
         </details>
         <button v-if="!confirm" type="button" @click="emit('remove')">移除引用</button>

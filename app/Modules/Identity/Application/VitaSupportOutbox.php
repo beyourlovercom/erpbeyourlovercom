@@ -26,7 +26,7 @@ final class VitaSupportOutbox
     {
         if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
             || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
-            || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->textOnly($data))) {
+            || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->composeFields($data))) {
             return ['status' => 403, 'data' => []];
         }
         $cfg = (array) config('byl_mail_center.support_sender', []);
@@ -110,7 +110,7 @@ final class VitaSupportOutbox
         }
     }
 
-    private function textOnly(array $data): bool
+    private function composeFields(array $data): bool
     {
         if (array_diff(array_keys($data), ['idempotency_key', 'reply_to', 'message'])
             || ! is_string($data['idempotency_key'] ?? null) || ! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $data['idempotency_key'])
@@ -118,9 +118,10 @@ final class VitaSupportOutbox
             return false;
         }
         $message = $data['message'] ?? null;
-        return is_array($message) && ! array_diff(array_keys($message), ['to', 'cc', 'bcc', 'subject', 'body'])
+        return is_array($message) && ! array_diff(array_keys($message), ['to', 'cc', 'bcc', 'subject', 'body', 'body_html'])
             && is_array($message['to'] ?? null) && count($message['to']) >= 1
-            && is_string($message['subject'] ?? null) && is_string($message['body'] ?? null);
+            && is_string($message['subject'] ?? null) && is_string($message['body'] ?? null)
+            && (! array_key_exists('body_html', $message) || (is_string($message['body_html']) && strlen($message['body_html']) <= 250000));
     }
 
     private function receipt(mixed $row): ?array
@@ -140,6 +141,9 @@ final class VitaSupportOutbox
 
         return ['id' => $row['id'], 'state' => $state, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
             'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
+            'body_html' => $state === 'accepted' && is_string($row['body_html'] ?? null) && strlen($row['body_html']) <= 250000 ? $row['body_html'] : null,
+            'text' => $state === 'accepted' && is_string($row['text'] ?? null) ? mb_substr($row['text'], 0, 250000) : null,
+            'format' => in_array($row['format'] ?? null, ['html','plain'], true) ? $row['format'] : null,
             'date_header' => is_int($time) && $time > 0 && $time <= 4102444800 ? gmdate(DATE_RFC2822, $time) : ''];
     }
 }

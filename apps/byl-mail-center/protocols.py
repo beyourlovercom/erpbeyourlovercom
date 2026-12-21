@@ -45,7 +45,7 @@ def b64_decode(value, limit):
 
 def prepare(data, parent=None):
     """Canonical validated send payload. Caller resolves any reply parent under ACL."""
-    strict_fields(data, ("to", "subject", "body"), ("cc", "bcc", "attachments"))
+    strict_fields(data, ("to", "subject", "body"), ("cc", "bcc", "attachments", "body_html"))
     result = {}
     seen = set()
     for field in ("to", "cc", "bcc"):
@@ -67,6 +67,9 @@ def prepare(data, parent=None):
     if not isinstance(body, str) or "\x00" in body or len(body.encode("utf-8")) > 250000:
         raise ValueError("invalid body")
     result["body"] = body
+    if "body_html" in data:
+        from mail_outbound_html import validate_outbound_html
+        result["body_html"] = validate_outbound_html(data["body_html"])
     result["attachments"] = []
     items = data.get("attachments", [])
     if not isinstance(items, list) or len(items) > 8:
@@ -116,6 +119,8 @@ def envelope(sender, job, payload):
         msg["In-Reply-To"] = obj["reply"]
         msg["References"] = " ".join(obj["references"])
     msg.set_content(validated["body"])
+    if "body_html" in validated:
+        msg.add_alternative(validated["body_html"], subtype="html")
     for item in validated["attachments"]:
         msg.add_attachment(b64_decode(item["data"], MAX_ATTACHMENT),
                            maintype="application", subtype="octet-stream", filename=item["name"])

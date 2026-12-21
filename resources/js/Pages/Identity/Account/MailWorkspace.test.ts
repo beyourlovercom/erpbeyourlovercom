@@ -152,7 +152,7 @@ async function expandQuote(w: ReturnType<typeof view>) {
 const originalHtml = '<table><tr><td>Original synthetic table</td></tr></table>'
 
 describe('Mail Workspace reply quote preview and exact outgoing transport', () => {
-    it('displays HTML in edit, but confirmation and existing synthetic outbox payload remain plain text', async () => {
+    it('displays the exact outgoing HTML in confirmation and retains plain fallback', async () => {
         const w = await openReply('Original plain body', originalHtml)
         expect(w.find('.modal .reply-quote iframe').exists()).toBe(false)
         await expandQuote(w)
@@ -162,11 +162,10 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await w.get('.modal textarea').setValue('Typed reply')
         await w.get('.modal form').trigger('submit')
         await flushPromises()
-        expect(w.get('.send-confirm').text()).toContain('本次实际发送正文（纯文本）')
-        expect(w.get('.send-confirm').text()).toContain('Typed reply')
-        expect(w.find('.send-confirm iframe').exists()).toBe(false)
-        await expandQuote(w)
-        expect(w.get('.send-confirm .reply-quote pre').text()).toContain('> Original plain body')
+        expect(w.get('.send-confirm').text()).toContain('本次实际发送正文（HTML')
+        const preview=w.get('.send-confirm iframe').attributes('srcdoc')!
+        expect(preview).toContain('Typed reply')
+        expect(preview).toContain('Original synthetic table')
         transport.post.mockResolvedValue({ data: { id: 'synthetic-job', status: 'queued' } })
         await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
         await flushPromises()
@@ -175,7 +174,8 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         expect(url).toBe(base + '/outbox')
         expect(data.reply_to).toBe('fixture-b')
         expect(data.message.body).toBe(appendMailQuote('Typed reply', makeMailQuote(rows[1].from, rows[1].date_header, 'Original plain body')))
-        expect(data.message).not.toHaveProperty('body_html')
+        expect(preview).toContain(data.message.body_html)
+        expect(data.message.body_html).toContain('Original synthetic table')
         expect(data.message.attachments).toEqual([])
     })
 
@@ -192,19 +192,21 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await w.findAll('.send-confirm button').find(btn => btn.text() === '确认发送')!.trigger('click')
         await flushPromises()
         expect(transport.post.mock.calls.at(-1)![1].message.body).toBe('Reply without quote')
+        expect(transport.post.mock.calls.at(-1)![1].message.body_html).not.toContain('Original synthetic table')
         expect(transport.post.mock.calls.at(-1)![1].reply_to).toBe('fixture-b')
     })
 
-    it('shows an HTML-only original as preview, but explains the absent plain quote in confirmation', async () => {
+    it('keeps an HTML-only original in actual confirmation and adds fallback notice', async () => {
         const w = await openReply('', originalHtml)
         await expandQuote(w)
         expect(w.get('.modal .reply-quote iframe').attributes('srcdoc')).toContain('Original synthetic table')
-        expect(w.get('.modal .reply-quote').text()).toContain('没有可发送的纯文本引用')
+        expect(w.get('.modal .reply-quote').text()).toContain('发送时保留原格式引用')
         await w.get('.modal textarea').setValue('Body only')
         await w.get('.modal form').trigger('submit')
         await flushPromises()
-        expect(w.get('.send-confirm').text()).toContain('没有可发送的纯文本引用')
-        expect(w.find('.send-confirm .reply-quote').exists()).toBe(false)
+        expect(w.get('.send-confirm iframe').attributes('srcdoc')).toContain('Original synthetic table')
+        await w.get('.send-confirm .mail-html-toolbar button').trigger('click')
+        expect(w.get('.send-confirm .mail-html-plain').text()).toContain('原格式引用，请查看 HTML 版本')
         expect(transport.post.mock.calls.every(([url]) => url.endsWith('/folders/inbox/search'))).toBe(true)
     })
 })
