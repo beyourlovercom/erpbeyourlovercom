@@ -26,7 +26,17 @@ const tabs=computed(()=>[{key:'all',name:'全部'},{key:'mine',name:'我的工�
 
 const create=useForm({subject:'',description:'',priority:'normal',assigned_user_id:'',order_number:'',order_id:props.orderContext?.id??''})
 const detailPane=ref<HTMLElement|null>(null)
-const revealPreview=()=>{if(window.matchMedia('(max-width: 1050px)').matches)void nextTick(()=>detailPane.value?.scrollIntoView({block:'start'}))}
+const revealPreview=()=>{
+  if(!window.matchMedia('(max-width: 1050px)').matches)return
+  // Let Inertia finish restoring the outer shell's preserved scroll first.
+  void nextTick(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    const heading=detailPane.value?.querySelector<HTMLElement>('h2.erp-form-title')
+    if(!heading)return
+    heading.tabIndex=-1
+    heading.focus({preventScroll:true})
+    heading.scrollIntoView({block:'center',inline:'nearest'})
+  })))
+}
 const filter=(page=1,preview?:number)=>router.get('/ticket-os',{q:q.value,status:status.value,assignee:assignee.value,priority:priority.value,category:category.value,unbound:unbound.value?1:0,per_page:perPage.value,order:props.orderContext?.id,page,preview},{preserveState:true,preserveScroll:true,replace:true,onSuccess:()=>{if(preview)revealPreview()}})
 const selectTab=(key:string)=>{status.value=statuses.includes(key)?key:'';assignee.value=key==='mine'?props.actorId:'';unbound.value=key==='unbound';checked.value=[];filter()}
 const reset=()=>{q.value='';priority.value='';category.value='';selectTab('all')}
