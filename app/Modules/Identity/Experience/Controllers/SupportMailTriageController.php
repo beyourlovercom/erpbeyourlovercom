@@ -6,6 +6,7 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Orders\Application\MailOrderLinks;
 use App\Modules\Support\Application\SupportMailTicketLinks;
 use App\Modules\Support\Application\SupportMailTimeline;
+use App\Modules\Support\Application\SupportMailThreadProjection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -48,6 +49,29 @@ final class SupportMailTriageController
         return response()->json(['accepted' => array_column($rows, 'id')])->header('Cache-Control', 'private, no-store');
     }
 
+    public function threads(Request $request, SupportMailThreadProjection $projection)
+    {
+        $this->mailbox();
+        abort_unless($projection->enabled(), 404);
+        $key = (string)config('support_triage.push_key');
+        abort_unless(strlen($key) >= 32 && hash_equals($key,(string)$request->bearerToken()), 403);
+        abort_unless((string)config('support_triage.pilot_subject') === '', 403);
+        abort_if(strlen($request->getContent()) > 18000, 413);
+        abort_unless($request->isJson() && array_diff(array_keys($request->all()),['version','rows']) === [], 422);
+        $payload=$request->validate([
+            'version'=>'required|integer|in:2',
+            'rows'=>'required|array|min:1|max:50',
+            'rows.*'=>'required|array:id,parent_id,sender_verified',
+            'rows.*.id'=>['required','string','distinct','regex:/^[a-f0-9]{32}$/D'],
+            'rows.*.parent_id'=>['present','nullable','string','regex:/^[a-f0-9]{32}$/D'],
+            'rows.*.sender_verified'=>'required|boolean',
+        ]);
+        foreach ($payload['rows'] as $row) {
+            abort_unless($row['sender_verified'] === false && $row['parent_id'] !== $row['id'], 422);
+        }
+        return response()->json($projection->accept($payload['rows']))->header('Cache-Control','private, no-store');
+    }
+
     private function vita(Request $request): User
     {
         $this->mailbox();
@@ -65,6 +89,7 @@ final class SupportMailTriageController
         $all = $request->query('view') === 'all';
         $mailbox = $this->mailbox();
         $ticketLinksEnabled = app(SupportMailTimeline::class)->availableTo($user);
+        $suggestionsEnabled = $ticketLinksEnabled && app(SupportMailThreadProjection::class)->enabled();
         $query = DB::table('support_mail_index');
         if (!$all) {
             $query->whereNotExists(fn ($links) => $links->selectRaw('1')->from('mail_business_links')
@@ -86,7 +111,7 @@ final class SupportMailTriageController
             return $mail;
         });
         return \Inertia\Inertia::render('Identity/Account/SupportTriage', compact(
-            'messages', 'all', 'canSwitch', 'canLink', 'ticketLinksEnabled',
+            'messages', 'all', 'canSwitch', 'canLink', 'ticketLinksEnabled', 'suggestionsEnabled',
         ))->toResponse($request)->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
     }
 
@@ -106,24 +131,43 @@ final class SupportMailTriageController
     {
         $actor = $this->vita($request);
         $input = $request->validate([
-            'op' => 'required|in:list,search,add,remove'.($field === 'tickets' ? ',replace' : ''),
-            'query' => 'required_if:op,search,replace|string|max:100',
-            'ids' => 'required_if:op,add,remove,replace|array|min:1|max:20',
+            'op' => 'required|in:list,search,add,remove'.($field === 'tickets' ? ',replace,confirm_candidate' : ''),
+            'query' => 'required_if:op,search,replace,confirm_candidate|string|max:100',
+            'ids' => 'required_if:op,add,remove,replace,confirm_candidate|array|min:1|max:20',
             'ids.*' => 'required|integer|distinct|min:1',
-            'revision' => 'required_if:op,add,remove,replace|integer|min:0',
+            'revision' => 'required_if:op,add,remove,replace,confirm_candidate|integer|min:0',
         ]);
         $result = DB::transaction(function () use ($actor, $input, $message, $field, $link) {
             $query = DB::table('support_mail_index')->where('id', $message);
             $row = (clone $query)->lockForUpdate()->first();
             abort_unless($row, 404);
             $rev = (int) $row->revision;
-            $change = in_array($input['op'], ['add', 'remove', 'replace'], true);
+            $change = in_array($input['op'], ['add', 'remove', 'replace', 'confirm_candidate'], true);
             abort_if($change && (int) $input['revision'] !== $rev, 409, '邮件关联已变更，请刷新。');
-            $result = $link($actor, $this->mailbox(), $input);
+            $mailbox = $this->mailbox();
+            if ($input['op'] === 'confirm_candidate') {
+                abort_unless($field === 'tickets' && $actor->hasPermission('customers.operate'), 403);
+                $suggestion=app(SupportMailThreadProjection::class)->suggestionsFor($actor,$mailbox,$message,true);
+                abort_unless($suggestion && count($input['ids']) === 1 && $suggestion['orderNumber'] === $input['query']
+                    && in_array((int)$input['ids'][0],array_column($suggestion['candidates'],'id'),true),
+                    409,'候选工单已变化，请刷新核对。');
+                $input['op']='add';
+                $input['candidate_only']=true;
+            }
+            $result = $link($actor, $mailbox, $input);
             if ($change) {
                 $query->update(['revision' => ++$rev]);
             }
-            return [$field => $result, 'revision' => $rev];
+            $payload=[$field=>$result,'revision'=>$rev];
+            if ($field === 'tickets') {
+                $enabled=app(SupportMailThreadProjection::class)->enabled() && app(SupportMailTimeline::class)->availableTo($actor);
+                $payload['suggestionsEnabled']=$enabled;
+                $payload['canManageTickets']=$enabled && $actor->hasPermission('customers.operate');
+                if ($input['op'] === 'list' && $enabled) {
+                    $payload['suggestion']=app(SupportMailThreadProjection::class)->suggestionsFor($actor,$mailbox,$message);
+                }
+            }
+            return $payload;
         });
         return response()->json($result)->header('Cache-Control', 'private, no-store');
     }

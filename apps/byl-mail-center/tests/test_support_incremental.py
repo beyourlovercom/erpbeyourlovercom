@@ -71,6 +71,19 @@ class SupportIncremental(unittest.TestCase):
             self.assertEqual(len(accepted),1)
             self.assertEqual(Provider.fetched,[101,103])
             self.assertNotIn("PRIVATE FIXTURE BODY",repr(accepted))
+            staged=[]
+            def failed_thread(packet):
+                staged.append(packet)
+                raise TimeoutError()
+            failure=run_once(store,BOX,"erp-18",state,guard,receiver,thread_exchange=failed_thread,factory=Provider)
+            self.assertTrue(failure["thread_projection_failed"])
+            self.assertEqual(failure["projected"],0)
+            def accept_thread(packet):
+                self.assertEqual(packet,staged[0])
+                return {"version":2,"accepted":[r["id"] for r in packet["rows"]]}
+            restored=run_once(store,BOX,"erp-18",state,guard,receiver,thread_exchange=accept_thread,factory=Provider)
+            self.assertEqual(restored["thread_projected"],1)
+            self.assertEqual(run_once(store,BOX,"erp-18",state,guard,receiver,thread_exchange=accept_thread,factory=Provider)["thread_projected"],0)
             Provider.epoch = 11
             with self.assertRaises(SyncFailure):
                 run_once(store,BOX,"erp-18",state,guard,receiver,factory=Provider)

@@ -105,6 +105,9 @@ if (app()->environment(['local','testing'])) {
 Route::post('/integration/support-mail/index', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'ingest'])
     ->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class)
     ->middleware('throttle:30,1,support-mail-push');
+Route::post('/integration/support-mail/threads', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'threads'])
+    ->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class)
+    ->middleware('throttle:30,1,support-mail-thread-push');
 Route::middleware('auth')->prefix('/exmail/support-triage')->group(function (): void {
     Route::get('/', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'index']);
     Route::post('/{message}/orders', [\App\Modules\Identity\Experience\Controllers\SupportMailTriageController::class, 'order'])

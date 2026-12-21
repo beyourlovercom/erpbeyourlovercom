@@ -53,6 +53,11 @@ async function runFoundation() {
     if (process.env.BYL_E2E_SUITE === 'mailbox-offline') env.BYL_MAIL_CENTER_PILOT = 'false';
     if (['ticket-os'].includes(process.env.BYL_E2E_SUITE)) env.ERP_TICKET_OS_ENABLED = 'true';
     if (process.env.BYL_E2E_SUITE === 'ticket-os' && process.env.BYL_E2E_TICKET_SIMPLE === '1') env.ERP_TICKET_OS_SIMPLE_OPERATIONS_ENABLED = 'true';
+    if (process.env.BYL_E2E_SUITE === 'ticket-os' && process.env.BYL_E2E_TICKET_MAIL === '1') {
+        Object.assign(env, { ERP_TICKET_OS_SUPPORT_MAIL_INTEGRATION_ENABLED:'true', ERP_TICKET_OS_SUPPORT_REPLY_RECEIPTS_ENABLED:'true',
+            SUPPORT_TRIAGE_ENABLED:'true', SUPPORT_TRIAGE_MAILBOX_ID:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            SUPPORT_TRIAGE_VITA_ID:'1', SUPPORT_MAIL_THREAD_SUGGESTIONS:'true' });
+    }
     if (process.env.BYL_E2E_SUITE === 'orders-master') {
         env.ERP_ORDER_FIELD_REGISTRY_LOCAL_PILOT = 'true';
     }
@@ -190,6 +195,9 @@ async function runFoundation() {
             : [playwrightCli, 'test', '--project=chromium'];
     // Narrow an isolated Global Grid Dev run to a named regression without
     // skipping database provisioning or disposable runtime cleanup.
+    if (suite === 'ticket-os' && process.env.BYL_E2E_TICKET_MAIL === '1') {
+        testArgs.push('--grep','R4–R5 authorized conversation');
+    }
     if (suite === 'global-grid' && process.env.BYL_E2E_GREP) {
         testArgs.push('--grep', process.env.BYL_E2E_GREP);
         process.stdout.write(`E2E_GREP=${process.env.BYL_E2E_GREP}\n`);

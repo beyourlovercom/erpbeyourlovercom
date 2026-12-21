@@ -187,6 +187,36 @@ DB::transaction(function () use ($runId, $activePassword, $inactivePassword): vo
         ]);
     }
 
+    if (getenv('BYL_E2E_SUITE') === 'ticket-os' && getenv('BYL_E2E_TICKET_MAIL') === '1') {
+        if ((int)$authorized->id !== 1) failClosed('unexpected disposable Support actor');
+        $box=str_repeat('a',32);
+        $parent=str_repeat('1',32);
+        $child=str_repeat('2',32);
+        $projected=str_repeat('3',32);
+        $order=Order::query()->create(['customer_id'=>null,'external_order_number'=>'SUPPORT-E2E-ORDER',
+            'internal_order_number'=>'SUPPORT-E2E-PRIVATE','source_type'=>'manual','order_kind'=>'customer',
+            'order_date'=>'2026-12-17','order_status'=>'completed','currency'=>'USD']);
+        $service=app(\App\Modules\Support\Application\SupportTicketService::class);
+        $links=app(\App\Modules\Support\Application\TicketOS\TicketOrderLinkService::class);
+        $ticket=$service->create(['subject'=>'E2E Support thread ticket','priority'=>'normal'],$authorized);
+        $alternate=$service->create(['subject'=>'E2E Support alternate ticket','priority'=>'normal'],$authorized);
+        $links->link($authorized,$ticket,$order);
+        $links->link($authorized,$alternate,$order);
+        app(\App\Modules\Support\Application\TicketOS\TicketDiagnosisService::class)->note($authorized,$ticket,'E2E private note');
+        DB::table('support_mail_index')->insert([
+            ['id'=>$parent,'received_at'=>1797800000,'direction'=>'inbox','subject'=>'E2E parent #SUPPORT-E2E-ORDER',
+                'thread_parent_id'=>null,'thread_projected_at'=>now()],
+            ['id'=>$child,'received_at'=>1797800200,'direction'=>'inbox','subject'=>'E2E followup #SUPPORT-E2E-ORDER',
+                'thread_parent_id'=>$parent,'thread_projected_at'=>now()],
+            ['id'=>$projected,'received_at'=>1797800300,'direction'=>'inbox','subject'=>'E2E exact #SUPPORT-E2E-ORDER',
+                'thread_parent_id'=>null,'thread_projected_at'=>now()],
+        ]);
+        DB::table('mail_business_links')->insert(['mailbox'=>$box,'message'=>$parent,'object_type'=>'support_ticket',
+            'object_id'=>$ticket->id,'actor_id'=>$authorized->id,'linked_at'=>now()]);
+        DB::table('support_reply_receipts')->insert(['mailbox'=>$box,'source_message_id'=>$parent,
+            'job_id'=>str_repeat('4',32),'actor_id'=>$authorized->id,'accepted_at'=>1797800100]);
+    }
+
     if (getenv('BYL_E2E_SUITE') === 'ticket-os-claims') {
         $client=\App\Modules\Customers\Infrastructure\Models\Customer::query()->create(['name'=>'E2E Claim Customer','source_type'=>'manual']);
         $old=\App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->create(['slug'=>'e2e-claim-old','code'=>'E2E-CLAIM-OLD','name'=>'E2E Original Warehouse','country_code'=>'US','is_active'=>true]);

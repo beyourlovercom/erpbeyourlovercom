@@ -161,7 +161,9 @@ final class TicketWorkbenchController
             'mailTimeline' => app(SupportMailTimeline::class)->detail($actor, $ticket->id, $links->isNotEmpty() && $orders->count() === $links->unique()->count()),
             'simpleOperationsEnabled' => (bool) config('ticket_os.simple_operations_enabled'),
             'canRegisterLostParcel' => (bool) config('ticket_os.simple_operations_enabled') && $actor->can('logistics.view'),
-            'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get(),
+            'notes' => DB::table('support_ticket_notes')->where('support_ticket_id', $ticket->id)->orderByDesc('id')->get()
+                ->map(fn ($note) => (array) $note + ['recordedAt' => $note->created_at
+                    ? \Illuminate\Support\Carbon::parse($note->created_at, config('app.timezone', 'UTC'))->timestamp : 0]),
             'categories' => TicketDiagnosisService::CATEGORIES, 'responsibilities' => TicketDiagnosisService::RESPONSIBILITIES,
 
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),

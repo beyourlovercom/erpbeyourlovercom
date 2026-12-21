@@ -121,6 +121,9 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
+            'canSuggestTickets' => $mailbox === SupportTriageAccess::mailbox()
+                && app(\App\Modules\Support\Application\SupportMailThreadProjection::class)->enabled()
+                && app(\App\Modules\Support\Application\SupportMailTimeline::class)->availableTo($request->user()),
             'canOpenSupportAllMail' => $mailbox === SupportTriageAccess::mailbox()
                 && (SupportTriageAccess::allows($request->user()) || SupportTriageAccess::canSwitch($request->user())),
         ])->toResponse($request)->header('Cache-Control', 'no-store, private');

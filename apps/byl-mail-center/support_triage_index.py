@@ -30,6 +30,23 @@ def https_sender(origin, bearer):
     return send
 
 
+def https_thread_sender(origin, bearer):
+    if origin != "https://erp.beyourlover.com" or len(bearer) < 32:
+        raise ValueError("invalid ERP projection destination")
+    opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+
+    def send(packet):
+        payload = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()
+        request = urllib.request.Request(origin + "/integration/support-mail/threads", data=payload,
+                                         headers={"Authorization": "Bearer " + bearer,
+                                                  "Content-Type": "application/json", "Accept": "application/json"})
+        with opener.open(request, timeout=15) as response:
+            if response.status != 200:
+                raise RuntimeError("thread evidence rejected")
+            return json.loads(response.read(8192))
+    return send
+
+
 def run_batch(store, mailbox, actor, checkpoint, send, only_id=None, activation=None):
     if not re.fullmatch("[a-f0-9]{32}", mailbox) or actor != "erp-18":
         raise ValueError("invalid Support binding")

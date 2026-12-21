@@ -5,6 +5,7 @@ import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { appendMailQuote, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
@@ -38,6 +39,7 @@ const props = defineProps<{
     canOrders: boolean
     canSwitch?: boolean
     canOpenSupportAllMail?: boolean
+    canSuggestTickets?: boolean
     canShareWithGreta?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
@@ -482,6 +484,7 @@ async function send() {
       </template>
       <template #reader-extra>
         <div v-if="selected" class="reader-extra">
+          <SupportTicketSuggestion v-if="canSuggestTickets && view === 'inbox'" :message-id="selected.id"/>
           <details v-if="canShareWithGreta && view === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
             <summary>共享给 Greta</summary><div>
               <button :disabled="gretaShareBusy" @click="shareWithGreta(selected.message_id, true)">仅共享正文</button>

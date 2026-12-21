@@ -57,7 +57,7 @@ def activate_once(store, mailbox, actor, state, guard, **transport):
         db.execute("INSERT INTO activation VALUES (?,?,?)", (mailbox, a.epoch, a.floor))
         return a
 
-def run_once(store, mailbox, actor, state, guard, send, **transport):
+def run_once(store, mailbox, actor, state, guard, send, *, thread_exchange=None, **transport):
     prior = check_archive(store, mailbox, actor, guard)
     with closing(sqlite3.connect(str(state), timeout=20)) as db:
         rows = db.execute("SELECT mailbox,epoch,floor FROM activation LIMIT 2").fetchall()
@@ -67,4 +67,14 @@ def run_once(store, mailbox, actor, state, guard, send, **transport):
     result = sync_folder(store, mailbox, folder="INBOX", guard=guard, activation=activation, **transport)
     guard()
     projected = run_batch(store, mailbox, actor, state, send, activation=activation)
-    return {"processed": result["processed"], "more": result["more"], "projected": projected}
+    outcome = {"processed": result["processed"], "more": result["more"], "projected": projected}
+    if thread_exchange is not None:
+        # Separate ACK state. A V2 error cannot negate an accepted V1 inbox/index batch.
+        try:
+            from support_reply_projection import run_reply_batch
+            guard()
+            outcome["thread_projected"] = run_reply_batch(store, mailbox, actor, state, thread_exchange,
+                                                            enabled=True, peer_version=2, activation=activation)
+        except Exception:
+            outcome["thread_projection_failed"] = True
+    return outcome

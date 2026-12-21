@@ -268,5 +268,17 @@
     "growth_bound": "One record per original shipment and tracking identity; at most one manually recorded completion.",
     "retention": "Preserve loss and completion actor and time; exports are generated on demand.",
     "recovery": "Disable simple operations. Preserve populated records and original shipments; forward repair only."
+  },
+  "2026_12_21_140000_create_support_reply_receipts.php": {
+    "classification": "L2",
+    "growth_bound": "At most one minimal record per newly submitted authorized Vita Support reply job; opaque mailbox, source and job IDs, actor and first verified accepted timestamp only. Reads update no more than existing rows; no body, address, credentials or historical inference.",
+    "retention": "Retain observed receipt evidence with the associated Support order and ticket audit history. No automatic purge or reassociation.",
+    "recovery": "Disable ERP_TICKET_OS_SUPPORT_REPLY_RECEIPTS_ENABLED; keep populated table. Restore verified ERP and Support service snapshots, reconcile opaque IDs, never synthesize unknown historical receipts."
+  },
+  "2026_12_21_140100_add_support_mail_thread_evidence.php": {
+    "classification": "L1",
+    "growth_bound": "Three bounded fields per existing Support inbox index row. Opaque exact archive parent ID, projection time and conflict flag only; no raw Message-ID, headers, sender addresses, or body.",
+    "retention": "Preserve first observed parent and conflict marker, with original index and manual link history. Manual revocation remains authoritative; no automated association.",
+    "recovery": "Disable SUPPORT_MAIL_THREAD_SUGGESTIONS and BYL_SUPPORT_THREAD_SUGGESTIONS independently; keep existing populated evidence, do not reset the local acknowledged projection state or archive epoch."
   }
 }

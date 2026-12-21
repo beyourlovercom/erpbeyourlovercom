@@ -124,6 +124,46 @@ class VitaSupportOutboxTest extends TestCase
             && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
             && $x['idempotency_key']==='same-idempotency' && !isset($x['message']['from']));
     }
+    public function test_future_reply_receipt_is_scoped_and_requires_explicit_acceptance_time(): void
+    {
+        config(['ticket_os.support_mail_integration_enabled'=>true, 'ticket_os.support_reply_receipts_enabled'=>true]);
+        $source = str_repeat('d', 32);
+        $other = str_repeat('e', 32);
+        $historical = str_repeat('f', 32);
+        \Illuminate\Support\Facades\DB::table('support_mail_index')->insert([
+            ['id'=>$source, 'received_at'=>1797591500, 'direction'=>'inbox', 'subject'=>'Parent'],
+            ['id'=>$other, 'received_at'=>1797591500, 'direction'=>'inbox', 'subject'=>'Other'],
+        ]);
+        $phase = 'initial';
+        Http::fake(function (Request $x) use (&$phase, $historical) {
+            if ($x->method()==='POST') return Http::response(['id'=>self::JOB, 'status'=>'submitted'],202);
+            $jobs = [['id'=>$historical,'state'=>'accepted','accepted_at'=>1797591550]];
+            if ($phase==='without_time') $jobs[]=['id'=>self::JOB,'state'=>'accepted','created_at'=>1797591500];
+            if ($phase==='accepted') $jobs[]=['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797591900];
+            return Http::response($this->attestation(['jobs'=>$jobs]));
+        });
+        $gateway=app(VitaSupportOutbox::class);
+        $draft=$this->draft();
+        $draft['reply_to']=$source;
+        self::assertSame(202,$gateway->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        $this->assertDatabaseHas('support_reply_receipts',[
+            'mailbox'=>self::BOX,'actor_id'=>$this->vita->id,'source_message_id'=>$source,'job_id'=>self::JOB,'accepted_at'=>null]);
+        $this->assertDatabaseCount('support_reply_receipts',1); // No historical or guessed join.
+        $phase='without_time';
+        self::assertSame(200,$gateway->call($this->vita,self::BOX,'GET')['status']);
+        $this->assertDatabaseHas('support_reply_receipts',['job_id'=>self::JOB,'accepted_at'=>null]);
+        $phase='accepted';
+        self::assertSame(200,$gateway->call($this->vita,self::BOX,'GET')['status']);
+        $this->assertDatabaseHas('support_reply_receipts',['job_id'=>self::JOB,'accepted_at'=>1797591900]);
+        $projection=app(\App\Modules\Support\Application\SupportReplyReceipts::class);
+        $projection->remember($this->vita,self::BOX,$other,['id'=>self::JOB,'state'=>'submitted'],false);
+        $projection->remember($this->vita,self::BOX,$other,['id'=>$historical,'state'=>'accepted','accepted_at'=>1797591800],false);
+        $projection->observe($this->other,self::BOX,[['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797592000]]);
+        $projection->observe($this->vita,str_repeat('a',32),[['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797592000]]);
+        $this->assertDatabaseHas('support_reply_receipts',['job_id'=>self::JOB,'source_message_id'=>$source,'accepted_at'=>1797591900]);
+        $this->assertDatabaseCount('support_reply_receipts',1);
+    }
+
     public function test_workspace_renders_vita_identity_only_when_sender_capability_is_live(): void
     {
         $this->withoutVite();
