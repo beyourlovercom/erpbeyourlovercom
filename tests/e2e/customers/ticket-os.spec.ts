@@ -251,6 +251,7 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.setViewportSize({width:390,height:844})
     await page.getByRole('button',{name:'T57 browser fixture',exact:true}).click()
     await expect(ticketPreview).toBeVisible()
+    await expect(ticketPreview.getByText('T57 browser fixture',{exact:true}).first()).toBeVisible()
     expect((await ticketPreview.boundingBox())?.width).toBeLessThanOrEqual(390)
     await page.keyboard.press('Escape')
     await expect(ticketPreview).toHaveCount(0)
