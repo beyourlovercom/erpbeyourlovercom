@@ -50,28 +50,66 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
       await page.getByRole('button',{name:'保存工单',exact:true}).click()
       await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     }
+    // Real persisted account layout from the old UI: number, status and creation date visible,
+    // subject explicitly hidden, unrelated widths and pinned identity already personalized.
+    const prefPath='/ui/preferences/grid.ticket-os.all.v1'
+    const legacyLayout={version:1,columns:[
+      {colId:'number',hide:false,width:132,sort:null},
+      {colId:'status',hide:false,width:106,sort:null},
+      {colId:'opened_at',hide:false,width:116,sort:null},
+      {colId:'subject',hide:true,width:180,sort:null},
+      ...['order_number','assignee','customer_name','priority'].map(colId=>({colId,hide:true,width:125,sort:null})),
+    ],pinnedLeft:1,pinnedRight:0,fixedLeftIds:['number'],fixedRightIds:[],density:'compact',pageSize:20}
+    const saved=await page.evaluate(async ({path,value})=>{
+      const prior=await (await fetch(path,{headers:{Accept:'application/json'}})).json()
+      const token=decodeURIComponent(document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=')??'')
+      const response=await fetch(path,{method:'PUT',headers:{Accept:'application/json','Content-Type':'application/json','X-XSRF-TOKEN':token},body:JSON.stringify({value,baseRevision:prior.revision})})
+      return response.status
+    },{path:prefPath,value:legacyLayout})
+    expect(saved).toBe(200)
+    await page.setViewportSize({width:1600,height:1000})
     await page.goto('/ticket-os?q=UI8%20preview')
     const pane=page.getByTestId('ticket-detail-pane')
     await expect(pane.getByRole('heading',{name:'UI8 preview B',exact:true})).toBeVisible()
-    await page.getByLabel('右侧处理工单').selectOption({label:await page.getByLabel('右侧处理工单').locator('option').filter({hasText:'UI8 preview A'}).textContent()??''})
+    await expect(page.getByLabel('右侧处理工单')).toHaveCount(0)
+    await expect(page.locator('.ag-header-cell[col-id="subject"]')).toHaveText('工单主题')
+    await expect(page.locator('.ag-pinned-left-header .ag-header-cell[col-id="number"]')).toBeVisible()
+    await expect(page.locator('.ag-header-cell[col-id="status"]')).toBeVisible()
+    await expect(page.locator('.ag-header-cell[col-id="opened_at"]')).toBeVisible()
+    await expect(page.locator('.ag-header-cell[col-id="subject"]')).toBeVisible()
+    await expect(page.locator('.ag-header-cell[col-id="order_number"]')).toHaveCount(0)
+    const before=await page.evaluate(async path=>(await (await fetch(path,{headers:{Accept:'application/json'}})).json()).value,prefPath)
+    expect(before.columns.map((c:{colId:string;hide:boolean;width:number})=>({colId:c.colId,hide:c.hide,width:c.width}))).toEqual(legacyLayout.columns.map(({colId,hide,width})=>({colId,hide,width})))
+    for(const col of legacyLayout.columns.filter(c=>!c.hide||c.colId==='subject')){
+      await expect(page.locator('.ag-header-cell[col-id="'+col.colId+'"]')).toHaveCSS('width',col.width+'px')
+    }
+    expect(before.fixedLeftIds).toEqual(['number'])
+    await page.getByRole('button',{name:'UI8 preview A',exact:true}).click()
     await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeVisible()
     await expect(pane.locator('.ticket-mail-panel')).toHaveCount(0)
     const next = page.locator('.ag-cell[col-id="subject"]').filter({hasText:'UI8 preview B'}).first()
     await expect(next).toBeVisible()
     await pane.getByPlaceholder('仅限 ERP 内部处理记录').fill('Synthetic unsaved draft')
     page.once('dialog', d=>d.dismiss())
-    await next.click()
+    await next.getByRole('button',{name:'UI8 preview B',exact:true}).click()
     await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeVisible()
     await expect(pane.getByPlaceholder('仅限 ERP 内部处理记录')).toHaveValue('Synthetic unsaved draft')
     await pane.getByRole('button',{name:'添加备注'}).click()
     await expect(pane.getByText('Synthetic unsaved draft',{exact:true})).toBeVisible()
     await expect(page).toHaveURL(/\/ticket-os\?[^#]*preview=/)
-    await next.click()
+    await next.focus()
+    await next.press('Enter')
     await expect(pane.getByRole('heading',{name:'UI8 preview B',exact:true})).toBeVisible()
     page.once('dialog',d=>d.accept())
     await pane.getByRole('button',{name:'标记已解决',exact:true}).click()
     await expect(pane.getByLabel('状态',{exact:true})).toHaveValue('resolved')
     await expect(page).toHaveURL(/\/ticket-os\?[^#]*preview=/)
+    await page.setViewportSize({width:390,height:844})
+    await page.locator('.ag-body-horizontal-scroll-viewport').evaluate(el=>{el.scrollLeft=el.scrollWidth})
+    await page.getByRole('button',{name:'UI8 preview A',exact:true}).click()
+    await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeVisible()
+    await expect(pane.getByRole('heading',{name:'UI8 preview A',exact:true})).toBeInViewport()
+    await expect(page.getByLabel('右侧处理工单')).toHaveCount(0)
     const dark = ['/ticket-os?view=mail','/ticket-os?view=settings','/ticket-os/claims']
     if (process.env.BYL_E2E_TICKET_SIMPLE !== '1') dark.push('/ticket-os/reports','/ticket-os/lost-parcels')
     for (const path of dark) expect((await context.request.get(path)).status()).toBe(404)
