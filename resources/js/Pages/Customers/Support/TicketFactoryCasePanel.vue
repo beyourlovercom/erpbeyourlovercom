@@ -107,6 +107,8 @@ async function downloadFactoryWorkbook(caseId:number) {
   <p v-if="loading">读取中…</p>
   <p v-if="error" role="alert" class="erp-field-error">{{error}}</p>
   <p v-if="notice" role="status">{{notice}}</p>
+  <a v-if="cases.length" :href="url+'/export-csv'" class="erp-btn erp-btn-secondary">下载本工单工厂质量 CSV</a>
+  <p v-if="cases.length" class="text-sm">CSV 按订单和 SKU 汇总，未登记赔偿结果留空。对外文件只含故障分类与证据登记号，原始证据仍在此页由人工核对下载。</p>
   <div v-for="row in cases" :key="row.id" class="factory-case">
     <strong>{{row.external_order_number}} · {{row.sku}} × {{row.replacement_quantity}}</strong>
     <p>{{row.issue_reason}}</p>

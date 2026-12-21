@@ -252,6 +252,14 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     const csv=await download.body()
     expect(Array.from(csv.subarray(0,3))).toEqual([239,187,191])
     expect(csv.toString('utf8')).toContain('T57 browser fixture')
+    for(const name of ['下载本期工厂质量总表 CSV','下载本期物流丢件总表 CSV']) {
+        const link=page.getByRole('link',{name,exact:true})
+        await expect(link).toHaveAttribute('href', /period=month/u)
+        const response=await context.request.get((await link.getAttribute('href'))!)
+        expect(response.ok()).toBeTruthy()
+        expect(response.headers()['content-disposition']).toMatch(/\.csv/u)
+        expect(Array.from((await response.body()).subarray(0,3))).toEqual([239,187,191])
+    }
     await expect(page.locator('#main-content').getByRole('link',{name:'返回工单中心',exact:true})).toHaveAttribute('href','/ticket-os')
     await expect(page.locator('#main-content').getByRole('link',{name:'导出本期 CSV',exact:true})).toBeVisible()
     await guard.assertClean()

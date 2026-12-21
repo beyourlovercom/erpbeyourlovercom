@@ -16,9 +16,12 @@ Route::middleware(['web', 'auth'])->prefix('/ticket-os')->name('ticket-os.')->gr
     Route::get('/reports/export', [\App\Modules\Support\Experience\Controllers\TicketOperationsReportController::class, 'export'])->name('reports.export');
     Route::get('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'index'])->name('lost-parcels.index');
     Route::post('/lost-parcels', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'store'])->name('lost-parcels.store');
+    Route::get('/factory-cases/export-csv', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'csvAll'])->name('factory-cases.csv-all');
+    Route::get('/lost-parcels/export-csv', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'csv'])->name('lost-parcels.csv');
     Route::get('/lost-parcels/export', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'export'])->name('lost-parcels.export');
     Route::patch('/lost-parcels/{record}/complete', [\App\Modules\Support\Experience\Controllers\TicketLostParcelController::class, 'complete'])->whereNumber('record')->name('lost-parcels.complete');
     Route::get('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'index'])->whereNumber('ticket')->name('factory-cases.index');
+    Route::get('/{ticket}/factory-cases/export-csv', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'csv'])->whereNumber('ticket')->name('factory-cases.csv');
     Route::post('/{ticket}/factory-cases', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'store'])->whereNumber('ticket')->name('factory-cases.store');
     Route::get('/{ticket}/factory-cases/{case}/evidence', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'evidence'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.evidence');
     Route::post('/{ticket}/factory-cases/{case}/export', [\App\Modules\Support\Experience\Controllers\TicketFactoryCaseController::class, 'export'])->whereNumber('ticket')->whereNumber('case')->name('factory-cases.export');

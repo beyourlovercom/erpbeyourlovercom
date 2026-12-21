@@ -171,6 +171,23 @@ final class TicketFactoryCaseTest extends TestCase
             } finally { unlink($file); }
         }
 
+        $csv=$this->get($url.'/export-csv')->assertOk()->streamedContent();
+        self::assertStringStartsWith("\xEF\xBB\xBF",$csv);
+        self::assertStringContainsString("'000123456789",$csv);
+        self::assertStringContainsString("'0000123",$csv);
+        self::assertStringContainsString('功能失效',$csv);
+        self::assertStringNotContainsString('customer@example.invalid',$csv);
+        self::assertStringNotContainsString($case->evidence_path,$csv);
+        $this->get('/ticket-os/factory-cases/export-csv?period=month&month=2027-01')->assertForbidden();
+        $actor->roles()->first()->permissions()->attach(Permission::query()->firstOrCreate(['key'=>'analysis.view'],['label'=>'analysis.view']));
+        $actor=$actor->fresh();
+        $global=$this->actingAs($actor)->get('/ticket-os/factory-cases/export-csv?period=month&month=2027-01')->assertOk()->streamedContent();
+        // Current cutoff is exclusive; advance after creation to include the newly registered case.
+        $this->travel(1)->minute();
+        $global=$this->get('/ticket-os/factory-cases/export-csv?period=month&month=2027-01')->assertOk()->streamedContent();
+        self::assertStringContainsString("'0000123",$global);
+        $historic=$this->get('/ticket-os/factory-cases/export-csv?period=month&month=2026-12')->assertOk()->streamedContent();
+        self::assertStringNotContainsString("'0000123",$historic);
         $this->assertDatabaseCount('order_note_entries',1);
         self::assertEquals($case,DB::table('support_ticket_factory_cases')->first());
         DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket)->delete();
@@ -199,4 +216,29 @@ final class TicketFactoryCaseTest extends TestCase
         $this->assertDatabaseCount('support_ticket_factory_cases',0);
         $this->assertSame([],Storage::disk('local')->allFiles('ticket-os/factory-evidence'));
     }
+
+    public function test_csv_aggregates_distinct_case_evidence_per_order_sku_without_creating_compensation(): void
+    {
+        $actor=$this->actor(true);
+        [$ticket,$order,$diag]=$this->fixture($actor);
+        $url='/ticket-os/'.$ticket.'/factory-cases';
+        $this->actingAs($actor)->postJson($url,['diagnosis_id'=>$diag,'replacement_quantity'=>1,'evidence'=>$this->upload()])->assertCreated();
+        $item=DB::table('support_ticket_diagnoses')->where('id',$diag)->value('order_item_id');
+        $second=DB::table('support_ticket_diagnoses')->insertGetId(['support_ticket_id'=>$ticket,'order_item_id'=>$item,
+            'category'=>'structure','symptom'=>'Other synthetic','responsibility'=>'factory','verified_defective_units'=>1,
+            'recorded_by'=>$actor->id,'created_at'=>now(),'updated_at'=>now()]);
+        $this->postJson($url,['diagnosis_id'=>$second,'replacement_quantity'=>1,'evidence'=>$this->upload('second')])->assertCreated();
+        $csv=$this->get($url.'/export-csv')->assertOk()->streamedContent();
+        $fp=fopen('php://memory','r+');fwrite($fp,substr($csv,3));rewind($fp);
+        $header=fgetcsv($fp,0,',','"','');$values=fgetcsv($fp,0,',','"','');$row=array_combine($header,$values);
+        self::assertFalse(fgetcsv($fp,0,',','"',''));fclose($fp);
+        self::assertSame('2',$row['故障数量（件）']);
+        self::assertSame('',$row['已补偿数量（件）']);
+        self::assertSame('',$row['待补偿数量（件）']);
+        self::assertSame('',$row['赔偿进度']);
+        self::assertSame(2,substr_count($row['证据文件'],'证据登记#'));
+        self::assertStringContainsString('结构问题',$row['质量问题原因']);
+        $this->assertDatabaseCount('support_ticket_factory_cases',2);
+    }
+
 }

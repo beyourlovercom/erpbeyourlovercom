@@ -149,6 +149,20 @@ final class TicketLostParcelTest extends TestCase
         $this->patch($close,['confirm_compensated'=>true])->assertStatus(303);
         self::assertEquals($before, DB::table('ticket_os_lost_parcels')->where('id',$id)->first());
         $this->get(self::URL.'/export?warehouse_id='.$one['warehouse'])->assertNotFound();
+        $csv=$this->get(self::URL.'/export-csv')->assertOk()->streamedContent();
+        self::assertStringStartsWith("\xEF\xBB\xBF",$csv);
+        self::assertStringContainsString("'=WEB-A",$csv);
+        self::assertStringContainsString("'=001-TRACK",$csv);
+        self::assertStringContainsString('#5101',$csv);
+        self::assertStringContainsString('已完结',$csv);
+        self::assertStringContainsString('待赔偿',$csv);
+        self::assertStringNotContainsString('DO-NOT-SEND',$csv);
+        $completed=$this->get(self::URL.'/export-csv?status=completed')->assertOk()->streamedContent();
+        self::assertStringContainsString("'=WEB-A",$completed);
+        self::assertStringNotContainsString("'=WEB-B",$completed);
+        $this->get(self::URL.'/export-csv?period=month&month='.\App\Modules\Support\Application\TicketOS\TicketOperationsReport::currentMonth())->assertForbidden();
+        $this->actingAs($denied)->get(self::URL.'/export-csv')->assertForbidden();
+        $this->actingAs($owner);
         $this->assertDatabaseHas('shipments',['id'=>$one['shipment'],'shipment_status'=>'shipped','tracking_number'=>'=001-TRACK']);
         $this->assertDatabaseHas('orders',['id'=>$one['order'],'order_status'=>'shipped']);
     }
