@@ -73,7 +73,7 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
     await expect(pane.getByRole('heading',{name:'UI8 preview B',exact:true})).toBeVisible()
     await expect(page.getByLabel('右侧处理工单')).toHaveCount(0)
     await expect(page.locator('.ag-header-cell[col-id="subject"]')).toHaveText('工单主题')
-    await expect(page.locator('.ag-pinned-left-header .ag-header-cell[col-id="number"]')).toBeVisible()
+    await expect(page.locator('.ag-grid-pinned-left-cells .ag-header-cell[col-id="number"]')).toBeVisible()
     await expect(page.locator('.ag-header-cell[col-id="status"]')).toBeVisible()
     await expect(page.locator('.ag-header-cell[col-id="opened_at"]')).toBeVisible()
     await expect(page.locator('.ag-header-cell[col-id="subject"]')).toBeVisible()
