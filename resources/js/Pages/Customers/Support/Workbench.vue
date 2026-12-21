@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3'
-import { computed,ref } from 'vue'
+import { computed,ref,onMounted,onUnmounted } from 'vue'
+import type { CellClickedEvent, SuppressKeyboardEventParams } from 'ag-grid-community'
 import GlobalGrid from '../../../Components/DataGrid/GlobalGrid.vue'
-import GlobalGridCell from '../../../Components/DataGrid/GlobalGridCell.vue'
 import { gridColumn,type GridListRow } from '../../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import TicketDetailBody from './TicketDetailBody.vue'
 import type {TicketDetailProps} from './ticketDetailTypes'
 import { label, statuses, priorities } from './ticketWorkbenchLabels'
 type User={id:number;name:string}
-type Ticket={id:number;number:string;subject:string;customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
+type Ticket={id:number;number:string;subject:string;order_numbers:string[];customer_name:string|null;status:string;priority:string;assignee:string|null;opened_at:string|null}
 const props=defineProps<{tickets:{data:Ticket[];per_page:number;total:number;current_page:number;last_page:number};filters:{q?:string;status?:string;assignee?:number;per_page?:number;order?:number;view?:string;priority?:string;category?:string;unbound?:boolean;preview?:number};preview?:TicketDetailProps|null;actorId:number;categories:string[];unboundCount:number;counts:Record<string,number>;users:User[];canOperate:boolean;canViewReports?:boolean;orderContext?:{id:number;number:string;customer_id:number|null}|null}>()
 const q=ref(props.filters.q??'')
 const status=ref(props.filters.status??'')
@@ -25,18 +25,41 @@ const activeTab=computed(()=>unbound.value?'unbound':String(assignee.value)===St
 const tabs=computed(()=>[{key:'all',name:'全部'},{key:'mine',name:'我的工单'},...statuses.map(s=>({key:s,name:label(s)})),{key:'unbound',name:'未绑定订单 ('+props.unboundCount+')'}])
 
 const create=useForm({subject:'',description:'',priority:'normal',assigned_user_id:'',order_number:'',order_id:props.orderContext?.id??''})
-const filter=(page=1,preview?:number)=>router.get('/ticket-os',{q:q.value,status:status.value,assignee:assignee.value,priority:priority.value,category:category.value,unbound:unbound.value?1:0,per_page:perPage.value,order:props.orderContext?.id,page,preview},{preserveState:true,replace:true})
+const filter=(page=1,preview?:number)=>router.get('/ticket-os',{q:q.value,status:status.value,assignee:assignee.value,priority:priority.value,category:category.value,unbound:unbound.value?1:0,per_page:perPage.value,order:props.orderContext?.id,page,preview},{preserveState:true,preserveScroll:true,replace:true})
 const selectTab=(key:string)=>{status.value=statuses.includes(key)?key:'';assignee.value=key==='mine'?props.actorId:'';unbound.value=key==='unbound';checked.value=[];filter()}
 const reset=()=>{q.value='';priority.value='';category.value='';selectTab('all')}
+const panel=ref<InstanceType<typeof TicketDetailBody>|null>(null)
+function canLeave() {
+  if(panel.value?.inFlight || create.processing)return false
+  return !(panel.value?.dirty || (creating.value && create.isDirty)) || window.confirm('有尚未保存的内容，确定放弃并切换吗？')
+}
+const toggleCreate=()=>{if(!canLeave())return;if(creating.value)create.reset();creating.value=!creating.value}
+let stopBefore:(()=>void)|undefined
+const unload=(e:BeforeUnloadEvent)=>{if(panel.value?.dirty || (creating.value && create.isDirty)){e.preventDefault();e.returnValue=''}}
+onMounted(()=>{stopBefore=router.on('before',event=>{if(event.detail.visit.method==='get' && !canLeave())return false});window.addEventListener('beforeunload',unload)})
+onUnmounted(()=>{stopBefore?.();window.removeEventListener('beforeunload',unload)})
 const selectPreview=(id:number)=>{if(id&&id!==props.preview?.ticket.id)filter(props.tickets.current_page,id)}
-const selection=(rows:GridListRow[])=>{checked.value=rows;if(rows.length===1)selectPreview(Number(rows[0].id))}
-const exportPage=()=>{const fields=['number','subject','customer_name','assignee','priority','status','opened_at'] as const;const cell=(v:unknown)=>{let text=String(v??'');if(/^(?:[\s]*[=+@-]|[\t\r\n])/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"'};const lines=[['工单编号','主题','客户','负责人','优先级','状态','创建时间'].map(cell).join(','),...rows.value.map(r=>fields.map(k=>cell(r[k])).join(','))];const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ticket-page-'+props.tickets.current_page+'.csv';a.click();URL.revokeObjectURL(url)}
+const selection=(rows:GridListRow[])=>{checked.value=rows}
+const activateCell=(e:CellClickedEvent<GridListRow>|SuppressKeyboardEventParams<GridListRow>)=>{
+  if(e.event instanceof KeyboardEvent && e.event.key!=='Enter')return
+  if(!e.data || (e.event?.target instanceof Element && e.event.target.closest('a,button,input,select,textarea')) || window.getSelection()?.toString())return
+  selectPreview(Number(e.data.id))
+}
+const keyboardPreview=(e:SuppressKeyboardEventParams<GridListRow>)=>{if(e.event.key!=='Enter')return false;activateCell(e);return true}
+const pick=(e:Event)=>{const el=e.target as HTMLSelectElement;const id=Number(el.value);el.value=String(props.preview?.ticket.id??'');selectPreview(id)}
+const exportPage=()=>{const fields=['number','subject','order_number','customer_name','assignee','priority','status','opened_at'] as const;const cell=(v:unknown)=>{let text=String(v??'');if(/^(?:[\s]*[=+@-]|[\t\r\n])/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"'};const lines=[['工单编号','主题','前台订单号','客户','负责人','优先级','状态','创建时间'].map(cell).join(','),...rows.value.map(r=>fields.map(k=>cell(r[k])).join(','))];const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ticket-page-'+props.tickets.current_page+'.csv';a.click();URL.revokeObjectURL(url)}
 
 const submit=()=>create.post('/ticket-os')
-const rows=computed(()=>props.tickets.data.map(t=>({...t,status:label(t.status),priority:label(t.priority),opened_at:t.opened_at?.slice(0,10)??'—'})))
+const rows=computed(()=>props.tickets.data.map(t=>({...t,order_number:t.order_numbers.join('、')||'—',assignee:t.assignee??'未分配',status:label(t.status),priority:label(t.priority),opened_at:t.opened_at?.slice(0,10)??'—'})))
 const columns=[
- gridColumn<GridListRow>({hide:true,field:'number',headerName:'工单编号',width:165,cellRenderer:GlobalGridCell,cellRendererParams:{mode:'link',hrefFor:(r:GridListRow)=>'/ticket-os/'+r.id}}),
- ...[['subject','主题',260],['customer_name','客户',140],['priority','优先级',100],['assignee','负责人',120],['status','状态',120],['opened_at','创建日期',120]].map(([field,headerName,width])=>gridColumn<GridListRow>({hide:true,field:String(field),headerName:String(headerName),width:Number(width)}))
+ gridColumn<GridListRow>({hide:false,field:'number',headerName:'工单编号',width:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'subject',headerName:'主题',width:230,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'order_number',headerName:'前台订单号',width:165,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'status',headerName:'状态',width:110,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:false,field:'assignee',headerName:'负责人',width:115,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'customer_name',headerName:'客户',width:140,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'priority',headerName:'优先级',width:100,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
+ gridColumn<GridListRow>({hide:true,field:'opened_at',headerName:'创建日期',width:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview})
 ]
 const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v)){perPage.value=v;filter()}}
 </script>
@@ -44,9 +67,9 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
   <Head title="工单中心 · BYL ERP"/>
   <AuthenticatedLayout title="工单中心" :breadcrumbs="['BYL ERP','工单中心','全部工单']">
     <div class="erp-form-page"><div class="erp-form-content ticket-content">
-      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="canViewReports" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">工单报表</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="creating=!creating">新建工单</button></div></div>
+      <div class="erp-form-header-row"><div><h1 class="erp-form-title">全部工单</h1><p class="erp-form-subtitle">客户服务 / 订单售后 / 物流异常统一工作台</p></div><div class="erp-form-header-actions page-header-actions"><Link v-if="canViewReports" href="/ticket-os/reports" class="erp-btn erp-btn-secondary">工单报表</Link><button v-if="canOperate" type="button" class="erp-btn erp-btn-primary" @click="toggleCreate">新建工单</button></div></div>
       <article v-if="orderContext" class="erp-form-card"><strong>当前关联订单：{{ orderContext.number }}</strong> · <Link href="/ticket-os">查看全部工单</Link></article>
-      <div class="ticket-stats"><button type="button" class="erp-form-card stat" :class="{active:activeTab==='all'}" @click="selectTab('all')"><span>工单总数</span><strong>{{total}}</strong><small>全部工单</small></button><button v-for="s in statuses" :key="s" type="button" class="erp-form-card stat" :class="{active:activeTab===s}" @click="selectTab(s)"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong><small>点击查看明细</small></button></div>
+      <div class="ticket-stats" aria-label="工单统计"><div class="erp-form-card stat"><span>工单总数</span><strong>{{total}}</strong></div><div v-for="s in statuses" :key="s" class="erp-form-card stat"><span>{{ label(s) }}</span><strong>{{ counts[s]??0 }}</strong></div></div>
       <article v-if="creating && canOperate" class="erp-form-card" aria-label="新建手工工单">
         <h2 class="erp-form-card-title">新建手工工单</h2>
         <form class="ticket-form" @submit.prevent="submit">
@@ -56,22 +79,21 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
           <label v-if="!orderContext">完整订单号<input v-model="create.order_number" type="text" maxlength="100" required class="erp-input"/></label>
           <label class="wide">客户反馈与处理描述<textarea v-model="create.description" class="erp-textarea" rows="3" maxlength="10000"/></label>
           <p v-for="(e,k) in create.errors" :key="k" class="erp-field-error wide">{{ e }}</p>
-          <div class="wide"><button class="erp-btn erp-btn-primary" :disabled="create.processing">保存工单</button> <button type="button" class="erp-btn erp-btn-secondary" @click="creating=false">取消</button></div>
+          <div class="wide"><button class="erp-btn erp-btn-primary" :disabled="create.processing">保存工单</button> <button type="button" class="erp-btn erp-btn-secondary" @click="toggleCreate">取消</button></div>
         </form>
       </article>
       <article class="erp-form-card" v-if="!creating">
         <div class="ticket-tabs" role="group" aria-label="工单视图"><button v-for="t in tabs" :key="t.key" type="button" :class="{active:activeTab===t.key}" :aria-pressed="activeTab===t.key" @click="selectTab(t.key)">{{t.name}}</button></div>
         <form class="filters" @submit.prevent="filter()">
           <input v-model="q" class="erp-input" placeholder="搜索工单编号、主题、客户"/>
-          <select v-model="status" class="erp-select"><option value="">全部状态</option><option v-for="s in statuses" :key="s" :value="s">{{ label(s) }}</option></select>
           <select v-model="assignee" class="erp-select"><option value="">全部负责人</option><option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option></select>
           <select v-model="category" aria-label="问题类型" class="erp-select"><option value="">历史归因分类</option><option v-for="c in categories" :key="c" :value="c">{{label(c)}}</option></select><select v-model="priority" aria-label="优先级筛选" class="erp-select"><option value="">全部优先级</option><option v-for="p in priorities" :key="p" :value="p">{{label(p)}}</option></select><button class="erp-btn erp-btn-secondary">筛选</button><button type="button" class="erp-btn erp-btn-secondary" @click="reset">重置</button><button type="button" class="erp-btn erp-btn-secondary" @click="exportPage">导出本页 CSV</button>
         </form>
-        <div class="workspace"><div class="listpane"><div class="list-tools"><span>共 {{tickets.total}} 条 · 已选 {{checked.length}} 条</span><button type="button" class="erp-btn erp-btn-secondary" disabled title="批量写入尚未接入">批量处理（待接入）</button></div><GlobalGrid namespace="grid.ticket-os.all.v1" :column-settings-version="2" title="全部工单" :rows="rows" :columns="columns" :required-column-ids="['number']" :default-pinned-right="0" :page="tickets" :show-search="false" :cell-text-selection="true" :enable-selection="true" :page-local-selection="true" @selection-change="selection" @page-change="filter" @page-size-change="pageSize"/><label class="preview-picker">右侧处理工单<select aria-label="右侧处理工单" class="erp-select" :value="preview?.ticket.id??''" @change="selectPreview(Number(($event.target as HTMLSelectElement).value))"><option value="" disabled>选择本页工单</option><option v-for="t in tickets.data" :key="t.id" :value="t.id">{{t.number}} · {{t.subject}}</option></select></label></div><div class="detailpane" data-testid="ticket-detail-pane"><TicketDetailBody v-if="preview" :key="preview.ticket.id" v-bind="preview" compact/><div v-else class="empty">请选择本页工单</div></div></div>
+        <div class="workspace"><div class="listpane"><div class="list-tools"><span>共 {{tickets.total}} 条 · 已选 {{checked.length}} 条</span><button type="button" class="erp-btn erp-btn-secondary" disabled title="批量写入尚未接入">批量处理（待接入）</button></div><GlobalGrid namespace="grid.ticket-os.all.v1" :column-settings-version="2" title="全部工单" :rows="rows" :columns="columns" :required-column-ids="['number']" :default-pinned-right="0" :page="tickets" :show-search="false" :cell-text-selection="true" :enable-selection="true" :page-local-selection="true" @selection-change="selection" @page-change="filter" @page-size-change="pageSize"/><label class="preview-picker">右侧处理工单<select aria-label="右侧处理工单" class="erp-select" :value="preview?.ticket.id??''" @change="pick"><option value="" disabled>选择本页工单</option><option v-for="t in tickets.data" :key="t.id" :value="t.id">{{t.number}} · {{t.subject}}</option></select></label></div><div class="detailpane" data-testid="ticket-detail-pane"><TicketDetailBody ref="panel" v-if="preview" :key="preview.ticket.id" v-bind="preview" compact/><div v-else class="empty">请选择本页工单</div></div></div>
       </article>
     </div></div>
   </AuthenticatedLayout>
 </template>
 <style scoped>
-.ticket-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:12px}.stat{display:grid;text-align:left;gap:8px;cursor:pointer}.stat strong{font-size:24px}.filters,.pagination{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.ticket-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ticket-form label{display:grid;gap:5px}.wide{grid-column:1/-1}.table-wrap{overflow:auto}.ticket-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}.ticket-table th,.ticket-table td{border-bottom:1px solid #dfe5e7;padding:10px 8px;vertical-align:top}.ticket-table a{color:#6251ad}.pagination{justify-content:flex-end}@media(max-width:700px){.ticket-form{grid-template-columns:1fr}}
+.ticket-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:12px}.stat{display:grid;text-align:left;gap:8px}.stat strong{font-size:24px}.filters,.pagination{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.ticket-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ticket-form label{display:grid;gap:5px}.wide{grid-column:1/-1}.table-wrap{overflow:auto}.ticket-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}.ticket-table th,.ticket-table td{border-bottom:1px solid #dfe5e7;padding:10px 8px;vertical-align:top}.ticket-table a{color:#6251ad}.pagination{justify-content:flex-end}@media(max-width:700px){.ticket-form{grid-template-columns:1fr}}
 .ticket-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #dfe5e7;margin-bottom:8px}.ticket-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 11px;color:inherit;cursor:pointer}.ticket-tabs button.active{border-bottom-color:#7861bd;color:#6651a4;font-weight:600}.stat.active{border-color:#7861bd}.stat small,.list-tools,.preview-picker{font-size:12px;color:#667980}.ticket-content{max-width:none}.workspace{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:12px;align-items:start}.listpane,.detailpane{min-width:0}.detailpane{border-left:1px solid #dfe5e7;padding-left:12px;max-height:calc(100vh - 200px);overflow:auto}.list-tools{display:flex;gap:8px;justify-content:space-between;align-items:center;margin-bottom:6px}.preview-picker{display:grid;gap:5px;margin:10px 0}.empty{padding:30px;text-align:center;color:#667980}@media(max-width:1050px){.workspace{grid-template-columns:1fr}.detailpane{border-left:0;padding-left:0;max-height:none;overflow:visible}}.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{width:auto;min-width:118px;max-width:230px;flex:0 1 auto}.ticket-content .filters .erp-input{min-width:200px;flex:1 1 200px;max-width:350px}.ticket-stats .stat{padding:12px 14px;min-height:80px;gap:4px}.ticket-stats .stat strong{font-size:23px}.ticket-content .erp-form-header-row{margin-bottom:14px}.ticket-content .erp-form-card{margin-bottom:10px}.ticket-content .preview-picker .erp-select{width:100%}@media(max-width:700px){.ticket-content .filters .erp-input,.ticket-content .filters .erp-select{max-width:none;flex:1 1 140px}}</style>

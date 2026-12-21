@@ -31,6 +31,9 @@ const refresh = () => {
     ? {period:'week',week:selectedYear.value+'-W'+number}
     : {period:'month',month:selectedYear.value+'-'+number})
 }
+const selectionApplied = computed(() => period.value === props.report.period &&
+    selectedYear.value === Number(reportValue.value.slice(0,4)) &&
+    selectedNumber.value === Number(reportValue.value.slice(-2)))
 const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.report.period+'&'+props.report.period+'='+encodeURIComponent(reportValue.value))
 </script>
 <template>
@@ -39,7 +42,7 @@ const exportUrl = computed(() => '/ticket-os/reports/export?period='+props.repor
     <div class="erp-form-page"><div class="erp-form-content">
       <div class="erp-form-header-row"><div><h1 class="erp-form-title">工单报表</h1>
       <p class="erp-form-subtitle">按北京时间统计。仅含有权查看的 ERP 已登记记录；0 不代表历史未发生。</p></div>
-        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 XLSX</a></div>
+        <div class="report-actions"><Link class="erp-btn erp-btn-secondary" href="/ticket-os">返回工单中心</Link><a v-if="selectionApplied" class="erp-btn erp-btn-secondary" :href="exportUrl">导出本期 XLSX</a><button v-else disabled class="erp-btn erp-btn-secondary">请先查看所选周期再导出</button></div>
       </div>
       <article class="erp-form-card">
         <form class="report-filters" @submit.prevent="refresh">

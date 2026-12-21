@@ -20,6 +20,8 @@ const error=ref('')
 const notice=ref('')
 const exportNotes=ref<Record<number,string>>({})
 const exportCaseId=ref<number|null>(null)
+const dirty=computed(()=>!!diagnosis.value || quantity.value!==1 || !!evidence.value || Object.values(exportNotes.value).some(n=>!!n.trim()))
+defineExpose({dirty,busy})
 let loadSequence=0
 function reset(){diagnosis.value='';quantity.value=1;evidence.value=null;if(uploader.value)uploader.value.value=''}
 async function load(){

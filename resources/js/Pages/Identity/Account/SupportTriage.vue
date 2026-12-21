@@ -4,6 +4,7 @@ import { Head, Link, router } from '@inertiajs/vue3'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailOrderQuickView from './components/MailOrderQuickView.vue'
+import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailLabel } from './components/exmailWorkspaceTypes'
 import { label as ticketStatusLabel } from '../../Customers/Support/ticketWorkbenchLabels'
@@ -15,7 +16,7 @@ type Result = { id: number; number: string; customer?: string; subject?: string;
 type Kind = 'orders' | 'tickets'
 const props = defineProps<{
     messages: { data: Mail[]; total: number; prev_page_url: string | null; next_page_url: string | null }
-    all: boolean; canSwitch: boolean; canLink: boolean; ticketLinksEnabled: boolean
+    all: boolean; canSwitch: boolean; canLink: boolean; ticketLinksEnabled: boolean; suggestionsEnabled?: boolean
 }>()
 const base = '/exmail/support-triage'
 const selected = ref('')
@@ -180,6 +181,9 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
         <nav class="support-modes" aria-label="索引范围">
           <Link :href="base" :aria-current="!all ? 'page' : undefined">待归类</Link>
         </nav>
+      </template>
+      <template #reader-extra>
+        <SupportTicketSuggestion v-if="suggestionsEnabled && canLink && active" :message-id="active.id" @changed="router.reload({only:['messages']})"/>
       </template>
       <template #panels>
         <div v-if="panel && active" class="support-dialog" role="dialog" aria-modal="true" aria-labelledby="support-link-title"

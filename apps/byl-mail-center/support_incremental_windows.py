@@ -1,5 +1,6 @@
 """Staged exact Support INBOX Windows invocation; no scheduler installation."""
 import msvcrt
+import os
 from pathlib import Path
 import sys
 from time import monotonic
@@ -9,7 +10,7 @@ from mail_store import Store
 from storage_security import assert_private
 from support_read_sidecar import ARCHIVE, ENTROPY, MAILBOX
 from support_incremental import activate_once, run_once
-from support_triage_index import https_sender
+from support_triage_index import https_sender, https_thread_sender
 
 LABEL = b"BYL-SUPPORT-INCREMENTAL-V1"
 ERP_ORIGIN = "https://erp.beyourlover.com"
@@ -50,7 +51,14 @@ def main(action):
                 activate_once(store, MAILBOX, "erp-18", state, guard, allow_network=True)
                 outcome = {"processed": 0, "projected": 0, "more": False}
             else:
-                outcome = run_once(store, MAILBOX, "erp-18", state, guard, sender, allow_network=True)
+                # Turn on only after ERP's compatible V2 endpoint is enabled and verified.
+                thread_exchange = https_thread_sender(ERP_ORIGIN, bearer) if os.environ.get("BYL_SUPPORT_THREAD_SUGGESTIONS") == "1" else None
+                outcome = run_once(store, MAILBOX, "erp-18", state, guard, sender,
+                                   thread_exchange=thread_exchange, allow_network=True)
+                if outcome.get("thread_projection_failed"):
+                    print("SUPPORT_THREAD_PROJECTION_PENDING")
+                elif thread_exchange is not None:
+                    print("SUPPORT_THREAD_PROJECTION_OK count=%d" % outcome.get("thread_projected", 0))
             guard()
             print("SUPPORT_R2_OK processed=%d projected=%d more=%d elapsed_ms=%d" %
                   (outcome["processed"], outcome["projected"], outcome["more"], int((monotonic()-started)*1000)))

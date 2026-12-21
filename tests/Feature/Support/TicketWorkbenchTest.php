@@ -111,13 +111,13 @@ final class TicketWorkbenchTest extends TestCase
     {
         $actor=$this->user(['customers.view','customers.operate','orders.view']);
         $customer=Customer::query()->create(['name'=>'Synthetic customer','source_type'=>'manual']);
-        $root=$this->order($customer);
+        $root=$this->order($customer,['external_order_number'=>'SHOP-105']);
         $this->actingAs($actor)->post('/ticket-os',['subject'=>'Bound synthetic','priority'=>'high','order_id'=>$root->id,'assigned_user_id'=>$actor->id])->assertRedirect();
         $bound=SupportTicket::query()->latest('id')->firstOrFail();
         $this->post('/ticket-os/'.$bound->id.'/diagnoses',['category'=>'function','symptom'=>'Synthetic issue','responsibility'=>'unconfirmed'])->assertRedirect();
         SupportTicket::query()->create(['subject'=>'Unbound synthetic','priority'=>'normal','status'=>'open','source_type'=>'manual']);
         $unbound=SupportTicket::query()->latest('id')->firstOrFail();
-        $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->has('preview.orders',1)->has('preview.diagnoses',1));
+        $this->get('/ticket-os?assignee='.$actor->id.'&priority=high&category=function')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$bound->id)->where('tickets.data.0.order_numbers.0','SHOP-105')->has('preview.orders',1)->has('preview.diagnoses',1));
         $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('preview.ticket.id',$unbound->id));
         $this->get('/ticket-os?unbound=1&preview='.$bound->id)->assertOk()->assertInertia(fn($p)=>$p->where('preview',null));
         foreach (['mail','settings'] as $view) $this->get('/ticket-os?view='.$view)->assertNotFound();
@@ -143,13 +143,35 @@ final class TicketWorkbenchTest extends TestCase
         $this->post($url.'/orders', ['order_number' => $replacement->erp_order_id])->assertRedirect();
         $this->post($url.'/orders', ['order_number' => $replacement->erp_order_id])->assertRedirect();
         self::assertSame(2, DB::table('support_ticket_order_links')->count());
-        $this->post($url.'/notes', ['body' => 'Synthetic note'])->assertRedirect();
+        $this->post($url.'/notes', ['body'=>'Synthetic note','workbench_context'=>['q'=>'Lost','page'=>1,'next'=>'https://invalid.test']])
+            ->assertRedirect(route('ticket-os.index',['q'=>'Lost','page'=>1,'preview'=>$ticket->id]));
         $this->post($url.'/diagnoses', ['category' => 'lost', 'symptom' => 'not received', 'responsibility' => 'unconfirmed', 'order_item_id' => $item->id])->assertRedirect();
         $this->post($url.'/diagnoses', ['category' => 'lost', 'symptom' => 'not received', 'root_cause' => 'carrier confirms loss', 'responsibility' => 'carrier', 'evidence_reference' => 'synthetic-proof', 'order_item_id' => $item->id])->assertRedirect();
         $this->patch($url, ['subject' => 'Lost parcel', 'status' => 'resolved', 'priority' => 'high'])->assertRedirect();
         self::assertSame('resolved', $ticket->fresh()->status);
         $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->has('orders', 2)->has('notes', 1)->has('diagnoses', 2)->where('ticket.status', 'resolved'));
         $this->get('/ticket-os/quality')->assertOk()->assertInertia(fn ($p) => $p->has('productRows', 2)->where('productRows.0.sku', 'WB-SKU'));
+    }
+
+    public function test_defect_quantity_cannot_double_count_same_item_across_tickets(): void
+    {
+        $operator = $this->user(['customers.view','customers.operate','orders.view']);
+        $order = $this->order(null);
+        $item = $order->items()->create(['product_summary'=>'Widget','sku'=>'TEST-ITEM','quantity'=>3,'unit_price'=>'1.00','line_revenue'=>'3.00']);
+        $this->actingAs($operator);
+        $urls = [];
+        foreach (['Case A','Case B'] as $title) {
+            $this->post('/ticket-os',['subject'=>$title,'priority'=>'normal','order_id'=>$order->id])->assertRedirect();
+            $urls[]='/ticket-os/'.SupportTicket::query()->latest('id')->value('id').'/diagnoses';
+        }
+        $payload = ['category'=>'function','symptom'=>'Broken','root_cause'=>'Verified','responsibility'=>'factory',
+            'evidence_reference'=>'fixture','order_item_id'=>$item->id];
+        $this->post($urls[0],$payload+['verified_defective_units'=>2])->assertRedirect();
+        $this->postJson($urls[1],$payload+['verified_defective_units'=>2])->assertUnprocessable();
+        $this->post($urls[1],$payload+['verified_defective_units'=>1])->assertRedirect();
+        $this->postJson($urls[0],$payload+['verified_defective_units'=>1])->assertUnprocessable();
+        $this->post($urls[0],$payload)->assertRedirect();
+        self::assertSame(3, (int) DB::table('support_ticket_diagnoses')->where('order_item_id',$item->id)->sum('verified_defective_units'));
     }
 
     public function test_order_required_and_guest_order_preserves_null_customer_without_fake_profile(): void

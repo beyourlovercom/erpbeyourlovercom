@@ -71,6 +71,15 @@ final class SupportMailTicketLinks
                 $ids = $input['ids'];
                 $selected = (clone $targets)->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
                 abort_unless($selected->count() === count($ids), 404);
+                if (($input['candidate_only'] ?? false) === true) {
+                    abort_unless(count($ids) === 1 && $selected->every(fn ($ticket) => in_array($ticket->status, CustomerSupportProjection::PENDING_STATUSES, true)),
+                        409, '候选工单已完结。');
+                    // The existing ticket-order service serializes mutations on the same ticket row.
+                    $currentOrders=DB::table('support_ticket_order_links')->where('support_ticket_id',$selected->first()->id)
+                        ->lockForUpdate()->pluck('order_id')->unique()->values();
+                    abort_unless($currentOrders->count() === 1 && (int)$currentOrders->first() === (int)$order->id,
+                        409, '候选工单订单已改变。');
+                }
                 if ($op === 'replace') {
                     abort_unless(count($ids) === 1, 422, '一次只能改派到一个工单。');
                     $existing = (clone $links)->distinct()->pluck('object_id');

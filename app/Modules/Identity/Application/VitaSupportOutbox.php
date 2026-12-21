@@ -3,6 +3,7 @@
 namespace App\Modules\Identity\Application;
 
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Support\Application\SupportReplyReceipts;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
@@ -72,6 +73,7 @@ final class VitaSupportOutbox
             if (in_array(null, $rows, true)) {
                 return ['status' => 503, 'data' => []];
             }
+            $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, $body['jobs']));
             if ($method === 'GET' && $job === null) {
                 return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
             }
@@ -84,11 +86,27 @@ final class VitaSupportOutbox
                 return ['status' => 503, 'data' => []];
             }
             if ($method === 'POST') {
+                if (isset($data['reply_to'])) {
+                    $alreadyListed = in_array($row['id'], array_column($rows, 'id'), true);
+                    $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->remember(
+                        $actor, $mailbox, $data['reply_to'], $result['data'], $alreadyListed));
+                }
                 return ['status' => $result['status'], 'data' => ['id' => $row['id'], 'status' => $row['state']]];
             }
+            $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, [$result['data']]));
             return ['status' => 200, 'data' => $row];
         } catch (Throwable) {
             return ['status' => 503, 'data' => []];
+        }
+    }
+
+    private function captureReplyEvidence(callable $capture): void
+    {
+        try {
+            $capture();
+        } catch (Throwable) {
+            // An evidence write failure must not misreport a real send or trigger a duplicate retry.
+            \Illuminate\Support\Facades\Log::warning('Support reply evidence unavailable.');
         }
     }
 

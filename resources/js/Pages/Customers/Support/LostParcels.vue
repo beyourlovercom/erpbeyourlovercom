@@ -3,7 +3,7 @@ import { Head, Link, router, useForm } from '@inertiajs/vue3'
 import { computed, ref, watch } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
 
-type Row = { id: number; support_ticket_id: number; warehouse_id: number; order_number: string; tracking_number: string; status: 'open' | 'completed'; created_at: string; completed_at: string | null }
+type Row = { id: number; support_ticket_id: number; ticket_number: string | null; warehouse_id: number; order_number: string; tracking_number: string; status: 'open' | 'completed'; created_at: string; completed_at: string | null }
 type Page = { data: Row[]; current_page: number; last_page: number; prev_page_url: string | null; next_page_url: string | null }
 type ShipmentPair = {order_number: string; tracking_number: string; warehouse: string}
 type TicketContext = {id: number; number: string; pairs: ShipmentPair[]}
@@ -46,7 +46,7 @@ const complete = (row: Row) => {
                 <h2 class="erp-form-card-title">登记原始运单</h2>
                 <p v-if="!ticketContext">请从要处理的工单打开丢件登记，以核对已关联订单与原始运单。</p>
                 <template v-else>
-                    <p>当前工单：{{ ticketContext.number || '#'+ticketContext.id }}</p>
+                    <p>当前工单：{{ ticketContext.number }}</p>
                     <p v-if="!ticketContext.pairs.length">没有可核实的原始运单。请在工单核对关联订单和发货记录。</p>
                     <form v-else class="space-y-3" @submit.prevent="register">
                         <label v-if="ticketContext.pairs.length > 1" class="grid gap-1">
@@ -77,7 +77,7 @@ const complete = (row: Row) => {
                 <table class="w-full whitespace-nowrap text-left text-sm">
                     <thead class="bg-slate-50"><tr><th class="p-3">工单</th><th class="p-3">客户订单号</th><th class="p-3">物流单号</th><th class="p-3">发货仓</th><th class="p-3">赔偿进度</th><th class="p-3">操作</th></tr></thead>
                     <tbody>
-                        <tr v-for="row in records.data" :key="row.id" class="border-t"><td class="p-3"><Link :href="'/ticket-os/'+row.support_ticket_id" class="text-indigo-700">#{{ row.support_ticket_id }}</Link></td><td class="p-3">{{ row.order_number }}</td><td class="p-3">{{ row.tracking_number }}</td><td class="p-3">{{ warehouses.find(w=>w.id===row.warehouse_id)?.name ?? '—' }}</td><td class="p-3">{{ row.status==='completed'?'已完结':'待赔偿' }}</td><td class="p-3"><button v-if="canOperate && row.status==='open'" type="button" class="erp-btn erp-btn-secondary" @click="complete(row)">标记已完结</button></td></tr>
+                        <tr v-for="row in records.data" :key="row.id" class="border-t"><td class="p-3"><Link :href="'/ticket-os/'+row.support_ticket_id" class="text-indigo-700">{{ row.ticket_number ?? '—' }}</Link></td><td class="p-3">{{ row.order_number }}</td><td class="p-3">{{ row.tracking_number }}</td><td class="p-3">{{ warehouses.find(w=>w.id===row.warehouse_id)?.name ?? '—' }}</td><td class="p-3">{{ row.status==='completed'?'已完结':'待赔偿' }}</td><td class="p-3"><button v-if="canOperate && row.status==='open'" type="button" class="erp-btn erp-btn-secondary" @click="complete(row)">标记已完结</button></td></tr>
                         <tr v-if="!records.data.length"><td colspan="6" class="p-4 text-slate-600">暂无丢件记录</td></tr>
                     </tbody>
                 </table>

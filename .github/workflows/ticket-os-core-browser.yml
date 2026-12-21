@@ -66,6 +66,12 @@ jobs:
           BYL_E2E_SUITE: ticket-os
           BYL_E2E_TICKET_SIMPLE: '1'
         run: npm run test:e2e
+      - name: Support reply evidence and real workbench recommendation UI
+        env:
+          BYL_E2E_BROWSER: ''
+          BYL_E2E_SUITE: ticket-os
+          BYL_E2E_TICKET_MAIL: '1'
+        run: npm run test:e2e
       - name: Verify the checkout retained no test database or environment
         if: always()
         run: |
