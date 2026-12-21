@@ -44,6 +44,7 @@ const props = defineProps<{
     canSwitch?: boolean
     canOpenSupportAllMail?: boolean
     canSuggestTickets?: boolean
+    canLinkTickets?: boolean
     canShareWithGreta?: boolean
 }>()
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
@@ -121,12 +122,14 @@ const filtered = computed(() =>
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
+const ticketBusy = ref(false)
 const methods = computed(() => ({
     sync: props.account.enabled && !props.account.support_readonly,
     compose: sendMode.value.write,
     reply: sendMode.value.write && !!selected.value?.message_id,
     forward: sendMode.value.forward && !!selected.value,
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
+    ticket: props.canLinkTickets === true && !!selected.value && (activeRow.value?.folder || view.value) === 'inbox',
     download: !!selected.value?.attachments?.length,
 }))
 const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -200,6 +203,7 @@ function toolbarAction(action: ExmailAction) {
     if (action.kind === 'reply' && methods.value.reply) compose('回复')
     if (action.kind === 'forward' && methods.value.forward) compose('转发')
     if (action.kind === 'tag' && methods.value.tag) open('标注')
+    if (action.kind === 'ticket' && methods.value.ticket) open('关联工单')
     if (action.kind === 'order' && methods.value.order) return run(async () => {
         const messageId = selected.value?.id
         const data = await link('list')
@@ -710,7 +714,7 @@ async function send() {
       </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
-          <SupportTicketSuggestion v-if="canSuggestTickets && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id"/>
+          <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
           <details v-if="canShareWithGreta && (activeRow?.folder || view) === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
             <summary>共享给 Greta</summary><div>
@@ -733,12 +737,12 @@ async function send() {
                 role="dialog"
                 aria-modal="true"
                 :aria-label="panel"
-                @keydown.esc="!busy && (panel = '')"
+                @keydown.esc="!busy && !ticketBusy && (panel = '')"
             >
                 <section class="modal">
                     <header class="modalheader">
                         <h2>{{ panel }}</h2>
-                        <button :disabled="busy" @click="panel = ''">关闭</button>
+                        <button :disabled="busy || ticketBusy" @click="panel = ''">关闭</button>
                     </header>
                     <div class="modalbody" :inert="busy">
                         <p role="alert">{{ error }}</p>
@@ -777,6 +781,7 @@ async function send() {
                                 ><button v-if="panel === '标注'" class="primary" @click="run(assign)">保存</button>
                             </div></template
                         >
+                        <SupportTicketSuggestion v-else-if="panel === '关联工单' && selected && methods.ticket" :message-id="selected.id" manual-only @busy="ticketBusy = $event" />
                         <template v-else-if="panel === '关联订单'">
                             <div v-if="orders.length" aria-label="已关联订单">
                                 <strong>已关联订单</strong>

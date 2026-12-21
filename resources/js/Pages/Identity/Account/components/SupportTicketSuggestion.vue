@@ -8,8 +8,8 @@ type Ticket = { id: number; number?: string; ticketNumber?: string; subject?: st
 type Suggestion = { orderNumber: string; basis: 'existing_reply_chain' | 'exact_order_number'; automatic: false;
     revision: number; canConfirm: boolean; requiresChoice: boolean; truncated: boolean; candidates: Ticket[] }
 type Operation = 'list' | 'search' | 'confirm_candidate' | 'add' | 'remove' | 'replace'
-const props = defineProps<{ messageId: string }>()
-const emit = defineEmits<{ (event: 'changed'): void }>()
+const props = defineProps<{ messageId: string; manualOnly?: boolean }>()
+const emit = defineEmits<{ (event: 'changed'): void; (event: 'busy', value:boolean): void }>()
 const links=ref<Ticket[]>([]), results=ref<Ticket[]>([]), suggestion=ref<Suggestion|null>(null)
 const enabled=ref(false), canManage=ref(false), busy=ref(false), notice=ref(''), query=ref('')
 const manual=ref(false), revision=ref(0)
@@ -33,7 +33,7 @@ function readSuggestion(value:unknown):Suggestion|null {
 function reset(){
     generation++;controller?.abort();controller=null
     links.value=[];results.value=[];suggestion.value=null
-    enabled.value=false;canManage.value=false;busy.value=false;notice.value='';query.value='';manual.value=false;revision.value=0
+    enabled.value=false;canManage.value=false;busy.value=false;notice.value='';query.value='';manual.value=false;revision.value=0;emit('busy',false)
 }
 async function request(op:Operation, ticket?:Ticket, term?:string) {
     const message=props.messageId, stamp=generation
@@ -41,7 +41,7 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
     const write=['confirm_candidate','add','remove','replace'].includes(op)
     const signal=write?undefined:(controller=new AbortController()).signal
     const before=revision.value
-    busy.value=true;notice.value=''
+    busy.value=true;notice.value='';emit('busy',true)
     try{
         const response=await fetch('/exmail/support-triage/'+encodeURIComponent(message)+'/tickets',{
             method:'POST',credentials:'same-origin',signal,
@@ -50,12 +50,12 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
             body:JSON.stringify({op,revision:before,...(ticket?{ids:[ticket.id]}:{}),...(term?{query:term}:{})})
         })
         if(stamp!==generation||message!==props.messageId)return
-        if(!response.ok)throw new Error(response.status===409?'关联状态已变化，请刷新核对。':response.status===404?'当前邮件索引或候选尚不可用。':'工单读取或操作未完成，请重试。')
+        if(!response.ok)throw new Error(response.status===403?'当前账号没有关联工单权限。':response.status===409?'关联状态已变化，请刷新核对。':response.status===404 && props.manualOnly && op==='list'?'此邮件尚未进入 Support 工单关联记录（可能是较早的历史邮件）。暂不能关联，请稍后刷新；不会自动创建工单。':response.status===404?'当前邮件索引或候选尚不可用。':'工单读取或操作未完成，请重试。')
         const data=await response.json()
         if(stamp!==generation||message!==props.messageId)return
         if(!Array.isArray(data.tickets)||!Number.isSafeInteger(data.revision))throw new Error('工单返回状态无效，请刷新。')
-        enabled.value=data.suggestionsEnabled===true
-        canManage.value=data.canManageTickets===true
+        enabled.value=props.manualOnly ? data.manualLinksEnabled===true : data.suggestionsEnabled===true
+        canManage.value=props.manualOnly ? enabled.value : data.canManageTickets===true
         revision.value=data.revision
         if(op==='search'){
             if(before!==revision.value){results.value=[];notice.value='关联已变化，刷新后再操作。';return}
@@ -63,8 +63,8 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
             if(!results.value.length)notice.value='没有匹配的工单。'
         }else{
             links.value=rows(data.tickets)
-            results.value=[];manual.value=false;query.value=''
-            suggestion.value=op==='list'?readSuggestion(data.suggestion):null
+            results.value=[];manual.value=!!props.manualOnly && canManage.value && links.value.length===0;query.value=''
+            suggestion.value=op==='list' && !props.manualOnly ? readSuggestion(data.suggestion):null
             if(write){notice.value=op==='remove'?'已解除关联。':op==='replace'?'已改绑。':'已确认关联。';emit('changed')}
         }
     }catch(error){
@@ -72,7 +72,7 @@ async function request(op:Operation, ticket?:Ticket, term?:string) {
             notice.value=error instanceof Error?error.message:'工单读取失败，请重试。'
         }
     }finally{
-        if(stamp===generation)busy.value=false
+        if(stamp===generation){busy.value=false;emit('busy',false)}
     }
 }
 watch(()=>props.messageId,()=>{reset();void request('list')},{immediate:true})
@@ -94,8 +94,11 @@ function remove(row:Ticket){
 </script>
 
 <template>
-  <section v-if="enabled || notice" class="ticket-suggestion" aria-label="相关工单">
+  <section v-if="manualOnly || enabled || notice" class="ticket-suggestion" aria-label="相关工单">
     <div class="ticket-title"><strong>相关工单</strong><button type="button" :disabled="busy" @click="request('list')">刷新</button></div>
+    <p v-if="manualOnly">仅关联已存在的工单，不创建新工单。</p>
+    <p v-if="manualOnly && busy && !enabled" role="status">正在读取工单关联…</p>
+    <p v-if="manualOnly && !busy && !enabled && !notice" role="status">当前账号或业务入口未启用工单关联。</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <div v-for="row in links" :key="row.id" class="ticket-candidate">
       <Link v-if="safeTicketUrl(row.url)" :href="safeTicketUrl(row.url) || ''">{{row.number}}</Link><span v-else>{{row.number}}</span>

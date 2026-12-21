@@ -160,6 +160,8 @@ final class SupportMailTriageController
             }
             $payload=[$field=>$result,'revision'=>$rev];
             if ($field === 'tickets') {
+                $manualEnabled=app(SupportMailTimeline::class)->availableTo($actor) && $actor->hasPermission('customers.operate');
+                $payload['manualLinksEnabled']=$manualEnabled;
                 $enabled=app(SupportMailThreadProjection::class)->enabled() && app(SupportMailTimeline::class)->availableTo($actor);
                 $payload['suggestionsEnabled']=$enabled;
                 $payload['canManageTickets']=$enabled && $actor->hasPermission('customers.operate');
