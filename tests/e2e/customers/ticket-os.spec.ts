@@ -40,6 +40,7 @@ test('Ticket OS creates, diagnoses, updates and reloads a real local support tic
 });
 
 test('Core workspace preview and release boundary', async ({ context,page })=>{
+    page.on('console',msg=>{if(msg.type()==='error')console.error('Ticket browser error:',msg.text())})
     const guard=await installBrowserGuards(context,page,{allowedNavigationAbortPaths:['/ticket-os/reports/export']})
     await loginThroughUi(page,syntheticUsers().authorized)
     for(const name of ['UI8 preview A','UI8 preview B']){
@@ -119,6 +120,7 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
 })
 
 test('Linked order side drawer opens from both list and ticket detail without replacing the workbench', async ({ context,page })=>{
+    page.on('console',msg=>{if(msg.type()==='error')console.error('Ticket browser error:',msg.text())})
     const guard=await installBrowserGuards(context,page)
     await loginThroughUi(page,syntheticUsers().authorized)
     await page.setViewportSize({width:1600,height:1000})
