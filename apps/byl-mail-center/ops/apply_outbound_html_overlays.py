@@ -70,4 +70,3 @@ def main():
         protocols(stage,args.core.resolve())
         (greta if args.role=="generic" else vita)(stage)
 if __name__=="__main__":main()
-

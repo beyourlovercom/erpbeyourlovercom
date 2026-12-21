@@ -34,4 +34,3 @@ class OutboundHtmlTests(unittest.TestCase):
                      '<div>'+'a'*250_001+'</div>'):
             with self.subTest(html=html[:60]):
                 with self.assertRaises(ValueError):prepare({"to":["recipient@example.test"],"subject":"Unsafe","body":"fallback","body_html":html})
-

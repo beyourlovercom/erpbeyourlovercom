@@ -33,4 +33,3 @@ export function buildOutgoingMail(body:string,quote:string,richQuote:string,attr
     if(bytes.encode(plain).length>250_000||bytes.encode(html).length>250_000)throw Error('邮件正文或 HTML 引用超过 250 KB；请缩短内容或移除引用。')
     return {plain,html,basePlain}
 }
-
