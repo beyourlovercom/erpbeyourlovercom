@@ -91,4 +91,35 @@ describe('Mail Workspace performance and access scope', () => {
         expect(w.text()).toContain('邮箱访问权限已变更')
         expect(w.findAll('.exmail-mailtap')).toHaveLength(0)
     })
+
+    it('keeps authorized original-format HTML available on cache hit, but hides attachment actions until fresh validation', async () => {
+        const html = { data: {
+            text: '', body_html: '<table><tr><td>Synthetic original</td></tr></table>', message_id: 'opaque',
+            attachments: [{ part: 1, name: 'fixture.pdf' }], linked_orders: [],
+        } }
+        const fresh = deferred<typeof html>()
+        let reads = 0
+        transport.get.mockImplementation((url: string) => {
+            if (url === base + '/folders/inbox') return Promise.resolve({ data: { items: rows } })
+            if (url.endsWith('fixture-b')) return ++reads === 1 ? Promise.resolve(html) : fresh.promise
+            throw Error('unexpected synthetic route')
+        })
+        const w = current = view()
+        await flushPromises()
+        await rowButton(w, 'Synthetic B').trigger('click')
+        await flushPromises()
+        expect(w.get('iframe').attributes('srcdoc')).toContain('Synthetic original')
+        expect(w.get('iframe').attributes('sandbox')).toBe('')
+        expect(w.find('a[download]').exists()).toBe(true)
+        await rowButton(w, 'Synthetic B').trigger('click')
+        await flushPromises()
+        expect(reads).toBe(2)
+        expect(w.get('iframe').attributes('srcdoc')).toContain('Synthetic original')
+        expect(w.find('a[download]').exists()).toBe(false)
+        fresh.reject({ response: { status: 403 } })
+        await flushPromises()
+        expect(w.find('iframe').exists()).toBe(false)
+        expect(w.find('a[download]').exists()).toBe(false)
+        expect(w.text()).toContain('邮箱访问权限已变更')
+    })
 })

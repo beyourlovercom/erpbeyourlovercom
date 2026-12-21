@@ -23,7 +23,7 @@ type Row = {
     unread?: boolean | null
     starred?: boolean | null
 }
-type Detail = Row & { text: string; attachments: { part: number; name: string }[]; message_id: string }
+type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean }
 type Cursor = { epoch: number; before: number } | number
@@ -154,7 +154,7 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
             ...mailTime(row.date_header), labels: viewLabels(row.id), direction: view.value === 'sent' ? 'sent' : 'inbox' } : undefined
     }
     return { id: m.id, subject: m.subject || '（无主题）', person: view.value === 'sent' ? m.to : m.from,
-        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null,
+        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
         direction: view.value === 'sent' ? 'sent' : 'inbox',
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
