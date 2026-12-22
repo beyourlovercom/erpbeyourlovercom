@@ -101,7 +101,7 @@ final class TicketWorkbenchTest extends TestCase
         $this->get('/ticket-os/'.$ticket->id)->assertOk()
             ->assertInertia(fn ($p) => $p->missing('claimLinks'));
         $keys = collect(collect(app(ErpShellNavigation::class)->for($actor))->firstWhere('key', 'ticket-os')['children'])->pluck('key')->all();
-        self::assertSame(['ticket-os-all', 'ticket-os-quality'], $keys);
+        self::assertSame(['ticket-os-quality'], $keys);
         config(['ticket_os.enabled' => false]);
         $this->get(route('customers.support-tickets.show', [$customer, $ticket]))->assertOk()
             ->assertInertia(fn ($p) => $p->where('ticket.id', $ticket->id));
