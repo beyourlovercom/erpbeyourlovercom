@@ -32,6 +32,26 @@ const note=ref('')
 const rejecting=ref(false)
 const actual=ref('')
 const deciding=ref(false)
+type WarehouseChange={order_item_id:number;source_code:string}
+const warehouseChanges=ref<WarehouseChange[]>([])
+const warehousePreview=ref<{quote:Cost;segments:Array<{warehouse_name:string;carrier?:string;service?:string}>;stock_warnings:unknown[]}|null>(null)
+const warehousePreviewBusy=ref(false)
+const warehousePreviewError=ref('')
+let warehousePreviewSeq=0
+async function onReviewWarehouseChange(changes:WarehouseChange[]){
+  const row=opened.value
+  const sequence=++warehousePreviewSeq
+  warehouseChanges.value=changes;warehousePreview.value=null;warehousePreviewError.value='';warehousePreviewBusy.value=false
+  if(!row||!changes.length)return
+  actual.value=''
+  warehousePreviewBusy.value=true
+  try{
+    const result=await requestDecision(row,'preview','',null,changes)
+    if(sequence===warehousePreviewSeq&&opened.value?.id===row.id)warehousePreview.value=result
+  }catch(e){if(sequence===warehousePreviewSeq)warehousePreviewError.value=e instanceof Error?e.message:'改仓方案预览失败'}
+  finally{if(sequence===warehousePreviewSeq)warehousePreviewBusy.value=false}
+}
+
 const selectedReviewIds=ref<number[]>([])
 const batchBusy=ref(false)
 const batchResults=ref<{succeeded:number; failures:string[]}|null>(null)
@@ -45,11 +65,11 @@ watch(()=>props.reviews.data, data=>{
   const allowed=new Set(data.map(row=>row.id))
   selectedReviewIds.value=selectedReviewIds.value.filter(id=>allowed.has(id))
 })
-async function requestDecision(row:Row,decision:'approve'|'reject',reason:string,actualUsd:string|null=null){
+async function requestDecision(row:Row,decision:'approve'|'reject'|'preview',reason:string,actualUsd:string|null=null,changes:WarehouseChange[]=[]){
   if(!row.review?.fingerprint)throw new Error('审核方案已变化，请刷新后重试')
   const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
     method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-    body:JSON.stringify({decision,...(decision==='reject'?{note:reason.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actualUsd}),
+    body:JSON.stringify({decision,...(decision==='reject'?{note:reason.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actualUsd,...(decision!=='reject'&&changes.length?{warehouse_changes:changes}:{})}),
   })
   const result=await response.json()
   if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
@@ -81,7 +101,7 @@ async function executeBatch(payload:{action:string;reason:string}){
   }catch(e){batchBusy.value=false;feedback.value=e instanceof Error?e.message:'批量审核失败，请刷新核对'}
 }
 type AllocationProps=InstanceType<typeof FulfillmentAllocation>['$props']
-type ReviewContext={order:AllocationProps['orders']['data'][number];warehouses:AllocationProps['warehouses'];carrierOptions:AllocationProps['carrierOptions']}
+type ReviewContext={canEditReviewWarehouse:boolean;order:AllocationProps['orders']['data'][number];warehouses:AllocationProps['warehouses'];carrierOptions:AllocationProps['carrierOptions']}
 const context=ref<ReviewContext|null>(null)
 const contextError=ref('')
 const comparison=ref<Comparison|null>(null)
@@ -141,13 +161,13 @@ function openReview(id:number){
   if(batchBusy.value)return
   const row=props.reviews.data.find(r=>r.id===id)
   if(!row)return
-  opened.value=row;note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
+  void onReviewWarehouseChange([]);opened.value=row;note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
   void loadContext(row)
   void compare(row)
 }
 function closeReview(){
   if(deciding.value)return
-  opened.value=null;compareSequence++;contextSequence++;comparing.value=false
+  opened.value=null;warehousePreviewSeq++;compareSequence++;contextSequence++;comparing.value=false
 }
 async function loadContext(row:Row){
   if(!row.review?.fingerprint)return
@@ -174,13 +194,14 @@ async function compare(row:Row){
 async function decide(decision:'approve'|'reject'){
   const row=opened.value
   if(deciding.value||!row?.review?.fingerprint||!context.value)return
+  if(decision==='approve'&&warehouseChanges.value.length&&(warehousePreviewBusy.value||!warehousePreview.value))return
   if(decision==='reject'){
     if(!rejecting.value){rejecting.value=true;feedback.value='';return}
     if(!note.value.trim()){feedback.value='请填写驳回原因';return}
   }
   deciding.value=true;feedback.value=''
   try{
-    const result=await requestDecision(row,decision,note.value,actual.value||null)
+    const result=await requestDecision(row,decision,note.value,actual.value||null,decision==='approve'?warehouseChanges.value:[])
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
     opened.value=null;compareSequence++;contextSequence++
@@ -250,12 +271,24 @@ async function save(){
         </section>
       </div>
     </Teleport>
-    <FulfillmentAllocation v-if="opened&&context" :key="opened.id" review-mode :review-busy="deciding" :review-rate-url="'/logistics/allocation-cost-review/'+opened.order_id+'/rate-preview?fingerprint='+encodeURIComponent(opened.review?.fingerprint??'')"
+    <FulfillmentAllocation v-if="opened&&context" :key="opened.id" review-mode :review-warehouse-edit="context.canEditReviewWarehouse" :review-busy="deciding" @review-warehouse-change="onReviewWarehouseChange" :review-rate-url="'/logistics/allocation-cost-review/'+opened.order_id+'/rate-preview?fingerprint='+encodeURIComponent(opened.review?.fingerprint??'')"
       :orders="{data:[context.order],current_page:1,last_page:1,per_page:1,total:1}"
       :warehouses="context.warehouses" :carrier-options="context.carrierOptions" :pending-total="1"
       :rejection-count="0" rejection-notice-version="" :rejection-filter="false" :can-operate="false" @review-close="closeReview">
       <template #review-actions>
         <section class="mx-4 my-2 space-y-2" data-testid="review-auxiliary">
+          <section v-if="warehouseChanges.length" class="rounded border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="review-warehouse-preview">
+            <strong>改仓后的履约与运费</strong>
+            <p v-if="warehousePreviewBusy">正在重新核算新仓费用…</p>
+            <p v-else-if="warehousePreviewError" role="alert">{{ warehousePreviewError }}</p>
+            <template v-else-if="warehousePreview">
+              <p>新仓预估费用：{{ warehousePreview.quote.total_cny===null?'未核实':'¥ '+warehousePreview.quote.total_cny }}；未知费用不会按零处理。</p>
+              <p v-for="(segment,i) in warehousePreview.segments" :key="i">{{ segment.warehouse_name }} · {{ segment.carrier||'待确认' }} {{ segment.service||'' }}</p>
+              <p v-if="warehousePreview.stock_warnings.length">库存提示 {{ warehousePreview.stock_warnings.length }} 项，仅供人工判断。</p>
+              <p>点击通过审核后一次性应用新仓及审核结果，不触发实际发货。</p>
+            </template>
+            <button v-if="warehousePreviewError" type="button" class="erp-btn erp-btn-secondary" @click="onReviewWarehouseChange(warehouseChanges)">重新核算</button>
+          </section>
           <details class="rounded border px-3 py-2 text-sm" data-testid="review-comparison-disclosure">
             <summary class="cursor-pointer text-gray-600">低成本方案参考</summary>
             <div class="mt-2 space-y-2">
@@ -284,7 +317,7 @@ async function save(){
       <template #review-footer>
             <button type="button" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="closeReview">关闭</button>
             <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">{{ rejecting?'确认驳回':'驳回重新分仓' }}</button>
-            <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding" @click="decide('approve')">通过审核</button>
+            <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding||(warehouseChanges.length>0&&(warehousePreviewBusy||!warehousePreview))" @click="decide('approve')">{{ warehouseChanges.length?'改仓并通过审核':'通过审核' }}</button>
       </template>
     </FulfillmentAllocation>
   </AuthenticatedLayout>

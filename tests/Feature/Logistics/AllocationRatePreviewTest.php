@@ -157,6 +157,56 @@ final class AllocationRatePreviewTest extends TestCase
         $this->postJson($decide,['decision'=>'approve','fingerprint'=>$review['fingerprint']])->assertStatus(409);
     }
 
+    public function test_reviewer_can_preview_and_approve_a_changed_warehouse_without_redispatching(): void
+    {
+        $u=$this->actor(['logistics.view','logistics.operate']);
+        $admin=User::factory()->create(['is_active'=>true]);
+        $admin->roles()->attach(Role::query()->firstOrCreate(['key'=>'role_preset_administrator'],['label'=>'管理员']));
+        config(['allocation_cost_review.integration_ready'=>true,'inventory_sku_gate.enabled'=>true,'xlwms.de_authoritative_auto_apply_enabled'=>false]);
+        app(FxReferenceSettingsService::class)->save(['USD'=>7.5,'EUR'=>8],['USD'=>false,'EUR'=>false],null);
+        $o=$this->order($u,'DE');
+        $o->forceFill(['source_type' => 'website', 'order_kind' => 'customer', 'workflow_status' => 'pending_allocation'])->save();
+        $de=Warehouse::where('code','DE')->firstOrFail();
+        foreach($o->items as $item){
+            $p=Product::findOrFail($item->product_id);
+            $e=ProductWeightEvidence::create(['product_id'=>$p->id,'weight_kind'=>'shipping_reference_weight','observed_weight_kg'=>0.5,'raw_sku'=>$p->sku,'source_type'=>'manual_entry','source_reference'=>'cost-review-test','status'=>'adopted','reviewed_at'=>now()]);
+            $p->forceFill(['shipping_weight_kg'=>0.5,'shipping_weight_evidence_id'=>$e->id,'standard_packaging_cost'=>1,'cost_currency'=>'CNY'])->save();
+            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+        }
+        $v=$this->version($u,'cost-review-verified','approved');
+        $this->rateComponent($v,'FACTORY','DE','SPEEDA','sd_economy_battery','transport',210,null,true);
+        $this->rateComponent($v,'DE','DE','DHL','domestic','transport',4,null,true);
+        $this->rateComponent($v,'DE','DE','DHL','domestic','handling',1,null,true);
+        $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
+        $assignments=$o->items->map(fn($item)=>['order_item_id'=>$item->id,'source_code'=>'FACTORY'])->all();
+        $url='/logistics/orders/'.$o->id.'/fulfillment-allocation';
+        $q=$this->actingAs($u)->postJson($url.'/cost-preview',['mode'=>'manual','assignments'=>$assignments])->assertOk()->json();
+        $this->assertEquals(210,$q['total_cny']);
+        $this->postJson($url.'/manual',['assignments'=>$assignments,'cost_confirmation'=>$q['confirmation_token']])->assertOk()->assertJsonPath('status','cost_review_pending');
+        $review=$o->fresh()->fulfillmentAllocation->plan_snapshot['cost_review'];
+        $this->assertSame(['above_threshold'],$review['reasons']);
+
+        $decide='/logistics/allocation-cost-review/'.$o->id.'/decide';
+        $changes=$o->items->map(fn($item)=>['order_item_id'=>$item->id,'source_code'=>'DE'])->all();
+        $submitted=$o->fresh()->fulfillmentAllocation->plan_snapshot;
+        $payload=['decision'=>'preview','fingerprint'=>$review['fingerprint'],'warehouse_changes'=>$changes];
+        $this->actingAs($u)->postJson($decide,$payload)->assertForbidden();
+        $this->actingAs($admin)->postJson($decide,[...$payload,'fingerprint'=>str_repeat('0',64)])->assertStatus(409);
+        $this->postJson($decide,$payload)->assertOk()->assertJsonPath('segments.0.source_code','DE');
+        $this->assertSame($submitted,$o->fresh()->fulfillmentAllocation->plan_snapshot);
+        $this->assertDatabaseMissing('shipments',['order_id'=>$o->id]);
+        $this->postJson($decide,[...$payload,'decision'=>'approve','warehouse_changes'=>[['order_item_id'=>999999,'source_code'=>'DE']]])->assertStatus(422);
+        $this->postJson($decide,[...$payload,'decision'=>'approve'])->assertOk()->assertJsonPath('status','submitted');
+        $snapshot=$o->fresh()->fulfillmentAllocation->plan_snapshot;
+        $this->assertSame('DE',$o->fresh()->shipment->warehouse->code);
+        $this->assertSame('FACTORY',$snapshot['cost_review']['warehouse_edit']['submitted_segments'][0]['source_code']);
+        $this->assertSame('DE',$snapshot['cost_review']['warehouse_edit']['approved_segments'][0]['source_code']);
+        $this->assertSame('reviewer_approved_warehouse_edit',$snapshot['cost_confirmation']['confirmation_status']);
+        $this->assertSame('manual',$o->fresh()->fulfillmentAllocation->decision_source);
+        $this->assertDatabaseHas('audit_records',['action'=>'order.allocation_cost_review_warehouse_edited','entity_id'=>(string)$o->id]);
+        $this->postJson($decide,[...$payload,'decision'=>'approve'])->assertStatus(409);
+    }
+
     public function test_draft_estimates_sum_measured_items_without_reusing_moreplus_price_or_mutating_order(): void
     {
         $u = $this->actor(['logistics.view']);

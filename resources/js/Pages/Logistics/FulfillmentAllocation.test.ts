@@ -1123,7 +1123,17 @@ it('reuses the full allocation dialog for review with immutable submitted choice
   expect(dialog.querySelectorAll('select').length).toBe(6)
   expect([...dialog.querySelectorAll('select')].every(el=>el.disabled)).toBe(true)
   expect(wrapper.find('.allocation-page').exists()).toBe(false)
+  await wrapper.setProps({reviewWarehouseEdit:true})
+  await flushPromises()
+  const select=dialog.querySelector<HTMLSelectElement>('select[aria-label="审核修改发货仓 101"]')!
+  expect(select.disabled).toBe(false)
+  select.value='US-LA';select.dispatchEvent(new Event('change',{bubbles:true}))
+  await flushPromises()
+  expect(wrapper.emitted('review-warehouse-change')?.at(-1)).toEqual([[{order_item_id:101,source_code:'US-LA'}]])
+  expect(dialog.textContent).toContain('原提交：中国工厂')
+  expect(dialog.querySelector('select[aria-label="已提交实际履约 SKU"]')?.hasAttribute('disabled')).toBe(true)
 })
+
 
 
 it('renders administrator cost review as the ordinary second allocation tab', async () => {
