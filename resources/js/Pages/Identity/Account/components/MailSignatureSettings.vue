@@ -49,7 +49,7 @@ function clear(){html.value='';plain.value='';preview.value={html:'',text:''};me
 <template>
  <section class="signature-settings" id="mail-signatures" aria-label="发件签名">
   <header><h2>发件签名</h2><button type="button" @click="load" :disabled="busy">刷新</button></header>
-  <p>按实际发件身份保存个人签名。可从腾讯企业邮箱「设置→个性签名」复制并粘贴，也可直接编辑 HTML 源码及行内样式。不会改动腾讯原签名；远程图片、脚本等内容将被移除。</p>
+  <p>按实际发件身份保存个人签名。可从腾讯企业邮箱「设置→个性签名」复制并粘贴，也可直接编辑 HTML 源码及行内样式。不会改动腾讯原签名；仅保留已验证的7个公司签名图标；其他外部图片、脚本等内容将被移除。</p>
   <p v-if="message" role="status" :class="{error:failure}">{{message}}</p>
   <p v-if="!rows.length&&!busy&&!failure">尚无可配置的已授权发件身份。</p>
   <template v-if="current">
@@ -62,7 +62,7 @@ function clear(){html.value='';plain.value='';preview.value={html:'',text:''};me
      </div>
      <template v-if="mode==='html'">
       <label>签名 HTML 源码<textarea v-model="html" rows="9" class="signature-code" @input="sourceEdited" aria-label="签名HTML" placeholder="&lt;div style=&quot;color:#116354&quot;&gt;Your signature&lt;/div&gt;" spellcheck="false" :disabled="busy" /></label>
-      <p>支持安全的表格、链接及行内 CSS。点击预览查看实际发送效果。</p>
+      <p>支持安全的表格、链接、行内 CSS（含常用横向排列）及公司签名图标。点击预览查看实际发送效果；收件方可能选择屏蔽远程图片。</p>
      </template>
      <label>{{mode==='html'||html?'纯文本兼容版（留空自动生成）':'签名文字（也可直接粘贴腾讯富文本签名）'}}<textarea v-model="plain" :rows="mode==='html'?3:5" aria-label="签名文字" @input="dirty" @paste="paste" :disabled="busy" /></label>
      <p v-if="mode==='text'&&html">当前有 HTML 格式；修改此处只影响纯文本兼容版。可切换源码修改样式。</p>
