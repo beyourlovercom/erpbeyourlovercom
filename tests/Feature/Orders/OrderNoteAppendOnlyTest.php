@@ -226,6 +226,48 @@ final class OrderNoteAppendOnlyTest extends TestCase
         $this->assertSame('explicit_utc', $projection::timeBasis($record));
     }
 
+    public function test_legacy_workflow_time_correlates_only_to_same_request_order_actor_and_raw_second(): void
+    {
+        $viewer = $this->userWith(['orders.view', 'customers.view']);
+        $order = $this->order($viewer);
+        $shipment = $order->shipment()->create(['shipment_status' => 'pending']);
+        $requestId = (string) Str::uuid();
+        $raw = '2026-12-21 22:34:06';
+        $utc = '2026-12-22T06:34:06+00:00';
+        $insert = fn (array $attrs) => DB::table('audit_records')->insertGetId(array_merge([
+            'actor_id' => $viewer->id, 'source' => 'web', 'request_id' => $requestId,
+            'action' => 'order.workflow_status_changed', 'entity_type' => Order::class,
+            'entity_id' => (string) $order->id, 'created_at' => $raw,
+            'after' => json_encode(['workflow_status' => 'pending_review']),
+        ], $attrs));
+        $anchor = $insert(['action' => 'shipment.fulfillment_draft_saved', 'entity_type' => $shipment::class,
+            'entity_id' => (string) $shipment->id, 'after' => json_encode(['occurred_at_utc' => $utc])]);
+        $workflow = $insert([]);
+        $unrelated = $insert(['request_id' => (string) Str::uuid()]);
+        $differentSecond = $insert(['created_at' => '2026-12-21 22:34:07']);
+        $later = $insert(['created_at' => '2026-12-22 06:35:29', 'request_id' => (string) Str::uuid()]);
+        $events = collect(app(OrderAuditProjection::class)->forOrder($order, $viewer));
+        $this->assertSame($utc, $events->firstWhere('id', $workflow)['created_at']);
+        $this->assertSame('request_correlated_utc', $events->firstWhere('id', $workflow)['time_basis']);
+        $this->assertSame('legacy_unverified', $events->firstWhere('id', $unrelated)['time_basis']);
+        $this->assertSame('legacy_unverified', $events->firstWhere('id', $differentSecond)['time_basis']);
+        $this->assertSame([$later, $workflow, $anchor], $events->take(3)->pluck('id')->all());
+        $this->assertSame($raw, DB::table('audit_records')->where('id', $workflow)->value('created_at'));
+    }
+
+    public function test_new_workflow_audit_has_explicit_utc_without_mutating_business_values(): void
+    {
+        $viewer = $this->userWith(['orders.view', 'customers.view']);
+        $order = $this->order($viewer);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-22T06:34:06Z'));
+        $record = app(AuditService::class)->record(AuditActor::user($viewer, AuditSource::Web),
+            'order.workflow_status_changed', Order::class, $order->id,
+            after: ['workflow_status' => 'pending_review']);
+        $this->assertSame('pending_review', $record->after['workflow_status']);
+        $this->assertSame('2026-12-22T06:34:06+00:00', $record->after['occurred_at_utc']);
+        $this->assertSame('explicit_utc', OrderAuditProjection::timeBasis($record));
+    }
+
     public function test_provider_ledger_displays_actual_order_state_and_initiator_not_as_shipment_actor(): void
     {
         $viewer = $this->userWith(['orders.view', 'customers.view']);
