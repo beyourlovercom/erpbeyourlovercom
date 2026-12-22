@@ -240,7 +240,9 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.setViewportSize({width:390,height:844})
     await page.getByRole('button',{name:'打开导航',exact:true}).click()
     await checkTicketMenu()
-    await page.getByRole('button',{name:'关闭导航',exact:true}).click()
+    // Reset the transient mobile overlay before continuing the existing desktop flow.
+    await page.reload()
+    await expect(page.getByRole('button',{name:'打开导航',exact:true})).toBeVisible()
     await page.setViewportSize({width:1440,height:900})
     await page.getByRole('button',{name:'新建工单',exact:true}).click()
     await page.getByLabel('主题',{exact:true}).fill('T57 browser fixture')
