@@ -17,7 +17,7 @@ vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule: true, d
   props: ['rows', 'columns','orderFields','orderFieldRowKey','columnSettingsVersion','fieldGroups'],
   template: '<div><button data-testid="select-rows" @click="$emit(\'selection-change\', rows)">全选</button><button data-testid="select-first" @click="$emit(\'selection-change\', rows.slice(0,1))">选择首行</button><slot name="footer-left" /><span data-testid="review-grid-contract">{{ orderFieldRowKey }}|{{ columnSettingsVersion }}|{{ rows[0].order_id }}</span><span data-testid="review-order-number">{{ rows[0].order_number }}</span><button data-testid="open-review" @click="columns.find(c=>c.colId===\'actions\').cellRendererParams.actionsFor(rows[0])[0].onClick()">审核</button></div>',
 } }))
-vi.mock('./FulfillmentAllocation.vue', () => ({ default: { template: '<section data-testid="cost-review-dialog"><slot name="review-actions" /><slot name="review-footer" /></section>' } }))
+vi.mock('./FulfillmentAllocation.vue', () => ({ default: { name:'ReviewAllocationMock', template: '<section data-testid="cost-review-dialog"><slot name="review-actions" /><slot name="review-footer" /></section>' } }))
 const fingerprint = 'a'.repeat(64)
 const props = {
   configuration: { enabled: true, threshold_usd: 20, revision: 1 },
@@ -54,6 +54,21 @@ describe('Allocation cost review mutation controls', () => {
       method:'POST',body:JSON.stringify({decision:'approve',fingerprint,actual_usd:null}),
     }))
     expect(router.reload).toHaveBeenCalled()
+  })
+  it('previews changed warehouse without mutation and submits the approved edit', async () => {
+    await openReview()
+    const changes=[{order_item_id:11,source_code:'DE'}]
+    request.mockResolvedValueOnce(response({quote:{total_cny:55,known_subtotal_cny:55},segments:[{warehouse_name:'德国仓',carrier:'DHL'}],stock_warnings:[]}))
+    wrapper.getComponent({name:'ReviewAllocationMock'}).vm.$emit('review-warehouse-change',changes)
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/logistics/allocation-cost-review/9/decide',expect.objectContaining({body:JSON.stringify({decision:'preview',fingerprint,actual_usd:null,warehouse_changes:changes})}))
+    expect(wrapper.get('[data-testid="review-warehouse-preview"]').text()).toContain('¥ 55')
+    expect(router.reload).not.toHaveBeenCalled()
+    request.mockResolvedValueOnce(response({status:'submitted'}))
+    await wrapper.get('[data-testid="cost-review-approve"]').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/logistics/allocation-cost-review/9/decide',expect.objectContaining({body:JSON.stringify({decision:'approve',fingerprint,actual_usd:null,warehouse_changes:changes})}))
+    expect(router.reload).toHaveBeenCalledTimes(1)
   })
   it('reveals rejection reason and requires nonblank text before submitting', async () => {
     await openReview()

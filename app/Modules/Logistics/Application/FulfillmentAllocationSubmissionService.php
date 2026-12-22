@@ -801,15 +801,88 @@ final class FulfillmentAllocationSubmissionService
             'estimate_only' => true, 'message' => '仅展示同 SKU 数量、已核实库存与完整费率的候选方案；不代表实际账单。'];
     }
 
-    public function decideCostReview(Order $order, Authenticatable $actor, string $decision, string $note, string $expectedFingerprint, ?float $actualUsd): FulfillmentAllocation
+    /**
+     * Rebuild from the submitted product identities; review edits only select a warehouse.
+     * Never reuse another warehouse's carrier/service or silently substitute a product.
+     */
+    private function rebuildReviewWarehousePlan(Order $order, FulfillmentAllocation $allocation, array $changes, Authenticatable $actor): array
+    {
+        $submitted = $allocation->plan_snapshot;
+        abort_if($allocation->decision_source === 'child_reallocation' || isset($submitted['staff_root_transfer']), 422, '已实际分仓的改仓审核仍使用原改仓流程。');
+        abort_unless($changes !== [], 422, '请选择要修改的发货仓。');
+        $targets = collect($changes)->keyBy('order_item_id');
+        abort_unless($targets->count() === count($changes), 422, 'SKU 改仓重复。');
+        $oldManual = collect($allocation->manual_assignments ?? [])->keyBy('order_item_id');
+        $submittedItems = collect($submitted['segments'] ?? [])->flatMap(fn (array $segment) =>
+            collect($segment['items'] ?? [])->map(fn (array $item) => [...$item, 'source_code' => $segment['source_code'], 'carrier' => $segment['carrier'] ?? null, 'service' => $segment['service'] ?? null]))->keyBy('order_item_id');
+        abort_unless($targets->keys()->diff($submittedItems->keys())->isEmpty(), 422, '改仓 SKU 不属于提交方案。');
+        $assignments = $order->items->map(function ($item) use ($targets, $submittedItems, $oldManual): array {
+            $previous = $submittedItems->get($item->id);
+            abort_unless(is_array($previous), 409, '原提交 SKU 不完整，请刷新。');
+            $old = $oldManual->get($item->id, []);
+            $target = $targets->get($item->id);
+            $source = $target ? ($this->warehouseRouting->canonicalWarehouseCode($target['source_code']) ?? '') : $previous['source_code'];
+            if ($target) {
+                abort_unless(in_array($source, ['FACTORY','US-NY','US-LA','US-SM','US-AMZ','DE','CA','TINGON'], true), 422, '请选择有效的实际发货仓。');
+            }
+            $changed = $source !== $previous['source_code'];
+            $gift = $previous['gift_mapping_id'] ?? $old['gift_mapping_id'] ?? null;
+            $resolvedProduct = (int) ($previous['resolved_product_id'] ?? $previous['product_id'] ?? 0);
+            $replacement = $old['replacement_product_id'] ?? ($gift === null && $resolvedProduct !== (int) $item->product_id ? $resolvedProduct : null);
+            return ['order_item_id'=>(int)$item->id, 'source_code'=>$source, 'gift_mapping_id'=>$gift,
+                'replacement_product_id'=>$replacement, 'carrier'=>$changed ? null : $previous['carrier'],
+                'service'=>$changed ? null : $previous['service']];
+        })->all();
+        // If multiple items converge on one warehouse, reuse its existing submitted carrier if present.
+        $existingRoutes = $submittedItems->values()->groupBy('source_code')->map(fn ($rows) => $rows->first());
+        foreach ($assignments as &$row) {
+            if ($targets->has($row['order_item_id']) && $existingRoutes->has($row['source_code'])) {
+                $route = $existingRoutes->get($row['source_code']);
+                $row['carrier'] = $route['carrier']; $row['service'] = $route['service'];
+            }
+        }
+        unset($row);
+        [$plan, $resolved] = $this->buildManualPlan($order, $assignments, $actor, static fn (string $stage) => null);
+        foreach ($resolved as $row) {
+            $previous = $submittedItems->get($row['order_item_id']);
+            abort_unless((int)($row['resolution']['resolved_product_id'] ?? 0) === (int)($previous['resolved_product_id'] ?? $previous['product_id'] ?? 0), 409, '当前仓库不能保持原实际商品身份，请选择其他仓库。');
+        }
+        $manual = $resolved->map(fn (array $row): array => [
+            'order_item_id'=>$row['order_item_id'], 'source_code'=>$row['source_code'],
+            'gift_mapping_id'=>$row['gift_mapping_id'], 'replacement_product_id'=>$row['replacement_product_id'],
+            'carrier'=>$row['carrier'], 'service'=>$row['service'], 'carrier_selection_source'=>$row['carrier_selection_source'],
+            'resolved_fulfillment_sku'=>$row['resolution']['resolved_fulfillment_sku'] ?? null,
+            'resolved_product_id'=>$row['resolution']['resolved_product_id'] ?? null,
+        ])->all();
+        return [$plan, $manual];
+    }
+
+    public function previewCostReviewWarehouse(Order $order, Authenticatable $actor, string $fingerprint, array $changes): array
+    {
+        $settings = app(AllocationCostReviewSettings::class);
+        $settings->assertAdministrator($actor);
+        abort_unless($settings->current()['enabled'], 409, '费用审核未开启。');
+        $order->load(['address', 'items.product', 'fulfillmentAllocation']);
+        $allocation = $order->fulfillmentAllocation;
+        abort_unless($allocation?->status === AllocationCostReviewSettings::PENDING && hash_equals((string)($allocation->plan_snapshot['cost_review']['fingerprint'] ?? ''), $fingerprint), 409, '审核方案已变化，请刷新。');
+        $this->assertCostReviewRoot($order, $allocation->plan_snapshot['staff_root_transfer'] ?? null);
+        abort_unless(hash_equals((string)($allocation->plan_snapshot['cost_review']['order_fingerprint'] ?? ''), $this->costReviewFingerprint($order)), 409, '订单已变化，请刷新。');
+        [$plan] = $this->rebuildReviewWarehousePlan($order, $allocation, $changes, $actor);
+        $quote = $this->costConfirmation->quote($order, $plan, $actor);
+        unset($quote['confirmation_token']);
+        return ['quote'=>$quote, 'segments'=>$plan['segments'], 'stock_warnings'=>$plan['stock_exception_acknowledgement']['warnings'] ?? []];
+    }
+
+    public function decideCostReview(Order $order, Authenticatable $actor, string $decision, string $note, string $expectedFingerprint, ?float $actualUsd, array $warehouseChanges = []): FulfillmentAllocation
     {
         $settings = app(AllocationCostReviewSettings::class);
         $settings->assertAdministrator($actor);
         abort_unless(in_array($decision, ['approve', 'reject'], true), 422, '审核操作无效。');
         abort_if($decision === 'reject' && trim($note) === '', 422, '请填写驳回原因。');
+        abort_if($decision !== 'approve' && $warehouseChanges !== [], 422, '只有审核通过可修改发货仓。');
         abort_if($actualUsd !== null && (! is_finite($actualUsd) || $actualUsd < 0 || $actualUsd > 999999), 422, '实际费用无效。');
 
-        return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings): FulfillmentAllocation {
+        return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings, $warehouseChanges): FulfillmentAllocation {
             $locked = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $configuration = $settings->current(true);
             $allocation = $locked->fulfillmentAllocation()->lockForUpdate()->first();
@@ -818,6 +891,7 @@ final class FulfillmentAllocationSubmissionService
             $review = $plan['cost_review'] ?? [];
             abort_unless(is_string($review['fingerprint'] ?? null) && hash_equals($review['fingerprint'], $expectedFingerprint), 409, '审核方案已变化，请刷新。');
             if ($allocation->decision_source === 'child_reallocation') {
+                abort_if($warehouseChanges !== [], 422, '子单改仓使用原履约流程。');
                 return app(PendingFulfillmentReallocationService::class)->decideStaged($locked, $allocation, $actor, $decision, $note, $actualUsd);
             }
             $before = $review;
@@ -829,19 +903,34 @@ final class FulfillmentAllocationSubmissionService
                 abort_unless($locked->order_status?->value === 'pending_shipment'
                     && is_string($review['order_fingerprint'] ?? null) && hash_equals($review['order_fingerprint'], $this->costReviewFingerprint($locked)), 409, '订单已变化，请驳回并重新分仓。');
                 $this->assertExternalProcurementMayReallocate($locked);
-                if (in_array($allocation->decision_source, ['manual', 'automatic'], true)) {
-                    [$freshPlan] = $this->buildManualPlan($locked, $allocation->manual_assignments ?? [], $actor, static fn (string $stage) => null, strictPhysical: $allocation->decision_source === 'automatic');
+                if ($warehouseChanges !== []) {
+                    [$freshPlan, $manual] = $this->rebuildReviewWarehousePlan($locked, $allocation, $warehouseChanges, $actor);
+                    $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
+                    $review['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($plan['cost_confirmation'] ?? [], $freshCost);
+                    $review['warehouse_edit'] = ['submitted_source'=>$allocation->decision_source, 'submitted_plan_key'=>$allocation->selected_plan_key, 'submitted_segments'=>$plan['segments'], 'submitted_cost'=>$plan['cost_confirmation'] ?? [],
+                        'approved_segments'=>$freshPlan['segments'], 'changes'=>$warehouseChanges];
+                    unset($freshCost['confirmation_token']);
+                    $freshPlan['cost_confirmation'] = [...$freshCost, 'confirmation_status'=>'reviewer_approved_warehouse_edit',
+                        'confirmed_by'=>$actor->getAuthIdentifier(), 'confirmed_at'=>now('Asia/Shanghai')->toIso8601String()];
+                    $plan = $freshPlan;
+                    $allocation->forceFill(['decision_source'=>'manual', 'selected_plan_key'=>$plan['plan_key'], 'manual_assignments'=>$manual]);
+                    app(AuditRecorder::class)->record(AuditActor::user($actor, AuditSource::Web), 'order.allocation_cost_review_warehouse_edited',
+                        Order::class, $locked->id, $review['warehouse_edit']['submitted_segments'], $plan['segments'], 'administrator_warehouse_edit');
                 } else {
-                    $presented = $this->decisionFor($locked);
-                    abort_unless(($presented['can_use_recommendation'] ?? false) && $presented['recommended_plan_key'] === $allocation->selected_plan_key, 409, '推荐方案已变化，请驳回并重新分仓。');
-                    $freshPlan = $this->resolveRecommendedPlan($locked, $presented['recommended_plan']);
-                }
-                abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
-                $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
-                $oldCost = $plan['cost_confirmation'] ?? [];
-                $review['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($oldCost, $freshCost);
-                foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
-                    abort_unless(($freshPlan[$field][$detail] ?? null) == ($plan[$field][$detail] ?? null), 409, '库存证据已变化，请驳回并重新分仓。');
+                    if (in_array($allocation->decision_source, ['manual', 'automatic'], true)) {
+                        [$freshPlan] = $this->buildManualPlan($locked, $allocation->manual_assignments ?? [], $actor, static fn (string $stage) => null, strictPhysical: $allocation->decision_source === 'automatic');
+                    } else {
+                        $presented = $this->decisionFor($locked);
+                        abort_unless(($presented['can_use_recommendation'] ?? false) && $presented['recommended_plan_key'] === $allocation->selected_plan_key, 409, '推荐方案已变化，请驳回并重新分仓。');
+                        $freshPlan = $this->resolveRecommendedPlan($locked, $presented['recommended_plan']);
+                    }
+                    abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
+                    $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
+                    $oldCost = $plan['cost_confirmation'] ?? [];
+                    $review['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($oldCost, $freshCost);
+                    foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
+                        abort_unless(($freshPlan[$field][$detail] ?? null) == ($plan[$field][$detail] ?? null), 409, '库存证据已变化，请驳回并重新分仓。');
+                    }
                 }
             }
             $review = [...$review, 'state' => $decision === 'approve' ? 'approved' : 'rejected',

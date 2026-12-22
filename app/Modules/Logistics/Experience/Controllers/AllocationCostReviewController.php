@@ -116,12 +116,16 @@ final class AllocationCostReviewController
     {
         $settings->assertAdministrator($request->user());
         $data = $request->validate([
-            'decision' => ['required', 'in:approve,reject'],
+            'decision' => ['required', 'in:approve,reject,preview'],
             'note' => ['required_if:decision,reject', 'nullable', 'string', 'max:1000'],
             'fingerprint' => ['required', 'string', 'size:64'],
             'actual_usd' => ['nullable', 'numeric', 'min:0', 'max:999999', 'decimal:0,2'],
+            'warehouse_changes' => ['nullable', 'array', 'max:500'],
+            'warehouse_changes.*.order_item_id' => ['required','integer','distinct'],
+            'warehouse_changes.*.source_code' => ['required','string','max:32'],
         ]);
-        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'] ?? '', $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null);
+        if ($data['decision'] === 'preview') return response()->json($service->previewCostReviewWarehouse($order, $request->user(), $data['fingerprint'], $data['warehouse_changes'] ?? []));
+        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'] ?? '', $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null, $data['warehouse_changes'] ?? []);
         return response()->json(['status' => $row->status]);
     }
 

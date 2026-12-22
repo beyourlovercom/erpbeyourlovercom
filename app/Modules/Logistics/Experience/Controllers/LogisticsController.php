@@ -460,7 +460,7 @@ final class LogisticsController
             return $item;
         },$data['items']);
         $allowedCodes=array_map('strtoupper',(array)config('warehouse_master.fulfillment_codes',[]));
-        return ['order'=>$data,'warehouses'=>collect($context['warehouses'] ?? [])->filter(fn ($w)=>in_array(strtoupper((string)($w['code'] ?? '')),$allowedCodes,true))->values()->all(),
+        return ['canEditReviewWarehouse'=>$allocation->decision_source !== 'child_reallocation' && !isset($allocation->plan_snapshot['staff_root_transfer']), 'order'=>$data,'warehouses'=>collect($context['warehouses'] ?? [])->filter(fn ($w)=>in_array(strtoupper((string)($w['code'] ?? '')),$allowedCodes,true))->values()->all(),
             'carrierOptions'=>$this->carrierServices->options()];
     }
 
