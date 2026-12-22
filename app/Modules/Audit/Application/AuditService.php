@@ -76,6 +76,19 @@ final class AuditService implements AuditRecorder
 
         $request = app()->bound('request') ? request() : null;
 
+        // Allocation/workflow actions can run on a connection whose session timezone
+        // changes mid-request. Keep the existing immutable created_at contract, and
+        // supply an explicit UTC occurrence timestamp for this scoped audit family.
+        if (in_array($action, [
+            'order.workflow_status_changed',
+            'order.allocation_cost_review_approved',
+            'order.allocation_cost_review_submitted',
+            'order.warehouse_route_changed',
+        ], true) && !is_string($after['occurred_at_utc'] ?? null)) {
+            $after ??= [];
+            $after['occurred_at_utc'] = now('UTC')->toIso8601String();
+        }
+
         try {
             return $this->writer->write([
                 'actor_id' => $actor->userId,

@@ -125,16 +125,50 @@ final class OrderAuditProjection
         }
         $names = $this->users->namesForIds($records->pluck('actor_id')->concat($syncItems->pluck('initiated_by'))->concat($providerItems->pluck('operator_user_id')));
 
-        $events = $records->map(function (AuditRecord $record) use ($links, $names, $orderLabels, $shipmentType): array {
-            $orderId = $links[$record->entity_type][$record->entity_id] ?? ($record->entity_type === $shipmentType ? ($record->after['order_id'] ?? null) : null);
+        $resolveOrderId = static fn (AuditRecord $record) => $links[$record->entity_type][$record->entity_id]
+            ?? ($record->entity_type === $shipmentType ? ($record->after['order_id'] ?? null) : null);
+        // Recover only a legacy workflow row with an unambiguous same-request,
+        // same actor/order and same raw-second shipment-draft UTC anchor. Never
+        // rewrite original evidence or guess a timezone for unrelated history.
+        $anchors = [];
+        foreach ($records as $record) {
+            $key = self::correlationKey($record, $resolveOrderId($record));
+            if ($key === null || $record->entity_type !== $shipmentType
+                || $record->action !== 'shipment.fulfillment_draft_saved'
+                || self::timeBasis($record) !== 'explicit_utc') {
+                continue;
+            }
+            $value = $record->after['occurred_at_utc'];
+            if (!preg_match('/(?:Z|[+-]00:00)$/', $value)) {
+                continue;
+            }
+            try {
+                $time = CarbonImmutable::parse($value)->utc()->toIso8601String();
+                $anchors[$key][$time] = true;
+            } catch (\Throwable) {
+                // Invalid evidence is not usable as a clock anchor.
+            }
+        }
+        $events = $records->map(function (AuditRecord $record) use ($resolveOrderId, $anchors, $names, $orderLabels): array {
+            $orderId = $resolveOrderId($record);
+            $basis = self::timeBasis($record);
+            $time = self::auditTime($record);
+            if ($record->action === 'order.workflow_status_changed' && $basis === 'legacy_unverified') {
+                $key = self::correlationKey($record, $orderId);
+                $matched = $key === null ? [] : array_keys($anchors[$key] ?? []);
+                if (count($matched) === 1) {
+                    $time = $matched[0];
+                    $basis = 'request_correlated_utc';
+                }
+            }
 
             return [
                 'id' => $record->id,
                 'action' => $record->action,
                 'actor_id' => $record->actor_id,
                 'actor_name' => $record->actor_id !== null ? ($names[(string) $record->actor_id] ?? null) : null,
-                'created_at' => self::auditTime($record),
-                'time_basis' => self::timeBasis($record),
+                'created_at' => $time,
+                'time_basis' => $basis,
                 'outcome' => $record->after['outcome'] ?? null,
                 'diagnostic_id' => $record->after['diagnostic_id'] ?? null,
                 'reason' => $record->reason,
@@ -184,6 +218,16 @@ final class OrderAuditProjection
         }
 
         return $events->sortByDesc(fn (array $event) => [$event['created_at'] ? strtotime($event['created_at']) : 0, is_numeric($event['id']) ? (int) $event['id'] : 0])->values()->all();
+    }
+
+    private static function correlationKey(AuditRecord $record, int|string|null $orderId): ?string
+    {
+        $raw = $record->getRawOriginal('created_at');
+        if ($orderId === null || $record->actor_id === null || !$record->request_id || !is_string($raw)) {
+            return null;
+        }
+
+        return json_encode([$record->request_id, (string) $record->actor_id, (string) $orderId, $record->source, $raw], JSON_THROW_ON_ERROR);
     }
 
     public static function timeBasis(AuditRecord $record): string
