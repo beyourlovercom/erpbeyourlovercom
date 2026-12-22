@@ -8,12 +8,13 @@ import win32crypt
 
 from mail_store import Store
 from storage_security import assert_private
-from support_read_sidecar import ARCHIVE, ENTROPY, MAILBOX
+from support_incremental_identity import load_identity
 from support_incremental import activate_once, run_once
 from support_triage_index import https_sender, https_thread_sender
 
 LABEL = b"BYL-SUPPORT-INCREMENTAL-V1"
 ERP_ORIGIN = "https://erp.beyourlover.com"
+ARCHIVE, ENTROPY, MAILBOX = load_identity()
 
 def main(action):
     if action not in ("activate", "cycle"):
