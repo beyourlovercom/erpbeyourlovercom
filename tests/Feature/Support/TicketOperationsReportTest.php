@@ -208,9 +208,19 @@ final class TicketOperationsReportTest extends TestCase
         $nav=app(\App\Modules\Shell\Application\ErpShellNavigation::class);
         $allowed=collect(collect($nav->for($actor))->firstWhere('key','ticket-os')['children'])->pluck('path')->all();
         $denied=collect(collect($nav->for($limited))->firstWhere('key','ticket-os')['children'])->pluck('path')->all();
-        self::assertContains('/ticket-os/overview',$allowed);
-        self::assertContains('/ticket-os/reports',$allowed);
-        self::assertNotContains('/ticket-os/overview',$denied);
+        $parent=collect($nav->for($actor))->firstWhere('key','ticket-os');
+        self::assertSame('/ticket-os',$parent['path']);
+        self::assertSame(['/ticket-os/overview','/ticket-os/quality','/ticket-os/reports'],$allowed);
+        self::assertSame(['/ticket-os/quality'],$denied);
+        // Old cached config must not revive the redundant submenu.
+        config(['ticket_os.navigation.children'=>[
+            ['key'=>'ticket-os-all','label'=>'全部工单','path'=>'/ticket-os','route'=>'ticket-os.index','permission'=>'customers.view','placeholder'=>false],
+            ...config('ticket_os.navigation.children'),
+        ]]);
+        self::assertSame($allowed,collect(collect($nav->for($actor))->firstWhere('key','ticket-os')['children'])->pluck('path')->all());
+        config(['ticket_os.simple_operations_enabled'=>false]);
+        self::assertSame(['/ticket-os/quality'],collect(collect($nav->for($actor))->firstWhere('key','ticket-os')['children'])->pluck('path')->all());
+        config(['ticket_os.simple_operations_enabled'=>true]);
         $customer=DB::table('customers')->insertGetId(['name'=>'Synthetic']);
         $visible=$this->ticket($customer,'2026-12-18 00:00:00');
         $hidden=$this->ticket($customer,'2026-12-18 00:00:01');

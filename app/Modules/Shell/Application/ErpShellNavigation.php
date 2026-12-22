@@ -17,12 +17,15 @@ final class ErpShellNavigation
         $items = collect(config('erp_shell_navigation'));
         if (config('ticket_os.enabled')) {
             $ticket = config('ticket_os.navigation');
+            // Remove the legacy duplicate even when production is using cached configuration.
+            $ticket['children'] = array_values(array_filter($ticket['children'],
+                fn (array $child) => ($child['key'] ?? null) !== 'ticket-os-all'));
             if (config('ticket_os.simple_operations_enabled')) {
                 $ticket['children'] = [...$ticket['children'], ...config('ticket_os.simple_navigation', [])];
                 // Runtime entry preserves the existing cached configuration and all old routes.
                 if ($user instanceof \App\Modules\Identity\Infrastructure\Models\User
                     && \App\Modules\Support\Experience\Controllers\TicketOperationsReportController::allows($user)) {
-                    $ticket['children'][] = ['key'=>'ticket-os-overview','label'=>'工单总表','path'=>'/ticket-os/overview','route'=>'ticket-os.overview.index','permission'=>'analysis.view','placeholder'=>false];
+                    array_unshift($ticket['children'], ['key'=>'ticket-os-overview','label'=>'工单总表','path'=>'/ticket-os/overview','route'=>'ticket-os.overview.index','permission'=>'analysis.view','placeholder'=>false]);
                 }
                 foreach ($ticket['children'] as &$child) if (($child['key']??null)==='ticket-os-reports') $child['label']='周/月报表';
                 unset($child);
