@@ -15,6 +15,7 @@ import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, MailTicketLink } from './components/exmailWorkspaceTypes'
 import { mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { replyRecipient, sendFailureText } from './mailReplyRecipient'
 import { createMailReadCache } from './mailReadCache'
 
 type Tag = { id: string; name: string; color: string; count: number }
@@ -27,6 +28,10 @@ type Row = {
     snippet: string
     files: number
     state?: string
+    failure_reason?: string | null
+    smtp_code?: number | null
+    reply_target?: string | null
+    reply_target_error?: string | null
     text?: string | null
     body_html?: string | null
     format?: "html" | "plain" | null
@@ -178,7 +183,7 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
         const o = openedOutbox.value
         return { id: o.id, subject: o.subject || '发送记录', status: states[o.state || ''] || o.state,
             ...mailTime(o.date_header), direction: 'outbox', person:o.from,address:o.to, labels:o.format?[{text:o.format==='html'?'HTML · SMTP 接受不等于送达':'纯文本 · SMTP 接受不等于送达'}]:[],
-            body:o.state==='accepted'&&o.text?o.text:'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.body_html||null:null }
+            body:o.state==='accepted'&&o.text?o.text:sendFailureText(o.failure_reason,o.smtp_code,o.state)||'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.body_html||null:null }
     }
     const m = selected.value
     if (!m) {
@@ -644,16 +649,17 @@ function compose(mode: string) {
     const m = selected.value,
         reply = mode === '回复',
         forward = mode === '转发'
-    const recipient = m ? ((activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from) : ''
+    const target = replyRecipient(m, activeRow.value?.folder || view.value, sendMode.value.vita)
     draft.value = {
         key: crypto.randomUUID(),
-        to: reply ? recipient.match(/<([^<>]+)>/)?.[1] || recipient : '',
+        to: reply ? target.recipient : '',
         cc: '',
         bcc: '',
-        subject: m && (reply || forward) ? (reply ? 'Re: ' : 'Fwd: ') + m.subject : '',
+        subject: m && (reply || forward) ? (reply ? (/^re:/i.test(m.subject) ? '' : 'Re: ') : 'Fwd: ') + m.subject : '',
         body: forward && m ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
     }
     if (reply && m) {
+        if (target.warning) error.value = target.warning
         quote.value = makeMailQuote(m.from, m.date_header, m.text)
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
         quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
@@ -671,6 +677,12 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
+    if (panel.value === '回复' && sendMode.value.vita) {
+        const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
+        if (target.warning || draft.value.to.trim().toLowerCase()!==target.recipient.toLowerCase()) {
+            error.value=target.warning || '回复地址必须与原邮件一致，请重新打开原邮件。';return
+        }
+    }
     if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
     error.value = ''
     try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'') }
@@ -680,6 +692,10 @@ function confirmCompose() {
 async function send() {
     if (!confirmation.value || !outgoing.value || !props.account.send || !props.account.enabled || uncertain.value) return
     const d = draft.value
+    if (panel.value === '回复' && sendMode.value.vita) {
+        const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
+        if (target.warning || d.to.trim().toLowerCase()!==target.recipient.toLowerCase()) throw new Error(target.warning || '回复地址已变化，请重新确认。')
+    }
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
     const items = props.account.send_address ? [] : [...files.value]
     const check = () => {
@@ -898,6 +914,7 @@ async function send() {
                             <label class="field"
                                 >收件人<input
                                     v-model="draft.to"
+                                    :readonly="sendMode.vita && panel==='回复'"
                                     required
                                     placeholder="多个地址以逗号分隔" /></label
                             >

@@ -175,6 +175,26 @@ class VitaSupportOutboxTest extends TestCase
             && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
             && $x['idempotency_key']==='same-idempotency' && $x['message']['body_html']==='<div>fixture</div>' && !isset($x['message']['from']));
     }
+    public function test_sanitized_failure_metadata_only(): void
+    {
+        $job=['id'=>self::JOB,'state'=>'failed','failure_reason'=>'smtp_rcpt','smtp_code'=>550,
+            'error'=>'PRIVATE provider detail','subject'=>'fixture','to'=>['fixture@example.invalid']];
+        Http::fake(fn (Request $x)=>Http::response(str_ends_with($x->url(),'/'.self::JOB)
+            ? $job : $this->attestation(['jobs'=>[$job]])));
+        $g=app(VitaSupportOutbox::class);
+        $list=$g->call($this->vita,self::BOX,'GET')['data']['items'][0];
+        self::assertSame('smtp_rcpt',$list['failure_reason']);
+        self::assertSame(550,$list['smtp_code']);
+        self::assertArrayNotHasKey('error',$list);
+        $detail=$g->call($this->vita,self::BOX,'GET',self::JOB)['data'];
+        self::assertSame('smtp_rcpt',$detail['failure_reason']);
+        Http::fake(fn(Request $x)=>Http::response($this->attestation(['jobs'=>[
+            array_replace($job,['failure_reason'=>'private@example.invalid','smtp_code'=>999])
+        ]])));
+        $invalid=$g->call($this->vita,self::BOX,'GET')['data']['items'][0];
+        self::assertNull($invalid['failure_reason']);self::assertNull($invalid['smtp_code']);
+    }
+
     public function test_future_reply_receipt_is_scoped_and_requires_explicit_acceptance_time(): void
     {
         config(['ticket_os.support_mail_integration_enabled'=>true, 'ticket_os.support_reply_receipts_enabled'=>true]);

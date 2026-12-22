@@ -128,11 +128,11 @@ describe('Mail Workspace performance and access scope', () => {
     })
 })
 
-async function openReply(text: string, html: string) {
+async function openReply(text: string, html: string, replyTarget: string|null='customer@example.test', replyError: string|null=null) {
     transport.get.mockImplementation((url: string) => {
         if (url === base + '/folders/inbox') return Promise.resolve({ data: { items: rows } })
         if (url.endsWith('fixture-b')) return Promise.resolve({ data: {
-            text, body_html: html, message_id: 'opaque', attachments: [{ part: 1, name: 'fixture.pdf' }], linked_orders: [],
+            text, body_html: html, message_id: 'opaque', reply_target:replyTarget, reply_target_error:replyError, attachments: [{ part: 1, name: 'fixture.pdf' }], linked_orders: [],
         } })
         throw Error('unexpected synthetic route')
     })
@@ -173,10 +173,21 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         const [url, data] = transport.post.mock.calls.at(-1)!
         expect(url).toBe(base + '/outbox')
         expect(data.reply_to).toBe('fixture-b')
+        expect(data.message.to).toEqual(['customer@example.test'])
         expect(data.message.body).toBe(appendMailQuote('Typed reply', makeMailQuote(rows[1].from, rows[1].date_header, 'Original plain body')))
         expect(preview).toContain(data.message.body_html)
         expect(data.message.body_html).toContain('Original synthetic table')
         expect(data.message.attachments).toEqual([])
+    })
+
+    it('does not silently use From when Reply-To is ambiguous', async()=>{
+        const w=await openReply('Original',originalHtml,null,'reply_target_ambiguous')
+        expect(w.get('.modal input[readonly]').element).toHaveProperty('value','')
+        await w.get('.modal textarea').setValue('Typed reply')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        expect(w.find('.send-confirm').exists()).toBe(false)
+        expect(w.text()).toContain('原邮件包含多个或不明确的回复地址')
+        expect(transport.post.mock.calls.filter(([url])=>url.endsWith('/outbox'))).toHaveLength(0)
     })
 
     it('removes both preview and plain quote before synthetic sending', async () => {
@@ -216,7 +227,7 @@ describe('actual sender signature snapshot',()=>{
         transport.get.mockImplementation((url:string)=>{
             if(url.endsWith('/folders/inbox'))return Promise.resolve({data:{items:rows}})
             if(url.endsWith('/mail/signatures/current/fixture'))return Promise.resolve({data:{sender:'vita@beyourlover.com',html:'<b>Vita approved signature</b>',text:'Vita approved signature'}})
-            return Promise.resolve(body('Original quote'))
+            return Promise.resolve({data:{...body('Original quote').data,reply_target:'B@example.test',reply_target_error:null}})
         })
         const w=current=view(true,false,rows,true)
         await flushPromises()

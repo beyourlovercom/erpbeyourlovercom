@@ -139,7 +139,16 @@ final class VitaSupportOutbox
             is_string($address) && strlen($address) <= 254 && filter_var($address, FILTER_VALIDATE_EMAIL));
         $time = $row['accepted_at'] ?? $row['created_at'] ?? null;
 
-        return ['id' => $row['id'], 'state' => $state, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
+        $allowedReasons = ['reply_target_missing','reply_target_ambiguous','reply_target_invalid','reply_target_changed',
+            'reply_source_denied','reply_parent_missing','reply_parent_invalid','sender_credentials_unavailable',
+            'sender_identity_invalid','recipient_not_authorized','authorization_denied','message_invalid',
+            'queue_expired','interrupted','smtp_connect','smtp_helo','smtp_login','smtp_mail','smtp_rcpt','smtp_data'];
+        $reason = in_array($state, ['failed','uncertain'], true) && in_array($row['failure_reason'] ?? null, $allowedReasons, true)
+            ? $row['failure_reason'] : null;
+        $smtpCode = $reason !== null && str_starts_with($reason, 'smtp_') && is_int($row['smtp_code'] ?? null)
+            && $row['smtp_code'] >= 400 && $row['smtp_code'] <= 599 ? $row['smtp_code'] : null;
+
+        return ['id' => $row['id'], 'state' => $state, 'failure_reason' => $reason, 'smtp_code' => $smtpCode, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
             'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
             'body_html' => $state === 'accepted' && is_string($row['body_html'] ?? null) && strlen($row['body_html']) <= 250000 ? $row['body_html'] : null,
             'text' => $state === 'accepted' && is_string($row['text'] ?? null) ? mb_substr($row['text'], 0, 250000) : null,
