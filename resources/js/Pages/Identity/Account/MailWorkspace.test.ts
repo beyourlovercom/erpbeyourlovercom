@@ -23,8 +23,8 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
-    account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: true,
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+    account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: supportReadOnly, support_sync: supportSync,
         send_address: send ? 'vita@beyourlover.com' : undefined },
     canOrders: true, canLinkTickets, signatureEnabled,
 }, global: { stubs: {
@@ -439,4 +439,46 @@ describe('linked action labels and read-only ticket drawer',()=>{
   await drawer.trigger('cancel');await flushPromises()
   expect(w.find('.ticket-dialog-shell').exists()).toBe(true)
  })
+})
+
+describe('canonical Support incremental sync', () => {
+    const syncButton = (w: ReturnType<typeof view>) => w.findAll('button').find(b => b.text().includes('同步邮件'))!
+    it('only polls status automatically and starts one canonical INBOX task manually', async () => {
+        transport.get.mockImplementation((url: string) => Promise.resolve({data: url.endsWith('/sync/inbox')
+            ? {state:'idle',completed:1797840000} : {}}))
+        const w = current = view(false,false,rows,false,true)
+        await flushPromises()
+        expect(syncButton(w).attributes('disabled')).toBeUndefined()
+        expect(transport.get.mock.calls.some(([url]) => url===base+'/sync/inbox')).toBe(true)
+        expect(transport.post.mock.calls.filter(([url])=>url.includes('/sync/'))).toHaveLength(0)
+        transport.post.mockResolvedValueOnce({data:{state:'queued',completed:1797840000}})
+        await syncButton(w).trigger('click'); await flushPromises()
+        expect(transport.post.mock.calls.filter(([url])=>url.includes('/sync/'))).toEqual([[base+'/sync/inbox',{}]])
+        expect(syncButton(w).attributes('disabled')).toBeDefined()
+        expect(transport.get.mock.calls.some(([url])=>url===base+'/sync/sent')).toBe(false)
+    })
+    it('keeps the read-only toolbar disabled without a signed task capability', async () => {
+        transport.get.mockResolvedValue({data:{}})
+        const w = current = view()
+        await flushPromises()
+        expect(syncButton(w).attributes('disabled')).toBeDefined()
+        expect(transport.get.mock.calls.some(([url])=>url.includes('/sync/'))).toBe(false)
+        expect(transport.post.mock.calls.some(([url])=>url.includes('/sync/'))).toBe(false)
+    })
+    it('preserves both folder status reads for ordinary authorized mailboxes', async () => {
+        transport.get.mockImplementation((url:string) => Promise.resolve({data:url.endsWith('/tags') ? {tags:[],marks:{}} : {state:'idle',completed:0}}))
+        const w = current = view(false,false,[],false,false,false)
+        await flushPromises()
+        expect(syncButton(w).attributes('disabled')).toBeUndefined()
+        expect(transport.get.mock.calls.some(([url])=>url===base+'/sync/inbox')).toBe(true)
+        expect(transport.get.mock.calls.some(([url])=>url===base+'/sync/sent')).toBe(true)
+    })
+    it('shows actual task failure and permits authorized retry without claiming success', async () => {
+        transport.get.mockResolvedValue({data:{state:'failed',completed:0,error:'support_incremental_task_failed'}})
+        const w = current = view(false,false,rows,false,true)
+        await flushPromises()
+        expect(w.text()).toContain('本轮 Support 自动同步失败')
+        expect(syncButton(w).attributes('disabled')).toBeUndefined()
+        expect(w.text()).not.toContain('最近同步')
+    })
 })
