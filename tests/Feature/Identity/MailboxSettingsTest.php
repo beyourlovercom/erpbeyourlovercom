@@ -79,6 +79,14 @@ final class MailboxSettingsTest extends TestCase
         $safe=$this->postJson($target.'/preview',['html'=>$html,'text'=>'Unique fixture signature'])->assertOk()->assertDontSee('tracker.invalid')->assertDontSee('evil()')->json();
         self::assertStringContainsString('<b>Unique fixture signature</b>',$safe['html']);
         self::assertStringContainsString('href="https://example.test/"',$safe['html']);
+        // A new signature authored directly as HTML needs no pasted plaintext.
+        $sourceOnly='<table style="border-collapse:collapse"><tr><td style="font-size:13px;color:#116354" onclick="evil()">Andy <a href="https://example.test/">Site</a><script>evil()</script></td></tr></table>';
+        $sourcePreview=$this->postJson($target.'/preview',['html'=>$sourceOnly,'text'=>''])->assertOk()->json();
+        self::assertStringContainsString('<table style="border-collapse:collapse">',$sourcePreview['html']);
+        self::assertStringContainsString('style="font-size:13px;color:#116354"',$sourcePreview['html']);
+        self::assertStringNotContainsString('onclick',$sourcePreview['html']);
+        self::assertStringNotContainsString('evil()',$sourcePreview['html']);
+        self::assertSame('Andy Site',$sourcePreview['text']);
         $saved=$this->postJson($target,['html'=>$safe['html'],'text'=>$safe['text'],'revision'=>$list['revision']])->assertOk()->json();
         $this->getJson('/mail/signatures/current/'.self::MAILBOX)->assertOk()->assertJsonPath('html',$saved['html'])->assertHeaderContains('Cache-Control','no-store');
         $namespace='mail.signature.v1.'.hash('sha256','staff@example.test');
