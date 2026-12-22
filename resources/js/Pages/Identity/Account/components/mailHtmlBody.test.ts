@@ -17,4 +17,17 @@ describe('Original-format email reader', () => {
         expect(wrapped.find('iframe').exists()).toBe(true)
         wrapped.unmount()
     })
+    it('permits exactly seven fixed company PNG URLs only in outgoing previews', () => {
+        const wrap = mount(MailHtmlBody,{props:{html:'<div>Fixture</div>',outgoing:true}})
+        const doc=wrap.get('iframe').attributes('srcdoc')!
+        const policy=doc.match(/img-src ([^;]+);/)?.[1].split(' ')||[]
+        expect(policy).toEqual(['data:',...['01','02','03','04','05','06','07'].map(n=>'https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon'+n+'.png')])
+        expect(wrap.get('iframe').attributes('sandbox')).toBe('')
+        expect(wrap.get('iframe').attributes('referrerpolicy')).toBe('no-referrer')
+        expect(doc).toContain('script-src &#39;none&#39;')
+        const reader=mount(MailHtmlBody,{props:{html:'<div>Unread trusted projection</div>'}})
+        expect(reader.get('iframe').attributes('srcdoc')).toContain('img-src data:;')
+        expect(reader.get('iframe').attributes('srcdoc')).not.toContain('beyourlover.com')
+        wrap.unmount();reader.unmount()
+    })
 })

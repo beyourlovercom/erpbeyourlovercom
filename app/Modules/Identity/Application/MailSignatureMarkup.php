@@ -7,14 +7,48 @@ use DOMNode;
 use DOMElement;
 use InvalidArgumentException;
 
-/** Canonical email signature fragment: no network resources or active content. */
+/** Canonical signature fragment: only fixed, verified company raster icons; no active content. */
 final class MailSignatureMarkup
 {
-    private const TAGS = ['div','p','br','span','table','thead','tbody','tfoot','tr','td','th','caption','colgroup','col','h1','h2','h3','h4','h5','h6','ul','ol','li','b','strong','em','i','u','s','small','big','sup','sub','blockquote','pre','code','hr','center','font','a'];
-    private const VOID = ['br','hr','col'];
-    private const DROP = ['head','script','style','iframe','object','embed','svg','math','audio','video','template','form','button','select','textarea','input','img','link','meta','base'];
+    private const TAGS = ['div','p','br','span','table','thead','tbody','tfoot','tr','td','th','caption','colgroup','col','h1','h2','h3','h4','h5','h6','ul','ol','li','b','strong','em','i','u','s','small','big','sup','sub','blockquote','pre','code','hr','center','font','a','img'];
+    private const VOID = ['br','hr','col','img'];
+    private const DROP = ['head','script','style','iframe','object','embed','svg','math','audio','video','template','form','button','select','textarea','input','link','meta','base'];
     private const BLOCK = ['div','p','br','hr','tr','li','h1','h2','h3','h4','h5','h6','blockquote','pre'];
     private const PROPS = 'color background-color border border-color border-style border-width border-top border-bottom border-left border-right border-collapse border-spacing border-radius font font-size font-family font-weight font-style line-height text-align text-decoration vertical-align padding padding-top padding-bottom padding-left padding-right margin margin-top margin-bottom margin-left margin-right width min-width max-width height max-height white-space word-break overflow-wrap list-style-type';
+
+    private const ICON_BASE = 'https://www.beyourlover.com/wp-content/uploads/2025/08/';
+    private const ICON_NAMES = ['email-icon01.png','email-icon02.png','email-icon03.png','email-icon04.png','email-icon05.png','email-icon06.png','email-icon07.png'];
+    private const LAYOUT_VALUES = [
+        'display'=>['block','inline','inline-block','flex','inline-flex','table','table-row','table-cell'],
+        'align-items'=>['center','start','end','flex-start','flex-end','baseline','stretch'],
+        'align-self'=>['auto','center','start','end','flex-start','flex-end','baseline','stretch'],
+        'justify-content'=>['center','start','end','flex-start','flex-end','space-between','space-around','space-evenly'],
+        'flex-direction'=>['row','row-reverse','column','column-reverse'],
+        'flex-wrap'=>['nowrap','wrap','wrap-reverse'],
+    ];
+
+    /** The old Tencent template used http. Normalize only the seven exact public assets. */
+    private function icon(string $src): ?string
+    {
+        foreach(self::ICON_NAMES as $name) {
+            $url=self::ICON_BASE.$name;
+            if($src===$url||$src==='http://'.substr($url,8))return $url;
+        }
+        return null;
+    }
+
+    private function signatureLayout(string $key,string $value):bool
+    {
+        $v=strtolower($value);
+        if(isset(self::LAYOUT_VALUES[$key]))return in_array($v,self::LAYOUT_VALUES[$key],true);
+        if(in_array($key,['gap','row-gap','column-gap'],true))
+            return (bool)preg_match('~^(?:0|[0-9]{1,3}(?:\\.[0-9]{1,2})?(?:px|pt|em|rem|%))(?: (?:0|[0-9]{1,3}(?:\\.[0-9]{1,2})?(?:px|pt|em|rem|%)))?$~D',$v);
+        if(in_array($key,['flex-grow','flex-shrink'],true))
+            return (bool)preg_match('~^[0-9]{1,2}(?:\\.[0-9]{1,3})?$~D',$v);
+        if($key==='flex-basis')return in_array($v,['auto','content','0'],true)||(bool)preg_match('~^[0-9]{1,3}(?:\\.[0-9]{1,2})?(?:px|pt|em|rem|%)$~D',$v);
+        if($key==='flex')return in_array($v,['auto','none','initial'],true)||(bool)preg_match('~^[0-9]{1,2}(?:\\.[0-9]{1,3})?(?: [0-9]{1,2}(?:\\.[0-9]{1,3})?)?(?: (?:auto|0|[0-9]{1,3}(?:\\.[0-9]{1,2})?(?:px|pt|em|rem|%)))?$~D',$v);
+        return false;
+    }
 
     private function esc(string $text): string
     {
@@ -28,7 +62,7 @@ final class MailSignatureMarkup
             $parts = explode(':',$item,2);
             if (count($parts)!==2) continue;
             [$key,$val] = [strtolower(trim($parts[0])),trim($parts[1])];
-            if (in_array($key,explode(' ',self::PROPS),true) && strlen($val)<=300
+            if ((in_array($key,explode(' ',self::PROPS),true)||$this->signatureLayout($key,$val)) && strlen($val)<=300
                 && preg_match("~^[a-zA-Z0-9 #.,%()'\\-/+]*$~D",$val)
                 && ! preg_match('~url|expression|image|javascript|@|\\\\~i',$val)) $out[]=$key.':'.$val;
         }
@@ -57,6 +91,11 @@ final class MailSignatureMarkup
         $accepted=in_array($tag,self::TAGS,true);
         $attrs=[];
         if ($accepted) {
+            if ($tag==='img') {
+                $src=$this->icon($node->getAttribute('src'));
+                if($src===null)return '';
+                $attrs['src']=$src;
+            }
             if ($tag==='a') {
                 $href=$node->getAttribute('href');
                 if ($this->href($href)) $attrs['href']=$href; else $tag='span';

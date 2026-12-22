@@ -87,6 +87,18 @@ final class MailboxSettingsTest extends TestCase
         self::assertStringNotContainsString('onclick',$sourcePreview['html']);
         self::assertStringNotContainsString('evil()',$sourcePreview['html']);
         self::assertSame('Andy Site',$sourcePreview['text']);
+        $icon='https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon07.png';
+        $brand='<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;position:fixed"><img src="'.str_replace('https:','http:',$icon).'" alt="Website" width="18" height="18" style="width:18px;margin-right:5px" srcset="https://tracker.invalid/i" onerror="evil()">Andy'
+            .'<img src="'.$icon.'?uid=123"><img src="https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon08.png"><img src="https://tracker.invalid/i"><img src="data:image/png;base64,abcd"><svg onload="evil()"></svg></div>';
+        $brandPreview=$this->postJson($target.'/preview',['html'=>$brand,'text'=>''])->assertOk()->json();
+        self::assertStringContainsString('style="display:flex;align-items:center;justify-content:space-between;gap:5px"',$brandPreview['html']);
+        self::assertStringContainsString('<img src="'.$icon.'" alt="Website" width="18" height="18" style="width:18px;margin-right:5px">',$brandPreview['html']);
+        self::assertSame(1,substr_count($brandPreview['html'],'<img'));
+        foreach(['http://','?uid','email-icon08','tracker.invalid','data:image','srcset','onerror','position:fixed','evil()','<svg'] as $blocked)
+            self::assertStringNotContainsString($blocked,$brandPreview['html']);
+        self::assertSame('Andy',$brandPreview['text']);
+        $this->postJson($target.'/preview',$brandPreview)->assertOk()->assertJsonPath('html',$brandPreview['html'])->assertJsonPath('text',$brandPreview['text']);
+
         $saved=$this->postJson($target,['html'=>$safe['html'],'text'=>$safe['text'],'revision'=>$list['revision']])->assertOk()->json();
         $this->getJson('/mail/signatures/current/'.self::MAILBOX)->assertOk()->assertJsonPath('html',$saved['html'])->assertHeaderContains('Cache-Control','no-store');
         $namespace='mail.signature.v1.'.hash('sha256','staff@example.test');

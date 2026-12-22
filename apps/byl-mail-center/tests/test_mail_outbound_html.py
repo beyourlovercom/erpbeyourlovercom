@@ -2,8 +2,13 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 import unittest
+import json
+from pathlib import Path
+import shutil
+import subprocess
 from protocols import prepare,envelope
-from mail_outbound_html import validate_outbound_html,text_html_block
+from mail_outbound_html import validate_outbound_html,text_html_block,SIGNATURE_ICON_BASE,SIGNATURE_ICON_URLS
+from mail_html import safe_message_html
 
 class OutboundHtmlTests(unittest.TestCase):
     def test_exact_confirmed_html_and_plain_mime_with_explicit_attachment(self):
@@ -26,6 +31,54 @@ class OutboundHtmlTests(unittest.TestCase):
         sig=text_html_block("Name & company\nhttps://example.test/x?a=1&b=2")
         self.assertEqual(validate_outbound_html(sig),sig)
         self.assertIn("Name &amp; company<br><a href=",sig)
+    def test_fixed_brand_signature_icons_and_layout_preserve_exact_mime(self):
+        icons=''.join('<img src="'+SIGNATURE_ICON_BASE+f'email-icon{i:02d}.png" alt="Icon" width="18" style="width:18px;margin-right:5px">' for i in range(1,8))
+        html='<div>Reply</div><hr><div data-byl-signature="v1"><div style="display:flex;align-items:center;justify-content:space-between;gap:5px">'+icons+'Andy</div></div><blockquote>Original quote</blockquote>'
+        self.assertEqual(len(SIGNATURE_ICON_URLS),7)
+        self.assertEqual(validate_outbound_html(html),html)
+        _,raw=envelope("sender@example.test","job",prepare({"to":["recipient@example.test"],"subject":"Fixture","body":"Reply\nAndy","body_html":html}))
+        msg=BytesParser(policy=policy.default).parsebytes(raw)
+        self.assertEqual(msg.get_body(("html",)).get_content().rstrip("\r\n"),html)
+        self.assertEqual(list(msg.iter_attachments()),[])
+        # Incoming / quote readers still do not fetch these external URLs.
+        projected=safe_message_html(msg)
+        self.assertNotIn(SIGNATURE_ICON_BASE,projected)
+        self.assertNotIn("display:flex",projected)
+
+    def test_images_and_extra_layout_restricted_to_single_top_level_signature(self):
+        valid=SIGNATURE_ICON_BASE+"email-icon07.png"
+        wrap=lambda item:'<div data-byl-signature="v1">'+item+'</div>'
+        image=lambda src:'<img src="'+src+'">'
+        blocked=[image(valid), '<blockquote>'+wrap(image(valid))+'</blockquote>',
+            wrap(image(valid))+wrap(image(valid)), wrap(image(valid))+'<blockquote>'+image(valid)+'</blockquote>',
+            wrap(image(valid+"?uid=123")), wrap(image(valid+"#fragment")),
+            wrap(image(valid.replace("https:","http:"))),
+            wrap(image(SIGNATURE_ICON_BASE+"email-icon08.png")),
+            wrap(image("https://www.beyourlover.com/other.png")), wrap(image("https://tracker.test/x.png")),
+            wrap(image("data:image/png;base64,abcd")),wrap(image("cid:original")),
+            wrap('<img src="'+valid+'" srcset="https://tracker.test/x">'),wrap('<img src="'+valid+'" onerror="foo()">'),
+            wrap('<img alt="missing source">'),wrap('<img src="'+valid+'" style="background:url(https://tracker.test)">'),
+            wrap('<div style="position:fixed">x</div>'),wrap('<div style="display:none">x</div>'),
+            '<div style="display:flex">ordinary body</div>']
+        for html in blocked:
+            with self.subTest(html=html):
+                with self.assertRaises(ValueError):
+                    validate_outbound_html(html)
+
+    @unittest.skipUnless(shutil.which("php"),"PHP is needed for actual cross-runtime signature canonicalizer")
+    def test_actual_php_canonical_signature_accepts_exact_python_transport(self):
+        target=Path(__file__).resolve().parents[3]/"app/Modules/Identity/Application/MailSignatureMarkup.php"
+        raw='<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;position:fixed"><img src="http://www.beyourlover.com/wp-content/uploads/2025/08/email-icon07.png" width="18" alt="Website" style="margin-right:5px" onerror="bad()">Andy<img src="https://tracker.test/x.png"></div>'
+        code="require $argv[1]; $m=new App\\Modules\\Identity\\Application\\MailSignatureMarkup(); echo json_encode($m->canonical(stream_get_contents(STDIN),'') , JSON_THROW_ON_ERROR);"
+        canonical=json.loads(subprocess.run(["php","-r",code,str(target)],input=raw,text=True,capture_output=True,check=True).stdout)
+        self.assertEqual(canonical["text"],"Andy")
+        self.assertIn('style="display:flex;align-items:center;justify-content:space-between;gap:5px"',canonical["html"])
+        self.assertIn(SIGNATURE_ICON_BASE+"email-icon07.png",canonical["html"])
+        for bad in ["tracker.test","onerror","position:fixed","http://"]:
+            self.assertNotIn(bad,canonical["html"])
+        final='<div>Fixture</div><hr><div data-byl-signature="v1">'+canonical["html"]+'</div>'
+        self.assertEqual(validate_outbound_html(final),final)
+
     def test_unsafe_or_malformed_html_rejected_before_enqueue(self):
         for html in ('<img src="cid:original">','<img src="https://tracker.test/a">','<a href="javascript:alert(1)">x</a>',
                      '<a href="https://user:password@example.test/">x</a>','<div onclick="alert(1)">x</div>',

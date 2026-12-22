@@ -21,7 +21,8 @@ export function buildOutgoingMail(body:string,quote:string,richQuote:string,attr
     const basePlain=appendMailQuote(withSignature,body.trim() ? (quote || (richQuote ? attribution+"\n> [原格式引用，请查看 HTML 版本]" : "")) : "")
     let plain=basePlain
     let html=textHtmlBlock(body)
-    if(configured)html+='<hr>'+configured.html
+    // The outbound validator grants fixed brand images and flex only within this single, top-level signature.
+    if(configured)html+='<hr><div data-byl-signature="v1">'+configured.html+'</div>'
     if(body.trim()&&(quote||richQuote)){
         // The reader gives an already inert, bounded projection. Exclude every
         // image from actual outgoing quotes; never attach original MIME parts.
