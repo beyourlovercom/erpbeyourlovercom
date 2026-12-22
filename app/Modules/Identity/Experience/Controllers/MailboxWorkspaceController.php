@@ -116,9 +116,11 @@ final class MailboxWorkspaceController
             }
             $row['manage'] = false;
             $row['support_readonly'] = true;
+            $row['support_sync'] = $this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)
+                && ($result['data']['support_sync'] ?? false) === true;
         }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
-            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','send_address'])),
+            'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
@@ -222,7 +224,13 @@ final class MailboxWorkspaceController
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse
     {
-        return $this->respond($this->call($request,$mailbox,$request->isMethod('POST') ? 'POST' : 'GET','sync/'.$folder));
+        $actor = $this->actor($request);
+        if ($this->gateway->supportWorkspaceEnabled($actor, $mailbox)) {
+            abort_unless($folder === 'inbox', 403);
+            abort_unless($request->all() === [], 422);
+        }
+        return $this->respond($this->gateway->call($actor,$request->isMethod('POST') ? 'POST' : 'GET',
+            '/v1/mailboxes/'.$mailbox.'/sync/'.$folder));
     }
 
     public function message(Request $request, string $mailbox, string $message): JsonResponse

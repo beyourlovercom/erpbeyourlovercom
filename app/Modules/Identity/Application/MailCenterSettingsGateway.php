@@ -75,6 +75,7 @@ final class MailCenterSettingsGateway
         }
         if ($support) {
             // A Support reader cannot write to the archive or fall back to the Andy service.
+            // Only Vita may request the existing canonical incremental writer task.
             $prefix = '/v1/mailboxes/'.SupportTriageAccess::mailbox().'/';
             $allowed = $method === 'GET' && $data === [] && ($path === '/v1/settings'
                 || (str_starts_with($path, $prefix) && preg_match(
@@ -82,6 +83,9 @@ final class MailCenterSettingsGateway
                     substr($path, strlen($prefix)))));
             $allowed = $allowed || ($method === 'POST' && str_starts_with($path, $prefix)
                 && preg_match('~^folders/(?:inbox|sent|all_mail)/search$~D', substr($path, strlen($prefix))));
+            $allowed = $allowed || ($this->supportWorkspaceEnabled($actor, $supportMailbox)
+                && $path === $prefix.'sync/inbox' && $data === []
+                && in_array($method, ['GET','POST'], true));
             if (! $allowed) return ['status' => 403, 'data' => []];
         } elseif ($productionPilot) {
             $allowed = $method === 'GET' && $path === '/v1/settings';

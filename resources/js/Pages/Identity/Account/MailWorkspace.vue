@@ -40,7 +40,7 @@ type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavai
 type Cursor = { epoch: number; before: number } | number
 type Sync = {
     state: string
-    message_count: number
+    message_count?: number
     completed: number
     error?: string | null
     pending_count?: number
@@ -48,7 +48,7 @@ type Sync = {
 }
 const props = defineProps<{
     signatureEnabled?: boolean
-    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; send_address?: string }
+    account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; support_sync?: boolean; send_address?: string }
     canOrders: boolean
     canSwitch?: boolean
     canOpenSupportAllMail?: boolean
@@ -79,6 +79,8 @@ const syncErrors: Record<string, string> = {
     imap_body_size: '邮件大小校验失败，未保存',
     imap_login: '邮箱认证失败',
     imap_search: '无法读取邮箱中的邮件列表',
+    support_incremental_task_failed: '本轮 Support 自动同步失败，原邮件仍保留在腾讯邮箱，可重试。',
+    support_sync_unavailable: '暂时无法获取 Support 同步状态，请稍后重试。',
 }
 function syncError(error?: string | null) {
     return (error && syncErrors[error]) || '同步未完成，未通过的邮件未保存'
@@ -136,8 +138,13 @@ const orderKnown=ref(false),ticketAssociation=ref<MailTicketAssociation|null>(nu
 const ticketActionLabel=computed(()=>ticketAssociation.value?.tickets.length?'看工单':ticketAssociation.value?.restricted?'工单已关联':ticketAssociation.value?'转工单':props.canLinkTickets?'工单':'转工单')
 const orderActionLabel=computed(()=>orders.value.length?'看订单':orderKnown.value?'连订单':props.canOrders?'订单':'连订单')
 function updateTicketAssociation(value:MailTicketAssociation|null){if(selected.value&&!loadingMessage.value)ticketAssociation.value=value}
+const supportSyncAvailable = computed(() => props.account.support_readonly === true && props.account.support_sync === true)
+const supportSyncActive = computed(() => supportSyncAvailable.value && ['queued','running'].includes(sync.value.inbox?.state || ''))
+const syncStatusText = computed(() => supportSyncActive.value
+    ? (sync.value.inbox?.state === 'queued' ? '同步请求已提交' : '同步中…')
+    : sync.value.inbox?.completed ? '最近同步 ' + new Date(sync.value.inbox.completed * 1000).toLocaleString('zh-CN') : undefined)
 const methods = computed(() => ({
-    sync: props.account.enabled && !props.account.support_readonly,
+    sync: props.account.enabled && (!props.account.support_readonly || supportSyncAvailable.value) && !supportSyncActive.value,
     compose: sendMode.value.write,
     reply: sendMode.value.write && !!selected.value?.message_id,
     forward: sendMode.value.forward && !!selected.value,
@@ -494,17 +501,19 @@ function returnFromHistory(event: PageTransitionEvent) {
     window.location.reload()
 }
 async function poll(start = false) {
-    if (props.account.support_readonly || blocked.value) return
+    if ((props.account.support_readonly && !supportSyncAvailable.value) || blocked.value) return
     const scope = accountRevision
-    for (const key of ['inbox', 'sent']) {
+    // Support aliases share a single existing INBOX incremental task. Never start
+    // a second poller or pretend that the historical Sent archive is being synced.
+    for (const key of (props.account.support_readonly ? ['inbox'] : ['inbox', 'sent'])) {
         const old = sync.value[key]
         const result = start ? await post('/sync/' + key, {}) : (await axios.get(base + '/sync/' + key)).data
         if (scope !== accountRevision || blocked.value) return
         sync.value[key] = result
         if (
-            !start &&
-            old &&
-            result.completed !== old.completed &&
+            ((!start && old && result.completed !== old.completed
+                && (!props.account.support_readonly || result.completed > 0))
+                || (start && supportSyncAvailable.value && result.state === 'idle')) &&
             view.value === key &&
             !activeRow.value &&
             !history.value.length &&
@@ -521,7 +530,11 @@ onMounted(() => {
     })
     timer = window.setInterval(() => {
         if (!busy.value && !loadingMessage.value && !blocked.value && !panel.value && !document.hidden && props.account.enabled)
-            poll().catch(e => accessDenied(e) ? invalidateAccess() : (sync.value = {}))
+            poll().catch(e => {
+                if (accessDenied(e)) invalidateAccess()
+                else if (supportSyncAvailable.value) sync.value.inbox = { state:'failed', completed:0, error:'support_sync_unavailable' }
+                else sync.value = {}
+            })
     }, 15000)
     document.addEventListener('visibilitychange', forgetCachedOnHide)
     window.addEventListener('pagehide', forgetOnExit)
@@ -713,14 +726,14 @@ async function send() {
     <OrderQuickView v-if="quickOrder" v-bind="quickOrder" @close="quickOrder = undefined" />
     <TicketQuickView v-if="quickTicket" :key="quickTicket.ticketId" v-bind="quickTicket" @invalid="ticketPreviewInvalid = true" @close="closeTicketPreview" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
-      :subtitle="account.support_readonly ? 'Support 邮件 · 自动同步' : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
+      :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q" :search-placeholder="view === 'outbox' ? '搜索当前发送记录' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="view !== 'outbox'" :sort-direction="selectedSort" :total-count="folderTotal"
       :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
-      :status-text="sync.inbox?.completed ? '最近同步 ' + new Date(sync.inbox.completed * 1000).toLocaleString('zh-CN') : undefined"
+      :status-text="syncStatusText"
       @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
       @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
     >

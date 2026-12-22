@@ -85,6 +85,38 @@ class VitaSupportOutboxTest extends TestCase
         Http::assertNotSent(fn($r)=>$r->method()==='POST');
     }
 
+    public function test_support_manual_sync_is_only_the_existing_vita_inbox_task(): void
+    {
+        $prefix = '/v1/mailboxes/'.self::BOX.'/sync/';
+        $endpoint = (string) config('byl_mail_center.support_read.endpoint');
+        Http::fake(function (Request $x) {
+            return Http::response(['state'=>$x->method()==='POST'?'queued':'idle','completed'=>0],$x->method()==='POST'?202:200);
+        });
+        $g = app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class);
+        self::assertSame(200,$g->call($this->vita,'GET',$prefix.'inbox')['status']);
+        self::assertSame(202,$g->call($this->vita,'POST',$prefix.'inbox')['status']);
+        self::assertSame(403,$g->call($this->vita,'POST',$prefix.'sent')['status']);
+        self::assertSame(403,$g->call($this->vita,'POST',$prefix.'inbox',['task'=>'other'])['status']);
+        self::assertSame(403,$g->call($this->vita,'POST','/v1/mailboxes/'.str_repeat('a',32).'/sync/inbox')['status']);
+        self::assertNotSame(200,$g->call($this->other,'GET',$prefix.'inbox')['status']);
+        $this->other->update(['permission_mode'=>'custom']);
+        $permission = \App\Models\Permission::query()->firstOrCreate(['key'=>'system.permissions.manage'],['label'=>'Manage permissions']);
+        $this->other->customPermissions()->attach($permission);
+        $admin = $this->other->fresh();
+        config(['byl_mail_center.support_read.admin_actor'=>'erp-'.$admin->id]);
+        self::assertTrue($g->adminSupportWorkspaceEnabled($admin,self::BOX));
+        self::assertSame(403,$g->call($admin,'GET',$prefix.'inbox')['status']);
+        self::assertSame(403,$g->call($admin,'POST',$prefix.'inbox')['status']);
+        Http::assertSentCount(2);
+        Http::assertSent(fn(Request $x)=>$x->method()==='POST' && $x->url()===$endpoint.$prefix.'inbox'
+            && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->body()==='{}');
+        $url='/account/mailboxes/'.self::BOX.'/workspace/sync/';
+        $this->withSession(['_token'=>'support-sync-csrf'])->withHeader('X-CSRF-TOKEN','support-sync-csrf');
+        $this->actingAs($this->vita)->postJson($url.'inbox',['task'=>'forbidden'])->assertStatus(422);
+        $this->postJson($url.'sent',[])->assertForbidden();
+        Http::assertSentCount(2);
+    }
+
     public function test_default_off_and_separately_pinned_sender_never_route_to_other_services(): void
     {
         Http::fake();
