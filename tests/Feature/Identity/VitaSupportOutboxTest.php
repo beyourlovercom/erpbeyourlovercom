@@ -179,8 +179,9 @@ class VitaSupportOutboxTest extends TestCase
     {
         $job=['id'=>self::JOB,'state'=>'failed','failure_reason'=>'smtp_rcpt','smtp_code'=>550,
             'error'=>'PRIVATE provider detail','subject'=>'fixture','to'=>['fixture@example.invalid']];
-        Http::fake(fn (Request $x)=>Http::response(str_ends_with($x->url(),'/'.self::JOB)
-            ? $job : $this->attestation(['jobs'=>[$job]])));
+        Http::fake(function (Request $x) use (&$job) {
+            return Http::response(str_ends_with($x->url(),'/'.self::JOB) ? $job : $this->attestation(['jobs'=>[$job]]));
+        });
         $g=app(VitaSupportOutbox::class);
         $list=$g->call($this->vita,self::BOX,'GET')['data']['items'][0];
         self::assertSame('smtp_rcpt',$list['failure_reason']);
@@ -188,9 +189,7 @@ class VitaSupportOutboxTest extends TestCase
         self::assertArrayNotHasKey('error',$list);
         $detail=$g->call($this->vita,self::BOX,'GET',self::JOB)['data'];
         self::assertSame('smtp_rcpt',$detail['failure_reason']);
-        Http::fake(fn(Request $x)=>Http::response($this->attestation(['jobs'=>[
-            array_replace($job,['failure_reason'=>'private@example.invalid','smtp_code'=>999])
-        ]])));
+        $job=array_replace($job,['failure_reason'=>'private@example.invalid','smtp_code'=>999]);
         $invalid=$g->call($this->vita,self::BOX,'GET')['data']['items'][0];
         self::assertNull($invalid['failure_reason']);self::assertNull($invalid['smtp_code']);
     }
