@@ -292,5 +292,11 @@
     "growth_bound": "Three bounded nullable identity fields on each manually created factory-order record; no new polling rows or stock adjustments.",
     "retention": "Preserve ordered SKU and product/material version identity together with name and material code snapshots; legacy rows remain unchanged.",
     "recovery": "Roll back application code if needed, retain populated fields; restore verified ERP backup and reconcile by record ID. Never drop populated fields."
+  },
+  "2026_12_22_172000_create_mail_center_read_marks.php": {
+    "classification": "L2",
+    "growth_bound": "At most one explicit ERP read acknowledgment per authorized mailbox/message ID; no body, sender, subject, attachment or polling/pre-fetch rows.",
+    "retention": "Retain read evidence until an authorized explicit mark-unread action; no automatic purge or guessed historical opens.",
+    "recovery": "Disable the UI and preserve the populated table during code rollback; restore verified ERP backup and reconcile opaque mailbox/message IDs. Never drop populated read evidence."
   }
 }

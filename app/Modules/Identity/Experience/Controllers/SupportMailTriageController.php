@@ -89,11 +89,15 @@ final class SupportMailTriageController
         $canSwitch = SupportTriageAccess::canSwitch($user);
         $canLink = SupportTriageAccess::allows($user);
         abort_unless($canLink || $canSwitch, 403);
-        $all = $request->query('view') === 'all';
+        $unread = $request->query('view') === 'unread';
+        $all = $unread || $request->query('view') === 'all';
         $mailbox = $this->mailbox();
         $ticketLinksEnabled = app(SupportMailTimeline::class)->availableTo($user);
         $suggestionsEnabled = $ticketLinksEnabled && app(SupportMailThreadProjection::class)->enabled();
         $query = DB::table('support_mail_index');
+        if ($unread) {
+            $query->where('direction','inbox')->whereNotExists(fn ($marks) => $marks->selectRaw('1')->from('mail_center_read_marks')->where('mailbox',$mailbox)->whereColumn('message','support_mail_index.id'));
+        }
         if (!$all) {
             $query->whereNotExists(fn ($links) => $links->selectRaw('1')->from('mail_business_links')
                 ->whereColumn('message', 'support_mail_index.id')->where('mailbox', $mailbox)
@@ -105,8 +109,10 @@ final class SupportMailTriageController
                 ->whereIn('message', $index->getCollection()->pluck('id'))->whereIn('object_type', ['order', 'support_ticket'])
                 ->distinct()->get(['message', 'object_type'])->groupBy('message')
             : collect();
-        $messages = $index->through(static function ($row) use ($ticketLinksEnabled, $stages) {
-            $mail = ['id' => $row->id, 'subject' => $row->subject, 'receivedAt' => (int) $row->received_at, 'direction' => $row->direction];
+        $readMap = app(\App\Modules\Identity\Application\MailCenterReadState::class)->readMap($mailbox,$index->getCollection()->pluck('id')->all());
+        $unreadUrl = app(\App\Modules\Identity\Application\MailCenterSettingsGateway::class)->workspaceEnabled($user,$mailbox) ? '/mail/workspace/'.$mailbox.'?view=unread' : '/exmail/support-triage?view=unread';
+        $messages = $index->through(static function ($row) use ($ticketLinksEnabled, $stages, $readMap) {
+            $mail = ['id' => $row->id, 'subject' => $row->subject, 'receivedAt' => (int) $row->received_at, 'direction' => $row->direction, 'unread' => $row->direction === 'inbox' && !isset($readMap[$row->id])];
             if ($ticketLinksEnabled) {
                 $types = $stages->get($row->id, collect())->pluck('object_type');
                 $mail['associationStage'] = $types->contains('support_ticket') ? 'ticket_linked' : ($types->contains('order') ? 'order_only' : 'unassigned');
@@ -114,7 +120,7 @@ final class SupportMailTriageController
             return $mail;
         });
         return \Inertia\Inertia::render('Identity/Account/SupportTriage', compact(
-            'messages', 'all', 'canSwitch', 'canLink', 'ticketLinksEnabled', 'suggestionsEnabled',
+            'messages', 'all', 'unread', 'unreadUrl', 'canSwitch', 'canLink', 'ticketLinksEnabled', 'suggestionsEnabled',
         ))->toResponse($request)->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'same-origin');
     }
 

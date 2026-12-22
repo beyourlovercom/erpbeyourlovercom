@@ -5,6 +5,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\ExmailDirectory;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
+use App\Modules\Identity\Application\MailCenterReadState;
 use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Application\VitaSupportOutbox;
 use App\Modules\Identity\Infrastructure\Models\User;
@@ -123,6 +124,7 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
+            'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canLinkTickets' => $mailbox === SupportTriageAccess::mailbox()
                 && SupportTriageAccess::allows($request->user())
@@ -195,6 +197,14 @@ final class MailboxWorkspaceController
             ->header('Cache-Control', 'no-store, private')->header('X-Content-Type-Options', 'nosniff');
     }
 
+    private function readProjection(array $result, string $mailbox, string $folder): array
+    {
+        if ($result['status'] === 200 && is_array($result['data']['items'] ?? null)) {
+            $result['data']['items'] = app(MailCenterReadState::class)->project($mailbox, $result['data']['items'], $folder);
+        }
+        return $result;
+    }
+
     public function folder(Request $request, string $mailbox, string $folder): JsonResponse
     {
         $this->actor($request);
@@ -206,7 +216,7 @@ final class MailboxWorkspaceController
         if (isset($cursor['epoch'], $cursor['before'])) {
             $path.='/'.(int)$cursor['epoch'].'/'.(int)$cursor['before'];
         }
-        return $this->respond($this->call($request,$mailbox,'GET',$path));
+        return $this->respond($this->readProjection($this->call($request,$mailbox,'GET',$path),$mailbox,$folder));
     }
 
     public function folderSearch(Request $request, string $mailbox, string $folder): JsonResponse
@@ -216,10 +226,21 @@ final class MailboxWorkspaceController
             'page'=>['required','integer','min:0','max:100000'],
             'limit'=>['required','integer','in:20,50,100,200'],
             'sort'=>['required','in:asc,desc'],
+            'unread_only'=>['sometimes','boolean'],
         ]);
-        return $this->respond($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',[
-            'query'=>$data['query'] ?? '', 'page'=>(int)$data['page'], 'limit'=>(int)$data['limit'], 'sort'=>$data['sort'],
-        ]));
+        $payload=['query'=>$data['query'] ?? '', 'page'=>(int)$data['page'], 'limit'=>(int)$data['limit'], 'sort'=>$data['sort']];
+        if ($data['unread_only'] ?? false) {
+            abort_unless($folder === 'all_mail', 422);
+            // Authenticate the mailbox before reading any of its local state.
+            $actor=$this->actor($request);
+            $settings=$this->gateway->call($actor,'GET','/v1/settings',[],$mailbox);
+            if ($settings['status'] !== 200) return $this->respond($settings);
+            $row=collect($settings['data']['mailboxes'] ?? [])->firstWhere('id',$mailbox);
+            abort_unless(($row['read'] ?? false) === true,403);
+            // The signed downstream request still enforces the existing mailbox read ACL.
+            $payload['read_ids']=app(MailCenterReadState::class)->readIds($mailbox);
+        }
+        return $this->respond($this->readProjection($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload),$mailbox,$folder));
     }
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse
@@ -265,7 +286,18 @@ final class MailboxWorkspaceController
             }
             $timing.=', mail_ticket_projection;dur='.number_format((hrtime(true)-$ticketStarted)/1e6,2,'.','');
         }
+        if ($result['status'] === 200) $result['data']['unread'] = !isset(app(MailCenterReadState::class)->readMap($mailbox,[$message])[$message]);
         return $this->respond($result)->header('Server-Timing', $timing);
+    }
+
+    public function markRead(Request $request, string $mailbox, string $message): JsonResponse
+    {
+        $actor=$this->actor($request);
+        $data=$request->validate(['read'=>'required|boolean']);
+        $check=$this->call($request,$mailbox,'GET','messages/'.$message);
+        if ($check['status'] !== 200) return $this->respond($check);
+        $unread=app(MailCenterReadState::class)->mark($mailbox,$message,(int)$actor->getAuthIdentifier(),(bool)$data['read']);
+        return $this->respond(['status'=>200,'data'=>['id'=>$message,'unread'=>$unread]]);
     }
 
     public function attachment(Request $request, string $mailbox, string $message, string $part): Response

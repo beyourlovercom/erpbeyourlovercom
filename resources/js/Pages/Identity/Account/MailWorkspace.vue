@@ -53,6 +53,7 @@ type Sync = {
 }
 const props = defineProps<{
     signatureEnabled?: boolean
+    initialFolder?: string
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; support_sync?: boolean; send_address?: string }
     canOrders: boolean
     canSwitch?: boolean
@@ -64,7 +65,7 @@ const props = defineProps<{
 const base = '/account/mailboxes/' + props.account.id + '/workspace'
 const pageContext = usePage()
 const authId = computed(() => (pageContext.props as { auth?: { user?: { id?: string | number } } }).auth?.user?.id)
-const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', all_mail: '全部已同步邮件', outbox: '发送记录' }
+const folders: Record<string, string> = { inbox: '收件箱', sent: '已发送', all_mail: '全部已同步邮件', unread: '未读', outbox: '发送记录' }
 const states: Record<string, string> = {
     not_started: '未开始',
     queued: '排队中',
@@ -156,6 +157,8 @@ const methods = computed(() => ({
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
     ticket: props.canLinkTickets === true && !!selected.value && (activeRow.value?.folder || view.value) === 'inbox',
     download: !!selected.value?.attachments?.length,
+    read: !!selected.value && !!selected.value.unread && (activeRow.value?.folder || view.value) !== 'sent',
+    unread: !!selected.value && selected.value.unread === false && (activeRow.value?.folder || view.value) !== 'sent',
 }))
 const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const times = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -189,10 +192,10 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
     if (!m) {
         const row = activeRow.value
         return row ? { id: row.id, subject: row.subject || '（无主题）', person: (row.folder || view.value) === 'sent' ? row.to : row.from,
-            ...mailTime(row.date_header), labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
+            ...mailTime(row.date_header), unread: row.unread, labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
     }
     return { id: m.id, subject: m.subject || '（无主题）', person: (activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from,
-        ...mailTime(m.date_header), labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
+        ...mailTime(m.date_header), unread: (activeRow.value?.folder || view.value) === 'sent' ? false : m.unread, labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
         direction: (activeRow.value?.folder || view.value) === 'sent' ? 'sent' : 'inbox',
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
@@ -233,6 +236,8 @@ function toolbarAction(action: ExmailAction) {
     if (action.kind === 'sync' && methods.value.sync) return run(() => poll(true))
     if (action.kind === 'compose' && methods.value.compose) return compose('写邮件')
     if (!selected.value || action.messageId !== selected.value.id) return
+    if (action.kind === 'read' && methods.value.read) return run(() => setReadState(action.messageId!, true))
+    if (action.kind === 'unread' && methods.value.unread) return run(() => setReadState(action.messageId!, false))
     if (action.kind === 'reply' && methods.value.reply) compose('回复')
     if (action.kind === 'forward' && methods.value.forward) compose('转发')
     if (action.kind === 'tag' && methods.value.tag) open('标注')
@@ -318,7 +323,7 @@ async function refreshTags() {
 async function submitFolderSearch() {
     appliedQuery.value = q.value.trim()
     if (view.value !== 'all_mail') searchOrigin.value = view.value
-    const target = searchAll.value && folders[view.value] && view.value !== 'outbox' && appliedQuery.value
+    const target = view.value === 'unread' ? 'unread' : searchAll.value && folders[view.value] && view.value !== 'outbox' && appliedQuery.value
         ? 'all_mail' : !appliedQuery.value && view.value === 'all_mail' ? searchOrigin.value : view.value
     await load(target, [], true)
 }
@@ -338,7 +343,7 @@ async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     const search = { query: appliedQuery.value, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort: selectedSort.value }
     const data = key === 'outbox'
         ? (await axios.get(base + '/outbox')).data
-        : folders[key] ? await post('/folders/' + key + '/search', search)
+        : folders[key] ? await post('/folders/' + (key === 'unread' ? 'all_mail' : key) + '/search', key === 'unread' ? {...search, unread_only: true} : search)
         : await mark({ op: 'view', tag: key, ...search })
     if (scope !== accountRevision || blocked.value) return
     rows.value = data.items
@@ -430,6 +435,30 @@ function observeRender(start: number, kind: 'cache' | 'fresh') {
         }
     })
 }
+let readStateRevision = 0
+async function setReadState(id: string, read: boolean) {
+    const scope = accountRevision, folder = view.value, revision = ++readStateRevision
+    try {
+        const data = await post('/messages/' + id + '/read-state', {read})
+        if (scope !== accountRevision || blocked.value || typeof data.unread !== 'boolean') return
+        const unread = data.unread
+        rows.value = rows.value.map(r => r.id === id ? {...r, unread} : r)
+        if (activeRow.value?.id === id) activeRow.value = {...activeRow.value, unread}
+        if (selected.value?.id === id) selected.value = {...selected.value, unread}
+        if (folder === 'unread' && view.value === folder && revision === readStateRevision) {
+            const cursor = history.value.at(-1), query = appliedQuery.value, sort = selectedSort.value
+            const result = await post('/folders/all_mail/search', {query, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort, unread_only: true})
+            if (scope === accountRevision && !blocked.value && view.value === folder && revision === readStateRevision && history.value.at(-1) === cursor && appliedQuery.value === query && selectedSort.value === sort) {
+                rows.value = result.items; next.value = result.next
+                folderTotal.value = typeof result.total === 'number' ? result.total : null
+            }
+        }
+    } catch (e) {
+        if (scope !== accountRevision) return
+        if (accessDenied(e)) invalidateAccess()
+        else if (activeRow.value?.id === id) notice.value = '未能确认邮件已读状态，请重试'
+    }
+}
 async function read(row: Row) {
     if (row.state || blocked.value) return
     const started = performance.now(), revision = ++readRevision
@@ -460,6 +489,8 @@ async function read(row: Row) {
         ticketAssociation.value=data.ticket_association??null
         loadingMessage.value = false
         observeRender(started, 'fresh')
+        if ((row.folder || view.value) !== 'sent' && data.unread === true) void setReadState(row.id, true)
+        else if ((row.folder || view.value) !== 'sent' && data.unread === false) rows.value = rows.value.map(r => r.id === row.id ? {...r, unread: false} : r)
         if (props.canOrders) {
             if (Array.isArray(data.linked_orders)) {orders.value = data.linked_orders;orderKnown.value=true}
             else if (data.orders_unavailable) orderNotice.value = '暂未加载关联订单，点击连订单重试'
@@ -530,7 +561,7 @@ async function poll(start = false) {
 let timer: number
 onMounted(() => {
     run(async () => {
-        await load('inbox')
+        await load(props.initialFolder === 'unread' ? 'unread' : 'inbox')
         if (props.account.enabled) await poll()
     })
     timer = window.setInterval(() => {
@@ -743,11 +774,11 @@ async function send() {
     <TicketQuickView v-if="quickTicket" :key="quickTicket.ticketId" v-bind="quickTicket" @invalid="ticketPreviewInvalid = true" @close="closeTicketPreview" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
-      :folders="Object.entries(folders).filter(([id]) => id !== 'outbox' || sendMode.showOutbox).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
+      :folders="Object.entries(folders).filter(([id]) => (id !== 'outbox' || sendMode.showOutbox) && (id !== 'unread' || !canOpenSupportAllMail)).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q" :search-placeholder="view === 'outbox' ? '搜索当前发送记录' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="view !== 'outbox'" :sort-direction="selectedSort" :total-count="folderTotal"
-      :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
+      :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
       :status-text="syncStatusText"
       @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
@@ -759,6 +790,7 @@ async function send() {
       </template>
       <template #folder-links>
         <Link v-if="canOpenSupportAllMail" class="exmail-tab support-folder-link" href="/exmail/support-triage?view=all">全部邮件</Link>
+        <button v-if="canOpenSupportAllMail" type="button" class="exmail-tab support-folder-link" :aria-current="view === 'unread' ? 'page' : undefined" @click="run(() => load('unread'))">未读</button>
       </template>
       <template #alerts>
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>

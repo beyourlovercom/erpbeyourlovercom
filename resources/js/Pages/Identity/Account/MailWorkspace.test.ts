@@ -43,6 +43,25 @@ afterEach(() => {
 })
 
 describe('Mail Workspace performance and access scope', () => {
+    it('marks only an opened received message and fetches unread before pagination', async () => {
+        const unreadRows = rows.map(r => ({...r, unread:true, folder:'inbox' as const}))
+        transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:true}})
+        const w=current=view(false,false,unreadRows)
+        await flushPromises()
+        expect(transport.post.mock.calls.some(([url])=>url.endsWith('/read-state'))).toBe(false)
+        transport.post.mockResolvedValueOnce({data:{id:'fixture-a',unread:false}})
+        await rowButton(w,'Synthetic A').trigger('click')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/messages/fixture-a/read-state',{read:true})
+        expect(w.findAll('.exmail-message-row.read')).toHaveLength(1)
+        expect(w.findAll('.exmail-message-row.unread')).toHaveLength(1)
+        transport.post.mockResolvedValueOnce({data:{items:[unreadRows[1]],total:1,next:null}})
+        await w.findAll('button.exmail-tab').find(b=>b.text()==='未读')!.trigger('click')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/folders/all_mail/search',{query:'',page:0,limit:20,sort:'desc',unread_only:true})
+        expect(w.findAll('.exmail-message-row')).toHaveLength(1)
+    })
+
     it('renders selected metadata before detail, cancels prior reads and uses the combined order response', async () => {
         const a = deferred<ReturnType<typeof body>>(), b = deferred<ReturnType<typeof body>>()
         let signalA: AbortSignal | undefined

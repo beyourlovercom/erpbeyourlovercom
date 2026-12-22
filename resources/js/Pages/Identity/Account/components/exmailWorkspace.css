@@ -42,6 +42,8 @@
 .exmail-message-row:nth-of-type(odd) { background:#fafcfc; }
 .exmail-message-row:hover, .exmail-message-row.selected { background:var(--ex-wash); }
 .exmail-message-row.unread :is(.exmail-subject,.exmail-person,.exmail-time) { color:#162c31; font-weight:750; }
+.exmail-message-row.unread .exmail-subject { color:#101418; font-weight:750; }
+.exmail-message-row.read .exmail-subject { color:#8a949e; font-weight:400; }
 .exmail-message-row.unread .exmail-icons > span:first-child { color:#9a5f0d; }
 .exmail-row input { accent-color:var(--ex-green); justify-self:start; width:13px; height:13px; }
 .exmail-row input:disabled { opacity:.35; }

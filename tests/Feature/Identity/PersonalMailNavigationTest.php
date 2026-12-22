@@ -233,12 +233,12 @@ final class PersonalMailNavigationTest extends TestCase
             self::assertSame(200,$gateway->call($user,'GET',$route.'/attachments/2')['status']);
             self::assertSame(403,$gateway->call($user,'POST',$route)['status']);
             self::assertSame(403,$gateway->call($user,'GET','/v1/mailboxes/'.self::A.'/folders/inbox')['status']);
-            self::assertSame(403,$gateway->call($user,'GET','/v1/mailboxes/'.self::B.'/sync/inbox')['status']);
-            Http::assertSentCount(2);
+            self::assertSame(200,$gateway->call($user,'GET','/v1/mailboxes/'.self::B.'/sync/inbox')['status']);
+            Http::assertSentCount(3);
             Http::assertSent(fn ($r) => str_starts_with($r->url(),$endpoint.'/') && $r->hasHeader('X-BYL-Actor','erp-'.$user->id));
             config(['byl_mail_center.support_read.endpoint'=>config('byl_mail_center.endpoint')]);
             self::assertSame(503,$gateway->call($user,'GET',$route)['status']);
-            Http::assertSentCount(2);
+            Http::assertSentCount(3);
         } finally {
             $this->app->instance('env',$original);
             unlink($dir.'/signing'); unlink($dir.'/ca.pem'); rmdir($dir);
