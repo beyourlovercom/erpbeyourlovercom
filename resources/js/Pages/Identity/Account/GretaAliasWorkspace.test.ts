@@ -10,7 +10,7 @@ describe('delegated mailbox original-format parity',()=>{
     it.each([true,false])('renders only the real available HTML (%s) and preserves plain quote confirmation',async rich=>{
         const row={id:'fixture',subject:'Synthetic mail',from:'sender@example.test',snippet:'plain',date_header:'2026-12-21'}
         transport.get.mockReset();transport.post.mockReset()
-        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/signature')?{signature:'Greta approved fixture signature'}:url.endsWith('/inbox')?{items:[row]}:{...row,to:'greta@example.test',text:'Real plain fallback',...(rich?{body_html:'<table><tr><td>Real original table</td></tr></table>'}:{}),attachments:[]}}))
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/current/greta')?{sender:'greta@example.test',html:'<b>Greta approved fixture signature</b>',text:'Greta approved fixture signature'}:url.endsWith('/inbox')?{items:[row]}:{...row,to:'greta@example.test',text:'Real plain fallback',...(rich?{body_html:'<table><tr><td>Real original table</td></tr></table>'}:{}),attachments:[]}}))
         const w=mount(GretaAliasWorkspace,{props:{address:'greta@example.test',canCompose:true},global:{stubs:{AuthenticatedLayout:{template:'<main><slot/></main>'}}}})
         try{
             await flushPromises()
@@ -43,8 +43,9 @@ describe('delegated mailbox original-format parity',()=>{
             expect(url).toBe('/exmail/greta/send')
             expect(preview).toContain(payload.body_html)
             expect(payload.body_html.split('Greta approved fixture signature')).toHaveLength(2)
-            expect(payload.body).not.toContain('Greta approved fixture signature')
-            expect(payload.signature_token).toBe('v1:'+btoa('Greta approved fixture signature'))
+            expect(payload.body.split('Greta approved fixture signature')).toHaveLength(2)
+            expect(payload.erp_signature).toBe(true)
+            expect(payload).not.toHaveProperty('signature_token')
             expect(payload.reply_to).toBe('fixture')
             expect(payload).not.toHaveProperty('attachments')
         }finally{w.unmount()}

@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: true,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true, canLinkTickets,
+    canOrders: true, canLinkTickets, signatureEnabled,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     OrderQuickView: true,
@@ -208,6 +208,33 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await w.get('.send-confirm .mail-html-toolbar button').trigger('click')
         expect(w.get('.send-confirm .mail-html-plain').text()).toContain('原格式引用，请查看 HTML 版本')
         expect(transport.post.mock.calls.every(([url]) => url.endsWith('/folders/inbox/search'))).toBe(true)
+    })
+})
+
+describe('actual sender signature snapshot',()=>{
+    it.each([false,true])('automatically inserts or removes the Vita signature (%s)',async removed=>{
+        transport.get.mockImplementation((url:string)=>{
+            if(url.endsWith('/folders/inbox'))return Promise.resolve({data:{items:rows}})
+            if(url.endsWith('/mail/signatures/current/fixture'))return Promise.resolve({data:{sender:'vita@beyourlover.com',html:'<b>Vita approved signature</b>',text:'Vita approved signature'}})
+            return Promise.resolve(body('Original quote'))
+        })
+        const w=current=view(true,false,rows,true)
+        await flushPromises()
+        await rowButton(w,'Synthetic B').trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(btn=>btn.text()==='回复')!.trigger('click');await flushPromises()
+        expect(w.get('.draft-signature iframe').attributes('srcdoc')).toContain('Vita approved signature')
+        if(removed)await w.get('.draft-signature .signature-head button').trigger('click')
+        await w.get('.modal textarea').setValue('Typed response')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        const preview=w.get('.send-confirm iframe').attributes('srcdoc')!
+        expect(preview.includes('Vita approved signature')).toBe(!removed)
+        if(!removed)expect(preview.indexOf('Vita approved signature')).toBeLessThan(preview.indexOf('Original quote'))
+        transport.post.mockResolvedValue({data:{id:'synthetic-job',status:'queued'}})
+        await w.findAll('.send-confirm button').find(btn=>btn.text()==='确认发送')!.trigger('click');await flushPromises()
+        const payload=transport.post.mock.calls.at(-1)![1].message
+        expect(preview).toContain(payload.body_html)
+        expect(payload.body.includes('Vita approved signature')).toBe(!removed)
+        expect(payload.body_html.split('Vita approved signature')).toHaveLength(removed?1:2)
     })
 })
 

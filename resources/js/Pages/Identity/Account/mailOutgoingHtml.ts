@@ -15,17 +15,20 @@ export function textHtmlBlock(text:string):string {
     }).join('')
     return '<div style="white-space:pre-wrap;overflow-wrap:anywhere">'+out+'</div>'
 }
-export function buildOutgoingMail(body:string,quote:string,richQuote:string,attribution:string,signature='') {
-    const basePlain=appendMailQuote(body,quote || (richQuote ? attribution+"\n> [原格式引用，请查看 HTML 版本]" : ""))
+export function buildOutgoingMail(body:string,quote:string,richQuote:string,attribution:string,signature: string | {html:string;text:string} = '') {
+    const configured=typeof signature==='object'&&signature.html&&signature.text ? signature : null
+    const withSignature=configured?body+'\n\n'+configured.text:body
+    const basePlain=appendMailQuote(withSignature,body.trim() ? (quote || (richQuote ? attribution+"\n> [原格式引用，请查看 HTML 版本]" : "")) : "")
     let plain=basePlain
     let html=textHtmlBlock(body)
+    if(configured)html+='<hr>'+configured.html
     if(body.trim()&&(quote||richQuote)){
         // The reader gives an already inert, bounded projection. Exclude every
         // image from actual outgoing quotes; never attach original MIME parts.
         const quoteBody=richQuote?richQuote.replace(/<img\b[^>]*>/gi,'<span>[原邮件图片未附带]</span>'):textHtmlBlock(quote.startsWith(attribution+'\n')?quote.slice(attribution.length+1):quote)
         html+='<blockquote>'+textHtmlBlock(attribution)+quoteBody+'</blockquote>'
     }
-    if(signature){
+    if(typeof signature==='string'&&signature){
         plain+='\n\n'+signature
         html+='<hr>'+textHtmlBlock(signature)
     }

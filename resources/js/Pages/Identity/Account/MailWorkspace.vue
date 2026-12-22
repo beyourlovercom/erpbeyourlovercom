@@ -8,6 +8,7 @@ import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import TicketQuickView from '../../../Components/Support/TicketQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailHtmlBody from './components/MailHtmlBody.vue'
+import DraftMailSignature from './components/DraftMailSignature.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
@@ -46,6 +47,7 @@ type Sync = {
     pending?: { uid: number; reason: string }[]
 }
 const props = defineProps<{
+    signatureEnabled?: boolean
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; send_address?: string }
     canOrders: boolean
     canSwitch?: boolean
@@ -597,12 +599,26 @@ const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
     quoteHtml = ref(''),
     quoteAttribution = ref(''),
     outgoing = ref<{plain:string;html:string}|null>(null)
+const signature=ref<{html:string;text:string}|null>(null), signatureLoading=ref(false), signatureError=ref(''), signatureSkipped=ref(false)
+function omitSignature(){signatureSkipped.value=true;signatureLoading.value=false;signatureError.value='';signature.value=null}
+async function loadDraftSignature(key:string){
+    signatureSkipped.value=false;signature.value=null;signatureError.value='';signatureLoading.value=Boolean(props.signatureEnabled)
+    if(!props.signatureEnabled)return
+    try{
+        const {data}=await axios.get('/mail/signatures/current/'+props.account.id)
+        if(draft.value.key!==key||signatureSkipped.value)return
+        if(data.sender!==sendMode.value.address||typeof data.html!=='string'||typeof data.text!=='string')throw Error('signature scope')
+        signature.value={html:data.html,text:data.text}
+    }catch{if(draft.value.key===key&&!signatureSkipped.value)signatureError.value='签名暂时无法读取，可关闭重试或选择本封不附签名。'}
+    finally{if(draft.value.key===key)signatureLoading.value=false}
+}
+
 function clearQuote() {
     quote.value = ''
     quoteHtml.value = ''
     quoteAttribution.value = ''
 }
-watch(panel, value => { if (value !== '回复') clearQuote() })
+watch(panel, value => { if (value !== '回复') clearQuote();if(!['写邮件','回复','转发'].includes(value))omitSignature() })
 function compose(mode: string) {
     if (props.account.support_readonly && (mode === '转发' || !sendMode.value.write)) return
     open(mode)
@@ -629,6 +645,7 @@ function compose(mode: string) {
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
         quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
     }
+    void loadDraftSignature(draft.value.key)
 }
 const attachment = (part: number) => base + '/messages/' + selected.value!.id + '/attachments/' + part
 async function encoded(file: Blob) {
@@ -641,8 +658,9 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
+    if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
     error.value = ''
-    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value) }
+    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'') }
     catch(e) { error.value=e instanceof Error?e.message:'邮件预览失败';return }
     confirmation.value = true
 }
@@ -708,7 +726,7 @@ async function send() {
     >
       <template #header-actions>
         <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
-        <Link v-if="!account.support_readonly" class="exmail-button" href="/mail/settings">邮箱配置</Link>
+        <Link class="exmail-button" href="/mail/settings#mail-signatures">邮箱配置 / 签名</Link>
       </template>
       <template #folder-links>
         <Link v-if="canOpenSupportAllMail" class="exmail-tab support-folder-link" href="/exmail/support-triage?view=all">全部邮件</Link>
@@ -877,6 +895,7 @@ async function send() {
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
+                            <DraftMailSignature :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
                                 :attribution="quoteAttribution" @remove="clearQuote" />
                             <template v-if="panel === '转发' && !account.send_address"

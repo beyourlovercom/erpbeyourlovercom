@@ -70,6 +70,21 @@ class VitaSupportOutboxTest extends TestCase
             'to'=>['fixture@example.invalid'],'subject'=>'Confirmed HTML','body'=>'fixture','body_html'=>'<div>fixture</div>']];
     }
 
+    public function test_vita_signature_key_is_actual_sender_not_support_physical_mailbox(): void
+    {
+        Http::fake([self::URL.'/*'=>Http::response($this->attestation())]);
+        $url='/mail/settings/signatures';
+        $this->withSession(['_token'=>'synthetic-signature-csrf'])->withHeader('X-CSRF-TOKEN','synthetic-signature-csrf');
+        $signature=$this->actingAs($this->vita)->getJson($url)->assertOk()
+            ->assertJsonPath('signatures.0.sender','vita@beyourlover.com')->json('signatures.0');
+        $this->postJson($url.'/'.$signature['key'],['html'=>'<b>Vita fixture</b>','text'=>'Vita fixture','revision'=>$signature['revision']])
+            ->assertOk()->assertJsonPath('sender','vita@beyourlover.com');
+        $this->getJson('/mail/signatures/current/'.self::BOX)->assertOk()->assertJsonPath('html','<b>Vita fixture</b>');
+        $this->actingAs($this->other)->getJson('/mail/signatures/current/'.self::BOX)->assertForbidden();
+        $this->postJson($url.'/'.$signature['key'],['html'=>'','text'=>'','revision'=>$signature['revision']])->assertForbidden();
+        Http::assertNotSent(fn($r)=>$r->method()==='POST');
+    }
+
     public function test_default_off_and_separately_pinned_sender_never_route_to_other_services(): void
     {
         Http::fake();

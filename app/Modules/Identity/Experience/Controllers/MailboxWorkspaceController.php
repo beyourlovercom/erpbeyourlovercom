@@ -120,6 +120,7 @@ final class MailboxWorkspaceController
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
+            'signatureEnabled' => true,
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canLinkTickets' => $mailbox === SupportTriageAccess::mailbox()
                 && SupportTriageAccess::allows($request->user())
