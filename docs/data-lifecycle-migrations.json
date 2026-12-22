@@ -280,5 +280,11 @@
     "growth_bound": "Three bounded fields per existing Support inbox index row. Opaque exact archive parent ID, projection time and conflict flag only; no raw Message-ID, headers, sender addresses, or body.",
     "retention": "Preserve first observed parent and conflict marker, with original index and manual link history. Manual revocation remains authoritative; no automated association.",
     "recovery": "Disable SUPPORT_MAIL_THREAD_SUGGESTIONS and BYL_SUPPORT_THREAD_SUGGESTIONS independently; keep existing populated evidence, do not reset the local acknowledged projection state or archive epoch."
+  },
+  "2026_12_22_160000_create_manual_restock_records.php": {
+    "classification": "L1",
+    "growth_bound": "One bounded manually created procurement/restock record per authorized input; edits replace that row with optimistic revision and actor/timestamp, export is generated on demand. No automatic daily rows or inventory data replication.",
+    "retention": "Retain business restock records with the ERP backup and audit trail; no automatic deletion or purge.",
+    "recovery": "Disable the manual restock entry/routes on rollback while retaining the populated table. Restore a verified ERP database backup and reconcile records by ID; down migration refuses when records exist."
   }
 }

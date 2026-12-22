@@ -74,6 +74,16 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     Route::get('/logistics/restock', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'index'])
         ->middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])
         ->name('logistics.restock');
+    // Manual procurement/restock log only; no inventory, fulfillment or supplier side effects.
+    Route::get('/logistics/restock/records', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'index'])
+        ->middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])->name('logistics.restock.records');
+    Route::get('/logistics/restock/records/export', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'export'])
+        ->middleware(['auth','can:logistics.view'])->name('logistics.restock.records.export');
+    Route::post('/logistics/restock/records', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'store'])
+        ->middleware(['auth','can:logistics.view','can:logistics.operate'])->name('logistics.restock.records.store');
+    Route::patch('/logistics/restock/records/{record}', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'update'])
+        ->whereNumber('record')->middleware(['auth','can:logistics.view','can:logistics.operate'])->name('logistics.restock.records.update');
+
     Route::post('/logistics/restock/import/preview', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'preview'])
         ->middleware(['auth','can:logistics.view','can:logistics.operate','throttle:120,1'])->name('logistics.restock.preview');
     Route::post('/logistics/restock/import/apply', [\App\Modules\Logistics\Application\Restock\TrackingController::class, 'apply'])
