@@ -286,5 +286,11 @@
     "growth_bound": "One bounded manually created procurement/restock record per authorized input; edits replace that row with optimistic revision and actor/timestamp, export is generated on demand. No automatic daily rows or inventory data replication.",
     "retention": "Retain business restock records with the ERP backup and audit trail; no automatic deletion or purge.",
     "recovery": "Disable the manual restock entry/routes on rollback while retaining the populated table. Restore a verified ERP database backup and reconcile records by ID; down migration refuses when records exist."
+  },
+  "2026_12_22_170000_add_sku_to_manual_restock_records.php": {
+    "classification": "L1",
+    "growth_bound": "Three bounded nullable identity fields on each manually created factory-order record; no new polling rows or stock adjustments.",
+    "retention": "Preserve ordered SKU and product/material version identity together with name and material code snapshots; legacy rows remain unchanged.",
+    "recovery": "Roll back application code if needed, retain populated fields; restore verified ERP backup and reconcile by record ID. Never drop populated fields."
   }
 }

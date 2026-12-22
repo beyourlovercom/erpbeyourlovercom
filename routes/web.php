@@ -77,6 +77,8 @@ Route::middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])-
     // Manual procurement/restock log only; no inventory, fulfillment or supplier side effects.
     Route::get('/logistics/restock/records', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'index'])
         ->middleware([HandleInertiaRequests::class, 'auth', 'can:logistics.view'])->name('logistics.restock.records');
+    Route::get('/logistics/restock/records/sku-search', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'skuLookup'])
+        ->middleware(['auth','can:logistics.view','throttle:120,1'])->name('logistics.restock.records.sku-search');
     Route::get('/logistics/restock/records/export', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'export'])
         ->middleware(['auth','can:logistics.view'])->name('logistics.restock.records.export');
     Route::post('/logistics/restock/records', [\App\Modules\Logistics\Application\Restock\ManualRestockRecordController::class, 'store'])
