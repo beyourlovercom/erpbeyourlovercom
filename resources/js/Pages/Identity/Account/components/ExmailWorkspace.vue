@@ -45,7 +45,7 @@ const visibleIds = computed(() => props.rows.map(row => row.id))
 const allChosen = computed(() => visibleIds.value.length > 0 && visibleIds.value.every(id => chosen.value.includes(id)))
 const partlyChosen = computed(() => chosen.value.length > 0 && !allChosen.value)
 const inbox = computed(() => props.folder === 'inbox')
-const folderLabel = computed(() => props.folders.find(f => f.id === props.folder)?.label ?? '')
+const folderLabel = computed(() => props.folder === 'unread' ? '未读' : (props.folders.find(f => f.id === props.folder)?.label ?? ''))
 const active = computed(() => props.activeId ?? props.message?.id)
 const reader = computed(() => props.message && (!active.value || props.message.id === active.value) ? props.message : null)
 const outbox = computed(() => reader.value?.direction === 'outbox' || props.folder === 'outbox')
@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
                         <input type="checkbox" aria-label="选择本页邮件" :checked="allChosen" :indeterminate="partlyChosen" :disabled="!selectionEnabled || !rows.length"
                             @change="toggleAll(($event.target as HTMLInputElement).checked)">
                         <span aria-hidden="true">状态</span>
-                        <span>{{ folder === 'all_mail' ? '发件人 / 收件人' : inbox ? '发件人' : '收件人' }}</span>
+                        <span>{{ folder === 'all_mail' ? '发件人 / 收件人' : (inbox || folder === 'unread') ? '发件人' : '收件人' }}</span>
                         <span>主题 · 正文第一行</span>
                         <button v-if="sortDirection" type="button" class="exmail-sort" :aria-label="sortDirection === 'desc' ? '按时间升序' : '按时间降序'"
                             @click="emit('sort', sortDirection === 'desc' ? 'asc' : 'desc')">时间 {{ sortDirection === 'desc' ? '↓' : '↑' }}</button>
@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
                             <section v-for="(group, index) in groups" :key="group.label + ':' + index" :aria-label="group.label">
                                 <div class="exmail-day">{{ group.label }} <span>（{{ group.rows.length }} 封）</span></div>
                                 <div v-for="row in group.rows" :key="row.id" class="exmail-row exmail-message-row"
-                                    :class="{ unread: row.unread === true, selected: row.id === active }">
+                                    :class="{ unread: row.unread === true, read: row.unread === false, selected: row.id === active }">
                                     <input type="checkbox" :aria-label="'选择 ' + row.subject" :checked="chosen.includes(row.id)" :disabled="!selectionEnabled"
                                         @change="pick(row.id, ($event.target as HTMLInputElement).checked)">
                                     <span class="exmail-icons">
@@ -264,7 +264,7 @@ onBeforeUnmount(() => {
                                 <details ref="menus" class="exmail-more">
                                     <summary class="exmail-button">更多</summary>
                                     <div class="exmail-menu" aria-label="邮件更多操作">
-                                        <button v-if="inbox" type="button" class="exmail-button" :disabled="busy || !knownRead || !available(reader.unread ? 'read' : 'unread')"
+                                        <button v-if="reader.direction === 'inbox'" type="button" class="exmail-button" :disabled="busy || !knownRead || !available(reader.unread ? 'read' : 'unread')"
                                             :title="knownRead ? actionTitle(reader.unread ? 'read' : 'unread') : '读取状态未知'"
                                             @click="messageAction(reader.unread ? 'read' : 'unread')">{{ !knownRead ? '已读状态' : reader.unread ? '标为已读' : '标为未读' }}</button>
                                         <button type="button" class="exmail-button" disabled title="AI 回复尚未启用">AI 回复</button>

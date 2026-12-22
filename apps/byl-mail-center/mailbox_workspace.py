@@ -3,6 +3,7 @@ from protocols import message_preview
 from email import policy
 from email.parser import BytesHeaderParser
 import re
+import json
 import time
 from mail_store import checked_id
 
@@ -56,7 +57,7 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         return {"folder":folder,"items":items,"next":next_page,
                 "sync":{"state":"cursor_present","last_uid":last,"since_date":since}}
 
-def folder_search(store, actor, mailbox, folder, query, page, limit, sort):
+def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_ids=None):
     """Search all currently synchronized rows before slicing; no plaintext index."""
     checked_id(actor); checked_id(mailbox)
     if (folder not in (*FOLDERS, 'all_mail') or not isinstance(query, str) or len(query)>200
@@ -64,6 +65,9 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort):
             or type(limit) is not int or limit not in (20,50,100,200)
             or sort not in ("asc","desc")):
         raise ValueError("invalid search/page")
+    if read_ids is not None and (folder != 'all_mail' or not isinstance(read_ids, list)
+           or len(read_ids) > 100000 or any(not isinstance(mid, str) or not re.fullmatch(r"[a-f0-9]{32}", mid) for mid in read_ids)):
+        raise ValueError("invalid unread filter")
     query=query.strip().casefold()
     direction="ASC" if sort=="asc" else "DESC"
     with store.tx() as c:
@@ -80,6 +84,11 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort):
             SELECT m.id,m.raw,m.thread_id,g.folder_uid,g.direction FROM grouped g
             JOIN message_order_time t ON t.message_id=g.message_id
             JOIN message m ON m.id=g.message_id WHERE m.mailbox_id=?"""
+        if read_ids is not None:
+            # Use one bound JSON parameter, not one SQL variable per ID. This is a
+            # read-only query against the authorized mailbox archive, before pagination.
+            source += " AND g.direction='inbox' AND m.id NOT IN (SELECT value FROM json_each(?))"
+            args += (json.dumps(read_ids, separators=(',', ':')),)
         order=" ORDER BY t.sort_at "+direction+",g.folder_uid "+direction+",m.id "+direction
         start=page*limit
         items=[]; total=0; deadline=time.monotonic()+15

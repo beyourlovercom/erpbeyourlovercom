@@ -287,6 +287,35 @@ final class MailboxSettingsTest extends TestCase
         Http::assertSent(fn ($r)=>$r->hasHeader('X-BYL-Actor','erp-'.$u->id) && $r->hasHeader('X-BYL-Signature'));
     }
 
+    public function test_explicit_read_marks_only_after_authorized_open_and_unread_search_is_scoped(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true]);
+        $user=User::factory()->create(['is_active'=>true]);
+        $id=str_repeat('c',32);
+        $bad=str_repeat('d',32);
+        $base='http://127.0.0.1:19876/v1/mailboxes/'.self::MAILBOX;
+        Http::fake([
+            '*/v1/settings'=>Http::response(['mailboxes'=>[$this->mailbox(['read'=>true])]]),
+            $base.'/messages/'.$id=>Http::response(['subject'=>'Fixture','text'=>'Plain text','attachments'=>[]]),
+            $base.'/messages/'.$bad=>Http::response([],403),
+            $base.'/folders/all_mail/search'=>Http::response(['items'=>[],'total'=>0,'next'=>null]),
+        ]);
+        $path='/account/mailboxes/'.self::MAILBOX.'/workspace';
+        $this->actingAs($user)->getJson($path.'/messages/'.$id)->assertOk()->assertJsonPath('unread',true);
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+        $this->postJson($path.'/messages/'.$bad.'/read-state',['read'=>true])->assertForbidden();
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+        $this->postJson($path.'/messages/'.$id.'/read-state',['read'=>true])->assertOk()->assertJsonPath('unread',false);
+        $this->postJson($path.'/messages/'.$id.'/read-state',['read'=>true])->assertOk()->assertJsonPath('unread',false);
+        $this->assertDatabaseCount('mail_center_read_marks',1);
+        $this->getJson($path.'/messages/'.$id)->assertJsonPath('unread',false);
+        $this->postJson($path.'/folders/all_mail/search',['query'=>'','page'=>0,'limit'=>20,'sort'=>'desc','unread_only'=>true])->assertOk();
+        Http::assertSent(fn($request)=>str_ends_with($request->url(),'/folders/all_mail/search') && $request['read_ids']===[$id]);
+        $this->postJson($path.'/messages/'.$id.'/read-state',['read'=>false])->assertOk()->assertJsonPath('unread',true);
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+    }
+
     public function test_workspace_send_uses_canonical_actor_and_reports_queued_not_sent(): void
     {
         $this->pilot();

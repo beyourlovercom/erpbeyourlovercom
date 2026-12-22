@@ -11,12 +11,12 @@ import { label as ticketStatusLabel } from '../../Customers/Support/ticketWorkbe
 import { mailAssociationLabel, safeTicketUrl } from './components/supportMailAssociation'
 import type { AssociationStage } from './components/supportMailAssociation'
 
-type Mail = { id: string; subject: string | null; receivedAt: number; direction: string; associationStage?: AssociationStage }
+type Mail = { id: string; subject: string | null; receivedAt: number; direction: string; unread?: boolean; associationStage?: AssociationStage }
 type Result = { id: number; number: string; customer?: string; subject?: string; status?: string; url?: string; mailCount?: number; orderNumber?: string }
 type Kind = 'orders' | 'tickets'
 const props = defineProps<{
     messages: { data: Mail[]; total: number; prev_page_url: string | null; next_page_url: string | null }
-    all: boolean; canSwitch: boolean; canLink: boolean; ticketLinksEnabled: boolean; suggestionsEnabled?: boolean
+    all: boolean; unread?: boolean; unreadUrl?: string; canSwitch: boolean; canLink: boolean; ticketLinksEnabled: boolean; suggestionsEnabled?: boolean
 }>()
 const base = '/exmail/support-triage'
 const selected = ref('')
@@ -55,7 +55,7 @@ function labelsFor(row: Mail): ExmailLabel[] {
 }
 const projected = computed(() => rows.value.map(row => ({
     id: row.id, subject: row.subject || '（无主题）', day: day.format(row.receivedAt * 1000),
-    time: time.format(row.receivedAt * 1000), datetime: new Date(row.receivedAt * 1000).toISOString(), labels: labelsFor(row),
+    time: time.format(row.receivedAt * 1000), datetime: new Date(row.receivedAt * 1000).toISOString(), unread: row.unread, labels: labelsFor(row),
 })))
 const message = computed(() => {
     const row = active.value
@@ -175,7 +175,8 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
     >
       <template #header-actions><Link v-if="canSwitch" href="/mail?view=mailboxes" class="exmail-button">切换邮箱</Link></template>
       <template #folder-links>
-        <Link :href="base + '?view=all'" class="exmail-tab support-folder-link" :aria-current="all ? 'page' : undefined">全部邮件</Link>
+        <Link :href="base + '?view=all'" class="exmail-tab support-folder-link" :aria-current="all && !unread ? 'page' : undefined">全部邮件</Link>
+        <Link :href="unreadUrl || base + '?view=unread'" class="exmail-tab support-folder-link" :aria-current="unread ? 'page' : undefined">未读</Link>
       </template>
       <template #list-tools>
         <nav class="support-modes" aria-label="索引范围">

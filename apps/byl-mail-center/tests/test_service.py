@@ -118,6 +118,17 @@ class TestService(unittest.TestCase):
         result=req("43503",url="/v1/mailboxes/m1/folders/all_mail/search")[1]
         self.assertEqual(2,result["total"])
         self.assertEqual({"inbox","sent"},{row["folder"] for row in result["items"]})
+        url="/v1/mailboxes/m1/folders/all_mail/search"
+        all_rows=req(limit=200,url=url)[1]["items"]
+        read_ids=[row["id"] for row in all_rows if row["folder"]=="inbox"]
+        payload=dict(query="",page=0,limit=20,sort="desc",read_ids=read_ids)
+        status,unread=self.call("POST",url,data=payload)
+        self.assertEqual(200,status)
+        self.assertEqual(205-len(read_ids),unread["total"])
+        self.assertTrue(all(r["folder"]=="inbox" and r["id"] not in read_ids for r in unread["items"]))
+        self.assertEqual(403,self.call("POST",url,"bob",data=payload)[0])
+        self.assertEqual(400,self.call("POST",path,data=payload)[0])
+        self.assertEqual(400,self.call("POST",url,data=dict(payload,read_ids=["bad"]))[0])
     def test_encrypted_storage(self):
         job=self.store.enqueue("alice","m1","one",b"fixture-message-body")
         aid=self.store.put_attachment("alice","m1",b"fixture-attachment-body")
