@@ -512,3 +512,49 @@ describe('canonical Support incremental sync', () => {
         expect(w.text()).not.toContain('最近同步')
     })
 })
+
+describe('Vita body-only forwarding', () => {
+    it('keeps the explicitly authorized Vita sender, empty recipient, original body, and no attachment or reply link', async () => {
+        transport.get.mockImplementation((url: string) => {
+            if (url.endsWith('fixture-b')) return Promise.resolve({ data: {
+                text: 'Original plain body', body_html: '<table><tr><td>Original synthetic table</td></tr></table><img src="https://example.test/track.png">',
+                message_id: 'opaque', attachments: [{part:1,name:'fixture.pdf'}], linked_orders: [],
+            } })
+            throw Error('unexpected synthetic route')
+        })
+        const w = current = view(true)
+        await flushPromises()
+        await rowButton(w, 'Synthetic B').trigger('click')
+        await flushPromises()
+        const forward = w.findAll('.exmail-reader-bar button').find(btn => btn.text() === '转发')!
+        expect(forward.attributes('disabled')).toBeUndefined()
+        await forward.trigger('click')
+        await flushPromises()
+        expect(w.get('.modal form').text()).toContain('vita@beyourlover.com')
+        const fields = w.findAll('.modal form input')
+        expect((fields[0].element as HTMLInputElement).value).toBe('')
+        expect((fields[1].element as HTMLInputElement).value).toBe('Fwd: Synthetic B')
+        expect(w.find('.modal input[type=file]').exists()).toBe(false)
+        expect(w.text()).not.toContain('附带 fixture.pdf')
+        expect(transport.post.mock.calls.some(([url])=>url.endsWith('/outbox'))).toBe(false)
+        await fields[0].setValue('recipient@example.test')
+        await w.get('.modal form').trigger('submit')
+        await flushPromises()
+        const preview=w.get('.send-confirm iframe').attributes('srcdoc')!
+        expect(preview).toContain('Original synthetic table')
+        expect(preview).not.toContain('track.png')
+        transport.post.mockResolvedValue({ data: {id:'synthetic-job',status:'queued'} })
+        await w.findAll('.send-confirm button').find(btn=>btn.text()==='确认发送')!.trigger('click')
+        await flushPromises()
+        const [url,payload]=transport.post.mock.calls.at(-1)!
+        expect(url).toBe(base+'/outbox')
+        expect(payload.reply_to).toBeUndefined()
+        expect(payload.message.to).toEqual(['recipient@example.test'])
+        expect(payload.message.body).toContain('Original plain body')
+        expect(payload.message.body_html).toContain('Original synthetic table')
+        expect(payload.message.body_html).not.toContain('track.png')
+        expect(payload.message.attachments).toEqual([])
+        expect(payload.message.cc).toEqual([])
+        expect(payload.message.bcc).toEqual([])
+    })
+})

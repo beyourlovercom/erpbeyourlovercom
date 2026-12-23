@@ -667,9 +667,10 @@ function clearQuote() {
     quoteHtml.value = ''
     quoteAttribution.value = ''
 }
-watch(panel, value => { if (value !== '回复') clearQuote();if(!['写邮件','回复','转发'].includes(value))omitSignature() })
+watch(panel, value => { if (value !== '回复' && value !== '转发') clearQuote();if(!['写邮件','回复','转发'].includes(value))omitSignature() })
 function compose(mode: string) {
-    if (props.account.support_readonly && (mode === '转发' || !sendMode.value.write)) return
+    if (props.account.support_readonly && !sendMode.value.write) return
+    if (mode === '转发' && (!sendMode.value.forward || !selected.value || loadingMessage.value)) return
     open(mode)
     files.value = []
     include.value = []
@@ -687,10 +688,15 @@ function compose(mode: string) {
         cc: '',
         bcc: '',
         subject: m && (reply || forward) ? (reply ? (/^re:/i.test(m.subject) ? '' : 'Re: ') : 'Fwd: ') + m.subject : '',
-        body: forward && m ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
+        body: forward && m && !sendMode.value.vita ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
     }
     if (reply && m) {
         if (target.warning) error.value = target.warning
+        quote.value = makeMailQuote(m.from, m.date_header, m.text)
+        quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
+        quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
+    }
+    if (forward && m && sendMode.value.vita) {
         quote.value = makeMailQuote(m.from, m.date_header, m.text)
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
         quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
@@ -708,6 +714,7 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
+    if (panel.value === '转发' && sendMode.value.vita && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
         if (target.warning || draft.value.to.trim().toLowerCase()!==target.recipient.toLowerCase()) {
@@ -716,7 +723,7 @@ function confirmCompose() {
     }
     if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
     error.value = ''
-    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'') }
+    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',panel.value==='转发' && sendMode.value.vita) }
     catch(e) { error.value=e instanceof Error?e.message:'邮件预览失败';return }
     confirmation.value = true
 }
