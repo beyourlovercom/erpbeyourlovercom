@@ -43,6 +43,9 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (Schema::hasTable('mail_shared_contacts') && DB::table('mail_shared_contacts')->whereNotNull('sealed')->exists()) {
+            throw new RuntimeException('Preserve populated shared contacts; rollback application code only');
+        }
         Schema::dropIfExists('mail_shared_contacts');
     }
 };

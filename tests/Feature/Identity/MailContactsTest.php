@@ -67,6 +67,9 @@ final class MailContactsTest extends TestCase
             ->assertJsonPath('contacts.0.name','Factory')->assertJsonPath('contacts.1.name','Logistics');
         $this->actingAs($b)->getJson('/mail/contacts')->assertOk()->assertJsonCount(2,'contacts');
         $this->assertSame(2,DB::table('user_ui_preferences')->where('namespace','mail.contacts.v1')->count());
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Preserve populated shared contacts');
+        $migration->down();
     }
 
     public function test_mail_access_and_contact_validation(): void
