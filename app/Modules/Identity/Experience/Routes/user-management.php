@@ -24,6 +24,8 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/mail/signatures/current/{mailbox}', [\App\Modules\Identity\Experience\Controllers\MailSignatureController::class,'current'])->where('mailbox','(?:[a-f0-9]{32}|greta)')->middleware('throttle:60,1,mail-signature')->name('mail.signatures.current');
     Route::post('/mail/settings/signatures/{key}/preview', [\App\Modules\Identity\Experience\Controllers\MailSignatureController::class,'preview'])->where('key','[a-f0-9]{64}')->middleware('throttle:30,1,mail-signature')->name('mail.signatures.preview');
     Route::post('/mail/settings/signatures/{key}', [\App\Modules\Identity\Experience\Controllers\MailSignatureController::class,'save'])->where('key','[a-f0-9]{64}')->middleware('throttle:20,1,mail-signature')->name('mail.signatures.save');
+    Route::get('/mail/contacts', [\App\Modules\Identity\Experience\Controllers\MailContactsController::class, 'index'])->middleware('throttle:60,1,mail-contacts')->name('mail.contacts.index');
+    Route::put('/mail/contacts', [\App\Modules\Identity\Experience\Controllers\MailContactsController::class, 'save'])->middleware('throttle:30,1,mail-contacts')->name('mail.contacts.save');
     Route::get('/mail/{entry}', [MailboxWorkspaceController::class, 'entry'])
         ->whereIn('entry', \App\Modules\Identity\Application\ExmailDirectory::keys())
         ->middleware('throttle:30,1,mail-index')->name('mail.entry');
