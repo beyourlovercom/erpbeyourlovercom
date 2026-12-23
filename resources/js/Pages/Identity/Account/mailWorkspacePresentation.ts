@@ -58,7 +58,7 @@ export function mailSenderPresentation(account: { address: string; enabled: bool
     const vita = support && account.send_address === 'vita@beyourlover.com' && account.send && account.enabled
     const write = account.send && account.enabled && (!support || (vita && !uncertain))
     return {
-        write, forward: write && !support, showOutbox: !support || vita,
+        write, forward: write && (!support || vita), showOutbox: !support || vita,
         address: vita ? 'vita@beyourlover.com' : account.address, vita,
     }
 }
