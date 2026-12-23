@@ -9,6 +9,7 @@ import TicketQuickView from '../../../Components/Support/TicketQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailHtmlBody from './components/MailHtmlBody.vue'
 import DraftMailSignature from './components/DraftMailSignature.vue'
+import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
@@ -957,6 +958,7 @@ async function send() {
                                     required
                                     placeholder="多个地址以逗号分隔" /></label
                             >
+                            <MailFrequentContacts v-if="panel !== '回复'" v-model="draft.to" :disabled="busy || uncertain" />
                             <template v-if="!sendMode.vita">
                                 <label class="field">抄送<input v-model="draft.cc" /></label>
                                 <label class="field">密送<input v-model="draft.bcc" /></label>

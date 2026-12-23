@@ -6,6 +6,7 @@ import ExmailWorkspace from './components/ExmailWorkspace.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailHtmlBody from './components/MailHtmlBody.vue'
 import DraftMailSignature from './components/DraftMailSignature.vue'
+import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
@@ -189,6 +190,7 @@ function handleAction(a:ExmailAction){
             <template v-else>
               <template v-if="!draft.replyTo">
                 <label>收件人<input v-model="draft.to" :disabled="!!frozen" required placeholder="多个地址用逗号分隔" /></label>
+                <MailFrequentContacts v-model="draft.to" :disabled="busy || !!frozen" />
                 <label>主题<input v-model="draft.subject" :disabled="!!frozen" maxlength="250" required /></label>
               </template>
               <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>

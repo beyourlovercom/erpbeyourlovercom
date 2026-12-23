@@ -12,6 +12,8 @@ on:
       - 'app/Modules/Orders/Application/OrderQuickViewProjection.php'
       - 'resources/js/Components/AppShell/UserAccountMenu.vue'
       - 'tests/Feature/Identity/Mailbox*Test.php'
+      - 'tests/Feature/Identity/MailContactsTest.php'
+      - 'app/Modules/Shell/Experience/Controllers/UserUiPreferenceController.php'
       - 'tests/Feature/Identity/SupportMailTriageTest.php'
       - 'tests/Feature/Identity/VitaSupportOutboxTest.php'
       - 'tests/e2e/mail-ticket-manual-browser.mjs'
@@ -58,7 +60,7 @@ jobs:
       - name: Actual ERP session and independent loopback integration
         run: |
           export BYL_MAIL_TEST_PYTHON="$(command -v python)"
-          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php --no-coverage
+          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php tests/Feature/Identity/MailContactsTest.php --no-coverage
 
   mail-reader-frontend:
     runs-on: ubuntu-24.04
@@ -73,7 +75,7 @@ jobs:
         run: npm ci
       - name: Mail reader regression and type contract
         run: |
-          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
+          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/components/MailFrequentContacts.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
           npm run typecheck
       - name: Install isolated Chromium browser
         run: npx playwright install --with-deps chromium
