@@ -5,12 +5,13 @@ const transport=vi.hoisted(()=>({ get:vi.fn(), put:vi.fn() }))
 vi.mock('axios',()=>({default:{...transport,isAxiosError:(e:unknown)=>Boolean((e as {response?:unknown})?.response)}}))
 const saved = [{name:'Factory',email:'factory@example.test'}, {name:'Logistics',email:'logistics@example.test'}]
 afterEach(()=>{transport.get.mockReset();transport.put.mockReset()})
-describe('personal mail recipient picker',()=>{
+describe('shared mail recipient picker',()=>{
     it('loads on demand, filters and emits only the chosen email without sending',async()=>{
         transport.get.mockResolvedValue({data:{contacts:saved,revision:'r1'}})
         const w=mount(MailFrequentContacts,{props:{modelValue:'existing@example.test'}})
         expect(transport.get).not.toHaveBeenCalled()
         await w.get('button').trigger('click');await flushPromises()
+        expect(w.text()).toContain('共用通讯录')
         await w.get('input[type=search]').setValue('factory')
         expect(w.findAll('.contact-select')).toHaveLength(1)
         await w.get('.contact-select').trigger('click')

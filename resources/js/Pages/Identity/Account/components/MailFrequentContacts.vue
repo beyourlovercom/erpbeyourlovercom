@@ -69,7 +69,7 @@ async function persist(next: Contact[]) {
             busy.value = false
             await load()
             editor.value = false
-            message.value = '其他窗口已修改，已刷新，请重新选择或编辑。'
+            message.value = '其他窗口已修改（可能是同事），已刷新，请重新选择或编辑。'
         } else {
             message.value = '保存失败，请检查邮箱格式或稍后重试。'
         }
@@ -83,7 +83,7 @@ async function save() {
     if (contacts.value.some(c => c.email.toLowerCase() === address.toLowerCase() && c.email !== editing.value)) {
         message.value = '此邮箱已存在，请编辑原联系人。'; return
     }
-    if (!editing.value && contacts.value.length >= 50) { message.value = '最多保存50个常用联系人。'; return }
+    if (!editing.value && contacts.value.length >= 200) { message.value = '最多保存200个共享联系人。'; return }
     const next = editing.value
         ? contacts.value.map(c => c.email === editing.value ? { name: label, email: address } : c)
         : [...contacts.value, { name: label, email: address }]
@@ -103,7 +103,7 @@ async function remove(contact: Contact) {
         <div v-if="opened" class="contact-panel" aria-label="常用联系人">
             <div class="contact-toolbar">
                 <input v-model="search" type="search" placeholder="搜索姓名或邮箱" aria-label="搜索常用联系人" @keydown.enter.prevent />
-                <button class="contact-button" type="button" :disabled="busy || !revision || disabled || contacts.length >= 50" @click="edit()">＋ 新增</button>
+                <button class="contact-button" type="button" :disabled="busy || !revision || disabled || contacts.length >= 200" @click="edit()">＋ 新增</button>
             </div>
             <div v-if="editor" class="contact-edit">
                 <label>姓名<input v-model="name" maxlength="80" placeholder="例如：工厂商务" @keydown.enter.prevent /></label>
@@ -126,7 +126,7 @@ async function remove(contact: Contact) {
                 </li>
             </ul>
             <p v-if="message" role="status" class="contact-message">{{ message }}</p>
-            <p class="contact-message">仅自己可见。点击联系人填入收件人，不会自动发送。</p>
+            <p class="contact-message">Mail Center 共用通讯录，所有有邮箱权限的同事均可编辑。点击联系人填入收件人，不会自动发送。</p>
         </div>
     </div>
 </template>
