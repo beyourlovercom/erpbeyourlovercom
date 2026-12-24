@@ -54,22 +54,54 @@ final class ProductReviewCenterService {
         }
         return $counts;
     }
+    private function sourceIdentity(array $data,string $connection): array {
+        $reference=trim((string)($data['source_reference']??''));
+        $system=strtolower(trim((string)($data['source_system']??'manual')));
+        $account=trim((string)($data['source_account']??'legacy'));
+        if(!preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/D',$system)||$account===''||mb_strlen($account)>150||$reference===''||mb_strlen($reference)>500)
+            throw ValidationException::withMessages(['source_reference'=>'需填写来源系统、账户和稳定原评价编号']);
+        $provisional=str_starts_with($reference,'legacy-csv:');
+        $canonical=$provisional?null:hash('sha256',json_encode([$connection,$system,$account,$reference],JSON_THROW_ON_ERROR));
+        return [$reference,$system,$account,$canonical];
+    }
     public function draft(array $data, User $actor): ProductReviewRecord {
         $mapping=$this->mapping((int)$data['product_id']);
-        $key=hash('sha256','manual|'.$mapping->connection_key.'|'.$mapping->reference.'|'.$data['source_reference']);
-        $hash=hash('sha256',json_encode([$data['original_content'],$data['rating'],$data['reviewed_at'],$this->alias($data['reviewer_name']??''),$this->digest($data['reviewer_email']??null),$data['original_title']??null,$data['source_product_url']??null,$data['source_picture_urls']??[]],JSON_THROW_ON_ERROR));
-        return DB::transaction(function() use($mapping,$data,$actor,$key,$hash) {
-            $existing=ProductReviewRecord::query()->where('source_key',$key)->lockForUpdate()->first();
-            if ($existing) {if($existing->original_hash!==$hash)throw ValidationException::withMessages(['source_reference'=>'该来源记录已有不同原文，须人工核实']);return $existing;}
-            $r=ProductReviewRecord::create(['product_id'=>(int)$data['product_id'],'connection_key'=>$mapping->connection_key,'remote_product_id'=>(int)$mapping->reference,'source_type'=>'manual_source','republish_consent'=>(bool)($data['republish_consent']??false),'reviewer_email_private'=>($data['republish_consent']??false)?($data['reviewer_email']??null):null,'source_key'=>$key,'source_reference'=>$data['source_reference'],'reviewer_alias'=>$this->alias($data['reviewer_name']??''),'reviewer_email_digest'=>$this->digest($data['reviewer_email']??null),'original_content'=>$data['original_content'],'original_title'=>$data['original_title']??null,'source_product_url'=>$data['source_product_url']??null,'source_picture_urls'=>$data['source_picture_urls']??[],'rating'=>$data['rating'],'reviewed_at'=>$this->date($data['reviewed_at']),'original_hash'=>$hash,'observed_hash'=>$hash,'remote_status'=>null,'audit_status'=>'pending']);
-            $this->audit($r,$actor,'draft_created');return $r;
+        [$reference,$system,$account,$canonical]=$this->sourceIdentity($data,$mapping->connection_key);
+        $timezone=(string)($data['review_timezone']??'UTC');
+        try{$date=Carbon::parse($data['reviewed_at'],$timezone)->utc();}catch(\Throwable){throw ValidationException::withMessages(['reviewed_at'=>'原评价时间或时区无效']);}
+        if($date->isFuture())throw ValidationException::withMessages(['reviewed_at'=>'原评价时间不能晚于当前时间']);
+        $key=$canonical??hash('sha256','manual-provisional|'.$mapping->connection_key.'|'.$mapping->reference.'|'.$reference);
+        $hashData=[$data['original_content'],(int)$data['rating'],$date->toIso8601String(),$this->alias($data['reviewer_name']??''),$this->digest($data['reviewer_email']??null),$data['original_title']??null,$data['source_product_url']??null,$data['source_picture_urls']??[]];
+        $hash=hash('sha256',json_encode($hashData,JSON_THROW_ON_ERROR));
+        $legacyHash=hash('sha256',json_encode([$data['original_content'],$data['rating'],$data['reviewed_at'],$this->alias($data['reviewer_name']??''),$this->digest($data['reviewer_email']??null),$data['original_title']??null,$data['source_product_url']??null,$data['source_picture_urls']??[]],JSON_THROW_ON_ERROR));
+        return DB::transaction(function() use($mapping,$data,$actor,$key,$hash,$legacyHash,$reference,$system,$account,$canonical,$date,$timezone) {
+            $existing=ProductReviewRecord::query()->where('source_key',$key)->when($canonical,fn($q)=>$q->orWhere('canonical_source_key',$canonical))->lockForUpdate()->first();
+            if(!$existing&&$canonical){
+                $old=ProductReviewRecord::query()->where('connection_key',$mapping->connection_key)->where('source_type','manual_source')->where('source_reference',$reference)->whereNull('canonical_source_key')->lockForUpdate()->limit(2)->get();
+                if($old->count()>1||($old->count()===1&&($system!=='manual'||$account!=='legacy')))
+                    throw ValidationException::withMessages(['source_reference'=>'历史来源身份不唯一或未核定，须人工复核，不重复建档']);
+                $existing=$old->first();
+            }
+            $consent=$canonical!==null&&(bool)($data['republish_consent']??false);
+            if(!$existing){
+                $fields=['product_id'=>(int)$data['product_id'],'connection_key'=>$mapping->connection_key,'remote_product_id'=>(int)$mapping->reference,'source_type'=>'manual_source','republish_consent'=>$consent,'reviewer_email_private'=>$consent?($data['reviewer_email']??null):null,'source_key'=>$key,'canonical_source_key'=>$canonical,'source_system'=>$system,'source_account'=>$account,'review_timezone'=>$timezone,'source_reference'=>$reference,'reviewer_alias'=>$this->alias($data['reviewer_name']??''),'reviewer_email_digest'=>$this->digest($data['reviewer_email']??null),'original_content'=>$data['original_content'],'original_title'=>$data['original_title']??null,'source_product_url'=>$data['source_product_url']??null,'source_picture_urls'=>$data['source_picture_urls']??[],'rating'=>$data['rating'],'reviewed_at'=>$date,'original_hash'=>$hash,'observed_hash'=>$hash,'remote_status'=>null,'audit_status'=>'pending'];
+                $existing=ProductReviewRecord::query()->createOrFirst($canonical?['canonical_source_key'=>$canonical]:['source_key'=>$key],$fields);
+                if($existing->wasRecentlyCreated){$this->audit($existing,$actor,'draft_created');return $existing;}
+            }
+            if((int)$existing->product_id!==(int)$data['product_id']||(int)$existing->remote_product_id!==(int)$mapping->reference||$existing->connection_key!==$mapping->connection_key||!in_array($existing->original_hash,[$hash,$legacyHash],true))
+                throw ValidationException::withMessages(['source_reference'=>'来源已归属不同商品或原文，须人工核实，不重复建档']);
+            if($canonical&&!$existing->canonical_source_key){
+                $existing->update(['canonical_source_key'=>$canonical,'source_system'=>$system,'source_account'=>$account,'review_timezone'=>$timezone]);
+                $this->audit($existing,$actor,'source_identity_linked');
+            }
+            return $existing;
         });
     }
     public function review(ProductReviewRecord $record, string $decision, string $note, ?int $orderId, User $actor): void {
         DB::transaction(function() use($record,$decision,$note,$orderId,$actor) {
             $r=ProductReviewRecord::query()->lockForUpdate()->findOrFail($record->id);
             if ($r->deletion_status!=='active'||$r->audit_status==='conflict') throw ValidationException::withMessages(['decision'=>'网站原文已变更，先核对冲突']);
-            if ($decision==='verified_source' && ($r->rating<1||$r->rating>5||!$r->reviewed_at||trim(strip_tags($r->original_content))==='')) throw ValidationException::withMessages(['decision'=>'有效星级、时间和原文必须完整']);
+            if ($decision==='verified_source' && (str_starts_with($r->source_reference,'legacy-csv:')||$r->rating<1||$r->rating>5||!$r->reviewed_at||trim(strip_tags($r->original_content))==='')) throw ValidationException::withMessages(['decision'=>'有效星级、时间和原文必须完整']);
             if ($orderId!==null && ($decision!=='verified_source' || !$actor->can('orders.view') || !$this->orderMatches($r,$orderId))) throw ValidationException::withMessages(['order_id'=>'未获得同一来源、同一买家、同一商品的实际已付款订单证据']);
             $before=$r->audit_status;
             $r->update(['audit_status'=>$decision,'audit_note'=>$note,'audited_by'=>$actor->id,'audited_at'=>now(),'verified_order_id'=>$orderId]);
@@ -100,7 +132,7 @@ final class ProductReviewCenterService {
     public function publicationPayload(ProductReviewRecord $r,User $actor):array {
         $mapping=$this->mapping((int)$r->product_id);
         if($r->deletion_status!=='active'||$r->source_type!=='manual_source'||$r->audit_status!=='verified_source'||!$r->republish_consent||$r->remote_review_id
-            ||$r->original_hash!==$r->observed_hash||!$r->reviewed_at||$r->reviewed_at->isFuture()||$r->rating<1||$r->rating>5
+            ||str_starts_with($r->source_reference,'legacy-csv:')||$r->original_hash!==$r->observed_hash||!$r->reviewed_at||$r->reviewed_at->isFuture()||$r->rating<1||$r->rating>5
             || $r->connection_key!==$mapping->connection_key || (int)$r->remote_product_id!==(int)$mapping->reference
             ||trim(strip_tags($r->original_content))===''||trim((string)$r->audit_note)==='')throw new \RuntimeException('Publication evidence no longer valid');
         $orderId=0;

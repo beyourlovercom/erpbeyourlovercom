@@ -2,6 +2,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\DB;
 return new class extends Migration {
     public function up():void {
         Schema::table('product_review_records',function(Blueprint $t):void {
@@ -19,5 +20,5 @@ return new class extends Migration {
             $t->timestamps();$t->unique(['connection_key','remote_product_id','publish_date'],'review_publish_day_unique');$t->index(['status','scheduled_at']);
         });
     }
-    public function down():void {Schema::dropIfExists('product_review_publications');Schema::table('product_review_records',fn(Blueprint $t)=>$t->dropColumn(['republish_consent','reviewer_email_private']));}
+    public function down():void {if (DB::table('product_review_records')->exists()) throw new RuntimeException('Preserve review publication evidence; roll back code only.'); Schema::dropIfExists('product_review_publications');Schema::table('product_review_records',fn(Blueprint $t)=>$t->dropColumn(['republish_consent','reviewer_email_private']));}
 };

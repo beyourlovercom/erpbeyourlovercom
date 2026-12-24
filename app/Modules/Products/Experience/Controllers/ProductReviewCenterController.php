@@ -29,12 +29,12 @@ final class ProductReviewCenterController {
         return back()->with('success','读取完成：新增 '.$result['created'].'，已存在 '.$result['unchanged'].'，冲突 '.$result['conflict'].'，无效 '.$result['invalid'].'。未修改官网。');
     }
     public function draft(Request $request): RedirectResponse {
-        $data=$request->validate(['product_id'=>['required','integer','exists:products,id'],'source_reference'=>['required','string','max:500'],'reviewer_name'=>['nullable','string','max:150'],'reviewer_email'=>['nullable','email','max:254'],'original_content'=>['required','string','max:30000'],'rating'=>['required','integer','between:1,5'],'reviewed_at'=>['required','date','before_or_equal:now'],'republish_consent'=>['nullable','boolean']]);
+        $data=$request->validate(['product_id'=>['required','integer','exists:products,id'],'source_reference'=>['required','string','max:500'],'source_system'=>['sometimes','required','regex:/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/D'],'source_account'=>['sometimes','required','string','max:150'],'review_timezone'=>['sometimes','required','timezone'],'reviewer_name'=>['nullable','string','max:150'],'reviewer_email'=>['nullable','email','max:254'],'original_content'=>['required','string','max:30000'],'rating'=>['required','integer','between:1,5'],'reviewed_at'=>['required','date','before_or_equal:now'],'republish_consent'=>['nullable','boolean']]);
         $this->service->draft($data,$request->user());
         return back()->with('success','已保存来源草稿，尚未修改官网。');
     }
     public function template(): \Symfony\Component\HttpFoundation\StreamedResponse {
-        return response()->streamDownload(function(){ $f=fopen('php://output','w'); fwrite($f,"\xEF\xBB\xBF"); fputcsv($f,\App\Modules\Products\Application\ProductReviewImportTemplate::HEADER,',',chr(34),''); fclose($f); },'BYL-review-import-template-V2.3.csv',['Content-Type'=>'text/csv; charset=UTF-8']);
+        return response()->streamDownload(function(){ $f=fopen('php://output','w'); fwrite($f,"\xEF\xBB\xBF"); fputcsv($f,\App\Modules\Products\Application\ProductReviewImportTemplate::HEADER,',',chr(34),''); fclose($f); },'BYL-review-import-template-V2.3.1.csv',['Content-Type'=>'text/csv; charset=UTF-8']);
     }
     public function importDrafts(Request $request): RedirectResponse {
         $request->validate(['csv'=>['required','file','max:2048'],'confirmed'=>['required','accepted']]);
@@ -44,7 +44,7 @@ final class ProductReviewCenterController {
             $header=fgetcsv($file,0,',','"','');
             $template=app(\App\Modules\Products\Application\ProductReviewImportTemplate::class);
             if(is_array($header)&&isset($header[0]))$header[0]=preg_replace('/^\xEF\xBB\xBF/','',$header[0]);
-            if(!in_array($header,[$template::HEADER,$template::BASE,$template::LEGACY],true))throw \Illuminate\Validation\ValidationException::withMessages(['csv'=>'请使用官网下载的评价模板 CSV']);
+            if(!in_array($header,[$template::HEADER,$template::V23_HEADER,$template::BASE,$template::LEGACY],true))throw \Illuminate\Validation\ValidationException::withMessages(['csv'=>'请使用官网下载的评价模板 CSV']);
             $required=$header;$legacy=$header===$template::LEGACY;
             $rows=[];$line=1;
             while(($row=fgetcsv($file,0,',','"',''))!==false){

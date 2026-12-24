@@ -310,5 +310,23 @@
     "growth_bound": "At most one intent per explicit authorized sender idempotency key, one receipt per signed job, and one current star per authorized actor/mailbox/message. Opaque IDs, hash, state, actor and time only; polls update existing receipts, never insert guessed history or retain body/address/credentials.",
     "retention": "Retain explicit action and accepted receipt evidence; star is removed only by an authorized unstar. No automatic purge or reassociation.",
     "recovery": "Rollback compatible ERP and read-worker code while retaining all populated tables; reconcile opaque actor/mailbox/source/job IDs from verified backup. Down refuses populated evidence."
+  },
+  "2026_12_24_150000_create_product_review_records.php": {
+    "classification": "L5",
+    "growth_bound": "One record per stable original review identity; explicit audit events only, no per-poll event or copied raw email.",
+    "retention": "Preserve source, original text/rating and audit evidence; explicit trash/recovery only, no automatic removal by score.",
+    "recovery": "Disable review sync/publish; retain populated records and audit events, restore verified backup and reconcile stable source and remote IDs."
+  },
+  "2026_12_24_151000_create_product_review_publications.php": {
+    "classification": "L5",
+    "growth_bound": "At most one publication row per canonical review and one planned publication per connection/product/day; approved encrypted contact field only.",
+    "retention": "Keep planned and confirmed operation evidence, even after cancellation; encrypted email only with documented consent.",
+    "recovery": "Disable new jobs and reconcile in-flight receipts; do not replay unknown operations or drop populated tables/columns."
+  },
+  "2026_12_24_154200_add_review_v23_fields.php": {
+    "classification": "L5",
+    "growth_bound": "Bounded field additions to existing review records; original title, source/media URL list, publication/deletion state, no per-poll rows.",
+    "retention": "Retain original and deletion/restore evidence; preserve actual publication time only when verified.",
+    "recovery": "Rollback application code and retain populated columns; recover by verified backup and canonical review/operation identity."
   }
 }

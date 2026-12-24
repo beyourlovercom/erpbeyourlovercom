@@ -17,7 +17,7 @@ final class ProductReviewPublicationPlanner {
             $records=ProductReviewRecord::query()->where('product_id',$productId)->where('audit_status','verified_source')->where('deletion_status','active')->where('source_type','manual_source')->where('republish_consent',true)->whereNull('remote_review_id')->whereNotNull('reviewed_at')->whereBetween('rating',[1,5])->orderBy('reviewed_at')->orderBy('id')->lockForUpdate()->get();
             $planned=[];
             foreach($records as $r) {
-                if(trim(strip_tags($r->original_content))===''||trim((string)$r->audit_note)===''||$r->original_hash!==$r->observed_hash)continue;
+                if(str_starts_with($r->source_reference,'legacy-csv:')||trim(strip_tags($r->original_content))===''||trim((string)$r->audit_note)===''||$r->original_hash!==$r->observed_hash)continue;
                 $existing=ProductReviewPublication::query()->where('product_review_record_id',$r->id)->first();
                 if($existing){$planned[]=$existing;continue;}
                 $day=$today->copy()->addDay();

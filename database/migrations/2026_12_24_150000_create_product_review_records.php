@@ -2,6 +2,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\DB;
 return new class extends Migration {
     public function up(): void {
         Schema::create('product_review_records', function (Blueprint $t): void {
@@ -11,6 +12,10 @@ return new class extends Migration {
             $t->unsignedBigInteger('remote_product_id');
             $t->unsignedBigInteger('remote_review_id')->nullable();
             $t->string('source_key',64)->unique();
+            $t->string('canonical_source_key',64)->nullable()->unique();
+            $t->string('source_system',64)->nullable();
+            $t->string('source_account',150)->nullable();
+            $t->string('review_timezone',64)->nullable();
             $t->string('source_reference',500);
             $t->string('source_type',32);
             $t->string('reviewer_alias',20);
@@ -38,5 +43,5 @@ return new class extends Migration {
             $t->string('event',48); $t->json('facts'); $t->timestamp('created_at');
         });
     }
-    public function down(): void { Schema::dropIfExists('product_review_audit_events'); Schema::dropIfExists('product_review_records'); }
+    public function down(): void { if (DB::table('product_review_records')->exists()) throw new RuntimeException('Preserve product review evidence; roll back code only.'); Schema::dropIfExists('product_review_audit_events'); Schema::dropIfExists('product_review_records'); }
 };

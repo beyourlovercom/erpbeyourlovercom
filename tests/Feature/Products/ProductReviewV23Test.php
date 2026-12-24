@@ -16,7 +16,7 @@ final class ProductReviewV23Test extends TestCase {
  protected function setUp():void{parent::setUp();$this->withoutVite();config(['services.woocommerce.url'=>'https://shop.test','services.woocommerce.consumer_key'=>'ck_test','services.woocommerce.consumer_secret'=>'cs_test','services.woocommerce.connection_key'=>'shop.test']);Http::preventStrayRequests();}
  private function user():User{$u=User::factory()->create(['is_active'=>true]);$role=Role::create(['key'=>'review-v23-'.uniqid(),'label'=>'Review']);foreach(['marketing.view','marketing.operate','sync.operate'] as $p)$role->permissions()->firstOrCreate(['key'=>$p],['label'=>$p]);$u->roles()->attach($role);return $u;}
  private function product(string $handle,int $remote):Product{$p=Product::create(['sku'=>strtoupper($handle),'name'=>$handle]);ProductExternalReference::create(['product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'shop.test','reference'=>(string)$remote,'reference_type'=>'product']);ProductProviderSnapshot::create(['product_id'=>$p->id,'provider'=>'woocommerce','connection_key'=>'shop.test','remote_product_id'=>$remote,'permalink'=>'https://shop.test/product/'.$handle.'/','payload_hash'=>hash('sha256',$handle)]);return $p;}
- private function upload(array $row,bool $extended=true):UploadedFile{$f=fopen('php://temp','w+');fputcsv($f,$extended?ProductReviewImportTemplate::HEADER:ProductReviewImportTemplate::BASE,',','"','');fputcsv($f,$row,',','"','');rewind($f);$s=stream_get_contents($f);fclose($f);return UploadedFile::fake()->createWithContent('reviews.csv',$s);}
+ private function upload(array $row,bool $extended=true):UploadedFile{$f=fopen('php://temp','w+');fputcsv($f,$extended?ProductReviewImportTemplate::V23_HEADER:ProductReviewImportTemplate::BASE,',','"','');fputcsv($f,$row,',','"','');rewind($f);$s=stream_get_contents($f);fclose($f);return UploadedFile::fake()->createWithContent('reviews.csv',$s);}
  public function test_woo_id_or_handle_and_conflict_and_draft_dates():void{
   $p=$this->product('rosey',25447);$q=$this->product('aromia',25448);$u=$this->user();Http::fake();
   $r=['0','Fixture title','Original, negative fixture',1,'2025-01-02 10:30:00','Alice','alice@example.test','https://shop.test/product/rosey/','https://example.test/a.jpg;https://example.test/b.jpg','25447.0','','source-1','1'];
@@ -40,5 +40,26 @@ final class ProductReviewV23Test extends TestCase {
   $this->assertSame('deleted',$r->fresh()->deletion_status);$this->assertSame('trash',$r->fresh()->remote_status);$this->assertSame('Original',$r->fresh()->original_content);$this->assertDatabaseCount('product_review_records',1);
   $this->post('/marketing/reviews/'.$r->id.'/trash',['reason'=>'duplicate','note'=>'Verified duplicate copy evidence','confirmed'=>true])->assertSessionHasNoErrors();Http::assertSentCount(2);
   Http::assertSent(fn($req)=>$req->method()==='POST'&&$req['product_id']===25447&&$req['content_sha256']===hash('sha256','Original'));
+ }
+
+ public function test_stable_source_identity_is_independent_of_product_and_timezone_is_preserved():void{
+  $p=$this->product('identity-a',25501);$q=$this->product('identity-b',25502);$u=$this->user();Http::fake();
+  $data=['product_id'=>$p->id,'source_system'=>'source-platform','source_account'=>'account-A','source_reference'=>'immutable-review-82','reviewer_name'=>'Alice','original_content'=>'Original source text','rating'=>1,'reviewed_at'=>'2025-01-02 10:30:00','review_timezone'=>'Asia/Shanghai','republish_consent'=>true];
+  $this->actingAs($u)->post('/marketing/reviews/draft',$data)->assertSessionHasNoErrors();
+  $first=ProductReviewRecord::firstOrFail();$this->assertNotNull($first->canonical_source_key);$this->assertSame('2025-01-02 02:30:00',$first->reviewed_at->utc()->format('Y-m-d H:i:s'));
+  $this->post('/marketing/reviews/draft',$data)->assertSessionHasNoErrors();
+  $this->post('/marketing/reviews/draft',array_replace($data,['product_id'=>$q->id]))->assertSessionHasErrors('source_reference');
+  $this->post('/marketing/reviews/draft',array_replace($data,['original_content'=>'Changed source']))->assertSessionHasErrors('source_reference');
+  $this->assertDatabaseCount('product_review_records',1);
+  $this->post('/marketing/reviews/draft',array_replace($data,['product_id'=>$q->id,'source_account'=>'account-B']))->assertSessionHasNoErrors();
+  $this->assertDatabaseCount('product_review_records',2);Http::assertNothingSent();
+ }
+ public function test_missing_original_id_csv_is_only_provisional_draft():void{
+  $p=$this->product('provisional',25503);$u=$this->user();Http::fake();
+  $r=['0','Original title','Original text',1,'2025-01-02 10:30:00','Alice','alice@example.test','','','25503',''];
+  $this->actingAs($u)->post('/marketing/reviews/import-drafts',['csv'=>$this->upload($r,false),'confirmed'=>true])->assertSessionHasNoErrors();
+  $first=ProductReviewRecord::firstOrFail();$this->assertNull($first->canonical_source_key);$this->assertFalse($first->republish_consent);
+  $this->post('/marketing/reviews/'.$first->id.'/review',['decision'=>'verified_source','note'=>'Original proof not yet known'])->assertSessionHasErrors('decision');
+  Http::assertNothingSent();
  }
 }
