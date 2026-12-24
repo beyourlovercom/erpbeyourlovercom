@@ -170,6 +170,7 @@ const applySearch = () => {
         <a class="product-home-shortcut" href="/products/list?attention=missing_barcode_69">
           <span class="shortcut-icon">＃</span><span><strong>69 条码</strong><small>查看缺少制造商识别码的 SKU</small></span>
         </a>
+        <a v-if="canOperate" class="product-home-shortcut" href="/products/review-center"><span class="shortcut-icon">评</span><span><strong>产品评价中心</strong><small>来源、审核与购买证据</small></span></a>
         <a class="product-home-shortcut" href="/products/tags">
           <span class="shortcut-icon">签</span><span><strong>产品标签</strong><small>产品状态与经营标签</small></span>
         </a>

@@ -40,6 +40,9 @@ return [
         'product_sync_enabled' => (bool) env('WOO_PRODUCT_SYNC_ENABLED', false),
         // Explicit R7 release gate; an isolated ERP restore must not write production.
         'product_sale_sync_enabled' => (bool) env('WOO_PRODUCT_SALE_SYNC_ENABLED', false),
+        'review_evidence_write' => (bool) env('WOO_REVIEW_EVIDENCE_WRITE', false),
+        'review_publication_enabled' => (bool) env('WOO_REVIEW_PUBLICATION_ENABLED', false),
+        'review_delete_enabled' => (bool) env('WOO_REVIEW_DELETE_ENABLED', false),
         'order_sync_enabled' => (bool) env('WOO_ORDER_SYNC_ENABLED', false),
         'media_allowed_hosts' => env('WOO_MEDIA_ALLOWED_HOSTS', ''),
         'media_max_bytes' => max(1, (int) env('WOO_MEDIA_MAX_BYTES', 10485760)),

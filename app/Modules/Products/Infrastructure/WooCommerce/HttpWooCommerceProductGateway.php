@@ -8,7 +8,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
-final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, WooCommerceProductSaleGateway
+final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, WooCommerceProductSaleGateway, \App\Modules\Products\Application\Contracts\WooCommerceReviewReader
 {
     public function descriptor(): array
     {
@@ -112,6 +112,45 @@ final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, 
         return ['verified' => true, 'written' => true];
     }
 
+    public function reviewsForProduct(int $remoteProductId, int $page=1): array
+    {
+        $this->assertConfigured();
+        if ($remoteProductId < 1 || $page < 1 || $page > 500) throw new RuntimeException('Invalid review query.');
+        $response=$this->client()->get($this->baseUrl().'/wp-json/wc/v3/products/reviews',['product'=>$remoteProductId,'page'=>$page,'per_page'=>100,'orderby'=>'id','order'=>'asc'])->throw()->json();
+        if (!is_array($response) || !array_is_list($response)) throw new RuntimeException('WooCommerce review response invalid.');
+        return $response;
+    }
+
+    public function syncReviewEvidence(int $remoteReviewId,array $evidence): array
+    {
+        $this->assertConfigured();
+        if (!config('services.woocommerce.review_evidence_write',false) || $remoteReviewId<1) throw new RuntimeException('Review evidence writes disabled.');
+        $response=$this->client()->put($this->baseUrl().'/wp-json/wc/v3/byl-review-evidence/'.$remoteReviewId,$evidence)->throw()->json();
+        if (!is_array($response) || (int)($response['id']??0)!==$remoteReviewId || ($response['evidence_verified']??false)!==true) throw new RuntimeException('Review evidence readback failed.');
+        foreach (['product_id','source_sha256','content_sha256','order_id'] as $field) {
+            if (($response[$field]??null)!==$evidence[$field]) throw new RuntimeException('Review evidence readback mismatch.');
+        }
+        return $response;
+    }
+
+    public function publishSourceReview(array $payload): array
+    {
+        $this->assertConfigured();
+        if(!config('services.woocommerce.review_publication_enabled',false))throw new RuntimeException('Review publication disabled.');
+        $response=$this->client()->post($this->baseUrl().'/wp-json/wc/v3/byl-review-publication',$payload)->throw()->json();
+        if(!is_array($response)||(int)($response['id']??0)<1||($response['status']??null)!=='approved'
+            ||($response['source_key']??null)!==$payload['source_key']||($response['content_sha256']??null)!==$payload['content_sha256']
+            ||($response['product_id']??null)!==$payload['product_id'])throw new RuntimeException('Publication readback mismatch.');
+        return $response;
+    }
+    public function trashReview(int $remoteReviewId,array $payload): array
+    {
+        $this->assertConfigured();
+        if (!config('services.woocommerce.review_delete_enabled',false)||$remoteReviewId<1) throw new RuntimeException('Review deletion disabled.');
+        $data=$this->client()->post($this->baseUrl().'/wp-json/wc/v3/byl-review-trash/'.$remoteReviewId,$payload)->throw()->json();
+        if(!is_array($data)||(int)($data['id']??0)!==$remoteReviewId||($data['product_id']??null)!==$payload['product_id']||($data['content_sha256']??null)!==$payload['content_sha256']||($data['status']??null)!=='trash')throw new RuntimeException('Review deletion readback unverified.');
+        return $data;
+    }
     private function client(): PendingRequest
     {
         return Http::acceptJson()->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; BYL-ERP-WooCommerce-Inbound/1.0; +https://www.beyourlover.com/)'])->withBasicAuth((string) config('services.woocommerce.consumer_key'), (string) config('services.woocommerce.consumer_secret'))->timeout(max(1, (int) config('services.woocommerce.timeout', 15)));

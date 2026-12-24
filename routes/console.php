@@ -877,3 +877,8 @@ Artisan::command('logistics:speeda-readback-poll', function (): int {
 if (app()->environment('production') && config('speeda_outbound.readback_poll_enabled')) {
     Schedule::command('logistics:speeda-readback-poll')->everyTenMinutes()->name('speeda.readback.poll')->withoutOverlapping(3)->onOneServer();
 }
+
+// Product review publication is never registered until the independent release switch is enabled.
+if (config('services.woocommerce.review_publication_enabled', false)) {
+    Schedule::command('reviews:publish-scheduled --no-interaction')->everyMinute()->withoutOverlapping(15)->onOneServer();
+}
