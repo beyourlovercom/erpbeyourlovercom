@@ -304,5 +304,11 @@
     "growth_bound": "One encrypted singleton of at most 200 manually saved business recipients; fixed-size revision and last editor, no mail body or automatic harvesting.",
     "retention": "Retain the current shared directory in ERP backups; explicit authorized edits replace the list. Original personal-preference rows are preserved, with no automatic purge.",
     "recovery": "Rollback code only while retaining the encrypted shared table and legacy preferences. Never drop populated shared contacts; restore verified backup and reconcile counts and normalized addresses before resuming."
+  },
+  "2026_12_24_031400_create_mail_center_action_status.php": {
+    "classification": "L2",
+    "growth_bound": "At most one intent per explicit authorized sender idempotency key, one receipt per signed job, and one current star per authorized actor/mailbox/message. Opaque IDs, hash, state, actor and time only; polls update existing receipts, never insert guessed history or retain body/address/credentials.",
+    "retention": "Retain explicit action and accepted receipt evidence; star is removed only by an authorized unstar. No automatic purge or reassociation.",
+    "recovery": "Rollback compatible ERP and read-worker code while retaining all populated tables; reconcile opaque actor/mailbox/source/job IDs from verified backup. Down refuses populated evidence."
   }
 }

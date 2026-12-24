@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
             </div>
         </header>
         <slot name="alerts" />
-        <section ref="box" class="exmail-box" :class="{ 'exmail-full': full }" aria-label="邮件工作台">
+        <section ref="box" class="exmail-box" :class="{ 'exmail-full': full, 'exmail-evidence-icons': statusIcons }" aria-label="邮件工作台">
             <div class="exmail-bar">
                 <div class="exmail-tabs" role="group" aria-label="文件夹">
                     <button v-for="option in folders" :key="option.id" type="button" class="exmail-tab" :aria-pressed="!folderLinkSelected && folder === option.id"
@@ -198,6 +198,9 @@ onBeforeUnmount(() => {
                     <button type="button" class="exmail-button" :aria-pressed="mode === 'split'" @click="switchLayout">{{ mode === 'split' ? '列表视图' : '分栏视图' }}</button>
                 </div>
             </div>
+            <div v-if="statusIcons" class="exmail-evidence-legend" aria-label="状态图例">
+              <span>✉ 未读</span><span>▱ 已读</span><span>📎 附件</span><span class="exmail-replied">↩ 已回复</span><span class="exmail-forwarded">↪ 已转发</span><span class="exmail-pending">◷ 待确认</span><span class="exmail-failed">! 失败</span><span>★ 星标</span><span class="exmail-ticket">▣ 工单</span><span class="exmail-unknown">? 回执未知</span>
+            </div>
             <p v-if="error || notice" class="exmail-feedback" :class="{ warning: error }" :role="error ? 'alert' : 'status'">{{ error || notice }}</p>
 
             <div class="exmail-panes" :class="{ split: mode === 'split', 'mobile-detail': mobileDetail && readable }">
@@ -231,7 +234,13 @@ onBeforeUnmount(() => {
                                             :aria-label="row.starred ? '取消星标' : '加星标'" :aria-pressed="row.starred ?? undefined"
                                             @click="perform('star', { messageId: row.id, value: !row.starred })">{{ row.starred ? '★' : row.starred === false ? '☆' : '·' }}</button>
                                         <span v-else-if="row.starred === true" aria-label="星标" title="星标">★</span>
-                                        <span v-if="row.hasAttachments === true" aria-label="有附件" title="有附件">↗</span>
+                                        <span v-if="row.hasAttachments === true" aria-label="有附件" title="有附件">📎</span>
+                                        <span v-if="row.replyAcceptedAt" class="exmail-replied" role="img" aria-label="已回复" title="已回复 · SMTP 已接受">↩</span>
+                                        <span v-if="row.forwardAcceptedAt" class="exmail-forwarded" role="img" aria-label="已转发" title="已转发 · SMTP 已接受">↪</span>
+                                        <span v-if="row.sendPending" class="exmail-pending" role="img" aria-label="发送待确认" title="发送待确认">◷</span>
+                                        <span v-if="row.sendFailed" class="exmail-failed" role="img" aria-label="发送失败" title="发送失败">!</span>
+                                        <span v-if="row.ticketLinked" class="exmail-ticket" role="img" aria-label="已关联工单" title="已关联工单">▣</span>
+                                        <span v-if="row.replyUnknown" class="exmail-unknown" role="img" aria-label="回复状态未知" title="无可信原邮件发送回执；不能推断已回复">?</span>
                                     </span>
                                     <span class="exmail-person" :title="row.person || row.address || undefined">{{ row.person || row.address || '—' }}</span>
                                     <button type="button" class="exmail-mailtap" :aria-current="row.id === active ? 'true' : undefined" @click="openRow(row)">
@@ -286,6 +295,12 @@ onBeforeUnmount(() => {
                                     </span>
                                     <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.datetime || undefined">{{ exmailTime(reader) }}</time>
                                     <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone" :style="exmailLabelStyle(label)">{{ label.text }}</span>
+                                    <span v-if="reader.replyAcceptedAt" class="exmail-label exmail-replied" :title="new Date(reader.replyAcceptedAt*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})">↩ 已回复 · SMTP 接受</span>
+                                    <span v-if="reader.forwardAcceptedAt" class="exmail-label exmail-forwarded">↪ 已转发 · SMTP 接受</span>
+                                    <span v-if="reader.sendPending" class="exmail-label exmail-pending">◷ 待确认</span>
+                                    <span v-if="reader.sendFailed" class="exmail-label exmail-failed">! 发送失败</span>
+                                    <span v-if="reader.ticketLinked" class="exmail-label exmail-ticket">▣ 已关联工单</span>
+                                    <span v-if="reader.replyUnknown" class="exmail-label exmail-unknown">? 回执未知</span>
                                     <span v-if="reader.status" class="exmail-label">{{ reader.status }}</span>
                                 </div>
                             </header>

@@ -129,6 +129,25 @@ class TestService(unittest.TestCase):
         self.assertEqual(403,self.call("POST",url,"bob",data=payload)[0])
         self.assertEqual(400,self.call("POST",path,data=payload)[0])
         self.assertEqual(400,self.call("POST",url,data=dict(payload,read_ids=["bad"]))[0])
+    def test_status_filters_are_authorized_before_pagination(self):
+        from test_protocols import mail
+        self.store.observe_epoch("m1","INBOX",1,"2026-11-15")
+        for i in range(1,24):
+            self.store.ingest_uid("m1","INBOX",1,i,mail("<status-"+str(i)+"@example.test>",attach=(i==1)),advance=True)
+        url="/v1/mailboxes/m1/folders/inbox/search"
+        base=dict(query="",page=0,limit=20,sort="desc")
+        status,found=self.call("POST",url,data=dict(base,has_attachments=True))
+        self.assertEqual(200,status)
+        self.assertEqual(1,found["total"])
+        self.assertEqual(1,found["items"][0]["files"])
+        mid=found["items"][0]["id"]
+        status,selected=self.call("POST",url,data=dict(base,include_ids=[mid]))
+        self.assertEqual(200,status)
+        self.assertEqual([mid],[r["id"] for r in selected["items"]])
+        self.assertEqual(0,self.call("POST",url,data=dict(base,include_ids=[]))[1]["total"])
+        self.assertEqual(403,self.call("POST",url,"bob",data=dict(base,include_ids=[mid]))[0])
+        self.assertEqual(400,self.call("POST",url,data=dict(base,include_ids=["bad"]))[0])
+        self.assertEqual(400,self.call("POST",url,data=dict(base,has_attachments="true"))[0])
     def test_encrypted_storage(self):
         job=self.store.enqueue("alice","m1","one",b"fixture-message-body")
         aid=self.store.put_attachment("alice","m1",b"fixture-attachment-body")

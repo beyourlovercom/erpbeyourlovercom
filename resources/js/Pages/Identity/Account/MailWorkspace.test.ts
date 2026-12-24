@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: supportReadOnly, support_sync: supportSync,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true, canLinkTickets, signatureEnabled,
+    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     OrderQuickView: true,
@@ -661,5 +661,37 @@ describe('Vita sent entry from authorized SMTP receipts', () => {
         await tab(w,'已发送').trigger('click');await flushPromises()
         expect(transport.post).toHaveBeenCalledWith(base+'/folders/sent/search',{query:'',page:0,limit:20,sort:'desc'})
         expect(transport.get.mock.calls.some(([url])=>url.includes('/outbox'))).toBe(false)
+    })
+})
+
+describe('Mail status icons V1.3',()=>{
+    it('renders independently verified reply and attachment, pending/failed, unknown, ticket and star; filters server-side',async()=>{
+        const evidenceRows=[{...rows[0],files:1,unread:true,starred:false,reply_unknown:true},
+            {...rows[1],unread:false,starred:true,reply_accepted_at:1797591900,forward_accepted_at:1797592000,ticket_linked:true,send_pending:true,send_failed:true}]
+        transport.post.mockImplementation((url:string,payload:any)=>{
+            if(url.endsWith('/statuses'))return Promise.resolve({data:{items:{},receipt_available:true}})
+            if(url.endsWith('/star'))return Promise.resolve({data:{id:'fixture-a',starred:true}})
+            if(url.endsWith('/bulk-read-state'))return Promise.resolve({data:{items:{'fixture-a':false},skipped:0}})
+            if(url.endsWith('/folders/inbox/search'))return Promise.resolve({data:{items:payload.status_filter==='replied'?[evidenceRows[1]]:evidenceRows,total:payload.status_filter==='replied'?1:2,next:null}})
+            return Promise.resolve({data:{}})
+        })
+        const w=current=view(true,false,evidenceRows,false,false,true,true);await flushPromises()
+        const row=(name:string)=>w.findAll('.exmail-message-row').find(r=>r.text().includes(name))!
+        expect(row('Synthetic A').get('[aria-label="有附件"]').text()).toBe('📎')
+        expect(row('Synthetic A').find('[aria-label="已回复"]').exists()).toBe(false)
+        expect(row('Synthetic B').get('[aria-label="已回复"]').text()).toBe('↩')
+        expect(row('Synthetic B').get('[aria-label="已转发"]').text()).toBe('↪')
+        expect(row('Synthetic B').find('[aria-label="发送待确认"]').exists()).toBe(true)
+        expect(row('Synthetic B').find('[aria-label="发送失败"]').exists()).toBe(true)
+        expect(row('Synthetic B').find('[aria-label="已关联工单"]').exists()).toBe(true)
+        await row('Synthetic A').get('button[aria-label="加星标"]').trigger('click');await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/messages/fixture-a/star',{starred:true})
+        expect(row('Synthetic A').get('button[aria-pressed="true"]').text()).toBe('★')
+        await w.findAll('button').find(b=>b.text()==='本页标为已读')!.trigger('click');await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/bulk-read-state',{ids:['fixture-a','fixture-b'],read:true})
+        expect(row('Synthetic A').classes()).toContain('read')
+        await w.findAll('.mail-status-filters button').find(b=>b.text()==='↩ 已回复')!.trigger('click');await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/folders/inbox/search',{query:'',page:0,limit:20,sort:'desc',status_filter:'replied'})
+        expect(w.findAll('.exmail-message-row')).toHaveLength(1)
     })
 })

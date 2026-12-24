@@ -57,7 +57,7 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         return {"folder":folder,"items":items,"next":next_page,
                 "sync":{"state":"cursor_present","last_uid":last,"since_date":since}}
 
-def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_ids=None):
+def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_ids=None, include_ids=None, has_attachments=False):
     """Search all currently synchronized rows before slicing; no plaintext index."""
     checked_id(actor); checked_id(mailbox)
     if (folder not in (*FOLDERS, 'all_mail') or not isinstance(query, str) or len(query)>200
@@ -68,6 +68,11 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
     if read_ids is not None and (folder != 'all_mail' or not isinstance(read_ids, list)
            or len(read_ids) > 100000 or any(not isinstance(mid, str) or not re.fullmatch(r"[a-f0-9]{32}", mid) for mid in read_ids)):
         raise ValueError("invalid unread filter")
+    if include_ids is not None and (not isinstance(include_ids,list) or len(include_ids)>100000
+            or any(not isinstance(mid,str) or not re.fullmatch(r"[a-f0-9]{32}",mid) for mid in include_ids)):
+        raise ValueError("invalid status filter")
+    if type(has_attachments) is not bool:
+        raise ValueError("invalid attachment filter")
     query=query.strip().casefold()
     direction="ASC" if sort=="asc" else "DESC"
     with store.tx() as c:
@@ -89,6 +94,9 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
             # read-only query against the authorized mailbox archive, before pagination.
             source += " AND g.direction='inbox' AND m.id NOT IN (SELECT value FROM json_each(?))"
             args += (json.dumps(read_ids, separators=(',', ':')),)
+        if include_ids is not None:
+            source += " AND m.id IN (SELECT value FROM json_each(?))"
+            args += (json.dumps(include_ids,separators=(',', ':')),)
         order=" ORDER BY t.sort_at "+direction+",g.folder_uid "+direction+",m.id "+direction
         start=page*limit
         items=[]; total=0; deadline=time.monotonic()+15
@@ -97,7 +105,7 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
             return p,{"id":mid,"thread_id":thread,"uid":uid,"folder":folder_direction,"subject":p["subject"],
                 "from":p["from"],"to":p["to"],"date_header":p["date_header"],
                 "snippet":p["text"][:100],"files":len(p["attachments"])}
-        if not query:
+        if not query and not has_attachments:
             total=c.execute("SELECT count(*) FROM ("+source+")",args).fetchone()[0]
             for mid,raw,thread,uid,folder_direction in c.execute(source+order+" LIMIT ? OFFSET ?",args+(limit,start)):
                 _,item=projection(mid,raw,thread,uid,folder_direction)
@@ -109,7 +117,8 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
                 if time.monotonic()>deadline:raise TimeoutError("search deadline")
                 p,item=projection(mid,raw,thread,uid,folder_direction)
                 fields=(mid,p["subject"],p["from"],p["to"],p["text"],p["message_id"] or "")
-                if not any(query in value.casefold() for value in fields):continue
+                if has_attachments and not item["files"]:continue
+                if query and not any(query in value.casefold() for value in fields):continue
                 if start<=total<start+limit:items.append(item)
                 total+=1
         return {"items":items,"total":total,"next":page+1 if start+limit<total else None}

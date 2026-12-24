@@ -117,3 +117,12 @@
     .exmail-reader-bar { padding:4px 5px; }
     .exmail-reader-bar .exmail-button { font-size:10.5px; padding:2px 5px; }
 }
+
+/* V1.3: independent evidence icons are allowed to wrap; never overlap sender. */
+.exmail-evidence-icons .exmail-row {grid-template-columns:25px 118px minmax(85px,.7fr) minmax(0,3fr) 82px}
+.exmail-evidence-icons .exmail-panes.split .exmail-row{grid-template-columns:22px 104px minmax(64px,.6fr) minmax(0,1.6fr) 60px}
+.exmail-evidence-icons .exmail-icons{flex-wrap:wrap;gap:2px 4px;line-height:18px;padding:3px 0}
+.exmail-evidence-legend{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;padding:6px 10px;font-size:11px;color:#667e80;background:#f7faf9;border-bottom:1px solid var(--ex-line)}
+.exmail-replied{color:#24734b!important;font-weight:750}.exmail-forwarded{color:#2e6890!important;font-weight:750}
+.exmail-pending{color:#a57516!important}.exmail-failed{color:#b33c39!important;font-weight:750}.exmail-ticket{color:#6955a2!important}.exmail-unknown{color:#83919a!important}
+@media(max-width:700px){.exmail-evidence-icons .exmail-row,.exmail-evidence-icons .exmail-panes.split .exmail-row{grid-template-columns:18px 62px minmax(60px,.6fr) minmax(0,1.7fr) 45px}}
