@@ -586,3 +586,80 @@ describe('Vita forward with a saved contact', () => {
         expect(transport.post.mock.calls.at(-1)![1].message.to).toEqual(['factory@example.test'])
     })
 })
+
+
+describe('Vita sent entry from authorized SMTP receipts', () => {
+    const sentRows = [
+        { ...rows[0], id:'job-a', state:'accepted', subject:'Sent to A', from:'vita@beyourlover.com', to:'A@example.test', date_header:'2026-12-22T00:00:00Z', text:'Accepted A' },
+        { ...rows[1], id:'job-b', state:'failed', subject:'Failed to B', from:'vita@beyourlover.com', to:'B@example.test' },
+        { ...rows[1], id:'job-c', state:'uncertain', subject:'Uncertain C', from:'vita@beyourlover.com', to:'C@example.test' },
+        { ...rows[1], id:'job-d', state:'accepted', subject:'Sent to D', from:'vita@beyourlover.com', to:'D@example.test', text:'Accepted D' },
+    ]
+    const tab = (w:ReturnType<typeof view>, label:string) => w.findAll('button.exmail-tab').find(b=>b.text()===label)!
+    it('opens accepted receipts by subject and recipient, keeps failed/uncertain in records and archived sent separately', async () => {
+        transport.get.mockImplementation((url:string) => Promise.resolve({data:url.endsWith('/outbox') ? {items:sentRows,next:null} : url.endsWith('/outbox/job-a') ? sentRows[0] : {}}))
+        const w=current=view(true)
+        await flushPromises()
+        expect(tab(w,'Support 历史已发送')).toBeTruthy()
+        await tab(w,'已发送').trigger('click'); await flushPromises()
+        expect(w.findAll('.exmail-mailtap')).toHaveLength(2)
+        expect(w.findAll('.exmail-message-row').find(r=>r.text().includes('Sent to A'))!.text()).toContain('A@example.test')
+        expect(rowButton(w,'Failed to B')).toBeUndefined()
+        expect(rowButton(w,'Uncertain C')).toBeUndefined()
+        await rowButton(w,'Sent to A').trigger('click'); await flushPromises()
+        expect(transport.get).toHaveBeenCalledWith(base+'/outbox/job-a')
+        expect(w.get('.exmail-readtitle h2').text()).toBe('Sent to A')
+        expect(w.get('.exmail-body').text()).toBe('Accepted A')
+        expect(w.findAll('.exmail-reader-bar button').some(b=>b.text()==='回复')).toBe(false)
+        await w.get('input[placeholder="搜索已发送邮件"]').setValue('D@example.test')
+        expect(w.findAll('.exmail-mailtap')).toHaveLength(1)
+        expect(rowButton(w,'Sent to D')).toBeTruthy()
+        await tab(w,'发送记录').trigger('click'); await flushPromises()
+        expect(w.findAll('.exmail-mailtap')).toHaveLength(4)
+        expect(rowButton(w,'Failed to B')).toBeTruthy()
+        expect(rowButton(w,'Uncertain C')).toBeTruthy()
+        transport.post.mockResolvedValueOnce({data:{items:rows,total:2,next:null}})
+        await tab(w,'Support 历史已发送').trigger('click'); await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/folders/sent/search',{query:'',page:0,limit:20,sort:'desc'})
+        expect(rowButton(w,'Synthetic A')).toBeTruthy()
+        expect(transport.post.mock.calls.every(([url])=>url.includes('/folders/'))).toBe(true)
+    })
+    it('does not expose a non-accepted detail as sent or fetch it through inbox APIs',async()=>{
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/outbox')?{items:sentRows,next:null}:{...sentRows[0],state:'failed',text:null}}))
+        const w=current=view(true); await flushPromises()
+        await tab(w,'已发送').trigger('click');await flushPromises()
+        await rowButton(w,'Sent to A').trigger('click');await flushPromises()
+        expect(rowButton(w,'Sent to A')).toBeUndefined()
+        expect(w.text()).toContain('发送状态已更新')
+        expect(w.find('.exmail-body').exists()).toBe(false)
+        expect(transport.get.mock.calls.some(([url])=>url.includes('/messages/job-'))).toBe(false)
+    })
+    it('opens accepted HTML in the existing sandboxed reader and clears it after access denial', async()=>{
+        let detailCalls=0
+        transport.get.mockImplementation((url:string)=>{
+            if (url.endsWith('/outbox')) return Promise.resolve({data:{items:sentRows,next:null}})
+            if (url.endsWith('/outbox/job-a')) return ++detailCalls === 1 ? Promise.resolve({data:{...sentRows[0],format:'html',body_html:'<p>Accepted synthetic HTML</p>'}}) : Promise.reject({response:{status:403}})
+            return Promise.resolve({data:{}})
+        })
+        const w=current=view(true);await flushPromises()
+        await tab(w,'已发送').trigger('click');await flushPromises()
+        await rowButton(w,'Sent to A').trigger('click');await flushPromises()
+        expect(w.get('iframe').attributes('srcdoc')).toContain('Accepted synthetic HTML')
+        expect(w.get('iframe').attributes('sandbox')).toBe('')
+        await rowButton(w,'Sent to A').trigger('click');await flushPromises()
+        expect(w.find('iframe').exists()).toBe(false)
+        expect(w.findAll('.exmail-mailtap')).toHaveLength(0)
+        expect(w.text()).toContain('邮箱访问权限已变更')
+    })
+    it('retains ordinary Support archive entry and does not expose Vita receipts to read-only users',async()=>{
+        transport.get.mockResolvedValue({data:{}})
+        const w=current=view(false);await flushPromises()
+        expect(tab(w,'已发送')).toBeTruthy()
+        expect(tab(w,'Support 历史已发送')).toBeUndefined()
+        expect(tab(w,'发送记录')).toBeUndefined()
+        transport.post.mockResolvedValueOnce({data:{items:rows,total:2}})
+        await tab(w,'已发送').trigger('click');await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/folders/sent/search',{query:'',page:0,limit:20,sort:'desc'})
+        expect(transport.get.mock.calls.some(([url])=>url.includes('/outbox'))).toBe(false)
+    })
+})

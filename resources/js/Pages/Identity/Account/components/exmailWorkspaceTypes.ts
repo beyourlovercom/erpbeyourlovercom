@@ -87,6 +87,7 @@ export interface ExmailWorkspaceProps {
     unavailable?: Partial<Record<ExmailActionKind, string>>
     showCompose?: boolean
     showReaderToolbar?: boolean
+    showOutboxBody?: boolean
 }
 
 const dayFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })

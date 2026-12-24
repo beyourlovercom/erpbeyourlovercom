@@ -130,8 +130,9 @@ const colors: Record<string, string> = {
     red: '#bd5050',
     gray: '#677a84',
 }
+const isOutboxView = (key: string) => key === 'outbox' || key === 'vita_sent'
 const filtered = computed(() =>
-    view.value === 'outbox' ? rows.value.filter((r) =>
+    isOutboxView(view.value) ? rows.value.filter((r) =>
         [r.subject, r.from, r.to, r.id, r.snippet, r.state]
             .join(' ')
             .toLowerCase()
@@ -140,6 +141,17 @@ const filtered = computed(() =>
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
+const folderOptions = computed(() => Object.entries(folders)
+    .filter(([id]) => (id !== 'outbox' || sendMode.value.showOutbox) && (id !== 'unread' || !props.canOpenSupportAllMail))
+    .flatMap(([id, label]) => {
+        if (sendMode.value.vita && id === 'sent') return [
+            { id: 'vita_sent', label: '已发送' },
+            { id: 'sent', label: 'Support 历史已发送', count: sync.value.sent?.message_count },
+        ]
+        return [{ id, label, count: sync.value[id]?.message_count }]
+    }))
+const sentHistoryLabel = computed(() => sendMode.value.vita ? 'Support 历史已发送' : folders.sent)
+
 const ticketBusy = ref(false)
 const orderKnown=ref(false),ticketAssociation=ref<MailTicketAssociation|null>(null)
 const ticketActionLabel=computed(()=>ticketAssociation.value?.tickets.length?'看工单':ticketAssociation.value?.restricted?'工单已关联':ticketAssociation.value?'转工单':props.canLinkTickets?'工单':'转工单')
@@ -172,21 +184,26 @@ function viewLabels(id: string) {
 }
 const viewRows = computed<ExmailRow[]>(() => {
     const arr = filtered.value.slice()
-    if (view.value === 'outbox' && selectedSort.value === 'asc') arr.reverse()
+    if (view.value === 'vita_sent') {
+        const direction = selectedSort.value === 'asc' ? 1 : -1
+        arr.sort((a,b) => direction * ((Date.parse(a.date_header) || 0) - (Date.parse(b.date_header) || 0)))
+    } else if (view.value === 'outbox' && selectedSort.value === 'asc') arr.reverse()
     return arr.map(r => ({
-        id: r.id, subject: r.state ? (states[r.state] || r.state) : (r.subject || '（无主题）'),
-        person: (r.folder || view.value) === 'sent' ? r.to : r.from, snippet: r.state ? r.id : mailSnippet(r.snippet),
-        ...mailTime(r.date_header), unread: typeof r.unread === 'boolean' ? r.unread : null,
+        id: r.id, subject: r.state && !(sendMode.value.vita && isOutboxView(view.value)) ? (states[r.state] || r.state) : (r.subject || '（无主题）'),
+        person: (r.folder || view.value) === 'sent' || (sendMode.value.vita && isOutboxView(view.value)) ? r.to : r.from,
+        snippet: r.state ? (sendMode.value.vita && isOutboxView(view.value) ? states[r.state] || r.state : r.id) : mailSnippet(r.snippet),
+        ...mailTime(r.date_header), unread: view.value === 'vita_sent' ? false : typeof r.unread === 'boolean' ? r.unread : null,
         starred: typeof r.starred === 'boolean' ? r.starred : null,
         hasAttachments: typeof r.files === 'number' ? r.files > 0 : null,
         labels: viewLabels(r.id), status: r.state ? (states[r.state] || r.state) : undefined,
     }))
 })
 const viewMessage = computed<ExmailMessage | undefined>(() => {
-    if (view.value === 'outbox' && openedOutbox.value) {
+    if (isOutboxView(view.value) && openedOutbox.value) {
         const o = openedOutbox.value
         return { id: o.id, subject: o.subject || '发送记录', status: states[o.state || ''] || o.state,
-            ...mailTime(o.date_header), direction: 'outbox', person:o.from,address:o.to, labels:o.format?[{text:o.format==='html'?'HTML · SMTP 接受不等于送达':'纯文本 · SMTP 接受不等于送达'}]:[],
+            ...mailTime(o.date_header), direction: 'outbox', person:sendMode.value.vita ? '收件人：' + o.to : o.from,address:sendMode.value.vita ? o.from : o.to,
+            labels:[...(sendMode.value.vita ? [{text:'发件人：' + o.from}] : []), ...(o.format?[{text:o.format==='html'?'HTML · SMTP 接受不等于送达':'纯文本 · SMTP 接受不等于送达'}]:[])],
             body:o.state==='accepted'&&o.text?o.text:sendFailureText(o.failure_reason,o.smtp_code,o.state)||'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.body_html||null:null }
     }
     const m = selected.value
@@ -262,9 +279,22 @@ function openRow(id: string) {
     const row = rows.value.find(item => item.id === id)
     if (!row) return
     gretaShareStatus.value = ''
-    if (view.value === 'outbox') {
+    if (isOutboxView(view.value)) {
         if (sendMode.value.vita) {
-            return run(async () => { openedOutbox.value = (await axios.get(base + '/outbox/' + row.id)).data })
+            const scope = accountRevision, revision = ++readRevision
+            openedOutbox.value = undefined
+            return run(async () => {
+                const detail = (await axios.get(base + '/outbox/' + row.id)).data
+                if (scope !== accountRevision || revision !== readRevision || blocked.value) return
+                if (detail.id !== row.id) throw Error('发送记录核验失败，请刷新')
+                if (view.value === 'vita_sent' && detail.state !== 'accepted') {
+                    rows.value = rows.value.filter(r => r.id !== row.id)
+                    folderTotal.value = rows.value.length
+                    notice.value = '发送状态已更新，请查看完整发送记录。'
+                    return
+                }
+                openedOutbox.value = detail
+            })
         }
         openedOutbox.value = row
         return
@@ -316,7 +346,7 @@ async function refreshTags() {
     if (scope !== accountRevision || blocked.value) return
     tags.value = data.tags
     total.value = data.total
-    if (rows.value.length && view.value !== 'outbox') {
+    if (rows.value.length && !isOutboxView(view.value)) {
         const projected = (await mark({ op: 'marks', ids: rows.value.map((r) => r.id) })).marks
         if (scope === accountRevision && !blocked.value) marks.value = projected
     }
@@ -324,11 +354,12 @@ async function refreshTags() {
 async function submitFolderSearch() {
     appliedQuery.value = q.value.trim()
     if (view.value !== 'all_mail') searchOrigin.value = view.value
-    const target = view.value === 'unread' ? 'unread' : searchAll.value && folders[view.value] && view.value !== 'outbox' && appliedQuery.value
+    const target = view.value === 'unread' ? 'unread' : (sendMode.value.vita && view.value === 'sent') ? 'sent' : searchAll.value && folders[view.value] && !isOutboxView(view.value) && appliedQuery.value
         ? 'all_mail' : !appliedQuery.value && view.value === 'all_mail' ? searchOrigin.value : view.value
     await load(target, [], true)
 }
 async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
+    if (key === 'vita_sent' && !sendMode.value.vita) return
     const scope = accountRevision
     stopPrefetch()
     closeReader()
@@ -342,14 +373,14 @@ async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     history.value = cursors
     const cursor = cursors.at(-1)
     const search = { query: appliedQuery.value, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort: selectedSort.value }
-    const data = key === 'outbox'
+    const data = isOutboxView(key)
         ? (await axios.get(base + '/outbox')).data
         : folders[key] ? await post('/folders/' + (key === 'unread' ? 'all_mail' : key) + '/search', key === 'unread' ? {...search, unread_only: true} : search)
         : await mark({ op: 'view', tag: key, ...search })
     if (scope !== accountRevision || blocked.value) return
-    rows.value = data.items
-    next.value = data.next
-    folderTotal.value = typeof data.total === 'number' ? data.total : null
+    rows.value = key === 'vita_sent' ? (data.items as Row[]).filter(r => r.state === 'accepted') : data.items
+    next.value = key === 'vita_sent' ? undefined : data.next
+    folderTotal.value = key === 'vita_sent' ? rows.value.length : typeof data.total === 'number' ? data.total : null
     await refreshTags()
     if (scope === accountRevision && !blocked.value) schedulePrefetch()
 }
@@ -411,7 +442,7 @@ const readCache = createMailReadCache<DetailResponse>(async (id, signal) => {
 
 function schedulePrefetch() {
     stopPrefetch()
-    if (document.hidden || blocked.value || view.value === 'outbox' || !props.account.enabled) return
+    if (document.hidden || blocked.value || isOutboxView(view.value) || !props.account.enabled) return
     const scope = accountRevision, revision = prefetchRevision
     const ids = rows.value.filter(row => !row.state).slice(0, 3).map(row => row.id)
     prefetchTimer = window.setTimeout(async () => {
@@ -782,12 +813,12 @@ async function send() {
     <TicketQuickView v-if="quickTicket" :key="quickTicket.ticketId" v-bind="quickTicket" @invalid="ticketPreviewInvalid = true" @close="closeTicketPreview" />
     <ExmailWorkspace title="邮件工作台" :address="account.address"
       :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
-      :folders="Object.entries(folders).filter(([id]) => (id !== 'outbox' || sendMode.showOutbox) && (id !== 'unread' || !canOpenSupportAllMail)).map(([id,label]) => ({ id,label: id === 'outbox' && sendMode.vita ? 'Vita 发送记录' : label, count:sync[id]?.message_count }))"
+      :folders="folderOptions"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
-      :search="q" :search-placeholder="view === 'outbox' ? '搜索当前发送记录' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="view !== 'outbox'" :sort-direction="selectedSort" :total-count="folderTotal"
+      :search="q"  :search-placeholder="view === 'vita_sent' ? '搜索已发送邮件' : view === 'outbox' ? '搜索当前发送记录' : sendMode.vita && view === 'sent' ? '搜索 Support 历史已发送' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="!isOutboxView(view)" :sort-direction="selectedSort" :total-count="view === 'vita_sent' && folderTotal !== null ? filtered.length : folderTotal"
       :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
-      :notice="notice" can-select :can-previous="!!history.length" :can-next="!!next"
+      :notice="notice" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
       :status-text="syncStatusText"
       @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
       @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
@@ -801,23 +832,24 @@ async function send() {
         <button v-if="canOpenSupportAllMail" type="button" class="exmail-tab support-folder-link" :aria-current="view === 'unread' ? 'page' : undefined" @click="run(() => load('unread'))">未读</button>
       </template>
       <template #alerts>
+        <p v-if="view === 'vita_sent'" class="mail-notice">仅显示当前 Vita 发送记录中 SMTP 已接受的邮件（不代表已送达）。最多读取最近 100 条发送记录。</p>
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
         <template v-for="key in ['inbox','sent']" :key="key">
-          <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ folders[key] }}：{{ syncError(sync[key]?.error) }}</p>
+          <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ key === 'sent' ? sentHistoryLabel : folders[key] }}：{{ syncError(sync[key]?.error) }}</p>
           <details v-if="(sync[key]?.pending_count ?? 0) > 0" class="mail-notice">
-            <summary>{{ folders[key] }} · 待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
+            <summary>{{ key === 'sent' ? sentHistoryLabel : folders[key] }} · 待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
             <p>原邮件保留在腾讯邮箱，正常邮件继续同步。只显示最近 20 条。</p>
             <p v-for="item in sync[key]?.pending" :key="item.uid">UID {{ item.uid }} · {{ syncError(item.reason) }}</p>
           </details>
         </template>
       </template>
       <template #list-tools>
-        <label v-if="folders[view] && view !== 'outbox'" class="tag-filter">
+        <label v-if="folders[view] && !isOutboxView(view) && !(sendMode.vita && view === 'sent')" class="tag-filter">
           <select aria-label="邮件搜索范围" v-model="searchAll" :disabled="busy">
             <option :value="true">全邮箱搜索</option><option :value="false">当前文件夹搜索</option>
           </select>
         </label>
-        <label v-if="view !== 'outbox'" class="tag-filter">每页
+        <label v-if="!isOutboxView(view)" class="tag-filter">每页
           <select aria-label="每页邮件数" :value="pageSize" :disabled="busy" @change="run(async () => { pageSize = Number(($event.target as HTMLSelectElement).value); await load(view) })">
             <option v-for="size in [20,50,100,200]" :key="size" :value="size">{{ size }}</option>
           </select>
