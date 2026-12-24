@@ -39,6 +39,12 @@ type Row = {
     folder?: 'inbox' | 'sent'
     unread?: boolean | null
     starred?: boolean | null
+    reply_accepted_at?: number | null
+    forward_accepted_at?: number | null
+    send_pending?: boolean
+    send_failed?: boolean
+    ticket_linked?: boolean
+    reply_unknown?: boolean
 }
 type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string }
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
@@ -54,6 +60,7 @@ type Sync = {
 }
 const props = defineProps<{
     signatureEnabled?: boolean
+    statusIconsEnabled?: boolean
     initialFolder?: string
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; support_sync?: boolean; send_address?: string }
     canOrders: boolean
@@ -141,6 +148,33 @@ const filtered = computed(() =>
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
 const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
+const statusIcons = computed(() => props.statusIconsEnabled === true && props.account.support_readonly === true)
+const statusFilter = ref('')
+const statusFilters = [{id:'',label:'全部'},{id:'unread',label:'✉ 未读'},{id:'replied',label:'↩ 已回复'},{id:'attachments',label:'📎 有附件'},{id:'pending',label:'◷ 待确认'},{id:'failed',label:'! 失败'},{id:'forwarded',label:'↪ 已转发'},{id:'star',label:'★ 星标'},{id:'ticket',label:'▣ 工单'}]
+const canStatusFilter = computed(()=>statusIcons.value && ['inbox','all_mail','unread','sent'].includes(view.value))
+function statusFields(r:Row) {
+    return statusIcons.value && !r.state ? {replyAcceptedAt:r.reply_accepted_at,forwardAcceptedAt:r.forward_accepted_at,
+        sendPending:r.send_pending,sendFailed:r.send_failed,ticketLinked:r.ticket_linked,replyUnknown:r.reply_unknown} : {}
+}
+type StatusPatch = Partial<Pick<Row,'reply_accepted_at'|'forward_accepted_at'|'send_pending'|'send_failed'|'starred'|'ticket_linked'|'reply_unknown'|'unread'>>
+function statusPatch(id:string,patch:StatusPatch) {
+    rows.value=rows.value.map(r=>r.id===id?{...r,...patch}:r)
+    if(activeRow.value?.id===id)activeRow.value={...activeRow.value,...patch}
+    if(selected.value?.id===id)selected.value={...selected.value,...patch}
+}
+let statusRefreshBusy=false
+async function refreshStatuses() {
+    if(!statusIcons.value||isOutboxView(view.value)||blocked.value||statusRefreshBusy||!rows.value.length)return
+    const scope=accountRevision,folder=view.value; statusRefreshBusy=true
+    try {
+        const data=await post('/statuses',{ids:rows.value.map(r=>r.id)})
+        if(scope!==accountRevision||blocked.value||folder!==view.value)return
+        for(const [id,patch] of Object.entries(data.items||{}))statusPatch(id,patch as StatusPatch)
+        if(data.receipt_available===false)notice.value='发送回执暂不可核验，保留已确认状态。'
+    } catch(e) {if(scope===accountRevision&&accessDenied(e))invalidateAccess()}
+    finally{statusRefreshBusy=false}
+}
+
 const folderOptions = computed(() => Object.entries(folders)
     .filter(([id]) => (id !== 'outbox' || sendMode.value.showOutbox) && (id !== 'unread' || !props.canOpenSupportAllMail))
     .flatMap(([id, label]) => {
@@ -156,13 +190,17 @@ const ticketBusy = ref(false)
 const orderKnown=ref(false),ticketAssociation=ref<MailTicketAssociation|null>(null)
 const ticketActionLabel=computed(()=>ticketAssociation.value?.tickets.length?'看工单':ticketAssociation.value?.restricted?'工单已关联':ticketAssociation.value?'转工单':props.canLinkTickets?'工单':'转工单')
 const orderActionLabel=computed(()=>orders.value.length?'看订单':orderKnown.value?'连订单':props.canOrders?'订单':'连订单')
-function updateTicketAssociation(value:MailTicketAssociation|null){if(selected.value&&!loadingMessage.value)ticketAssociation.value=value}
+function updateTicketAssociation(value:MailTicketAssociation|null){if(selected.value&&!loadingMessage.value){ticketAssociation.value=value;if(statusIcons.value&&value)statusPatch(selected.value.id,{ticket_linked:value.tickets.length>0})}}
 const supportSyncAvailable = computed(() => props.account.support_readonly === true && props.account.support_sync === true)
 const supportSyncActive = computed(() => supportSyncAvailable.value && ['queued','running'].includes(sync.value.inbox?.state || ''))
 const syncStatusText = computed(() => supportSyncActive.value
     ? (sync.value.inbox?.state === 'queued' ? '同步请求已提交' : '同步中…')
     : sync.value.inbox?.completed ? '最近同步 ' + new Date(sync.value.inbox.completed * 1000).toLocaleString('zh-CN') : undefined)
 const methods = computed(() => ({
+    star: statusIcons.value && !isOutboxView(view.value),
+    pageRead: statusIcons.value && view.value==='inbox',
+    bulkRead: statusIcons.value && ['inbox','all_mail','unread'].includes(view.value),
+    bulkUnread: statusIcons.value && ['inbox','all_mail','unread'].includes(view.value),
     sync: props.account.enabled && (!props.account.support_readonly || supportSyncAvailable.value) && !supportSyncActive.value,
     compose: sendMode.value.write,
     reply: sendMode.value.write && !!selected.value?.message_id,
@@ -195,7 +233,7 @@ const viewRows = computed<ExmailRow[]>(() => {
         ...mailTime(r.date_header), unread: view.value === 'vita_sent' ? false : typeof r.unread === 'boolean' ? r.unread : null,
         starred: typeof r.starred === 'boolean' ? r.starred : null,
         hasAttachments: typeof r.files === 'number' ? r.files > 0 : null,
-        labels: viewLabels(r.id), status: r.state ? (states[r.state] || r.state) : undefined,
+        ...statusFields(r), labels: viewLabels(r.id), status: r.state ? (states[r.state] || r.state) : undefined,
     }))
 })
 const viewMessage = computed<ExmailMessage | undefined>(() => {
@@ -210,10 +248,10 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
     if (!m) {
         const row = activeRow.value
         return row ? { id: row.id, subject: row.subject || '（无主题）', person: (row.folder || view.value) === 'sent' ? row.to : row.from,
-            ...mailTime(row.date_header), unread: row.unread, labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
+            ...mailTime(row.date_header), ...statusFields(row), unread: row.unread, labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
     }
     return { id: m.id, subject: m.subject || '（无主题）', person: (activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from,
-        ...mailTime(m.date_header), unread: (activeRow.value?.folder || view.value) === 'sent' ? false : m.unread, labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
+        ...mailTime(m.date_header), ...statusFields(m), unread: (activeRow.value?.folder || view.value) === 'sent' ? false : m.unread, labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
         direction: (activeRow.value?.folder || view.value) === 'sent' ? 'sent' : 'inbox',
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
@@ -253,6 +291,16 @@ function toolbarAction(action: ExmailAction) {
     if (busy.value || loadingMessage.value || panel.value) return
     if (action.kind === 'sync' && methods.value.sync) return run(() => poll(true))
     if (action.kind === 'compose' && methods.value.compose) return compose('写邮件')
+    if(action.kind==='star'&&methods.value.star&&action.messageId&&rows.value.some(r=>r.id===action.messageId))return run(async()=>{
+        const id=action.messageId!,data=await post('/messages/'+id+'/star',{starred:!!action.value});statusPatch(id,{starred:data.starred});
+        if(statusFilter.value==='star'&&!data.starred)await load(view.value,history.value,true)
+    })
+    if(['pageRead','bulkRead','bulkUnread'].includes(action.kind)&&statusIcons.value&&action.ids?.length&&!isOutboxView(view.value))return run(async()=>{
+        const data=await post('/bulk-read-state',{ids:action.ids,read:action.kind!=='bulkUnread'})
+        for(const [id,unread] of Object.entries(data.items||{}))if(typeof unread==='boolean')statusPatch(id,{unread})
+        if(view.value==='unread'||statusFilter.value==='unread')await load(view.value,history.value,true)
+        if(data.skipped)notice.value='部分邮件不属于收件箱，未修改。'
+    })
     if (!selected.value || action.messageId !== selected.value.id) return
     if (action.kind === 'read' && methods.value.read) return run(() => setReadState(action.messageId!, true))
     if (action.kind === 'unread' && methods.value.unread) return run(() => setReadState(action.messageId!, false))
@@ -364,7 +412,7 @@ async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     stopPrefetch()
     closeReader()
     readCache.clear()
-    if (view.value !== key && !keepQuery) { q.value = ''; appliedQuery.value = ''; searchOrigin.value = key }
+    if (view.value !== key && !keepQuery) { q.value = ''; appliedQuery.value = ''; searchOrigin.value = key; statusFilter.value='' }
     view.value = key
     openedOutbox.value = undefined
     rows.value = []
@@ -373,9 +421,11 @@ async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     history.value = cursors
     const cursor = cursors.at(-1)
     const search = { query: appliedQuery.value, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort: selectedSort.value }
+    const statusQuery = statusIcons.value&&statusFilter.value&&statusFilter.value!=='unread'?{status_filter:statusFilter.value}:{}
+    const unreadFilter=key==='unread'||statusFilter.value==='unread'
     const data = isOutboxView(key)
         ? (await axios.get(base + '/outbox')).data
-        : folders[key] ? await post('/folders/' + (key === 'unread' ? 'all_mail' : key) + '/search', key === 'unread' ? {...search, unread_only: true} : search)
+        : folders[key] ? await post('/folders/' + (unreadFilter ? 'all_mail' : key) + '/search', {...search,...statusQuery,...(unreadFilter?{unread_only:true}:{})})
         : await mark({ op: 'view', tag: key, ...search })
     if (scope !== accountRevision || blocked.value) return
     rows.value = key === 'vita_sent' ? (data.items as Row[]).filter(r => r.state === 'accepted') : data.items
@@ -477,9 +527,9 @@ async function setReadState(id: string, read: boolean) {
         rows.value = rows.value.map(r => r.id === id ? {...r, unread} : r)
         if (activeRow.value?.id === id) activeRow.value = {...activeRow.value, unread}
         if (selected.value?.id === id) selected.value = {...selected.value, unread}
-        if (folder === 'unread' && view.value === folder && revision === readStateRevision) {
+        if ((folder === 'unread'||statusFilter.value==='unread') && view.value === folder && revision === readStateRevision) {
             const cursor = history.value.at(-1), query = appliedQuery.value, sort = selectedSort.value
-            const result = await post('/folders/all_mail/search', {query, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort, unread_only: true})
+            const result = await post('/folders/all_mail/search', {query, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort, unread_only: true,...(statusFilter.value&&statusFilter.value!=='unread'?{status_filter:statusFilter.value}:{})})
             if (scope === accountRevision && !blocked.value && view.value === folder && revision === readStateRevision && history.value.at(-1) === cursor && appliedQuery.value === query && selectedSort.value === sort) {
                 rows.value = result.items; next.value = result.next
                 folderTotal.value = typeof result.total === 'number' ? result.total : null
@@ -519,6 +569,7 @@ async function read(row: Row) {
         selected.value = { ...row, ...data, id: row.id } as Detail
         // Association state is applied only from the fresh response, never cached body.
         ticketAssociation.value=data.ticket_association??null
+        if(statusIcons.value)statusPatch(row.id,{reply_accepted_at:data.reply_accepted_at,forward_accepted_at:data.forward_accepted_at,send_pending:data.send_pending,send_failed:data.send_failed,starred:data.starred,ticket_linked:data.ticket_linked,reply_unknown:data.reply_unknown})
         loadingMessage.value = false
         observeRender(started, 'fresh')
         if ((row.folder || view.value) !== 'sent' && data.unread === true) void setReadState(row.id, true)
@@ -594,11 +645,11 @@ let timer: number
 onMounted(() => {
     run(async () => {
         await load(props.initialFolder === 'unread' ? 'unread' : 'inbox')
-        if (props.account.enabled) await poll()
+        if (props.account.enabled) {await poll(); await refreshStatuses()}
     })
     timer = window.setInterval(() => {
         if (!busy.value && !loadingMessage.value && !blocked.value && !panel.value && !document.hidden && props.account.enabled)
-            poll().catch(e => {
+            Promise.all([poll(),refreshStatuses()]).catch(e => {
                 if (accessDenied(e)) invalidateAccess()
                 else if (supportSyncAvailable.value) sync.value.inbox = { state:'failed', completed:0, error:'support_sync_unavailable' }
                 else sync.value = {}
@@ -793,10 +844,12 @@ async function send() {
             idempotency_key: d.key,
             message,
             reply_to: panel.value === '回复' ? selected.value?.id : undefined,
+            forward_source: panel.value === '转发' && statusIcons.value && sendMode.value.vita ? selected.value?.id : undefined,
         })
         panel.value = ''
         confirmation.value = false
         notice.value = '发送记录 ' + result.id + ' · ' + (states[result.status] || result.status)
+        await refreshStatuses()
     } catch (e) {
         if (!axios.isAxiosError(e) || !e.response || e.response.status >= 500) {
             uncertain.value = true
@@ -818,7 +871,7 @@ async function send() {
       :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q"  :search-placeholder="view === 'vita_sent' ? '搜索已发送邮件' : view === 'outbox' ? '搜索当前发送记录' : sendMode.vita && view === 'sent' ? '搜索 Support 历史已发送' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="!isOutboxView(view)" :sort-direction="selectedSort" :total-count="view === 'vita_sent' && folderTotal !== null ? filtered.length : folderTotal"
       :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
-      :notice="notice" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
+      :notice="notice" :status-icons="statusIcons" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
       :status-text="syncStatusText"
       @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
       @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
@@ -844,6 +897,9 @@ async function send() {
         </template>
       </template>
       <template #list-tools>
+        <div v-if="canStatusFilter" class="mail-status-filters" role="group" aria-label="邮件状态筛选">
+          <button v-for="f in statusFilters" :key="f.id" type="button" class="exmail-button" :aria-pressed="statusFilter===f.id" :disabled="busy" @click="run(async()=>{if(f.id==='unread'){statusFilter='';await load('unread')}else{statusFilter=f.id;await load(view,[],true)}})">{{f.label}}</button>
+        </div>
         <label v-if="folders[view] && !isOutboxView(view) && !(sendMode.vita && view === 'sent')" class="tag-filter">
           <select aria-label="邮件搜索范围" v-model="searchAll" :disabled="busy">
             <option :value="true">全邮箱搜索</option><option :value="false">当前文件夹搜索</option>
@@ -1033,7 +1089,7 @@ async function send() {
 .exmail-button:disabled,.dialog button:disabled{opacity:.55;color:#59615c;cursor:not-allowed}
 .tag-filter{font-size:11px;color:#52645d;display:inline-flex;align-items:center;gap:4px}.tag-filter select{border:1px solid #e1e9e4;border-radius:6px;background:white;max-width:120px;font:inherit;padding:3px 5px}
 .mail-notice{padding:7px 10px;margin:4px 0;background:#fff4de;border:1px solid #efddbb;border-radius:8px;color:#885610;font-size:12px}
-.reader-extra,.actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.reader-extra{margin-top:5px;font-size:12px}.order-chip{display:inline-flex;align-items:center;gap:4px;background:#e7f4ed;color:#164438;border-radius:8px;padding:2px 6px}.order-chip a{color:inherit;text-decoration:underline}
+.mail-status-filters{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.mail-status-filters button[aria-pressed=true]{background:#e3f0e9;color:#17633f;border-color:#7bb69a}.reader-extra,.actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.reader-extra{margin-top:5px;font-size:12px}.order-chip{display:inline-flex;align-items:center;gap:4px;background:#e7f4ed;color:#164438;border-radius:8px;padding:2px 6px}.order-chip a{color:inherit;text-decoration:underline}
 .more-actions{font-size:12px}.more-actions button{background:white;border:1px solid #e1e9e4;padding:3px 6px;border-radius:5px;margin:2px}
 .dialog{position:fixed;inset:0;z-index:10020;display:grid;place-items:center;background:#142b2675;padding:12px}
 .modal{width:min(565px,100%);max-height:92dvh;overflow:auto;background:white;border:1px solid #e1e9e4;border-radius:16px;color:#182723;box-shadow:0 20px 55px #10291d48}

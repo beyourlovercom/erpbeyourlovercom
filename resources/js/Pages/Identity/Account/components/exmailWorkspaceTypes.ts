@@ -24,6 +24,12 @@ export interface ExmailRow {
     hasAttachments?: boolean | null
     labels?: ExmailLabel[]
     status?: string | null
+    replyAcceptedAt?: number | null
+    forwardAcceptedAt?: number | null
+    sendPending?: boolean
+    sendFailed?: boolean
+    ticketLinked?: boolean
+    replyUnknown?: boolean
 }
 
 export interface ExmailMessage extends ExmailRow {
@@ -88,6 +94,7 @@ export interface ExmailWorkspaceProps {
     showCompose?: boolean
     showReaderToolbar?: boolean
     showOutboxBody?: boolean
+    statusIcons?: boolean
 }
 
 const dayFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })

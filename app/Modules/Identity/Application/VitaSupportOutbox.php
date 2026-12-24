@@ -22,12 +22,18 @@ final class VitaSupportOutbox
         return $this->call($actor, $mailbox, 'GET')['status'] === 200;
     }
 
-    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = []): array
+    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null): array
     {
         if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
             || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
+            || ($forwardSource !== null && ($method !== 'POST' || isset($data['reply_to']) || !preg_match('/^[a-f0-9]{32}$/D',$forwardSource)))
             || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->composeFields($data))) {
             return ['status' => 403, 'data' => []];
+        }
+        if ($forwardSource !== null) {
+            $source=app(MailCenterSettingsGateway::class)->call($actor,'GET','/v1/mailboxes/'.$mailbox.'/messages/'.$forwardSource);
+            if ($source['status']!==200) return ['status'=>$source['status'],'data'=>[]];
+            if(isset($source['data']['id'])&&$source['data']['id']!==$forwardSource)return ['status'=>403,'data'=>[]];
         }
         $cfg = (array) config('byl_mail_center.support_sender', []);
         $read = (array) config('byl_mail_center.support_read', []);
@@ -74,8 +80,14 @@ final class VitaSupportOutbox
                 return ['status' => 503, 'data' => []];
             }
             $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, $body['jobs']));
+            $this->captureReplyEvidence(fn () => app(MailCenterStatus::class)->observe($actor,$mailbox,$body['jobs']));
             if ($method === 'GET' && $job === null) {
                 return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
+            }
+            if($method==='POST') {
+                $origin=$data['reply_to']??$forwardSource;
+                $kind=isset($data['reply_to'])?'reply':($forwardSource!==null?'forward':'compose');
+                if(!app(MailCenterStatus::class)->claim($actor,$mailbox,$data['idempotency_key'],$origin,$kind))return ['status'=>409,'data'=>[]];
             }
             $result = $method === 'POST' ? $send('POST', $path, $data) : $send('GET', $path.'/'.$job);
             if (! in_array($result['status'], [200, 201, 202], true)) {
@@ -91,9 +103,15 @@ final class VitaSupportOutbox
                     $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->remember(
                         $actor, $mailbox, $data['reply_to'], $result['data'], $alreadyListed));
                 }
+                $origin=$data['reply_to']??$forwardSource;
+                if ($origin!==null) {
+                    $alreadyListed=in_array($row['id'],array_column($rows,'id'),true);
+                    $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->remember($actor,$mailbox,$origin,isset($data['reply_to'])?'reply':'forward',$result['data'],$alreadyListed));
+                }
                 return ['status' => $result['status'], 'data' => ['id' => $row['id'], 'status' => $row['state']]];
             }
             $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, [$result['data']]));
+            $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->observe($actor,$mailbox,[$result['data']]));
             return ['status' => 200, 'data' => $row];
         } catch (Throwable) {
             return ['status' => 503, 'data' => []];

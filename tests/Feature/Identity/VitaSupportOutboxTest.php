@@ -257,4 +257,64 @@ class VitaSupportOutboxTest extends TestCase
         Http::assertNotSent(fn (Request $x) => $x->method()!=='GET');
     }
 
+    public function test_status_icons_use_only_scoped_future_verified_jobs_and_forward_source_never_leaves_erp(): void
+    {
+        $source=str_repeat('d',32);$other=str_repeat('e',32);$forward=str_repeat('a',32);$history=str_repeat('f',32);
+        $phase=0;
+        Http::fake(function(Request $x) use (&$phase,$forward,$history) {
+            if(str_contains($x->url(),'/messages/'))return Http::response(['id'=>$forward,'subject'=>'Synthetic'],200);
+            if($x->method()==='POST') {
+                $this->assertArrayNotHasKey('forward_source',$x->data());
+                $id=$phase===0?self::JOB:str_repeat('9',32);
+                return Http::response(['id'=>$id,'status'=>'submitted'],202);
+            }
+            $jobs=[['id'=>$history,'status'=>'accepted','accepted_at'=>1797591000]];
+            if($phase>=1)$jobs[]=['id'=>self::JOB,'status'=>$phase===1?'failed':'accepted','accepted_at'=>$phase>=2?1797591900:null];
+            if($phase>=3)$jobs[]=['id'=>str_repeat('9',32),'status'=>$phase===3?'accepted':'failed','accepted_at'=>$phase===3?1797592100:null];
+            return Http::response($this->attestation(['jobs'=>$jobs]));
+        });
+        $svc=app(\App\Modules\Identity\Application\MailCenterStatus::class);
+        $gateway=app(VitaSupportOutbox::class);$draft=$this->draft();$draft['reply_to']=$source;
+        self::assertSame(202,$gateway->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        $p=$svc->project($this->vita,self::BOX,[$source,$other]);self::assertTrue($p[$source]['send_pending']);self::assertNull($p[$source]['reply_accepted_at']);self::assertTrue($p[$other]['reply_unknown']);
+        $draftBad=$draft;$draftBad['reply_to']=$other;self::assertSame(409,$gateway->call($this->vita,self::BOX,'POST',null,$draftBad)['status']);
+        $phase=1;$gateway->call($this->vita,self::BOX,'GET');$p=$svc->project($this->vita,self::BOX,[$source]);self::assertTrue($p[$source]['send_failed']);self::assertNull($p[$source]['reply_accepted_at']);
+        $phase=2;$gateway->call($this->vita,self::BOX,'GET');self::assertSame([$source],$svc->filterIds($this->vita,self::BOX,'replied'));
+        unset($draft['reply_to']);$draft['idempotency_key']='forward-fixture';self::assertSame(202,$gateway->call($this->vita,self::BOX,'POST',null,$draft,$forward)['status']);
+        $phase=3;$gateway->call($this->vita,self::BOX,'GET');$p=$svc->project($this->vita,self::BOX,[$source,$forward,$other]);self::assertSame(1797591900,$p[$source]['reply_accepted_at']);self::assertSame(1797592100,$p[$forward]['forward_accepted_at']);self::assertNull($p[$forward]['reply_accepted_at']);
+        self::assertSame([$forward],$svc->filterIds($this->vita,self::BOX,'forwarded'));
+        $phase=4;$gateway->call($this->vita,self::BOX,'GET');self::assertSame(1797592100,$svc->project($this->vita,self::BOX,[$forward])[$forward]['forward_accepted_at']);
+        $svc->remember($this->vita,self::BOX,$other,'reply',['id'=>$history,'status'=>'accepted','accepted_at'=>1797591000],false);
+        $svc->observe($this->other,self::BOX,[['id'=>self::JOB,'status'=>'accepted','accepted_at'=>1797592200]]);
+        $this->assertDatabaseCount('mail_center_action_receipts',2);
+        self::assertTrue($svc->star($this->vita,self::BOX,$source,true));self::assertSame([$source],$svc->filterIds($this->vita,self::BOX,'star'));self::assertSame([],$svc->project($this->other,self::BOX,[$source]));
+        self::assertFalse($svc->star($this->vita,self::BOX,$source,false));
+    }
+
+    public function test_status_filter_and_batch_star_are_scoped_to_actual_authorized_mailbox_and_source():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $source=str_repeat('d',32);$inaccessible=str_repeat('e',32);$sent=str_repeat('f',32);
+        $svc=app(\App\Modules\Identity\Application\MailCenterStatus::class);
+        $svc->remember($this->vita,self::BOX,$source,'reply',['id'=>self::JOB,'status'=>'queued'],false);
+        $svc->observe($this->vita,self::BOX,[['id'=>self::JOB,'status'=>'accepted','accepted_at'=>1797591900]]);
+        Http::fake(function(Request $x)use($source,$inaccessible,$sent){
+            if(str_ends_with($x->url(),'/outbox'))return Http::response($this->attestation(['jobs'=>[['id'=>self::JOB,'status'=>'accepted','accepted_at'=>1797591900]]]));
+            if(str_contains($x->url(),'/folders/'))return Http::response(['items'=>array_map(fn($id)=>['id'=>$id,'folder'=>$id===$sent?'sent':'inbox'],
+                array_values(array_intersect([$source,$sent],$x['include_ids']??[]))),'total'=>1,'next'=>null]);
+            if(str_ends_with($x->url(),'/messages/'.$source))return Http::response(['id'=>$source]);
+            return Http::response([],403);
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace';
+        $this->actingAs($this->vita)->postJson($base.'/folders/inbox/search',['query'=>'','page'=>0,'limit'=>20,'sort'=>'desc','status_filter'=>'replied'])
+            ->assertOk()->assertJsonPath('items.0.id',$source)->assertJsonPath('items.0.reply_accepted_at',1797591900);
+        Http::assertSent(fn(Request $x)=>str_ends_with($x->url(),'/folders/inbox/search')&&$x['include_ids']===[$source]);
+        $this->postJson($base.'/messages/'.$source.'/star',['starred'=>true])->assertOk()->assertJsonPath('starred',true);
+        $this->postJson($base.'/messages/'.$inaccessible.'/star',['starred'=>true])->assertForbidden();
+        $this->postJson($base.'/bulk-read-state',['ids'=>[$source,$inaccessible,$sent],'read'=>true])->assertOk()->assertJsonPath('items.'.$source,false)->assertJsonPath('skipped',2);
+        $this->assertDatabaseCount('mail_center_read_marks',1);
+        $this->actingAs($this->other)->postJson($base.'/statuses',['ids'=>[$source]])->assertStatus(409);
+        $this->assertDatabaseCount('mail_center_stars',1);
+    }
+
 }

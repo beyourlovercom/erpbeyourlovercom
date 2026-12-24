@@ -6,6 +6,7 @@ use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\ExmailDirectory;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
 use App\Modules\Identity\Application\MailCenterReadState;
+use App\Modules\Identity\Application\MailCenterStatus;
 use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Application\VitaSupportOutbox;
 use App\Modules\Identity\Infrastructure\Models\User;
@@ -124,6 +125,7 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
+            'statusIconsEnabled' => app(MailCenterStatus::class)->enabled($request->user(),$mailbox),
             'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canLinkTickets' => $mailbox === SupportTriageAccess::mailbox()
@@ -197,17 +199,20 @@ final class MailboxWorkspaceController
             ->header('Cache-Control', 'no-store, private')->header('X-Content-Type-Options', 'nosniff');
     }
 
-    private function readProjection(array $result, string $mailbox, string $folder): array
+    private function readProjection(array $result, string $mailbox, string $folder, User $actor): array
     {
         if ($result['status'] === 200 && is_array($result['data']['items'] ?? null)) {
             $result['data']['items'] = app(MailCenterReadState::class)->project($mailbox, $result['data']['items'], $folder);
+            $map=app(MailCenterStatus::class)->project($actor,$mailbox,array_column($result['data']['items'],'id'));
+            foreach($result['data']['items'] as &$item)if(isset($map[$item['id']]))$item=array_merge($item,$map[$item['id']]);
+            unset($item);
         }
         return $result;
     }
 
     public function folder(Request $request, string $mailbox, string $folder): JsonResponse
     {
-        $this->actor($request);
+        $actor=$this->actor($request);
         $cursor=$request->validate([
             'epoch'=>['required_with:before','integer','min:1','max:4294967295'],
             'before'=>['required_with:epoch','integer','min:1','max:4294967295'],
@@ -216,7 +221,7 @@ final class MailboxWorkspaceController
         if (isset($cursor['epoch'], $cursor['before'])) {
             $path.='/'.(int)$cursor['epoch'].'/'.(int)$cursor['before'];
         }
-        return $this->respond($this->readProjection($this->call($request,$mailbox,'GET',$path),$mailbox,$folder));
+        return $this->respond($this->readProjection($this->call($request,$mailbox,'GET',$path),$mailbox,$folder,$actor));
     }
 
     public function folderSearch(Request $request, string $mailbox, string $folder): JsonResponse
@@ -227,7 +232,9 @@ final class MailboxWorkspaceController
             'limit'=>['required','integer','in:20,50,100,200'],
             'sort'=>['required','in:asc,desc'],
             'unread_only'=>['sometimes','boolean'],
+            'status_filter'=>['sometimes','in:replied,forwarded,pending,failed,attachments,star,ticket'],
         ]);
+        $actor=$this->actor($request);
         $payload=['query'=>$data['query'] ?? '', 'page'=>(int)$data['page'], 'limit'=>(int)$data['limit'], 'sort'=>$data['sort']];
         if ($data['unread_only'] ?? false) {
             abort_unless($folder === 'all_mail', 422);
@@ -240,7 +247,12 @@ final class MailboxWorkspaceController
             // The signed downstream request still enforces the existing mailbox read ACL.
             $payload['read_ids']=app(MailCenterReadState::class)->readIds($mailbox);
         }
-        return $this->respond($this->readProjection($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload),$mailbox,$folder));
+        if(isset($data['status_filter'])){
+            $status=app(MailCenterStatus::class);abort_unless($status->enabled($actor,$mailbox),403);
+            if($data['status_filter']==='attachments')$payload['has_attachments']=true;
+            else { if(in_array($data['status_filter'],['replied','forwarded','pending','failed'],true))$this->vitaOutbox->call($actor,$mailbox,'GET'); $ids=$status->filterIds($actor,$mailbox,$data['status_filter']);abort_if(count($ids)>100000,503);$payload['include_ids']=$ids; }
+        }
+        return $this->respond($this->readProjection($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload),$mailbox,$folder,$actor));
     }
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse
@@ -286,6 +298,7 @@ final class MailboxWorkspaceController
             }
             $timing.=', mail_ticket_projection;dur='.number_format((hrtime(true)-$ticketStarted)/1e6,2,'.','');
         }
+        if($result['status']===200){$map=app(MailCenterStatus::class)->project($actor,$mailbox,[$message]);if(isset($map[$message]))$result['data']=array_merge($result['data'],$map[$message]);}
         if ($result['status'] === 200) $result['data']['unread'] = !isset(app(MailCenterReadState::class)->readMap($mailbox,[$message])[$message]);
         return $this->respond($result)->header('Server-Timing', $timing);
     }
@@ -298,6 +311,34 @@ final class MailboxWorkspaceController
         if ($check['status'] !== 200) return $this->respond($check);
         $unread=app(MailCenterReadState::class)->mark($mailbox,$message,(int)$actor->getAuthIdentifier(),(bool)$data['read']);
         return $this->respond(['status'=>200,'data'=>['id'=>$message,'unread'=>$unread]]);
+    }
+
+    public function bulkRead(Request $request,string $mailbox):JsonResponse
+    {
+        $actor=$this->actor($request);abort_unless(app(MailCenterStatus::class)->enabled($actor,$mailbox),403);
+        $data=$request->validate(['ids'=>'required|array|min:1|max:200','ids.*'=>'required|string|distinct|regex:/^[a-f0-9]{32}$/D','read'=>'required|boolean']);
+        $result=$this->call($request,$mailbox,'POST','folders/all_mail/search',['query'=>'','page'=>0,'limit'=>200,'sort'=>'desc','include_ids'=>$data['ids']]);
+        if($result['status']!==200)return $this->respond($result);
+        $authorized=array_column(array_filter($result['data']['items']??[],fn($r)=>($r['folder']??null)==='inbox'),'id');
+        $ids=array_values(array_intersect($data['ids'],$authorized));$marks=app(MailCenterReadState::class);
+        $out=[];foreach($ids as $id)$out[$id]=$marks->mark($mailbox,$id,(int)$actor->id,(bool)$data['read']);
+        return $this->respond(['status'=>200,'data'=>['items'=>$out,'skipped'=>count($data['ids'])-count($ids)]]);
+    }
+
+    public function statuses(Request $request,string $mailbox):JsonResponse
+    {
+        $actor=$this->actor($request);$svc=app(MailCenterStatus::class);abort_unless($svc->enabled($actor,$mailbox),403);
+        $data=$request->validate(['ids'=>'present|array|max:200','ids.*'=>'required|string|regex:/^[a-f0-9]{32}$/D']);
+        $out=$this->vitaOutbox->call($actor,$mailbox,'GET');
+        return $this->respond(['status'=>200,'data'=>['items'=>$svc->project($actor,$mailbox,$data['ids']),'receipt_available'=>$out['status']===200]]);
+    }
+
+    public function star(Request $request,string $mailbox,string $message):JsonResponse
+    {
+        $actor=$this->actor($request);$svc=app(MailCenterStatus::class);abort_unless($svc->enabled($actor,$mailbox),403);
+        $data=$request->validate(['starred'=>'required|boolean']);
+        $read=$this->call($request,$mailbox,'GET','messages/'.$message);if($read['status']!==200)return $this->respond($read);
+        return $this->respond(['status'=>200,'data'=>['id'=>$message,'starred'=>$svc->star($actor,$mailbox,$message,(bool)$data['starred'])]]);
     }
 
     public function attachment(Request $request, string $mailbox, string $message, string $part): Response
@@ -336,6 +377,7 @@ final class MailboxWorkspaceController
         $data=$request->validate([
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
             'reply_to'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
+            'forward_source'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
             'message'=>['required','array:to,cc,bcc,subject,body,body_html,attachments'],
             'message.to'=>['required','array','min:1','max:20'],
             'message.to.*'=>['required','string','max:254','email:rfc'],
@@ -351,6 +393,9 @@ final class MailboxWorkspaceController
             'message.attachments.*.name'=>['required','string','max:200'],
             'message.attachments.*.data'=>['present','nullable','string','max:6990512'],
         ]);
+        $forwardSource=$data['forward_source']??null;unset($data['forward_source']);
+        abort_if($forwardSource!==null&&isset($data['reply_to']),422);
+        abort_if($forwardSource!==null&&!$vita,403);
         $data['message']['body']??='';
         foreach ($data['message']['attachments']??[] as $i=>$item) {
             $data['message']['attachments'][$i]['data']??='';
@@ -359,7 +404,7 @@ final class MailboxWorkspaceController
         // remain in the independent Mail Center. Never accept From or actor.
         if ($vita) {
             unset($data['message']['attachments']);
-            return $this->respond($this->vitaOutbox->call($actor, $mailbox, 'POST', null, $data));
+            return $this->respond($this->vitaOutbox->call($actor, $mailbox, 'POST', null, $data,$forwardSource));
         }
         return $this->respond($this->call($request,$mailbox,'POST','outbox',$data));
     }
