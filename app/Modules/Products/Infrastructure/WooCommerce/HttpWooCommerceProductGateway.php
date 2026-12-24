@@ -143,6 +143,14 @@ final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, 
             ||($response['product_id']??null)!==$payload['product_id'])throw new RuntimeException('Publication readback mismatch.');
         return $response;
     }
+    public function reviewOperationReceipt(string $operationId): array
+    {
+        $this->assertConfigured();
+        if(!preg_match('/^[a-f0-9-]{36}$/D',$operationId))throw new RuntimeException('Invalid review operation identity');
+        $result=$this->client()->get($this->baseUrl().'/wp-json/wc/v3/byl-review-operations/'.$operationId)->throw()->json();
+        if(!is_array($result)||($result['operation_id']??null)!==$operationId)throw new RuntimeException('Review operation receipt unavailable');
+        return $result;
+    }
     public function trashReview(int $remoteReviewId,array $payload): array
     {
         $this->assertConfigured();

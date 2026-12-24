@@ -328,5 +328,11 @@
     "growth_bound": "Bounded field additions to existing review records; original title, source/media URL list, publication/deletion state, no per-poll rows.",
     "retention": "Retain original and deletion/restore evidence; preserve actual publication time only when verified.",
     "recovery": "Rollback application code and retain populated columns; recover by verified backup and canonical review/operation identity."
+  },
+  "2026_12_24_170500_create_product_review_operations.php": {
+    "classification": "L5",
+    "growth_bound": "One durable intent per authorized review publication, evidence sync or trash operation; no body, email or per-poll rows; receipt changes update existing intent.",
+    "retention": "Keep operation ID, proof hashes, review version, state and provider receipt; preserve unknown/conflict evidence until reconciled.",
+    "recovery": "Disable new mutations; query original operation receipt; never resend operation on missing/ambiguous result. Rollback application while retaining populated evidence."
   }
 }

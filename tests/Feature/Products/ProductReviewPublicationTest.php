@@ -38,7 +38,7 @@ final class ProductReviewPublicationTest extends TestCase {
     public function test_worker_disabled_then_exact_source_payload_and_no_duplicate():void {
         $u=$this->user(['marketing.operate','sync.operate']);$p=$this->product('WORKER-FIXTURE',201);$r=$this->draft($p,1,201);
         $today=Carbon::parse('2026-12-23 12:00:00','Asia/Shanghai');$job=app(ProductReviewPublicationPlanner::class)->schedule($p->id,$u,$today)[0];
-        Http::fake(['https://shop.test/wp-json/wc/v3/byl-review-publication'=>fn($req)=>Http::response(['id'=>555,'product_id'=>$req['product_id'],'source_key'=>$req['source_key'],'content_sha256'=>$req['content_sha256'],'status'=>'approved'])]);
+        Http::fake(['https://shop.test/wp-json/wc/v3/byl-review-publication'=>fn($req)=>Http::response(array_merge(array_intersect_key($req->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','source_sha256','order_id'])),['id'=>555,'product_id'=>$req['product_id'],'source_key'=>$req['source_key'],'content_sha256'=>$req['content_sha256'],'status'=>'approved']))]);
         $worker=app(ProductReviewPublicationWorker::class);$this->assertSame(0,$worker->runDue($job->scheduled_at->copy()->addMinute()));Http::assertNothingSent();
         config(['services.woocommerce.review_publication_enabled'=>true]);
         $this->assertSame(1,$worker->runDue($job->scheduled_at->copy()->addMinute()));
@@ -63,5 +63,48 @@ final class ProductReviewPublicationTest extends TestCase {
         $p=$this->product('PANEL-FIXTURE',301);$r=$this->draft($p,1,301);Http::fake();
         $this->actingAs($this->user(['products.view']))->get('/products/'.$p->id.'/reviews')->assertForbidden();
         $this->actingAs($this->user(['products.view','marketing.operate']))->get('/products/'.$p->id.'/reviews')->assertOk()->assertJsonPath('data.0.id',$r->id)->assertJsonMissingPath('data.0.reviewer_email_private');
+    }
+
+    public function test_lost_publication_reply_recovers_exact_id_without_duplicate_write_or_pull_record():void {
+        $u=$this->user(['marketing.operate','sync.operate']);$p=$this->product('LOST-FIXTURE',601);$r=$this->draft($p,1,601);
+        $job=app(ProductReviewPublicationPlanner::class)->schedule($p->id,$u,Carbon::parse('2026-12-23 12:00:00','Asia/Shanghai'))[0];
+        $published=null;$receiptReady=false;
+        Http::fake(function($req)use(&$published,&$receiptReady,$r){
+            if($req->method()==='POST'){
+                $published=array_intersect_key($req->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','source_sha256','order_id','product_id','content_sha256']))+['id'=>777,'status'=>'approved','published_at'=>'2026-12-24T02:00:00Z'];
+                return Http::response([],503);
+            }
+            if(str_contains($req->url(),'products/reviews'))return Http::response([['id'=>777,'product_id'=>601,'review'=>$r->original_content,'rating'=>1,'reviewer'=>'A','date_created_gmt'=>'2026-12-24T02:00:00','source_key'=>$r->source_key,'status'=>'approved']]);
+            return $receiptReady?Http::response($published):Http::response([],404);
+        });
+        config(['services.woocommerce.review_publication_enabled'=>true]);
+        $worker=app(ProductReviewPublicationWorker::class);
+        $this->assertSame(0,$worker->runDue($job->scheduled_at->copy()->addMinute()));
+        $op=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::firstOrFail();
+        $this->assertSame('unknown',$op->status);$this->assertSame('unknown',$job->fresh()->status);$this->assertNull($r->fresh()->remote_review_id);
+        $this->assertSame(0,$worker->runDue($job->scheduled_at->copy()->addMinutes(2)));
+        Http::assertSentCount(1);
+        $out=app(\App\Modules\Products\Application\ProductReviewCenterService::class)->pull($p->id,1,$u);
+        $this->assertSame(0,$out['created']);$this->assertSame(1,$out['conflict']);$this->assertDatabaseCount('product_review_records',1);
+        $op->forceFill(['updated_at'=>now()->subMinutes(6)])->save();$receiptReady=true;
+        $this->assertSame(1,$worker->runDue($job->scheduled_at->copy()->addDay()));
+        $this->assertSame('completed',$op->fresh()->status);$this->assertSame(777,(int)$r->fresh()->remote_review_id);
+        $this->assertSame('2026-12-24T02:00:00+00:00',$r->fresh()->actual_published_at->utc()->toIso8601String());
+        $this->assertSame(1,collect(Http::recorded())->filter(fn($pair)=>$pair[0]->method()==='POST')->count());
+        Http::assertSentCount(4);$this->assertDatabaseCount('product_review_records',1);
+    }
+    public function test_interrupted_intent_queries_original_operation_even_after_day_changes():void{
+        $u=$this->user(['marketing.operate','sync.operate']);$p=$this->product('CRASH-FIXTURE',602);$r=$this->draft($p,1,602);
+        $job=app(ProductReviewPublicationPlanner::class)->schedule($p->id,$u,Carbon::parse('2026-12-23 12:00:00','Asia/Shanghai'))[0];
+        $ops=app(\App\Modules\Products\Application\ProductReviewOperations::class);
+        $center=app(\App\Modules\Products\Application\ProductReviewCenterService::class);
+        $intent=$ops->begin($r->id,'publish',$u,fn($review)=>$center->publicationPayload($review,$u),$job->id);
+        $op=$intent['operation'];$op->forceFill(['updated_at'=>now()->subMinutes(6)])->save();
+        $receipt=array_intersect_key($intent['payload'],array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','source_sha256','order_id','product_id','content_sha256']))+['id'=>778,'status'=>'approved'];
+        Http::fake(['https://shop.test/wp-json/wc/v3/byl-review-operations/*'=>Http::response($receipt)]);
+        config(['services.woocommerce.review_publication_enabled'=>true]);
+        $this->assertSame(1,app(ProductReviewPublicationWorker::class)->runDue($job->scheduled_at->copy()->addDay()));
+        $this->assertSame(778,(int)$r->fresh()->remote_review_id);$this->assertNull($r->fresh()->actual_published_at);
+        Http::assertSentCount(1);Http::assertSent(fn($req)=>$req->method()==='GET'&&str_ends_with($req->url(),$op->id));
     }
 }

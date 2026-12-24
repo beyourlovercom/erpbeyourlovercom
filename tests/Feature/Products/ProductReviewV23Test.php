@@ -32,7 +32,7 @@ final class ProductReviewV23Test extends TestCase {
  }
  public function test_trash_exact_identity_disabled_then_verified_never_hard_delete():void{
   $p=$this->product('rosey',25447);$u=$this->user();
-  Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([['id'=>101,'product_id'=>25447,'review'=>'Original','rating'=>1,'reviewer'=>'Alice','reviewer_email'=>'a@example.test','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]),'https://shop.test/wp-json/wc/v3/byl-review-trash/101'=>fn($r)=>Http::response(['id'=>101,'product_id'=>$r['product_id'],'content_sha256'=>$r['content_sha256'],'status'=>'trash'])]);
+  Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([['id'=>101,'product_id'=>25447,'review'=>'Original','rating'=>1,'reviewer'=>'Alice','reviewer_email'=>'a@example.test','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]),'https://shop.test/wp-json/wc/v3/byl-review-trash/101'=>fn($r)=>Http::response(array_merge(array_intersect_key($r->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key'])),['id'=>101,'product_id'=>$r['product_id'],'content_sha256'=>$r['content_sha256'],'status'=>'trash']))]);
   $this->actingAs($u)->post('/marketing/reviews/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();$r=ProductReviewRecord::firstOrFail();
   $this->post('/marketing/reviews/'.$r->id.'/trash',['reason'=>'duplicate','note'=>'Verified duplicate copy evidence','confirmed'=>true])->assertSessionHasErrors('delete');Http::assertSentCount(1);
   config(['services.woocommerce.review_delete_enabled'=>true]);
@@ -61,5 +61,27 @@ final class ProductReviewV23Test extends TestCase {
   $first=ProductReviewRecord::firstOrFail();$this->assertNull($first->canonical_source_key);$this->assertFalse($first->republish_consent);
   $this->post('/marketing/reviews/'.$first->id.'/review',['decision'=>'verified_source','note'=>'Original proof not yet known'])->assertSessionHasErrors('decision');
   Http::assertNothingSent();
+ }
+
+ public function test_trash_lost_reply_queries_receipt_and_does_not_write_twice():void{
+  $p=$this->product('trash-receipt',25505);$u=$this->user();
+  $receipt=null;
+  Http::fake(function($request)use(&$receipt){
+   if(str_contains($request->url(),'products/reviews'))return Http::response([['id'=>105,'product_id'=>25505,'review'=>'Original','rating'=>1,'reviewer'=>'A','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]);
+   if($request->method()==='POST'){
+    $receipt=array_intersect_key($request->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','product_id','content_sha256']))+['id'=>105,'status'=>'trash'];
+    return Http::response([],503);
+   }
+   return Http::response($receipt);
+  });
+  $this->actingAs($u)->post('/marketing/reviews/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();
+  $r=ProductReviewRecord::firstOrFail();config(['services.woocommerce.review_delete_enabled'=>true]);
+  $params=['reason'=>'duplicate','note'=>'Original duplicate evidence checked','confirmed'=>true];
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$params)->assertSessionHasErrors('delete');
+  $this->assertSame('unknown',$r->fresh()->deletion_status);$this->assertDatabaseCount('product_review_operations',1);
+  $this->post('/marketing/reviews/'.$r->id.'/review',['decision'=>'rejected','note'=>'Concurrent audit change attempt'])->assertSessionHasErrors('decision');
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$params)->assertSessionHasNoErrors();
+  $this->assertSame('deleted',$r->fresh()->deletion_status);$this->assertSame('Original',$r->fresh()->original_content);
+  $this->assertSame(1,collect(Http::recorded())->filter(fn($pair)=>$pair[0]->method()==='POST')->count());Http::assertSentCount(3);
  }
 }

@@ -38,7 +38,7 @@ final class ProductReviewCenterTest extends TestCase {
     }
     public function test_existing_evidence_sync_gated_and_exact_payload():void {
         $p=$this->product();$u=$this->user(['products.operate','sync.operate']);
-        Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([$this->row()]),'https://shop.test/wp-json/wc/v3/byl-review-evidence/100'=>fn($request)=>Http::response(['id'=>100,'evidence_verified'=>true,'product_id'=>$request['product_id'],'source_sha256'=>$request['source_sha256'],'content_sha256'=>$request['content_sha256'],'order_id'=>$request['order_id']])]);
+        Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([$this->row()]),'https://shop.test/wp-json/wc/v3/byl-review-evidence/100'=>fn($request)=>Http::response(array_merge(array_intersect_key($request->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key'])),['id'=>100,'evidence_verified'=>true,'product_id'=>$request['product_id'],'source_sha256'=>$request['source_sha256'],'content_sha256'=>$request['content_sha256'],'order_id'=>$request['order_id']]))]);
         $this->actingAs($u)->post('/products/review-center/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();
         $r=ProductReviewRecord::firstOrFail();
         $this->post('/products/review-center/'.$r->id.'/sync-evidence',['confirmed'=>true])->assertSessionHasErrors('sync');
@@ -50,6 +50,9 @@ final class ProductReviewCenterTest extends TestCase {
         Http::assertSent(fn($request)=>$request->method()==='PUT'&&$request['product_id']===701&&$request['content_sha256']===hash('sha256',$r->original_content)&&$request['order_id']===0&&!isset($request['review'])&&!isset($request['status']));
         $this->assertNotNull($r->fresh()->evidence_synced_at);
         $this->assertSame('approved',$r->fresh()->remote_status);
+        $this->post('/products/review-center/'.$r->id.'/sync-evidence',['confirmed'=>true])->assertSessionHasNoErrors();
+        Http::assertSentCount(2);$this->assertDatabaseCount('product_review_operations',1);
+
     }
     public function test_permission_and_missing_mapping():void {
         $p=Product::create(['sku'=>'NO-MAP','name'=>'No mapping']);Http::fake();

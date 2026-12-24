@@ -48,7 +48,7 @@ final class ProductsServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([\App\Modules\Products\Experience\Console\PublishScheduledProductReviewsCommand::class, ImportWooCsvCommand::class, ImportConfirmedProductCostsCommand::class, \App\Modules\Products\Experience\Console\SyncWooCommerceProductsCommand::class, \App\Modules\Products\Experience\Console\SyncProductSaleStatesCommand::class]);
+            $this->commands([\App\Modules\Products\Experience\Console\PublishScheduledProductReviewsCommand::class, \App\Modules\Products\Experience\Console\ReconcileProductReviewOperationsCommand::class, ImportWooCsvCommand::class, ImportConfirmedProductCostsCommand::class, \App\Modules\Products\Experience\Console\SyncWooCommerceProductsCommand::class, \App\Modules\Products\Experience\Console\SyncProductSaleStatesCommand::class]);
         }
     }
 }
