@@ -193,7 +193,7 @@ function orderPath(row: Result) { return orderDetailPath(row, window.location.or
             <header><h2 id="support-link-title">{{ kind === 'tickets' ? (replacingRevision === null ? '关联工单' : '改派工单') : '关联订单' }}</h2>
               <button type="button" :disabled="busy" @click="closePanel">关闭</button></header>
             <form @submit.prevent="request('search')">
-              <label>订单号<input ref="searchInput" v-model="query" type="search" maxlength="100" placeholder="可输入部分订单号，如 435" /></label>
+              <label>{{ kind === 'orders' ? '邮箱 / 订单号 / 物流单号' : '订单号' }}<input ref="searchInput" v-model="query" type="search" maxlength="100" :placeholder="kind === 'orders' ? '邮箱、部分订单号、物流单号、客户名称' : '可输入部分订单号，如 435'" /></label>
               <button type="submit" class="primary" :disabled="busy">搜索</button>
               <button type="button" :disabled="busy" @click="request('list')">已关联</button>
             </form>

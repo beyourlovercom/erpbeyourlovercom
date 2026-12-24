@@ -19,9 +19,27 @@ final class MailOrderLinks
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
         if ($op === 'search') {
-            $like = '%'.trim($input['query']).'%';
-            $orders->where(fn ($q) => $q->where('external_order_number', 'like', $like)
-                ->orWhereHas('customer', fn ($c) => $c->where('name', 'like', $like)))->limit(20);
+            // Keep the existing linkable parent-order scope. Match literal fragments
+            // across the public number, both email sources and actual shipment history.
+            $term = ltrim(trim((string) $input['query']), '#');
+            abort_if(trim($term) === '', 422, '请输入邮箱、订单号或物流单号。');
+            $term = mb_strtolower(trim($term));
+            $like = '%'.strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $tracking = static fn ($q) => $q->whereRaw("LOWER(tracking_number) LIKE ? ESCAPE '!'", [$like]);
+            $orders->where(fn ($q) => $q
+                ->whereRaw("LOWER(external_order_number) LIKE ? ESCAPE '!'", [$like])
+                ->orWhereHas('customer', fn ($c) => $c
+                    ->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(email) LIKE ? ESCAPE '!'", [$like]))
+                ->orWhereHas('address', fn ($a) => $a->whereRaw("LOWER(email) LIKE ? ESCAPE '!'", [$like]))
+                ->orWhereHas('shipment', $tracking)
+                ->orWhereHas('shipmentAttempts', $tracking)
+                ->orWhereHas('fulfillmentChildren', fn ($c) => $c
+                    ->whereNull('archived_at')->where(KolOrderAccessScope::scopeFilters($user, []))
+                    ->where(fn ($child) => $child->whereHas('shipment', $tracking)
+                        ->orWhereHas('shipmentAttempts', $tracking))))
+                ->orderByRaw('CASE WHEN LOWER(external_order_number) = ? THEN 0 ELSE 1 END', [$term])
+                ->limit(20);
         } else {
             if (in_array($op, ['add', 'remove'], true)) {
                 DB::transaction(function () use ($orders, $input, $links, $scope, $user, $op) {
@@ -43,7 +61,7 @@ final class MailOrderLinks
             }
             $orders->whereIn('id', $links->select('object_id'));
         }
-        return $orders->latest('order_date')->get()->map(function (Order $order) use ($user) {
+        return $orders->latest('order_date')->orderByDesc('id')->get()->map(function (Order $order) use ($user) {
             KolOrderAccessScope::authorize($user, $order);
             return ['id' => $order->id, 'number' => $order->external_order_number,
                 'customer' => $order->customer?->name, 'date' => $order->order_date?->format('Y-m-d'),
